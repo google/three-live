@@ -929,36 +929,65 @@ private final class StudioHostRuntime: @unchecked Sendable {
       case "sectionAxis":
         let axis = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard axis == "none" || axis == "x" || axis == "y" || axis == "z" else { return nil }
-        postState(box) { s in
+        postState(box) { [self] s in
           s.setState(key: "sectionAxis", value: axis)
           s.setState(key: "sectionOffset", value: "0.5")
           s.setState(key: "sectionOffsetLabel", value: "50%")
-          s.setState(key: "sectionPlane", value: axis)
+          if axis == "none" {
+            s.setState(key: "sectionFlipped", value: "false")
+            s.setState(key: "sectionPlane", value: "none")
+          } else {
+            let flipped = readBool(s, "sectionFlipped", false)
+            let signed = flipped ? "-\(axis)" : axis
+            s.setState(key: "sectionPlane", value: signed)
+          }
         }
       case "sectionOffset":
         guard let v = Double(raw), v.isFinite else { return nil }
         let clamped = max(0.0, min(1.0, v))
         let axis = readStr(rawStore, "sectionAxis", "none")
         guard axis == "x" || axis == "y" || axis == "z" else { return nil }
+        let flipped = readBool(rawStore, "sectionFlipped", false)
+        let signed = flipped ? "-\(axis)" : axis
         let meters = (clamped - 0.5) * 10.0
         let spec =
           abs(clamped - 0.5) < 0.005
-          ? axis
-          : String(format: "%@:%.2f", locale: posixLocale, axis, meters)
+          ? signed
+          : String(format: "%@:%.2f", locale: posixLocale, signed, meters)
         let pct = Int((clamped * 100.0).rounded())
         postState(box) { s in
           s.setState(key: "sectionOffset", value: String(clamped))
           s.setState(key: "sectionOffsetLabel", value: "\(pct)%")
           s.setState(key: "sectionPlane", value: spec)
         }
+      case "sectionFlip":
+        let nextFlipped = parseArgBool(raw)
+        postState(box) { [self] s in
+          s.setState(key: "sectionFlipped", value: nextFlipped ? "true" : "false")
+          let axis = readStr(s, "sectionAxis", "none")
+          if axis == "x" || axis == "y" || axis == "z" {
+            let offset = readDouble(s, "sectionOffset", 0.5)
+            let signed = nextFlipped ? "-\(axis)" : axis
+            let meters = (offset - 0.5) * 10.0
+            let spec =
+              abs(offset - 0.5) < 0.005
+              ? signed
+              : String(format: "%@:%.2f", locale: posixLocale, signed, meters)
+            s.setState(key: "sectionPlane", value: spec)
+          }
+        }
       case "spatialMeasure":
         let mode = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard mode == "none" || mode == "bounds" || mode == "tape" else { return nil }
-        postState(box) { s in s.setState(key: "spatialMeasure", value: mode) }
+        let readout = (mode == "bounds") ? "Bounds overlay active" : ""
+        postState(box) { s in
+          s.setState(key: "spatialMeasure", value: mode)
+          s.setState(key: "measureReadout", value: readout)
+        }
         if mode == "tape" {
           showToast(box, "Tape measure: tap two points on the model")
         } else if mode == "bounds" {
-          showToast(box, "Bounds dimensions enabled (tap a part in Edit for part bounds)")
+          showToast(box, "Bounds dimensions enabled")
         }
       default:
         break
@@ -966,10 +995,29 @@ private final class StudioHostRuntime: @unchecked Sendable {
       return nil
     }
 
+    reg.register("studio.clearMeasure") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let mode = readStr(rawStore, "spatialMeasure", "none")
+      postState(box) { s in
+        s.setState(key: "measureReadout", value: "")
+        if mode == "tape" { s.setState(key: "spatialMeasure", value: "none") }
+      }
+      if mode == "tape" {
+        Task {
+          try? await Task.sleep(nanoseconds: 16_000_000)
+          postState(box) { s in s.setState(key: "spatialMeasure", value: "tape") }
+        }
+      }
+      showToast(box, "Measurements cleared")
+      return nil
+    }
+
     reg.register("studio.onMeasureStart") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
       if readStr(rawStore, "spatialMeasure", "none") == "tape" {
+        postState(box) { s in s.setState(key: "measureReadout", value: "Point 1 set — tap second point") }
         showToast(box, "Point 1 set — tap a second point to measure")
       }
       return nil
@@ -992,6 +1040,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         label = ""
       }
       if !label.isEmpty {
+        postState(box) { s in s.setState(key: "measureReadout", value: "Last: \(label)") }
         showToast(box, "Measured: \(label)")
       }
       return nil
@@ -3721,8 +3770,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
     s.setState(key: "sectionAxis", value: "none")
     s.setState(key: "sectionOffset", value: "0.5")
     s.setState(key: "sectionOffsetLabel", value: "50%")
+    s.setState(key: "sectionFlipped", value: "false")
     s.setState(key: "sectionPlane", value: "none")
     s.setState(key: "spatialMeasure", value: "none")
+    s.setState(key: "measureReadout", value: "")
     s.setState(key: "xrMode", value: "none")
     s.setState(key: "xrSimulator", value: "none")
     s.setState(key: "xrDepth", value: "none")

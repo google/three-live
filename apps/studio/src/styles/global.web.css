@@ -69,3 +69,37 @@ html, body {
   color: #e2e8f0;
   background: rgba(255, 255, 255, 0.08);
 }
+
+.studio-composer:focus-within {
+  border-color: rgba(56, 189, 248, 0.6);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.14);
+}
+
+.studio-composer textarea:focus {
+  outline: none;
+}
+
+.ae-switch {
+  width: 36px;
+  height: 20px;
+  padding: 2px;
+  background-color: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.ae-switch[aria-checked="true"],
+.ae-switch.active {
+  background-color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.7);
+}
+
+.ae-switch-thumb {
+  width: 14px;
+  height: 14px;
+  background-color: #f8fafc;
+}
+
+.ae-switch[aria-checked="true"] .ae-switch-thumb,
+.ae-switch.active .ae-switch-thumb {
+  transform: translateX(16px);
+}

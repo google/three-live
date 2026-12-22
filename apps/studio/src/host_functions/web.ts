@@ -362,6 +362,20 @@ function applyLayerState(layers, hidden, solo, filter) {
   }
 }
 
+function formatBoundsReadout(tl) {
+  const b = tl && tl.viewer && tl.viewer.bounds;
+  if (b && b.min && b.min.length >= 3 && b.max && b.max.length >= 3) {
+    const dx = Math.max(0, Number(b.max[0]) - Number(b.min[0]));
+    const dy = Math.max(0, Number(b.max[1]) - Number(b.min[1]));
+    const dz = Math.max(0, Number(b.max[2]) - Number(b.min[2]));
+    if (Number.isFinite(dx) && Number.isFinite(dy) && Number.isFinite(dz)) {
+      const fmtDim = (m) => (m < 1 ? (m * 100).toFixed(1) + ' cm' : m.toFixed(2) + ' m');
+      return fmtDim(dx) + ' × ' + fmtDim(dy) + ' × ' + fmtDim(dz);
+    }
+  }
+  return '';
+}
+
 function resetViewState(reapplyConfig) {
   userTouchedView = false;
   batch(() => {
@@ -371,8 +385,10 @@ function resetViewState(reapplyConfig) {
     write('sectionAxis', 'none');
     write('sectionOffset', 0.5);
     write('sectionOffsetLabel', '50%');
+    write('sectionFlipped', false);
     write('sectionPlane', 'none');
     write('spatialMeasure', 'none');
+    write('measureReadout', '');
     write('xrMode', 'none');
     write('xrSimulator', 'none');
     write('xrDepth', 'none');
@@ -411,11 +427,12 @@ function resetCameraToDefault() {
   }
 }
 
-function computeSectionPlaneValue(axis, normOffset) {
+function computeSectionPlaneValue(axis, normOffset, flipped = false) {
   const t = Math.max(0, Math.min(1, Number(normOffset)));
   if (axis !== 'x' && axis !== 'y' && axis !== 'z') {
     return {spec: 'none', label: '50%'};
   }
+  const signedAxis = flipped ? '-' + axis : axis;
   const tl = viewportElement();
   try {
     const center = tl && typeof tl.getBoundingBoxCenter === 'function' ? tl.getBoundingBoxCenter() : null;
@@ -425,16 +442,16 @@ function computeSectionPlaneValue(axis, normOffset) {
     if (Number.isFinite(c) && Number.isFinite(d) && d > 1e-4) {
       const minV = c - d * 0.5;
       const val = minV + t * d;
-      return {spec: axis + ':' + val.toFixed(3), label: val.toFixed(2) + ' m'};
+      return {spec: signedAxis + ':' + val.toFixed(3), label: val.toFixed(2) + ' m'};
     }
   } catch {
     // Fall back to model-midpoint bare axis or normalized offset.
   }
   if (Math.abs(t - 0.5) < 0.005) {
-    return {spec: axis, label: '50%'};
+    return {spec: signedAxis, label: '50%'};
   }
   const fallbackVal = (t - 0.5) * 10;
-  return {spec: axis + ':' + fallbackVal.toFixed(2), label: Math.round(t * 100) + '%'};
+  return {spec: signedAxis + ':' + fallbackVal.toFixed(2), label: Math.round(t * 100) + '%'};
 }
 
 function ensureCameraOutsideRoomForAutoRotate() {
@@ -2744,20 +2761,67 @@ export default {
           }
           return;
         }
+        if (
+          e.key === 'Enter' &&
+          (e.metaKey || e.ctrlKey) &&
+          targetEl &&
+          targetEl.id === 'studio_prompt_input' &&
+          read('drawerOpen', false) &&
+          String(read('activeTab', 'edit')) === 'edit' &&
+          !read('isEditing', false)
+        ) {
+          e.preventDefault();
+          if (typeof targetEl.value === 'string') write('promptText', targetEl.value);
+          const fn = aether() && aether().host;
+          if (typeof fn === 'function') fn('studio.sendEdit', {});
+          return;
+        }
         const tag = targetEl && targetEl.tagName ? String(targetEl.tagName).toLowerCase() : '';
         const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || Boolean(e.target && e.target.isContentEditable);
         if ((e.metaKey || e.ctrlKey) && e.key && e.key.toLowerCase() === 'k') {
           e.preventDefault();
-          const next = !read('drawerOpen', false);
-          write('drawerOpen', next);
-          if (!next) clearSelection();
+          const open = Boolean(read('drawerOpen', false));
+          const tab = String(read('activeTab', 'edit'));
+          if (open && tab === 'edit') {
+            write('drawerOpen', false);
+            clearSelection();
+          } else {
+            batch(() => {
+              write('drawerOpen', true);
+              write('activeTab', 'edit');
+            });
+          }
           return;
         }
         if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'e' || e.key === 'E')) {
           e.preventDefault();
-          const next = !read('drawerOpen', false);
-          write('drawerOpen', next);
-          if (!next) clearSelection();
+          const open = Boolean(read('drawerOpen', false));
+          const tab = String(read('activeTab', 'edit'));
+          if (open && tab === 'edit') {
+            write('drawerOpen', false);
+            clearSelection();
+          } else {
+            batch(() => {
+              write('drawerOpen', true);
+              write('activeTab', 'edit');
+            });
+          }
+          return;
+        }
+        if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'i' || e.key === 'I')) {
+          e.preventDefault();
+          const open = Boolean(read('drawerOpen', false));
+          const tab = String(read('activeTab', 'edit'));
+          clearSelection();
+          if (open && tab === 'inspect') {
+            write('drawerOpen', false);
+          } else {
+            batch(() => {
+              write('drawerOpen', true);
+              write('activeTab', 'inspect');
+              write('historyOpen', false);
+            });
+          }
           return;
         }
         if (e.key === 'Escape') {
@@ -3415,6 +3479,10 @@ export default {
         write('hasBookmarks', Boolean(ev.hasBookmarks) || (Array.isArray(bookmarks) && bookmarks.length > 0));
         write('bookmarkNames', Array.isArray(bookmarks) && bookmarks.length > 0 ? bookmarks : (read('bookmarkNames', [])));
         applyLayerState(effectiveLayers, existingHidden, existingSolo, existingFilter);
+        if (String(read('spatialMeasure', 'none')) === 'bounds') {
+          const readout = formatBoundsReadout(viewportElement());
+          if (readout) write('measureReadout', readout);
+        }
         if (Boolean(ev.hasSolar) && solar) {
           applySolarMeta(solar, hadSolar);
         } else {
@@ -3686,11 +3754,13 @@ export default {
             write('sectionAxis', 'none');
             write('sectionOffset', 0.5);
             write('sectionOffsetLabel', '50%');
+            write('sectionFlipped', false);
             write('sectionPlane', 'none');
           });
         } else {
           const offset = 0.5;
-          const resolved = computeSectionPlaneValue(axis, offset);
+          const flipped = Boolean(read('sectionFlipped', false));
+          const resolved = computeSectionPlaneValue(axis, offset, flipped);
           batch(() => {
             write('sectionAxis', axis);
             write('sectionOffset', offset);
@@ -3704,43 +3774,62 @@ export default {
         const clamped = Math.max(0, Math.min(1, n));
         const axis = String(read('sectionAxis', 'none'));
         if (axis !== 'x' && axis !== 'y' && axis !== 'z') return;
-        const resolved = computeSectionPlaneValue(axis, clamped);
+        const flipped = Boolean(read('sectionFlipped', false));
+        const resolved = computeSectionPlaneValue(axis, clamped, flipped);
         batch(() => {
           write('sectionOffset', clamped);
+          write('sectionOffsetLabel', resolved.label);
+          write('sectionPlane', resolved.spec);
+        });
+      } else if (key === 'sectionFlip') {
+        const nextFlipped = raw === true || raw === 'true' || raw === 1 || raw === '1';
+        const axis = String(read('sectionAxis', 'none'));
+        if (axis !== 'x' && axis !== 'y' && axis !== 'z') {
+          write('sectionFlipped', nextFlipped);
+          return;
+        }
+        const offset = Number(read('sectionOffset', 0.5));
+        const resolved = computeSectionPlaneValue(axis, Number.isFinite(offset) ? offset : 0.5, nextFlipped);
+        batch(() => {
+          write('sectionFlipped', nextFlipped);
           write('sectionOffsetLabel', resolved.label);
           write('sectionPlane', resolved.spec);
         });
       } else if (key === 'spatialMeasure') {
         const mode = String(raw || 'none').trim().toLowerCase();
         if (mode !== 'none' && mode !== 'bounds' && mode !== 'tape') return;
-        write('spatialMeasure', mode);
+        const readout = mode === 'bounds' ? formatBoundsReadout(tl) : '';
+        batch(() => {
+          write('spatialMeasure', mode);
+          write('measureReadout', readout);
+        });
         if (mode === 'tape') {
           showToast('Tape measure: click two points on the model (Esc to clear)');
-        } else if (mode === 'bounds') {
-          const b = tl && tl.viewer && tl.viewer.bounds;
-          if (b && b.min && b.min.length >= 3 && b.max && b.max.length >= 3) {
-            const dx = Math.max(0, Number(b.max[0]) - Number(b.min[0]));
-            const dy = Math.max(0, Number(b.max[1]) - Number(b.min[1]));
-            const dz = Math.max(0, Number(b.max[2]) - Number(b.min[2]));
-            const fmtDim = (m) => (m < 1 ? (m * 100).toFixed(1) + ' cm' : m.toFixed(2) + ' m');
-            showToast(
-              'Bounds: ' +
-                fmtDim(dx) +
-                ' × ' +
-                fmtDim(dy) +
-                ' × ' +
-                fmtDim(dz) +
-                ' (select an object in Edit for part bounds)',
-            );
-          }
+        } else if (mode === 'bounds' && readout) {
+          showToast('Bounds: ' + readout);
         }
       }
+    },
+  },
+
+  'studio.clearMeasure': {
+    run: () => {
+      const mode = String(read('spatialMeasure', 'none'));
+      write('measureReadout', '');
+      if (mode === 'tape') {
+        write('spatialMeasure', 'none');
+        setTimeout(() => {
+          write('spatialMeasure', 'tape');
+        }, 16);
+      }
+      showToast('Measurements cleared');
     },
   },
 
   'studio.onMeasureStart': {
     run: () => {
       if (String(read('spatialMeasure', 'none')) === 'tape') {
+        write('measureReadout', 'Point 1 set — click second point');
         showToast('Point 1 set — click a second point to measure (Esc to cancel)');
       }
     },
@@ -3758,6 +3847,7 @@ export default {
             : meters.toFixed(2) + ' m'
           : '');
       if (label) {
+        write('measureReadout', 'Last: ' + label);
         showToast('Measured: ' + label + ' (click two points for another, Esc to clear)');
       }
     },
