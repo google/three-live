@@ -22,26 +22,62 @@
  * the WebGL provider.
  */
 
-import {NodeUpdateType, depthPass, float, mix, rtt, uniform, vec3, vec4} from 'three/tsl';
+import {
+  Fn,
+  Loop,
+  NodeUpdateType,
+  clamp,
+  cross,
+  dFdx,
+  dFdy,
+  depthPass,
+  dot,
+  float,
+  getScreenPosition,
+  getViewPosition,
+  int,
+  interleavedGradientNoise,
+  isBackgroundDepth,
+  length,
+  max,
+  mix,
+  rtt,
+  screenCoordinate,
+  screenUV,
+  smoothstep,
+  uniform,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
 import {
   AddEquation,
   CustomBlending,
   DstAlphaFactor,
   DstColorFactor,
+  Matrix4,
   NodeMaterial,
   QuadMesh,
   RedFormat,
   UnsignedByteType,
   Vector2,
+  Vector3,
+  Vector4,
   ZeroFactor,
 } from 'three/webgpu';
 import {denoise} from 'three/examples/jsm/tsl/display/DenoiseNode.js';
 import {ao} from 'three/examples/jsm/tsl/display/GTAONode.js';
-import {isExcludedFromScreenSpaceAO, resolveScreenSpaceAOConfig} from './ao-config';
+import {
+  isExcludedFromScreenSpaceAO,
+  resolvePrimaryDirectionalLightViewDir,
+  resolveScreenSpaceAOConfig,
+  resolveScreenSpaceContactShadowsConfig,
+} from './ao-config';
 import {installScreenSpaceAOProvider} from './gtao-plugin';
 import type {ScreenSpaceAOProvider} from './plugin';
 
 const _dbSize = new Vector2();
+const _lightDir: [number, number, number] = [0, 0, 0];
 
 /** Internal per-viewer node graph (exported for tests). */
 export interface WebGPUAOState {
@@ -59,6 +95,17 @@ export interface WebGPUAOState {
   material: NodeMaterial;
   // tslint:disable-next-line:no-any
   intensity: any;
+  /** Lazily built screen-space directional contact-shadow pass reusing `scenePass` depth. */
+  csQuad?: QuadMesh;
+  csMaterial?: NodeMaterial;
+  // tslint:disable-next-line:no-any
+  csProj?: any;
+  // tslint:disable-next-line:no-any
+  csInvProj?: any;
+  // tslint:disable-next-line:no-any
+  csLightDir?: any;
+  // tslint:disable-next-line:no-any
+  csParams?: any;
   /** Monotonic token bumped per `webgpuScreenSpaceAO.render()` to deduplicate nested `RENDER` updates. */
   renderToken?: number;
 }
@@ -152,7 +199,87 @@ export function createWebGPUAOState(scene: unknown, camera: unknown): WebGPUAOSt
   return state;
 }
 
+function ensureWebGPUContactShadow(s: WebGPUAOState): void {
+  if (s.csQuad) return;
+  const depth = s.scenePass.getTextureNode('depth');
+  const uProj = uniform(new Matrix4());
+  const uInvProj = uniform(new Matrix4());
+  const uLightDir = uniform(new Vector3(0, 1, 0));
+  // x: distance (m), y: intensity (0..1), z: steps (8..12)
+  const uParams = uniform(new Vector4(0.3, 0.55, 8, 0));
+
+  // Uniform-control-flow raymarch (no discard or conditional textureSample) so
+  // the generated WGSL validates cleanly under WebGPU and WebGL2 fallback.
+  const csShade = Fn(() => {
+    const uv0 = screenUV;
+    const d0 = depth.sample(uv0).r;
+    const vp = getViewPosition(uv0, d0, uInvProj).toConst();
+    const nc = cross(dFdx(vp), dFdy(vp)).toConst();
+    const nl = length(nc).toConst();
+    const safeN = nl.greaterThan(1e-6).select(nc.div(max(nl, float(1e-6))), vec3(0, 0, 1));
+    const n = safeN.z.lessThan(0).select(safeN.negate(), safeN);
+    const validN = nl.greaterThan(1e-6).select(float(1), float(0));
+    const distFade = float(1).sub(smoothstep(25.0, 45.0, vp.z.negate()));
+    const litMask = smoothstep(0.05, 0.2, dot(n, uLightDir));
+    const jitter = interleavedGradientNoise(screenCoordinate).toConst();
+    const distance = uParams.x;
+    const intensity = uParams.y;
+    const steps = uParams.z;
+    const invSteps = float(1).div(max(steps, float(1)));
+    const bias = max(float(0.004), vp.z.negate().mul(0.0015));
+    const thickness = clamp(distance.mul(0.25), 0.02, 0.15);
+    const occ = float(0).toVar();
+    Loop({start: int(0), end: int(12), type: 'int', condition: '<'}, ({i}) => {
+      const fi = float(i);
+      const active = fi.lessThan(steps).select(float(1), float(0));
+      const frac = fi.add(0.25).add(jitter.mul(0.75)).mul(invSteps);
+      const sp = vp.add(uLightDir.mul(frac.mul(distance))).toConst();
+      const suv = getScreenPosition(sp, uProj).toConst();
+      const clampedUv = clamp(suv, vec2(0), vec2(1)).toConst();
+      const inBounds = suv.x
+        .greaterThanEqual(0)
+        .and(suv.x.lessThanEqual(1))
+        .and(suv.y.greaterThanEqual(0))
+        .and(suv.y.lessThanEqual(1))
+        .select(float(1), float(0));
+      const sd = depth.sample(clampedUv).r;
+      const sz = getViewPosition(clampedUv, sd, uInvProj).z;
+      const diff = sz.sub(sp.z);
+      const hit = diff.greaterThan(bias).and(diff.lessThan(thickness)).select(float(1), float(0));
+      const fade = float(1)
+        .sub(frac)
+        .mul(float(1).sub(smoothstep(thickness.mul(0.5), thickness, diff)));
+      occ.assign(max(occ, fade.mul(hit).mul(inBounds).mul(active)));
+    });
+    const fgShade = max(float(0), float(1).sub(occ.mul(intensity).mul(litMask).mul(distFade).mul(validN)));
+    const shade = isBackgroundDepth(d0).select(float(1), fgShade);
+    return vec4(vec3(shade), 1);
+  });
+
+  const csMaterial = new NodeMaterial();
+  csMaterial.colorNode = csShade();
+  csMaterial.toneMapped = false;
+  csMaterial.depthTest = false;
+  csMaterial.depthWrite = false;
+  csMaterial.transparent = true;
+  csMaterial.blending = CustomBlending;
+  csMaterial.blendSrc = DstColorFactor;
+  csMaterial.blendDst = ZeroFactor;
+  csMaterial.blendEquation = AddEquation;
+  csMaterial.blendSrcAlpha = DstAlphaFactor;
+  csMaterial.blendDstAlpha = ZeroFactor;
+  csMaterial.blendEquationAlpha = AddEquation;
+
+  s.csProj = uProj;
+  s.csInvProj = uInvProj;
+  s.csLightDir = uLightDir;
+  s.csParams = uParams;
+  s.csMaterial = csMaterial;
+  s.csQuad = new QuadMesh(csMaterial);
+}
+
 function disposeState(s: WebGPUAOState): void {
+  s.csMaterial?.dispose?.();
   s.denoisePass?.dispose?.();
   s.denoiseNode?.dispose?.();
   s.aoNode?.dispose?.();
@@ -182,13 +309,21 @@ export const webgpuScreenSpaceAO: ScreenSpaceAOProvider = {
     // tslint:disable-next-line:no-any
     const r = renderer as any;
     if (!r?.isWebGPURenderer || !scene || !camera) return false;
+    const presetQuality = viewer?.getQualityPresetConfig?.()?.aoQuality;
     const cfg = resolveScreenSpaceAOConfig(
       viewer?.container,
       Number(viewer?.bounds?.radius) || 1,
-      {presetQuality: viewer?.getQualityPresetConfig?.()?.aoQuality},
+      {presetQuality},
     );
+    const csCfg = resolveScreenSpaceContactShadowsConfig(viewer?.container, {
+      presetQuality,
+      quality: cfg.quality,
+    });
+    const aoActive = cfg.enabled && cfg.intensity > 0;
+    const lightDir = csCfg.enabled ? resolvePrimaryDirectionalLightViewDir(scene, camera, _lightDir) : null;
+    const csActive = csCfg.enabled && lightDir !== null;
     let s = states.get(viewer);
-    if (!cfg.enabled || cfg.intensity <= 0) {
+    if (!aoActive && !csActive) {
       if (s) {
         disposeState(s);
         states.delete(viewer);
@@ -215,26 +350,37 @@ export const webgpuScreenSpaceAO: ScreenSpaceAOProvider = {
     // `renderer.getDrawingBufferSize()`, so applying `scale` to all three runs
     // the full AO pipeline at exact 0.5x (never 0.25x double-scaled). Force 1x
     // on 1px dimensions so `Math.floor(dim * 0.5)` never allocates a 0px texture.
-    let reqScale = cfg.halfRes || forceHalfRes ? 0.5 : 1;
+    let reqScale = (aoActive ? cfg.halfRes : false) || forceHalfRes ? 0.5 : 1;
     if (resolutionScale! > 0 && resolutionScale! < reqScale) reqScale = resolutionScale!;
     const scale =
       dbW >= 4 && dbH >= 4 ? reqScale : dbW >= 2 && dbH >= 2 ? Math.max(0.5, reqScale) : 1;
+    const intScale = intensityScale! >= 0 && intensityScale! < 1 ? intensityScale! : 1;
     s.scenePass?.setResolutionScale?.(scale);
-    s.aoNode.resolutionScale = scale;
-    s.denoisePass?.setResolutionScale?.(scale);
-    s.aoNode.samples.value = cfg.samples;
-    s.aoNode.radius.value = cfg.radius;
-    s.aoNode.distanceExponent.value = 1;
-    s.aoNode.thickness.value = cfg.thickness;
-    s.intensity.value =
-      cfg.intensity * (intensityScale! >= 0 && intensityScale! < 1 ? intensityScale! : 1);
+    if (aoActive) {
+      s.aoNode.resolutionScale = scale;
+      s.denoisePass?.setResolutionScale?.(scale);
+      s.aoNode.samples.value = cfg.samples;
+      s.aoNode.radius.value = cfg.radius;
+      s.aoNode.distanceExponent.value = 1;
+      s.aoNode.thickness.value = cfg.thickness;
+      s.intensity.value = cfg.intensity * intScale;
+    }
+    if (csActive && lightDir) {
+      ensureWebGPUContactShadow(s);
+      const cam = camera as {projectionMatrix: Matrix4; projectionMatrixInverse: Matrix4};
+      s.csProj.value.copy(cam.projectionMatrix);
+      s.csInvProj.value.copy(cam.projectionMatrixInverse);
+      s.csLightDir.value.set(lightDir[0], lightDir[1], lightDir[2]);
+      s.csParams.value.set(csCfg.distance, csCfg.intensity * intScale, csCfg.steps, 0);
+    }
     s.renderToken = (s.renderToken ?? 0) + 1;
     const prevAutoClear = r.autoClear;
-    // The depth prepass and GTAO run inside this render (updateBefore).
+    // The depth prepass, GTAO, and contact shadows share one `scenePass` via `renderToken`.
     const hidden = hideExcluded(scene);
     try {
       r.autoClear = false;
-      s.quad.render(r);
+      if (aoActive) s.quad.render(r);
+      if (csActive && s.csQuad) s.csQuad.render(r);
     } finally {
       for (const o of hidden) o.visible = true;
       r.autoClear = prevAutoClear;

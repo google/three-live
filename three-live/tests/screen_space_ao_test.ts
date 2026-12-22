@@ -16,10 +16,14 @@
 import * as assert from 'assert';
 import {
   AMBIENT_OCCLUSION_ATTRIBUTES,
+  SCREEN_SPACE_CONTACT_SHADOW_ATTRIBUTES,
   autoAmbientOcclusionRadius,
   isExcludedFromScreenSpaceAO,
   parseAmbientOcclusionMode,
+  parseScreenSpaceContactShadowsMode,
+  resolvePrimaryDirectionalLightViewDir,
   resolveScreenSpaceAOConfig,
+  resolveScreenSpaceContactShadowsConfig,
 } from '../src/ao-config';
 import {installWebGLScreenSpaceAO, webglScreenSpaceAO} from '../src/gtao';
 import {installScreenSpaceAOProvider, screenSpaceAOPlugin} from '../src/gtao-plugin';
@@ -157,6 +161,88 @@ check(parseAmbientOcclusionMode('nonsense') === 'off', 'unknown mode -> off');
       !isExcludedFromScreenSpaceAO({material: {}}) &&
       !isExcludedFromScreenSpaceAO({}),
     'opaque and alpha-tested (opacity 1) foliage still occludes',
+  );
+}
+
+// 7. Screen-space directional contact shadows parsing, config, and primary light selection
+{
+  check(
+    SCREEN_SPACE_CONTACT_SHADOW_ATTRIBUTES.every((a) => AMBIENT_OCCLUSION_ATTRIBUTES.includes(a)),
+    'screen-space-contact-shadows* attributes are owned by screen-space-ao plugin',
+  );
+  check(parseScreenSpaceContactShadowsMode(null) === 'off', 'missing contact-shadows -> off');
+  check(parseScreenSpaceContactShadowsMode('') === 'on', 'bare contact-shadows attr -> on');
+  check(parseScreenSpaceContactShadowsMode('AUTO') === 'auto', 'contact-shadows mode is case-insensitive');
+  check(parseScreenSpaceContactShadowsMode('bogus') === 'off', 'unknown contact-shadows mode -> off');
+
+  const off = resolveScreenSpaceContactShadowsConfig(host({}), {lowPower: false});
+  check(!off.enabled && off.distance === 0.3 && off.intensity === 0.55, 'contact-shadows defaults off, 0.3m, 0.55');
+  const on = resolveScreenSpaceContactShadowsConfig(
+    host({'screen-space-contact-shadows': 'on', 'screen-space-contact-shadow-distance': '0.45m', 'screen-space-contact-shadow-intensity': '2'}),
+    {lowPower: true, quality: 'high'},
+  );
+  check(
+    on.enabled && Math.abs(on.distance - 0.45) < 1e-9 && on.intensity === 1 && on.steps === 12,
+    'on ignores lowPower, accepts meter suffix, clamps intensity to 1, uses 12 steps at high quality',
+  );
+  const clamped = resolveScreenSpaceContactShadowsConfig(
+    host({'screen-space-contact-shadows': 'on', 'screen-space-contact-shadow-distance': '0.001', 'screen-space-contact-shadow-intensity': '0'}),
+    {quality: 'medium'},
+  );
+  check(!clamped.enabled && clamped.distance === 0.05 && clamped.steps === 8, 'intensity=0 disables, distance floors at 0.05m, medium uses 8 steps');
+  check(
+    resolveScreenSpaceContactShadowsConfig(host({'screen-space-contact-shadows': 'auto'}), {lowPower: false, presetQuality: 'medium'}).enabled &&
+      !resolveScreenSpaceContactShadowsConfig(host({'screen-space-contact-shadows': 'auto'}), {lowPower: true}).enabled &&
+      !resolveScreenSpaceContactShadowsConfig(host({'screen-space-contact-shadows': 'auto'}), {lowPower: false, presetQuality: 'off'}).enabled,
+    'auto enables on desktop unless presetQuality is off, and skips low-power/touch',
+  );
+
+  // Brightest visible shadow-casting directional light wins; transforms into view space.
+  const scene = {
+    visible: true,
+    children: [
+      {visible: true, isDirectionalLight: true, castShadow: false, intensity: 10, position: {x: 1, y: 0, z: 0}},
+      {visible: false, isDirectionalLight: true, castShadow: true, intensity: 9, position: {x: 0, y: 0, z: 1}},
+      {visible: true, isDirectionalLight: true, castShadow: true, intensity: 1.5, position: {x: 0, y: 1, z: 0}},
+      {
+        visible: true,
+        isDirectionalLight: true,
+        castShadow: true,
+        intensity: 3.0,
+        matrixWorld: {elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 3, 4, 0, 1]},
+        target: {matrixWorld: {elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]}},
+      },
+    ],
+  };
+  const identityCam = {matrixWorldInverse: {elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]}};
+  const dir = resolvePrimaryDirectionalLightViewDir(scene, identityCam);
+  check(
+    dir !== null && Math.abs(dir[0] - 0.6) < 1e-6 && Math.abs(dir[1] - 0.8) < 1e-6 && Math.abs(dir[2]) < 1e-6,
+    'picks brightest visible shadow-casting directional light direction toward light',
+  );
+  // 90 deg rotation around Y in matrixWorldInverse: world +X -> view -Z.
+  const rotCam = {matrixWorldInverse: {elements: [0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1]}};
+  const rotDir = resolvePrimaryDirectionalLightViewDir(scene, rotCam);
+  check(
+    rotDir !== null && Math.abs(rotDir[0]) < 1e-6 && Math.abs(rotDir[1] - 0.8) < 1e-6 && Math.abs(rotDir[2] + 0.6) < 1e-6,
+    'transforms primary directional light direction by camera matrixWorldInverse',
+  );
+  check(
+    resolvePrimaryDirectionalLightViewDir({visible: true, children: []}, identityCam) === null,
+    'returns null when no shadow-casting directional light is active',
+  );
+  // WebGL provider is a no-op when contact shadows are on without a shadow-casting directional light.
+  const csOnlyViewer = {container: host({'screen-space-contact-shadows': 'on'}), bounds: {radius: 2}};
+  check(
+    webglScreenSpaceAO.render({
+      viewer: csOnlyViewer,
+      renderer: {},
+      scene: {visible: true, children: []},
+      camera: identityCam,
+      width: 8,
+      height: 8,
+    }) === false,
+    'WebGL provider skips when only contact shadows are enabled and no directional sun casts shadows',
   );
 }
 

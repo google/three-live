@@ -57,6 +57,9 @@ console.log('=== Testing Plugin-Owned Observed Attributes & Prototype Properties
     'ambient-occlusion-intensity',
     'ambient-occlusion-radius',
     'ambient-occlusion-quality',
+    'screen-space-contact-shadows',
+    'screen-space-contact-shadow-distance',
+    'screen-space-contact-shadow-intensity',
   ]) {
     assert(
       !core.has(attr),

@@ -3073,8 +3073,8 @@ function reportSizes() {
     // USD writer, KHR_animation_pointer, and MOZ_lightmap) costs ~0.4–0.5 KB gz
     // in bundles that ship every plugin, in exchange for −12 KB gz in
     // three-live-viewer.min.js; it fits in the existing webgpu / full headroom.
-    {name: 'three-live-webgpu.min.js', budgetKb: '446', noMangleBudgetKb: '448', noTerserBudgetKb: '459'},
-    {name: 'three-live.min.js', budgetKb: '497', noMangleBudgetKb: '501', noTerserBudgetKb: '512'},
+    {name: 'three-live-webgpu.min.js', budgetKb: '448', noMangleBudgetKb: '450', noTerserBudgetKb: '461'},
+    {name: 'three-live.min.js', budgetKb: '499', noMangleBudgetKb: '503', noTerserBudgetKb: '514'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
     {name: 'three-live-kit-mechanical.min.js', budgetKb: '20'},
@@ -3109,7 +3109,7 @@ function reportSizes() {
     {name: 'three-live-explode.min.js', budgetKb: '12'},
     {name: 'three-live-measure.min.js', budgetKb: '16'},
     {name: 'three-live-tsl.min.js', budgetKb: '39'},
-    {name: 'three-live-full.min.js', budgetKb: '648', noMangleBudgetKb: '651', noTerserBudgetKb: '670'},
+    {name: 'three-live-full.min.js', budgetKb: '650', noMangleBudgetKb: '653', noTerserBudgetKb: '672'},
     {name: 'three-live-full-webgpu.min.js', budgetKb: '765', noMangleBudgetKb: '770', noTerserBudgetKb: '790'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '405'},
     {name: 'three-live-xr.min.js', budgetKb: '46', noTerserBudgetKb: '48'},
