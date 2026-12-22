@@ -64,10 +64,10 @@ export function computePhotoStageSize({
       ? 224
       : 174;
   const availW = compact
-    ? Math.max(220, Math.floor(vw - 20))
+    ? Math.max(120, Math.floor(vw - 20))
     : Math.max(360, Math.floor(Math.min(vw * 0.92, 1360) - 44));
   const availH = compact
-    ? Math.max(200, Math.floor(vh - chromeH))
+    ? Math.max(80, Math.floor(vh - chromeH))
     : Math.max(240, Math.floor(vh * 0.92 - chromeH));
 
   let stageW = availW;
@@ -76,8 +76,9 @@ export function computePhotoStageSize({
     stageH = availH;
     stageW = stageH * aspect;
   }
-  const finalW = Math.max(160, Math.round(stageW));
-  const finalH = Math.max(160, Math.round(stageH));
+  const minStage = compact ? 80 : 160;
+  const finalW = Math.max(minStage, Math.min(availW, Math.round(stageW)));
+  const finalH = Math.max(minStage, Math.min(availH, Math.round(stageH)));
   const modalW = compact
     ? Math.round(vw)
     : Math.max(540, Math.min(Math.floor(vw * 0.92), finalW + 44));
@@ -409,15 +410,15 @@ export function resolvePhotorealCapability({
 
   // 2) Dedicated Photo Image AI key or compatible Direct API key (works even
   //    while the Edit pane stays connected to Local Bridge or Anthropic).
+  //    An unkeyed `photoProvider` chip never masks a configured Direct key.
   if (mode !== 'offline') {
-    const effProv =
-      pProv === 'gemini' || pProv === 'openai'
-        ? pProv
-        : dProv === 'gemini' || dProv === 'openai'
-          ? dProv
-          : '';
-    const effKey = pKey || (effProv && effProv === dProv ? dKey : '');
-    if ((effProv === 'gemini' || effProv === 'openai') && effKey.length > 0) {
+    if (pKey.length > 0) {
+      const effProv =
+        pProv === 'gemini' || pProv === 'openai'
+          ? pProv
+          : dProv === 'gemini' || dProv === 'openai'
+            ? dProv
+            : 'gemini';
       const model =
         pImgModel ||
         (effProv === dProv ? dImgModel : '') ||
@@ -428,6 +429,21 @@ export function resolvePhotorealCapability({
         state: 'ready',
         reason: '',
         provider: effProv,
+        model,
+        backendLabel: `${provName} · ${model}`,
+      };
+    }
+    if ((dProv === 'gemini' || dProv === 'openai') && dKey.length > 0) {
+      const model =
+        ((!pProv || pProv === dProv) ? pImgModel : '') ||
+        dImgModel ||
+        DEFAULT_IMAGE_MODELS[dProv];
+      const provName = dProv === 'gemini' ? 'Gemini' : 'OpenAI';
+      return {
+        canPhotoreal: true,
+        state: 'ready',
+        reason: '',
+        provider: dProv,
         model,
         backendLabel: `${provName} · ${model}`,
       };

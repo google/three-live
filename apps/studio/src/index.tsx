@@ -197,7 +197,7 @@ export default function StudioApp() {
   const [directModel, setDirectModel] = useState('gemini-2.5-flash');
   const [directImageModel, setDirectImageModel] = useState('');
   const [directApiKey, setDirectApiKey] = useState('');
-  const [photoProvider, setPhotoProvider] = useState('gemini');
+  const [photoProvider, setPhotoProvider] = useState('');
   const [photoImageModel, setPhotoImageModel] = useState('');
   const [photoApiKey, setPhotoApiKey] = useState('');
   const [photoSettingsOpen, setPhotoSettingsOpen] = useState(false);
@@ -275,6 +275,7 @@ export default function StudioApp() {
   const photoActiveVariant = photoHasReal && photoViewMode !== '3d' ? 'photoreal' : '3d';
   const photoDimsLabel = photoWidth > 0 && photoHeight > 0 ? photoWidth + ' × ' + photoHeight + ' · PNG' : '2× PNG';
   const photoFullScreen = !isWide || photoCompact;
+  const effectivePhotoProviderUi = photoProvider || (directProvider === 'openai' ? 'openai' : 'gemini');
 
   const renderDrawer = (isMobile) => (
     <VStack style={{flex: 1, minHeight: 0, width: '100%', boxSizing: 'border-box'}}>
@@ -2088,13 +2089,13 @@ export default function StudioApp() {
                   <HStack style={{gap: '4px', flexWrap: 'wrap'}}>
                     <Button
                       className="studio-btn"
-                      style={photoProvider === 'gemini' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                      style={effectivePhotoProviderUi === 'gemini' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
                       onClick={() => Aether.host('studio.selectPhotoProvider', {provider: 'gemini'})}>
                       Gemini
                     </Button>
                     <Button
                       className="studio-btn"
-                      style={photoProvider === 'openai' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                      style={effectivePhotoProviderUi === 'openai' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
                       onClick={() => Aether.host('studio.selectPhotoProvider', {provider: 'openai'})}>
                       OpenAI
                     </Button>
@@ -2102,7 +2103,7 @@ export default function StudioApp() {
                   <Input
                     className="studio-input"
                     placeholder={
-                      photoProvider === 'openai'
+                      effectivePhotoProviderUi === 'openai'
                         ? 'Image model (default: gpt-image-1)'
                         : 'Image model (default: gemini-2.5-flash-image)'
                     }

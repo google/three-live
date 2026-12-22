@@ -621,3 +621,137 @@ test('Web, Android, and iOS host implementations maintain Photo Preview + separa
   const openWebMatch = webSrc.match(/'studio\.openPhotoAiSettings':[\s\S]{0,400}/);
   assert.ok(openWebMatch && !/write\('backendMode',\s*'direct'\)/.test(openWebMatch[0]), 'web.ts openPhotoAiSettings must not mutate backendMode');
 });
+
+test('web.ts Direct OpenAI Photoreal works with default/unkeyed photoProvider, isolates custom directEndpoint, and fits landscape phones', async () => {
+  const TINY_PNG_B64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const TINY_PNG_BUF = Buffer.from(TINY_PNG_B64, 'base64');
+  const seenRequests = [];
+  const prevImage = globalThis.Image;
+  const prevFileReader = globalThis.FileReader;
+  let h = null;
+  try {
+    globalThis.Image = class MockImage {
+      constructor() {
+        this.naturalWidth = 1688;
+        this.naturalHeight = 780;
+        this.width = 1688;
+        this.height = 780;
+      }
+      set src(_v) {
+        queueMicrotask(() => this.onload && this.onload());
+      }
+    };
+    globalThis.FileReader = class MockFileReader {
+      readAsDataURL() {
+        this.result = 'data:image/png;base64,' + TINY_PNG_B64;
+        queueMicrotask(() => this.onload && this.onload());
+      }
+    };
+    h = await createWebHostHarness({
+      fetchWrapper: async (url, init, realFetch) => {
+        const urlStr = String(url);
+        if (urlStr.includes('generativelanguage.googleapis.com')) {
+          seenRequests.push({url: urlStr, headers: init?.headers || {}});
+          return new Response(
+            JSON.stringify({
+              candidates: [{content: {parts: [{inlineData: {mimeType: 'image/png', data: TINY_PNG_B64}}]}}],
+            }),
+            {status: 200, headers: {'Content-Type': 'application/json'}},
+          );
+        }
+        if (urlStr.includes('api.openai.com/v1/images/edits')) {
+          seenRequests.push({url: urlStr, headers: init?.headers || {}});
+          return new Response(JSON.stringify({data: [{b64_json: TINY_PNG_B64}]}), {
+            status: 200,
+            headers: {'Content-Type': 'application/json'},
+          });
+        }
+        if (urlStr.includes('custom-llm.example')) {
+          seenRequests.push({url: urlStr, headers: init?.headers || {}});
+          return new Response('should never send photoApiKey to custom-llm.example', {status: 500});
+        }
+        if (urlStr === 'mock://capture.png') {
+          return new Response(TINY_PNG_BUF, {status: 200, headers: {'Content-Type': 'image/png'}});
+        }
+        return realFetch(url, init);
+      },
+    });
+    const origCreateElement = globalThis.document.createElement;
+    globalThis.document.createElement = (tag) => {
+      if (tag === 'canvas') {
+        return {
+          width: 0,
+          height: 0,
+          getContext: () => ({drawImage() {}}),
+          toDataURL: () => 'data:image/png;base64,' + TINY_PNG_B64,
+        };
+      }
+      return origCreateElement(tag);
+    };
+    // Set landscape phone viewport 844x390
+    globalThis.window.innerWidth = 844;
+    globalThis.window.innerHeight = 390;
+
+    // 1) Direct OpenAI works even when photoProvider is '' or legacy 'gemini' with empty photoApiKey
+    h.state.set('backendMode', 'direct');
+    h.state.set('directProvider', 'openai');
+    h.state.set('directApiKey', 'sk-direct-openai');
+    h.state.set('photoProvider', 'gemini');
+    h.state.set('photoApiKey', '');
+    h.hosts['studio.setBackendMode'].run({args: {mode: 'direct'}});
+    assert.equal(h.state.get('photoCanPhotoreal'), true);
+    assert.equal(h.state.get('photoBackendLabel'), 'OpenAI · gpt-image-1');
+
+    // Seed captured 3D photo via studio.onPhotoCaptured
+    await h.hosts['studio.onPhotoCaptured'].run({args: {filePath: 'mock://capture.png'}});
+    assert.match(String(h.state.get('photo3dDataUrl')), /^data:image\/png;base64,/);
+
+    // Verify landscape phone with AI controls active never overflows (390 - 228 = 162)
+    const stageH = parseInt(String(h.state.get('photoStageH')), 10);
+    assert.equal(h.state.get('photoCompact'), true);
+    assert.ok(stageH <= 162, `expected landscape phone stageH <= 162, got ${stageH}`);
+
+    // Render with reused Direct OpenAI key -> hits api.openai.com with sk-direct-openai
+    await h.hosts['studio.photorealRender'].run({args: {prompt: 'test scene'}});
+    assert.equal(seenRequests.length, 1);
+    assert.equal(seenRequests[0].url, 'https://api.openai.com/v1/images/edits');
+    assert.equal(seenRequests[0].headers.Authorization, 'Bearer sk-direct-openai');
+
+    // 2) Edit uses openai-compatible with custom directEndpoint + dedicated Gemini photoApiKey
+    //    MUST NOT send x-goog-api-key to custom-llm.example!
+    seenRequests.length = 0;
+    h.state.set('directProvider', 'openai-compatible');
+    h.state.set('directEndpoint', 'https://custom-llm.example/v1/chat/completions');
+    h.state.set('directApiKey', 'sk-custom-edit');
+    h.hosts['studio.selectPhotoProvider'].run({args: {provider: 'gemini'}});
+    h.state.set('photoApiKey', 'AIza-photo-secret');
+    h.hosts['studio.savePhotoAiSettings'].run({});
+    assert.equal(h.state.get('photoCanPhotoreal'), true);
+    assert.equal(h.state.get('photoBackendLabel'), 'Gemini · gemini-2.5-flash-image');
+
+    await h.hosts['studio.photorealRender'].run({args: {prompt: 'test scene'}});
+    assert.equal(seenRequests.length, 1);
+    assert.equal(
+      seenRequests[0].url,
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent',
+    );
+    assert.equal(seenRequests[0].headers['x-goog-api-key'], 'AIza-photo-secret');
+
+    // 3) Same custom directEndpoint + dedicated OpenAI photoApiKey -> hits api.openai.com, NEVER custom-llm.example
+    seenRequests.length = 0;
+    h.hosts['studio.selectPhotoProvider'].run({args: {provider: 'openai'}});
+    h.state.set('photoApiKey', 'sk-photo-secret');
+    h.hosts['studio.savePhotoAiSettings'].run({});
+    await h.hosts['studio.photorealRender'].run({args: {prompt: 'test scene'}});
+    assert.equal(seenRequests.length, 1);
+    assert.equal(seenRequests[0].url, 'https://api.openai.com/v1/images/edits');
+    assert.equal(seenRequests[0].headers.Authorization, 'Bearer sk-photo-secret');
+  } finally {
+    if (prevImage === undefined) delete globalThis.Image;
+    else globalThis.Image = prevImage;
+    if (prevFileReader === undefined) delete globalThis.FileReader;
+    else globalThis.FileReader = prevFileReader;
+    if (h) h.cleanup();
+  }
+});

@@ -150,6 +150,31 @@ test('resolvePhotorealCapability decouples Edit pane backend from Photo Image AI
   assert.equal(oai.provider, 'openai');
   assert.equal(oai.backendLabel, 'OpenAI · gpt-image-1');
 
+  // Unkeyed / default photoProvider ('gemini' or '') must NEVER mask Direct OpenAI reuse
+  const oaiWithUnkeyedGemChip = resolvePhotorealCapability({
+    backendMode: 'direct',
+    directProvider: 'openai',
+    directApiKey: 'sk-test-key',
+    photoProvider: 'gemini',
+    photoApiKey: '',
+  });
+  assert.equal(oaiWithUnkeyedGemChip.canPhotoreal, true);
+  assert.equal(oaiWithUnkeyedGemChip.state, 'ready');
+  assert.equal(oaiWithUnkeyedGemChip.provider, 'openai');
+  assert.equal(oaiWithUnkeyedGemChip.backendLabel, 'OpenAI · gpt-image-1');
+
+  // Explicit dedicated Gemini key overrides Direct OpenAI when photoApiKey is populated
+  const dedicatedGemOverOai = resolvePhotorealCapability({
+    backendMode: 'direct',
+    directProvider: 'openai',
+    directApiKey: 'sk-edit-key',
+    photoProvider: 'gemini',
+    photoApiKey: 'AIza-photo-only',
+  });
+  assert.equal(dedicatedGemOverOai.canPhotoreal, true);
+  assert.equal(dedicatedGemOverOai.provider, 'gemini');
+  assert.equal(dedicatedGemOverOai.backendLabel, 'Gemini · gemini-2.5-flash-image');
+
   // State A: bridge advertising photoreal capability with display label
   const bridgeReady = resolvePhotorealCapability({
     backendMode: 'bridge',
@@ -282,7 +307,32 @@ test('computePhotoStageSize preserves captured aspect ratio on desktop and goes 
     hasAiControls: false,
   });
   assert.equal(land.compact, true);
-  assert.ok(land.height <= 390 - 150);
+  assert.ok(land.height <= 390 - 176, `expected unclipped landscape height <= 214, got ${land.height}`);
+
+  // Landscape phone 844x390 and 667x375 WITH hasAiControls=true (chromeH=228): must not clamp to 200px & clip
+  const landAi = computePhotoStageSize({
+    viewportWidth: 844,
+    viewportHeight: 390,
+    photoWidth: 1688,
+    photoHeight: 780,
+    hasAiControls: true,
+  });
+  assert.equal(landAi.compact, true);
+  assert.ok(landAi.height <= 390 - 228, `expected landscape+AI height <= 162, got ${landAi.height}`);
+  assert.ok(
+    Math.abs(landAi.width / landAi.height - 1688 / 780) < 0.03,
+    `expected preserved landscape aspect, got ${landAi.width}x${landAi.height}`,
+  );
+
+  const landSeAi = computePhotoStageSize({
+    viewportWidth: 667,
+    viewportHeight: 375,
+    photoWidth: 1334,
+    photoHeight: 750,
+    hasAiControls: true,
+  });
+  assert.equal(landSeAi.compact, true);
+  assert.ok(landSeAi.height <= 375 - 228, `expected small landscape+AI height <= 147, got ${landSeAi.height}`);
 });
 
 test('formatTime12h, formatSolarDateHuman, computeSolarPosition, and formatPhotoFilename behave deterministically', () => {
@@ -351,6 +401,17 @@ test('Web, Android, and iOS Studio hosts all keep backendMode intact on openPhot
       openBlock[0],
       /backendMode.*direct/,
       `${name} studio.openPhotoAiSettings must NOT overwrite backendMode to direct`,
+    );
+    assert.match(src, /allowDirectEndpoint/, `${name} must gate directEndpoint behind allowDirectEndpoint`);
+    assert.doesNotMatch(
+      src,
+      /loadPref\('photoProvider',\s*'gemini'\)|getString\("photoProvider",\s*"gemini"\)|prefString\("photoProvider",\s*"gemini"\)/,
+      `${name} must default photoProvider to "" (auto-inherit), not "gemini"`,
+    );
+    assert.doesNotMatch(
+      src,
+      /max\(200(?:\.0)?,\s*floor\(vh\s*-\s*chromeH\)\)|Math\.max\(200,\s*Math\.floor\(vh\s*-\s*chromeH\)\)/,
+      `${name} must not clamp compact availH to 200px (clips landscape phones with AI controls)`,
     );
   }
   assert.doesNotMatch(

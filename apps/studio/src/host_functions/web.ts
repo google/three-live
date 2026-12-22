@@ -1016,19 +1016,27 @@ function normalizePhotoProvider(raw) {
 
 function getPhotoDirectConfig(providerOverride) {
   const direct = getDirectConfig();
-  const explicitProv = normalizePhotoProvider(providerOverride || read('photoProvider', ''));
-  const provider =
-    explicitProv ||
-    (direct.provider === 'gemini' || direct.provider === 'openai' ? direct.provider : 'gemini');
+  const savedPhotoProv = normalizePhotoProvider(read('photoProvider', ''));
   const dedicatedKey = String(read('photoApiKey', '')).trim();
-  const apiKey = dedicatedKey || (direct.provider === provider ? direct.apiKey : '');
+  const provider =
+    normalizePhotoProvider(providerOverride) ||
+    (dedicatedKey
+      ? savedPhotoProv ||
+        (direct.provider === 'gemini' || direct.provider === 'openai' ? direct.provider : 'gemini')
+      : direct.provider === 'gemini' || direct.provider === 'openai'
+        ? direct.provider
+        : savedPhotoProv || 'gemini');
+  const usingDedicatedKey = dedicatedKey.length > 0 && (!savedPhotoProv || savedPhotoProv === provider);
+  const apiKey = usingDedicatedKey ? dedicatedKey : direct.provider === provider ? direct.apiKey : '';
   const dedicatedModel = String(read('photoImageModel', '')).trim();
+  const applyDedicatedModel = !savedPhotoProv || savedPhotoProv === provider;
   const imageModel =
-    dedicatedModel ||
+    (applyDedicatedModel ? dedicatedModel : '') ||
     (direct.provider === provider ? direct.imageModel : '') ||
     DEFAULT_IMAGE_MODELS[provider] ||
     '';
-  return {provider, apiKey, imageModel};
+  const allowDirectEndpoint = !usingDedicatedKey && direct.provider === provider;
+  return {provider, apiKey, imageModel, usingDedicatedKey, allowDirectEndpoint};
 }
 
 function computePhotoStageLayout(photoWidth, photoHeight, hasAiControls) {
@@ -1046,10 +1054,10 @@ function computePhotoStageLayout(photoWidth, photoHeight, hasAiControls) {
   const aspect = Math.max(0.25, Math.min(4.0, pw / ph));
   const chromeH = compact ? (hasAiControls ? 228 : 176) : hasAiControls ? 224 : 174;
   const availW = compact
-    ? Math.max(220, Math.floor(vw - 20))
+    ? Math.max(120, Math.floor(vw - 20))
     : Math.max(360, Math.floor(Math.min(vw * 0.92, 1360) - 44));
   const availH = compact
-    ? Math.max(200, Math.floor(vh - chromeH))
+    ? Math.max(80, Math.floor(vh - chromeH))
     : Math.max(240, Math.floor(vh * 0.92 - chromeH));
   let stageW = availW;
   let stageH = stageW / aspect;
@@ -1057,8 +1065,9 @@ function computePhotoStageLayout(photoWidth, photoHeight, hasAiControls) {
     stageH = availH;
     stageW = stageH * aspect;
   }
-  const finalW = Math.max(160, Math.round(stageW));
-  const finalH = Math.max(160, Math.round(stageH));
+  const minStage = compact ? 80 : 160;
+  const finalW = Math.max(minStage, Math.min(availW, Math.round(stageW)));
+  const finalH = Math.max(minStage, Math.min(availH, Math.round(stageH)));
   const modalW = compact
     ? Math.round(vw)
     : Math.max(540, Math.min(Math.floor(vw * 0.92), finalW + 44));
@@ -1105,10 +1114,9 @@ function resolvePhotoCapability() {
   }
 
   if (mode !== 'offline') {
-    const effProv =
-      pProv || (direct.provider === 'gemini' || direct.provider === 'openai' ? direct.provider : '');
-    const effKey = pKey || (effProv && effProv === direct.provider ? direct.apiKey : '');
-    if ((effProv === 'gemini' || effProv === 'openai') && effKey.length > 0) {
+    if (pKey.length > 0) {
+      const effProv =
+        pProv || (direct.provider === 'gemini' || direct.provider === 'openai' ? direct.provider : 'gemini');
       const model =
         pImgModel ||
         (effProv === direct.provider ? direct.imageModel : '') ||
@@ -1119,6 +1127,21 @@ function resolvePhotoCapability() {
         state: 'ready',
         reason: '',
         provider: effProv,
+        model,
+        backendLabel: provName + ' · ' + model,
+      };
+    }
+    if ((direct.provider === 'gemini' || direct.provider === 'openai') && direct.apiKey.length > 0) {
+      const model =
+        (!pProv || pProv === direct.provider ? pImgModel : '') ||
+        direct.imageModel ||
+        DEFAULT_IMAGE_MODELS[direct.provider];
+      const provName = direct.provider === 'gemini' ? 'Gemini' : 'OpenAI';
+      return {
+        canPhotoreal: true,
+        state: 'ready',
+        reason: '',
+        provider: direct.provider,
         model,
         backendLabel: provName + ' · ' + model,
       };
@@ -2497,7 +2520,7 @@ export default {
         write('directModel', loadPref('directModel', 'gemini-2.5-flash'));
         write('directImageModel', loadPref('directImageModel', ''));
         write('directApiKey', loadPref('directApiKey', ''));
-        write('photoProvider', normalizePhotoProvider(loadPref('photoProvider', 'gemini')) || 'gemini');
+        write('photoProvider', normalizePhotoProvider(loadPref('photoProvider', '')));
         write('photoImageModel', loadPref('photoImageModel', ''));
         write('photoApiKey', loadPref('photoApiKey', ''));
         write('editSpeedMode', loadPref('editSpeedMode', 'auto'));
@@ -2881,9 +2904,12 @@ export default {
 
   'studio.savePhotoAiSettings': {
     run: () => {
-      const provider = normalizePhotoProvider(read('photoProvider', 'gemini')) || 'gemini';
-      const model = String(read('photoImageModel', '')).trim();
       const key = String(read('photoApiKey', '')).trim();
+      const model = String(read('photoImageModel', '')).trim();
+      const directProv = normalizeDirectProvider(read('directProvider', 'gemini'));
+      const rawProv = normalizePhotoProvider(read('photoProvider', ''));
+      const provider = key ? rawProv || (directProv === 'openai' ? 'openai' : 'gemini') : '';
+      write('photoProvider', provider);
       savePref('photoProvider', provider);
       savePref('photoImageModel', model);
       savePref('photoApiKey', key);
@@ -4398,7 +4424,7 @@ async function applyCapturedPhotoBlob(blob, gen, fovDegOverride, visibleNames) {
 
 function resolveGeminiImageEndpoint(cfg) {
   const model = String(cfg.imageModel || DEFAULT_IMAGE_MODELS.gemini).trim();
-  const custom = String(read('directEndpoint', '') || '').trim();
+  const custom = cfg && cfg.allowDirectEndpoint ? String(read('directEndpoint', '') || '').trim() : '';
   if (custom && /:generateContent(?:\?|$)/i.test(custom)) return custom;
   if (custom) {
     try {
@@ -4411,8 +4437,8 @@ function resolveGeminiImageEndpoint(cfg) {
   return 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
 }
 
-function resolveOpenAiImageEditEndpoint() {
-  const custom = String(read('directEndpoint', '') || '').trim();
+function resolveOpenAiImageEditEndpoint(cfg) {
+  const custom = cfg && cfg.allowDirectEndpoint ? String(read('directEndpoint', '') || '').trim() : '';
   if (custom && /\/images\/edits(?:\?|$)/i.test(custom)) return custom;
   if (custom) {
     try {
@@ -4477,7 +4503,7 @@ async function callDirectGeminiPhotoreal(cfg, uploadB64, fullPrompt) {
 
 async function callDirectOpenAiPhotoreal(cfg, uploadB64, fullPrompt) {
   if (!cfg.apiKey) throw new Error('OpenAI API key required');
-  const url = resolveOpenAiImageEditEndpoint();
+  const url = resolveOpenAiImageEditEndpoint(cfg);
   if (!isAllowedDirectEndpoint(url)) throw new Error('Endpoint must be https:// or http://localhost');
   const model = String(cfg.imageModel || DEFAULT_IMAGE_MODELS.openai).trim();
   const form = new FormData();

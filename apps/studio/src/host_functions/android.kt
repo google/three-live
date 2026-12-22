@@ -276,8 +276,8 @@ object AppHostFunctions {
         )
         it.setState("directImageModel", prefs.getString("directImageModel", "") ?: "")
         it.setState("directApiKey", prefs.getString("directApiKey", "") ?: "")
-        val savedPhotoProv = normalizePhotoProvider(prefs.getString("photoProvider", "gemini") ?: "gemini")
-        it.setState("photoProvider", savedPhotoProv.ifEmpty { "gemini" })
+        val savedPhotoProv = normalizePhotoProvider(prefs.getString("photoProvider", "") ?: "")
+        it.setState("photoProvider", savedPhotoProv)
         it.setState("photoImageModel", prefs.getString("photoImageModel", "") ?: "")
         it.setState("photoApiKey", prefs.getString("photoApiKey", "") ?: "")
         it.setState("editSpeedMode", prefs.getString("editSpeedMode", "auto") ?: "auto")
@@ -420,9 +420,11 @@ object AppHostFunctions {
 
     HostFunctionRegistry.register("studio.savePhotoAiSettings") { call ->
       val store = call.stateStore ?: return@register null
-      val provider = normalizePhotoProvider(readStr(store, "photoProvider", "gemini")).ifEmpty { "gemini" }
-      val model = readStr(store, "photoImageModel", "").trim()
       val key = readStr(store, "photoApiKey", "").trim()
+      val model = readStr(store, "photoImageModel", "").trim()
+      val directProv = normalizeProvider(readStr(store, "directProvider", "gemini"))
+      val rawProv = normalizePhotoProvider(readStr(store, "photoProvider", ""))
+      val provider = if (key.isNotEmpty()) rawProv.ifEmpty { if (directProv == "openai") "openai" else "gemini" } else ""
       prefs
         .edit()
         .putString("photoProvider", provider)
@@ -1566,19 +1568,32 @@ object AppHostFunctions {
     return if (s == "gemini" || s == "openai") s else ""
   }
 
-  private fun resolvePhotoDirectCredentials(store: StateStore, provider: String): Pair<String, String> {
+  private data class PhotoDirectCredentials(
+    val apiKey: String,
+    val imageModel: String,
+    val allowDirectEndpoint: Boolean,
+  )
+
+  private fun resolvePhotoDirectCredentials(store: StateStore, provider: String): PhotoDirectCredentials {
     val dProv = normalizeProvider(readStr(store, "directProvider", "gemini"))
     val dKey = readStr(store, "directApiKey", "").trim()
     val dImgModel = readStr(store, "directImageModel", "").trim()
+    val pProv = normalizePhotoProvider(readStr(store, "photoProvider", ""))
     val pKey = readStr(store, "photoApiKey", "").trim()
     val pImgModel = readStr(store, "photoImageModel", "").trim()
-    val effKey = pKey.ifEmpty { if (dProv == provider) dKey else "" }
+    val usingDedicatedKey = pKey.isNotEmpty() && (pProv.isEmpty() || pProv == provider)
+    val effKey = if (usingDedicatedKey) pKey else if (dProv == provider) dKey else ""
     val defaultModel = if (provider == "openai") DEFAULT_OPENAI_IMAGE_MODEL else DEFAULT_GEMINI_IMAGE_MODEL
+    val applyDedicatedModel = pProv.isEmpty() || pProv == provider
     val effModel =
-      pImgModel.ifEmpty {
+      (if (applyDedicatedModel) pImgModel else "").ifEmpty {
         if (dProv == provider && dImgModel.isNotEmpty()) dImgModel else defaultModel
       }
-    return Pair(effKey, effModel)
+    return PhotoDirectCredentials(
+      apiKey = effKey,
+      imageModel = effModel,
+      allowDirectEndpoint = !usingDedicatedKey && dProv == provider,
+    )
   }
 
   private fun syncPhotoStageLayout(store: StateStore, photoWidth: Int, photoHeight: Int) {
@@ -1592,16 +1607,17 @@ object AppHostFunctions {
     val aspect = max(0.25, min(4.0, pw / ph))
     val hasAi = readBool(store, "photoCanPhotoreal", false)
     val chromeH = if (compact) (if (hasAi) 228.0 else 176.0) else (if (hasAi) 224.0 else 174.0)
-    val availW = if (compact) max(220.0, floor(vw - 20.0)) else max(360.0, floor(min(vw * 0.92, 1360.0) - 44.0))
-    val availH = if (compact) max(200.0, floor(vh - chromeH)) else max(240.0, floor(vh * 0.92 - chromeH))
+    val availW = if (compact) max(120.0, floor(vw - 20.0)) else max(360.0, floor(min(vw * 0.92, 1360.0) - 44.0))
+    val availH = if (compact) max(80.0, floor(vh - chromeH)) else max(240.0, floor(vh * 0.92 - chromeH))
     var stageW = availW
     var stageH = stageW / aspect
     if (stageH > availH) {
       stageH = availH
       stageW = stageH * aspect
     }
-    val finalW = max(160, stageW.roundToInt())
-    val finalH = max(160, stageH.roundToInt())
+    val minStage = if (compact) 80 else 160
+    val finalW = max(minStage, min(availW.toInt(), stageW.roundToInt()))
+    val finalH = max(minStage, min(availH.toInt(), stageH.roundToInt()))
     val modalW = if (compact) vw.roundToInt() else max(540, min(floor(vw * 0.92).toInt(), finalW + 44))
     store.setState("photoStageW", "${finalW}px")
     store.setState("photoStageH", "${finalH}px")
@@ -1635,10 +1651,9 @@ object AppHostFunctions {
     }
 
     if (mode != "offline") {
-      val effProv =
-        pProv.ifEmpty { if (dProv == "gemini" || dProv == "openai") dProv else "" }
-      val effKey = pKey.ifEmpty { if (effProv == dProv) dKey else "" }
-      if ((effProv == "gemini" || effProv == "openai") && effKey.isNotEmpty()) {
+      if (pKey.isNotEmpty()) {
+        val effProv =
+          pProv.ifEmpty { if (dProv == "gemini" || dProv == "openai") dProv else "gemini" }
         val defaultModel = if (effProv == "openai") DEFAULT_OPENAI_IMAGE_MODEL else DEFAULT_GEMINI_IMAGE_MODEL
         val model =
           pImgModel.ifEmpty {
@@ -1650,6 +1665,22 @@ object AppHostFunctions {
           state = "ready",
           reason = "",
           provider = effProv,
+          model = model,
+          backendLabel = "$provName · $model",
+        )
+      }
+      if ((dProv == "gemini" || dProv == "openai") && dKey.isNotEmpty()) {
+        val defaultModel = if (dProv == "openai") DEFAULT_OPENAI_IMAGE_MODEL else DEFAULT_GEMINI_IMAGE_MODEL
+        val model =
+          (if (pProv.isEmpty() || pProv == dProv) pImgModel else "").ifEmpty {
+            dImgModel.ifEmpty { defaultModel }
+          }
+        val provName = if (dProv == "openai") "OpenAI" else "Gemini"
+        return PhotoCapability(
+          canPhotoreal = true,
+          state = "ready",
+          reason = "",
+          provider = dProv,
           model = model,
           backendLabel = "$provName · $model",
         )
@@ -3399,9 +3430,9 @@ object AppHostFunctions {
     return out.toByteArray()
   }
 
-  private fun resolveGeminiImageEndpoint(store: StateStore, modelOverride: String = ""): String {
-    val model = modelOverride.ifEmpty { resolvePhotoDirectCredentials(store, "gemini").second }
-    val custom = readStr(store, "directEndpoint", "").trim()
+  private fun resolveGeminiImageEndpoint(store: StateStore, creds: PhotoDirectCredentials): String {
+    val model = creds.imageModel
+    val custom = if (creds.allowDirectEndpoint) readStr(store, "directEndpoint", "").trim() else ""
     if (custom.contains(":generateContent", ignoreCase = true)) return custom
     if (custom.isNotEmpty()) {
       val origin = runCatching {
@@ -3416,8 +3447,8 @@ object AppHostFunctions {
     return "https://generativelanguage.googleapis.com/v1beta/models/${URLEncoder.encode(model, "UTF-8")}:generateContent"
   }
 
-  private fun resolveOpenAiImageEditEndpoint(store: StateStore): String {
-    val custom = readStr(store, "directEndpoint", "").trim()
+  private fun resolveOpenAiImageEditEndpoint(store: StateStore, creds: PhotoDirectCredentials): String {
+    val custom = if (creds.allowDirectEndpoint) readStr(store, "directEndpoint", "").trim() else ""
     if (custom.contains("/images/edits", ignoreCase = true)) return custom
     if (custom.isNotEmpty()) {
       val origin = runCatching {
@@ -3431,9 +3462,10 @@ object AppHostFunctions {
   }
 
   private fun callDirectGeminiPhotoreal(store: StateStore, uploadB64: String, fullPrompt: String): ByteArray {
-    val (key, model) = resolvePhotoDirectCredentials(store, "gemini")
+    val creds = resolvePhotoDirectCredentials(store, "gemini")
+    val key = creds.apiKey
     if (key.isEmpty()) error("Gemini API key required")
-    val url = resolveGeminiImageEndpoint(store, model)
+    val url = resolveGeminiImageEndpoint(store, creds)
     if (!isAllowedDirectEndpoint(url)) error("Endpoint must be https:// or http://localhost")
     val parts =
       JSONArray()
@@ -3466,9 +3498,11 @@ object AppHostFunctions {
   }
 
   private fun callDirectOpenAiPhotoreal(store: StateStore, uploadB64: String, fullPrompt: String): ByteArray {
-    val (key, model) = resolvePhotoDirectCredentials(store, "openai")
+    val creds = resolvePhotoDirectCredentials(store, "openai")
+    val key = creds.apiKey
+    val model = creds.imageModel
     if (key.isEmpty()) error("OpenAI API key required")
-    val url = resolveOpenAiImageEditEndpoint(store)
+    val url = resolveOpenAiImageEditEndpoint(store, creds)
     if (!isAllowedDirectEndpoint(url)) error("Endpoint must be https:// or http://localhost")
     val boundary = "----ThreeLivePhoto${System.currentTimeMillis()}"
     val imageBytes = Base64.decode(uploadB64, Base64.DEFAULT)

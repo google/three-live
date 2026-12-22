@@ -269,7 +269,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       let savedModel = prefString("directModel", "gemini-2.5-flash")
       let savedImageModel = prefString("directImageModel", "")
       let savedKey = readApiKey()
-      let savedPhotoProvider = normalizePhotoProvider(prefString("photoProvider", "gemini"))
+      let savedPhotoProvider = normalizePhotoProvider(prefString("photoProvider", ""))
       let savedPhotoImageModel = prefString("photoImageModel", "")
       let savedPhotoApiKey = readPhotoApiKey()
       let savedSpeed = prefString("editSpeedMode", "auto")
@@ -291,7 +291,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "directModel", value: savedModel)
         s.setState(key: "directImageModel", value: savedImageModel)
         s.setState(key: "directApiKey", value: savedKey)
-        s.setState(key: "photoProvider", value: savedPhotoProvider.isEmpty ? "gemini" : savedPhotoProvider)
+        s.setState(key: "photoProvider", value: savedPhotoProvider)
         s.setState(key: "photoImageModel", value: savedPhotoImageModel)
         s.setState(key: "photoApiKey", value: savedPhotoApiKey)
         s.setState(key: "editSpeedMode", value: savedSpeed)
@@ -441,10 +441,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
     reg.register("studio.savePhotoAiSettings") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
-      let norm = normalizePhotoProvider(readStr(rawStore, "photoProvider", "gemini"))
-      let provider = norm.isEmpty ? "gemini" : norm
-      let model = readStr(rawStore, "photoImageModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
       let key = readStr(rawStore, "photoApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let model = readStr(rawStore, "photoImageModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let directProv = normalizeProvider(readStr(rawStore, "directProvider", "gemini"))
+      let rawProv = normalizePhotoProvider(readStr(rawStore, "photoProvider", ""))
+      let provider = key.isEmpty ? "" : (rawProv.isEmpty ? (directProv == "openai" ? "openai" : "gemini") : rawProv)
       defaults.set(provider, forKey: "photoProvider")
       defaults.set(model, forKey: "photoImageModel")
       savePhotoApiKey(key)
@@ -1794,16 +1795,19 @@ private final class StudioHostRuntime: @unchecked Sendable {
     return ""
   }
 
-  private func resolvePhotoDirectCredentials(_ store: StateStore, provider: String) -> (apiKey: String, imageModel: String) {
+  private func resolvePhotoDirectCredentials(_ store: StateStore, provider: String) -> (apiKey: String, imageModel: String, allowDirectEndpoint: Bool) {
     let dProv = normalizeProvider(readStr(store, "directProvider", "gemini"))
     let dKey = readStr(store, "directApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
     let dImgModel = readStr(store, "directImageModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let pProv = normalizePhotoProvider(readStr(store, "photoProvider", ""))
     let pKey = readStr(store, "photoApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
     let pImgModel = readStr(store, "photoImageModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let effKey = !pKey.isEmpty ? pKey : (dProv == provider ? dKey : "")
+    let usingDedicatedKey = !pKey.isEmpty && (pProv.isEmpty || pProv == provider)
+    let effKey = usingDedicatedKey ? pKey : (dProv == provider ? dKey : "")
     let defaultModel = provider == "openai" ? defaultOpenAiImageModel : defaultGeminiImageModel
-    let effModel = !pImgModel.isEmpty ? pImgModel : (dProv == provider && !dImgModel.isEmpty ? dImgModel : defaultModel)
-    return (effKey, effModel)
+    let applyDedicatedModel = pProv.isEmpty || pProv == provider
+    let effModel = (applyDedicatedModel && !pImgModel.isEmpty) ? pImgModel : (dProv == provider && !dImgModel.isEmpty ? dImgModel : defaultModel)
+    return (effKey, effModel, !usingDedicatedKey && dProv == provider)
   }
 
   private func currentViewportPointsOnMain() -> (width: Double, height: Double) {
@@ -1836,16 +1840,17 @@ private final class StudioHostRuntime: @unchecked Sendable {
     let aspect = max(0.25, min(4.0, pw / ph))
     let hasAi = readBool(store, "photoCanPhotoreal", false)
     let chromeH = compact ? (hasAi ? 228.0 : 176.0) : (hasAi ? 224.0 : 174.0)
-    let availW = compact ? max(220.0, floor(vw - 20.0)) : max(360.0, floor(min(vw * 0.92, 1360.0) - 44.0))
-    let availH = compact ? max(200.0, floor(vh - chromeH)) : max(240.0, floor(vh * 0.92 - chromeH))
+    let availW = compact ? max(120.0, floor(vw - 20.0)) : max(360.0, floor(min(vw * 0.92, 1360.0) - 44.0))
+    let availH = compact ? max(80.0, floor(vh - chromeH)) : max(240.0, floor(vh * 0.92 - chromeH))
     var stageW = availW
     var stageH = stageW / aspect
     if stageH > availH {
       stageH = availH
       stageW = stageH * aspect
     }
-    let finalW = max(160, Int(stageW.rounded()))
-    let finalH = max(160, Int(stageH.rounded()))
+    let minStage = compact ? 80 : 160
+    let finalW = max(minStage, min(Int(availW), Int(stageW.rounded())))
+    let finalH = max(minStage, min(Int(availH), Int(stageH.rounded())))
     let modalW = compact ? Int(vw.rounded()) : max(540, min(Int(floor(vw * 0.92)), finalW + 44))
     store.setState(key: "photoStageW", value: "\(finalW)px")
     store.setState(key: "photoStageH", value: "\(finalH)px")
@@ -1880,9 +1885,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
     }
 
     if mode != "offline" {
-      let effProv = !pProv.isEmpty ? pProv : ((dProv == "gemini" || dProv == "openai") ? dProv : "")
-      let effKey = !pKey.isEmpty ? pKey : (effProv == dProv ? dKey : "")
-      if (effProv == "gemini" || effProv == "openai") && !effKey.isEmpty {
+      if !pKey.isEmpty {
+        let effProv = !pProv.isEmpty ? pProv : ((dProv == "gemini" || dProv == "openai") ? dProv : "gemini")
         let defaultModel = effProv == "openai" ? defaultOpenAiImageModel : defaultGeminiImageModel
         let model = !pImgModel.isEmpty ? pImgModel : ((effProv == dProv && !dImgModel.isEmpty) ? dImgModel : defaultModel)
         let provName = effProv == "openai" ? "OpenAI" : "Gemini"
@@ -1891,6 +1895,20 @@ private final class StudioHostRuntime: @unchecked Sendable {
           state: "ready",
           reason: "",
           provider: effProv,
+          model: model,
+          backendLabel: "\(provName) · \(model)"
+        )
+      }
+      if (dProv == "gemini" || dProv == "openai") && !dKey.isEmpty {
+        let defaultModel = dProv == "openai" ? defaultOpenAiImageModel : defaultGeminiImageModel
+        let applyDedicatedModel = pProv.isEmpty || pProv == dProv
+        let model = (applyDedicatedModel && !pImgModel.isEmpty) ? pImgModel : (!dImgModel.isEmpty ? dImgModel : defaultModel)
+        let provName = dProv == "openai" ? "OpenAI" : "Gemini"
+        return PhotoCapability(
+          canPhotoreal: true,
+          state: "ready",
+          reason: "",
+          provider: dProv,
           model: model,
           backendLabel: "\(provName) · \(model)"
         )
@@ -3929,10 +3947,14 @@ private final class StudioHostRuntime: @unchecked Sendable {
     }
   #endif
 
-  private func resolveGeminiImageEndpoint(_ store: StateStore, modelOverride: String = "") -> String {
+  private func resolveGeminiImageEndpoint(
+    _ store: StateStore,
+    modelOverride: String = "",
+    allowDirectEndpoint: Bool = false
+  ) -> String {
     let creds = resolvePhotoDirectCredentials(store, provider: "gemini")
     let model = modelOverride.isEmpty ? creds.imageModel : modelOverride
-    let custom = readStr(store, "directEndpoint", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let custom = allowDirectEndpoint ? readStr(store, "directEndpoint", "").trimmingCharacters(in: .whitespacesAndNewlines) : ""
     if custom.lowercased().contains(":generatecontent") { return custom }
     if !custom.isEmpty, let u = URL(string: custom), let scheme = u.scheme, let host = u.host {
       let port = u.port.map { ":\($0)" } ?? ""
@@ -3941,8 +3963,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
     return "https://generativelanguage.googleapis.com/v1beta/models/\(encodePathSegment(model)):generateContent"
   }
 
-  private func resolveOpenAiImageEditEndpoint(_ store: StateStore) -> String {
-    let custom = readStr(store, "directEndpoint", "").trimmingCharacters(in: .whitespacesAndNewlines)
+  private func resolveOpenAiImageEditEndpoint(_ store: StateStore, allowDirectEndpoint: Bool = false) -> String {
+    let custom = allowDirectEndpoint ? readStr(store, "directEndpoint", "").trimmingCharacters(in: .whitespacesAndNewlines) : ""
     if custom.lowercased().contains("/images/edits") { return custom }
     if !custom.isEmpty, let u = URL(string: custom), let scheme = u.scheme, let host = u.host {
       let port = u.port.map { ":\($0)" } ?? ""
@@ -3959,7 +3981,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
     let creds = resolvePhotoDirectCredentials(store, provider: "gemini")
     let key = creds.apiKey
     guard !key.isEmpty else { throw StudioError("Gemini API key required") }
-    let url = resolveGeminiImageEndpoint(store, modelOverride: creds.imageModel)
+    let url = resolveGeminiImageEndpoint(
+      store,
+      modelOverride: creds.imageModel,
+      allowDirectEndpoint: creds.allowDirectEndpoint
+    )
     guard isAllowedDirectEndpoint(url) else { throw StudioError("Endpoint must be https:// or http://localhost") }
     let payload: [String: Any] = [
       "contents": [
@@ -4011,7 +4037,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
     let creds = resolvePhotoDirectCredentials(store, provider: "openai")
     let key = creds.apiKey
     guard !key.isEmpty else { throw StudioError("OpenAI API key required") }
-    let url = resolveOpenAiImageEditEndpoint(store)
+    let url = resolveOpenAiImageEditEndpoint(store, allowDirectEndpoint: creds.allowDirectEndpoint)
     guard isAllowedDirectEndpoint(url) else { throw StudioError("Endpoint must be https:// or http://localhost") }
     let model = creds.imageModel
     guard let imageBytes = Data(base64Encoded: uploadB64) else {
