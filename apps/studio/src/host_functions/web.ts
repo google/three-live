@@ -43,6 +43,9 @@ let loadedDemoId = '';
 let loadedDemoSource = '';
 let hashLoadGen = 0;
 let safetyTimer = null;
+let cameraActionRev = 0;
+let savedBookmarks = [];
+let sceneBookmarkNames = [];
 let safetyRevealGen = 0;
 let lastPointerMods = {shift: false, ctrl: false, meta: false, at: 0};
 let lastPointerDown = null;
@@ -456,6 +459,10 @@ function resetCameraToDefault() {
     write('pinnedCameraOrbit', defOrbit);
     write('pinnedCameraTarget', defTarget);
     write('fieldOfView', defFov);
+    write('maxFieldOfView', '');
+    write('viewerBookmarkName', '');
+    write('frameLensMm', 0);
+    write('frameIsLevel', false);
     write('cameraResetKey', Number(read('cameraResetKey', 0)) + 1);
   });
   const tl = viewportElement();
@@ -691,6 +698,8 @@ function clearCameraAttrs(el) {
     'camera-orbit',
     'camera-target',
     'field-of-view',
+    'min-field-of-view',
+    'max-field-of-view',
     'min-camera-orbit',
     'max-camera-orbit',
   ]) {
@@ -1393,6 +1402,112 @@ function applySolarMeta(solar, preserveUserTime) {
   );
 }
 
+function frameFocalLengthToVfovDeg(mm) {
+  const n = Number(mm);
+  if (!Number.isFinite(n) || n <= 0) return 30;
+  return Math.max(12, Math.min(100, Math.round((2 * Math.atan(12 / n) * 180) / Math.PI)));
+}
+
+function frameParseAngleDeg(tok) {
+  const s = String(tok || '').trim().toLowerCase();
+  if (!s || s === 'auto') return null;
+  if (s.endsWith('rad')) {
+    const v = Number(s.slice(0, -3));
+    return Number.isFinite(v) ? (v * 180) / Math.PI : null;
+  }
+  const v = Number(s.endsWith('deg') ? s.slice(0, -3) : s);
+  return Number.isFinite(v) ? v : null;
+}
+
+function frameParseOrbit(raw) {
+  const parts = String(raw || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length < 2) return null;
+  const thetaDeg = frameParseAngleDeg(parts[0]);
+  const phiDeg = frameParseAngleDeg(parts[1]);
+  if (thetaDeg === null || phiDeg === null) return null;
+  return {thetaDeg, phiDeg, radiusStr: parts[2] || 'auto'};
+}
+
+function frameIsLevelOrbit(raw) {
+  const p = frameParseOrbit(raw);
+  return p !== null && Math.abs(p.phiDeg - 90) <= 0.75;
+}
+
+function frameLevelOrbit(raw) {
+  const p = frameParseOrbit(raw);
+  const theta = p ? p.thetaDeg : 0;
+  const radius = p ? p.radiusStr : 'auto';
+  return theta.toFixed(2) + 'deg 90deg ' + radius;
+}
+
+function frameTargetMeters(x, y, z) {
+  const fx = Number.isFinite(Number(x)) ? Number(x) : 0;
+  const fy = Number.isFinite(Number(y)) ? Number(y) : 0;
+  const fz = Number.isFinite(Number(z)) ? Number(z) : 0;
+  return fx.toFixed(4) + 'm ' + fy.toFixed(4) + 'm ' + fz.toFixed(4) + 'm';
+}
+
+function frameSquareUpOrbit(nx, nz, radiusStr) {
+  if (!Number.isFinite(nx) || !Number.isFinite(nz)) return null;
+  if (Math.hypot(nx, nz) < 0.15) return null;
+  const thetaDeg = (Math.atan2(nx, nz) * 180) / Math.PI;
+  return thetaDeg.toFixed(2) + 'deg 90deg ' + (radiusStr || 'auto');
+}
+
+function emitCameraAction(payload) {
+  cameraActionRev += 1;
+  const body = JSON.stringify(Object.assign({rev: cameraActionRev}, payload || {}));
+  write('cameraAction', body);
+  const tl = viewportElement();
+  if (tl) tl.setAttribute('data-camera-action', body);
+}
+
+function bookmarkStorageKey() {
+  const id = String(loadedDemoId || read('modelFile', '') || read('title', '') || 'default').trim();
+  return 'bookmarks.' + id.slice(0, 80);
+}
+
+function mergeBookmarkNameList(sceneList, savedList) {
+  const out = [];
+  const seen = new Set();
+  for (const r of Array.isArray(sceneList) ? sceneList : []) {
+    const s = String(r || '').trim();
+    const k = s.toLowerCase();
+    if (s && !seen.has(k)) {
+      seen.add(k);
+      out.push(s);
+    }
+  }
+  for (const item of Array.isArray(savedList) ? savedList : []) {
+    const s = item && typeof item.name === 'string' ? item.name.trim() : '';
+    const k = s.toLowerCase();
+    if (s && !seen.has(k)) {
+      seen.add(k);
+      out.push(s);
+    }
+  }
+  return out;
+}
+
+function loadLocalSavedBookmarks() {
+  try {
+    const raw = loadPref(bookmarkStorageKey(), '');
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((b) => b && typeof b.name === 'string' && b.name.trim()) : [];
+  } catch {
+    return [];
+  }
+}
+
+function syncBookmarkState(sceneList, savedList) {
+  sceneBookmarkNames = Array.isArray(sceneList) ? sceneList.slice() : [];
+  savedBookmarks = Array.isArray(savedList) ? savedList.slice() : [];
+  const merged = mergeBookmarkNameList(sceneBookmarkNames, savedBookmarks);
+  write('hasBookmarks', merged.length > 0);
+  write('bookmarkNames', merged);
+  write('savedBookmarkCount', savedBookmarks.length);
+}
+
 function captureLiveCamera() {
   const tl = document.querySelector('three-live');
   if (!tl) return {orbit: '', target: ''};
@@ -1557,12 +1672,13 @@ function applyProject(project, base, preserveView) {
     } else if (!preserveView && !resolvedGlb) {
       write('hasSolar', false);
     }
+    const projSavedBms = Array.isArray(project.savedBookmarks) ? project.savedBookmarks : null;
     if (Array.isArray(project.bookmarkNames) && project.bookmarkNames.length > 0) {
-      write('hasBookmarks', true);
-      write('bookmarkNames', project.bookmarkNames);
+      syncBookmarkState(project.bookmarkNames, projSavedBms || savedBookmarks);
+    } else if (projSavedBms && projSavedBms.length > 0) {
+      syncBookmarkState([], projSavedBms);
     } else if (!preserveView) {
-      write('hasBookmarks', false);
-      write('bookmarkNames', []);
+      syncBookmarkState([], []);
     }
     if (Array.isArray(project.layerNames) && project.layerNames.length > 0) {
       const hidden = preserveView && Array.isArray(read('hiddenLayerList', []))
@@ -1741,6 +1857,7 @@ function openLocalScript(name, text, opts) {
     write('maxCameraOrbit', '');
     write('navigation', 'orbit');
     write('activeBookmark', '');
+    write('viewerBookmarkName', '');
     write('explicitLayersFromBridge', false);
     applyLayerState([], [], '', '');
     write('hasChecks', false);
@@ -1906,6 +2023,10 @@ async function uploadOrOpenEntries(entries) {
       clearSelection();
       activeDirectSource = '';
       loadedDemoId = '';
+      sceneBookmarkNames = [];
+      savedBookmarks = [];
+      write('frameOpen', false);
+      write('savedBookmarkCount', 0);
       loadedDemoSource = '';
       queuedReplayPatches = [];
       activeBridgePendingPatches = [];
@@ -1941,6 +2062,7 @@ async function uploadOrOpenEntries(entries) {
         write('maxCameraOrbit', '');
         write('navigation', 'orbit');
         write('activeBookmark', '');
+        write('viewerBookmarkName', '');
         write('explicitLayersFromBridge', false);
         applyLayerState([], [], '', '');
         write('hasChecks', false);
@@ -2926,6 +3048,7 @@ export default {
           if (e.defaultPrevented) return;
           if (read('backendModalOpen', false)) write('backendModalOpen', false);
           else if (read('photoOpen', false)) write('photoOpen', false);
+          else if (read('frameOpen', false)) write('frameOpen', false);
           else if (read('sunOpen', false)) write('sunOpen', false);
           else if (read('layersOpen', false)) write('layersOpen', false);
           else if (clearSelection()) return;
@@ -3590,8 +3713,12 @@ export default {
         write('meshCount', Number(ev.meshCount) || Number(read('meshCount', 0)));
         write('triCount', Number(ev.triCount) || Number(read('triCount', 0)));
         write('hasWalkable', Boolean(ev.hasWalkable));
-        write('hasBookmarks', Boolean(ev.hasBookmarks) || (Array.isArray(bookmarks) && bookmarks.length > 0));
-        write('bookmarkNames', Array.isArray(bookmarks) && bookmarks.length > 0 ? bookmarks : (read('bookmarkNames', [])));
+        const loadedBms = Array.isArray(bookmarks) && bookmarks.length > 0
+          ? bookmarks
+          : (isBridgeProjectActive() ? sceneBookmarkNames : []);
+        const activeSaved = isBridgeProjectActive() ? savedBookmarks : loadLocalSavedBookmarks();
+        write('viewerBookmarkName', '');
+        syncBookmarkState(loadedBms, activeSaved);
         applyLayerState(effectiveLayers, existingHidden, existingSolo, existingFilter);
         if (String(read('spatialMeasure', 'none')) === 'bounds') {
           const readout = formatBoundsReadout(viewportElement());
@@ -3636,7 +3763,10 @@ export default {
       if (String(read('spatialMeasure', 'none')) === 'tape') {
         return;
       }
-      if (!read('drawerOpen', false) || String(read('activeTab', 'edit')) !== 'edit') {
+      const canSelect =
+        (read('drawerOpen', false) && String(read('activeTab', 'edit')) === 'edit') ||
+        read('frameOpen', false);
+      if (!canSelect) {
         clearSelection();
         return;
       }
@@ -3648,6 +3778,9 @@ export default {
       const hitX = Number(args && args.hitX) || 0;
       const hitY = Number(args && args.hitY) || 0;
       const hitZ = Number(args && args.hitZ) || 0;
+      const hitNX = Number(args && args.hitNX) || 0;
+      const hitNY = Number(args && args.hitNY) || 0;
+      const hitNZ = Number(args && args.hitNZ) || 0;
       const nodeIndex = Number.isInteger(args && args.nodeIndex) ? args.nodeIndex : -1;
       const entry = {
         mesh,
@@ -3655,6 +3788,9 @@ export default {
         hitX,
         hitY,
         hitZ,
+        hitNX,
+        hitNY,
+        hitNZ,
         coordsLabel: hitX.toFixed(2) + ', ' + hitY.toFixed(2) + ', ' + hitZ.toFixed(2),
       };
       const prev = Array.isArray(read('selections', [])) ? read('selections', []).slice() : [];
@@ -3798,6 +3934,263 @@ export default {
       });
     },
   },
+  'studio.onCameraChange': {
+    run: ({args}) => {
+      const orbit = String((args && args.orbit) || '');
+      const phi = args && typeof args.phi === 'number' && Number.isFinite(args.phi) ? args.phi : null;
+      batch(() => {
+        if (orbit) write('lastCameraOrbit', orbit);
+        const leveled = phi !== null ? Math.abs(phi - 90) <= 0.75 : frameIsLevelOrbit(orbit);
+        write('frameIsLevel', leveled);
+      });
+    },
+  },
+
+  'studio.levelCamera': {
+    run: () => {
+      const nav = String(read('navigation', 'orbit'));
+      if (nav === 'walkthrough' || nav === 'fly') {
+        write('viewerBookmarkName', '');
+        emitCameraAction({level: true});
+        write('frameIsLevel', true);
+        return;
+      }
+      const live = captureLiveCamera();
+      const curOrbit = live.orbit || String(read('lastCameraOrbit', '') || read('pinnedCameraOrbit', ''));
+      const leveled = frameLevelOrbit(curOrbit);
+      batch(() => {
+        write('viewerBookmarkName', '');
+        write('pinnedCameraOrbit', leveled);
+        write('lastCameraOrbit', leveled);
+        write('frameIsLevel', true);
+      });
+      emitCameraAction({level: true, orbit: leveled});
+    },
+  },
+
+  'studio.setLensMm': {
+    run: ({args}) => {
+      const mm = Number(args && args.mm);
+      if (!Number.isFinite(mm) || mm <= 0) return;
+      const deg = frameFocalLengthToVfovDeg(mm);
+      const nav = String(read('navigation', 'orbit'));
+      const tl = viewportElement();
+      if (tl) {
+        tl.setAttribute('max-field-of-view', '100deg');
+      }
+      batch(() => {
+        write('viewerBookmarkName', '');
+        write('maxFieldOfView', '100deg');
+        write('frameLensMm', Math.round(mm));
+        if (nav === 'walkthrough' || nav === 'fly') {
+          write('walkFov', deg);
+        } else {
+          write('fieldOfView', deg + 'deg');
+        }
+      });
+      if (tl && nav !== 'walkthrough' && nav !== 'fly') {
+        tl.setAttribute('field-of-view', deg + 'deg');
+      }
+    },
+  },
+
+  'studio.setEyeHeight': {
+    run: ({args}) => {
+      const raw = Number(args && args.meters);
+      if (!Number.isFinite(raw)) return;
+      const meters = Math.max(0.4, Math.min(4.0, raw));
+      batch(() => {
+        write('viewerBookmarkName', '');
+        write('frameEyeHeight', meters);
+      });
+      emitCameraAction({eyeHeight: meters});
+    },
+  },
+
+  'studio.centerOnSelection': {
+    run: () => {
+      const sels = Array.isArray(read('selections', [])) ? read('selections', []) : [];
+      if (sels.length === 0) return;
+      const sel = sels[sels.length - 1];
+      const target = frameTargetMeters(sel.hitX, sel.hitY, sel.hitZ);
+      const live = captureLiveCamera();
+      const curOrbit = live.orbit || String(read('lastCameraOrbit', '') || read('pinnedCameraOrbit', ''));
+      const orbit = read('frameIsLevel', false) ? frameLevelOrbit(curOrbit) : curOrbit;
+      batch(() => {
+        write('viewerBookmarkName', '');
+        write('navigation', 'orbit');
+        write('pinnedCameraTarget', target);
+        if (orbit) write('pinnedCameraOrbit', orbit);
+      });
+      emitCameraAction({target, orbit: orbit || undefined});
+      showToast('Centered on ' + (sel.mesh || 'selection'));
+    },
+  },
+
+  'studio.squareUpSelection': {
+    run: () => {
+      const sels = Array.isArray(read('selections', [])) ? read('selections', []) : [];
+      if (sels.length === 0) return;
+      const sel = sels[sels.length - 1];
+      const target = frameTargetMeters(sel.hitX, sel.hitY, sel.hitZ);
+      const live = captureLiveCamera();
+      const curOrbit = live.orbit || String(read('lastCameraOrbit', '') || read('pinnedCameraOrbit', ''));
+      const parsed = frameParseOrbit(curOrbit);
+      const squared = frameSquareUpOrbit(Number(sel.hitNX) || 0, Number(sel.hitNZ) || 0, parsed ? parsed.radiusStr : 'auto');
+      const nextOrbit = squared || frameLevelOrbit(curOrbit);
+      batch(() => {
+        write('viewerBookmarkName', '');
+        write('navigation', 'orbit');
+        write('pinnedCameraTarget', target);
+        write('pinnedCameraOrbit', nextOrbit);
+        write('lastCameraOrbit', nextOrbit);
+        write('frameIsLevel', true);
+      });
+      emitCameraAction({target, orbit: nextOrbit, level: true});
+      showToast(
+        squared
+          ? 'Squared up to ' + (sel.mesh || 'surface')
+          : 'Surface normal unavailable — centered & leveled',
+      );
+    },
+  },
+
+  'studio.selectBookmark': {
+    run: ({args}) => {
+      const name = String((args && args.name) || '').trim();
+      if (!name) return;
+      const match = savedBookmarks.find((b) => b && b.name.toLowerCase() === name.toLowerCase());
+      const tl = viewportElement();
+      if (!match) {
+        batch(() => {
+          write('activeBookmark', name);
+          write('viewerBookmarkName', name);
+        });
+        return;
+      }
+      const rawNav = match.navigation || 'orbit';
+      const hasEyePos = Array.isArray(match.eyePosition) && match.eyePosition.length >= 3;
+      const nav = (rawNav === 'walkthrough' || rawNav === 'fly') && !hasEyePos && match.orbit ? 'orbit' : rawNav;
+      if (tl) {
+        tl.removeAttribute('data-bookmark-name');
+        if (match.fovDeg) tl.setAttribute('max-field-of-view', '100deg');
+      }
+      batch(() => {
+        write('activeBookmark', name);
+        write('viewerBookmarkName', '');
+        write('navigation', nav);
+        if (match.orbit) write('pinnedCameraOrbit', match.orbit);
+        if (match.target) write('pinnedCameraTarget', match.target);
+        if (match.fovDeg) {
+          write('maxFieldOfView', '100deg');
+          if (nav === 'walkthrough' || nav === 'fly') write('walkFov', Math.round(match.fovDeg));
+          else write('fieldOfView', match.fovDeg + 'deg');
+        }
+        if (match.eyeHeight) write('frameEyeHeight', match.eyeHeight);
+        if (match.orbit) write('frameIsLevel', frameIsLevelOrbit(match.orbit));
+      });
+      emitCameraAction({
+        orbit: match.orbit,
+        target: match.target,
+        eyePosition: match.eyePosition,
+        yawDeg: match.yawDeg,
+        pitchDeg: match.pitchDeg,
+        eyeHeight: match.eyeHeight,
+        jump: true,
+      });
+    },
+  },
+
+  'studio.saveBookmarkView': {
+    run: async ({args}) => {
+      const name = String((args && args.name) || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 80);
+      if (!name) {
+        showToast('Enter a name to save this view');
+        return;
+      }
+      const nav = String(read('navigation', 'orbit'));
+      const live = captureLiveCamera();
+      const orbit = live.orbit || String(read('lastCameraOrbit', '') || read('pinnedCameraOrbit', ''));
+      const target = live.target || String(read('pinnedCameraTarget', ''));
+      const fovRaw =
+        nav === 'walkthrough' || nav === 'fly'
+          ? Number(read('walkFov', 70))
+          : parseFloat(String(read('fieldOfView', '') || ''));
+      const entry = {name, navigation: nav};
+      if (orbit) entry.orbit = orbit;
+      if (target) entry.target = target;
+      if (Number.isFinite(fovRaw) && fovRaw >= 12 && fovRaw <= 110) entry.fovDeg = fovRaw;
+      const eh = Number(read('frameEyeHeight', 1.65));
+      if (nav === 'walkthrough' || nav === 'fly') {
+        entry.eyeHeight = eh;
+        const tl = viewportElement();
+        try {
+          const wt = tl && tl.walkthroughController;
+          const pose = wt && typeof wt.getPose === 'function' ? wt.getPose() : null;
+          if (pose && Array.isArray(pose.position) && pose.position.length >= 3) {
+            const pEh = Number.isFinite(pose.eyeHeight) ? pose.eyeHeight : eh;
+            entry.eyeHeight = pEh;
+            entry.eyePosition = [
+              Number(pose.position[0]),
+              Number(pose.position[1]) + pEh,
+              Number(pose.position[2]),
+            ];
+          }
+          if (pose && Number.isFinite(pose.yawDeg)) entry.yawDeg = Number(pose.yawDeg);
+          if (pose && Number.isFinite(pose.pitchDeg)) entry.pitchDeg = Number(pose.pitchDeg);
+        } catch {
+          // Fall back to orbit/target if walkthrough pose unavailable.
+        }
+      }
+
+      const existed = mergeBookmarkNameList(sceneBookmarkNames, savedBookmarks).some(
+        (n) => n.toLowerCase() === name.toLowerCase(),
+      );
+      if (isBridgeProjectActive()) {
+        try {
+          const base = normalizeBaseUrl(read('bridgeUrl', ''));
+          const resp = await fetch(apiUrl(base, '/project/bookmarks'), {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(entry),
+          });
+          const data = await resp.json();
+          if (!resp.ok || !data.ok) {
+            throw new Error((data && data.error) || 'Failed to save view');
+          }
+          batch(() => {
+            syncBookmarkState(sceneBookmarkNames, data.savedBookmarks || []);
+            write('activeBookmark', name);
+            write('viewerBookmarkName', '');
+            write('frameSaveOpen', false);
+            write('frameSaveName', '');
+          });
+          showToast((existed ? 'Updated "' : 'Saved "') + name + '"');
+          return;
+        } catch (err) {
+          showToast('Save view failed: ' + ((err && err.message) || String(err)));
+          return;
+        }
+      }
+      const next = savedBookmarks.filter((b) => b && b.name.toLowerCase() !== name.toLowerCase());
+      const prevIdx = savedBookmarks.findIndex((b) => b && b.name.toLowerCase() === name.toLowerCase());
+      if (prevIdx >= 0) next.splice(prevIdx, 0, entry);
+      else next.push(entry);
+      savePref(bookmarkStorageKey(), JSON.stringify(next.slice(-64)));
+      batch(() => {
+        syncBookmarkState(sceneBookmarkNames, next.slice(-64));
+        write('activeBookmark', name);
+        write('viewerBookmarkName', '');
+        write('frameSaveOpen', false);
+        write('frameSaveName', '');
+      });
+      showToast((existed ? 'Updated "' : 'Saved "') + name + '"');
+    },
+  },
+
   'studio.resetCamera': {
     run: () => {
       resetCameraToDefault();
@@ -3979,6 +4372,10 @@ export default {
       localOverrideSession = false;
       activeDirectSource = '';
       loadedDemoId = '';
+      sceneBookmarkNames = [];
+      savedBookmarks = [];
+      write('frameOpen', false);
+      write('savedBookmarkCount', 0);
       loadedDemoSource = '';
       localPatchUndoDepth = 0;
       localVersions = [];
@@ -4030,6 +4427,7 @@ export default {
         write('maxCameraOrbit', '');
         write('navigation', 'orbit');
         write('activeBookmark', '');
+        write('viewerBookmarkName', '');
         write('hasSolar', false);
         write('hasWalkable', false);
         write('hasBookmarks', false);

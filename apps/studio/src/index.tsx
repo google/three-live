@@ -185,6 +185,7 @@ export default function StudioApp() {
   const [hasBookmarks, setHasBookmarks] = useState(false);
   const [bookmarkNames, setBookmarkNames] = useState([]);
   const [activeBookmark, setActiveBookmark] = useState('');
+  const [viewerBookmarkName, setViewerBookmarkName] = useState('');
   const [navigation, setNavigation] = useState('orbit');
   const [walkFov, setWalkFov] = useState(70);
   const [lastCameraOrbit, setLastCameraOrbit] = useState('');
@@ -194,6 +195,14 @@ export default function StudioApp() {
   const [defaultCameraTarget, setDefaultCameraTarget] = useState('');
   const [defaultFieldOfView, setDefaultFieldOfView] = useState('');
   const [fieldOfView, setFieldOfView] = useState('');
+  const [maxFieldOfView, setMaxFieldOfView] = useState('');
+  const [cameraAction, setCameraAction] = useState('');
+  const [frameIsLevel, setFrameIsLevel] = useState(false);
+  const [frameLensMm, setFrameLensMm] = useState(0);
+  const [frameEyeHeight, setFrameEyeHeight] = useState(1.65);
+  const [frameSaveOpen, setFrameSaveOpen] = useState(false);
+  const [frameSaveName, setFrameSaveName] = useState('');
+  const [savedBookmarkCount, setSavedBookmarkCount] = useState(0);
   const [minCameraOrbit, setMinCameraOrbit] = useState('');
   const [maxCameraOrbit, setMaxCameraOrbit] = useState('');
   const [cameraResetKey, setCameraResetKey] = useState(0);
@@ -258,6 +267,7 @@ export default function StudioApp() {
   // Popover, drawer & modal visibility
   const [layersOpen, setLayersOpen] = useState(false);
   const [sunOpen, setSunOpen] = useState(false);
+  const [frameOpen, setFrameOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [activeTab, setActiveTab] = useState('edit');
   const [editLogsOpen, setEditLogsOpen] = useState(false);
@@ -381,6 +391,12 @@ export default function StudioApp() {
       ? 'Save Photoreal'
       : 'Save 3D';
   const effectivePhotoProviderUi = photoProvider || (directProvider === 'openai' ? 'openai' : 'gemini');
+  const frameHasSelection = selections.length > 0;
+  const frameTargetLabel = selections.length > 0 ? selections[selections.length - 1].mesh : '';
+  const showBookmarkStrip = bookmarkNames.length > 0 && (isWalking || savedBookmarkCount > 0);
+  const popoverBottom = showBookmarkStrip ? '112px' : '68px';
+  const frameStatusLabel =
+    (frameIsLevel ? 'Level' : 'Tilted') + (frameLensMm > 0 ? ' · ' + frameLensMm + 'mm' : '');
 
   const selectDrawerTab = (tab) => {
     setActiveTab(tab);
@@ -1641,12 +1657,14 @@ export default function StudioApp() {
         cameraOrbit={pinnedCameraOrbit}
         cameraTarget={pinnedCameraTarget}
         fieldOfView={fieldOfView}
+        maxFieldOfView={maxFieldOfView}
+        cameraAction={cameraAction}
         minCameraOrbit={minCameraOrbit}
         maxCameraOrbit={maxCameraOrbit}
         cameraResetKey={cameraResetKey}
         navigation={navigation}
         walkFov={walkFov + 'deg'}
-        bookmarkName={activeBookmark}
+        bookmarkName={viewerBookmarkName}
         selectedMeshes={selectedMeshes}
         outlineSelected={true}
         outlineColor="#38bdf8"
@@ -1681,9 +1699,17 @@ export default function StudioApp() {
             hitX: e.hitX,
             hitY: e.hitY,
             hitZ: e.hitZ,
+            hitNX: e.hitNX,
+            hitNY: e.hitNY,
+            hitNZ: e.hitNZ,
           })
         }
-        onCameraChange={(e) => setLastCameraOrbit(e.orbit)}
+        onCameraChange={(e) =>
+          Aether.host('studio.onCameraChange', {
+            orbit: e.orbit,
+            phi: e.phi,
+          })
+        }
         onNavigationChange={(e) => setNavigation(e.mode)}
         onBookmarkChange={(e) => setActiveBookmark(e.name)}
         onEditResult={(e) =>
@@ -1771,7 +1797,11 @@ export default function StudioApp() {
                     minWidth: 0,
                     flex: 1,
                   }}
-                  onClick={() => setLayersOpen((prev) => !prev)}>
+                  onClick={() => {
+                  setSunOpen(false);
+                  setFrameOpen(false);
+                  setLayersOpen((prev) => !prev);
+                }}>
                   <Text style={{fontSize: '10px', color: '#38bdf8'}}>●</Text>
                   <Text
                     style={{
@@ -1816,7 +1846,11 @@ export default function StudioApp() {
                   alignItems: 'center',
                   gap: '6px',
                 }}
-                onClick={() => setLayersOpen((prev) => !prev)}>
+                onClick={() => {
+                  setSunOpen(false);
+                  setFrameOpen(false);
+                  setLayersOpen((prev) => !prev);
+                }}>
                 <Text
                   style={{
                     fontSize: '13px',
@@ -2206,8 +2240,8 @@ export default function StudioApp() {
           </VStack>
         )}
 
-        {/* Walk-mode Bookmark Strip (only when in Walk mode and bookmarks exist) */}
-        {isWalking && bookmarkNames.length > 0 && (
+        {/* Bookmark Strip (shown in Walk mode or when custom saved views exist) */}
+        {showBookmarkStrip && (
           <HStack
             className={
               drawerOpen && isWide
@@ -2229,11 +2263,201 @@ export default function StudioApp() {
                 key={bm}
                 className="studio-btn"
                 style={activeBookmark === bm ? PILL_BTN_ACTIVE : PILL_BTN_BASE}
-                onClick={() => setActiveBookmark(bm)}>
+                onClick={() => Aether.host('studio.selectBookmark', {name: bm})}>
                 {bm}
               </Button>
             ))}
           </HStack>
+        )}
+
+        {/* Camera Frame Popover (deterministic architectural framing tools) */}
+        {hasModel && frameOpen && (
+          <VStack
+            id="studio_frame_popover"
+            className="studio-glass studio-interactive"
+            style={{
+              position: 'fixed',
+              bottom: popoverBottom,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              width: '376px',
+              maxWidth: '94vw',
+              borderRadius: '16px',
+              padding: '14px',
+              gap: '12px',
+              boxSizing: 'border-box',
+            }}>
+            <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
+              <VStack style={{gap: '2px'}}>
+                <Text style={{fontSize: '13px', fontWeight: '600', color: '#f1f5f9'}}>
+                  {'Frame · ' + frameStatusLabel}
+                </Text>
+                <Text style={{fontSize: '11px', color: '#94a3b8'}}>
+                  Vertical walls, lens focal length & saved views
+                </Text>
+              </VStack>
+              <Button
+                id="studio_frame_close_btn"
+                className="studio-btn"
+                aria-label="Close frame controls"
+                style={CHIP_BTN_BASE}
+                onClick={() => setFrameOpen(false)}>
+                ✕
+              </Button>
+            </HStack>
+
+            <HStack style={{gap: '4px', flexWrap: 'wrap', alignItems: 'center', width: '100%'}}>
+              <Button
+                id="studio_frame_level_btn"
+                className="studio-btn"
+                style={frameIsLevel ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                onClick={() => Aether.host('studio.levelCamera')}>
+                Level 90°
+              </Button>
+              <Box style={{width: '1px', height: '16px', backgroundColor: 'rgba(255, 255, 255, 0.14)', margin: '0 2px'}} />
+              <Button
+                id="studio_frame_lens_18"
+                className="studio-btn"
+                style={frameLensMm === 18 ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                onClick={() => Aether.host('studio.setLensMm', {mm: 18})}>
+                18mm
+              </Button>
+              <Button
+                id="studio_frame_lens_24"
+                className="studio-btn"
+                style={frameLensMm === 24 ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                onClick={() => Aether.host('studio.setLensMm', {mm: 24})}>
+                24mm
+              </Button>
+              <Button
+                id="studio_frame_lens_35"
+                className="studio-btn"
+                style={frameLensMm === 35 ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                onClick={() => Aether.host('studio.setLensMm', {mm: 35})}>
+                35mm
+              </Button>
+              <Button
+                id="studio_frame_lens_50"
+                className="studio-btn"
+                style={frameLensMm === 50 ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                onClick={() => Aether.host('studio.setLensMm', {mm: 50})}>
+                50mm
+              </Button>
+            </HStack>
+
+            {isWalking && (
+              <HStack style={{gap: '6px', flexWrap: 'wrap', alignItems: 'center', width: '100%'}}>
+                <Text style={{fontSize: '11px', color: '#94a3b8'}}>Height</Text>
+                <Button
+                  id="studio_frame_height_interior"
+                  className="studio-btn"
+                  style={Math.abs(frameEyeHeight - 1.25) < 0.05 ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                  onClick={() => Aether.host('studio.setEyeHeight', {meters: 1.25})}>
+                  Interior 1.25m
+                </Button>
+                <Button
+                  id="studio_frame_height_eye"
+                  className="studio-btn"
+                  style={Math.abs(frameEyeHeight - 1.65) < 0.05 ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                  onClick={() => Aether.host('studio.setEyeHeight', {meters: 1.65})}>
+                  Eye 1.65m
+                </Button>
+              </HStack>
+            )}
+
+            <HStack style={{gap: '6px', alignItems: 'center', justifyContent: 'space-between', width: '100%', flexWrap: 'wrap'}}>
+              {frameHasSelection ? (
+                <Text
+                  style={{
+                    fontSize: '11px',
+                    color: '#cbd5e1',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    flex: 1,
+                    minWidth: '80px',
+                  }}>
+                  {'Target: ' + frameTargetLabel}
+                </Text>
+              ) : (
+                <Text style={{fontSize: '11px', color: '#64748b', flex: 1}}>
+                  Click a wall or window to center or square up
+                </Text>
+              )}
+              {frameHasSelection && (
+                <HStack style={{gap: '4px', alignItems: 'center'}}>
+                  <Button
+                    id="studio_frame_center_btn"
+                    className="studio-btn"
+                    style={CHIP_BTN_BASE}
+                    onClick={() => Aether.host('studio.centerOnSelection')}>
+                    Center
+                  </Button>
+                  <Button
+                    id="studio_frame_square_btn"
+                    className="studio-btn"
+                    style={CHIP_BTN_BASE}
+                    onClick={() => Aether.host('studio.squareUpSelection')}>
+                    Square up
+                  </Button>
+                </HStack>
+              )}
+            </HStack>
+
+            {frameSaveOpen ? (
+              <HStack style={{gap: '6px', alignItems: 'center', width: '100%'}}>
+                <input
+                  id="studio_frame_save_input"
+                  type="text"
+                  className="studio-input"
+                  aria-label="Bookmark name"
+                  placeholder="View name"
+                  value={frameSaveName}
+                  onChange={(e) => setFrameSaveName(e.target.value)}
+                  style={{flex: 1, minWidth: 0, padding: '5px 8px', fontSize: '12px'}}
+                />
+                <Button
+                  id="studio_frame_save_confirm_btn"
+                  className="studio-btn"
+                  style={CHIP_BTN_ACTIVE}
+                  onClick={() => Aether.host('studio.saveBookmarkView', {name: frameSaveName})}>
+                  Save
+                </Button>
+                <Button
+                  id="studio_frame_save_cancel_btn"
+                  className="studio-btn"
+                  style={CHIP_BTN_BASE}
+                  onClick={() => {
+                    setFrameSaveOpen(false);
+                    setFrameSaveName('');
+                  }}>
+                  Cancel
+                </Button>
+              </HStack>
+            ) : (
+              <HStack style={{gap: '6px', alignItems: 'center', justifyContent: 'flex-end', width: '100%', flexWrap: 'wrap'}}>
+                {activeBookmark ? (
+                  <Button
+                    id="studio_frame_update_bm_btn"
+                    className="studio-btn"
+                    style={CHIP_BTN_ACTIVE}
+                    onClick={() => Aether.host('studio.saveBookmarkView', {name: activeBookmark})}>
+                    {'Update "' + activeBookmark + '"'}
+                  </Button>
+                ) : null}
+                <Button
+                  id="studio_frame_save_as_btn"
+                  className="studio-btn"
+                  style={activeBookmark ? CHIP_BTN_BASE : CHIP_BTN_ACTIVE}
+                  onClick={() => {
+                    setFrameSaveName('');
+                    setFrameSaveOpen(true);
+                  }}>
+                  {activeBookmark ? 'Save as…' : 'Save view'}
+                </Button>
+              </HStack>
+            )}
+          </VStack>
         )}
 
         {/* Optional Sun / Solar Lighting Popover (only when hasSolar && sunOpen) */}
@@ -2242,7 +2466,7 @@ export default function StudioApp() {
             className="studio-glass studio-interactive"
             style={{
               position: 'fixed',
-              bottom: '68px',
+              bottom: popoverBottom,
               left: '50%',
               transform: 'translateX(-50%)',
               width: '376px',
@@ -2358,7 +2582,7 @@ export default function StudioApp() {
                 onClick={() => {
                   setNavigation('walkthrough');
                   if (!activeBookmark && bookmarkNames.length > 0) {
-                    setActiveBookmark(bookmarkNames[0]);
+                    Aether.host('studio.selectBookmark', {name: bookmarkNames[0]});
                   }
                 }}>
                 Walk
@@ -2382,7 +2606,7 @@ export default function StudioApp() {
               </Text>
               <Box style={{width: '76px'}}>
                 <Slider
-                  min={45}
+                  min={20}
                   max={110}
                   step={1}
                   value={walkFov}
@@ -2393,11 +2617,28 @@ export default function StudioApp() {
             </HStack>
           )}
           <Box style={{width: '1px', height: '18px', backgroundColor: 'rgba(255, 255, 255, 0.12)', margin: '0 2px'}} />
+          {hasModel && (
+            <Button
+              id="studio_frame_btn"
+              className="studio-btn"
+              style={frameOpen ? PILL_BTN_ACTIVE : PILL_BTN_BASE}
+              onClick={() => {
+                setSunOpen(false);
+                setLayersOpen(false);
+                setFrameOpen((prev) => !prev);
+              }}>
+              Frame ▾
+            </Button>
+          )}
           {hasSolar && (
             <Button
               className="studio-btn"
               style={sunOpen ? PILL_BTN_ACTIVE : PILL_BTN_BASE}
-              onClick={() => setSunOpen((prev) => !prev)}>
+              onClick={() => {
+                setFrameOpen(false);
+                setLayersOpen(false);
+                setSunOpen((prev) => !prev);
+              }}>
               Sun ▾
             </Button>
           )}
