@@ -1564,23 +1564,24 @@ function sanitizeCameraRelay(raw) {
       }
     }
   }
+  const isFiniteScalar = (v) => v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v));
   if (
     Array.isArray(raw.eyePosition) &&
     raw.eyePosition.length >= 3 &&
-    raw.eyePosition.slice(0, 3).every((n) => Number.isFinite(Number(n)))
+    raw.eyePosition.slice(0, 3).every(isFiniteScalar)
   ) {
     out.eyePosition = raw.eyePosition.slice(0, 3).map((n) => Number(Number(n).toFixed(4)));
   }
-  if (raw.yawDeg !== undefined && Number.isFinite(Number(raw.yawDeg))) {
+  if (isFiniteScalar(raw.yawDeg)) {
     out.yawDeg = Number(Number(raw.yawDeg).toFixed(3));
   }
-  if (raw.pitchDeg !== undefined && Number.isFinite(Number(raw.pitchDeg))) {
+  if (isFiniteScalar(raw.pitchDeg)) {
     out.pitchDeg = Math.max(-85, Math.min(85, Number(Number(raw.pitchDeg).toFixed(3))));
   }
-  if (raw.eyeHeight !== undefined && Number.isFinite(Number(raw.eyeHeight))) {
+  if (isFiniteScalar(raw.eyeHeight)) {
     out.eyeHeight = Math.max(0.4, Math.min(4.0, Number(Number(raw.eyeHeight).toFixed(3))));
   }
-  if (raw.fovDeg !== undefined && Number.isFinite(Number(raw.fovDeg))) {
+  if (isFiniteScalar(raw.fovDeg)) {
     out.fovDeg = Math.max(18, Math.min(100, Number(Number(raw.fovDeg).toFixed(2))));
   }
   if (typeof raw.jump === 'boolean') out.jump = raw.jump;
@@ -1614,6 +1615,47 @@ function parseAutoFrameJson(raw) {
   return out;
 }
 
+function exitWalkthroughIfEnteringOrbit(tl, nextNav) {
+  if (!tl || nextNav !== 'orbit') return;
+  const wt = tl.walkthroughController;
+  const curMode =
+    typeof tl.getNavigationMode === 'function'
+      ? tl.getNavigationMode()
+      : wt && typeof wt.getMode === 'function'
+        ? wt.getMode()
+        : '';
+  if (curMode && curMode !== 'orbit') {
+    if (typeof tl.setNavigationMode === 'function') tl.setNavigationMode('orbit');
+    else if (wt && typeof wt.setNavigationMode === 'function') wt.setNavigationMode('orbit');
+  }
+  tl.removeAttribute('navigation');
+}
+
+function captureWalkthroughPose(tl, fallbackEyeHeight) {
+  const eh = Number.isFinite(Number(fallbackEyeHeight)) ? Number(fallbackEyeHeight) : 1.65;
+  try {
+    const wt = tl && tl.walkthroughController;
+    const pose = wt && typeof wt.getPose === 'function' ? wt.getPose() : null;
+    if (pose && Array.isArray(pose.position) && pose.position.length >= 3) {
+      const pEh = Number.isFinite(pose.eyeHeight) ? Number(pose.eyeHeight) : eh;
+      const out = {
+        eyeHeight: pEh,
+        eyePosition: [
+          Number(pose.position[0]),
+          Number(pose.position[1]) + pEh,
+          Number(pose.position[2]),
+        ],
+      };
+      if (Number.isFinite(pose.yawDeg)) out.yawDeg = Number(pose.yawDeg);
+      if (Number.isFinite(pose.pitchDeg)) out.pitchDeg = Number(pose.pitchDeg);
+      return out;
+    }
+  } catch {
+    // Ignore if walkthrough controller is not loaded.
+  }
+  return null;
+}
+
 function applyCameraRelayPayload(raw) {
   const cam = sanitizeCameraRelay(raw);
   if (Object.keys(cam).length === 0) return;
@@ -1621,6 +1663,11 @@ function applyCameraRelayPayload(raw) {
   const tl = viewportElement();
   if (tl) {
     tl.removeAttribute('data-bookmark-name');
+    if (cam.navigation === 'orbit') {
+      exitWalkthroughIfEnteringOrbit(tl, 'orbit');
+    } else if (cam.navigation === 'walkthrough' || cam.navigation === 'fly') {
+      tl.setAttribute('navigation', cam.navigation);
+    }
     if (cam.fovDeg !== undefined) tl.setAttribute('max-field-of-view', '100deg');
   }
   batch(() => {
@@ -1734,7 +1781,11 @@ async function callDirectVisionAutoFrame(cfg, imageBase64, mimeType, userText, s
     throw new Error('Endpoint must be https:// or http://localhost');
   }
   if (cfg.provider === 'anthropic') {
-    const headers = {'Content-Type': 'application/json', 'anthropic-version': '2023-06-01'};
+    const headers = {
+      'Content-Type': 'application/json',
+      'anthropic-version': '2023-06-01',
+      'anthropic-dangerous-direct-browser-access': 'true',
+    };
     if (cfg.apiKey) headers['x-api-key'] = cfg.apiKey;
     const res = await fetch(cfg.endpoint, {
       method: 'POST',
@@ -4376,6 +4427,7 @@ export default {
       const nav = (rawNav === 'walkthrough' || rawNav === 'fly') && !hasEyePos && match.orbit ? 'orbit' : rawNav;
       if (tl) {
         tl.removeAttribute('data-bookmark-name');
+        exitWalkthroughIfEnteringOrbit(tl, nav);
         if (match.fovDeg) tl.setAttribute('max-field-of-view', '100deg');
       }
       batch(() => {
@@ -4506,8 +4558,11 @@ export default {
             'frameAutoError',
             'Connect a Direct API key or bridge --frame-cmd in AI Settings to use Auto-frame.',
           );
+          write('photoSettingsOpen', false);
+          write('backendMode', 'direct');
           write('backendModalOpen', true);
         });
+        updateBackendStatus();
         return;
       }
       const gen = ++frameAutoGen;
@@ -4522,6 +4577,7 @@ export default {
       frameAutoAbort = ctrl;
       const live0 = captureLiveCamera();
       const nav0 = String(read('navigation', 'orbit'));
+      const eh0 = Number(read('frameEyeHeight', 1.65));
       frameUndoPose = {
         navigation: nav0,
         orbit: live0.orbit || String(read('lastCameraOrbit', '') || read('pinnedCameraOrbit', '')),
@@ -4529,11 +4585,15 @@ export default {
         fieldOfView: String(read('fieldOfView', '')),
         maxFieldOfView: String(read('maxFieldOfView', '')),
         walkFov: Number(read('walkFov', 70)),
-        eyeHeight: Number(read('frameEyeHeight', 1.65)),
+        eyeHeight: eh0,
         frameLensMm: Number(read('frameLensMm', 0)),
         frameIsLevel: Boolean(read('frameIsLevel', false)),
         activeBookmark: String(read('activeBookmark', '')),
       };
+      if (nav0 === 'walkthrough' || nav0 === 'fly') {
+        const wtPose = captureWalkthroughPose(viewportElement(), eh0);
+        if (wtPose) Object.assign(frameUndoPose, wtPose);
+      }
       batch(() => {
         write('frameAutoBusy', true);
         write('frameAutoError', '');
@@ -4657,14 +4717,25 @@ export default {
       const prev = frameUndoPose;
       if (!prev) return;
       frameUndoPose = null;
+      const prevNav = prev.navigation || 'orbit';
       const tl = viewportElement();
       if (tl) {
+        tl.removeAttribute('data-bookmark-name');
+        if (prevNav === 'orbit') {
+          exitWalkthroughIfEnteringOrbit(tl, 'orbit');
+        } else if (prevNav === 'walkthrough' || prevNav === 'fly') {
+          tl.setAttribute('navigation', prevNav);
+        }
         if (prev.maxFieldOfView) tl.setAttribute('max-field-of-view', prev.maxFieldOfView);
         else tl.removeAttribute('max-field-of-view');
+        if (prevNav === 'orbit') {
+          if (prev.fieldOfView) tl.setAttribute('field-of-view', prev.fieldOfView);
+          else tl.removeAttribute('field-of-view');
+        }
       }
       batch(() => {
         write('viewerBookmarkName', '');
-        write('navigation', prev.navigation || 'orbit');
+        write('navigation', prevNav);
         write('pinnedCameraOrbit', prev.orbit || '');
         write('lastCameraOrbit', prev.orbit || '');
         write('pinnedCameraTarget', prev.target || '');
@@ -4679,8 +4750,16 @@ export default {
         write('frameAutoStatus', 'Restored previous view');
         write('frameAutoError', '');
       });
-      if (prev.orbit || prev.target) {
-        emitCameraAction({orbit: prev.orbit || undefined, target: prev.target || undefined, jump: true});
+      const hasEyePos = Array.isArray(prev.eyePosition) && prev.eyePosition.length >= 3;
+      if (prev.orbit || prev.target || ((prevNav === 'walkthrough' || prevNav === 'fly') && hasEyePos)) {
+        const act = {orbit: prev.orbit || undefined, target: prev.target || undefined, jump: true};
+        if (prevNav === 'walkthrough' || prevNav === 'fly') {
+          if (hasEyePos) act.eyePosition = prev.eyePosition;
+          if (Number.isFinite(prev.yawDeg)) act.yawDeg = prev.yawDeg;
+          if (Number.isFinite(prev.pitchDeg)) act.pitchDeg = prev.pitchDeg;
+          if (Number.isFinite(prev.eyeHeight)) act.eyeHeight = prev.eyeHeight;
+        }
+        emitCameraAction(act);
       }
     },
   },
@@ -5273,6 +5352,19 @@ export default {
       // closing the captured photo or changing the Edit pane's `backendMode`.
       batch(() => {
         write('photoSettingsOpen', true);
+        write('backendModalOpen', true);
+      });
+      updateBackendStatus();
+    },
+  },
+
+  'studio.openAutoFrameAiSettings': {
+    run: () => {
+      // Open the single AI Backend dialog on Direct API (without persisting
+      // `backendMode` so an existing Bridge Edit preference stays intact).
+      batch(() => {
+        write('photoSettingsOpen', false);
+        write('backendMode', 'direct');
         write('backendModalOpen', true);
       });
       updateBackendStatus();

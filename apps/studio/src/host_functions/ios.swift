@@ -225,6 +225,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private var frameAutoGen = 0
   private var frameAutoTask: Task<Void, Never>?
   private var frameUndoPoseJson: String?
+  private var lastWalkPoseJson: String?
   private var pendingSilentCaptures: [Int: CheckedContinuation<String, Error>] = [:]
   private var savedBookmarks: [[String: Any]] = []
   private var sceneBookmarkNames: [String] = []
@@ -1177,15 +1178,19 @@ private final class StudioHostRuntime: @unchecked Sendable {
       let useBridge = isBridgeProjectActive(rawStore) && lock.withLock { bridgeCapabilities.contains("auto-frame") }
       let useDirect = isDirectReady(rawStore)
       if !useBridge && !useDirect {
-        postState(box) { s in
+        postState(box) { [self] s in
           s.setState(key: "frameAutoError", value: "Connect a Direct API key or bridge --frame-cmd in AI Settings to use Auto-frame.")
+          s.setState(key: "photoSettingsOpen", value: "false")
+          s.setState(key: "backendMode", value: "direct")
           s.setState(key: "backendModalOpen", value: "true")
+          updateBackendStatus(s)
         }
         return nil
       }
+      let nav0 = readStr(rawStore, "navigation", "orbit")
       let curOrbit0 = readStr(rawStore, "lastCameraOrbit", "")
-      let undo: [String: Any] = [
-        "navigation": readStr(rawStore, "navigation", "orbit"),
+      var undo: [String: Any] = [
+        "navigation": nav0,
         "orbit": curOrbit0.isEmpty ? readStr(rawStore, "pinnedCameraOrbit", "") : curOrbit0,
         "target": readStr(rawStore, "pinnedCameraTarget", ""),
         "fieldOfView": readStr(rawStore, "fieldOfView", ""),
@@ -1196,6 +1201,15 @@ private final class StudioHostRuntime: @unchecked Sendable {
         "frameIsLevel": readBool(rawStore, "frameIsLevel", false),
         "activeBookmark": readStr(rawStore, "activeBookmark", ""),
       ]
+      if nav0 == "walkthrough" || nav0 == "fly",
+        let wpStr = lock.withLock({ lastWalkPoseJson }),
+        let wp = parseJsonObject(wpStr)
+      {
+        if let ep = wp["eyePosition"] as? [Any], ep.count >= 3 { undo["eyePosition"] = ep }
+        if let yaw = (wp["yawDeg"] as? NSNumber)?.doubleValue, yaw.isFinite { undo["yawDeg"] = yaw }
+        if let pitch = (wp["pitchDeg"] as? NSNumber)?.doubleValue, pitch.isFinite { undo["pitchDeg"] = pitch }
+        if let eh = (wp["eyeHeight"] as? NSNumber)?.doubleValue, eh.isFinite { undo["eyeHeight"] = eh }
+      }
       let undoStr = stringifyJson(undo)
       let (gen, prevTask) = lock.withLock { () -> (Int, Task<Void, Never>?) in
         frameAutoGen += 1
@@ -1221,6 +1235,18 @@ private final class StudioHostRuntime: @unchecked Sendable {
             let snapJson = try await captureSilentSnapshot(box, maxDimension: 768)
             guard let snap = parseJsonObject(snapJson) else { throw StudioError("Invalid capture payload") }
             if Task.isCancelled || lock.withLock({ frameAutoGen != gen }) { return }
+            if step == 1 && (nav0 == "walkthrough" || nav0 == "fly"),
+              let wp = snap["walkPose"] as? [String: Any]
+            {
+              lock.withLock {
+                guard frameAutoGen == gen, let curStr = frameUndoPoseJson, var updated = parseJsonObject(curStr) else { return }
+                if let ep = wp["eyePosition"] as? [Any], ep.count >= 3 { updated["eyePosition"] = ep }
+                if let yaw = (wp["yawDeg"] as? NSNumber)?.doubleValue, yaw.isFinite { updated["yawDeg"] = yaw }
+                if let pitch = (wp["pitchDeg"] as? NSNumber)?.doubleValue, pitch.isFinite { updated["pitchDeg"] = pitch }
+                if let eh = (wp["eyeHeight"] as? NSNumber)?.doubleValue, eh.isFinite { updated["eyeHeight"] = eh }
+                frameUndoPoseJson = stringifyJson(updated)
+              }
+            }
             if summaryJson == nil {
               summaryJson = await fetchAutoFrameSceneSummaryJson(box)
               if Task.isCancelled || lock.withLock({ frameAutoGen != gen }) { return }
@@ -1335,9 +1361,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
       postState(StoreBox(rawStore)) { [self] s in
         guard let prev = parseJsonObject(pj) else { return }
         s.setState(key: "viewerBookmarkName", value: "")
+        let rawNav = (prev["navigation"] as? String) ?? ""
+        let prevNav = rawNav.isEmpty ? "orbit" : rawNav
         let orbit = (prev["orbit"] as? String) ?? ""
         let target = (prev["target"] as? String) ?? ""
-        s.setState(key: "navigation", value: (prev["navigation"] as? String) ?? "orbit")
+        s.setState(key: "navigation", value: prevNav)
         s.setState(key: "pinnedCameraOrbit", value: orbit)
         s.setState(key: "lastCameraOrbit", value: orbit)
         s.setState(key: "pinnedCameraTarget", value: target)
@@ -1351,10 +1379,18 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "frameHasUndo", value: "false")
         s.setState(key: "frameAutoStatus", value: "Restored previous view")
         s.setState(key: "frameAutoError", value: "")
-        if !orbit.isEmpty || !target.isEmpty {
+        let eyeArr = (prev["eyePosition"] as? [Any]).flatMap { $0.count >= 3 ? $0 : nil }
+        let isWalk = prevNav == "walkthrough" || prevNav == "fly"
+        if !orbit.isEmpty || !target.isEmpty || (isWalk && eyeArr != nil) {
           var act: [String: Any] = ["jump": true]
           if !orbit.isEmpty { act["orbit"] = orbit }
           if !target.isEmpty { act["target"] = target }
+          if isWalk {
+            if let ep = eyeArr { act["eyePosition"] = ep }
+            if let yaw = (prev["yawDeg"] as? NSNumber)?.doubleValue, yaw.isFinite { act["yawDeg"] = yaw }
+            if let pitch = (prev["pitchDeg"] as? NSNumber)?.doubleValue, pitch.isFinite { act["pitchDeg"] = pitch }
+            if let eh = (prev["eyeHeight"] as? NSNumber)?.doubleValue, eh.isFinite { act["eyeHeight"] = eh }
+          }
           emitCameraAction(s, act)
         }
       }
@@ -1580,6 +1616,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         localOverrideSession = false
         frameAutoGen += 1
         frameUndoPoseJson = nil
+        lastWalkPoseJson = nil
         let ft = frameAutoTask
         frameAutoTask = nil
         sceneBookmarkNames.removeAll()
@@ -1819,19 +1856,26 @@ private final class StudioHostRuntime: @unchecked Sendable {
         let err = (call.args["error"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let fp = (call.args["filePath"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let rawFov = Double(call.args["fovDeg"] ?? "") ?? 30.0
+        let wpRaw = (call.args["walkPoseJson"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !wpRaw.isEmpty, let wp = parseJsonObject(wpRaw), let ep = wp["eyePosition"] as? [Any], ep.count >= 3 {
+          lock.withLock { lastWalkPoseJson = wpRaw }
+        }
         Task { [self] in
           do {
             if !err.isEmpty { throw StudioError(err) }
             guard !fp.isEmpty else { throw StudioError("Empty capture path") }
             let rawData = try Data(contentsOf: URL(fileURLWithPath: fp))
             let (w, h, scaledPng, _) = try processCapturedImage(rawData, previewMaxEdge: 768, uploadMaxEdge: 768)
-            let payload: [String: Any] = [
+            var payload: [String: Any] = [
               "imageBase64": scaledPng.base64EncodedString(),
               "mimeType": "image/png",
               "width": w,
               "height": h,
               "fovDeg": rawFov,
             ]
+            if !wpRaw.isEmpty, let wp = parseJsonObject(wpRaw), let ep = wp["eyePosition"] as? [Any], ep.count >= 3 {
+              payload["walkPose"] = wp
+            }
             cont.resume(returning: stringifyJson(payload))
           } catch {
             cont.resume(throwing: error)
@@ -1967,6 +2011,20 @@ private final class StudioHostRuntime: @unchecked Sendable {
       // closing the captured photo or changing the Edit pane's `backendMode`.
       postState(box) { [self] s in
         s.setState(key: "photoSettingsOpen", value: "true")
+        s.setState(key: "backendModalOpen", value: "true")
+        updateBackendStatus(s)
+      }
+      return nil
+    }
+
+    reg.register("studio.openAutoFrameAiSettings") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      // Open the single AI Backend dialog on Direct API without overwriting
+      // the persisted Edit-pane `backendMode` preference.
+      postState(box) { [self] s in
+        s.setState(key: "photoSettingsOpen", value: "false")
+        s.setState(key: "backendMode", value: "direct")
         s.setState(key: "backendModalOpen", value: "true")
         updateBackendStatus(s)
       }

@@ -252,6 +252,7 @@ object AppHostFunctions {
   private val photoRevCounter = AtomicInteger(0)
   private val frameAutoGen = AtomicInteger(0)
   private val frameUndoPose = AtomicReference<JSONObject?>(null)
+  private val lastWalkPose = AtomicReference<JSONObject?>(null)
   private val silentCaptureLock = Any()
   private val pendingSilentCaptures = mutableMapOf<Int, Pair<CountDownLatch, AtomicReference<Result<JSONObject>>>>()
   private val savedBookmarksLock = Any()
@@ -1109,13 +1110,17 @@ object AppHostFunctions {
       if (!useBridge && !useDirect) {
         postState(store) { s ->
           s.setState("frameAutoError", "Connect a Direct API key or bridge --frame-cmd in AI Settings to use Auto-frame.")
+          s.setState("photoSettingsOpen", "false")
+          s.setState("backendMode", "direct")
           s.setState("backendModalOpen", "true")
+          updateBackendStatus(s)
         }
         return@register null
       }
       val gen = frameAutoGen.incrementAndGet()
+      val nav0 = readStr(store, "navigation", "orbit")
       val undo = JSONObject()
-        .put("navigation", readStr(store, "navigation", "orbit"))
+        .put("navigation", nav0)
         .put("orbit", readStr(store, "lastCameraOrbit", "").ifEmpty { readStr(store, "pinnedCameraOrbit", "") })
         .put("target", readStr(store, "pinnedCameraTarget", ""))
         .put("fieldOfView", readStr(store, "fieldOfView", ""))
@@ -1125,6 +1130,14 @@ object AppHostFunctions {
         .put("frameLensMm", readInt(store, "frameLensMm", 0))
         .put("frameIsLevel", readBool(store, "frameIsLevel", false))
         .put("activeBookmark", readStr(store, "activeBookmark", ""))
+      if (nav0 == "walkthrough" || nav0 == "fly") {
+        lastWalkPose.get()?.let { wp ->
+          wp.optJSONArray("eyePosition")?.takeIf { it.length() >= 3 }?.let { undo.put("eyePosition", JSONArray(it.toString())) }
+          if (wp.has("yawDeg") && !wp.isNull("yawDeg")) undo.put("yawDeg", wp.optDouble("yawDeg"))
+          if (wp.has("pitchDeg") && !wp.isNull("pitchDeg")) undo.put("pitchDeg", wp.optDouble("pitchDeg"))
+          if (wp.has("eyeHeight") && !wp.isNull("eyeHeight")) undo.put("eyeHeight", wp.optDouble("eyeHeight"))
+        }
+      }
       frameUndoPose.set(undo)
       postState(store) { s ->
         s.setState("frameAutoBusy", "true")
@@ -1141,6 +1154,19 @@ object AppHostFunctions {
             postState(store) { it.setState("frameAutoStatus", "Step $step/4 · Capturing view…") }
             val snap = captureSilentSnapshotBlocking(store, 768)
             if (gen != frameAutoGen.get()) return@execute
+            if (step == 1 && (nav0 == "walkthrough" || nav0 == "fly")) {
+              snap.optJSONObject("walkPose")?.let { wp ->
+                val curUndo = frameUndoPose.get()
+                if (curUndo != null) {
+                  val updated = JSONObject(curUndo.toString())
+                  wp.optJSONArray("eyePosition")?.takeIf { it.length() >= 3 }?.let { updated.put("eyePosition", JSONArray(it.toString())) }
+                  if (wp.has("yawDeg") && !wp.isNull("yawDeg")) updated.put("yawDeg", wp.optDouble("yawDeg"))
+                  if (wp.has("pitchDeg") && !wp.isNull("pitchDeg")) updated.put("pitchDeg", wp.optDouble("pitchDeg"))
+                  if (wp.has("eyeHeight") && !wp.isNull("eyeHeight")) updated.put("eyeHeight", wp.optDouble("eyeHeight"))
+                  frameUndoPose.compareAndSet(curUndo, updated)
+                }
+              }
+            }
             if (sceneSummary == null) {
               sceneSummary = fetchAutoFrameSceneSummary(store)
               if (gen != frameAutoGen.get()) return@execute
@@ -1239,9 +1265,10 @@ object AppHostFunctions {
       val prev = frameUndoPose.getAndSet(null) ?: return@register null
       postState(store) { s ->
         s.setState("viewerBookmarkName", "")
+        val prevNav = prev.optString("navigation", "orbit").ifEmpty { "orbit" }
         val orbit = prev.optString("orbit", "")
         val target = prev.optString("target", "")
-        s.setState("navigation", prev.optString("navigation", "orbit"))
+        s.setState("navigation", prevNav)
         s.setState("pinnedCameraOrbit", orbit)
         s.setState("lastCameraOrbit", orbit)
         s.setState("pinnedCameraTarget", target)
@@ -1255,10 +1282,18 @@ object AppHostFunctions {
         s.setState("frameHasUndo", "false")
         s.setState("frameAutoStatus", "Restored previous view")
         s.setState("frameAutoError", "")
-        if (orbit.isNotEmpty() || target.isNotEmpty()) {
+        val eyeArr = prev.optJSONArray("eyePosition")?.takeIf { it.length() >= 3 }
+        val isWalk = prevNav == "walkthrough" || prevNav == "fly"
+        if (orbit.isNotEmpty() || target.isNotEmpty() || (isWalk && eyeArr != null)) {
           val act = JSONObject().put("jump", true)
           if (orbit.isNotEmpty()) act.put("orbit", orbit)
           if (target.isNotEmpty()) act.put("target", target)
+          if (isWalk) {
+            if (eyeArr != null) act.put("eyePosition", JSONArray(eyeArr.toString()))
+            if (prev.has("yawDeg") && !prev.isNull("yawDeg")) act.put("yawDeg", prev.optDouble("yawDeg"))
+            if (prev.has("pitchDeg") && !prev.isNull("pitchDeg")) act.put("pitchDeg", prev.optDouble("pitchDeg"))
+            if (prev.has("eyeHeight") && !prev.isNull("eyeHeight")) act.put("eyeHeight", prev.optDouble("eyeHeight"))
+          }
           emitCameraAction(s, act)
         }
       }
@@ -1472,6 +1507,7 @@ object AppHostFunctions {
       localOverrideSession.set(false)
       frameAutoGen.incrementAndGet()
       frameUndoPose.set(null)
+      lastWalkPose.set(null)
       postState(store) { s ->
         s.setState("frameOpen", "false")
         s.setState("frameAutoBusy", "false")
@@ -1680,6 +1716,11 @@ object AppHostFunctions {
         val err = call.args["error"]?.trim().orEmpty()
         val fp = call.args["filePath"]?.trim().orEmpty()
         val rawFov = call.args["fovDeg"]?.toDoubleOrNull() ?: 30.0
+        val wpRaw = call.args["walkPoseJson"]?.trim().orEmpty()
+        val parsedWp =
+          if (wpRaw.isNotEmpty()) runCatching { JSONObject(wpRaw) }.getOrNull()?.takeIf { it.optJSONArray("eyePosition")?.length() ?: 0 >= 3 }
+          else null
+        if (parsedWp != null) lastWalkPose.set(parsedWp)
         io.execute {
           val res = runCatching {
             if (err.isNotEmpty()) error(err)
@@ -1690,12 +1731,14 @@ object AppHostFunctions {
             val h = bmp.height
             val png = encodeScaledPng(bmp, 768)
             bmp.recycle()
-            JSONObject()
+            val out = JSONObject()
               .put("imageBase64", Base64.encodeToString(png, Base64.NO_WRAP))
               .put("mimeType", "image/png")
               .put("width", w)
               .put("height", h)
               .put("fovDeg", rawFov)
+            if (parsedWp != null) out.put("walkPose", parsedWp)
+            out
           }
           slot.set(res)
           latch.countDown()
@@ -1851,6 +1894,19 @@ object AppHostFunctions {
       // closing the captured photo or changing the Edit pane's `backendMode`.
       postState(store) { s ->
         s.setState("photoSettingsOpen", "true")
+        s.setState("backendModalOpen", "true")
+        updateBackendStatus(s)
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.openAutoFrameAiSettings") { call ->
+      val store = call.stateStore ?: return@register null
+      // Open the single AI Backend dialog on Direct API without overwriting
+      // the persisted Edit-pane `backendMode` preference.
+      postState(store) { s ->
+        s.setState("photoSettingsOpen", "false")
+        s.setState("backendMode", "direct")
         s.setState("backendModalOpen", "true")
         updateBackendStatus(s)
       }
@@ -2252,7 +2308,7 @@ object AppHostFunctions {
     val out = sanitizeCameraRelayObj(obj)
     val done = obj.optBoolean("done", false)
     out.put("done", done)
-    out.put("critique", obj.optString("critique", "").replace(Regex("\\s+"), " ").trim().take(160))
+    out.put("critique", optNullableString(obj, "critique").replace(Regex("\\s+"), " ").trim().take(160))
     if (!done && !out.has("orbit") && !out.has("target") && !out.has("eyePosition") && !out.has("fovDeg")) {
       error("Auto-frame response contained no camera adjustment")
     }

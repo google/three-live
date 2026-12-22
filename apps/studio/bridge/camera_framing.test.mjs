@@ -241,10 +241,16 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
   const storage = new Map();
   const attrs = new Map();
   const cameraActions = [];
+  const navCalls = [];
+  let navMode = 'orbit';
   const mockViewer = {
     setAttribute(k, v) {
       attrs.set(k, String(v));
-      if (k === 'data-camera-action') cameraActions.push(JSON.parse(String(v)));
+      if (k === 'data-camera-action') {
+        const parsed = JSON.parse(String(v));
+        cameraActions.push(parsed);
+        navCalls.push('action:' + navMode);
+      }
     },
     getAttribute(k) {
       return attrs.has(k) ? attrs.get(k) : null;
@@ -254,6 +260,21 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
     },
     removeAttribute(k) {
       attrs.delete(k);
+    },
+    getNavigationMode() {
+      return navMode;
+    },
+    setNavigationMode(m) {
+      navMode = m;
+      navCalls.push('nav:' + m);
+    },
+    walkthroughController: {
+      getMode: () => navMode,
+      setNavigationMode: (m) => {
+        navMode = m;
+        navCalls.push('nav:' + m);
+      },
+      getPose: () => ({position: [1.5, 0, -3.2], yawDeg: 42, pitchDeg: -4, eyeHeight: 1.25}),
     },
     getCameraOrbit() {
       return {theta: 0.4, phi: Math.PI / 2, radius: 4.5};
@@ -340,6 +361,28 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
     assert.equal(state.get('viewerBookmarkName'), 'Living');
     hosts['studio.resetCamera'].run({args: {}});
     assert.equal(state.get('viewerBookmarkName'), '');
+
+    // 7. openAutoFrameAiSettings switches modal to direct, collapses photoSettingsOpen,
+    //    and leaves persisted backendMode untouched.
+    state.set('backendMode', 'bridge');
+    state.set('photoSettingsOpen', true);
+    state.set('backendModalOpen', false);
+    storage.clear();
+    hosts['studio.openAutoFrameAiSettings'].run({args: {}});
+    assert.equal(state.get('backendMode'), 'direct');
+    assert.equal(state.get('photoSettingsOpen'), false);
+    assert.equal(state.get('backendModalOpen'), true);
+    assert.equal(storage.has('studio.backendMode'), false);
+    assert.equal(storage.has('backendMode'), false);
+
+    // 8. Switching from walkthrough to an orbit saved bookmark exits walkthrough
+    //    BEFORE emitting data-camera-action (so deactivateWalkthrough does not clobber pose).
+    navMode = 'walkthrough';
+    state.set('navigation', 'walkthrough');
+    navCalls.length = 0;
+    hosts['studio.selectBookmark'].run({args: {name: 'Kitchen'}});
+    assert.equal(navMode, 'orbit');
+    assert.deepEqual(navCalls.slice(0, 2), ['nav:orbit', 'action:orbit']);
   } finally {
     for (const id of activeTimers) realClearTimeout(id);
     globalThis.setTimeout = realSetTimeout;
@@ -375,6 +418,21 @@ test('Auto-frame prompt/parser clamps bounds and enforces strict JSON', () => {
   assert.equal(clamped.fovDeg, 18);
   assert.equal(clamped.eyeHeight, 4);
   assert.equal(clamped.pitchDeg, -85);
+
+  // Null/empty/boolean optional fields from LLM JSON must be ignored, not coerced to 0.
+  const nulls = sanitizeCameraRelayPayload({
+    orbit: '10deg 90deg 5m',
+    fovDeg: null,
+    eyeHeight: null,
+    yawDeg: '',
+    pitchDeg: false,
+    eyePosition: [null, null, null],
+  });
+  assert.equal(nulls.fovDeg, undefined);
+  assert.equal(nulls.eyeHeight, undefined);
+  assert.equal(nulls.yawDeg, undefined);
+  assert.equal(nulls.pitchDeg, undefined);
+  assert.equal(nulls.eyePosition, undefined);
 });
 
 test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI parity', async () => {
@@ -385,6 +443,8 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
   assert.match(indexSrc, /id="studio_frame_undo_btn"/);
   assert.match(indexSrc, /id="studio_frame_auto_error"/);
   assert.doesNotMatch(indexSrc, /studio_frame_auto_prompt|studio_frame_prompt_input/);
+  assert.match(indexSrc, /id="studio_frame_error_settings_btn"[\s\S]{0,200}studio\.openAutoFrameAiSettings/);
+  assert.match(indexSrc, /walkPoseJson:\s*e\.walkPoseJson/);
   for (const rel of [
     'src/host_functions/web.ts',
     'src/host_functions/android.kt',
@@ -396,13 +456,25 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
       'studio.cancelAutoFrame',
       'studio.undoFrame',
       'studio.dismissFrameError',
+      'studio.openAutoFrameAiSettings',
       '/project/frame',
       '/project/scene-summary',
       'capture_request',
+      'eyePosition',
     ]) {
       assert.ok(src.includes(h), `${rel} missing ${h}`);
     }
+    if (rel !== 'src/host_functions/web.ts') {
+      assert.ok(src.includes('walkPoseJson'), `${rel} missing walkPoseJson`);
+    }
   }
+  const webSrc = fs.readFileSync(path.join(studioDir, 'src/host_functions/web.ts'), 'utf8');
+  assert.match(
+    webSrc,
+    /function callDirectVisionAutoFrame[\s\S]{0,600}anthropic-dangerous-direct-browser-access/,
+  );
+  assert.ok(webSrc.includes('exitWalkthroughIfEnteringOrbit'));
+  assert.ok(webSrc.includes('captureWalkthroughPose'));
 
   // MCP declares studio_set_camera & studio_capture_viewport.
   const toolNames = MCP_TOOLS.map((t) => t.name);

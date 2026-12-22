@@ -1736,6 +1736,7 @@ export default function StudioApp() {
             height: e.height,
             fovDeg: e.fovDeg,
             visibleNamesJson: e.visibleNamesJson,
+            walkPoseJson: e.walkPoseJson,
             error: e.error,
           })
         }
@@ -2367,7 +2368,7 @@ export default function StudioApp() {
                   id="studio_frame_error_settings_btn"
                   className="studio-btn"
                   style={CHIP_BTN_BASE}
-                  onClick={() => Aether.host('studio.openPhotoAiSettings')}>
+                  onClick={() => Aether.host('studio.openAutoFrameAiSettings')}>
                   AI Settings
                 </Button>
                 <Button

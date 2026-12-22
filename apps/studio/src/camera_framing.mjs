@@ -318,23 +318,24 @@ export function sanitizeCameraRelayPayload(raw) {
       }
     }
   }
+  const isFiniteScalar = (v) => v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v));
   if (
     Array.isArray(raw.eyePosition) &&
     raw.eyePosition.length >= 3 &&
-    raw.eyePosition.slice(0, 3).every((n) => Number.isFinite(Number(n)))
+    raw.eyePosition.slice(0, 3).every(isFiniteScalar)
   ) {
     out.eyePosition = raw.eyePosition.slice(0, 3).map((n) => Number(Number(n).toFixed(4)));
   }
-  if (raw.yawDeg !== undefined && Number.isFinite(Number(raw.yawDeg))) {
+  if (isFiniteScalar(raw.yawDeg)) {
     out.yawDeg = Number(Number(raw.yawDeg).toFixed(3));
   }
-  if (raw.pitchDeg !== undefined && Number.isFinite(Number(raw.pitchDeg))) {
+  if (isFiniteScalar(raw.pitchDeg)) {
     out.pitchDeg = Math.max(-85, Math.min(85, Number(Number(raw.pitchDeg).toFixed(3))));
   }
-  if (raw.eyeHeight !== undefined && Number.isFinite(Number(raw.eyeHeight))) {
+  if (isFiniteScalar(raw.eyeHeight)) {
     out.eyeHeight = Math.max(0.4, Math.min(4.0, Number(Number(raw.eyeHeight).toFixed(3))));
   }
-  if (raw.fovDeg !== undefined && Number.isFinite(Number(raw.fovDeg))) {
+  if (isFiniteScalar(raw.fovDeg)) {
     out.fovDeg = Math.max(18, Math.min(FRAME_MAX_FOV_DEG, Number(Number(raw.fovDeg).toFixed(2))));
   }
   if (typeof raw.jump === 'boolean') {
