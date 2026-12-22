@@ -46,6 +46,7 @@ interface SyntheticMeshRecord {
   // tslint:disable-next-line:no-any
   tex: any | null;
   isInstanced: boolean;
+  isUnlit: boolean;
   capacity: number;
   lastPositions: ArrayLike<number> | null;
   lastIndices: ArrayLike<number> | null;
@@ -86,6 +87,15 @@ const syntheticMeshHostImpl: SyntheticMeshHost = {
     seen.add(entry);
 
     const st = getSynthState(viewer);
+    const hasVerts =
+      prim.positions.length > 0 &&
+      (!prim.indices || prim.indices.length > 0);
+    if (entry.visible === false || !hasVerts) {
+      const existingRec = st.map.get(entry);
+      if (existingRec) existingRec.obj.visible = false;
+      return;
+    }
+
     if (!st.localRoot && viewer.modelRoot) {
       st.localRoot = new T.Group();
       st.localRoot.name = '__three_live_synthetic_local__';
@@ -105,11 +115,14 @@ const syntheticMeshHostImpl: SyntheticMeshHost = {
         ? Math.max(0, Math.min(prim.instanceCount, Math.floor(translations.length / 3)))
         : 0;
     const wantInstanced = Boolean(translations && instCount > 0);
+    const wantUnlit = Boolean(prim.unlit && T.MeshBasicMaterial);
+    const wantAlwaysOnTop = Boolean(prim.alwaysOnTop);
 
     let rec = st.map.get(entry);
     if (
       rec &&
       (rec.isInstanced !== wantInstanced ||
+        rec.isUnlit !== wantUnlit ||
         (wantInstanced && instCount > rec.capacity))
     ) {
       disposeSyntheticRecord(rec);
@@ -119,12 +132,22 @@ const syntheticMeshHostImpl: SyntheticMeshHost = {
 
     if (!rec) {
       const geo = new T.BufferGeometry();
-      const mat = new T.MeshStandardMaterial({
-        color: 0xffffff,
-        metalness: prim.metallic ?? 0,
-        roughness: prim.roughness ?? 0.6,
-        side: prim.doubleSided !== false ? T.DoubleSide : T.FrontSide,
-      });
+      const mat = wantUnlit
+        ? new T.MeshBasicMaterial({
+            color: 0xffffff,
+            fog: false,
+            side: prim.doubleSided !== false ? T.DoubleSide : T.FrontSide,
+          })
+        : new T.MeshStandardMaterial({
+            color: 0xffffff,
+            metalness: prim.metallic ?? 0,
+            roughness: prim.roughness ?? 0.6,
+            side: prim.doubleSided !== false ? T.DoubleSide : T.FrontSide,
+          });
+      if (wantAlwaysOnTop) {
+        mat.depthTest = false;
+        mat.depthWrite = false;
+      }
       const capacity = wantInstanced ? Math.max(instCount, 1) : 0;
       const obj = wantInstanced
         ? new T.InstancedMesh(geo, mat, capacity)
@@ -132,12 +155,15 @@ const syntheticMeshHostImpl: SyntheticMeshHost = {
       obj.name = entry.name || 'synthetic_mesh';
       obj.matrixAutoUpdate = false;
       obj.frustumCulled = false;
+      if (wantUnlit || wantAlwaysOnTop) obj.userData.__tlNoAO = true;
+      if (wantAlwaysOnTop) obj.renderOrder = 999;
       rec = {
         obj,
         geo,
         mat,
         tex: null,
         isInstanced: wantInstanced,
+        isUnlit: wantUnlit,
         capacity,
         lastPositions: null,
         lastIndices: null,
@@ -216,23 +242,39 @@ const syntheticMeshHostImpl: SyntheticMeshHost = {
     prim._threeDirty = false;
 
     const bc = prim.baseColor;
+    const ef = prim.emissiveFactor;
     if (Array.isArray(bc) && bc.length >= 3) {
-      rec.mat.color.setRGB(bc[0], bc[1], bc[2]);
+      if (rec.isUnlit && Array.isArray(ef) && ef.length >= 3) {
+        rec.mat.color.setRGB(
+          Math.min(1, Math.max(bc[0], ef[0])),
+          Math.min(1, Math.max(bc[1], ef[1])),
+          Math.min(1, Math.max(bc[2], ef[2])),
+        );
+      } else {
+        rec.mat.color.setRGB(bc[0], bc[1], bc[2]);
+      }
       const alpha = bc.length >= 4 ? bc[3] : 1;
       rec.mat.opacity = alpha;
       const isBlend = prim.alphaMode === 'BLEND' || alpha < 0.999;
       if (rec.mat.transparent !== isBlend) {
         rec.mat.transparent = isBlend;
-        rec.mat.depthWrite = prim.alphaMode !== 'BLEND';
+        rec.mat.depthWrite = wantAlwaysOnTop ? false : prim.alphaMode !== 'BLEND';
         rec.mat.needsUpdate = true;
       }
     }
-    const ef = prim.emissiveFactor;
-    if (Array.isArray(ef) && ef.length >= 3) {
-      rec.mat.emissive.setRGB(ef[0], ef[1], ef[2]);
+    if (!rec.isUnlit) {
+      if (Array.isArray(ef) && ef.length >= 3) {
+        rec.mat.emissive.setRGB(ef[0], ef[1], ef[2]);
+      }
+      rec.mat.metalness = prim.metallic ?? 0;
+      rec.mat.roughness = prim.roughness ?? 0.6;
     }
-    rec.mat.metalness = prim.metallic ?? 0;
-    rec.mat.roughness = prim.roughness ?? 0.6;
+    if (rec.mat.depthTest !== !wantAlwaysOnTop) {
+      rec.mat.depthTest = !wantAlwaysOnTop;
+      if (wantAlwaysOnTop) rec.mat.depthWrite = false;
+      rec.mat.needsUpdate = true;
+    }
+    rec.obj.renderOrder = wantAlwaysOnTop ? 999 : 0;
 
     const spatialCanvas = entry.spatialCanvas as HTMLCanvasElement | undefined;
     if (spatialCanvas) {
@@ -243,23 +285,31 @@ const syntheticMeshHostImpl: SyntheticMeshHost = {
         rec.tex.minFilter = T.LinearFilter;
         rec.tex.magFilter = T.LinearFilter;
         rec.mat.map = rec.tex;
-        rec.mat.emissiveMap = rec.tex;
+        if (!rec.isUnlit) rec.mat.emissiveMap = rec.tex;
         rec.mat.needsUpdate = true;
         rec.lastCanvas = spatialCanvas;
       }
-      rec.mat.emissive.setRGB(
-        Math.max(ef?.[0] ?? 0, 0.45),
-        Math.max(ef?.[1] ?? 0, 0.45),
-        Math.max(ef?.[2] ?? 0, 0.45),
-      );
+      if (!rec.isUnlit) {
+        rec.mat.emissive.setRGB(
+          Math.max(ef?.[0] ?? 0, 0.45),
+          Math.max(ef?.[1] ?? 0, 0.45),
+          Math.max(ef?.[2] ?? 0, 0.45),
+        );
+      }
       if (entry.spatialCanvasDirty && rec.tex) {
         rec.tex.needsUpdate = true;
         entry.spatialCanvasDirty = false;
       }
     }
 
-    if (entry.transform instanceof Float32Array && entry.transform.length === 16) {
-      rec.obj.matrix.fromArray(entry.transform);
+    const matSrc =
+      wantWorld &&
+      entry.worldMatrix instanceof Float32Array &&
+      entry.worldMatrix.length === 16
+        ? entry.worldMatrix
+        : entry.transform;
+    if (matSrc instanceof Float32Array && matSrc.length === 16) {
+      rec.obj.matrix.fromArray(matSrc);
     } else {
       rec.obj.matrix.identity();
     }
@@ -268,7 +318,7 @@ const syntheticMeshHostImpl: SyntheticMeshHost = {
     let vis = entry.visible !== false;
     if (vis && viewer.cutawayEnabled) {
       const worldMat = wantWorld
-        ? entry.transform
+        ? matSrc
         : mat4Multiply(
             viewer.tmpMat4C.elements,
             viewer.modelRootMatrix,

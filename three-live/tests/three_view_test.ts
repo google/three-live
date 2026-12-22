@@ -2647,6 +2647,14 @@ async function runThreeViewTests() {
       selects.length === 1 && selects[0].meshName === 'DoorSlab' && clicks.length === 1,
       `orbit tap dispatches plugin.onMeshSelect once and meshclick once (selects=${selects.length}, clicks=${clicks.length})`,
     );
+    (mockCanvas as any).getAttribute = (k: string) => (k === 'spatial-measure' ? 'tape' : null);
+    (doorView as any).handlePointerDown(ev('pointerdown'));
+    (doorView as any).handlePointerUp(ev('pointerup'));
+    delete (mockCanvas as any).getAttribute;
+    assert(
+      selects.length === 1 && clicks.length === 1,
+      'orbit tap while spatial-measure="tape" is active skips onMeshSelect and onMeshClick',
+    );
     doorView.setInteractive(false);
     (doorView as any).handlePointerDown(ev('pointerdown'));
     (doorView as any).handlePointerUp(ev('pointerup'));

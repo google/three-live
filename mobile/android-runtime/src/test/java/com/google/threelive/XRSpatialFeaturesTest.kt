@@ -329,6 +329,19 @@ class XRSpatialFeaturesTest {
     f.updateTape(doubleArrayOf(0.5, 0.0, 0.0))
     f.endTape()
     assertEquals("50.0 cm", completed)
+    val frontCallouts =
+      SpatialMeasure.buildDimensionCallouts(
+        doubleArrayOf(0.0, 0.0, 0.0),
+        doubleArrayOf(4.0, 3.0, 2.0),
+        listOf("x", "y", "z"),
+        0.1,
+        0.04,
+        doubleArrayOf(-5.0, 2.0, -5.0),
+      )
+    assertTrue("camera-facing viewOrigin flips X/Z callouts", frontCallouts[0].start[2] < 0.0 && frontCallouts[1].start[0] < 0.0)
+    val cappedDashes =
+      SpatialMeasure.buildDashedSegments(doubleArrayOf(0.0, 0.0, 0.0), doubleArrayOf(20.0, 0.0, 0.0), 0.1, 0.1, 6)
+    assertEquals(6, cappedDashes.size)
     f.clearMeasurements()
     assertEquals(3, r.meshes.size)
     f.dispose()

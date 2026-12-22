@@ -2469,6 +2469,12 @@ export default {
         true,
       );
 
+      window.addEventListener('measurestart', () => {
+        if (String(read('spatialMeasure', 'none')) === 'tape') {
+          showToast('Point 1 set — click a second point to measure (Esc to cancel)');
+        }
+      });
+
       window.addEventListener('keydown', (e) => {
         if (e.isComposing) return;
         const tag = e.target && e.target.tagName ? String(e.target.tagName).toLowerCase() : '';
@@ -3379,7 +3385,41 @@ export default {
         write('spatialMeasure', mode);
         if (mode === 'tape') {
           showToast('Tape measure: click two points on the model (Esc to clear)');
+        } else if (mode === 'bounds') {
+          const b = tl && tl.viewer && tl.viewer.bounds;
+          if (b && b.min && b.min.length >= 3 && b.max && b.max.length >= 3) {
+            const dx = Math.max(0, Number(b.max[0]) - Number(b.min[0]));
+            const dy = Math.max(0, Number(b.max[1]) - Number(b.min[1]));
+            const dz = Math.max(0, Number(b.max[2]) - Number(b.min[2]));
+            const fmtDim = (m) => (m < 1 ? (m * 100).toFixed(1) + ' cm' : m.toFixed(2) + ' m');
+            showToast(
+              'Bounds: ' +
+                fmtDim(dx) +
+                ' × ' +
+                fmtDim(dy) +
+                ' × ' +
+                fmtDim(dz) +
+                ' (select an object in Edit for part bounds)',
+            );
+          }
         }
+      }
+    },
+  },
+
+  'studio.onMeasureComplete': {
+    run: ({args}) => {
+      const formatted = String((args && args.formatted) || '').trim();
+      const meters = Number(args && args.distanceMeters);
+      const label =
+        formatted ||
+        (Number.isFinite(meters)
+          ? meters < 1
+            ? (meters * 100).toFixed(1) + ' cm'
+            : meters.toFixed(2) + ' m'
+          : '');
+      if (label) {
+        showToast('Measured: ' + label + ' (click two points for another, Esc to clear)');
       }
     },
   },

@@ -865,9 +865,33 @@ private final class StudioHostRuntime: @unchecked Sendable {
         postState(box) { s in s.setState(key: "spatialMeasure", value: mode) }
         if mode == "tape" {
           showToast(box, "Tape measure: tap two points on the model")
+        } else if mode == "bounds" {
+          showToast(box, "Bounds dimensions enabled (tap a part in Edit for part bounds)")
         }
       default:
         break
+      }
+      return nil
+    }
+
+    reg.register("studio.onMeasureComplete") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let formatted = (call.args["formatted"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let meters = Double(call.args["distanceMeters"] ?? "")
+      let label: String
+      if !formatted.isEmpty {
+        label = formatted
+      } else if let m = meters, m.isFinite {
+        label =
+          m < 1.0
+          ? String(format: "%.1f cm", locale: posixLocale, m * 100.0)
+          : String(format: "%.2f m", locale: posixLocale, m)
+      } else {
+        label = ""
+      }
+      if !label.isEmpty {
+        showToast(box, "Measured: \(label)")
       }
       return nil
     }

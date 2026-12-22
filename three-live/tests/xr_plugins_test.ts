@@ -64,6 +64,7 @@ import {
   computeTwoHandExplodeDelta,
   explodedViewPlugin,
   getExplodedViewController,
+  MAX_EXPLODE_LEADER_SEGMENTS,
   parseExplode,
   parseSectionPlaneSpec,
   XRExplodedViewController,
@@ -162,6 +163,7 @@ import {
   computeMeasureVisualScale,
   computeWorldBounds,
   formatSpatialDimension,
+  getSpatialMeasureController,
   MAX_TAPE_SEGMENTS,
   spatialMeasurePlugin,
   XRSpatialMeasureController,
@@ -1811,7 +1813,92 @@ function testSpatialMeasure(): void {
     multiViewer.renderCount > 0,
     'spatialMeasurePlugin.onAttributeChanged wakes viewer.requestRender()',
   );
+  // Camera-facing bounds placement & unlit/alwaysOnTop/worldSpace flags
+  const frontCallouts = buildDimensionCallouts([0, 0, 0], [4, 3, 2], ['x', 'y', 'z'], 0.1, 0.04, [-5, 2, -5]);
+  assert(
+    frontCallouts[0].start[2] < 0 && frontCallouts[1].start[0] < 0 && frontCallouts[2].start[0] < 0,
+    'buildDimensionCallouts places bars on camera-facing X/Z edges when viewOrigin is provided',
+  );
+  const barEntry = multiViewer.meshes.find((m: any) => m.name === '__xr_dim_bars_Wall_A');
+  assert(
+    barEntry?.worldSpace === true &&
+      barEntry?.primitives?.[0]?.unlit === true &&
+      barEntry?.primitives?.[0]?.alwaysOnTop === true,
+    'spatial-measure callouts mark worldSpace, unlit, and alwaysOnTop for fast clip-free rendering',
+  );
   multiCtrl.dispose(multiViewer);
+
+  // Desktop tape measure: click 1 -> measurestart, drag (buttons !== 0) skips raycast, click 2 -> measurecomplete
+  let tapeRaycasts = 0;
+  let tapeHitPt: [number, number, number] = [0, 0, 0];
+  const tapeListeners = new Map<string, EventListener[]>();
+  const tapeEvents: Array<{type: string; detail: any}> = [];
+  const tapeViewer: any = {
+    meshes: [meshAt('Wall', [0, 1, 0])],
+    bounds: {radius: 15},
+    renderCount: 0,
+    requestRender() {
+      this.renderCount++;
+    },
+    raycastFromScreenPoint() {
+      tapeRaycasts++;
+      return {hitPoint: [...tapeHitPt]};
+    },
+  };
+  const tapeHost: Record<string, any> = {
+    _view: tapeViewer,
+    hasAttribute: (k: string) => k === 'spatial-measure',
+    getAttribute: (k: string) => (k === 'spatial-measure' ? 'tape' : null),
+    addEventListener(name: string, fn: EventListener) {
+      const list = tapeListeners.get(name) ?? [];
+      list.push(fn);
+      tapeListeners.set(name, list);
+    },
+    removeEventListener(name: string, fn: EventListener) {
+      const list = tapeListeners.get(name) ?? [];
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    dispatchEvent(ev: any) {
+      tapeEvents.push({type: ev.type, detail: ev.detail});
+      return true;
+    },
+  };
+  const emitTapePtr = (type: string, ev: Record<string, any>) => {
+    for (const fn of tapeListeners.get(type) ?? []) fn(ev as unknown as Event);
+  };
+  spatialMeasurePlugin.onElementConnected?.(tapeHost);
+  tapeHitPt = [1, 2, 0];
+  emitTapePtr('pointerdown', {button: 0, buttons: 1, pointerId: 1, clientX: 100, clientY: 100});
+  emitTapePtr('pointerup', {button: 0, buttons: 0, pointerId: 1, clientX: 100, clientY: 100});
+  const tapeCtrl = getSpatialMeasureController(tapeHost);
+  assert(
+    tapeCtrl.hasActiveTape('mouse') && tapeEvents.some((e) => e.type === 'measurestart'),
+    'desktop tape click 1 starts active tape and emits measurestart',
+  );
+  const tapeLine = tapeViewer.meshes.find((m: any) => m.name === '__xr_tape_active_line__');
+  assert(
+    tapeLine?.worldSpace === true &&
+      tapeLine?.primitives?.[0]?.unlit === true &&
+      tapeLine?.primitives?.[0]?.alwaysOnTop === true,
+    'desktop tape line uses unlit worldSpace alwaysOnTop overlay',
+  );
+  const rcBeforeDrag = tapeRaycasts;
+  emitTapePtr('pointermove', {button: 0, buttons: 1, pointerId: 2, clientX: 140, clientY: 100});
+  emitTapePtr('pointermove', {button: 0, buttons: 1, pointerId: 2, clientX: 180, clientY: 100});
+  assert(
+    tapeRaycasts === rcBeforeDrag,
+    'desktop tape skips pointermove raycasts while mouse button is held for orbit dragging',
+  );
+  tapeHitPt = [4, 2, 0];
+  emitTapePtr('pointerdown', {button: 0, buttons: 1, pointerId: 3, clientX: 200, clientY: 100});
+  emitTapePtr('pointerup', {button: 0, buttons: 0, pointerId: 3, clientX: 200, clientY: 100});
+  assert(
+    !tapeCtrl.hasActiveTape('mouse') &&
+      tapeEvents.some((e) => e.type === 'measurecomplete' && near(e.detail?.distanceMeters, 3, 1e-3)),
+    'desktop tape click 2 finishes segment and emits measurecomplete',
+  );
+  spatialMeasurePlugin.onElementDisconnected?.(tapeHost);
 }
 
 function testMagneticSnap(): void {
@@ -2227,6 +2314,33 @@ function testExplodedView(): void {
     viewer.meshes.length === 2,
     'exploded-view dispose removes leader lines and section gizmo',
   );
+
+  // Large multi-part assembly (900 parts): leader mesh must stay bounded under SECURITY_3D_MAX_VERTICES and unlit.
+  const largeMeshes: any[] = [];
+  for (let i = 0; i < 900; i++) {
+    largeMeshes.push(
+      meshAt(`Part_${i}`, [(i % 30) - 15, Math.floor(i / 300) * 3, (Math.floor(i / 30) % 10) - 5]),
+    );
+  }
+  const largeViewer: any = {meshes: largeMeshes, requestRender() {}};
+  const largeHost = {
+    hasAttribute: (k: string) => k === 'explode',
+    getAttribute: (k: string) => (k === 'explode' ? '1' : null),
+    dispatchEvent: () => true,
+  };
+  const largeCtrl = new XRExplodedViewController();
+  largeCtrl.setExplode(1, largeHost, 'attribute');
+  for (let i = 0; i < 10; i++) largeCtrl.update(largeViewer, 1 / 30, largeHost);
+  const largeLeaders = largeViewer.meshes.find((m: any) => m?.name === '__xr_explode_leaders__');
+  const leaderVerts = (largeLeaders?.primitives?.[0]?.positions?.length ?? 0) / 3;
+  assert(
+    largeLeaders &&
+      leaderVerts > 0 &&
+      leaderVerts <= MAX_EXPLODE_LEADER_SEGMENTS * 24 &&
+      largeLeaders.primitives?.[0]?.unlit === true,
+    `900-part assembly caps explode leader mesh (${leaderVerts} verts <= ${MAX_EXPLODE_LEADER_SEGMENTS * 24}) and marks unlit`,
+  );
+  largeCtrl.dispose(largeViewer);
 
   // `section-gizmo="auto | always | none"` and `boundsIgnore` on assemblyRadius.
   const lawn = meshAt('SiteLawn', [0, -1, 0], {boundsIgnore: true});

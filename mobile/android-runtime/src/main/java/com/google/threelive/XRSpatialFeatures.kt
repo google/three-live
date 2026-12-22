@@ -762,15 +762,37 @@ constructor(
     return doubleArrayOf(p.origin[0] + dir[0], p.origin[1] + dir[1], p.origin[2] + dir[2])
   }
 
+  private fun tapeVisualScale(dist: Double): SpatialMeasure.VisualScale {
+    val span = if (assemblyRadius.isFinite() && assemblyRadius > 0.0) assemblyRadius * 2.0 else 0.0
+    return SpatialMeasure.computeVisualScale(Math.max(dist, span * 0.25))
+  }
+
+  private fun markerSegments(p: DoubleArray, half: Double): List<Pair<DoubleArray, DoubleArray>> =
+    listOf(
+      doubleArrayOf(p[0] - half, p[1], p[2]) to doubleArrayOf(p[0] + half, p[1], p[2]),
+      doubleArrayOf(p[0], p[1] - half, p[2]) to doubleArrayOf(p[0], p[1] + half, p[2]),
+      doubleArrayOf(p[0], p[1], p[2] - half) to doubleArrayOf(p[0], p[1], p[2] + half),
+    )
+
   /** Begins an interactive tape-measure segment at [start]. */
   fun beginTape(start: DoubleArray) {
     activeTape?.let {
       if (it.lineMeshId >= 0) renderer.removeDynamicMesh(it.lineMeshId)
       if (it.labelMeshId >= 0) renderer.removeDynamicMesh(it.labelMeshId)
     }
-    val barGeo = SpatialMeasure.buildSegmentBarsGeometry(emptyList())
+    val vs = tapeVisualScale(0.0)
+    val markerHalf = Math.max(vs.tickHalf * 2.2, vs.barHalfThickness * 5.5)
+    val barGeo =
+      SpatialMeasure.buildSegmentBarsGeometry(
+        markerSegments(start, markerHalf),
+        vs.barHalfThickness * 1.25,
+      )
     val lblGeo =
-      SpatialMeasure.buildVectorLabelGeometry(SpatialMeasure.formatDimension(0.0, measureUnit))
+      SpatialMeasure.buildVectorLabelGeometry(
+        SpatialMeasure.formatDimension(0.0, measureUnit),
+        vs.labelCharHeight,
+        vs.labelStrokeWidth,
+      )
     val lineId =
       renderer.addDynamicMesh(barGeo.positions, barGeo.normals, barGeo.indices, MEASURE_COLOR)
     val labelId =
@@ -783,9 +805,19 @@ constructor(
     val t = activeTape ?: return
     t.end = end.copyOf(3)
     val dist = XRSpatialMath.dist3(t.start, t.end)
-    val barGeo = SpatialMeasure.buildSegmentBarsGeometry(listOf(t.start to t.end), 0.0022)
+    val vs = tapeVisualScale(dist)
+    val markerHalf = Math.max(vs.tickHalf * 1.8, vs.barHalfThickness * 4.5)
+    val segs = ArrayList<Pair<DoubleArray, DoubleArray>>()
+    segs.addAll(markerSegments(t.start, markerHalf))
+    segs.addAll(SpatialMeasure.buildDashedSegments(t.start, t.end, vs.dashLength, vs.gapLength))
+    if (dist > 1e-4) segs.addAll(markerSegments(t.end, markerHalf))
+    val barGeo = SpatialMeasure.buildSegmentBarsGeometry(segs, vs.barHalfThickness * 1.15)
     val lblGeo =
-      SpatialMeasure.buildVectorLabelGeometry(SpatialMeasure.formatDimension(dist, measureUnit))
+      SpatialMeasure.buildVectorLabelGeometry(
+        SpatialMeasure.formatDimension(dist, measureUnit),
+        vs.labelCharHeight,
+        vs.labelStrokeWidth,
+      )
     renderer.updateDynamicMesh(t.lineMeshId, barGeo.positions, barGeo.normals, barGeo.indices)
     renderer.updateDynamicMesh(t.labelMeshId, lblGeo.positions, lblGeo.normals, lblGeo.indices)
   }
@@ -869,14 +901,29 @@ constructor(
       val span = Math.max(wb.size[0], Math.max(wb.size[1], wb.size[2]))
       val vs = SpatialMeasure.computeVisualScale(span)
       val unit = if (cfg.unit == "auto" && measureUnit != "auto") measureUnit else cfg.unit
+      val camOrigin =
+        doubleArrayOf(
+          cameraWorld[12].toDouble(),
+          cameraWorld[13].toDouble(),
+          cameraWorld[14].toDouble(),
+        )
+      val faceX = if (camOrigin[0] < (wb.min[0] + wb.max[0]) * 0.5) -1 else 1
+      val faceZ = if (camOrigin[2] < (wb.min[2] + wb.max[2]) * 0.5) -1 else 1
       val key =
         "${Math.round(wb.min[0] * 1000)},${Math.round(wb.min[1] * 1000)},${Math.round(wb.min[2] * 1000)}|" +
           "${Math.round(wb.max[0] * 1000)},${Math.round(wb.max[1] * 1000)},${Math.round(wb.max[2] * 1000)}|" +
-          "$unit|${cfg.axes.joinToString("")}|${cfg.color}"
+          "$unit|${cfg.axes.joinToString("")}|${cfg.color}|$faceX,$faceZ"
       if (key != dv.cacheKey) {
         dv.cacheKey = key
         val callouts =
-          SpatialMeasure.buildDimensionCallouts(wb.min, wb.max, cfg.axes, vs.offset, vs.tickHalf)
+          SpatialMeasure.buildDimensionCallouts(
+            wb.min,
+            wb.max,
+            cfg.axes,
+            vs.offset,
+            vs.tickHalf,
+            camOrigin,
+          )
         val segs = ArrayList<Pair<DoubleArray, DoubleArray>>(callouts.size * 3)
         for (c in callouts) {
           segs.add(c.start to c.end)
@@ -949,13 +996,28 @@ constructor(
         val dv = sceneBoundsVisual ?: DimensionVisual(-1, null).also { sceneBoundsVisual = it }
         val span = Math.max(sMax[0] - sMin[0], Math.max(sMax[1] - sMin[1], sMax[2] - sMin[2]))
         val vs = SpatialMeasure.computeVisualScale(span)
+        val camOrigin =
+          doubleArrayOf(
+            cameraWorld[12].toDouble(),
+            cameraWorld[13].toDouble(),
+            cameraWorld[14].toDouble(),
+          )
+        val faceX = if (camOrigin[0] < (sMin[0] + sMax[0]) * 0.5) -1 else 1
+        val faceZ = if (camOrigin[2] < (sMin[2] + sMax[2]) * 0.5) -1 else 1
         val key =
           "scene|${Math.round(sMin[0] * 1000)},${Math.round(sMin[1] * 1000)},${Math.round(sMin[2] * 1000)}|" +
-            "${Math.round(sMax[0] * 1000)},${Math.round(sMax[1] * 1000)},${Math.round(sMax[2] * 1000)}|$measureUnit"
+            "${Math.round(sMax[0] * 1000)},${Math.round(sMax[1] * 1000)},${Math.round(sMax[2] * 1000)}|$measureUnit|$faceX,$faceZ"
         if (key != dv.cacheKey) {
           dv.cacheKey = key
           val callouts =
-            SpatialMeasure.buildDimensionCallouts(sMin, sMax, listOf("x", "y", "z"), vs.offset, vs.tickHalf)
+            SpatialMeasure.buildDimensionCallouts(
+              sMin,
+              sMax,
+              listOf("x", "y", "z"),
+              vs.offset,
+              vs.tickHalf,
+              camOrigin,
+            )
           val segs = ArrayList<Pair<DoubleArray, DoubleArray>>(callouts.size * 3)
           for (c in callouts) {
             segs.add(c.start to c.end)
@@ -1041,10 +1103,11 @@ constructor(
       renderer.setDynamicMeshTransform(t.lineMeshId, matrix)
     }
     if (t.labelMeshId >= 0) {
+      val vs = tapeVisualScale(XRSpatialMath.dist3(t.start, t.end))
       val mid =
         doubleArrayOf(
           (t.start[0] + t.end[0]) * 0.5,
-          (t.start[1] + t.end[1]) * 0.5 + 0.035,
+          (t.start[1] + t.end[1]) * 0.5 + vs.labelLift,
           (t.start[2] + t.end[2]) * 0.5,
         )
       billboardMatrix(mid, cameraWorld)
@@ -1548,6 +1611,11 @@ constructor(
         restCaptured = false
         ensureRestAssemblyCaptured()
       }
+      val leaderScale = Math.max(1.0, Math.min(30.0, assemblyRadius / 0.75))
+      val leaderDash = 0.022 * leaderScale
+      val leaderGap = 0.014 * leaderScale
+      val dashesPerPart = if (restParts.size > 64) 6 else if (restParts.size > 16) 12 else 32
+      val partStride = if (restParts.size > 96) ((restParts.size + 79) / 80) else 1
       for ((idx, part) in restParts.withIndex()) {
         val tr = explodeTraits[part.node]
         if (explicitOnly && tr == null) continue
@@ -1576,18 +1644,24 @@ constructor(
         if (
           currentExplodeFactor > 0.02 &&
             (tr?.leaderLine != false) &&
+            (tr != null || idx % partStride == 0) &&
+            leaderSegs.size < 512 &&
             session.nodeWorldMatrix(part.node, world)
         ) {
           val b = scene.meshBounds.getOrNull(scene.nodeMesh[part.node])
           if (b != null) {
             val curWb =
               SpatialMeasure.computeWorldBounds(b.copyOfRange(0, 3), b.copyOfRange(3, 6), world)
-            if (
-              XRSpatialMath.dist3(part.restWorldCenter, curWb.center) > 0.01 &&
-                leaderSegs.size < 512
-            ) {
+            if (XRSpatialMath.dist3(part.restWorldCenter, curWb.center) > 0.01) {
+              val remaining = 512 - leaderSegs.size
               leaderSegs.addAll(
-                SpatialMeasure.buildDashedSegments(part.restWorldCenter, curWb.center)
+                SpatialMeasure.buildDashedSegments(
+                  part.restWorldCenter,
+                  curWb.center,
+                  leaderDash,
+                  leaderGap,
+                  Math.min(dashesPerPart, remaining),
+                )
               )
             }
           }
@@ -1602,7 +1676,8 @@ constructor(
         renderer.setDynamicMeshTransform(explodeLeaderMeshId, matrix)
       }
     } else {
-      val geo = SpatialMeasure.buildSegmentBarsGeometry(leaderSegs, 0.0014)
+      val leaderScale = Math.max(1.0, Math.min(30.0, assemblyRadius / 0.75))
+      val geo = SpatialMeasure.buildSegmentBarsGeometry(leaderSegs, 0.0014 * leaderScale)
       if (explodeLeaderMeshId < 0) {
         explodeLeaderMeshId =
           renderer.addDynamicMesh(geo.positions, geo.normals, geo.indices, EXPLODE_LEADER_COLOR)

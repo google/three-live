@@ -211,6 +211,7 @@ export function buildDimensionCallouts(
   axes: readonly DimensionAxis[] = ['x', 'y', 'z'],
   offset = CALLOUT_OFFSET_METERS,
   tickHalf = CALLOUT_TICK_HALF_METERS,
+  viewOrigin?: readonly number[],
 ): DimensionCallout[] {
   const out: DimensionCallout[] = [];
   const off = Number.isFinite(offset)
@@ -219,12 +220,25 @@ export function buildDimensionCallouts(
   const tick = Number.isFinite(tickHalf)
     ? Math.max(0.003, tickHalf)
     : CALLOUT_TICK_HALF_METERS;
+  const midX = (min[0] + max[0]) * 0.5;
+  const midZ = (min[2] + max[2]) * 0.5;
+  const sideX =
+    viewOrigin && Number.isFinite(viewOrigin[0]) && viewOrigin[0] < midX
+      ? -1
+      : 1;
+  const sideZ =
+    viewOrigin && Number.isFinite(viewOrigin[2]) && viewOrigin[2] < midZ
+      ? -1
+      : 1;
+  const xEdge = sideX > 0 ? max[0] + off : min[0] - off;
+  const zEdge = sideZ > 0 ? max[2] + off : min[2] - off;
+  const yEdge = min[1] - off * 0.5;
 
   for (const axis of axes) {
     if (axis === 'x') {
       const len = Math.max(0, max[0] - min[0]);
-      const y = min[1] - off * 0.5;
-      const z = max[2] + off;
+      const y = yEdge;
+      const z = zEdge;
       const start: Vec3 = [min[0], y, z];
       const end: Vec3 = [max[0], y, z];
       out.push({
@@ -240,8 +254,8 @@ export function buildDimensionCallouts(
       });
     } else if (axis === 'y') {
       const len = Math.max(0, max[1] - min[1]);
-      const x = max[0] + off;
-      const z = max[2] + off;
+      const x = xEdge;
+      const z = zEdge;
       const start: Vec3 = [x, min[1], z];
       const end: Vec3 = [x, max[1], z];
       out.push({
@@ -252,13 +266,13 @@ export function buildDimensionCallouts(
         tickStartB: [x + tick, min[1], z],
         tickEndA: [x - tick, max[1], z],
         tickEndB: [x + tick, max[1], z],
-        labelPosition: [x + tick * 2.4, (min[1] + max[1]) * 0.5, z],
+        labelPosition: [x + sideX * tick * 2.4, (min[1] + max[1]) * 0.5, z],
         lengthMeters: len,
       });
     } else if (axis === 'z') {
       const len = Math.max(0, max[2] - min[2]);
-      const x = max[0] + off;
-      const y = min[1] - off * 0.5;
+      const x = xEdge;
+      const y = yEdge;
       const start: Vec3 = [x, y, min[2]];
       const end: Vec3 = [x, y, max[2]];
       out.push({
@@ -269,7 +283,7 @@ export function buildDimensionCallouts(
         tickStartB: [x + tick, y, min[2]],
         tickEndA: [x - tick, y, max[2]],
         tickEndB: [x + tick, y, max[2]],
-        labelPosition: [x + tick * 2.4, y, (min[2] + max[2]) * 0.5],
+        labelPosition: [x + sideX * tick * 2.4, y, (min[2] + max[2]) * 0.5],
         lengthMeters: len,
       });
     }
@@ -929,6 +943,23 @@ export class XRSpatialMeasureController {
     return computeMeasureVisualScale(Math.max(dist, sceneSpan * 0.25));
   }
 
+  private buildMarkerSegs(p: Vec3, half: number): Array<[Vec3, Vec3]> {
+    return [
+      [
+        [p[0] - half, p[1], p[2]],
+        [p[0] + half, p[1], p[2]],
+      ],
+      [
+        [p[0], p[1] - half, p[2]],
+        [p[0], p[1] + half, p[2]],
+      ],
+      [
+        [p[0], p[1], p[2] - half],
+        [p[0], p[1], p[2] + half],
+      ],
+    ];
+  }
+
   /** Starts a live tape-measure segment at `start`. */
   beginTape(
     viewer: PluginViewer,
@@ -938,24 +969,11 @@ export class XRSpatialMeasureController {
   ): void {
     this.cancelActiveTape(viewer);
     const vs = this.tapeVisualScale(viewer, 0);
-    const markerHalf = vs.barHalfThickness * 2.5;
-    const markerSegs: Array<[Vec3, Vec3]> = [
-      [
-        [start[0] - markerHalf, start[1], start[2]],
-        [start[0] + markerHalf, start[1], start[2]],
-      ],
-      [
-        [start[0], start[1] - markerHalf, start[2]],
-        [start[0], start[1] + markerHalf, start[2]],
-      ],
-      [
-        [start[0], start[1], start[2] - markerHalf],
-        [start[0], start[1], start[2] + markerHalf],
-      ],
-    ];
+    const markerHalf = Math.max(vs.tickHalf * 2.2, vs.barHalfThickness * 5.5);
+    const markerSegs = this.buildMarkerSegs(start, markerHalf);
     const lineGeo = buildSegmentBarsGeometry(
       markerSegs,
-      vs.barHalfThickness * 1.15,
+      vs.barHalfThickness * 1.25,
     );
     const labelGeo = buildVectorLabelGeometry(
       formatSpatialDimension(0, unit),
@@ -965,24 +983,30 @@ export class XRSpatialMeasureController {
     const lineMesh = createDynamicMesh(viewer, lineGeo, {
       name: '__xr_tape_active_line__',
       color: [0.22, 0.74, 0.97, 1],
-      emissiveFactor: [0.2, 0.65, 0.9],
+      emissiveFactor: [0.22, 0.78, 0.98],
       roughness: 0.3,
       pickable: false,
       worldSpace: true,
+      unlit: true,
+      alwaysOnTop: true,
     });
     const labelMesh = createDynamicMesh(viewer, labelGeo, {
       name: '__xr_tape_active_label__',
       color: [1, 1, 1, 1],
-      emissiveFactor: [0.9, 0.95, 1.0],
+      emissiveFactor: [0.95, 0.98, 1.0],
       roughness: 0.2,
       pickable: false,
       worldSpace: true,
+      unlit: true,
+      alwaysOnTop: true,
     });
+    const head = resolveHeadPose(viewer);
+    const labelPos: Vec3 = [start[0], start[1] + vs.labelLift, start[2]];
     setWorldTRS(
       viewer,
       labelMesh,
-      [0, 0, 0, 1],
-      [start[0], start[1] + vs.labelLift, start[2]],
+      computeBillboardQuaternion(labelPos, head.position, 'spherical'),
+      labelPos,
       [1, 1, 1],
     );
     this.activeTape = {
@@ -1007,16 +1031,16 @@ export class XRSpatialMeasureController {
     a.current = [...end];
     const dist = vLen(vSub(a.current, a.start));
     const vs = this.tapeVisualScale(viewer, dist);
-    const dashes = buildDashedSegments(
-      a.start,
-      a.current,
-      vs.dashLength,
-      vs.gapLength,
-    );
+    const markerHalf = Math.max(vs.tickHalf * 1.8, vs.barHalfThickness * 4.5);
+    const segs = [
+      ...this.buildMarkerSegs(a.start, markerHalf),
+      ...buildDashedSegments(a.start, a.current, vs.dashLength, vs.gapLength),
+      ...(dist > 1e-4 ? this.buildMarkerSegs(a.current, markerHalf) : []),
+    ];
     updateDynamicMesh(
       viewer,
       a.lineMesh,
-      buildSegmentBarsGeometry(dashes, vs.barHalfThickness * 1.1),
+      buildSegmentBarsGeometry(segs, vs.barHalfThickness * 1.15),
     );
     updateDynamicMesh(
       viewer,
@@ -1076,16 +1100,16 @@ export class XRSpatialMeasureController {
     this.lastTapMs = 0;
     const formatted = formatSpatialDimension(dist, unit);
     const vs = this.tapeVisualScale(viewer, dist);
-    const dashes = buildDashedSegments(
-      a.start,
-      a.current,
-      vs.dashLength,
-      vs.gapLength,
-    );
+    const markerHalf = Math.max(vs.tickHalf * 1.8, vs.barHalfThickness * 4.5);
+    const segs = [
+      ...this.buildMarkerSegs(a.start, markerHalf),
+      ...buildDashedSegments(a.start, a.current, vs.dashLength, vs.gapLength),
+      ...this.buildMarkerSegs(a.current, markerHalf),
+    ];
     updateDynamicMesh(
       viewer,
       a.lineMesh,
-      buildSegmentBarsGeometry(dashes, vs.barHalfThickness * 1.1),
+      buildSegmentBarsGeometry(segs, vs.barHalfThickness * 1.15),
     );
     updateDynamicMesh(
       viewer,
@@ -1152,7 +1176,9 @@ export class XRSpatialMeasureController {
       reattachDynamicMesh(viewer, vis.barMesh);
       for (const lm of vis.labelMeshes) reattachDynamicMesh(viewer, lm);
     }
-    if (!vis || vis.cacheKey !== cacheKey) {
+    const faceKey = `${headPos[0] < (wbMin[0] + wbMax[0]) * 0.5 ? -1 : 1},${headPos[2] < (wbMin[2] + wbMax[2]) * 0.5 ? -1 : 1}`;
+    const fullCacheKey = `${cacheKey}|${faceKey}`;
+    if (!vis || vis.cacheKey !== fullCacheKey) {
       const span = Math.max(
         wbMax[0] - wbMin[0],
         wbMax[1] - wbMin[1],
@@ -1165,6 +1191,7 @@ export class XRSpatialMeasureController {
         axes,
         vs.offset,
         vs.tickHalf,
+        headPos,
       );
       const segs: Array<[Vec3, Vec3]> = [];
       for (const c of callouts) {
@@ -1198,13 +1225,15 @@ export class XRSpatialMeasureController {
           roughness: 0.35,
           pickable: false,
           worldSpace: true,
+          unlit: true,
+          alwaysOnTop: true,
         });
-        vis = {barMesh, labelMeshes: [], labelPositions: [], cacheKey};
+        vis = {barMesh, labelMeshes: [], labelPositions: [], cacheKey: fullCacheKey};
       } else {
         updateDynamicMesh(viewer, vis.barMesh, barGeo);
         vis.barMesh.primitives[0].baseColor = [...rgba];
         vis.barMesh.primitives[0].emissiveFactor = [...emissive];
-        vis.cacheKey = cacheKey;
+        vis.cacheKey = fullCacheKey;
       }
       const labelSpecs: Array<{key: string; text: string; position: Vec3}> = [];
       for (const c of callouts) {
@@ -1247,6 +1276,8 @@ export class XRSpatialMeasureController {
               roughness: 0.25,
               pickable: false,
               worldSpace: true,
+              unlit: true,
+              alwaysOnTop: true,
             }),
           );
         }
@@ -1616,6 +1647,17 @@ export const spatialMeasurePlugin: ThreeLivePlugin = {
     };
 
     let desktopDown: {pointerId: number; x: number; y: number} | null = null;
+    let moveTimer: ReturnType<typeof setTimeout> | null = null;
+    let pendingMoveXY: [number, number] | null = null;
+    let lastMoveRaycastAt = 0;
+    const TAPE_MOVE_THROTTLE_MS = 40;
+    const cancelPendingMove = (): void => {
+      if (moveTimer !== null) {
+        clearTimeout(moveTimer);
+        moveTimer = null;
+      }
+      pendingMoveXY = null;
+    };
     const desktopTapeCtx = (): {viewer: PluginViewer; unit: DimensionUnit} | null => {
       const cfg = resolveSpatialMeasureConfig(element);
       const viewer = viewerOf();
@@ -1624,19 +1666,36 @@ export const spatialMeasurePlugin: ThreeLivePlugin = {
       }
       return {viewer, unit: cfg.defaultUnit};
     };
-    const hitFromPointer = (viewer: PluginViewer, pe: PointerEvent): Vec3 | null => {
+    const isCanvasEvent = (viewer: PluginViewer, pe: PointerEvent): boolean => {
+      const canvas = (viewer as {canvas?: EventTarget}).canvas;
+      if (!canvas) return true;
+      const origin = typeof pe.composedPath === 'function' ? pe.composedPath()[0] : pe.target;
+      return pe.target === canvas || origin === canvas;
+    };
+    const hitFromCoords = (viewer: PluginViewer, x: number, y: number): Vec3 | null => {
       const hp = (
         viewer as {
           raycastFromScreenPoint?: (x: number, y: number) => {hitPoint?: readonly number[]} | null;
         }
-      ).raycastFromScreenPoint?.(pe.clientX, pe.clientY)?.hitPoint;
+      ).raycastFromScreenPoint?.(x, y)?.hitPoint;
       return hp && hp.length >= 3 && Number.isFinite(hp[0]) && Number.isFinite(hp[1]) && Number.isFinite(hp[2])
         ? [hp[0], hp[1], hp[2]]
         : null;
     };
+    const runHoverPreview = (x: number, y: number): void => {
+      lastMoveRaycastAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (!ctrl.hasActiveTape('mouse')) return;
+      const ctx = desktopTapeCtx();
+      const pt = ctx ? hitFromCoords(ctx.viewer, x, y) : null;
+      if (ctx && pt && ctrl.updateTape(ctx.viewer, pt, 'mouse', ctx.unit)) {
+        ctx.viewer.requestRender?.();
+      }
+    };
     const onPointerDown = (e: Event): void => {
+      cancelPendingMove();
       const pe = e as PointerEvent;
-      if (pe.button !== 0 || !desktopTapeCtx()) {
+      const ctx = pe.button === 0 ? desktopTapeCtx() : null;
+      if (!ctx || !isCanvasEvent(ctx.viewer, pe)) {
         desktopDown = null;
         return;
       }
@@ -1644,13 +1703,33 @@ export const spatialMeasurePlugin: ThreeLivePlugin = {
     };
     const onPointerMove = (e: Event): void => {
       if (!ctrl.hasActiveTape('mouse')) return;
+      const pe = e as PointerEvent;
+      // Never raycast or mutate the live tape while orbiting/panning/dragging.
+      if (pe.buttons !== 0) {
+        cancelPendingMove();
+        return;
+      }
       const ctx = desktopTapeCtx();
-      const pt = ctx ? hitFromPointer(ctx.viewer, e as PointerEvent) : null;
-      if (ctx && pt && ctrl.updateTape(ctx.viewer, pt, 'mouse', ctx.unit)) {
-        ctx.viewer.requestRender?.();
+      if (!ctx || !isCanvasEvent(ctx.viewer, pe)) return;
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const wait = TAPE_MOVE_THROTTLE_MS - (now - lastMoveRaycastAt);
+      if (wait <= 0) {
+        cancelPendingMove();
+        runHoverPreview(pe.clientX, pe.clientY);
+      } else {
+        pendingMoveXY = [pe.clientX, pe.clientY];
+        if (moveTimer === null) {
+          moveTimer = setTimeout(() => {
+            moveTimer = null;
+            const xy = pendingMoveXY;
+            pendingMoveXY = null;
+            if (xy) runHoverPreview(xy[0], xy[1]);
+          }, wait);
+        }
       }
     };
     const onPointerUp = (e: Event): void => {
+      cancelPendingMove();
       const pe = e as PointerEvent;
       const down = desktopDown;
       desktopDown = null;
@@ -1658,10 +1737,11 @@ export const spatialMeasurePlugin: ThreeLivePlugin = {
         return;
       }
       const ctx = desktopTapeCtx();
-      const pt = ctx ? hitFromPointer(ctx.viewer, pe) : null;
+      const pt = ctx ? hitFromCoords(ctx.viewer, pe.clientX, pe.clientY) : null;
       if (!ctx || !pt) return;
       if (!ctrl.hasActiveTape('mouse')) {
         ctrl.beginTape(ctx.viewer, pt, 'mouse', ctx.unit);
+        emitPluginEvent(element, 'measurestart', {point: [...pt]});
       } else {
         ctrl.updateTape(ctx.viewer, pt, 'mouse', ctx.unit);
         const completed = ctrl.endTape(ctx.viewer, 'mouse', ctx.unit);
@@ -1670,10 +1750,12 @@ export const spatialMeasurePlugin: ThreeLivePlugin = {
       ctx.viewer.requestRender?.();
     };
     const onPointerCancel = (): void => {
+      cancelPendingMove();
       desktopDown = null;
     };
     const onKeyDown = (e: Event): void => {
       if ((e as KeyboardEvent).key !== 'Escape') return;
+      cancelPendingMove();
       const viewer = viewerOf();
       if (!viewer) return;
       if (ctrl.cancelTape(viewer, 'mouse')) {
@@ -1692,6 +1774,7 @@ export const spatialMeasurePlugin: ThreeLivePlugin = {
       {target: element, name: 'pointermove', fn: onPointerMove},
       {target: element, name: 'pointerup', fn: onPointerUp},
       {target: element, name: 'pointercancel', fn: onPointerCancel},
+      {target: element, name: '__tl_measure_cleanup__', fn: cancelPendingMove},
     ];
     if (
       typeof window !== 'undefined' &&
@@ -1722,6 +1805,9 @@ export const spatialMeasurePlugin: ThreeLivePlugin = {
   // tslint:disable-next-line:no-any Host element is `<xr-live>`.
   onElementDisconnected(element: any): void {
     for (const item of listeners.get(element) ?? []) {
+      if (item.name === '__tl_measure_cleanup__') {
+        (item.fn as () => void)();
+      }
       item.target.removeEventListener?.(item.name, item.fn);
     }
     listeners.delete(element);

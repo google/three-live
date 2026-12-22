@@ -10085,17 +10085,23 @@ export class ThreeJsView implements WebSceneRenderer {
         e.clientY - this.pointerDownY,
       );
       if (dist < 5) {
-        const hit = this.raycastFromScreenPoint(e.clientX, e.clientY);
-        if (hit) {
-          // Orbit-mode taps drive plugin selection (KHR_interactivity
-          // `pointer/onSelect`, etc.). Walk/fly mode turns `interactive` off
-          // and dispatches `onMeshSelect` itself, so this never double-fires.
-          this.hydrateLateInteractivity?.();
-          if (this.destroyed) return;
-          for (const plugin of getRegisteredPlugins()) {
-            plugin.onMeshSelect?.(this, hit);
+        const sm = (this.container?.getAttribute?.('spatial-measure') ?? '')
+          .trim()
+          .toLowerCase();
+        const tapeActive = sm === 'tape' || sm === 'both' || sm === 'all';
+        if (!tapeActive) {
+          const hit = this.raycastFromScreenPoint(e.clientX, e.clientY);
+          if (hit) {
+            // Orbit-mode taps drive plugin selection (KHR_interactivity
+            // `pointer/onSelect`, etc.). Walk/fly mode turns `interactive` off
+            // and dispatches `onMeshSelect` itself, so this never double-fires.
+            this.hydrateLateInteractivity?.();
+            if (this.destroyed) return;
+            for (const plugin of getRegisteredPlugins()) {
+              plugin.onMeshSelect?.(this, hit);
+            }
+            this.opts.onMeshClick?.(hit);
           }
-          this.opts.onMeshClick?.(hit);
         }
       }
     }
