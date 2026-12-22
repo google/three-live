@@ -494,9 +494,10 @@ export interface SharedThreeLiveRegistry {
    */
   sectionCapRenderer?: (
     viewer: unknown,
-    plane: {normal: readonly number[]; constant: number} | null,
-    color: readonly number[] | null,
+    plane: {normal: readonly number[]; constant: number; enabled?: boolean} | null,
+    color?: readonly number[] | null,
     isHidden?: (mesh: unknown) => boolean,
+    threeNs?: unknown,
   ) => unknown;
   /**
    * Optional shared WebGPU device provider so multiple WebGPU add-ons on the
@@ -1220,6 +1221,21 @@ export interface WebGPUNodeShaderProvider {
     initialColor: {readonly r: number; readonly g: number; readonly b: number},
     side: number,
   ): WebGPUPlanarMirrorFallbackHandle;
+  rasterizeTexture?(
+    renderer: unknown,
+    tex: unknown,
+    w: number,
+    h: number,
+    toCanvas: (
+      src: ArrayLike<number>,
+      sw: number,
+      sh: number,
+      w: number,
+      h: number,
+      flipY: boolean,
+      encSrgb: boolean,
+    ) => HTMLCanvasElement | null,
+  ): Promise<HTMLCanvasElement | null> | null;
 }
 
 /** Hydrated native `three/tsl` `MeshStandardNodeMaterial` with live uniforms. */

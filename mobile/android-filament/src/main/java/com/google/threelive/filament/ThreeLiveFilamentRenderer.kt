@@ -869,8 +869,10 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         emptyList()
       }
     val lMap = HashMap<Int, com.google.threelive.XRLightingTrait>()
+    val oMap = HashMap<Int, com.google.threelive.XROutlineTrait>()
     val fixtures = ArrayList<Pair<String, com.google.threelive.XRLightingTrait>>()
     for (t in traits) {
+      t.outline?.takeIf { it.enabled }?.let { oMap[t.nodeIndex] = it }
       val lt = t.lighting ?: continue
       lMap[t.nodeIndex] = lt
       if (t.name.isNotEmpty() || lt.targetMesh != null) {
@@ -878,6 +880,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       }
     }
     nodeLightingTraits = lMap
+    nodeOutlineTraits = oMap
     lightingFixtures = fixtures
     daylightEmissiveMaterials.clear()
     val bloomTrait =
@@ -889,6 +892,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     if (daylightController.isActive) {
       applyDaylight()
     }
+    applySelectionAndOutlines()
   }
 
   private var hostCameraOptions: ThreeLiveCameraOptions? = null
@@ -898,6 +902,11 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     hostCameraOptions = options
     applyHostCameraOptionsUpdate(orbit, prev, options, sceneIndex?.sceneCameraOptions)
     orbit.snap()
+  }
+
+  override fun resetCamera() {
+    if (disposed) return
+    orbit.resetCamera()
   }
 
   override fun setClearColor(rgba: FloatArray?) {
@@ -1615,6 +1624,124 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     freeSimInstances.getOrPut(inst.template) { ArrayList() }.add(inst)
   }
 
+  private var nodeOutlineTraits: Map<Int, com.google.threelive.XROutlineTrait> = emptyMap()
+  private var selectedNodeIndices: Set<Int> = emptySet()
+  private var hostOutlineSpec: String = ""
+  private var hostOutlineSelected: Boolean = false
+  private var hostOutlineColor: String = "#38bdf8"
+  private val selectionHighlights = HashMap<Int, Array<MaterialInstance>>()
+  private val selectionOutlineMeshIds = ArrayList<Int>()
+
+  override fun setSelectedNodes(nodeIndices: IntArray) {
+    if (disposed) return
+    val next = nodeIndices.filter { it >= 0 }.toSet()
+    if (next == selectedNodeIndices && selectionHighlights.isNotEmpty() == next.isNotEmpty()) return
+    selectedNodeIndices = next
+    applySelectionAndOutlines()
+  }
+
+  override fun setOutlineOptions(
+    outlineSpec: String,
+    outlineSelected: Boolean,
+    outlineColor: String,
+  ) {
+    if (disposed) return
+    hostOutlineSpec = outlineSpec
+    hostOutlineSelected = outlineSelected
+    hostOutlineColor = outlineColor.ifBlank { "#38bdf8" }
+    rebuildSelectionOutlines()
+  }
+
+  private fun applySelectionAndOutlines() {
+    restoreAllSelectionHighlights()
+    if (selectedNodeIndices.isNotEmpty()) {
+      val rm = engine.renderableManager
+      val selRgb = com.google.threelive.XRLiveOutlineResolver.SELECTION_EMISSIVE
+      for (nodeIdx in selectedNodeIndices) {
+        val rootEntity = nodeEntities.getOrElse(nodeIdx) { 0 }
+        if (rootEntity == 0) continue
+        for (e in subtreeOf(rootEntity)) {
+          if (flashed.containsKey(e) || selectionHighlights.containsKey(e)) continue
+          val ri = rm.getInstance(e)
+          if (ri == 0) continue
+          val count = rm.getPrimitiveCount(ri)
+          val originals = Array(count) { rm.getMaterialInstanceAt(ri, it) }
+          for (p in 0 until count) {
+            val dup = MaterialInstance.duplicate(originals[p], "three-live-selected")
+            if (dup.material.hasParameter("emissiveFactor")) {
+              dup.setParameter("emissiveFactor", selRgb[0], selRgb[1], selRgb[2])
+            }
+            rm.setMaterialInstanceAt(ri, p, dup)
+          }
+          selectionHighlights[e] = originals
+        }
+      }
+    }
+    rebuildSelectionOutlines()
+  }
+
+  private fun restoreAllSelectionHighlights() {
+    if (selectionHighlights.isEmpty()) return
+    val rm = engine.renderableManager
+    for ((e, originals) in selectionHighlights) {
+      val ri = rm.getInstance(e)
+      if (ri != 0) {
+        for (p in originals.indices) {
+          val dup = rm.getMaterialInstanceAt(ri, p)
+          rm.setMaterialInstanceAt(ri, p, originals[p])
+          if (dup !== originals[p]) engine.destroyMaterialInstance(dup)
+        }
+      }
+    }
+    selectionHighlights.clear()
+  }
+
+  private fun clearSelectionOutlines() {
+    for (id in selectionOutlineMeshIds) {
+      removeDynamicMesh(id)
+    }
+    selectionOutlineMeshIds.clear()
+  }
+
+  private fun rebuildSelectionOutlines() {
+    clearSelectionOutlines()
+    val idx = sceneIndex ?: return
+    val tm = engine.transformManager
+    val worldF = FloatArray(16)
+    val worldD = DoubleArray(16)
+    val anySel = selectedNodeIndices.isNotEmpty()
+    for (nodeIdx in 0 until idx.nodeCount) {
+      val meshIdx = idx.nodeMesh.getOrElse(nodeIdx) { -1 }
+      if (meshIdx < 0) continue
+      val mb = idx.meshBounds.getOrNull(meshIdx) ?: continue
+      val outline =
+        com.google.threelive.XRLiveOutlineResolver.resolveNodeOutline(
+          nodeName = idx.nodeNames.getOrNull(nodeIdx),
+          traitOutline = nodeOutlineTraits[nodeIdx],
+          isSelected = nodeIdx in selectedNodeIndices,
+          anySelected = anySel,
+          outlineSpec = hostOutlineSpec,
+          outlineSelected = hostOutlineSelected,
+          outlineColor = hostOutlineColor,
+        ) ?: continue
+      val entity = nodeEntities.getOrElse(nodeIdx) { 0 }
+      if (entity == 0) continue
+      val ti = tm.getInstance(entity)
+      if (ti == 0) continue
+      tm.getWorldTransform(ti, worldF)
+      for (k in 0 until 16) worldD[k] = worldF[k].toDouble()
+      val geom =
+        com.google.threelive.XRLiveOutlineResolver.buildSelectionOutlineBoxGeometry(
+          mb,
+          worldD,
+          outline.thickness,
+        ) ?: continue
+      val rgba = com.google.threelive.XRLiveOutlineResolver.parseHexRgba(outline.color)
+      val id = addDynamicMesh(geom.first, null, geom.second, rgba, alwaysOnTop = false)
+      if (id >= 0) selectionOutlineMeshIds.add(id)
+    }
+  }
+
   override fun setNodeFlash(nodeIndex: Int, on: Boolean) {
     val entity = nodeEntities.getOrElse(nodeIndex) { 0 }
     if (entity != 0) setFlash(subtreeOf(entity), on)
@@ -1635,6 +1762,13 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       if (ri == 0) continue
       if (on) {
         if (flashed.containsKey(e)) continue
+        selectionHighlights.remove(e)?.let { saved ->
+          for (p in saved.indices) {
+            val selDup = rm.getMaterialInstanceAt(ri, p)
+            rm.setMaterialInstanceAt(ri, p, saved[p])
+            if (selDup !== saved[p]) engine.destroyMaterialInstance(selDup)
+          }
+        }
         val count = rm.getPrimitiveCount(ri)
         val originals = Array(count) { rm.getMaterialInstanceAt(ri, it) }
         for (p in 0 until count) {
@@ -2912,6 +3046,9 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private fun destroyAsset() {
     animationBlend.clear()
     restoreAllFlashes()
+    restoreAllSelectionHighlights()
+    clearSelectionOutlines()
+    nodeOutlineTraits = emptyMap()
     for (inst in simInstances.values + freeSimInstances.values.flatten()) {
       scene.removeEntities(inst.subtree)
     }

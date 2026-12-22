@@ -1184,9 +1184,8 @@ test('Studio Inspect/Edit UX: sectionFlip, persistent measureReadout, clearMeasu
 
     h.hosts['studio.clearMeasure'].run({});
     assert.equal(h.state.get('measureReadout'), '');
-    assert.equal(h.state.get('spatialMeasure'), 'none');
-    await new Promise((r) => setTimeout(r, 30));
-    assert.equal(h.state.get('spatialMeasure'), 'tape');
+    assert.equal(h.state.get('spatialMeasure'), 'tape', 'clearMeasure must keep spatialMeasure="tape" without toggling');
+    assert.equal(h.state.get('measureClearRevision'), 1, 'clearMeasure must bump measureClearRevision');
 
     // 3. Only activeTab === 'edit' allows click-to-select (inspect/xr/project ignore & clear selection)
     h.hosts['studio.setViewOption'].run({args: {key: 'spatialMeasure', value: 'none'}});
@@ -1200,7 +1199,9 @@ test('Studio Inspect/Edit UX: sectionFlip, persistent measureReadout, clearMeasu
     h.hosts['studio.onMeshClick'].run({args: {mesh: 'WallMesh', nodeIndex: 2}});
     assert.deepEqual(h.state.get('selections'), []);
 
-    // 4. Cross-platform parity across Web, Android, and iOS
+    // 4. Cross-platform parity across Web, Android, and iOS (reactive measureClearRevision, zero 16ms bounce)
+    const indexSrc = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'index.tsx'), 'utf8');
+    assert.ok(indexSrc.includes('measureClearRevision={measureClearRevision}'), 'index.tsx must bind measureClearRevision on <ThreeLive>');
     for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
       const src = fs.readFileSync(hostPath, 'utf8');
       for (const token of [
@@ -1208,9 +1209,15 @@ test('Studio Inspect/Edit UX: sectionFlip, persistent measureReadout, clearMeasu
         'sectionFlipped',
         'measureReadout',
         'studio.clearMeasure',
+        'measureClearRevision',
       ]) {
         assert.ok(src.includes(token), `${path.basename(hostPath)} must implement ${token}`);
       }
+      assert.ok(!src.includes('postDelayed({ store.setState("spatialMeasure"'), `${path.basename(hostPath)} must not use 16ms bounce`);
+      const clearIdx = src.indexOf('studio.clearMeasure');
+      const clearBlock = clearIdx >= 0 ? src.slice(clearIdx, clearIdx + 500) : '';
+      assert.ok(!clearBlock.includes('16_000_000'), `${path.basename(hostPath)} studio.clearMeasure must not use 16ms sleep bounce`);
+      assert.ok(!clearBlock.includes('setTimeout'), `${path.basename(hostPath)} studio.clearMeasure must not use setTimeout bounce`);
     }
   } finally {
     h.cleanup();
@@ -1440,5 +1447,142 @@ test('Studio syncs viewer ambientOcclusion* state across Web, Android, iOS, and 
     ]) {
       assert.ok(src.includes(token), `${path.basename(hostPath)} must wire ${token}`);
     }
+  }
+});
+
+test('Closed Bridge + active Demo isolates Edit, Direct Edit, Restore, Undo, Context Sync & handles Tape Measure Escape', async () => {
+  const scenesDir = path.resolve(STUDIO_ROOT, '..', '..', 'examples', 'scenes');
+  const manifest = JSON.parse(fs.readFileSync(path.join(scenesDir, 'manifest.json'), 'utf8'));
+  const outboundBridgeCalls = [];
+  const bridgeProject = {
+    title: 'Closed Bridge Project',
+    entryFile: 'scene.js',
+    modelFile: 'scene.glb',
+    modelBytes: 8192,
+    glbUrl: '/versions/v1/model.glb',
+    activeVersionId: 'v1',
+    files: [{path: 'scene.js', name: 'scene.js', kind: 'source', bytes: 64, url: '/files/scene.js'}],
+    exports: [{id: 'primary', label: 'Export GLB', filename: 'scene.glb', bytes: 8192, url: '/versions/v1/model.glb'}],
+    versions: [{id: 'v1', label: 'v1', summary: 'Bridge baseline', glbUrl: '/versions/v1/model.glb', active: true}],
+  };
+
+  const winListeners = [];
+  const viewerListeners = new Map();
+  const h = await createWebHostHarness({
+    llmReplies: [JSON.stringify({op: 'remove', target: 'Cup', summary: 'Hide cup'})],
+    fetchWrapper: async (url, init) => {
+      const u = String(url);
+      if (u.endsWith('/health')) {
+        return {ok: true, status: 200, json: async () => ({ok: true, runner: 'claude', capabilities: ['events', 'context']})};
+      }
+      if (u.endsWith('/project')) {
+        return {ok: true, status: 200, json: async () => bridgeProject};
+      }
+      if (u.endsWith('/scenes/manifest.json')) {
+        return {ok: true, status: 200, json: async () => manifest};
+      }
+      if (u.endsWith('/scenes/espresso.js')) {
+        return {ok: true, status: 200, text: async () => 'const espresso = "v1";'};
+      }
+      if (u.includes('127.0.0.1:4310')) {
+        outboundBridgeCalls.push(`${(init && init.method) || 'GET'} ${u}`);
+        return {ok: true, status: 200, json: async () => ({ok: true, project: bridgeProject})};
+      }
+      return {ok: false, status: 404, json: async () => ({}), text: async () => ''};
+    },
+  });
+  const origWinAdd = globalThis.window.addEventListener;
+  globalThis.window.addEventListener = (type, fn) => {
+    winListeners.push({type, fn});
+    if (origWinAdd) origWinAdd.call(globalThis.window, type, fn);
+  };
+  h.mockViewer.addEventListener = (type, fn) => {
+    const list = viewerListeners.get(type) || [];
+    list.push(fn);
+    viewerListeners.set(type, list);
+  };
+
+  try {
+    await h.hosts['studio.init'].run({});
+    await new Promise((r) => setTimeout(r, 20));
+    h.hosts['studio.connect'].run({args: {url: 'http://127.0.0.1:4310'}});
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(h.state.get('bridgeConnected'), true);
+
+    // Close bridge project and open the Espresso demo while bridge stays connected
+    h.hosts['studio.closeProject'].run({});
+    assert.equal(h.state.get('bridgeConnected'), true);
+    await h.hosts['studio.loadDemo'].run({args: {id: 'espresso'}});
+    assert.equal(
+      h.state.get('activeDemoId'),
+      'espresso',
+      `expected espresso demo active (toast=${h.state.get('toastMessage')}, demos=${(h.state.get('demoScenes') || []).length})`,
+    );
+    assert.equal(h.state.get('bridgeConnected'), true);
+    outboundBridgeCalls.length = 0;
+
+    // 1. studio.sendEdit in bridge mode must NOT POST /edit to closed bridge
+    h.state.set('backendMode', 'bridge');
+    h.state.set('promptText', 'paint cup red');
+    await h.hosts['studio.sendEdit'].run({});
+    assert.equal(h.state.get('backendModalOpen'), true);
+    assert.equal(outboundBridgeCalls.length, 0, 'bridge mode sendEdit on Demo must not call closed bridge');
+
+    // 2a. Direct mode Tier-1 fast patch on Demo must stay local and NEVER POST /project/patches to closed bridge
+    h.state.set('backendMode', 'direct');
+    h.state.set('directProvider', 'openai');
+    h.state.set('directApiKey', 'sk-test-123');
+    h.state.set('editSpeedMode', 'fast');
+    h.state.set('promptText', 'hide cup');
+    await h.hosts['studio.sendEdit'].run({});
+    assert.equal(outboundBridgeCalls.length, 0, 'Direct Tier-1 patch on Demo must not POST /project/patches to closed bridge');
+    assert.equal(h.state.get('versions').length, 2, 'Demo Tier-1 patch should create local v2');
+    assert.equal(h.state.get('activeVersionId'), 'v2');
+
+    // 2b. Direct mode Tier-2 full edit on Demo must save locally and NEVER POST /project/files to closed bridge
+    h.state.set('editSpeedMode', 'full');
+    h.state.set('promptText', 'add milk pitcher');
+    await h.hosts['studio.sendEdit'].run({});
+    assert.ok(h.executedScripts.length >= 1, 'Direct edit should execute edited demo script');
+    assert.equal(outboundBridgeCalls.length, 0, 'Direct Tier-2 edit on Demo must not POST /project/files to closed bridge');
+    assert.equal(h.state.get('versions').length, 3, 'Demo Tier-2 edit should create local v3');
+    assert.equal(h.state.get('activeVersionId'), 'v3');
+
+    // 3. studio.undoVersion & studio.restoreVersion on Demo must NOT call bridge /versions/:id/restore
+    await h.hosts['studio.undoVersion'].run({});
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(h.state.get('activeVersionId'), 'v2');
+    await h.hosts['studio.restoreVersion'].run({args: {versionId: 'v1'}});
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(h.state.get('activeVersionId'), 'v1');
+    assert.equal(outboundBridgeCalls.length, 0, 'Demo undo/restore must not hit closed bridge');
+
+    // 4. Web Tape Measure Escape: defaultPrevented keeps Inspect drawer open; idle Escape closes it; measurecancel clears readout
+    h.state.set('backendModalOpen', false);
+    h.state.set('drawerOpen', true);
+    h.state.set('activeTab', 'inspect');
+    h.state.set('measureReadout', 'Point 1 set — click second point');
+    const keydownHandler = winListeners.find((l) => l.type === 'keydown')?.fn;
+    assert.ok(keydownHandler, 'studio.init must attach window keydown listener');
+    keydownHandler({key: 'Escape', defaultPrevented: true});
+    assert.equal(h.state.get('drawerOpen'), true, 'defaultPrevented Escape (Tape Measure) must not close Inspect drawer');
+
+    for (const fn of viewerListeners.get('measurecancel') || []) fn({});
+    assert.equal(h.state.get('measureReadout'), '', 'measurecancel event must clear stale measureReadout');
+
+    h.state.set('measureReadout', 'Last: 1.25 m');
+    for (const fn of viewerListeners.get('measureclear') || []) fn({});
+    assert.equal(h.state.get('measureReadout'), '', 'measureclear event must clear stale measureReadout');
+
+    keydownHandler({key: 'Escape', defaultPrevented: false});
+    assert.equal(h.state.get('drawerOpen'), false, 'idle Escape must still close drawer');
+
+    // 5. Cross-platform parity: isBridgeProjectActive across Web, Android, and iOS
+    for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
+      const src = fs.readFileSync(hostPath, 'utf8');
+      assert.ok(src.includes('isBridgeProjectActive'), `${path.basename(hostPath)} must gate outbound bridge actions with isBridgeProjectActive`);
+    }
+  } finally {
+    h.cleanup();
   }
 });

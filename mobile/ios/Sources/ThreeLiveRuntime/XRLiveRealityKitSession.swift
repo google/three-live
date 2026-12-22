@@ -393,6 +393,11 @@
     private let collector = XRLiveChangeCollector()
     private var gestureTracker = XRHandGestureTracker()
     private var updateSubscription: Combine.Cancellable?
+    private var hostOutlineSpec: String = ""
+    private var hostOutlineSelected: Bool = false
+    private var hostOutlineColor: String = "#38bdf8"
+    private var selectionSavedMaterials: [ObjectIdentifier: (Entity, [Material])] = [:]
+    private var outlinedNodeIndices: Set<Int> = []
 
     /// Binds `session` to the entity hierarchy under `root`.
     public init(session: XRLiveRuntimeSession, root: Entity) {
@@ -423,6 +428,95 @@
     public convenience init?(glbData: Data, root: Entity) {
       guard let session = XRLiveRuntimeSession(glbData: glbData) else { return nil }
       self.init(session: session, root: root)
+    }
+
+    /// Updates the selected node indices, applying emissive selection tint and selection outlines
+    /// matching Web `selected-meshes`, `outline`, `outline-selected`, and `outline-color`.
+    public func setSelectedNodes(_ indices: Set<Int>) {
+      session.setSelectedNodes(indices)
+      applySelectionAndOutlines()
+    }
+
+    /// Resolves a `<three-live selected-meshes>` value and updates selection tint & outlines.
+    @discardableResult
+    public func setSelectedMeshes(_ raw: String?) -> Set<Int> {
+      let resolved = session.setSelectedMeshes(raw)
+      applySelectionAndOutlines()
+      return resolved
+    }
+
+    /// Updates host outline options matching `<three-live outline outline-selected outline-color>`.
+    public func setOutlineOptions(
+      outline: String = "",
+      outlineSelected: Bool = false,
+      outlineColor: String = "#38bdf8"
+    ) {
+      hostOutlineSpec = outline
+      hostOutlineSelected = outlineSelected
+      hostOutlineColor = outlineColor.isEmpty ? "#38bdf8" : outlineColor
+      applySelectionAndOutlines()
+    }
+
+    private func clearSelectionHighlightMaterials() {
+      for (_, pair) in selectionSavedMaterials {
+        let (entity, saved) = pair
+        if var model = entity.components[ModelComponent.self] {
+          model.materials = saved
+          entity.components[ModelComponent.self] = model
+        }
+      }
+      selectionSavedMaterials.removeAll()
+    }
+
+    private func applySelectionAndOutlines() {
+      clearSelectionHighlightMaterials()
+      let selected = session.selectedNodeIndices
+      let selRgb = XRLiveOutlineResolver.selectionEmissiveRGB
+      let selColor = Self.platformColor(SIMD4<Float>(selRgb.x, selRgb.y, selRgb.z, 1))
+      for idx in selected {
+        guard let entity = entitiesByNode[idx] else { continue }
+        func tint(_ e: Entity) {
+          if RealityKitHelper.isOutlineShell(e) { return }
+          if var model = e.components[ModelComponent.self] {
+            let key = ObjectIdentifier(e)
+            if selectionSavedMaterials[key] == nil {
+              selectionSavedMaterials[key] = (e, model.materials)
+            }
+            model.materials = model.materials.map { mat in
+              if var pbr = mat as? PhysicallyBasedMaterial {
+                pbr.emissiveColor = PhysicallyBasedMaterial.EmissiveColor(
+                  color: selColor, texture: pbr.emissiveColor.texture)
+                pbr.emissiveIntensity = 1.0
+                return pbr
+              }
+              return mat
+            }
+            e.components[ModelComponent.self] = model
+          }
+          for child in e.children { tint(child) }
+        }
+        tint(entity)
+      }
+
+      let explicitlyDisabled = XRLiveOutlineResolver.isExplicitlyDisabled(hostOutlineSpec)
+      var nextOutlined = Set<Int>()
+      for (idx, entity) in entitiesByNode {
+        let resolved = XRLiveOutlineResolver.resolveNodeOutline(
+          nodeName: session.nodeName(at: idx) ?? entity.name,
+          traitOutline: session.traits(at: idx)?.outline,
+          isSelected: selected.contains(idx),
+          anySelected: !selected.isEmpty,
+          outlineSpec: hostOutlineSpec,
+          outlineSelected: hostOutlineSelected,
+          outlineColor: hostOutlineColor)
+        if let ol = resolved {
+          RealityKitHelper.applyOutline(ol, to: entity)
+          nextOutlined.insert(idx)
+        } else if outlinedNodeIndices.contains(idx) || explicitlyDisabled {
+          RealityKitHelper.removeOutline(from: entity)
+        }
+      }
+      outlinedNodeIndices = nextOutlined
     }
 
     // MARK: Entity mapping
@@ -1417,6 +1511,7 @@
     public func stop() {
       updateSubscription?.cancel()
       updateSubscription = nil
+      clearSelectionHighlightMaterials()
     }
 
     /// Advances the session by `dt` seconds and applies the resulting changes.

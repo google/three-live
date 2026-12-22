@@ -131,6 +131,25 @@ class ThreeLiveRuntimeBinding(private val renderer: ThreeLiveSceneRenderer, glb:
   val frameListeners: MutableList<(dtSeconds: Double, cameraWorld: FloatArray) -> Unit> =
     java.util.concurrent.CopyOnWriteArrayList()
 
+  /**
+   * Resolves a `<three-live selected-meshes>` attribute string and forwards the matching node
+   * indices to [ThreeLiveSceneRenderer.setSelectedNodes].
+   */
+  fun setSelectedMeshes(raw: String?): Set<Int> {
+    val indices = session.resolveSelectedNodeIndices(raw)
+    renderer.setSelectedNodes(indices.sorted().toIntArray())
+    return indices
+  }
+
+  /** Forwards host `outline`, `outline-selected`, and `outline-color` options to the renderer. */
+  fun setOutlineOptions(
+    outlineSpec: String = "",
+    outlineSelected: Boolean = false,
+    outlineColor: String = "#38bdf8",
+  ) {
+    renderer.setOutlineOptions(outlineSpec, outlineSelected, outlineColor)
+  }
+
   private val pendingVisibility = LinkedHashSet<Int>()
   private val gestureTracker = XRHandGestureTracker()
   private val rootF = FloatArray(16)

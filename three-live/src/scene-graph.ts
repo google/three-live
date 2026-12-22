@@ -33,7 +33,11 @@ export type TextureSlot =
   | 'clearcoat' | 'clearcoatRoughness' | 'clearcoatNormal'
   | 'sheenColor' | 'sheenRoughness' | 'transmission' | 'thickness'
   | 'specular' | 'specularColor' | 'iridescence' | 'iridescenceThickness' | 'anisotropy';
-export type TextureRasterizer = (tex: THREE.Texture, w: number, h: number) => HTMLCanvasElement | null;
+export type TextureRasterizer = (
+  tex: THREE.Texture,
+  w: number,
+  h: number,
+) => HTMLCanvasElement | null | Promise<HTMLCanvasElement | null>;
 
 // Contiguous Three.js r187 enum offsets: wrap 1000..1002, filter 1003..1008.
 const W: readonly WrapMode[] = [10497, 33071, 33648];
@@ -171,14 +175,75 @@ let imgSeq = 0;
 const is2D = (o: any): boolean =>
   Boolean(o && typeof o === 'object' && typeof o.width === 'number' && typeof o.height === 'number' && !ArrayBuffer.isView(o.data));
 
-function toCanvas(tex: THREE.Texture, w: number, h: number, gpu?: TextureRasterizer): HTMLCanvasElement | null {
+export function rgbaToCanvas(
+  src: ArrayLike<number>,
+  sw: number,
+  sh: number,
+  w: number,
+  h: number,
+  flipY: boolean,
+  encSrgb: boolean,
+  ch = 4,
+): HTMLCanvasElement | null {
+  const sc = document.createElement('canvas');
+  sc.width = sw; sc.height = sh;
+  const sctx = sc.getContext?.('2d');
+  if (!sctx) return null;
+  const id = sctx.createImageData(sw, sh), dst = id.data, isF = src instanceof Float32Array;
+  const tb = (v: number, s: boolean) => {
+    let n = isF ? v : v / 255;
+    if (s) n = n <= 0.0031308 ? n * 12.92 : 1.055 * Math.pow(Math.max(0, Math.min(1, n)), 1 / 2.4) - 0.055;
+    return Math.max(0, Math.min(255, Math.round(n * 255)));
+  };
+  for (let y = 0; y < sh; y++) {
+    const sy = flipY ? sh - 1 - y : y;
+    for (let x = 0; x < sw; x++) {
+      const si = (sy * sw + x) * ch, di = (y * sw + x) * 4;
+      const r = tb(src[si], encSrgb);
+      dst[di] = r;
+      dst[di + 1] = ch > 1 ? tb(src[si + 1], encSrgb) : r;
+      dst[di + 2] = ch > 1 ? tb(src[si + 2], encSrgb) : r;
+      dst[di + 3] = ch === 4 ? tb(src[si + 3], false) : 255;
+    }
+  }
+  sctx.putImageData(id, 0, 0);
+  if (sw === w && sh === h) return sc;
+  const out = document.createElement('canvas');
+  out.width = w; out.height = h;
+  const octx = out.getContext?.('2d');
+  if (!octx) return sc;
+  octx.drawImage(sc, 0, 0, w, h);
+  return out;
+}
+
+export function dataTextureToCanvas(tex: THREE.Texture, w: number, h: number): HTMLCanvasElement | null {
+  if (typeof document === 'undefined' || (tex as {isCompressedTexture?: boolean}).isCompressedTexture) return null;
+  // tslint:disable-next-line:no-any
+  const img = tex.image as any;
+  if (!img || typeof img.width !== 'number' || typeof img.height !== 'number' || !ArrayBuffer.isView(img.data)) return null;
+  const sw = Math.max(1, Math.round(img.width)), sh = Math.max(1, Math.round(img.height));
+  const src = img.data as ArrayLike<number>, px = sw * sh;
+  const ch = src.length >= px * 4 ? 4 : src.length >= px * 3 ? 3 : src.length >= px ? 1 : 0;
+  return ch ? rgbaToCanvas(src, sw, sh, w, h, Boolean(tex.flipY), src instanceof Float32Array && tex.colorSpace === 'srgb', ch) : null;
+}
+
+async function toCanvas(
+  tex: THREE.Texture,
+  w: number,
+  h: number,
+  gpu?: TextureRasterizer,
+): Promise<HTMLCanvasElement | null> {
   if (typeof document === 'undefined') return null;
   w = Math.max(1, Math.round(w));
   h = Math.max(1, Math.round(h));
   // tslint:disable-next-line:no-any
   const img = tex.image as any;
+  if (!(tex as {isCompressedTexture?: boolean}).isCompressedTexture && img && ArrayBuffer.isView(img.data)) {
+    const direct = dataTextureToCanvas(tex, w, h);
+    if (direct) return direct;
+  }
   if (gpu && ((tex as {isCompressedTexture?: boolean}).isCompressedTexture || !is2D(img))) {
-    const out = gpu(tex, w, h);
+    const out = await gpu(tex, w, h);
     if (out) return out;
   }
   const c = document.createElement('canvas');
@@ -282,7 +347,7 @@ export class Image {
   }
 
   async createThumbnail(width: number, height: number): Promise<string> {
-    const c = toCanvas(this._t, width, height, this._r);
+    const c = await toCanvas(this._t, width, height, this._r);
     if (!c) throw new Error('Thumbnail failed.');
     if (typeof URL?.createObjectURL === 'function') {
       const b = await canvasToBlob(c, 'image/png');
@@ -1398,7 +1463,7 @@ export class Model {
       if (hit !== undefined) return hit;
       const sc = Number.isFinite(maxTex) && maxTex > 0 ? Math.min(1, maxTex / Math.max(sw, sh, 1)) : 1;
       const mime = tx._t.userData?.mimeType === 'image/jpeg' ? 'image/jpeg' : 'image/png';
-      const c = toCanvas(tx._t, sw * sc, sh * sc, this._r);
+      const c = await toCanvas(tx._t, sw * sc, sh * sc, this._r);
       const bytes = c ? await canvasBytes(c, mime) : null;
       if (!bytes?.byteLength) return null;
       const pad = (4 - (binLen % 4)) % 4;

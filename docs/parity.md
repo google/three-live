@@ -13,8 +13,8 @@ Source of truth: [`docs/parity.json`](parity.json) (354 tracked features across 
 | Platform | Supported | Debt Gaps (Phase P) | Permanent Exceptions |
 | :--- | ---: | ---: | ---: |
 | Web | 354 | 0 | 0 |
-| iOS / visionOS | 279 | 0 | 75 |
-| Android | 279 | 0 | 75 |
+| iOS / visionOS | 278 | 0 | 76 |
+| Android | 278 | 0 | 76 |
 
 ### Active Parity Debt (`kind: "debt"`)
 
@@ -70,6 +70,8 @@ None — all tracked features have full cross-platform parity.
 | `attr:script-src.ios` | HTML attribute for browser script URL fetching; native apps pass script strings directly to the compiler. |
 | `attr:section-cap-color.android` | Native Filament gltfio and RealityKit materials do not expose per-fragment back-face poché cap coloring (recorded in docs/xr-spatial-parity.md). |
 | `attr:section-cap-color.ios` | Native Filament gltfio and RealityKit materials do not expose per-fragment back-face poché cap coloring (recorded in docs/xr-spatial-parity.md). |
+| `attr:section-cap.android` | Native Filament gltfio section clipping hides cut nodes rather than triangulating closed mesh cross-sections into solid poché caps (paired with attr:section-cap-color). |
+| `attr:section-cap.ios` | Native RealityKit section clipping hides cut nodes rather than triangulating closed mesh cross-sections into solid poché caps (paired with attr:section-cap-color). |
 | `attr:shadow-map-size.android` | Web WebGL2/WebGPU directional shadow-map resolution knob; native Filament/RealityKit size their own cascaded shadow maps. |
 | `attr:shadow-map-size.ios` | Web WebGL2/WebGPU directional shadow-map resolution knob; native Filament/RealityKit size their own cascaded shadow maps. |
 | `attr:touch-action.android` | CSS touch-action gesture policy for browser page scroll coordination; native gesture recognizers handle scroll disambiguation. |

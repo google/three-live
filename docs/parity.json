@@ -1725,15 +1725,13 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/three_live_element_test.ts"
+          "test": "three-live/tests/three_view_test.ts"
         },
         "ios": {
-          "status": "supported",
-          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/XRLiveRuntimeSessionTests.swift"
+          "status": "gap"
         },
         "android": {
-          "status": "supported",
-          "test": "mobile/android-runtime/src/test/java/com/google/threelive/XRSpatialFeaturesTest.kt"
+          "status": "gap"
         }
       }
     },
@@ -6825,6 +6823,14 @@
     "attr:renderer.android": {
       "kind": "permanent",
       "reason": "Web-only WebGL2 vs WebGPU backend selector; native uses RealityKit (iOS) and Filament (Android)."
+    },
+    "attr:section-cap.ios": {
+      "kind": "permanent",
+      "reason": "Native RealityKit section clipping hides cut nodes rather than triangulating closed mesh cross-sections into solid poché caps (paired with attr:section-cap-color)."
+    },
+    "attr:section-cap.android": {
+      "kind": "permanent",
+      "reason": "Native Filament gltfio section clipping hides cut nodes rather than triangulating closed mesh cross-sections into solid poché caps (paired with attr:section-cap-color)."
     },
     "attr:section-cap-color.ios": {
       "kind": "permanent",

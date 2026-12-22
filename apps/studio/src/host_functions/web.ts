@@ -1049,7 +1049,7 @@ function openProjectEvents(base) {
         if (!ev || typeof ev !== 'object') return;
         if (ev.type === 'project_updated' && ev.project) {
           if (read('isEditing', false) || isRestoringVersion) return;
-          if (!read('hasModel', false) || String(read('activeDemoId', '')).trim()) return;
+          if (!read('hasModel', false) || !isBridgeProjectActive()) return;
           const nextVer = String(ev.versionId || ev.project.activeVersionId || '');
           const curVer = String(read('activeVersionId', ''));
           const nextUrl = ev.project.glbUrl ? apiUrl(base, ev.project.glbUrl) : '';
@@ -1074,12 +1074,18 @@ function openProjectEvents(base) {
   }
 }
 
+let localOverrideSession = false;
+
+function isBridgeProjectActive() {
+  return Boolean(read('bridgeConnected', false)) && !String(read('activeDemoId', '')).trim() && !localOverrideSession;
+}
+
 function scheduleBridgeContextSync() {
-  if (!read('bridgeConnected', false) || !bridgeCapabilities.has('context')) return;
+  if (!isBridgeProjectActive() || !read('hasModel', false) || !bridgeCapabilities.has('context')) return;
   if (contextSyncTimer) clearTimeout(contextSyncTimer);
   contextSyncTimer = setTimeout(() => {
     contextSyncTimer = null;
-    if (!read('bridgeConnected', false) || !bridgeCapabilities.has('context')) return;
+    if (!isBridgeProjectActive() || !read('hasModel', false) || !bridgeCapabilities.has('context')) return;
     const base = normalizeBaseUrl(read('bridgeUrl', ''));
     const sels = read('selections', []);
     const selection = Array.isArray(sels)
@@ -1591,6 +1597,7 @@ function applyProject(project, base, preserveView) {
       if (prevModelUrl !== resolvedGlb) {
         cancelSafetyReveal();
         localPatchUndoDepth = 0;
+        localOverrideSession = false;
         activeDirectSource = '';
         queuedReplayPatches = Array.isArray(project.pendingPatches) ? project.pendingPatches.slice() : [];
         write('isLoadingModel', true);
@@ -1783,7 +1790,7 @@ async function loadDemoById(id, updateHash) {
     return false;
   }
   const gen = ++hashLoadGen;
-  if (updateHash && !read('bridgeConnected', false)) {
+  if (updateHash && !isBridgeProjectActive()) {
     try {
       history.replaceState(null, '', '#p=' + encodeURIComponent(preset.id));
     } catch {
@@ -1841,7 +1848,7 @@ async function openFromHash() {
 
 async function uploadOrOpenEntries(entries) {
   if (!entries || entries.length === 0) return;
-  const connected = Boolean(read('bridgeConnected', false));
+  const connected = isBridgeProjectActive();
   const base = normalizeBaseUrl(read('bridgeUrl', ''));
 
   if (connected) {
@@ -1885,6 +1892,7 @@ async function uploadOrOpenEntries(entries) {
   }
 
   // Offline local open
+  localOverrideSession = true;
   for (const entry of entries) {
     const name = String(entry.name || 'file');
     const lower = name.toLowerCase();
@@ -2413,7 +2421,7 @@ async function resolveCurrentSource() {
   if (activeDirectSource && activeDirectSource.trim()) return activeDirectSource;
   const inline = String(read('inlineCode', ''));
   if (inline.trim()) return inline;
-  const connected = Boolean(read('bridgeConnected', false));
+  const connected = isBridgeProjectActive();
   const entry = String(read('entryFile', '')).trim();
   if (connected && entry) {
     const base = normalizeBaseUrl(read('bridgeUrl', ''));
@@ -2525,7 +2533,7 @@ async function runDirectEdit(prompt, selections, speedMode) {
         if (receipt && receipt.applied) {
           localPatchUndoDepth = Number(receipt.undoDepth) || localPatchUndoDepth + 1;
           const summary = patch.summary || prompt.slice(0, 64);
-          if (read('bridgeConnected', false)) {
+          if (isBridgeProjectActive()) {
             setEditStep('Saving patch snapshot...', 'running');
             const base = normalizeBaseUrl(read('bridgeUrl', ''));
             try {
@@ -2623,7 +2631,7 @@ async function runDirectEdit(prompt, selections, speedMode) {
     activeDirectSource = result.code;
     localPatchUndoDepth = 0;
     let syncedToBridge = false;
-    if (read('bridgeConnected', false)) {
+    if (isBridgeProjectActive()) {
       setEditStep('Saving updated script to bridge...', 'running');
       const base = normalizeBaseUrl(read('bridgeUrl', ''));
       const targetPath = String(read('entryFile', '') || '').trim() || 'scene.js';
@@ -2675,7 +2683,7 @@ async function runDirectEdit(prompt, selections, speedMode) {
     });
     setEditStep('Updated scene', 'done');
     showToast(
-      read('bridgeConnected', false) && !syncedToBridge
+      isBridgeProjectActive() && !syncedToBridge
         ? 'Scene updated locally (bridge rebuild unavailable)'
         : 'Scene updated via ' + cfg.label,
     );
@@ -2915,6 +2923,7 @@ export default {
           return;
         }
         if (e.key === 'Escape') {
+          if (e.defaultPrevented) return;
           if (read('backendModalOpen', false)) write('backendModalOpen', false);
           else if (read('photoOpen', false)) write('photoOpen', false);
           else if (read('sunOpen', false)) write('sunOpen', false);
@@ -3008,6 +3017,12 @@ export default {
           }
         });
         tl.addEventListener('load', finishLoad);
+        tl.addEventListener('measurecancel', () => {
+          write('measureReadout', '');
+        });
+        tl.addEventListener('measureclear', () => {
+          write('measureReadout', '');
+        });
         tl.addEventListener('camera-change', () => {
           scheduleBridgeContextSync();
         });
@@ -3239,6 +3254,7 @@ export default {
       if (!prompt) return;
       if (read('isEditing', false)) return;
       const connected = Boolean(read('bridgeConnected', false));
+      const bridgeActive = isBridgeProjectActive();
       const mode = String(read('backendMode', 'bridge'));
       const selections = Array.isArray(read('selections', [])) ? read('selections', []) : [];
       const speedMode = String(read('editSpeedMode', 'auto'));
@@ -3246,9 +3262,13 @@ export default {
         await runDirectEdit(prompt, selections, speedMode);
         return;
       }
-      if (mode !== 'bridge' || !connected) {
+      if (mode !== 'bridge' || !bridgeActive) {
         write('backendModalOpen', true);
-        showToast('Connect a bridge, configure Direct API, or use Copy Prompt.');
+        showToast(
+          connected && !bridgeActive
+            ? 'Demo scenes are local — switch to Direct API to edit, or reopen your Bridge project.'
+            : 'Connect a bridge, configure Direct API, or use Copy Prompt.',
+        );
         return;
       }
       const base = normalizeBaseUrl(read('bridgeUrl', ''));
@@ -3354,7 +3374,7 @@ export default {
       const versionId = String((args && args.versionId) || '');
       write('historyOpen', false);
       if (!versionId) return;
-      if (!read('bridgeConnected', false)) {
+      if (!isBridgeProjectActive()) {
         const rec = localVersions.find((v) => v.id === versionId);
         if (!rec) return;
         const targetPatches = Array.isArray(rec.patches) ? rec.patches : [];
@@ -3492,7 +3512,7 @@ export default {
         }
         return;
       }
-      if (!read('bridgeConnected', false) && localPatchUndoDepth > 0) {
+      if (!isBridgeProjectActive() && localPatchUndoDepth > 0) {
         try {
           await dispatchSceneEdit({op: 'undo'});
           showToast('Undid last patch');
@@ -3908,14 +3928,10 @@ export default {
 
   'studio.clearMeasure': {
     run: () => {
-      const mode = String(read('spatialMeasure', 'none'));
-      write('measureReadout', '');
-      if (mode === 'tape') {
-        write('spatialMeasure', 'none');
-        setTimeout(() => {
-          write('spatialMeasure', 'tape');
-        }, 16);
-      }
+      batch(() => {
+        write('measureReadout', '');
+        write('measureClearRevision', (Number(read('measureClearRevision', 0)) || 0) + 1);
+      });
       showToast('Measurements cleared');
     },
   },
@@ -3960,6 +3976,7 @@ export default {
       lastViewerConfig = null;
       queuedReplayPatches = [];
       activeBridgePendingPatches = [];
+      localOverrideSession = false;
       activeDirectSource = '';
       loadedDemoId = '';
       loadedDemoSource = '';
@@ -4127,7 +4144,7 @@ export default {
         return;
       }
       let code = activeDirectSource || String(read('inlineCode', ''));
-      if (!code.trim() && read('bridgeConnected', false)) {
+      if (!code.trim() && isBridgeProjectActive()) {
         const entryFile = String(read('entryFile', '')).trim();
         const sources = Array.isArray(read('sourceFiles', [])) ? read('sourceFiles', []) : [];
         const nonPatchSources = sources.filter(

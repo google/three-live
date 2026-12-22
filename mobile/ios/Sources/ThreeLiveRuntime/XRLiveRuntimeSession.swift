@@ -1935,6 +1935,22 @@ public final class XRLiveRuntimeSession {
     return [String(raw.prefix(200))]
   }
 
+  /// Currently selected node indices (driven by `<three-live selected-meshes>`).
+  public private(set) var selectedNodeIndices: Set<Int> = []
+
+  /// Updates `selectedNodeIndices` directly.
+  public func setSelectedNodes(_ indices: Set<Int>) {
+    selectedNodeIndices = indices.filter { $0 >= 0 && $0 < nodes.count }
+  }
+
+  /// Resolves a `selected-meshes` attribute value, updates `selectedNodeIndices`, and returns it.
+  @discardableResult
+  public func setSelectedMeshes(_ raw: String?) -> Set<Int> {
+    let resolved = resolveSelectedNodeIndices(raw)
+    selectedNodeIndices = resolved
+    return resolved
+  }
+
   /// Resolves a `selected-meshes` attribute value into the matching set of node indices.
   public func resolveSelectedNodeIndices(_ raw: String?) -> Set<Int> {
     let names = Self.parseSelectedMeshes(raw)

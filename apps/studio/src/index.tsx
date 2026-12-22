@@ -221,6 +221,7 @@ export default function StudioApp() {
   const [sectionPlane, setSectionPlane] = useState('none');
   const [spatialMeasure, setSpatialMeasure] = useState('none');
   const [measureReadout, setMeasureReadout] = useState('');
+  const [measureClearRevision, setMeasureClearRevision] = useState(0);
   const [xrMode, setXrMode] = useState('none');
   const [xrSimulator, setXrSimulator] = useState('none');
   const [xrDepth, setXrDepth] = useState('none');
@@ -1630,6 +1631,7 @@ export default function StudioApp() {
         explode={explode}
         sectionPlane={sectionPlane}
         spatialMeasure={spatialMeasure}
+        measureClearRevision={measureClearRevision}
         xrMode={xrMode}
         xrSimulator={xrSimulator}
         xrDepth={xrDepth}

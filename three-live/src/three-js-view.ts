@@ -168,9 +168,11 @@ import {
 } from './environment-scene';
 import {type GLTF, GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {
+  dataTextureToCanvas,
   Material as SceneGraphMaterial,
   Model as SceneGraphModel,
   type ModelEditState,
+  rgbaToCanvas,
   Texture as SceneGraphTexture,
 } from './scene-graph';
 import {GroundedSkybox} from 'three/examples/jsm/objects/GroundedSkybox.js';
@@ -2746,6 +2748,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.mixer = null;
     }
     this.activeAction = null;
+    getSharedRegistry().sectionCapRenderer?.(this, null, null);
     _blendMap.delete(this);
     this.playingAnimation = false;
     this.threeClips = [];
@@ -4103,6 +4106,14 @@ export class ThreeJsView implements WebSceneRenderer {
       this.applySectionPlaneFromElement();
       xrHost?.syncXRLights(this, HOST_THREE);
       this.syncMeshesToThree(eyePos, Boolean(xrOverride));
+      reg.sectionCapRenderer?.(
+        this,
+        this.overrideSectionPlane ?? resolveSectionPlane(this),
+        undefined,
+        // tslint:disable-next-line:no-any
+        (m: any) => (m?.object3d ? !isEffectivelyVisible(m.object3d) : m?.visible === false),
+        HOST_THREE,
+      );
 
       let renderCam: THREE.Camera =
         this.cameraProjection === 'orthographic' && this.orthoCamera
@@ -7032,38 +7043,31 @@ export class ThreeJsView implements WebSceneRenderer {
     this.compressionLoaders.markManualKtx2(Boolean(ktx2Loader));
   }
 
-  /** Renders a `THREE.Texture` (including GPU-compressed KTX2) onto a 2D canvas. */
+  /** Renders a `THREE.Texture` (including DataTexture and GPU-compressed KTX2) onto a 2D canvas. */
   public rasterizeTextureToCanvas(
     tex: THREE.Texture,
     width: number,
     height: number,
-  ): HTMLCanvasElement | null {
+  ): HTMLCanvasElement | null | Promise<HTMLCanvasElement | null> {
     if (typeof document === 'undefined' || !this.renderer) return null;
-    const w = Math.max(1, Math.round(width));
-    const h = Math.max(1, Math.round(height));
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext?.('2d');
-    if (!ctx) return null;
+    const w = Math.max(1, Math.round(width)), h = Math.max(1, Math.round(height));
+    const direct = dataTextureToCanvas(tex, w, h);
+    if (direct) return direct;
+    if (this.isWebGPURenderer) {
+      return getSharedRegistry().webgpuNodeShaderProvider?.rasterizeTexture?.(
+        this.renderer, tex, w, h, rgbaToCanvas,
+      ) ?? null;
+    }
+    if (typeof this.renderer.readRenderTargetPixels !== 'function') return null;
     const rt = new THREE.WebGLRenderTarget(w, h);
     const mat = new THREE.ShaderMaterial({
-      uniforms: {
-        tMap: {value: tex},
-        uSrgb: {value: tex.colorSpace === THREE.SRGBColorSpace ? 1 : 0},
-      },
-      vertexShader:
-        'varying vec2 vUv;void main(){vUv=position.xy*.5+.5;gl_Position=vec4(position.xy,0.,1.);}',
-      fragmentShader:
-        'uniform sampler2D tMap;uniform float uSrgb;varying vec2 vUv;void main(){vec4 c=texture2D(tMap,vUv);if(uSrgb>.5)c.rgb=mix(pow(max(c.rgb,0.),vec3(1./2.4))*1.055-.055,c.rgb*12.92,step(c.rgb,vec3(.0031308)));gl_FragColor=c;}',
-      depthTest: false,
-      depthWrite: false,
+      uniforms: {tMap: {value: tex}, uSrgb: {value: tex.colorSpace === THREE.SRGBColorSpace ? 1 : 0}},
+      vertexShader: 'varying vec2 vUv;void main(){vUv=position.xy*.5+.5;gl_Position=vec4(position.xy,0.,1.);}',
+      fragmentShader: 'uniform sampler2D tMap;uniform float uSrgb;varying vec2 vUv;void main(){vec4 c=texture2D(tMap,vUv);if(uSrgb>.5)c.rgb=mix(pow(max(c.rgb,0.),vec3(1./2.4))*1.055-.055,c.rgb*12.92,step(c.rgb,vec3(.0031308)));gl_FragColor=c;}',
+      depthTest: false, depthWrite: false,
     });
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute(
-      'position',
-      new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3),
-    );
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
     const scene = new THREE.Scene();
     scene.add(new THREE.Mesh(geo, mat));
     const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
@@ -7073,22 +7077,10 @@ export class ThreeJsView implements WebSceneRenderer {
       this.renderer.render(scene, cam);
       const buf = new Uint8Array(w * h * 4);
       this.renderer.readRenderTargetPixels(rt, 0, 0, w, h, buf);
-      const imgData = ctx.createImageData(w, h);
-      if (tex.flipY) {
-        const row = w * 4;
-        for (let y = 0; y < h; y++) {
-          imgData.data.set(buf.subarray((h - 1 - y) * row, (h - y) * row), y * row);
-        }
-      } else {
-        imgData.data.set(buf);
-      }
-      ctx.putImageData(imgData, 0, 0);
-      return canvas;
+      return rgbaToCanvas(buf, w, h, w, h, Boolean(tex.flipY), false);
     } finally {
       this.renderer.setRenderTarget(prevRt);
-      rt.dispose();
-      mat.dispose();
-      geo.dispose();
+      rt.dispose(); mat.dispose(); geo.dispose();
     }
   }
 

@@ -2215,7 +2215,7 @@ Cross-platform columns (`✓` / `—`) reflect [`docs/parity.json`](parity.json)
 | `quality` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
 | `section-plane` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
 | `section-gizmo` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
-| `section-cap` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `section-cap` | `ThreeLiveElement` (core) | ✓ | — | — |
 | `section-cap-color` | `ThreeLiveElement` (core) | ✓ | — | — |
 | `cutaway` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
 | `min-field-of-view` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
