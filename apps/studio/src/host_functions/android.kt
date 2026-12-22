@@ -56,10 +56,15 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.Deflater
+import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.asin
+import kotlin.math.atan
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -243,6 +248,10 @@ object AppHostFunctions {
   private val queuedReplayPatches = mutableListOf<JSONObject>()
   private val activeBridgePendingPatches = mutableListOf<String>()
   private val replayingPatches = AtomicBoolean(false)
+  private val cameraActionRev = AtomicInteger(0)
+  private val savedBookmarksLock = Any()
+  private var savedBookmarks: List<JSONObject> = emptyList()
+  private var sceneBookmarkNames: List<String> = emptyList()
   private val demoCatalog = mutableListOf<DemoScene>()
   private val photo3dBytes = AtomicReference<ByteArray?>(null)
   private val photo3dUploadB64 = AtomicReference<String>("")
@@ -623,11 +632,14 @@ object AppHostFunctions {
         call.args["meshCount"]?.toIntOrNull()?.takeIf { it > 0 }?.let { s.setState("meshCount", it.toString()) }
         call.args["triCount"]?.toIntOrNull()?.takeIf { it > 0 }?.let { s.setState("triCount", it.toString()) }
         s.setState("hasWalkable", (call.args["hasWalkable"] == "true").toString())
-        s.setState(
-          "hasBookmarks",
-          (call.args["hasBookmarks"] == "true" || bookmarks.isNotEmpty()).toString(),
-        )
-        if (bookmarks.isNotEmpty()) s.setState("bookmarkNames", JSONArray(bookmarks).toString())
+        val loadedBms =
+          if (bookmarks.isNotEmpty()) bookmarks
+          else if (isBridgeProjectActive(s)) synchronized(savedBookmarksLock) { sceneBookmarkNames }
+          else emptyList()
+        val activeSaved =
+          if (isBridgeProjectActive(s)) synchronized(savedBookmarksLock) { savedBookmarks }
+          else loadLocalSavedBookmarks(s)
+        syncBookmarkState(s, loadedBms, activeSaved)
         applyLayerState(s, effectiveLayers, hidden, soloCur, filter)
         val hadSolar = readBool(s, "hasSolar", false)
         if (call.args["hasSolar"] == "true" && solar != null) {
@@ -673,7 +685,10 @@ object AppHostFunctions {
       if (readStr(store, "spatialMeasure", "none") == "tape") {
         return@register null
       }
-      if (!readBool(store, "drawerOpen", false) || readStr(store, "activeTab", "edit") != "edit") {
+      val canSelect =
+        (readBool(store, "drawerOpen", false) && readStr(store, "activeTab", "edit") == "edit") ||
+          readBool(store, "frameOpen", false)
+      if (!canSelect) {
         applySelection(store, JSONArray())
         return@register null
       }
@@ -685,6 +700,9 @@ object AppHostFunctions {
       val hitX = call.args["hitX"]?.toDoubleOrNull() ?: 0.0
       val hitY = call.args["hitY"]?.toDoubleOrNull() ?: 0.0
       val hitZ = call.args["hitZ"]?.toDoubleOrNull() ?: 0.0
+      val hitNX = call.args["hitNX"]?.toDoubleOrNull() ?: 0.0
+      val hitNY = call.args["hitNY"]?.toDoubleOrNull() ?: 0.0
+      val hitNZ = call.args["hitNZ"]?.toDoubleOrNull() ?: 0.0
       val nodeIndex = call.args["nodeIndex"]?.toIntOrNull() ?: -1
       val prev = readJsonArray(store, "selections")
       val next = JSONArray()
@@ -696,6 +714,9 @@ object AppHostFunctions {
             .put("hitX", hitX)
             .put("hitY", hitY)
             .put("hitZ", hitZ)
+            .put("hitNX", hitNX)
+            .put("hitNY", hitNY)
+            .put("hitNZ", hitNZ)
             .put("coordsLabel", String.format(Locale.US, "%.2f, %.2f, %.2f", hitX, hitY, hitZ))
         )
       }
@@ -820,6 +841,245 @@ object AppHostFunctions {
       null
     }
 
+    HostFunctionRegistry.register("studio.onCameraChange") { call ->
+      val store = call.stateStore ?: return@register null
+      val orbit = call.args["orbit"] ?: ""
+      val phi = call.args["phi"]?.toDoubleOrNull()?.takeIf { it.isFinite() }
+      postState(store) { s ->
+        if (orbit.isNotEmpty()) s.setState("lastCameraOrbit", orbit)
+        val leveled = if (phi != null) abs(phi - 90.0) <= 0.75 else frameIsLevelOrbit(orbit)
+        s.setState("frameIsLevel", leveled.toString())
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.levelCamera") { call ->
+      val store = call.stateStore ?: return@register null
+      postState(store) { s ->
+        val nav = readStr(s, "navigation", "orbit")
+        if (nav == "walkthrough" || nav == "fly") {
+          emitCameraAction(s, JSONObject().put("level", true))
+          s.setState("frameIsLevel", "true")
+          return@postState
+        }
+        val curOrbit = readStr(s, "lastCameraOrbit", "").ifEmpty { readStr(s, "pinnedCameraOrbit", "") }
+        val leveled = frameLevelOrbit(curOrbit)
+        s.setState("pinnedCameraOrbit", leveled)
+        s.setState("lastCameraOrbit", leveled)
+        s.setState("frameIsLevel", "true")
+        emitCameraAction(s, JSONObject().put("level", true).put("orbit", leveled))
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.setLensMm") { call ->
+      val store = call.stateStore ?: return@register null
+      val mm = call.args["mm"]?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: return@register null
+      val deg = (2.0 * atan(12.0 / mm) * 180.0 / PI).roundToInt().coerceIn(12, 100)
+      postState(store) { s ->
+        val nav = readStr(s, "navigation", "orbit")
+        s.setState("maxFieldOfView", "100deg")
+        s.setState("frameLensMm", mm.roundToInt().toString())
+        if (nav == "walkthrough" || nav == "fly") {
+          s.setState("walkFov", deg.toString())
+        } else {
+          s.setState("fieldOfView", "${deg}deg")
+        }
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.setEyeHeight") { call ->
+      val store = call.stateStore ?: return@register null
+      val raw = call.args["meters"]?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@register null
+      val meters = raw.coerceIn(0.4, 4.0)
+      postState(store) { s ->
+        s.setState("frameEyeHeight", meters.toString())
+        emitCameraAction(s, JSONObject().put("eyeHeight", meters))
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.centerOnSelection") { call ->
+      val store = call.stateStore ?: return@register null
+      val sels = readJsonArray(store, "selections")
+      if (sels.length() == 0) return@register null
+      val sel = sels.optJSONObject(sels.length() - 1) ?: return@register null
+      val target =
+        String.format(
+          Locale.US,
+          "%.4fm %.4fm %.4fm",
+          sel.optDouble("hitX", 0.0),
+          sel.optDouble("hitY", 0.0),
+          sel.optDouble("hitZ", 0.0),
+        )
+      val meshName = sel.optString("mesh", "selection").ifEmpty { "selection" }
+      postState(store) { s ->
+        val curOrbit = readStr(s, "lastCameraOrbit", "").ifEmpty { readStr(s, "pinnedCameraOrbit", "") }
+        val orbit = if (readBool(s, "frameIsLevel", false)) frameLevelOrbit(curOrbit) else curOrbit
+        s.setState("navigation", "orbit")
+        s.setState("pinnedCameraTarget", target)
+        if (orbit.isNotEmpty()) s.setState("pinnedCameraOrbit", orbit)
+        val act = JSONObject().put("target", target)
+        if (orbit.isNotEmpty()) act.put("orbit", orbit)
+        emitCameraAction(s, act)
+      }
+      showToast(store, "Centered on $meshName")
+      null
+    }
+
+    HostFunctionRegistry.register("studio.squareUpSelection") { call ->
+      val store = call.stateStore ?: return@register null
+      val sels = readJsonArray(store, "selections")
+      if (sels.length() == 0) return@register null
+      val sel = sels.optJSONObject(sels.length() - 1) ?: return@register null
+      val target =
+        String.format(
+          Locale.US,
+          "%.4fm %.4fm %.4fm",
+          sel.optDouble("hitX", 0.0),
+          sel.optDouble("hitY", 0.0),
+          sel.optDouble("hitZ", 0.0),
+        )
+      val nx = sel.optDouble("hitNX", 0.0)
+      val nz = sel.optDouble("hitNZ", 0.0)
+      val meshName = sel.optString("mesh", "surface").ifEmpty { "surface" }
+      val curOrbit = readStr(store, "lastCameraOrbit", "").ifEmpty { readStr(store, "pinnedCameraOrbit", "") }
+      val radius = frameParseOrbit(curOrbit)?.third ?: "auto"
+      val hasNormal = nx.isFinite() && nz.isFinite() && hypot(nx, nz) >= 0.15
+      val nextOrbit =
+        if (hasNormal) String.format(Locale.US, "%.2fdeg 90deg %s", atan2(nx, nz) * 180.0 / PI, radius)
+        else frameLevelOrbit(curOrbit)
+      postState(store) { s ->
+        s.setState("navigation", "orbit")
+        s.setState("pinnedCameraTarget", target)
+        s.setState("pinnedCameraOrbit", nextOrbit)
+        s.setState("lastCameraOrbit", nextOrbit)
+        s.setState("frameIsLevel", "true")
+        emitCameraAction(s, JSONObject().put("target", target).put("orbit", nextOrbit).put("level", true))
+      }
+      showToast(
+        store,
+        if (hasNormal) "Squared up to $meshName" else "Surface normal unavailable — centered & leveled",
+      )
+      null
+    }
+
+    HostFunctionRegistry.register("studio.selectBookmark") { call ->
+      val store = call.stateStore ?: return@register null
+      val name = (call.args["name"] ?: "").trim()
+      if (name.isEmpty()) return@register null
+      val match = synchronized(savedBookmarksLock) {
+        savedBookmarks.firstOrNull { it.optString("name").equals(name, ignoreCase = true) }
+      }
+      postState(store) { s ->
+        s.setState("activeBookmark", name)
+        if (match == null) return@postState
+        val nav = match.optString("navigation", "orbit").ifEmpty { "orbit" }
+        s.setState("navigation", nav)
+        val orbit = match.optString("orbit", "")
+        val target = match.optString("target", "")
+        if (orbit.isNotEmpty()) {
+          s.setState("pinnedCameraOrbit", orbit)
+          s.setState("frameIsLevel", frameIsLevelOrbit(orbit).toString())
+        }
+        if (target.isNotEmpty()) s.setState("pinnedCameraTarget", target)
+        if (match.has("fovDeg")) {
+          val fov = match.optDouble("fovDeg", Double.NaN)
+          if (fov.isFinite()) {
+            s.setState("maxFieldOfView", "100deg")
+            if (nav == "walkthrough" || nav == "fly") s.setState("walkFov", fov.roundToInt().toString())
+            else s.setState("fieldOfView", "${fov}deg")
+          }
+        }
+        if (match.has("eyeHeight")) {
+          val eh = match.optDouble("eyeHeight", Double.NaN)
+          if (eh.isFinite()) s.setState("frameEyeHeight", eh.toString())
+        }
+        val act = JSONObject().put("jump", true)
+        if (orbit.isNotEmpty()) act.put("orbit", orbit)
+        if (target.isNotEmpty()) act.put("target", target)
+        match.optJSONArray("eyePosition")?.let { act.put("eyePosition", it) }
+        if (match.has("yawDeg")) act.put("yawDeg", match.optDouble("yawDeg"))
+        if (match.has("pitchDeg")) act.put("pitchDeg", match.optDouble("pitchDeg"))
+        if (match.has("eyeHeight")) act.put("eyeHeight", match.optDouble("eyeHeight"))
+        emitCameraAction(s, act)
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.saveBookmarkView") { call ->
+      val store = call.stateStore ?: return@register null
+      val name = (call.args["name"] ?: "").replace(Regex("\\s+"), " ").trim().take(80)
+      if (name.isEmpty()) {
+        showToast(store, "Enter a name to save this view")
+        return@register null
+      }
+      val nav = readStr(store, "navigation", "orbit")
+      val orbit = readStr(store, "lastCameraOrbit", "").ifEmpty { readStr(store, "pinnedCameraOrbit", "") }
+      val target = readStr(store, "pinnedCameraTarget", "")
+      val fov =
+        if (nav == "walkthrough" || nav == "fly") readDouble(store, "walkFov", 70.0)
+        else readStr(store, "fieldOfView", "").removeSuffix("deg").trim().toDoubleOrNull()
+      val entry = JSONObject().put("name", name).put("navigation", nav)
+      if (orbit.isNotEmpty()) entry.put("orbit", orbit)
+      if (target.isNotEmpty()) entry.put("target", target)
+      if (fov != null && fov.isFinite() && fov in 12.0..110.0) entry.put("fovDeg", fov)
+      if (nav == "walkthrough" || nav == "fly") {
+        entry.put("eyeHeight", readDouble(store, "frameEyeHeight", 1.65))
+      }
+      val existed = synchronized(savedBookmarksLock) {
+        mergeBookmarkNameList(sceneBookmarkNames, savedBookmarks).any { it.equals(name, ignoreCase = true) }
+      }
+      if (isBridgeProjectActive(store)) {
+        val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
+        io.execute {
+          runCatching {
+            val (code, body) =
+              httpRequest(
+                "POST",
+                apiUrl(base, "/project/bookmarks"),
+                mapOf("Content-Type" to "application/json"),
+                entry.toString().toByteArray(StandardCharsets.UTF_8),
+              )
+            val parsed = JSONObject(body)
+            if (code !in 200..299 || !parsed.optBoolean("ok", false)) {
+              throw IllegalStateException(parsed.optString("error", "Failed to save view"))
+            }
+            val arr = parsed.optJSONArray("savedBookmarks") ?: JSONArray()
+            val list = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+            postState(store) { s ->
+              syncBookmarkState(s, synchronized(savedBookmarksLock) { sceneBookmarkNames }, list)
+              s.setState("activeBookmark", name)
+              s.setState("frameSaveOpen", "false")
+              s.setState("frameSaveName", "")
+            }
+            showToast(store, (if (existed) "Updated \"" else "Saved \"") + name + "\"")
+          }.onFailure { err ->
+            showToast(store, "Save view failed: " + (err.message ?: err.toString()))
+          }
+        }
+        return@register null
+      }
+      val next = synchronized(savedBookmarksLock) {
+        val cur = savedBookmarks.toMutableList()
+        val idx = cur.indexOfFirst { it.optString("name").equals(name, ignoreCase = true) }
+        if (idx >= 0) cur[idx] = entry else cur.add(entry)
+        cur.takeLast(64)
+      }
+      val arr = JSONArray()
+      next.forEach { arr.put(it) }
+      prefs.edit().putString(bookmarkStorageKey(store), arr.toString()).apply()
+      postState(store) { s ->
+        syncBookmarkState(s, synchronized(savedBookmarksLock) { sceneBookmarkNames }, next)
+        s.setState("activeBookmark", name)
+        s.setState("frameSaveOpen", "false")
+        s.setState("frameSaveName", "")
+      }
+      showToast(store, (if (existed) "Updated \"" else "Saved \"") + name + "\"")
+      null
+    }
+
     HostFunctionRegistry.register("studio.resetCamera") { call ->
       val store = call.stateStore ?: return@register null
       applySelection(store, JSONArray())
@@ -831,6 +1091,9 @@ object AppHostFunctions {
         s.setState("pinnedCameraOrbit", defOrbit)
         s.setState("pinnedCameraTarget", defTarget)
         s.setState("fieldOfView", defFov)
+        s.setState("maxFieldOfView", "")
+        s.setState("frameLensMm", "0")
+        s.setState("frameIsLevel", "false")
         s.setState("cameraResetKey", (readInt(s, "cameraResetKey", 0) + 1).toString())
       }
       null
@@ -1003,6 +1266,9 @@ object AppHostFunctions {
         s.setState("pinnedCameraOrbit", defOrbit)
         s.setState("pinnedCameraTarget", defTarget)
         s.setState("fieldOfView", defFov)
+        s.setState("maxFieldOfView", "")
+        s.setState("frameLensMm", "0")
+        s.setState("frameIsLevel", "false")
         s.setState("cameraResetKey", (readInt(s, "cameraResetKey", 0) + 1).toString())
       }
       null
@@ -1011,6 +1277,10 @@ object AppHostFunctions {
     HostFunctionRegistry.register("studio.closeProject") { call ->
       val store = call.stateStore ?: return@register null
       localOverrideSession.set(false)
+      synchronized(savedBookmarksLock) {
+        sceneBookmarkNames = emptyList()
+        savedBookmarks = emptyList()
+      }
       synchronized(queuedReplayPatches) { queuedReplayPatches.clear() }
       synchronized(activeBridgePendingPatches) { activeBridgePendingPatches.clear() }
       synchronized(localVersions) {
@@ -1599,6 +1869,83 @@ object AppHostFunctions {
         (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotEmpty() } }
       }
       .getOrDefault(emptyList())
+  }
+
+  private fun frameParseAngleDeg(tok: String): Double? {
+    val s = tok.trim().lowercase(Locale.US)
+    if (s.isEmpty() || s == "auto") return null
+    return if (s.endsWith("rad")) s.dropLast(3).toDoubleOrNull()?.let { it * 180.0 / PI }
+    else s.removeSuffix("deg").toDoubleOrNull()
+  }
+
+  private fun frameParseOrbit(raw: String): Triple<Double, Double, String>? {
+    val parts = raw.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (parts.size < 2) return null
+    val theta = frameParseAngleDeg(parts[0]) ?: return null
+    val phi = frameParseAngleDeg(parts[1]) ?: return null
+    return Triple(theta, phi, parts.getOrElse(2) { "auto" })
+  }
+
+  private fun frameIsLevelOrbit(raw: String): Boolean {
+    val p = frameParseOrbit(raw) ?: return false
+    return abs(p.second - 90.0) <= 0.75
+  }
+
+  private fun frameLevelOrbit(raw: String): String {
+    val p = frameParseOrbit(raw)
+    val theta = p?.first ?: 0.0
+    val radius = p?.third ?: "auto"
+    return String.format(Locale.US, "%.2fdeg 90deg %s", theta, radius)
+  }
+
+  private fun emitCameraAction(store: StateStore, payload: JSONObject) {
+    payload.put("rev", cameraActionRev.incrementAndGet())
+    store.setState("cameraAction", payload.toString())
+  }
+
+  private fun bookmarkStorageKey(store: StateStore): String {
+    val id =
+      readStr(store, "modelFile", "")
+        .ifEmpty { readStr(store, "title", "") }
+        .ifEmpty { "default" }
+        .take(80)
+    return "bookmarks.$id"
+  }
+
+  private fun loadLocalSavedBookmarks(store: StateStore): List<JSONObject> {
+    val raw = prefs.getString(bookmarkStorageKey(store), "") ?: ""
+    if (raw.isBlank()) return emptyList()
+    return runCatching {
+      val arr = JSONArray(raw)
+      (0 until arr.length()).mapNotNull { i ->
+        arr.optJSONObject(i)?.takeIf { it.optString("name").isNotBlank() }
+      }
+    }.getOrDefault(emptyList())
+  }
+
+  private fun mergeBookmarkNameList(sceneList: List<String>, savedList: List<JSONObject>): List<String> {
+    val out = mutableListOf<String>()
+    val seen = mutableSetOf<String>()
+    for (r in sceneList) {
+      val s = r.trim()
+      if (s.isNotEmpty() && seen.add(s.lowercase(Locale.US))) out.add(s)
+    }
+    for (obj in savedList) {
+      val s = obj.optString("name", "").trim()
+      if (s.isNotEmpty() && seen.add(s.lowercase(Locale.US))) out.add(s)
+    }
+    return out
+  }
+
+  private fun syncBookmarkState(store: StateStore, sceneList: List<String>, savedList: List<JSONObject>) {
+    val merged = synchronized(savedBookmarksLock) {
+      sceneBookmarkNames = sceneList.toList()
+      savedBookmarks = savedList.toList()
+      mergeBookmarkNameList(sceneBookmarkNames, savedBookmarks)
+    }
+    store.setState("hasBookmarks", merged.isNotEmpty().toString())
+    store.setState("bookmarkNames", JSONArray(merged).toString())
+    store.setState("savedBookmarkCount", savedList.size.toString())
   }
 
   private fun showToast(store: StateStore, msg: String) {
@@ -2435,12 +2782,17 @@ object AppHostFunctions {
         s.setState("hasSolar", "false")
       }
       val bms = project.optJSONArray("bookmarkNames")
-      if (bms != null && bms.length() > 0) {
-        s.setState("hasBookmarks", "true")
-        s.setState("bookmarkNames", bms.toString())
+      val savedArr = project.optJSONArray("savedBookmarks")
+      val projSaved = savedArr?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } }
+      val projNames = bms?.let { a -> (0 until a.length()).mapNotNull { a.optString(it).takeIf { n -> n.isNotEmpty() } } }
+      if (!projNames.isNullOrEmpty() || !projSaved.isNullOrEmpty()) {
+        syncBookmarkState(
+          s,
+          projNames ?: emptyList(),
+          projSaved ?: synchronized(savedBookmarksLock) { savedBookmarks },
+        )
       } else if (!preserveView) {
-        s.setState("hasBookmarks", "false")
-        s.setState("bookmarkNames", "[]")
+        syncBookmarkState(s, emptyList(), emptyList())
       }
       val layersArr = project.optJSONArray("layerNames")
       if (layersArr != null && layersArr.length() > 0) {

@@ -38,6 +38,11 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {appendPhotoPromptTweak, DEFAULT_IMAGE_MODELS} from '../src/photoreal_prompt.mjs';
+import {
+  mergeBookmarkNames,
+  sanitizeSavedBookmark,
+  upsertSavedBookmark,
+} from '../src/camera_framing.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -919,7 +924,20 @@ export function createBridgeServer(rawOptions = {}) {
   const versionsDir = path.join(studioDir, 'versions');
   const manifestPath = path.join(studioDir, 'manifest.json');
   const contextPath = path.join(studioDir, 'context.json');
+  const bookmarksPath = path.join(studioDir, 'bookmarks.json');
   fs.mkdirSync(versionsDir, {recursive: true});
+
+  let savedBookmarks = [];
+  if (fs.existsSync(bookmarksPath)) {
+    try {
+      const parsedBm = JSON.parse(fs.readFileSync(bookmarksPath, 'utf8'));
+      if (Array.isArray(parsedBm)) {
+        savedBookmarks = parsedBm.map((b) => sanitizeSavedBookmark(b)).filter(Boolean);
+      }
+    } catch {
+      // Ignore malformed bookmarks.json so the bridge still starts cleanly.
+    }
+  }
 
   let viewerContext = {
     selection: [],
@@ -1014,6 +1032,12 @@ export function createBridgeServer(rawOptions = {}) {
     } catch {
       // Non-fatal if context file cannot be written.
     }
+  }
+
+  function persistSavedBookmarks(nextList) {
+    savedBookmarks = nextList;
+    fs.mkdirSync(studioDir, {recursive: true});
+    fs.writeFileSync(bookmarksPath, JSON.stringify(savedBookmarks, null, 2) + '\n', 'utf8');
   }
 
   const projectSubscribers = new Set();
@@ -1348,8 +1372,9 @@ export function createBridgeServer(rawOptions = {}) {
       viewer: Object.keys(viewerConfig).length ? viewerConfig : null,
       hasSolar,
       solar: hasSolar ? mergedSolar : null,
-      hasBookmarks: glbMeta.hasBookmarks,
-      bookmarkNames: glbMeta.bookmarkNames,
+      hasBookmarks: glbMeta.hasBookmarks || savedBookmarks.length > 0,
+      bookmarkNames: mergeBookmarkNames(glbMeta.bookmarkNames, savedBookmarks),
+      savedBookmarks,
       layerNames: glbMeta.layerNames,
       checks: latestChecks,
       exports: buildExportsList(),
@@ -1373,7 +1398,7 @@ export function createBridgeServer(rawOptions = {}) {
   }
 
   function getHealthPayload() {
-    const capabilities = ['files', 'versions', 'patches', 'context', 'events', 'rebuild'];
+    const capabilities = ['files', 'versions', 'patches', 'context', 'events', 'rebuild', 'bookmarks'];
     if (runner.id !== 'none') capabilities.push('coding-agent');
     if (watchEnabled) capabilities.push('live-watch');
     if (buildCmd || cliBin) capabilities.push('build');
@@ -2177,6 +2202,30 @@ export function createBridgeServer(rawOptions = {}) {
       sseKeepaliveTimers.add(keepalive);
       req.on('close', cleanup);
       res.on('close', cleanup);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/project/bookmarks') {
+      requireJsonContentType(req);
+      const raw = await readBody(req, 64 * 1024);
+      let parsed;
+      try {
+        parsed = JSON.parse(raw.toString('utf8') || '{}');
+      } catch {
+        throw new HttpError(400, 'Invalid JSON body');
+      }
+      const entry = sanitizeSavedBookmark(parsed);
+      if (!entry) {
+        throw new HttpError(400, 'Bookmark requires a non-empty name');
+      }
+      const existed = savedBookmarks.some((b) => b.name.toLowerCase() === entry.name.toLowerCase());
+      const next = upsertSavedBookmark(savedBookmarks, entry);
+      persistSavedBookmarks(next);
+      const absModel = modelFile ? path.join(projectDir, modelFile) : null;
+      const glbMeta = inspectGlbMetadata(absModel);
+      const bookmarkNames = mergeBookmarkNames(glbMeta.bookmarkNames, savedBookmarks);
+      broadcastProjectEvent({type: 'bookmarks', bookmarkNames, savedBookmarks});
+      sendJson(res, 200, {ok: true, updated: existed, bookmark: entry, savedBookmarks, bookmarkNames}, cHeaders);
       return;
     }
 
