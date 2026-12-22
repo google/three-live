@@ -347,6 +347,7 @@ if [ "$PLATFORM" = "android" ] || [ "$PLATFORM" = "ios" ]; then
 
   if [ "$PLATFORM" = "android" ]; then
     if [ -d "$REPO_ROOT/examples/scenes" ]; then
+      rm -rf "$NATIVE_OUT_DIR/apps/studio/android/app/src/main/assets/scenes"
       mkdir -p "$NATIVE_OUT_DIR/apps/studio/android/app/src/main/assets/scenes"
       cp -f "$REPO_ROOT/examples/scenes/manifest.json" "$REPO_ROOT/examples/scenes/"*.js "$NATIVE_OUT_DIR/apps/studio/android/app/src/main/assets/scenes/"
       cp -f "$REPO_ROOT/examples/scenes/"thumb-*.jpg "$NATIVE_OUT_DIR/apps/studio/android/app/src/main/assets/scenes/" 2>/dev/null || true

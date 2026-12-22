@@ -1182,6 +1182,8 @@ export function createBridgeServer(rawOptions = {}) {
         fs.copyFileSync(snapEntry, liveEntry);
       }
       entryFile = record.entryFile;
+    } else {
+      entryFile = null;
     }
     if (record.modelFile) {
       const snapModelId = resolveRecordModelVersionId(record);
@@ -1192,6 +1194,8 @@ export function createBridgeServer(rawOptions = {}) {
         fs.copyFileSync(snapModel, liveModel);
       }
       modelFile = record.modelFile;
+    } else {
+      modelFile = null;
     }
     manifest.activeVersionId = record.id;
     saveManifest();
@@ -2466,11 +2470,40 @@ export function createBridgeServer(rawOptions = {}) {
           uploaded.push({path: relPosix, bytes: dataBuf.length, kind: classifyFile(relPosix)});
 
           const activate = item.activate !== false;
-          if (ext === '.js' && (activate || !entryFile)) {
+          if ((ext === '.js' || ext === '.mjs') && (activate || !entryFile)) {
+            const switchingEntry = !entryFile || toPosix(entryFile) !== relPosix;
+            const prevEntry = entryFile;
             entryFile = relPosix;
+            if (switchingEntry) {
+              // Avoid overwriting an unrelated user-supplied .glb when
+              // switching from a binary model or a different script entry.
+              const derivedGlb = relPosix.replace(/\.m?js$/i, '.glb');
+              if (!modelFile || !prevEntry || toPosix(modelFile) !== toPosix(derivedGlb)) {
+                modelFile = derivedGlb;
+              }
+              const livePatches = path.join(projectDir, PATCHES_REL_PATH);
+              if (fs.existsSync(livePatches)) {
+                try {
+                  fs.unlinkSync(livePatches);
+                } catch {
+                  // Ignore cleanup failures.
+                }
+              }
+            }
             touchedScene = true;
-          } else if (ext === '.glb' && (activate || !modelFile)) {
+          } else if ((ext === '.glb' || ext === '.gltf') && (activate || !modelFile)) {
             modelFile = relPosix;
+            // Switching to an uploaded binary/glTF model must clear any prior
+            // JS entry so subsequent rebuilds/patches never overwrite it.
+            entryFile = null;
+            const livePatches = path.join(projectDir, PATCHES_REL_PATH);
+            if (fs.existsSync(livePatches)) {
+              try {
+                fs.unlinkSync(livePatches);
+              } catch {
+                // Ignore cleanup failures.
+              }
+            }
             touchedScene = true;
           }
         }

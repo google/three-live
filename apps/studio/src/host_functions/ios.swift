@@ -17,6 +17,10 @@ import Foundation
 import Security
 import aether_client_core_shared
 
+#if canImport(Compression)
+  import Compression
+#endif
+
 #if canImport(UIKit)
   import UIKit
 #elseif canImport(AppKit)
@@ -1187,26 +1191,64 @@ private final class StudioHostRuntime: @unchecked Sendable {
         copyToClipboard(box, text: url, toast: "Copied demo link")
         return nil
       }
-      if code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-        showToast(box, "Share link works for .js scenes and demos (export .glb to share binary models)")
+      func encodeAndCopy(_ source: String) {
+        if source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          showToast(box, "Share link works for single-file .js scenes and demos (export .glb to share binary models)")
+          return
+        }
+        let rawBytes = Data(source.utf8)
+        if rawBytes.count > maxLinkScriptBytes {
+          showToast(box, "Scene exceeds 128 KB link limit")
+          return
+        }
+        let encoded: String
+        if let deflated = deflateRawBase64Url(rawBytes) {
+          encoded = "z:\(deflated)"
+        } else {
+          let b64 = rawBytes.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+          encoded = "b:\(b64)"
+        }
+        if encoded.count > maxLinkPayloadChars {
+          showToast(box, "Scene is too large for a URL link")
+          return
+        }
+        let msg = undoDepth > 0 ? "Copied share link (fast patches are not included)" : "Copied share link"
+        copyToClipboard(box, text: "\(publicStudioUrl)#s=\(encoded)", toast: msg)
+      }
+      if !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        encodeAndCopy(code)
         return nil
       }
-      let rawBytes = Data(code.utf8)
-      if rawBytes.count > maxLinkScriptBytes {
-        showToast(box, "Scene exceeds 128 KB link limit")
+      let entryFile = readStr(rawStore, "entryFile", "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let connected = readBool(rawStore, "bridgeConnected", false)
+      let sourceArr = parseJsonArray(readStr(rawStore, "sourceFiles", "[]")).compactMap { $0 as? [String: Any] }
+      if connected && canShareBridgeEntry(entryFile, sourceFiles: sourceArr) {
+        let base = normalizeBaseUrl(readStr(rawStore, "bridgeUrl", ""))
+        let relPath = entryFile.replacingOccurrences(of: "\\", with: "/")
+          .split(separator: "/")
+          .map { encodePathSegment(String($0)) }
+          .joined(separator: "/")
+        Task { [self] in
+          do {
+            let (status, body) = try await httpRequest(
+              method: "GET",
+              urlStr: apiUrl(base, "/files/\(relPath)")
+            )
+            if (200..<300).contains(status), !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+              encodeAndCopy(body)
+            } else {
+              showToast(box, "Could not load \(entryFile) from bridge")
+            }
+          } catch {
+            showToast(box, "Could not load \(entryFile) from bridge")
+          }
+        }
         return nil
       }
-      let b64 = rawBytes.base64EncodedString()
-        .replacingOccurrences(of: "+", with: "-")
-        .replacingOccurrences(of: "/", with: "_")
-        .replacingOccurrences(of: "=", with: "")
-      let encoded = "b:\(b64)"
-      if encoded.count > maxLinkPayloadChars {
-        showToast(box, "Scene is too large for a URL link")
-        return nil
-      }
-      let msg = undoDepth > 0 ? "Copied share link (fast patches are not included)" : "Copied share link"
-      copyToClipboard(box, text: "\(publicStudioUrl)#s=\(encoded)", toast: msg)
+      showToast(box, "Share link works for single-file .js scenes and demos (export .glb to share binary models)")
       return nil
     }
 
@@ -1908,6 +1950,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
           let evType = jsonString(ev["type"])
           if evType == "project_updated", let projObj = ev["project"] as? [String: Any] {
             if readBool(box.store, "isEditing", false) || lock.withLock({ isRestoringVersion }) { continue }
+            if !readBool(box.store, "hasModel", false) || !readStr(box.store, "activeDemoId", "").isEmpty { continue }
             let nextVer = jsonString(ev["versionId"], jsonString(projObj["activeVersionId"]))
             let curVer = readStr(box.store, "activeVersionId", "")
             let rawGlb = jsonString(projObj["glbUrl"])
@@ -2497,11 +2540,47 @@ private final class StudioHostRuntime: @unchecked Sendable {
     return (stringifyJson(items), activeLabel)
   }
 
+  private func canShareBridgeEntry(_ entryFile: String, sourceFiles: [[String: Any]]) -> Bool {
+    let lower = entryFile.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if lower.isEmpty || (!lower.hasSuffix(".js") && !lower.hasSuffix(".mjs")) { return false }
+    let nonPatchCount = sourceFiles.filter { item in
+      jsonString(item["path"]).replacingOccurrences(of: "\\", with: "/") != "src/patches.js"
+    }.count
+    return nonPatchCount <= 1
+  }
+
+  private func deflateRawBase64Url(_ data: Data) -> String? {
+    #if canImport(Compression)
+      var cap = max(64, data.count + 64)
+      for _ in 0..<4 {
+        var dst = Data(count: cap)
+        let written: Int = data.withUnsafeBytes { srcRaw in
+          dst.withUnsafeMutableBytes { dstRaw in
+            guard let srcPtr = srcRaw.bindMemory(to: UInt8.self).baseAddress,
+                  let dstPtr = dstRaw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+            return compression_encode_buffer(dstPtr, cap, srcPtr, data.count, nil, COMPRESSION_ZLIB)
+          }
+        }
+        if written > 0 {
+          dst.count = written
+          return dst.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        }
+        cap *= 2
+      }
+      return nil
+    #else
+      return nil
+    #endif
+  }
+
   private func buildProjectLists(_ project: [String: Any], base: String) -> (
     filesJson: String, refFilesJson: String, sourceFilesJson: String,
     exportsJson: String, extraExportsJson: String, primaryGlbUrl: String, primaryGlbSize: String,
     versionsJson: String, historyItemsJson: String,
-    activeVersionLabel: String, canUndoByVersion: Bool
+    activeVersionLabel: String, canUndoByVersion: Bool, canShareBridge: Bool
   ) {
     var files: [[String: Any]] = []
     var refFiles: [[String: Any]] = []
@@ -2585,12 +2664,13 @@ private final class StudioHostRuntime: @unchecked Sendable {
     }
 
     let canUndoByVersion = !resolveUndoTargetId(versions).isEmpty
+    let canShareBridge = canShareBridgeEntry(jsonString(project["entryFile"]), sourceFiles: sourceFiles)
     let historyState = buildHistoryState(versions, activeVersionId: jsonString(project["activeVersionId"]))
     return (
       stringifyJson(files), stringifyJson(refFiles), stringifyJson(sourceFiles),
       stringifyJson(exports), stringifyJson(extraExports), primaryGlbUrl, primaryGlbSize,
       stringifyJson(versions), historyState.historyItemsJson,
-      historyState.activeVersionLabel, canUndoByVersion
+      historyState.activeVersionLabel, canUndoByVersion, canShareBridge
     )
   }
 
@@ -2630,7 +2710,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "extraExportsList", value: lists.extraExportsJson)
       s.setState(key: "primaryGlbExportUrl", value: lists.primaryGlbUrl)
       s.setState(key: "primaryGlbSizeLabel", value: lists.primaryGlbSize)
-      s.setState(key: "canShareLink", value: "false")
+      s.setState(key: "canShareLink", value: lists.canShareBridge ? "true" : "false")
       s.setState(key: "versions", value: lists.versionsJson)
       s.setState(key: "historyItems", value: lists.historyItemsJson)
       s.setState(key: "activeVersionId", value: jsonString(project["activeVersionId"]))
@@ -2732,6 +2812,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
         activeBridgePendingPatchJsons = currentPending
         return localPatchUndoDepth
       }
+      let nextTitle = jsonString(project["title"])
+      if !nextTitle.isEmpty { s.setState(key: "reopenBridgeTitle", value: nextTitle) }
+      s.setState(key: "entryFile", value: jsonString(project["entryFile"]))
+      s.setState(key: "modelFile", value: jsonString(project["modelFile"]))
       s.setState(key: "modelBytesLabel", value: formatBytes(jsonInt64(project["modelBytes"], 0)))
       let mc = jsonInt(project["meshCount"], 0)
       if mc > 0 { s.setState(key: "meshCount", value: String(mc)) }
@@ -2741,6 +2825,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "refFiles", value: lists.refFilesJson)
       s.setState(key: "sourceFiles", value: lists.sourceFilesJson)
       s.setState(key: "exportsList", value: lists.exportsJson)
+      s.setState(key: "extraExportsList", value: lists.extraExportsJson)
+      s.setState(key: "primaryGlbExportUrl", value: lists.primaryGlbUrl)
+      s.setState(key: "primaryGlbSizeLabel", value: lists.primaryGlbSize)
+      s.setState(key: "canShareLink", value: lists.canShareBridge ? "true" : "false")
       s.setState(key: "versions", value: lists.versionsJson)
       s.setState(key: "historyItems", value: lists.historyItemsJson)
       s.setState(key: "activeVersionId", value: jsonString(project["activeVersionId"]))
@@ -2770,7 +2858,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         let name = f.name.isEmpty ? "upload.bin" : f.name
         let lower = name.lowercased()
         let kind: String
-        if lower.hasSuffix(".glb") {
+        if lower.hasSuffix(".glb") || lower.hasSuffix(".gltf") {
           kind = "model"
         } else if lower.hasSuffix(".js") || lower.hasSuffix(".mjs") {
           kind = "source"
@@ -2842,9 +2930,31 @@ private final class StudioHostRuntime: @unchecked Sendable {
           s.setState(key: "modelUrl", value: "")
           s.setState(key: "inlineCode", value: text)
           s.setState(key: "entryFile", value: name)
+          s.setState(key: "modelFile", value: "")
+          s.setState(key: "modelBytesLabel", value: "")
           s.setState(key: "title", value: title)
+          s.setState(key: "subtitle", value: "")
           s.setState(key: "activeDemoId", value: "")
           s.setState(key: "hasModel", value: "true")
+          s.setState(key: "files", value: "[]")
+          s.setState(key: "refFiles", value: "[]")
+          s.setState(key: "sourceFiles", value: "[]")
+          s.setState(key: "exportsList", value: "[]")
+          s.setState(key: "extraExportsList", value: "[]")
+          s.setState(key: "primaryGlbExportUrl", value: "")
+          s.setState(key: "primaryGlbSizeLabel", value: "")
+          s.setState(key: "canShareLink", value: "true")
+          s.setState(key: "explicitLayersFromBridge", value: "false")
+          applyLayerState(s, layers: [], hidden: [], solo: "", filter: "")
+          s.setState(key: "hasChecks", value: "false")
+          s.setState(key: "checksSummary", value: "")
+          s.setState(key: "checksItems", value: "[]")
+          s.setState(key: "hasSolar", value: "false")
+          s.setState(key: "hasWalkable", value: "false")
+          s.setState(key: "hasBookmarks", value: "false")
+          s.setState(key: "bookmarkNames", value: "[]")
+          s.setState(key: "navigation", value: "orbit")
+          s.setState(key: "activeBookmark", value: "")
           s.setState(key: "isLoadingModel", value: "true")
           s.setState(key: "loadingLabel", value: "Compiling \(name)...")
         }
@@ -2871,15 +2981,38 @@ private final class StudioHostRuntime: @unchecked Sendable {
           applySelection(box, selections: [])
           let title = stripExtension(name, suffixes: [".gltf", ".glb"])
           let fileUri = outUrl.absoluteString
+          let sizeLabel = formatBytes(Int64(bytes.count))
           postState(box) { [self] s in
             resetViewState(s)
             clearCameraState(s)
             s.setState(key: "inlineCode", value: "")
             s.setState(key: "modelUrl", value: fileUri)
+            s.setState(key: "entryFile", value: "")
             s.setState(key: "modelFile", value: name)
+            s.setState(key: "modelBytesLabel", value: sizeLabel)
             s.setState(key: "title", value: title)
+            s.setState(key: "subtitle", value: "")
             s.setState(key: "activeDemoId", value: "")
             s.setState(key: "hasModel", value: "true")
+            s.setState(key: "files", value: "[]")
+            s.setState(key: "refFiles", value: "[]")
+            s.setState(key: "sourceFiles", value: "[]")
+            s.setState(key: "exportsList", value: "[]")
+            s.setState(key: "extraExportsList", value: "[]")
+            s.setState(key: "primaryGlbExportUrl", value: "")
+            s.setState(key: "primaryGlbSizeLabel", value: sizeLabel)
+            s.setState(key: "canShareLink", value: "false")
+            s.setState(key: "explicitLayersFromBridge", value: "false")
+            applyLayerState(s, layers: [], hidden: [], solo: "", filter: "")
+            s.setState(key: "hasChecks", value: "false")
+            s.setState(key: "checksSummary", value: "")
+            s.setState(key: "checksItems", value: "[]")
+            s.setState(key: "hasSolar", value: "false")
+            s.setState(key: "hasWalkable", value: "false")
+            s.setState(key: "hasBookmarks", value: "false")
+            s.setState(key: "bookmarkNames", value: "[]")
+            s.setState(key: "navigation", value: "orbit")
+            s.setState(key: "activeBookmark", value: "")
             s.setState(key: "isLoadingModel", value: "true")
             s.setState(key: "loadingLabel", value: "Loading \(name)...")
           }
@@ -4013,10 +4146,14 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "inlineCode", value: sameCode ? "" : code)
       s.setState(key: "entryFile", value: preset.file)
       s.setState(key: "modelFile", value: "")
+      s.setState(key: "modelBytesLabel", value: "")
       s.setState(key: "title", value: preset.name)
       s.setState(key: "subtitle", value: preset.description)
       s.setState(key: "activeDemoId", value: preset.id)
       s.setState(key: "hasModel", value: "true")
+      s.setState(key: "files", value: "[]")
+      s.setState(key: "refFiles", value: "[]")
+      s.setState(key: "sourceFiles", value: "[]")
       s.setState(key: "exportsList", value: "[]")
       s.setState(key: "extraExportsList", value: "[]")
       s.setState(key: "primaryGlbExportUrl", value: "")
