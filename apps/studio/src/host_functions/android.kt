@@ -16,12 +16,18 @@ package com.google.aetherux.app.host
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.util.Base64
 import com.google.aetherux.adapter.DeviceHardware
 import com.google.aetherux.adapter.FilePickerOptions
@@ -49,12 +55,14 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.Deflater
 import kotlin.math.acos
+import kotlin.math.asin
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.tan
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -77,6 +85,36 @@ object AppHostFunctions {
   private const val MAX_LINK_PAYLOAD_CHARS = 64 * 1024
   private const val PUBLIC_STUDIO_URL = "https://google.github.io/three-live/studio/"
   private const val PUBLIC_SCENES_BASE_URL = "https://google.github.io/three-live/scenes/"
+  private const val DEFAULT_GEMINI_IMAGE_MODEL = "gemini-2.5-flash-image"
+  private const val DEFAULT_OPENAI_IMAGE_MODEL = "gpt-image-1"
+  private const val PHOTOREAL_GEOMETRY_LOCK =
+    "Convert this 3D rendering into a photorealistic architectural/product photograph. " +
+      "Preserve the EXACT camera angle, perspective, framing, geometry, openings, furniture, " +
+      "and object placement — do NOT add, remove, move, or reshape architectural elements or mullions."
+  private const val PHOTOREAL_TEXT_ONLY_REASON =
+    "Current provider is text-only — Save/Share the PNG with the copied prompt, " +
+      "or connect a Gemini/OpenAI key in Settings for 1-click rendering."
+  private val PHOTO_MONTHS =
+    listOf(
+      "January",
+      "February",
+      "March",
+      "April",
+      "May",
+      "June",
+      "July",
+      "August",
+      "September",
+      "October",
+      "November",
+      "December",
+    )
+  private val PHOTO_COMPASS_8 = listOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+  private val PHOTO_NOISE_NAME_RE =
+    Regex(
+      "^(?:scene|root|rootnode|node|mesh|object|group|default|defaultmaterial|material|mat|primitive|unnamed|batch)[\\s_#-]*\\d*$",
+      RegexOption.IGNORE_CASE,
+    )
 
   private data class DemoScene(
     val id: String,
@@ -199,6 +237,12 @@ object AppHostFunctions {
   private val activeBridgePendingPatches = mutableListOf<String>()
   private val replayingPatches = AtomicBoolean(false)
   private val demoCatalog = mutableListOf<DemoScene>()
+  private val photo3dBytes = AtomicReference<ByteArray?>(null)
+  private val photo3dUploadB64 = AtomicReference<String>("")
+  private val photoRealBytes = AtomicReference<ByteArray?>(null)
+  private val photoCaptureGen = AtomicInteger(0)
+  private val photoRenderGen = AtomicInteger(0)
+  @Volatile private var lastViewerMood = ""
   @Volatile private var loadedDemoId = ""
   @Volatile private var loadedDemoSource = ""
   private var toastRunnable: Runnable? = null
@@ -229,9 +273,11 @@ object AppHostFunctions {
           "directModel",
           prefs.getString("directModel", "gemini-2.5-flash") ?: "gemini-2.5-flash",
         )
+        it.setState("directImageModel", prefs.getString("directImageModel", "") ?: "")
         it.setState("directApiKey", prefs.getString("directApiKey", "") ?: "")
         it.setState("editSpeedMode", prefs.getString("editSpeedMode", "auto") ?: "auto")
         it.setState("arAvailable", "true")
+        it.setState("photoCanNativeShare", "true")
         it.setState("solarDate", localIsoDate())
         it.setState("solarTz", localTzOffsetHours().toString())
         it.setState("timeOfDayLabel", formatHour(readDouble(it, "timeOfDay", DEFAULT_TIME_OF_DAY)))
@@ -317,6 +363,7 @@ object AppHostFunctions {
       postState(store) {
         it.setState("directProvider", provider)
         it.setState("directModel", def.model)
+        it.setState("directImageModel", "")
         if (provider != "openai-compatible") it.setState("directEndpoint", "")
         updateBackendStatus(it)
       }
@@ -333,12 +380,14 @@ object AppHostFunctions {
       }
       val def = providerDefaults[provider] ?: providerDefaults.getValue("gemini")
       val model = readStr(store, "directModel", def.model)
+      val imageModel = readStr(store, "directImageModel", "").trim()
       val apiKey = readStr(store, "directApiKey", "")
       prefs
         .edit()
         .putString("directProvider", provider)
         .putString("directEndpoint", endpoint)
         .putString("directModel", model)
+        .putString("directImageModel", imageModel)
         .putString("directApiKey", apiKey)
         .putString("backendMode", "direct")
         .apply()
@@ -849,6 +898,270 @@ object AppHostFunctions {
       showToast(store, "Use the AR button in the viewport to launch Scene Viewer")
       null
     }
+
+    HostFunctionRegistry.register("studio.capturePhoto") { call ->
+      val store = call.stateStore ?: return@register null
+      if (!readBool(store, "hasModel", false)) {
+        showToast(store, "Open a model before capturing a photo")
+        return@register null
+      }
+      photoCaptureGen.incrementAndGet()
+      photoRealBytes.set(null)
+      val nextRev = readInt(store, "photoCaptureRevision", 0) + 1
+      postState(store) { s ->
+        updateBackendStatus(s)
+        s.setState("photoOpen", "true")
+        s.setState("photoBusy", "true")
+        s.setState("photoRendering", "false")
+        s.setState("photoViewMode", "3d")
+        s.setState("photoSplitPct", "50")
+        s.setState("photoRealDataUrl", "")
+        s.setState("photoContextOpen", "false")
+        s.setState("photoCanNativeShare", "true")
+        s.setState("photoCaptureOptions", "{\"scale\":2,\"maxDimension\":2048}")
+        s.setState("photoCaptureRevision", nextRev.toString())
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.onPhotoCaptured") { call ->
+      val store = call.stateStore ?: return@register null
+      val gen = photoCaptureGen.get()
+      val err = call.args["error"]?.trim().orEmpty()
+      if (err.isNotEmpty()) {
+        postState(store) { it.setState("photoBusy", "false") }
+        showToast(store, "Photo capture failed: $err")
+        return@register null
+      }
+      val filePath = call.args["filePath"]?.trim().orEmpty()
+      if (filePath.isEmpty()) {
+        postState(store) { it.setState("photoBusy", "false") }
+        return@register null
+      }
+      val rawFov = call.args["fovDeg"]?.toDoubleOrNull()
+      val visibleNames = parseStringArray(call.args["visibleNamesJson"])
+      io.execute {
+        runCatching {
+            val file = File(filePath)
+            if (!file.exists()) error("Captured photo file missing")
+            val rawBytes = file.readBytes()
+            val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+              ?: error("Could not decode captured PNG")
+            val width = bmp.width
+            val height = bmp.height
+            val previewBytes = encodeScaledPng(bmp, 1024)
+            val uploadBytes = encodeScaledPng(bmp, 1600)
+            bmp.recycle()
+            if (gen != photoCaptureGen.get()) return@execute
+            photo3dBytes.set(rawBytes)
+            photo3dUploadB64.set(Base64.encodeToString(uploadBytes, Base64.NO_WRAP))
+            val previewDataUrl = "data:image/png;base64," + Base64.encodeToString(previewBytes, Base64.NO_WRAP)
+            val nav = readStr(store, "navigation", "orbit")
+            val rawFieldFov = readStr(store, "fieldOfView", "").replace("deg", "", ignoreCase = true).trim().toDoubleOrNull()
+            val fov =
+              when {
+                rawFov != null && rawFov.isFinite() && rawFov > 0.0 -> rawFov
+                nav == "walkthrough" -> readDouble(store, "walkFov", 70.0)
+                rawFieldFov != null && rawFieldFov > 0.0 -> rawFieldFov
+                else -> 30.0
+              }
+            val namesForPrompt =
+              if (visibleNames.isNotEmpty()) visibleNames
+              else parseStringArray(store.getState("layerNames"))
+            val scenePrompt =
+              buildPhotorealScenePrompt(
+                title = readStr(store, "title", ""),
+                subtitle = readStr(store, "subtitle", ""),
+                fovDeg = fov,
+                navigation = nav,
+                bookmarkName = readStr(store, "activeBookmark", ""),
+                hasSolar = readBool(store, "hasSolar", false),
+                solarDate = readStr(store, "solarDate", ""),
+                timeOfDay = readDouble(store, "timeOfDay", DEFAULT_TIME_OF_DAY),
+                solarLatitude = readDouble(store, "solarLatitude", 37.8),
+                solarLongitude = readDouble(store, "solarLongitude", -122.25),
+                solarTz = readDouble(store, "solarTz", localTzOffsetHours()),
+                mood = lastViewerMood,
+                visibleNames = namesForPrompt,
+              )
+            postState(store) { s ->
+              s.setState("photo3dDataUrl", previewDataUrl)
+              s.setState("photoWidth", width.toString())
+              s.setState("photoHeight", height.toString())
+              s.setState("photoScenePrompt", scenePrompt)
+              s.setState("photoCanNativeShare", "true")
+              s.setState("photoBusy", "false")
+            }
+          }
+          .onFailure { e ->
+            if (gen != photoCaptureGen.get()) return@onFailure
+            postState(store) { it.setState("photoBusy", "false") }
+            showToast(store, "Photo capture failed: ${e.message ?: e}")
+          }
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.photorealRender") { call ->
+      val store = call.stateStore ?: return@register null
+      val uploadB64 = photo3dUploadB64.get()
+      if (uploadB64.isEmpty()) {
+        showToast(store, "Capture a 3D photo first")
+        return@register null
+      }
+      val cap = resolvePhotoCapability(store)
+      if (!cap.canPhotoreal) {
+        showToast(
+          store,
+          cap.reason.ifEmpty { "Connect a Gemini or OpenAI API key to render photoreal photos" },
+        )
+        return@register null
+      }
+      val basePrompt = (call.args["prompt"] ?: readStr(store, "photoScenePrompt", "")).trim()
+      val tweak = (call.args["tweak"] ?: readStr(store, "photoTweak", "")).trim()
+      val fullPrompt = appendPhotoPromptTweak(basePrompt, tweak)
+      val gen = photoRenderGen.incrementAndGet()
+      postState(store) { it.setState("photoRendering", "true") }
+      io.execute {
+        runCatching {
+            val rawImageBytes =
+              when (cap.provider) {
+                "gemini" -> callDirectGeminiPhotoreal(store, uploadB64, fullPrompt)
+                "openai" -> callDirectOpenAiPhotoreal(store, uploadB64, fullPrompt)
+                "bridge" -> {
+                  val base = normalizeBaseUrl(readStr(store, "bridgeUrl", DEFAULT_BRIDGE_URL))
+                  val body =
+                    JSONObject()
+                      .put("imageBase64", uploadB64)
+                      .put("mimeType", "image/png")
+                      .put("prompt", basePrompt)
+                      .put("tweak", tweak)
+                      .toString()
+                      .toByteArray(StandardCharsets.UTF_8)
+                  val (code, text) =
+                    httpRequest(
+                      "POST",
+                      apiUrl(base, "/project/photoreal"),
+                      mapOf("Content-Type" to "application/json"),
+                      body,
+                    )
+                  val json = runCatching { JSONObject(text) }.getOrNull()
+                  if (code !in 200..299 || json == null || json.optString("imageBase64").isEmpty()) {
+                    error(json?.optString("error")?.ifEmpty { null } ?: "Bridge HTTP $code")
+                  }
+                  Base64.decode(json.optString("imageBase64"), Base64.DEFAULT)
+                }
+                else -> error("Unsupported photoreal provider")
+              }
+            if (gen != photoRenderGen.get()) return@execute
+            val bmp = BitmapFactory.decodeByteArray(rawImageBytes, 0, rawImageBytes.size)
+              ?: error("Image model returned unreadable image")
+            val pngBytes = encodeScaledPng(bmp, 4096)
+            val previewBytes = encodeScaledPng(bmp, 1024)
+            bmp.recycle()
+            if (gen != photoRenderGen.get()) return@execute
+            photoRealBytes.set(pngBytes)
+            val previewDataUrl = "data:image/png;base64," + Base64.encodeToString(previewBytes, Base64.NO_WRAP)
+            postState(store) { s ->
+              s.setState("photoRealDataUrl", previewDataUrl)
+              s.setState("photoViewMode", "split")
+              s.setState("photoSplitPct", "50")
+              s.setState("photoRendering", "false")
+            }
+            showToast(store, "Photoreal render ready")
+          }
+          .onFailure { e ->
+            if (gen != photoRenderGen.get()) return@onFailure
+            postState(store) { it.setState("photoRendering", "false") }
+            showToast(store, "Photoreal render failed: ${e.message ?: e}")
+          }
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.savePhoto") { call ->
+      val store = call.stateStore ?: return@register null
+      val requested = (call.args["variant"] ?: "3d").trim().lowercase(Locale.US)
+      val realBytes = photoRealBytes.get()
+      val useReal = requested == "photoreal" && realBytes != null
+      val bytes = if (useReal) realBytes else photo3dBytes.get()
+      if (bytes == null || bytes.isEmpty()) {
+        showToast(store, "No photo to save")
+        return@register null
+      }
+      val filename = formatPhotoFilename(readStr(store, "title", "scene"), if (useReal) "photoreal" else "3d")
+      io.execute {
+        runCatching {
+            val savedUri = savePngToGallery(filename, bytes)
+            if (savedUri == null) error("Could not save to Pictures")
+            showToast(store, "Saved $filename to Photos")
+          }
+          .onFailure { e -> showToast(store, "Save failed: ${e.message ?: e}") }
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.sharePhoto") { call ->
+      val store = call.stateStore ?: return@register null
+      val requested = (call.args["variant"] ?: "3d").trim().lowercase(Locale.US)
+      val realBytes = photoRealBytes.get()
+      val useReal = requested == "photoreal" && realBytes != null
+      val bytes = if (useReal) realBytes else photo3dBytes.get()
+      if (bytes == null || bytes.isEmpty()) {
+        showToast(store, "No photo to share")
+        return@register null
+      }
+      val filename = formatPhotoFilename(readStr(store, "title", "scene"), if (useReal) "photoreal" else "3d")
+      val title = readStr(store, "title", "Three-Live Studio")
+      io.execute {
+        runCatching {
+            val shareUri = resolveShareablePhotoUri(filename, bytes) ?: error("Could not prepare share URI")
+            mainHandler.post {
+              runCatching {
+                  val send =
+                    Intent(Intent.ACTION_SEND).apply {
+                      type = "image/png"
+                      putExtra(Intent.EXTRA_STREAM, shareUri)
+                      putExtra(Intent.EXTRA_SUBJECT, title)
+                      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                  val chooser =
+                    Intent.createChooser(send, "Share Photo").apply {
+                      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                  appContext.startActivity(chooser)
+                }
+                .onFailure { e -> showToast(store, "Share failed: ${e.message ?: e}") }
+            }
+          }
+          .onFailure { e -> showToast(store, "Share failed: ${e.message ?: e}") }
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.copyPhotoPrompt") { call ->
+      val store = call.stateStore ?: return@register null
+      val basePrompt = (call.args["prompt"] ?: readStr(store, "photoScenePrompt", "")).trim()
+      val tweak = (call.args["tweak"] ?: readStr(store, "photoTweak", "")).trim()
+      val combined = appendPhotoPromptTweak(basePrompt, tweak)
+      if (combined.isEmpty()) {
+        showToast(store, "No scene prompt to copy")
+        return@register null
+      }
+      copyToClipboard(store, combined, "Copied scene prompt")
+      null
+    }
+
+    HostFunctionRegistry.register("studio.openPhotoAiSettings") { call ->
+      val store = call.stateStore ?: return@register null
+      postState(store) { s ->
+        s.setState("photoOpen", "false")
+        s.setState("backendMode", "direct")
+        s.setState("backendModalOpen", "true")
+        updateBackendStatus(s)
+      }
+      null
+    }
   }
 
   private fun postState(store: StateStore, block: (StateStore) -> Unit) {
@@ -1174,6 +1487,38 @@ object AppHostFunctions {
     }
   }
 
+  private data class PhotoCapability(
+    val canPhotoreal: Boolean,
+    val state: String,
+    val reason: String,
+    val provider: String,
+  )
+
+  private fun resolvePhotoCapability(store: StateStore): PhotoCapability {
+    val mode = readStr(store, "backendMode", "bridge").trim().lowercase(Locale.US)
+    val connected = readBool(store, "bridgeConnected", false)
+    if (mode == "direct") {
+      val provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
+      val def = providerDefaults[provider] ?: providerDefaults.getValue("gemini")
+      val endpoint = readStr(store, "directEndpoint", "").trim().ifEmpty { def.endpoint }
+      val key = readStr(store, "directApiKey", "").trim()
+      if ((provider == "gemini" || provider == "openai") && key.isNotEmpty()) {
+        return PhotoCapability(true, "ready", "", provider)
+      }
+      if ((provider == "anthropic" && key.isNotEmpty()) || (provider == "openai-compatible" && endpoint.isNotEmpty())) {
+        return PhotoCapability(false, "text-only", PHOTOREAL_TEXT_ONLY_REASON, provider)
+      }
+      return PhotoCapability(false, "offline", "", provider)
+    }
+    if (mode == "bridge" && connected) {
+      if ("photoreal" in bridgeCapabilities) {
+        return PhotoCapability(true, "ready", "", "bridge")
+      }
+      return PhotoCapability(false, "text-only", PHOTOREAL_TEXT_ONLY_REASON, "bridge")
+    }
+    return PhotoCapability(false, "offline", "", "")
+  }
+
   private fun updateBackendStatus(store: StateStore) {
     val mode = readStr(store, "backendMode", "bridge")
     val connected = readBool(store, "bridgeConnected", false)
@@ -1207,6 +1552,10 @@ object AppHostFunctions {
         store.setState("backendStatusLabel", "Offline")
       }
     }
+    val cap = resolvePhotoCapability(store)
+    store.setState("photoCanPhotoreal", if (cap.canPhotoreal) "true" else "false")
+    store.setState("photoAiState", cap.state)
+    store.setState("photoCapabilityReason", cap.reason)
   }
 
   private fun applySelection(store: StateStore, selections: JSONArray) {
@@ -1416,6 +1765,7 @@ object AppHostFunctions {
   }
 
   private fun applyProject(store: StateStore, project: JSONObject, base: String, preserveView: Boolean) {
+    lastViewerMood = project.optJSONObject("viewer")?.optString("mood", "") ?: ""
     val files = JSONArray()
     val refFiles = JSONArray()
     val sourceFiles = JSONArray()
@@ -2597,6 +2947,7 @@ object AppHostFunctions {
     }
     synchronized(queuedReplayPatches) { queuedReplayPatches.clear() }
     synchronized(activeBridgePendingPatches) { activeBridgePendingPatches.clear() }
+    lastViewerMood = ""
     loadedDemoId = preset.id
     loadedDemoSource = code
     resetLocalVersions(store, "code", code, "Demo: ${preset.name}")
@@ -2638,5 +2989,397 @@ object AppHostFunctions {
       mainHandler.postDelayed({ store.setState("inlineCode", code) }, 16L)
     }
     showToast(store, "Loaded ${preset.name}")
+  }
+
+  private fun formatTime12h(hour: Double): String {
+    val clamped = max(0.0, min(24.0, hour))
+    val totalMin = (clamped * 60.0).roundToInt() % (24 * 60)
+    val h24 = totalMin / 60
+    val min = totalMin % 60
+    val suffix = if (h24 >= 12) "PM" else "AM"
+    val h12 = if (h24 % 12 == 0) 12 else h24 % 12
+    return String.format(Locale.US, "%d:%02d %s", h12, min, suffix)
+  }
+
+  private fun formatSolarDateHuman(dateStr: String): String {
+    val m = Regex("^(\\d{4})-(\\d{2})-(\\d{2})$").matchEntire(dateStr.trim()) ?: return dateStr.trim()
+    val mon = m.groupValues[2].toIntOrNull() ?: return dateStr.trim()
+    val day = m.groupValues[3].toIntOrNull() ?: return dateStr.trim()
+    if (mon !in 1..12 || day !in 1..31) return dateStr.trim()
+    return "${PHOTO_MONTHS[mon - 1]} $day"
+  }
+
+  private fun computeSolarPosition(
+    latitude: Double,
+    longitude: Double,
+    tzOffsetHours: Double,
+    dateStr: String,
+    timeOfDay: Double,
+  ): Triple<Double, Double, String> {
+    var dayOfYear = 172
+    val m = Regex("^(\\d{4})-(\\d{2})-(\\d{2})$").matchEntire(dateStr.trim())
+    if (m != null) {
+      val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+      cal.set(m.groupValues[1].toInt(), m.groupValues[2].toInt() - 1, m.groupValues[3].toInt())
+      dayOfYear = max(1, min(366, cal.get(Calendar.DAY_OF_YEAR)))
+    }
+    val deg2rad = Math.PI / 180.0
+    val rad2deg = 180.0 / Math.PI
+    val gamma = (2.0 * Math.PI * (dayOfYear - 1)) / 365.0
+    val eqTimeMin =
+      229.18 *
+        (0.000075 +
+          0.001868 * cos(gamma) -
+          0.032077 * sin(gamma) -
+          0.014615 * cos(2.0 * gamma) -
+          0.040849 * sin(2.0 * gamma))
+    val decl =
+      0.006918 -
+        0.399912 * cos(gamma) +
+        0.070257 * sin(gamma) -
+        0.006758 * cos(2.0 * gamma) +
+        0.000907 * sin(2.0 * gamma) -
+        0.002697 * cos(3.0 * gamma) +
+        0.00148 * sin(3.0 * gamma)
+    val trueSolarMin = timeOfDay * 60.0 + eqTimeMin + 4.0 * longitude - 60.0 * tzOffsetHours
+    val haDeg = trueSolarMin / 4.0 - 180.0
+    val ha = haDeg * deg2rad
+    val latRad = latitude * deg2rad
+    val sinEl = max(-1.0, min(1.0, sin(latRad) * sin(decl) + cos(latRad) * cos(decl) * cos(ha)))
+    val elRad = asin(sinEl)
+    val elevationDeg = elRad * rad2deg
+    val cosEl = max(1e-6, cos(elRad))
+    val cosAz = (sin(decl) - sin(latRad) * sinEl) / (max(1e-6, cos(latRad)) * cosEl)
+    val azBase = acos(max(-1.0, min(1.0, cosAz))) * rad2deg
+    val azimuthDeg = if (haDeg > 0.0) (360.0 - azBase) % 360.0 else azBase % 360.0
+    val compass = PHOTO_COMPASS_8[((azimuthDeg / 45.0).roundToInt() % 8 + 8) % 8]
+    return Triple(elevationDeg, azimuthDeg, compass)
+  }
+
+  private fun formatSolarLightingCue(
+    hasSolar: Boolean,
+    solarDate: String,
+    timeOfDay: Double,
+    solarLatitude: Double,
+    solarLongitude: Double,
+    solarTz: Double,
+    mood: String,
+  ): String {
+    val cleanMood = mood.trim()
+    if (!hasSolar) {
+      return if (cleanMood.isNotEmpty()) {
+        "$cleanMood lighting with natural physically-based shadows and reflections"
+      } else {
+        "natural architectural/studio daylight with realistic soft shadows and physically-based material reflections"
+      }
+    }
+    val dateLabel = formatSolarDateHuman(solarDate)
+    val timeLabel = formatTime12h(timeOfDay)
+    val (elevationDeg, _, compass) =
+      computeSolarPosition(solarLatitude, solarLongitude, solarTz, solarDate, timeOfDay)
+    val prefix = if (dateLabel.isNotEmpty()) "$dateLabel, $timeLabel" else timeLabel
+    val skyPart =
+      when {
+        elevationDeg > 1.0 -> "sun ${elevationDeg.roundToInt()}° $compass"
+        elevationDeg >= -6.0 ->
+          "${if (timeOfDay < 12.0) "dawn" else "dusk"} civil twilight with warm interior/exterior fixtures"
+        else -> "night sky with warm illuminated interior/exterior fixtures"
+      }
+    return if (cleanMood.isNotEmpty()) "$prefix, $skyPart, mood: $cleanMood" else "$prefix, $skyPart"
+  }
+
+  private fun humanizeSceneCue(raw: String): String {
+    val s = raw.trim()
+    if (s.isEmpty() || s.startsWith("__") || s.startsWith("Batch_", ignoreCase = true)) return ""
+    if (PHOTO_NOISE_NAME_RE.matches(s)) return ""
+    val cleaned =
+      s.replace(Regex("(?:[_\\s#-]+)?\\d+$"), "")
+        .replace(Regex("([a-z0-9])([A-Z])"), "$1 $2")
+        .replace(Regex("[_-]+"), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .lowercase(Locale.US)
+    if (cleaned.length < 2 || PHOTO_NOISE_NAME_RE.matches(cleaned)) return ""
+    return cleaned
+  }
+
+  private fun dedupeSceneCues(rawNames: List<String>, maxCount: Int = 20): List<String> {
+    val cap = max(1, min(25, maxCount))
+    val out = mutableListOf<String>()
+    val seen = LinkedHashSet<String>()
+    for (raw in rawNames) {
+      if (out.size >= cap) break
+      val h = humanizeSceneCue(raw)
+      if (h.isEmpty() || !seen.add(h)) continue
+      out.add(h)
+    }
+    return out
+  }
+
+  private fun formatCameraLensCue(fovDeg: Double, navigation: String, bookmarkName: String): String {
+    val nav = navigation.trim().lowercase(Locale.US)
+    val isWalk = nav == "walkthrough" || nav == "fly"
+    val fov = if (fovDeg.isFinite() && fovDeg in 10.0..130.0) fovDeg else if (isWalk) 70.0 else 30.0
+    val lens =
+      when {
+        fov <= 45.0 -> "~${(24.0 / (2.0 * tan(fov * Math.PI / 360.0))).roundToInt()}mm architectural"
+        fov >= 60.0 -> {
+          val mm = max(16, min(28, (36.0 / (2.0 * tan(fov * Math.PI / 360.0))).roundToInt()))
+          "~${mm}mm wide interior"
+        }
+        else -> "~${(24.0 / (2.0 * tan(fov * Math.PI / 360.0))).roundToInt()}mm standard"
+      }
+    val viewMode = if (isWalk) "eye-level walkthrough" else "orbit overview"
+    val bm = bookmarkName.trim()
+    val base = "$viewMode, ${fov.roundToInt()}° FOV ($lens)"
+    return if (bm.isNotEmpty()) "$base, active view: \"$bm\"" else base
+  }
+
+  private fun buildPhotorealScenePrompt(
+    title: String,
+    subtitle: String,
+    fovDeg: Double,
+    navigation: String,
+    bookmarkName: String,
+    hasSolar: Boolean,
+    solarDate: String,
+    timeOfDay: Double,
+    solarLatitude: Double,
+    solarLongitude: Double,
+    solarTz: Double,
+    mood: String,
+    visibleNames: List<String>,
+  ): String {
+    val lines = mutableListOf(PHOTOREAL_GEOMETRY_LOCK, "")
+    val cleanTitle = title.trim()
+    val cleanSub = subtitle.trim()
+    if (cleanTitle.isNotEmpty() && !cleanTitle.equals("Three-Live Studio", ignoreCase = true)) {
+      lines.add("Subject: ${if (cleanSub.isNotEmpty()) "$cleanTitle ($cleanSub)" else cleanTitle}.")
+    }
+    lines.add("Camera: ${formatCameraLensCue(fovDeg, navigation, bookmarkName)}.")
+    lines.add(
+      "Lighting: ${formatSolarLightingCue(hasSolar, solarDate, timeOfDay, solarLatitude, solarLongitude, solarTz, mood)}."
+    )
+    val cues = dedupeSceneCues(visibleNames, 20)
+    if (cues.isNotEmpty()) {
+      lines.add("Visible elements & materials: ${cues.joinToString(", ")}.")
+    }
+    lines.add(
+      "Keep window glazing, mullions, trims, proportions, and sightlines strictly faithful to the source render " +
+        "while upgrading surface micro-texture, global illumination, soft contact shadows, glass reflections, and foliage realism."
+    )
+    return lines.joinToString("\n")
+  }
+
+  private fun appendPhotoPromptTweak(basePrompt: String, tweak: String): String {
+    val base = basePrompt.trim()
+    val cleanTweak = tweak.trim()
+    if (cleanTweak.isEmpty()) return base
+    return if (base.isNotEmpty()) "$base\n\nUSER TWEAKS:\n$cleanTweak" else "USER TWEAKS:\n$cleanTweak"
+  }
+
+  private fun formatPhotoFilename(sceneTitle: String, variant: String): String {
+    val slug =
+      sceneTitle
+        .trim()
+        .lowercase(Locale.US)
+        .replace(Regex("[^a-z0-9]+"), "-")
+        .trim('-')
+        .take(48)
+        .ifEmpty { "scene" }
+    val cal = Calendar.getInstance()
+    val stamp =
+      String.format(
+        Locale.US,
+        "%04d%02d%02d_%02d%02d",
+        cal.get(Calendar.YEAR),
+        cal.get(Calendar.MONTH) + 1,
+        cal.get(Calendar.DAY_OF_MONTH),
+        cal.get(Calendar.HOUR_OF_DAY),
+        cal.get(Calendar.MINUTE),
+      )
+    val suffix = if (variant.equals("photoreal", ignoreCase = true)) "_photoreal" else ""
+    return "${slug}_${stamp}${suffix}.png"
+  }
+
+  private fun encodeScaledPng(bmp: Bitmap, maxEdge: Int): ByteArray {
+    val w = max(1, bmp.width)
+    val h = max(1, bmp.height)
+    val largest = max(w, h)
+    val target =
+      if (largest > maxEdge) {
+        val scale = maxEdge.toFloat() / largest.toFloat()
+        Bitmap.createScaledBitmap(bmp, max(1, (w * scale).roundToInt()), max(1, (h * scale).roundToInt()), true)
+      } else {
+        bmp
+      }
+    val out = ByteArrayOutputStream()
+    target.compress(Bitmap.CompressFormat.PNG, 100, out)
+    if (target !== bmp) target.recycle()
+    return out.toByteArray()
+  }
+
+  private fun resolveGeminiImageEndpoint(store: StateStore): String {
+    val model = readStr(store, "directImageModel", "").trim().ifEmpty { DEFAULT_GEMINI_IMAGE_MODEL }
+    val custom = readStr(store, "directEndpoint", "").trim()
+    if (custom.contains(":generateContent", ignoreCase = true)) return custom
+    if (custom.isNotEmpty()) {
+      val origin = runCatching {
+        val u = URL(custom)
+        val port = if (u.port > 0) ":${u.port}" else ""
+        "${u.protocol}://${u.host}$port"
+      }.getOrNull()
+      if (origin != null) {
+        return "$origin/v1beta/models/${URLEncoder.encode(model, "UTF-8")}:generateContent"
+      }
+    }
+    return "https://generativelanguage.googleapis.com/v1beta/models/${URLEncoder.encode(model, "UTF-8")}:generateContent"
+  }
+
+  private fun resolveOpenAiImageEditEndpoint(store: StateStore): String {
+    val custom = readStr(store, "directEndpoint", "").trim()
+    if (custom.contains("/images/edits", ignoreCase = true)) return custom
+    if (custom.isNotEmpty()) {
+      val origin = runCatching {
+        val u = URL(custom)
+        val port = if (u.port > 0) ":${u.port}" else ""
+        "${u.protocol}://${u.host}$port"
+      }.getOrNull()
+      if (origin != null) return "$origin/v1/images/edits"
+    }
+    return "https://api.openai.com/v1/images/edits"
+  }
+
+  private fun callDirectGeminiPhotoreal(store: StateStore, uploadB64: String, fullPrompt: String): ByteArray {
+    val key = readStr(store, "directApiKey", "").trim()
+    if (key.isEmpty()) error("Gemini API key required")
+    val url = resolveGeminiImageEndpoint(store)
+    if (!isAllowedDirectEndpoint(url)) error("Endpoint must be https:// or http://localhost")
+    val parts =
+      JSONArray()
+        .put(JSONObject().put("text", fullPrompt))
+        .put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/png").put("data", uploadB64)))
+    val body =
+      JSONObject()
+        .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+        .put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("IMAGE").put("TEXT")))
+        .toString()
+        .toByteArray(StandardCharsets.UTF_8)
+    val (code, text) =
+      httpRequest("POST", url, mapOf("Content-Type" to "application/json", "x-goog-api-key" to key), body)
+    val json = runCatching { JSONObject(text) }.getOrNull()
+    if (code !in 200..299) {
+      val msg = json?.optJSONObject("error")?.optString("message")?.ifEmpty { null } ?: text.take(240)
+      error("Gemini HTTP $code: $msg")
+    }
+    val candidates = json?.optJSONArray("candidates") ?: JSONArray()
+    for (i in 0 until candidates.length()) {
+      val cParts = candidates.optJSONObject(i)?.optJSONObject("content")?.optJSONArray("parts") ?: continue
+      for (j in 0 until cParts.length()) {
+        val p = cParts.optJSONObject(j) ?: continue
+        val inline = p.optJSONObject("inlineData") ?: p.optJSONObject("inline_data") ?: continue
+        val data = inline.optString("data", "")
+        if (data.isNotEmpty()) return Base64.decode(data, Base64.DEFAULT)
+      }
+    }
+    error("Gemini returned no image data")
+  }
+
+  private fun callDirectOpenAiPhotoreal(store: StateStore, uploadB64: String, fullPrompt: String): ByteArray {
+    val key = readStr(store, "directApiKey", "").trim()
+    if (key.isEmpty()) error("OpenAI API key required")
+    val url = resolveOpenAiImageEditEndpoint(store)
+    if (!isAllowedDirectEndpoint(url)) error("Endpoint must be https:// or http://localhost")
+    val model = readStr(store, "directImageModel", "").trim().ifEmpty { DEFAULT_OPENAI_IMAGE_MODEL }
+    val boundary = "----ThreeLivePhoto${System.currentTimeMillis()}"
+    val imageBytes = Base64.decode(uploadB64, Base64.DEFAULT)
+    val body =
+      ByteArrayOutputStream().apply {
+        fun writeField(name: String, value: String) {
+          write("--$boundary\r\n".toByteArray(StandardCharsets.UTF_8))
+          write("Content-Disposition: form-data; name=\"$name\"\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
+          write(value.toByteArray(StandardCharsets.UTF_8))
+          write("\r\n".toByteArray(StandardCharsets.UTF_8))
+        }
+        writeField("model", model)
+        writeField("prompt", fullPrompt)
+        write("--$boundary\r\n".toByteArray(StandardCharsets.UTF_8))
+        write("Content-Disposition: form-data; name=\"image\"; filename=\"scene.png\"\r\n".toByteArray(StandardCharsets.UTF_8))
+        write("Content-Type: image/png\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
+        write(imageBytes)
+        write("\r\n--$boundary--\r\n".toByteArray(StandardCharsets.UTF_8))
+      }.toByteArray()
+    val (code, text) =
+      httpRequest(
+        "POST",
+        url,
+        mapOf(
+          "Authorization" to "Bearer $key",
+          "Content-Type" to "multipart/form-data; boundary=$boundary",
+        ),
+        body,
+      )
+    val json = runCatching { JSONObject(text) }.getOrNull()
+    if (code !in 200..299) {
+      val msg = json?.optJSONObject("error")?.optString("message")?.ifEmpty { null } ?: text.take(240)
+      error("OpenAI HTTP $code: $msg")
+    }
+    val item = json?.optJSONArray("data")?.optJSONObject(0)
+    val b64 = item?.optString("b64_json", "").orEmpty()
+    if (b64.isNotEmpty()) return Base64.decode(b64, Base64.DEFAULT)
+    val imgUrl = item?.optString("url", "").orEmpty()
+    if (imgUrl.isNotEmpty()) {
+      val conn = URL(imgUrl).openConnection() as HttpURLConnection
+      conn.connectTimeout = 15_000
+      conn.readTimeout = HTTP_TIMEOUT_MS
+      return try {
+        if (conn.responseCode !in 200..299) error("Failed to fetch output image: HTTP ${conn.responseCode}")
+        conn.inputStream.use { it.readBytes() }
+      } finally {
+        conn.disconnect()
+      }
+    }
+    error("OpenAI returned no image data")
+  }
+
+  private fun savePngToGallery(filename: String, pngBytes: ByteArray): Uri? {
+    val resolver = appContext.contentResolver
+    val values =
+      ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+          put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Three-Live Studio")
+          put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+      }
+    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+    return try {
+      resolver.openOutputStream(uri)?.use { it.write(pngBytes) } ?: error("Unable to open MediaStore stream")
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+        resolver.update(uri, done, null, null)
+      }
+      uri
+    } catch (e: Throwable) {
+      runCatching { resolver.delete(uri, null, null) }
+      throw e
+    }
+  }
+
+  private fun resolveShareablePhotoUri(filename: String, pngBytes: ByteArray): Uri? {
+    val shareDir = File(appContext.cacheDir, "studio_photos").apply { mkdirs() }
+    val shareFile = File(shareDir, filename)
+    shareFile.writeBytes(pngBytes)
+    val providerUri =
+      runCatching {
+          val fpClass = Class.forName("androidx.core.content.FileProvider")
+          val getUri =
+            fpClass.getMethod("getUriForFile", Context::class.java, String::class.java, File::class.java)
+          getUri.invoke(null, appContext, "${appContext.packageName}.fileprovider", shareFile) as? Uri
+        }
+        .getOrNull()
+    if (providerUri != null) return providerUri
+    return savePngToGallery(filename, pngBytes)
   }
 }

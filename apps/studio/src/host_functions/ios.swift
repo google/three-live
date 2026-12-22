@@ -23,6 +23,10 @@ import aether_client_core_shared
   import AppKit
 #endif
 
+#if canImport(Photos)
+  import Photos
+#endif
+
 /// Native iOS (and macOS fallback) host functions for Three-Live Studio (`Aether.host("studio.*")`).
 ///
 /// Mirrors `src/host_functions/web.ts` and `src/host_functions/android.kt` for local/remote bridge
@@ -175,6 +179,24 @@ private final class StudioHostRuntime: @unchecked Sendable {
 
   private let lock = NSLock()
   private var initialized = false
+  private let defaultGeminiImageModel = "gemini-2.5-flash-image"
+  private let defaultOpenAiImageModel = "gpt-image-1"
+  private let photorealGeometryLock =
+    "Convert this 3D rendering into a photorealistic architectural/product photograph. "
+    + "Preserve the EXACT camera angle, perspective, framing, geometry, openings, furniture, "
+    + "and object placement — do NOT add, remove, move, or reshape architectural elements or mullions."
+  private let photorealTextOnlyReason =
+    "Current provider is text-only — Save/Share the PNG with the copied prompt, "
+    + "or connect a Gemini/OpenAI key in Settings for 1-click rendering."
+  private let photoMonths = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+  ]
+  private let photoCompass8 = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+  private let photoNoiseNameRe = StudioHostRuntime.compileRegex(
+    "^(?:scene|root|rootnode|node|mesh|object|group|default|defaultmaterial|material|mat|primitive|unnamed|batch)[\\s_#-]*\\d*$"
+  )
+
   private var activeSseTask: Task<Void, Never>?
   private var activeEventsTask: Task<Void, Never>?
   private var eventsGeneration = 0
@@ -190,6 +212,12 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private var activeBridgePendingPatchJsons: [String] = []
   private var replayingPatches = false
   private var demoCatalog: [DemoScene] = []
+  private var photo3dBytes: Data?
+  private var photo3dUploadB64 = ""
+  private var photoRealBytes: Data?
+  private var photoCaptureGen = 0
+  private var photoRenderGen = 0
+  private var lastViewerMood = ""
   private var loadedDemoId = ""
   private var loadedDemoSource = ""
   private var toastWorkItem: DispatchWorkItem?
@@ -236,6 +264,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       let savedProvider = prefString("directProvider", "gemini")
       let savedEndpoint = prefString("directEndpoint", "")
       let savedModel = prefString("directModel", "gemini-2.5-flash")
+      let savedImageModel = prefString("directImageModel", "")
       let savedKey = readApiKey()
       let savedSpeed = prefString("editSpeedMode", "auto")
       #if os(iOS)
@@ -254,9 +283,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "directProvider", value: savedProvider)
         s.setState(key: "directEndpoint", value: savedEndpoint)
         s.setState(key: "directModel", value: savedModel)
+        s.setState(key: "directImageModel", value: savedImageModel)
         s.setState(key: "directApiKey", value: savedKey)
         s.setState(key: "editSpeedMode", value: savedSpeed)
         s.setState(key: "arAvailable", value: arAvailable)
+        s.setState(key: "photoCanNativeShare", value: "true")
         s.setState(key: "solarDate", value: self.localIsoDate())
         s.setState(key: "solarTz", value: String(self.localTzOffsetHours()))
         s.setState(key: "timeOfDayLabel", value: formatHour(readDouble(s, "timeOfDay", 12.0)))
@@ -346,6 +377,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       postState(box) { [self] s in
         s.setState(key: "directProvider", value: provider)
         s.setState(key: "directModel", value: def.model)
+        s.setState(key: "directImageModel", value: "")
         if provider != "openai-compatible" {
           s.setState(key: "directEndpoint", value: "")
         }
@@ -365,10 +397,12 @@ private final class StudioHostRuntime: @unchecked Sendable {
       }
       let def = providerDefault(for: provider)
       let model = readStr(rawStore, "directModel", def.model)
+      let imageModel = readStr(rawStore, "directImageModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
       let apiKey = readStr(rawStore, "directApiKey", "")
       defaults.set(provider, forKey: "directProvider")
       defaults.set(endpoint, forKey: "directEndpoint")
       defaults.set(model, forKey: "directModel")
+      defaults.set(imageModel, forKey: "directImageModel")
       defaults.set("direct", forKey: "backendMode")
       saveApiKey(apiKey)
       postState(box) { [self] s in
@@ -936,6 +970,260 @@ private final class StudioHostRuntime: @unchecked Sendable {
       showToast(StoreBox(rawStore), "Use the AR button in the viewport to launch Quick Look")
       return nil
     }
+
+    reg.register("studio.capturePhoto") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      guard readBool(rawStore, "hasModel", false) else {
+        showToast(box, "Open a model before capturing a photo")
+        return nil
+      }
+      lock.withLock {
+        photoCaptureGen += 1
+        photoRealBytes = nil
+      }
+      let nextRev = readInt(rawStore, "photoCaptureRevision", 0) + 1
+      postState(box) { [self] s in
+        updateBackendStatus(s)
+        s.setState(key: "photoOpen", value: "true")
+        s.setState(key: "photoBusy", value: "true")
+        s.setState(key: "photoRendering", value: "false")
+        s.setState(key: "photoViewMode", value: "3d")
+        s.setState(key: "photoSplitPct", value: "50")
+        s.setState(key: "photoRealDataUrl", value: "")
+        s.setState(key: "photoContextOpen", value: "false")
+        s.setState(key: "photoCanNativeShare", value: "true")
+        s.setState(key: "photoCaptureOptions", value: "{\"scale\":2,\"maxDimension\":2048}")
+        s.setState(key: "photoCaptureRevision", value: String(nextRev))
+      }
+      return nil
+    }
+
+    reg.register("studio.onPhotoCaptured") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let gen = lock.withLock { photoCaptureGen }
+      let err = (call.args["error"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      if !err.isEmpty {
+        postState(box) { s in s.setState(key: "photoBusy", value: "false") }
+        showToast(box, "Photo capture failed: \(err)")
+        return nil
+      }
+      let filePath = (call.args["filePath"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !filePath.isEmpty else {
+        postState(box) { s in s.setState(key: "photoBusy", value: "false") }
+        return nil
+      }
+      let rawFov = Double(call.args["fovDeg"] ?? "")
+      let visibleNames = parseStringArray(call.args["visibleNamesJson"])
+      Task { [self] in
+        do {
+          let fileUrl = URL(fileURLWithPath: filePath)
+          let rawData = try Data(contentsOf: fileUrl)
+          let (width, height, previewPng, uploadPng) = try processCapturedImage(rawData)
+          guard lock.withLock({ photoCaptureGen }) == gen else { return }
+          lock.withLock {
+            photo3dBytes = rawData
+            photo3dUploadB64 = uploadPng.base64EncodedString()
+          }
+          let previewDataUrl = "data:image/png;base64,\(previewPng.base64EncodedString())"
+          let nav = readStr(box.store, "navigation", "orbit")
+          let rawFieldFov = Double(
+            readStr(box.store, "fieldOfView", "")
+              .replacingOccurrences(of: "deg", with: "", options: .caseInsensitive)
+              .trimmingCharacters(in: .whitespacesAndNewlines)
+          )
+          let fov: Double
+          if let f = rawFov, f.isFinite, f > 0 {
+            fov = f
+          } else if nav == "walkthrough" {
+            fov = readDouble(box.store, "walkFov", 70.0)
+          } else if let f = rawFieldFov, f.isFinite, f > 0 {
+            fov = f
+          } else {
+            fov = 30.0
+          }
+          let namesForPrompt =
+            !visibleNames.isEmpty ? visibleNames : parseStringArray(box.store.getState(key: "layerNames"))
+          let mood = lock.withLock { lastViewerMood }
+          let scenePrompt = buildPhotorealScenePrompt(
+            title: readStr(box.store, "title", ""),
+            subtitle: readStr(box.store, "subtitle", ""),
+            fovDeg: fov,
+            navigation: nav,
+            bookmarkName: readStr(box.store, "activeBookmark", ""),
+            hasSolar: readBool(box.store, "hasSolar", false),
+            solarDate: readStr(box.store, "solarDate", ""),
+            timeOfDay: readDouble(box.store, "timeOfDay", 12.0),
+            solarLatitude: readDouble(box.store, "solarLatitude", 37.8),
+            solarLongitude: readDouble(box.store, "solarLongitude", -122.25),
+            solarTz: readDouble(box.store, "solarTz", localTzOffsetHours()),
+            mood: mood,
+            visibleNames: namesForPrompt
+          )
+          postState(box) { s in
+            s.setState(key: "photo3dDataUrl", value: previewDataUrl)
+            s.setState(key: "photoWidth", value: String(width))
+            s.setState(key: "photoHeight", value: String(height))
+            s.setState(key: "photoScenePrompt", value: scenePrompt)
+            s.setState(key: "photoCanNativeShare", value: "true")
+            s.setState(key: "photoBusy", value: "false")
+          }
+        } catch {
+          guard lock.withLock({ photoCaptureGen }) == gen else { return }
+          postState(box) { s in s.setState(key: "photoBusy", value: "false") }
+          showToast(box, "Photo capture failed: \(error.localizedDescription)")
+        }
+      }
+      return nil
+    }
+
+    reg.register("studio.photorealRender") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let uploadB64 = lock.withLock { photo3dUploadB64 }
+      guard !uploadB64.isEmpty else {
+        showToast(box, "Capture a 3D photo first")
+        return nil
+      }
+      let cap = resolvePhotoCapability(rawStore)
+      guard cap.canPhotoreal else {
+        showToast(
+          box,
+          cap.reason.isEmpty ? "Connect a Gemini or OpenAI API key to render photoreal photos" : cap.reason
+        )
+        return nil
+      }
+      let basePrompt = (call.args["prompt"] ?? readStr(rawStore, "photoScenePrompt", ""))
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      let tweak = (call.args["tweak"] ?? readStr(rawStore, "photoTweak", ""))
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      let fullPrompt = appendPhotoPromptTweak(basePrompt, tweak)
+      let gen = lock.withLock { () -> Int in
+        photoRenderGen += 1
+        return photoRenderGen
+      }
+      postState(box) { s in s.setState(key: "photoRendering", value: "true") }
+      Task { [self] in
+        do {
+          let rawImgData: Data
+          if cap.provider == "gemini" {
+            rawImgData = try await callDirectGeminiPhotoreal(box.store, uploadB64: uploadB64, fullPrompt: fullPrompt)
+          } else if cap.provider == "openai" {
+            rawImgData = try await callDirectOpenAiPhotoreal(box.store, uploadB64: uploadB64, fullPrompt: fullPrompt)
+          } else if cap.provider == "bridge" {
+            let base = normalizeBaseUrl(readStr(box.store, "bridgeUrl", defaultBridgeUrl))
+            let payload: [String: Any] = [
+              "imageBase64": uploadB64,
+              "mimeType": "image/png",
+              "prompt": basePrompt,
+              "tweak": tweak,
+            ]
+            let body = try JSONSerialization.data(withJSONObject: payload)
+            let (code, text) = try await httpRequest(
+              method: "POST",
+              urlStr: apiUrl(base, "/project/photoreal"),
+              headers: ["Content-Type": "application/json"],
+              body: body
+            )
+            let json = parseJsonObject(text)
+            guard (200..<300).contains(code),
+              let b64 = json?["imageBase64"] as? String,
+              let decoded = Data(base64Encoded: b64)
+            else {
+              let errMsg = jsonString(json?["error"], "Bridge HTTP \(code)")
+              throw StudioError(errMsg)
+            }
+            rawImgData = decoded
+          } else {
+            throw StudioError("Unsupported photoreal provider")
+          }
+          guard lock.withLock({ photoRenderGen }) == gen else { return }
+          let (_, _, previewPng, fullPng) = try processCapturedImage(rawImgData, uploadMaxEdge: 4096)
+          guard lock.withLock({ photoRenderGen }) == gen else { return }
+          lock.withLock { photoRealBytes = fullPng }
+          let previewDataUrl = "data:image/png;base64,\(previewPng.base64EncodedString())"
+          postState(box) { s in
+            s.setState(key: "photoRealDataUrl", value: previewDataUrl)
+            s.setState(key: "photoViewMode", value: "split")
+            s.setState(key: "photoSplitPct", value: "50")
+            s.setState(key: "photoRendering", value: "false")
+          }
+          showToast(box, "Photoreal render ready")
+        } catch {
+          guard lock.withLock({ photoRenderGen }) == gen else { return }
+          postState(box) { s in s.setState(key: "photoRendering", value: "false") }
+          showToast(box, "Photoreal render failed: \(error.localizedDescription)")
+        }
+      }
+      return nil
+    }
+
+    reg.register("studio.savePhoto") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let requested = (call.args["variant"] ?? "3d").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      let (bytes, useReal) = lock.withLock { () -> (Data?, Bool) in
+        if requested == "photoreal", let real = photoRealBytes { return (real, true) }
+        return (photo3dBytes, false)
+      }
+      guard let pngBytes = bytes, !pngBytes.isEmpty else {
+        showToast(box, "No photo to save")
+        return nil
+      }
+      let filename = formatPhotoFilename(readStr(rawStore, "title", "scene"), variant: useReal ? "photoreal" : "3d")
+      Task { [self] in
+        await savePhotoToLibraryOrFiles(box, filename: filename, pngBytes: pngBytes)
+      }
+      return nil
+    }
+
+    reg.register("studio.sharePhoto") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let requested = (call.args["variant"] ?? "3d").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      let (bytes, useReal) = lock.withLock { () -> (Data?, Bool) in
+        if requested == "photoreal", let real = photoRealBytes { return (real, true) }
+        return (photo3dBytes, false)
+      }
+      guard let pngBytes = bytes, !pngBytes.isEmpty else {
+        showToast(box, "No photo to share")
+        return nil
+      }
+      let filename = formatPhotoFilename(readStr(rawStore, "title", "scene"), variant: useReal ? "photoreal" : "3d")
+      Task { @MainActor [self] in
+        presentPhotoShareSheet(box, filename: filename, pngBytes: pngBytes)
+      }
+      return nil
+    }
+
+    reg.register("studio.copyPhotoPrompt") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let basePrompt = (call.args["prompt"] ?? readStr(rawStore, "photoScenePrompt", ""))
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      let tweak = (call.args["tweak"] ?? readStr(rawStore, "photoTweak", ""))
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      let combined = appendPhotoPromptTweak(basePrompt, tweak)
+      guard !combined.isEmpty else {
+        showToast(box, "No scene prompt to copy")
+        return nil
+      }
+      copyToClipboard(box, text: combined, toast: "Copied scene prompt")
+      return nil
+    }
+
+    reg.register("studio.openPhotoAiSettings") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      postState(box) { [self] s in
+        s.setState(key: "photoOpen", value: "false")
+        s.setState(key: "backendMode", value: "direct")
+        s.setState(key: "backendModalOpen", value: "true")
+        updateBackendStatus(s)
+      }
+      return nil
+    }
   }
 
   // MARK: - Preferences & Keychain
@@ -1386,6 +1674,50 @@ private final class StudioHostRuntime: @unchecked Sendable {
     }
   }
 
+  private struct PhotoCapability {
+    let canPhotoreal: Bool
+    let state: String
+    let reason: String
+    let provider: String
+  }
+
+  private func resolvePhotoCapability(_ store: StateStore) -> PhotoCapability {
+    let mode = readStr(store, "backendMode", "bridge").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let connected = readBool(store, "bridgeConnected", false)
+    if mode == "direct" {
+      let provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
+      let def = providerDefault(for: provider)
+      let configured = readStr(store, "directEndpoint", "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let endpoint = configured.isEmpty ? def.endpoint : configured
+      let key = readStr(store, "directApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
+      if (provider == "gemini" || provider == "openai") && !key.isEmpty {
+        return PhotoCapability(canPhotoreal: true, state: "ready", reason: "", provider: provider)
+      }
+      if (provider == "anthropic" && !key.isEmpty) || (provider == "openai-compatible" && !endpoint.isEmpty) {
+        return PhotoCapability(
+          canPhotoreal: false,
+          state: "text-only",
+          reason: photorealTextOnlyReason,
+          provider: provider
+        )
+      }
+      return PhotoCapability(canPhotoreal: false, state: "offline", reason: "", provider: provider)
+    }
+    if mode == "bridge" && connected {
+      let caps = lock.withLock { bridgeCapabilities }
+      if caps.contains("photoreal") {
+        return PhotoCapability(canPhotoreal: true, state: "ready", reason: "", provider: "bridge")
+      }
+      return PhotoCapability(
+        canPhotoreal: false,
+        state: "text-only",
+        reason: photorealTextOnlyReason,
+        provider: "bridge"
+      )
+    }
+    return PhotoCapability(canPhotoreal: false, state: "offline", reason: "", provider: "")
+  }
+
   private func updateBackendStatus(_ store: StateStore) {
     let mode = readStr(store, "backendMode", "bridge")
     let connected = readBool(store, "bridgeConnected", false)
@@ -1417,6 +1749,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
       store.setState(key: "backendDotColor", value: "#94a3b8")
       store.setState(key: "backendStatusLabel", value: "Offline")
     }
+    let cap = resolvePhotoCapability(store)
+    store.setState(key: "photoCanPhotoreal", value: cap.canPhotoreal ? "true" : "false")
+    store.setState(key: "photoAiState", value: cap.state)
+    store.setState(key: "photoCapabilityReason", value: cap.reason)
   }
 
   private func applySelection(_ box: StoreBox, selections: [[String: Any]]) {
@@ -1595,7 +1931,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
       guard let health = parseJsonObject(text), jsonBool(health["ok"]) else {
         throw StudioError("Unexpected health response")
       }
-      let caps = Set(((health["capabilities"] as? [Any]) ?? []).compactMap { $0 as? String })
+      let caps = Set(
+        ((health["capabilities"] as? [Any]) ?? []).compactMap {
+          ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }.filter { !$0.isEmpty }
+      )
       lock.withLock { bridgeCapabilities = caps }
       let liveWatch = jsonBool(health["watch"]) || caps.contains("live-watch")
       let preserveDirect = silent && readStr(box.store, "backendMode", "bridge") == "direct"
@@ -1772,7 +2112,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
       let prevUrl = readStr(s, "modelUrl", "")
       let title = jsonString(project["title"], "Three-Live Studio")
       let undoDepth = lock.withLock { localPatchUndoDepth }
+      let viewerMood = jsonString((project["viewer"] as? [String: Any])?["mood"])
       lock.withLock {
+        lastViewerMood = viewerMood
         loadedDemoId = ""
         loadedDemoSource = ""
       }
@@ -3044,6 +3386,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
     lock.withLock {
       queuedReplayPatchJsons.removeAll()
       activeBridgePendingPatchJsons.removeAll()
+      lastViewerMood = ""
       loadedDemoId = preset.id
       loadedDemoSource = code
     }
@@ -3088,4 +3431,485 @@ private final class StudioHostRuntime: @unchecked Sendable {
     }
     showToast(box, "Loaded \(preset.name)")
   }
+
+  // MARK: - Photo Preview & AI Photoreal Helpers
+
+  private func formatTime12h(_ hour: Double) -> String {
+    let clamped = max(0.0, min(24.0, hour))
+    let totalMin = Int((clamped * 60.0).rounded()) % (24 * 60)
+    let h24 = totalMin / 60
+    let min = totalMin % 60
+    let suffix = h24 >= 12 ? "PM" : "AM"
+    let h12 = (h24 % 12 == 0) ? 12 : (h24 % 12)
+    return String(format: "%d:%02d %@", locale: posixLocale, h12, min, suffix)
+  }
+
+  private func formatSolarDateHuman(_ dateStr: String) -> String {
+    let trimmed = dateStr.trimmingCharacters(in: .whitespacesAndNewlines)
+    let parts = trimmed.split(separator: "-")
+    guard parts.count == 3, let mon = Int(parts[1]), let day = Int(parts[2]),
+      (1...12).contains(mon), (1...31).contains(day)
+    else { return trimmed }
+    return "\(photoMonths[mon - 1]) \(day)"
+  }
+
+  private func computeSolarPosition(
+    latitude: Double,
+    longitude: Double,
+    tzOffsetHours: Double,
+    dateStr: String,
+    timeOfDay: Double
+  ) -> (elevationDeg: Double, azimuthDeg: Double, compass: String) {
+    var doy = 172
+    let parts = dateStr.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "-")
+    if parts.count == 3, let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2]) {
+      var cal = Calendar(identifier: .gregorian)
+      cal.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+      if let dt = cal.date(from: DateComponents(year: y, month: m, day: d)),
+        let ord = cal.ordinality(of: .day, in: .year, for: dt)
+      {
+        doy = max(1, min(366, ord))
+      }
+    }
+    let deg2rad = Double.pi / 180.0
+    let rad2deg = 180.0 / Double.pi
+    let gamma = (2.0 * Double.pi * Double(doy - 1)) / 365.0
+    let eqTimeMin =
+      229.18
+      * (0.000075
+        + 0.001868 * cos(gamma)
+        - 0.032077 * sin(gamma)
+        - 0.014615 * cos(2.0 * gamma)
+        - 0.040849 * sin(2.0 * gamma))
+    let decl =
+      0.006918
+      - 0.399912 * cos(gamma)
+      + 0.070257 * sin(gamma)
+      - 0.006758 * cos(2.0 * gamma)
+      + 0.000907 * sin(2.0 * gamma)
+      - 0.002697 * cos(3.0 * gamma)
+      + 0.00148 * sin(3.0 * gamma)
+    let trueSolarMin = timeOfDay * 60.0 + eqTimeMin + 4.0 * longitude - 60.0 * tzOffsetHours
+    let haDeg = trueSolarMin / 4.0 - 180.0
+    let ha = haDeg * deg2rad
+    let latRad = latitude * deg2rad
+    let sinEl = max(-1.0, min(1.0, sin(latRad) * sin(decl) + cos(latRad) * cos(decl) * cos(ha)))
+    let elRad = asin(sinEl)
+    let elevationDeg = elRad * rad2deg
+    let cosEl = max(1e-6, cos(elRad))
+    let cosAz = (sin(decl) - sin(latRad) * sinEl) / (max(1e-6, cos(latRad)) * cosEl)
+    let azBase = acos(max(-1.0, min(1.0, cosAz))) * rad2deg
+    let azimuthDeg = (haDeg > 0.0 ? (360.0 - azBase) : azBase).truncatingRemainder(dividingBy: 360.0)
+    let compassIdx = ((Int((azimuthDeg / 45.0).rounded()) % 8) + 8) % 8
+    return (elevationDeg, azimuthDeg, photoCompass8[compassIdx])
+  }
+
+  private func formatSolarLightingCue(
+    hasSolar: Bool,
+    solarDate: String,
+    timeOfDay: Double,
+    solarLatitude: Double,
+    solarLongitude: Double,
+    solarTz: Double,
+    mood: String
+  ) -> String {
+    let cleanMood = mood.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !hasSolar {
+      if !cleanMood.isEmpty {
+        return "\(cleanMood) lighting with natural physically-based shadows and reflections"
+      }
+      return "natural architectural/studio daylight with realistic soft shadows and physically-based material reflections"
+    }
+    let dateLabel = formatSolarDateHuman(solarDate)
+    let timeLabel = formatTime12h(timeOfDay)
+    let pos = computeSolarPosition(
+      latitude: solarLatitude,
+      longitude: solarLongitude,
+      tzOffsetHours: solarTz,
+      dateStr: solarDate,
+      timeOfDay: timeOfDay
+    )
+    let prefix = dateLabel.isEmpty ? timeLabel : "\(dateLabel), \(timeLabel)"
+    let skyPart: String
+    if pos.elevationDeg > 1.0 {
+      skyPart = "sun \(Int(pos.elevationDeg.rounded()))° \(pos.compass)"
+    } else if pos.elevationDeg >= -6.0 {
+      let phase = timeOfDay < 12.0 ? "dawn" : "dusk"
+      skyPart = "\(phase) civil twilight with warm interior/exterior fixtures"
+    } else {
+      skyPart = "night sky with warm illuminated interior/exterior fixtures"
+    }
+    return cleanMood.isEmpty ? "\(prefix), \(skyPart)" : "\(prefix), \(skyPart), mood: \(cleanMood)"
+  }
+
+  private func matchesRegex(_ re: NSRegularExpression, _ s: String) -> Bool {
+    let range = NSRange(s.startIndex..<s.endIndex, in: s)
+    return re.firstMatch(in: s, options: [], range: range) != nil
+  }
+
+  private func humanizeSceneCue(_ raw: String) -> String {
+    let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if s.isEmpty || s.hasPrefix("__") || s.lowercased().hasPrefix("batch_") { return "" }
+    if matchesRegex(photoNoiseNameRe, s) { return "" }
+    var cleaned = s.replacingOccurrences(of: "(?:[_\\s#-]+)?\\d+$", with: "", options: .regularExpression)
+    cleaned = cleaned.replacingOccurrences(of: "([a-z0-9])([A-Z])", with: "$1 $2", options: .regularExpression)
+    cleaned = cleaned.replacingOccurrences(of: "[_-]+", with: " ", options: .regularExpression)
+    cleaned = cleaned.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    if cleaned.count < 2 || matchesRegex(photoNoiseNameRe, cleaned) { return "" }
+    return cleaned
+  }
+
+  private func dedupeSceneCues(_ rawNames: [String], maxCount: Int = 20) -> [String] {
+    let cap = max(1, min(25, maxCount))
+    var out: [String] = []
+    var seen: Set<String> = []
+    for raw in rawNames {
+      if out.count >= cap { break }
+      let h = humanizeSceneCue(raw)
+      if h.isEmpty || seen.contains(h) { continue }
+      seen.insert(h)
+      out.append(h)
+    }
+    return out
+  }
+
+  private func formatCameraLensCue(fovDeg: Double, navigation: String, bookmarkName: String) -> String {
+    let nav = navigation.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let isWalk = nav == "walkthrough" || nav == "fly"
+    let fov = (fovDeg.isFinite && fovDeg >= 10.0 && fovDeg <= 130.0) ? fovDeg : (isWalk ? 70.0 : 30.0)
+    let lens: String
+    if fov <= 45.0 {
+      let mm = Int((24.0 / (2.0 * tan(fov * Double.pi / 360.0))).rounded())
+      lens = "~\(mm)mm architectural"
+    } else if fov >= 60.0 {
+      let mm = max(16, min(28, Int((36.0 / (2.0 * tan(fov * Double.pi / 360.0))).rounded())))
+      lens = "~\(mm)mm wide interior"
+    } else {
+      let mm = Int((24.0 / (2.0 * tan(fov * Double.pi / 360.0))).rounded())
+      lens = "~\(mm)mm standard"
+    }
+    let viewMode = isWalk ? "eye-level walkthrough" : "orbit overview"
+    let bm = bookmarkName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let base = "\(viewMode), \(Int(fov.rounded()))° FOV (\(lens))"
+    return bm.isEmpty ? base : "\(base), active view: \"\(bm)\""
+  }
+
+  private func buildPhotorealScenePrompt(
+    title: String,
+    subtitle: String,
+    fovDeg: Double,
+    navigation: String,
+    bookmarkName: String,
+    hasSolar: Bool,
+    solarDate: String,
+    timeOfDay: Double,
+    solarLatitude: Double,
+    solarLongitude: Double,
+    solarTz: Double,
+    mood: String,
+    visibleNames: [String]
+  ) -> String {
+    var lines = [photorealGeometryLock, ""]
+    let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanSub = subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !cleanTitle.isEmpty && cleanTitle.lowercased() != "three-live studio" {
+      lines.append("Subject: \(cleanSub.isEmpty ? cleanTitle : "\(cleanTitle) (\(cleanSub))").")
+    }
+    lines.append("Camera: \(formatCameraLensCue(fovDeg: fovDeg, navigation: navigation, bookmarkName: bookmarkName)).")
+    lines.append(
+      "Lighting: \(formatSolarLightingCue(hasSolar: hasSolar, solarDate: solarDate, timeOfDay: timeOfDay, solarLatitude: solarLatitude, solarLongitude: solarLongitude, solarTz: solarTz, mood: mood))."
+    )
+    let cues = dedupeSceneCues(visibleNames, maxCount: 20)
+    if !cues.isEmpty {
+      lines.append("Visible elements & materials: \(cues.joined(separator: ", ")).")
+    }
+    lines.append(
+      "Keep window glazing, mullions, trims, proportions, and sightlines strictly faithful to the source render "
+        + "while upgrading surface micro-texture, global illumination, soft contact shadows, glass reflections, and foliage realism."
+    )
+    return lines.joined(separator: "\n")
+  }
+
+  private func appendPhotoPromptTweak(_ basePrompt: String, _ tweak: String) -> String {
+    let base = basePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanTweak = tweak.trimmingCharacters(in: .whitespacesAndNewlines)
+    if cleanTweak.isEmpty { return base }
+    return base.isEmpty ? "USER TWEAKS:\n\(cleanTweak)" : "\(base)\n\nUSER TWEAKS:\n\(cleanTweak)"
+  }
+
+  private func formatPhotoFilename(_ sceneTitle: String, variant: String) -> String {
+    let raw = sceneTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let slugRaw = raw.replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
+      .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+    let slug = slugRaw.isEmpty ? "scene" : String(slugRaw.prefix(48))
+    let c = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: Date())
+    let stamp = String(
+      format: "%04d%02d%02d_%02d%02d",
+      locale: posixLocale,
+      c.year ?? 2026,
+      c.month ?? 1,
+      c.day ?? 1,
+      c.hour ?? 0,
+      c.minute ?? 0
+    )
+    let suffix = variant.lowercased() == "photoreal" ? "_photoreal" : ""
+    return "\(slug)_\(stamp)\(suffix).png"
+  }
+
+  private func processCapturedImage(
+    _ data: Data,
+    previewMaxEdge: Double = 1024,
+    uploadMaxEdge: Double = 1600
+  ) throws -> (width: Int, height: Int, previewPng: Data, uploadPng: Data) {
+    #if canImport(UIKit)
+      guard let image = UIImage(data: data) else {
+        throw StudioError("Could not decode PNG image")
+      }
+      let pxW = Int((image.size.width * image.scale).rounded())
+      let pxH = Int((image.size.height * image.scale).rounded())
+      let previewPng = renderScaledPng(image: image, maxEdge: CGFloat(previewMaxEdge)) ?? data
+      let uploadPng = renderScaledPng(image: image, maxEdge: CGFloat(uploadMaxEdge)) ?? data
+      return (max(1, pxW), max(1, pxH), previewPng, uploadPng)
+    #elseif canImport(AppKit)
+      guard let image = NSImage(data: data),
+        let tiff = image.tiffRepresentation,
+        let rep = NSBitmapImageRep(data: tiff)
+      else {
+        throw StudioError("Could not decode PNG image")
+      }
+      let png = rep.representation(using: .png, properties: [:]) ?? data
+      return (max(1, rep.pixelsWide), max(1, rep.pixelsHigh), png, png)
+    #else
+      return (1, 1, data, data)
+    #endif
+  }
+
+  #if canImport(UIKit)
+    private func renderScaledPng(image: UIImage, maxEdge: CGFloat) -> Data? {
+      let srcW = max(1, image.size.width * image.scale)
+      let srcH = max(1, image.size.height * image.scale)
+      let largest = max(srcW, srcH)
+      let factor = largest > maxEdge ? (maxEdge / largest) : 1.0
+      let dstSize = CGSize(width: max(1, (srcW * factor).rounded()), height: max(1, (srcH * factor).rounded()))
+      let format = UIGraphicsImageRendererFormat()
+      format.scale = 1.0
+      format.opaque = false
+      let renderer = UIGraphicsImageRenderer(size: dstSize, format: format)
+      return renderer.pngData { _ in
+        image.draw(in: CGRect(origin: .zero, size: dstSize))
+      }
+    }
+  #endif
+
+  private func resolveGeminiImageEndpoint(_ store: StateStore) -> String {
+    let rawModel = readStr(store, "directImageModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let model = rawModel.isEmpty ? defaultGeminiImageModel : rawModel
+    let custom = readStr(store, "directEndpoint", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if custom.lowercased().contains(":generatecontent") { return custom }
+    if !custom.isEmpty, let u = URL(string: custom), let scheme = u.scheme, let host = u.host {
+      let port = u.port.map { ":\($0)" } ?? ""
+      return "\(scheme)://\(host)\(port)/v1beta/models/\(encodePathSegment(model)):generateContent"
+    }
+    return "https://generativelanguage.googleapis.com/v1beta/models/\(encodePathSegment(model)):generateContent"
+  }
+
+  private func resolveOpenAiImageEditEndpoint(_ store: StateStore) -> String {
+    let custom = readStr(store, "directEndpoint", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if custom.lowercased().contains("/images/edits") { return custom }
+    if !custom.isEmpty, let u = URL(string: custom), let scheme = u.scheme, let host = u.host {
+      let port = u.port.map { ":\($0)" } ?? ""
+      return "\(scheme)://\(host)\(port)/v1/images/edits"
+    }
+    return "https://api.openai.com/v1/images/edits"
+  }
+
+  private func callDirectGeminiPhotoreal(
+    _ store: StateStore,
+    uploadB64: String,
+    fullPrompt: String
+  ) async throws -> Data {
+    let key = readStr(store, "directApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !key.isEmpty else { throw StudioError("Gemini API key required") }
+    let url = resolveGeminiImageEndpoint(store)
+    guard isAllowedDirectEndpoint(url) else { throw StudioError("Endpoint must be https:// or http://localhost") }
+    let payload: [String: Any] = [
+      "contents": [
+        [
+          "parts": [
+            ["text": fullPrompt],
+            ["inlineData": ["mimeType": "image/png", "data": uploadB64]],
+          ]
+        ]
+      ],
+      "generationConfig": [
+        "responseModalities": ["IMAGE", "TEXT"]
+      ],
+    ]
+    let body = try JSONSerialization.data(withJSONObject: payload)
+    let (code, text) = try await httpRequest(
+      method: "POST",
+      urlStr: url,
+      headers: ["Content-Type": "application/json", "x-goog-api-key": key],
+      body: body
+    )
+    let json = parseJsonObject(text)
+    guard (200..<300).contains(code) else {
+      let errMsg = jsonString((json?["error"] as? [String: Any])?["message"], String(text.prefix(240)))
+      throw StudioError("Gemini HTTP \(code): \(errMsg)")
+    }
+    if let candidates = json?["candidates"] as? [[String: Any]] {
+      for cand in candidates {
+        if let content = cand["content"] as? [String: Any],
+          let parts = content["parts"] as? [[String: Any]]
+        {
+          for part in parts {
+            let inline = (part["inlineData"] as? [String: Any]) ?? (part["inline_data"] as? [String: Any])
+            if let b64 = inline?["data"] as? String, let decoded = Data(base64Encoded: b64) {
+              return decoded
+            }
+          }
+        }
+      }
+    }
+    throw StudioError("Gemini returned no image data")
+  }
+
+  private func callDirectOpenAiPhotoreal(
+    _ store: StateStore,
+    uploadB64: String,
+    fullPrompt: String
+  ) async throws -> Data {
+    let key = readStr(store, "directApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !key.isEmpty else { throw StudioError("OpenAI API key required") }
+    let url = resolveOpenAiImageEditEndpoint(store)
+    guard isAllowedDirectEndpoint(url) else { throw StudioError("Endpoint must be https:// or http://localhost") }
+    let rawModel = readStr(store, "directImageModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let model = rawModel.isEmpty ? defaultOpenAiImageModel : rawModel
+    guard let imageBytes = Data(base64Encoded: uploadB64) else {
+      throw StudioError("Invalid base64 capture")
+    }
+    let boundary = "----ThreeLivePhoto\(Int(Date().timeIntervalSince1970 * 1000))"
+    var body = Data()
+    func appendField(_ name: String, _ value: String) {
+      body.append(Data("--\(boundary)\r\n".utf8))
+      body.append(Data("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".utf8))
+      body.append(Data("\(value)\r\n".utf8))
+    }
+    appendField("model", model)
+    appendField("prompt", fullPrompt)
+    body.append(Data("--\(boundary)\r\n".utf8))
+    body.append(Data("Content-Disposition: form-data; name=\"image\"; filename=\"scene.png\"\r\n".utf8))
+    body.append(Data("Content-Type: image/png\r\n\r\n".utf8))
+    body.append(imageBytes)
+    body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+    let (code, text) = try await httpRequest(
+      method: "POST",
+      urlStr: url,
+      headers: [
+        "Authorization": "Bearer \(key)",
+        "Content-Type": "multipart/form-data; boundary=\(boundary)",
+      ],
+      body: body
+    )
+    let json = parseJsonObject(text)
+    guard (200..<300).contains(code) else {
+      let errMsg = jsonString((json?["error"] as? [String: Any])?["message"], String(text.prefix(240)))
+      throw StudioError("OpenAI HTTP \(code): \(errMsg)")
+    }
+    if let dataArr = json?["data"] as? [[String: Any]], let first = dataArr.first {
+      if let b64 = first["b64_json"] as? String, let decoded = Data(base64Encoded: b64) {
+        return decoded
+      }
+      if let imgUrlStr = first["url"] as? String, let imgUrl = URL(string: imgUrlStr) {
+        let (imgData, resp) = try await httpSession.data(from: imgUrl)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+          throw StudioError("Failed to fetch output image: HTTP \(status)")
+        }
+        return imgData
+      }
+    }
+    throw StudioError("OpenAI returned no image data")
+  }
+
+  private func savePhotoToLibraryOrFiles(_ box: StoreBox, filename: String, pngBytes: Data) async {
+    #if os(iOS) && canImport(Photos)
+      let hasUsageDesc = Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryAddUsageDescription") != nil
+      if hasUsageDesc {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        if status == .authorized || status == .limited {
+          do {
+            try await PHPhotoLibrary.shared().performChanges {
+              let req = PHAssetCreationRequest.forAsset()
+              let opts = PHAssetResourceCreationOptions()
+              opts.originalFilename = filename
+              req.addResource(with: .photo, data: pngBytes, options: opts)
+            }
+            showToast(box, "Saved \(filename) to Photos")
+            return
+          } catch {
+            // Fall through to Files fallback.
+          }
+        }
+      }
+    #endif
+    do {
+      let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        ?? FileManager.default.temporaryDirectory
+      let folder = docs.appendingPathComponent("Three-Live Studio", isDirectory: true)
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      let dest = folder.appendingPathComponent(filename)
+      try pngBytes.write(to: dest, options: .atomic)
+      showToast(box, "Saved \(filename) to Files")
+    } catch {
+      showToast(box, "Save failed: \(error.localizedDescription)")
+    }
+  }
+
+  @MainActor
+  private func presentPhotoShareSheet(_ box: StoreBox, filename: String, pngBytes: Data) {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("studio_photos", isDirectory: true)
+    do {
+      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+      let fileUrl = dir.appendingPathComponent(filename)
+      try pngBytes.write(to: fileUrl, options: .atomic)
+      #if canImport(UIKit)
+        let activity = UIActivityViewController(activityItems: [fileUrl], applicationActivities: nil)
+        guard let root = topViewController() else {
+          showToast(box, "Saved temporary photo: \(filename)")
+          return
+        }
+        if let pop = activity.popoverPresentationController {
+          pop.sourceView = root.view
+          pop.sourceRect = CGRect(x: root.view.bounds.midX, y: root.view.bounds.midY, width: 1, height: 1)
+          pop.permittedArrowDirections = []
+        }
+        root.present(activity, animated: true)
+      #elseif canImport(AppKit)
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setData(pngBytes, forType: .png)
+        showToast(box, "Copied PNG to clipboard")
+      #endif
+    } catch {
+      showToast(box, "Share failed: \(error.localizedDescription)")
+    }
+  }
+
+  #if canImport(UIKit)
+    @MainActor
+    private func topViewController() -> UIViewController? {
+      let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+      let window =
+        scenes.flatMap(\.windows).first(where: \.isKeyWindow)
+        ?? scenes.flatMap(\.windows).first
+      var top = window?.rootViewController
+      while let presented = top?.presentedViewController {
+        top = presented
+      }
+      return top
+    }
+  #endif
 }

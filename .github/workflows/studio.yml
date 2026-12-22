@@ -46,7 +46,7 @@ jobs:
 
       - name: Run bridge unit & integration tests
         working-directory: apps/studio/bridge
-        run: node --test ./server.test.mjs ./history_host.test.mjs
+        run: node --test ./*.test.mjs
 
       - name: Check build.sh syntax
         run: bash -n apps/studio/build.sh

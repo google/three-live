@@ -58,6 +58,47 @@ let activeDirectSource = '';
 let queuedReplayPatches = [];
 let activeBridgePendingPatches = [];
 let isReplayingPatches = false;
+let photo3dBlob = null;
+let photo3dObjectUrl = '';
+let photo3dUploadBase64 = '';
+let photoRealBlob = null;
+let photoRealObjectUrl = '';
+let photoCaptureGen = 0;
+let photoRenderGen = 0;
+
+const DEFAULT_IMAGE_MODELS = {
+  gemini: 'gemini-2.5-flash-image',
+  openai: 'gpt-image-1',
+};
+
+const PHOTOREAL_GEOMETRY_LOCK =
+  'Convert this 3D rendering into a photorealistic architectural/product photograph. ' +
+  'Preserve the EXACT camera angle, perspective, framing, geometry, openings, furniture, ' +
+  'and object placement — do NOT add, remove, move, or reshape architectural elements or mullions.';
+
+const PHOTOREAL_TEXT_ONLY_REASON =
+  'Current provider is text-only — Save/Share the PNG with the copied prompt, ' +
+  'or connect a Gemini/OpenAI key in Settings for 1-click rendering.';
+
+const PHOTO_MONTHS = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+const PHOTO_COMPASS_8 = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+
+const PHOTO_NOISE_NAME_RE =
+  /^(?:scene|root|rootnode|node|mesh|object|group|default|defaultmaterial|material|mat|primitive|unnamed|batch)[\s_#-]*\d*$/i;
 
 const DIRECT_PROVIDER_DEFAULTS = {
   gemini: {
@@ -770,8 +811,9 @@ function getDirectConfig() {
   const def = DIRECT_PROVIDER_DEFAULTS[provider] || DIRECT_PROVIDER_DEFAULTS.gemini;
   const endpoint = String(read('directEndpoint', '')).trim() || def.endpoint;
   const model = String(read('directModel', '')).trim() || def.model;
+  const imageModel = String(read('directImageModel', '')).trim() || DEFAULT_IMAGE_MODELS[provider] || '';
   const apiKey = String(read('directApiKey', '')).trim();
-  return {provider, label: def.label, endpoint, model, apiKey, requiresKey: def.requiresKey};
+  return {provider, label: def.label, endpoint, model, imageModel, apiKey, requiresKey: def.requiresKey};
 }
 
 function isDirectConfigured(cfg) {
@@ -967,6 +1009,41 @@ function scheduleBridgeContextSync() {
   }, 250);
 }
 
+function resolvePhotoCapability() {
+  const mode = String(read('backendMode', 'bridge')).trim().toLowerCase();
+  const connected = Boolean(read('bridgeConnected', false));
+  if (mode === 'direct') {
+    const cfg = getDirectConfig();
+    if ((cfg.provider === 'gemini' || cfg.provider === 'openai') && cfg.apiKey.length > 0) {
+      return {canPhotoreal: true, state: 'ready', reason: '', provider: cfg.provider};
+    }
+    if (
+      (cfg.provider === 'anthropic' && cfg.apiKey.length > 0) ||
+      (cfg.provider === 'openai-compatible' && cfg.endpoint.length > 0)
+    ) {
+      return {
+        canPhotoreal: false,
+        state: 'text-only',
+        reason: PHOTOREAL_TEXT_ONLY_REASON,
+        provider: cfg.provider,
+      };
+    }
+    return {canPhotoreal: false, state: 'offline', reason: '', provider: cfg.provider};
+  }
+  if (mode === 'bridge' && connected) {
+    if (bridgeCapabilities.has('photoreal')) {
+      return {canPhotoreal: true, state: 'ready', reason: '', provider: 'bridge'};
+    }
+    return {
+      canPhotoreal: false,
+      state: 'text-only',
+      reason: PHOTOREAL_TEXT_ONLY_REASON,
+      provider: 'bridge',
+    };
+  }
+  return {canPhotoreal: false, state: 'offline', reason: '', provider: ''};
+}
+
 function updateBackendStatus() {
   const mode = String(read('backendMode', 'bridge'));
   const connected = Boolean(read('bridgeConnected', false));
@@ -993,6 +1070,10 @@ function updateBackendStatus() {
     write('backendDotColor', '#94a3b8');
     write('backendStatusLabel', 'Offline');
   }
+  const photoCap = resolvePhotoCapability();
+  write('photoCanPhotoreal', photoCap.canPhotoreal);
+  write('photoAiState', photoCap.state);
+  write('photoCapabilityReason', photoCap.reason);
 }
 
 function localIsoDate() {
@@ -1279,7 +1360,11 @@ async function connectBridge(rawUrl, silent, skipProject) {
     const health = await res.json();
     if (!health || health.ok !== true) throw new Error('Unexpected health response');
     savePref('bridgeUrl', base);
-    bridgeCapabilities = new Set(Array.isArray(health.capabilities) ? health.capabilities : []);
+    bridgeCapabilities = new Set(
+      Array.isArray(health.capabilities)
+        ? health.capabilities.map((c) => String(c || '').trim()).filter(Boolean)
+        : [],
+    );
     const liveWatch = Boolean(health.watch || bridgeCapabilities.has('live-watch'));
     const preserveDirect = Boolean(silent && String(read('backendMode', 'bridge')) === 'direct');
     batch(() => {
@@ -2281,6 +2366,7 @@ export default {
         write('directProvider', loadPref('directProvider', 'gemini'));
         write('directEndpoint', loadPref('directEndpoint', ''));
         write('directModel', loadPref('directModel', 'gemini-2.5-flash'));
+        write('directImageModel', loadPref('directImageModel', ''));
         write('directApiKey', loadPref('directApiKey', ''));
         write('editSpeedMode', loadPref('editSpeedMode', 'auto'));
         write('arAvailable', isMobileUa);
@@ -2402,7 +2488,8 @@ export default {
           return;
         }
         if (e.key === 'Escape') {
-          if (read('backendModalOpen', false)) write('backendModalOpen', false);
+          if (read('photoOpen', false)) write('photoOpen', false);
+          else if (read('backendModalOpen', false)) write('backendModalOpen', false);
           else if (read('sunOpen', false)) write('sunOpen', false);
           else if (read('layersOpen', false)) write('layersOpen', false);
           else if (clearSelection()) return;
@@ -2587,6 +2674,7 @@ export default {
       batch(() => {
         write('directProvider', provider);
         write('directModel', def.model);
+        write('directImageModel', '');
         if (provider !== 'openai-compatible') write('directEndpoint', '');
       });
       updateBackendStatus();
@@ -2604,6 +2692,7 @@ export default {
       savePref('directProvider', provider);
       savePref('directEndpoint', endpoint);
       savePref('directModel', read('directModel', DIRECT_PROVIDER_DEFAULTS[provider].model));
+      savePref('directImageModel', String(read('directImageModel', '')).trim());
       savePref('directApiKey', read('directApiKey', ''));
       write('backendMode', 'direct');
       savePref('backendMode', 'direct');
@@ -3413,4 +3502,797 @@ export default {
       }
     },
   },
+
+  'studio.capturePhoto': {
+    run: async () => {
+      if (!read('hasModel', false)) {
+        showToast('Open a model before capturing a photo');
+        return;
+      }
+      updateBackendStatus();
+      const gen = ++photoCaptureGen;
+      if (photoRealObjectUrl) {
+        try {
+          URL.revokeObjectURL(photoRealObjectUrl);
+        } catch {
+          // Ignore.
+        }
+        photoRealObjectUrl = '';
+      }
+      photoRealBlob = null;
+      batch(() => {
+        write('photoOpen', true);
+        write('photoBusy', true);
+        write('photoRendering', false);
+        write('photoViewMode', '3d');
+        write('photoSplitPct', 50);
+        write('photoRealDataUrl', '');
+        write('photoContextOpen', false);
+      });
+      const tl = viewportElement();
+      if (!tl) {
+        write('photoBusy', false);
+        showToast('3D viewer is still initializing');
+        return;
+      }
+      try {
+        try {
+          if (tl.viewer && typeof tl.viewer.flushDaylightIbl === 'function') {
+            tl.viewer.flushDaylightIbl();
+          }
+        } catch {
+          // Non-fatal if viewer has no solar IBL.
+        }
+        if (typeof requestAnimationFrame === 'function') {
+          await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+        }
+        let blob = null;
+        if (typeof tl.toBlob === 'function') {
+          blob = await tl.toBlob({mimeType: 'image/png', scale: 2, supersample: 2});
+        } else {
+          const canvas = tl.shadowRoot ? tl.shadowRoot.querySelector('canvas') : tl.querySelector('canvas');
+          if (canvas && typeof canvas.toBlob === 'function') {
+            blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+          }
+        }
+        if (gen !== photoCaptureGen) return;
+        if (!blob) throw new Error('Viewer returned empty photo');
+        const cues = harvestVisibleSceneCues(tl);
+        await applyCapturedPhotoBlob(blob, gen, cues.fovDeg, cues.names);
+      } catch (err) {
+        if (gen !== photoCaptureGen) return;
+        write('photoBusy', false);
+        showToast('Photo capture failed: ' + (err && err.message ? err.message : String(err)));
+      }
+    },
+  },
+
+  'studio.onPhotoCaptured': {
+    run: async ({args}) => {
+      const ev = args || {};
+      const gen = photoCaptureGen;
+      if (ev.error) {
+        write('photoBusy', false);
+        showToast('Photo capture failed: ' + String(ev.error));
+        return;
+      }
+      const filePath = String(ev.filePath || '').trim();
+      if (!filePath) {
+        write('photoBusy', false);
+        return;
+      }
+      try {
+        const res = await fetch(filePath);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const blob = await res.blob();
+        if (gen !== photoCaptureGen) return;
+        let visibleNames = [];
+        try {
+          if (typeof ev.visibleNamesJson === 'string' && ev.visibleNamesJson) {
+            visibleNames = JSON.parse(ev.visibleNamesJson);
+          }
+        } catch {
+          // Ignore.
+        }
+        const fov = Number(ev.fovDeg);
+        await applyCapturedPhotoBlob(blob, gen, Number.isFinite(fov) && fov > 0 ? fov : undefined, visibleNames);
+      } catch (err) {
+        if (gen !== photoCaptureGen) return;
+        write('photoBusy', false);
+        showToast('Photo load failed: ' + (err && err.message ? err.message : String(err)));
+      }
+    },
+  },
+
+  'studio.photorealRender': {
+    run: async ({args}) => {
+      if (!photo3dBlob && !photo3dUploadBase64) {
+        showToast('Capture a 3D photo first');
+        return;
+      }
+      updateBackendStatus();
+      const cap = resolvePhotoCapability();
+      if (!cap.canPhotoreal) {
+        showToast(cap.reason || 'Connect a Gemini or OpenAI API key to render photoreal photos');
+        return;
+      }
+      const basePrompt = String((args && args.prompt !== undefined ? args.prompt : read('photoScenePrompt', '')) || '').trim();
+      const tweak = String((args && args.tweak !== undefined ? args.tweak : read('photoTweak', '')) || '').trim();
+      const fullPrompt = appendPhotoPromptTweak(basePrompt, tweak);
+      const gen = ++photoRenderGen;
+      write('photoRendering', true);
+      try {
+        const uploadB64 =
+          photo3dUploadBase64 || (photo3dBlob ? await blobToMaxEdgeBase64(photo3dBlob, 1600) : '');
+        if (!uploadB64) throw new Error('Could not encode captured photo');
+        let result = null;
+        if (cap.provider === 'gemini') {
+          const cfg = getDirectConfig();
+          result = await callDirectGeminiPhotoreal(cfg, uploadB64, fullPrompt);
+        } else if (cap.provider === 'openai') {
+          const cfg = getDirectConfig();
+          result = await callDirectOpenAiPhotoreal(cfg, uploadB64, fullPrompt);
+        } else if (cap.provider === 'bridge') {
+          const base = normalizeBaseUrl(read('bridgeUrl', ''));
+          const res = await fetch(apiUrl(base, '/project/photoreal'), {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+              imageBase64: uploadB64,
+              mimeType: 'image/png',
+              prompt: basePrompt,
+              tweak,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data || !data.imageBase64) {
+            throw new Error((data && data.error) || 'Bridge HTTP ' + res.status);
+          }
+          result = {
+            blob: base64ToBlob(String(data.imageBase64), String(data.mimeType || 'image/png')),
+          };
+        } else {
+          throw new Error('Unsupported photoreal provider');
+        }
+        if (gen !== photoRenderGen) return;
+        const realBlob = result && result.blob;
+        if (!realBlob) throw new Error('Image model returned no image');
+        const nextUrl = URL.createObjectURL(realBlob);
+        if (photoRealObjectUrl) {
+          try {
+            URL.revokeObjectURL(photoRealObjectUrl);
+          } catch {
+            // Ignore.
+          }
+        }
+        photoRealBlob = realBlob;
+        photoRealObjectUrl = nextUrl;
+        batch(() => {
+          write('photoRealDataUrl', nextUrl);
+          write('photoViewMode', 'split');
+          write('photoSplitPct', 50);
+          write('photoRendering', false);
+        });
+        showToast('Photoreal render ready');
+      } catch (err) {
+        if (gen !== photoRenderGen) return;
+        write('photoRendering', false);
+        showToast('Photoreal render failed: ' + (err && err.message ? err.message : String(err)));
+      }
+    },
+  },
+
+  'studio.savePhoto': {
+    run: async ({args}) => {
+      const requested = String((args && args.variant) || '3d').toLowerCase();
+      const useReal = requested === 'photoreal' && Boolean(photoRealBlob);
+      const blob = useReal ? photoRealBlob : photo3dBlob;
+      if (!blob) {
+        showToast('No photo to save');
+        return;
+      }
+      const pngBlob = await ensurePngBlob(blob);
+      const filename = formatPhotoFilename(read('title', 'scene'), useReal ? 'photoreal' : '3d');
+      triggerBlobDownload(URL.createObjectURL(pngBlob), filename, true);
+      showToast('Saved ' + filename);
+    },
+  },
+
+  'studio.sharePhoto': {
+    run: async ({args}) => {
+      const requested = String((args && args.variant) || '3d').toLowerCase();
+      const useReal = requested === 'photoreal' && Boolean(photoRealBlob);
+      const blob = useReal ? photoRealBlob : photo3dBlob;
+      if (!blob) {
+        showToast('No photo to share');
+        return;
+      }
+      const pngBlob = await ensurePngBlob(blob);
+      const filename = formatPhotoFilename(read('title', 'scene'), useReal ? 'photoreal' : '3d');
+      const canShare = Boolean(read('photoCanNativeShare', false));
+      if (canShare && typeof navigator.share === 'function' && typeof File === 'function') {
+        try {
+          const file = new File([pngBlob], filename, {type: 'image/png'});
+          await navigator.share({
+            files: [file],
+            title: String(read('title', 'Three-Live Studio') || 'Three-Live Studio'),
+          });
+          return;
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+        }
+      }
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.write === 'function' && typeof ClipboardItem === 'function') {
+          await navigator.clipboard.write([new ClipboardItem({'image/png': pngBlob})]);
+          showToast('Copied PNG to clipboard');
+          return;
+        }
+      } catch {
+        // Fall through to download fallback.
+      }
+      triggerBlobDownload(URL.createObjectURL(pngBlob), filename, true);
+      showToast('Clipboard unavailable — saved ' + filename);
+    },
+  },
+
+  'studio.copyPhotoPrompt': {
+    run: async ({args}) => {
+      const basePrompt = String((args && args.prompt !== undefined ? args.prompt : read('photoScenePrompt', '')) || '').trim();
+      const tweak = String((args && args.tweak !== undefined ? args.tweak : read('photoTweak', '')) || '').trim();
+      const combined = appendPhotoPromptTweak(basePrompt, tweak);
+      if (!combined) {
+        showToast('No scene prompt to copy');
+        return;
+      }
+      try {
+        await writeClipboardText(combined);
+        showToast('Copied scene prompt');
+      } catch {
+        showToast('Could not write to clipboard');
+      }
+    },
+  },
+
+  'studio.openPhotoAiSettings': {
+    run: () => {
+      batch(() => {
+        write('photoOpen', false);
+        write('backendMode', 'direct');
+        write('backendModalOpen', true);
+      });
+      updateBackendStatus();
+    },
+  },
 } satisfies HostFunctions;
+
+function formatPhotoTime12h(hour) {
+  const clamped = Math.max(0, Math.min(24, Number(hour) || 0));
+  const totalMin = Math.round(clamped * 60) % (24 * 60);
+  const h24 = Math.floor(totalMin / 60);
+  const min = totalMin % 60;
+  const suffix = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return h12 + ':' + String(min).padStart(2, '0') + ' ' + suffix;
+}
+
+function formatPhotoSolarDate(dateStr) {
+  const m = String(dateStr || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return String(dateStr || '').trim();
+  const mon = Number(m[2]);
+  const day = Number(m[3]);
+  if (mon < 1 || mon > 12 || day < 1 || day > 31) return String(dateStr || '').trim();
+  return PHOTO_MONTHS[mon - 1] + ' ' + day;
+}
+
+function computePhotoSolarPos(lat, lon, tz, dateStr, timeOfDay) {
+  const latitude = Number.isFinite(Number(lat)) ? Number(lat) : 37.8;
+  const longitude = Number.isFinite(Number(lon)) ? Number(lon) : 0;
+  const tzH = Number.isFinite(Number(tz)) ? Number(tz) : 0;
+  const hour = Number.isFinite(Number(timeOfDay)) ? Number(timeOfDay) : 12;
+  let dayOfYear = 172;
+  const m = String(dateStr || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) {
+    const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+    const start = new Date(Date.UTC(Number(m[1]), 0, 0));
+    dayOfYear = Math.max(1, Math.min(366, Math.round((dt.getTime() - start.getTime()) / 86400000)));
+  }
+  const deg2rad = Math.PI / 180;
+  const rad2deg = 180 / Math.PI;
+  const gamma = (2 * Math.PI * (dayOfYear - 1)) / 365;
+  const eqTimeMin =
+    229.18 *
+    (0.000075 +
+      0.001868 * Math.cos(gamma) -
+      0.032077 * Math.sin(gamma) -
+      0.014615 * Math.cos(2 * gamma) -
+      0.040849 * Math.sin(2 * gamma));
+  const decl =
+    0.006918 -
+    0.399912 * Math.cos(gamma) +
+    0.070257 * Math.sin(gamma) -
+    0.006758 * Math.cos(2 * gamma) +
+    0.000907 * Math.sin(2 * gamma) -
+    0.002697 * Math.cos(3 * gamma) +
+    0.00148 * Math.sin(3 * gamma);
+  const trueSolarMin = hour * 60 + eqTimeMin + 4 * longitude - 60 * tzH;
+  const haDeg = trueSolarMin / 4 - 180;
+  const ha = haDeg * deg2rad;
+  const latRad = latitude * deg2rad;
+  const sinEl = Math.max(-1, Math.min(1, Math.sin(latRad) * Math.sin(decl) + Math.cos(latRad) * Math.cos(decl) * Math.cos(ha)));
+  const elRad = Math.asin(sinEl);
+  const elevationDeg = elRad * rad2deg;
+  const cosEl = Math.max(1e-6, Math.cos(elRad));
+  const cosAz = (Math.sin(decl) - Math.sin(latRad) * sinEl) / (Math.max(1e-6, Math.cos(latRad)) * cosEl);
+  const azBase = Math.acos(Math.max(-1, Math.min(1, cosAz))) * rad2deg;
+  const azimuthDeg = haDeg > 0 ? (360 - azBase) % 360 : azBase % 360;
+  const compass = PHOTO_COMPASS_8[Math.round(azimuthDeg / 45) % 8];
+  return {elevationDeg, azimuthDeg, compass};
+}
+
+function formatPhotoSolarCue(ctx) {
+  const cleanMood = String(ctx.mood || '').trim();
+  if (!ctx.hasSolar) {
+    if (cleanMood) return cleanMood + ' lighting with natural physically-based shadows and reflections';
+    return 'natural architectural/studio daylight with realistic soft shadows and physically-based material reflections';
+  }
+  const dateLabel = formatPhotoSolarDate(ctx.solarDate);
+  const timeLabel = formatPhotoTime12h(ctx.timeOfDay);
+  const pos = computePhotoSolarPos(ctx.solarLatitude, ctx.solarLongitude, ctx.solarTz, ctx.solarDate, ctx.timeOfDay);
+  const prefix = dateLabel ? dateLabel + ', ' + timeLabel : timeLabel;
+  let skyPart;
+  if (pos.elevationDeg > 1) {
+    skyPart = 'sun ' + Math.round(pos.elevationDeg) + '° ' + pos.compass;
+  } else if (pos.elevationDeg >= -6) {
+    skyPart = (Number(ctx.timeOfDay) < 12 ? 'dawn' : 'dusk') + ' civil twilight with warm interior/exterior fixtures';
+  } else {
+    skyPart = 'night sky with warm illuminated interior/exterior fixtures';
+  }
+  return cleanMood ? prefix + ', ' + skyPart + ', mood: ' + cleanMood : prefix + ', ' + skyPart;
+}
+
+function humanizePhotoCue(raw) {
+  const s = String(raw || '').trim();
+  if (!s || s.startsWith('__') || /^Batch_/i.test(s)) return '';
+  if (PHOTO_NOISE_NAME_RE.test(s)) return '';
+  const cleaned = s
+    .replace(/(?:[_\s#-]+)?\d+$/g, '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (!cleaned || cleaned.length < 2 || PHOTO_NOISE_NAME_RE.test(cleaned)) return '';
+  return cleaned;
+}
+
+function dedupePhotoSceneCues(rawNames, maxCount) {
+  const cap = Math.max(1, Math.min(25, Number(maxCount) || 20));
+  const out = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(rawNames) ? rawNames : []) {
+    if (out.length >= cap) break;
+    const h = humanizePhotoCue(raw);
+    if (!h || seen.has(h)) continue;
+    seen.add(h);
+    out.push(h);
+  }
+  return out;
+}
+
+function formatPhotoCameraCue(fovDeg, navigation, bookmarkName) {
+  const nav = String(navigation || 'orbit').trim().toLowerCase();
+  const isWalk = nav === 'walkthrough' || nav === 'fly';
+  const rawFov = Number(fovDeg);
+  const fov = Number.isFinite(rawFov) && rawFov >= 10 && rawFov <= 130 ? rawFov : isWalk ? 70 : 30;
+  let lens;
+  if (fov <= 45) {
+    const mm = Math.round(24 / (2 * Math.tan((fov * Math.PI) / 360)));
+    lens = '~' + mm + 'mm architectural';
+  } else if (fov >= 60) {
+    const mm = Math.max(16, Math.min(28, Math.round(36 / (2 * Math.tan((fov * Math.PI) / 360)))));
+    lens = '~' + mm + 'mm wide interior';
+  } else {
+    const mm = Math.round(24 / (2 * Math.tan((fov * Math.PI) / 360)));
+    lens = '~' + mm + 'mm standard';
+  }
+  const viewMode = isWalk ? 'eye-level walkthrough' : 'orbit overview';
+  const bm = String(bookmarkName || '').trim();
+  const base = viewMode + ', ' + Math.round(fov) + '° FOV (' + lens + ')';
+  return bm ? base + ', active view: "' + bm + '"' : base;
+}
+
+function buildPhotoScenePrompt(ctx) {
+  const lines = [PHOTOREAL_GEOMETRY_LOCK, ''];
+  const title = String(ctx.title || '').trim();
+  const subtitle = String(ctx.subtitle || '').trim();
+  if (title && title.toLowerCase() !== 'three-live studio') {
+    lines.push('Subject: ' + (subtitle ? title + ' (' + subtitle + ')' : title) + '.');
+  }
+  lines.push('Camera: ' + formatPhotoCameraCue(ctx.fovDeg, ctx.navigation, ctx.bookmarkName) + '.');
+  lines.push('Lighting: ' + formatPhotoSolarCue(ctx) + '.');
+  const cues = dedupePhotoSceneCues(ctx.visibleNames, 20);
+  if (cues.length > 0) {
+    lines.push('Visible elements & materials: ' + cues.join(', ') + '.');
+  }
+  lines.push(
+    'Keep window glazing, mullions, trims, proportions, and sightlines strictly faithful to the source render ' +
+      'while upgrading surface micro-texture, global illumination, soft contact shadows, glass reflections, and foliage realism.',
+  );
+  return lines.join('\n');
+}
+
+function appendPhotoPromptTweak(basePrompt, tweak) {
+  const base = String(basePrompt || '').trim();
+  const cleanTweak = String(tweak || '').trim();
+  if (!cleanTweak) return base;
+  return base ? base + '\n\nUSER TWEAKS:\n' + cleanTweak : 'USER TWEAKS:\n' + cleanTweak;
+}
+
+function formatPhotoFilename(sceneTitle, variant) {
+  const slug = slugifyFilename(sceneTitle, 'scene');
+  const now = new Date();
+  const stamp =
+    now.getFullYear() +
+    String(now.getMonth() + 1).padStart(2, '0') +
+    String(now.getDate()).padStart(2, '0') +
+    '_' +
+    String(now.getHours()).padStart(2, '0') +
+    String(now.getMinutes()).padStart(2, '0');
+  const suffix = String(variant || '').toLowerCase() === 'photoreal' ? '_photoreal' : '';
+  return slug + '_' + stamp + suffix + '.png';
+}
+
+function multiplyMat4(a, b) {
+  const out = new Float64Array(16);
+  for (let col = 0; col < 4; col++) {
+    const c = col * 4;
+    const b0 = b[c];
+    const b1 = b[c + 1];
+    const b2 = b[c + 2];
+    const b3 = b[c + 3];
+    out[c] = a[0] * b0 + a[4] * b1 + a[8] * b2 + a[12] * b3;
+    out[c + 1] = a[1] * b0 + a[5] * b1 + a[9] * b2 + a[13] * b3;
+    out[c + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3;
+    out[c + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3;
+  }
+  return out;
+}
+
+function harvestVisibleSceneCues(tl) {
+  let fovDeg;
+  const frustumNames = [];
+  const fallbackNames = [];
+  try {
+    const viewer = tl && tl.viewer;
+    const cam = viewer && viewer.camera;
+    if (cam && Number.isFinite(Number(cam.fov)) && Number(cam.fov) > 0) {
+      fovDeg = Number(cam.fov);
+    }
+    const scene = viewer && viewer.scene;
+    let projScreen = null;
+    let camPos = null;
+    if (cam && cam.projectionMatrix && cam.projectionMatrix.elements && cam.matrixWorldInverse && cam.matrixWorldInverse.elements) {
+      projScreen = multiplyMat4(cam.projectionMatrix.elements, cam.matrixWorldInverse.elements);
+      if (cam.matrixWorld && cam.matrixWorld.elements) {
+        const ce = cam.matrixWorld.elements;
+        camPos = [ce[12], ce[13], ce[14]];
+      }
+    }
+    if (scene && typeof scene.traverse === 'function') {
+      scene.traverse((obj) => {
+        if (!obj || !obj.isMesh) return;
+        let cur = obj;
+        while (cur) {
+          if (cur.visible === false) return;
+          cur = cur.parent;
+        }
+        const localNames = [];
+        if (obj.name) localNames.push(obj.name);
+        if (obj.parent && obj.parent.name) localNames.push(obj.parent.name);
+        const mats = Array.isArray(obj.material) ? obj.material : obj.material ? [obj.material] : [];
+        for (const m of mats) {
+          if (m && m.name) localNames.push(m.name);
+        }
+        if (localNames.length === 0) return;
+        for (const n of localNames) fallbackNames.push(n);
+        if (!projScreen || !obj.matrixWorld || !obj.matrixWorld.elements) {
+          for (const n of localNames) frustumNames.push(n);
+          return;
+        }
+        const me = obj.matrixWorld.elements;
+        let wx = me[12];
+        let wy = me[13];
+        let wz = me[14];
+        let rad = 0;
+        const geom = obj.geometry;
+        if (geom) {
+          if (!geom.boundingSphere && typeof geom.computeBoundingSphere === 'function') {
+            try {
+              geom.computeBoundingSphere();
+            } catch {
+              // Ignore.
+            }
+          }
+          if (geom.boundingSphere && geom.boundingSphere.center) {
+            const c = geom.boundingSphere.center;
+            wx = me[0] * c.x + me[4] * c.y + me[8] * c.z + me[12];
+            wy = me[1] * c.x + me[5] * c.y + me[9] * c.z + me[13];
+            wz = me[2] * c.x + me[6] * c.y + me[10] * c.z + me[14];
+            const sx = Math.hypot(me[0], me[1], me[2]);
+            const sy = Math.hypot(me[4], me[5], me[6]);
+            const sz = Math.hypot(me[8], me[9], me[10]);
+            rad = (Number(geom.boundingSphere.radius) || 0) * Math.max(sx, sy, sz, 1);
+          }
+        }
+        if (camPos && rad > 0) {
+          const dist = Math.hypot(wx - camPos[0], wy - camPos[1], wz - camPos[2]);
+          if (dist <= rad * 1.15) {
+            for (const n of localNames) frustumNames.push(n);
+            return;
+          }
+        }
+        const cx = projScreen[0] * wx + projScreen[4] * wy + projScreen[8] * wz + projScreen[12];
+        const cy = projScreen[1] * wx + projScreen[5] * wy + projScreen[9] * wz + projScreen[13];
+        const cz = projScreen[2] * wx + projScreen[6] * wy + projScreen[10] * wz + projScreen[14];
+        const cw = projScreen[3] * wx + projScreen[7] * wy + projScreen[11] * wz + projScreen[15];
+        if (cw > 1e-4) {
+          const rNdc = Math.min(2.0, (rad * 1.4) / cw);
+          const nx = cx / cw;
+          const ny = cy / cw;
+          const nz = cz / cw;
+          if (
+            nx >= -1.15 - rNdc &&
+            nx <= 1.15 + rNdc &&
+            ny >= -1.15 - rNdc &&
+            ny <= 1.15 + rNdc &&
+            nz >= -1.15 - rNdc &&
+            nz <= 1.15 + rNdc
+          ) {
+            for (const n of localNames) frustumNames.push(n);
+          }
+        }
+      });
+    }
+  } catch {
+    // Fall back gracefully.
+  }
+  const layers = Array.isArray(read('layerNames', [])) ? read('layerNames', []) : [];
+  const raw = frustumNames.length > 0 ? frustumNames : fallbackNames.concat(layers);
+  return {fovDeg, names: dedupePhotoSceneCues(raw, 20)};
+}
+
+function loadBlobAsImage(blob) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Could not decode image'));
+    };
+    img.src = url;
+  });
+}
+
+async function blobToMaxEdgeBase64(blob, maxEdge) {
+  const img = await loadBlobAsImage(blob);
+  const w = img.naturalWidth || img.width || 1;
+  const h = img.naturalHeight || img.height || 1;
+  const scale = Math.min(1, maxEdge / Math.max(w, h));
+  const outW = Math.max(1, Math.round(w * scale));
+  const outH = Math.max(1, Math.round(h * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas 2D unavailable');
+  ctx.drawImage(img, 0, 0, outW, outH);
+  const dataUrl = canvas.toDataURL('image/png');
+  const comma = dataUrl.indexOf(',');
+  return comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+}
+
+async function ensurePngBlob(blob) {
+  if (blob && blob.type === 'image/png') return blob;
+  const img = await loadBlobAsImage(blob);
+  const canvas = document.createElement('canvas');
+  canvas.width = img.naturalWidth || img.width || 1;
+  canvas.height = img.naturalHeight || img.height || 1;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return blob;
+  ctx.drawImage(img, 0, 0);
+  const png = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+  return png || blob;
+}
+
+function base64ToBlob(b64, mimeType) {
+  const clean = String(b64 || '').replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+  const bin = atob(clean);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], {type: mimeType || 'image/png'});
+}
+
+async function applyCapturedPhotoBlob(blob, gen, fovDegOverride, visibleNames) {
+  const img = await loadBlobAsImage(blob);
+  if (gen !== photoCaptureGen) return;
+  const width = img.naturalWidth || img.width || 0;
+  const height = img.naturalHeight || img.height || 0;
+  const uploadB64 = await blobToMaxEdgeBase64(blob, 1600);
+  if (gen !== photoCaptureGen) return;
+  let canShare = false;
+  try {
+    if (typeof navigator.canShare === 'function' && typeof File === 'function') {
+      canShare = Boolean(navigator.canShare({files: [new File([blob], 'photo.png', {type: 'image/png'})]}));
+    }
+  } catch {
+    canShare = false;
+  }
+  const nav = String(read('navigation', 'orbit') || 'orbit');
+  const rawFieldFov = parseFloat(String(read('fieldOfView', '') || ''));
+  const resolvedFov =
+    Number.isFinite(Number(fovDegOverride)) && Number(fovDegOverride) > 0
+      ? Number(fovDegOverride)
+      : nav === 'walkthrough'
+        ? Number(read('walkFov', 70)) || 70
+        : Number.isFinite(rawFieldFov) && rawFieldFov > 0
+          ? rawFieldFov
+          : 30;
+  const scenePrompt = buildPhotoScenePrompt({
+    title: read('title', ''),
+    subtitle: read('subtitle', ''),
+    fovDeg: resolvedFov,
+    navigation: nav,
+    bookmarkName: read('activeBookmark', ''),
+    hasSolar: Boolean(read('hasSolar', false)),
+    solarDate: read('solarDate', ''),
+    timeOfDay: Number(read('timeOfDay', DEFAULT_TIME_OF_DAY)),
+    solarLatitude: Number(read('solarLatitude', 37.8)),
+    solarLongitude: Number(read('solarLongitude', -122.25)),
+    solarTz: Number(read('solarTz', localTzOffsetHours())),
+    mood: (lastViewerConfig && lastViewerConfig.mood) || '',
+    visibleNames,
+  });
+  const nextUrl = URL.createObjectURL(blob);
+  if (photo3dObjectUrl) {
+    try {
+      URL.revokeObjectURL(photo3dObjectUrl);
+    } catch {
+      // Ignore.
+    }
+  }
+  photo3dBlob = blob;
+  photo3dObjectUrl = nextUrl;
+  photo3dUploadBase64 = uploadB64;
+  batch(() => {
+    write('photo3dDataUrl', nextUrl);
+    write('photoWidth', width);
+    write('photoHeight', height);
+    write('photoScenePrompt', scenePrompt);
+    write('photoCanNativeShare', canShare);
+    write('photoBusy', false);
+  });
+}
+
+function resolveGeminiImageEndpoint(cfg) {
+  const model = String(cfg.imageModel || DEFAULT_IMAGE_MODELS.gemini).trim();
+  const custom = String(read('directEndpoint', '') || '').trim();
+  if (custom && /:generateContent(?:\?|$)/i.test(custom)) return custom;
+  if (custom) {
+    try {
+      const u = new URL(custom);
+      return u.origin + '/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
+    } catch {
+      // Fall through.
+    }
+  }
+  return 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
+}
+
+function resolveOpenAiImageEditEndpoint() {
+  const custom = String(read('directEndpoint', '') || '').trim();
+  if (custom && /\/images\/edits(?:\?|$)/i.test(custom)) return custom;
+  if (custom) {
+    try {
+      const u = new URL(custom);
+      return u.origin + '/v1/images/edits';
+    } catch {
+      // Fall through.
+    }
+  }
+  return 'https://api.openai.com/v1/images/edits';
+}
+
+async function callDirectGeminiPhotoreal(cfg, uploadB64, fullPrompt) {
+  if (!cfg.apiKey) throw new Error('Gemini API key required');
+  const url = resolveGeminiImageEndpoint(cfg);
+  if (!isAllowedDirectEndpoint(url)) throw new Error('Endpoint must be https:// or http://localhost');
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': cfg.apiKey,
+    },
+    body: JSON.stringify({
+      contents: [
+        {
+          parts: [
+            {text: fullPrompt},
+            {inlineData: {mimeType: 'image/png', data: uploadB64}},
+          ],
+        },
+      ],
+      generationConfig: {
+        responseModalities: ['IMAGE', 'TEXT'],
+      },
+    }),
+  });
+  const raw = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    // Handled below.
+  }
+  if (!res.ok) {
+    const msg = (json && json.error && json.error.message) || raw.slice(0, 240) || 'HTTP ' + res.status;
+    throw new Error('Gemini HTTP ' + res.status + ': ' + msg);
+  }
+  const candidates = Array.isArray(json && json.candidates) ? json.candidates : [];
+  for (const cand of candidates) {
+    const parts = Array.isArray(cand && cand.content && cand.content.parts) ? cand.content.parts : [];
+    for (const part of parts) {
+      const inline = part && (part.inlineData || part.inline_data);
+      if (inline && typeof inline.data === 'string' && inline.data.length > 0) {
+        return {
+          blob: base64ToBlob(inline.data, String(inline.mimeType || inline.mime_type || 'image/png')),
+        };
+      }
+    }
+  }
+  throw new Error('Gemini returned no image data');
+}
+
+async function callDirectOpenAiPhotoreal(cfg, uploadB64, fullPrompt) {
+  if (!cfg.apiKey) throw new Error('OpenAI API key required');
+  const url = resolveOpenAiImageEditEndpoint();
+  if (!isAllowedDirectEndpoint(url)) throw new Error('Endpoint must be https:// or http://localhost');
+  const model = String(cfg.imageModel || DEFAULT_IMAGE_MODELS.openai).trim();
+  const form = new FormData();
+  form.append('model', model);
+  form.append('prompt', fullPrompt);
+  const uploadBlob = base64ToBlob(uploadB64, 'image/png');
+  form.append('image', new File([uploadBlob], 'scene.png', {type: 'image/png'}));
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + cfg.apiKey,
+    },
+    body: form,
+  });
+  const raw = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    // Handled below.
+  }
+  if (!res.ok) {
+    const msg = (json && json.error && json.error.message) || raw.slice(0, 240) || 'HTTP ' + res.status;
+    throw new Error('OpenAI HTTP ' + res.status + ': ' + msg);
+  }
+  const item = Array.isArray(json && json.data) ? json.data[0] : null;
+  if (item && typeof item.b64_json === 'string' && item.b64_json.length > 0) {
+    return {blob: base64ToBlob(item.b64_json, 'image/png')};
+  }
+  if (item && typeof item.url === 'string' && item.url.length > 0) {
+    const imgRes = await fetch(item.url);
+    if (!imgRes.ok) throw new Error('Failed to fetch OpenAI output image: HTTP ' + imgRes.status);
+    return {blob: await imgRes.blob()};
+  }
+  throw new Error('OpenAI returned no image data');
+}

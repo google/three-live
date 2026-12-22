@@ -351,6 +351,21 @@ if [ "$PLATFORM" = "android" ] || [ "$PLATFORM" = "ios" ]; then
     echo "Done: $NATIVE_OUT_DIR/apps/studio/android"
     echo "Next: assemble with 'cd $AETHERUX_DIR && AETHER_ANDROID_APP_DIR=$NATIVE_OUT_DIR/apps/studio/android/app ./gradlew :app:assembleDebug' (after building //client/core/android:aether_client_core_shared with --config=android_arm64), then run 'adb reverse tcp:4310 tcp:4310' for local bridge access."
   else
+    IOS_PLIST="$NATIVE_OUT_DIR/apps/studio/ios/Info.plist"
+    if [ -f "$IOS_PLIST" ]; then
+      python3 - "$IOS_PLIST" <<'PYEOF'
+import plistlib, sys
+p = sys.argv[1]
+with open(p, 'rb') as f:
+    data = plistlib.load(f)
+data.setdefault(
+    'NSPhotoLibraryAddUsageDescription',
+    'Three-Live Studio saves rendered 3D and photoreal PNG photos to your Photos library.',
+)
+with open(p, 'wb') as f:
+    plistlib.dump(data, f)
+PYEOF
+    fi
     echo "Done: $NATIVE_OUT_DIR/apps/studio/ios"
     echo "Next (on macOS): build via 'xcodebuild -project AetherApp.xcodeproj -scheme AetherApp -configuration Debug -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO build'."
   fi

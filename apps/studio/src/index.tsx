@@ -195,7 +195,28 @@ export default function StudioApp() {
   const [directProvider, setDirectProvider] = useState('gemini');
   const [directEndpoint, setDirectEndpoint] = useState('');
   const [directModel, setDirectModel] = useState('gemini-2.5-flash');
+  const [directImageModel, setDirectImageModel] = useState('');
   const [directApiKey, setDirectApiKey] = useState('');
+
+  // Photo Preview Dialog & AI Photoreal Render state
+  const [photoOpen, setPhotoOpen] = useState(false);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoRendering, setPhotoRendering] = useState(false);
+  const [photoViewMode, setPhotoViewMode] = useState('3d');
+  const [photoSplitPct, setPhotoSplitPct] = useState(50);
+  const [photo3dDataUrl, setPhoto3dDataUrl] = useState('');
+  const [photoRealDataUrl, setPhotoRealDataUrl] = useState('');
+  const [photoWidth, setPhotoWidth] = useState(0);
+  const [photoHeight, setPhotoHeight] = useState(0);
+  const [photoScenePrompt, setPhotoScenePrompt] = useState('');
+  const [photoTweak, setPhotoTweak] = useState('');
+  const [photoContextOpen, setPhotoContextOpen] = useState(false);
+  const [photoCanPhotoreal, setPhotoCanPhotoreal] = useState(false);
+  const [photoAiState, setPhotoAiState] = useState('offline');
+  const [photoCapabilityReason, setPhotoCapabilityReason] = useState('');
+  const [photoCanNativeShare, setPhotoCanNativeShare] = useState(false);
+  const [photoCaptureOptions, setPhotoCaptureOptions] = useState('{"scale":2,"maxDimension":2048}');
+  const [photoCaptureRevision, setPhotoCaptureRevision] = useState(0);
 
   // Editing, selection, progress & versions
   const [selections, setSelections] = useState([]);
@@ -241,6 +262,14 @@ export default function StudioApp() {
       ? activeVersionId
       : '';
   const historyCountLabel = versions.length === 1 ? '1 version' : versions.length + ' versions';
+  const photoHasReal = Boolean(photoRealDataUrl);
+  const photoActiveVariant = photoHasReal && photoViewMode !== '3d' ? 'photoreal' : '3d';
+  const photoDimsLabel = photoWidth > 0 && photoHeight > 0 ? photoWidth + ' × ' + photoHeight + ' · PNG' : '2× PNG';
+  const photoStageWidthNum = isWide ? 640 : 320;
+  const photoAspect = photoWidth > 0 && photoHeight > 0 ? Math.max(0.6, Math.min(2.4, photoWidth / photoHeight)) : 16 / 10;
+  const photoStageHeightNum = Math.max(180, Math.min(isWide ? 420 : 280, Math.round(photoStageWidthNum / photoAspect)));
+  const photoStageW = photoStageWidthNum + 'px';
+  const photoStageH = photoStageHeightNum + 'px';
 
   const renderDrawer = (isMobile) => (
     <VStack style={{flex: 1, minHeight: 0, width: '100%', boxSizing: 'border-box'}}>
@@ -957,6 +986,12 @@ export default function StudioApp() {
                     onClick={() => Aether.host('studio.shareLink')}>
                     Share link
                   </Button>
+                  <Button
+                    className="studio-btn"
+                    style={CHIP_BTN_BASE}
+                    onClick={() => Aether.host('studio.capturePhoto')}>
+                    Photo
+                  </Button>
                 </HStack>
               )}
               {exportsList.length > 0 && (
@@ -1233,6 +1268,8 @@ export default function StudioApp() {
         solarTz={solarTz}
         editPayload={editPayload}
         editRevision={editRevision}
+        photoCaptureOptions={photoCaptureOptions}
+        photoCaptureRevision={photoCaptureRevision}
         onSceneLoaded={(e) =>
           Aether.host('studio.onSceneLoaded', {
             hasWalkable: e.hasWalkable,
@@ -1267,6 +1304,17 @@ export default function StudioApp() {
             reclaimedBytes: e.reclaimedBytes,
             error: e.error,
             warningsJson: e.warningsJson,
+          })
+        }
+        onPhotoCaptured={(e) =>
+          Aether.host('studio.onPhotoCaptured', {
+            revision: e.revision,
+            filePath: e.filePath,
+            width: e.width,
+            height: e.height,
+            fovDeg: e.fovDeg,
+            visibleNamesJson: e.visibleNamesJson,
+            error: e.error,
           })
         }
       />
@@ -1641,6 +1689,14 @@ export default function StudioApp() {
             onClick={() => Aether.host('studio.resetCamera')}>
             Reset
           </Button>
+          {hasModel && (
+            <Button
+              className="studio-btn"
+              style={photoOpen ? PILL_BTN_ACTIVE : PILL_BTN_BASE}
+              onClick={() => Aether.host('studio.capturePhoto')}>
+              Photo
+            </Button>
+          )}
           <Button
             className="studio-btn"
             style={drawerOpen ? PILL_BTN_ACTIVE : PILL_BTN_BASE}
@@ -1933,6 +1989,18 @@ export default function StudioApp() {
                   value={directModel}
                   onChange={(e) => setDirectModel(e.target.value)}
                 />
+                {(directProvider === 'gemini' || directProvider === 'openai') && (
+                  <Input
+                    className="studio-input"
+                    placeholder={
+                      directProvider === 'gemini'
+                        ? 'Image model (default: gemini-2.5-flash-image)'
+                        : 'Image model (default: gpt-image-1)'
+                    }
+                    value={directImageModel}
+                    onChange={(e) => setDirectImageModel(e.target.value)}
+                  />
+                )}
                 <Input
                   className="studio-input"
                   type="password"
@@ -1968,6 +2036,487 @@ export default function StudioApp() {
                 Offline mode requires no server or API key. Drop any .glb or .js to inspect locally, click meshes to build a target list, and use Copy Prompt to paste exact node names, hit coordinates, and camera pose into any coding agent.
               </Text>
             )}
+          </VStack>
+        </Dialog>
+      )}
+
+      {/* Photo Preview & AI Photoreal Render Dialog */}
+      {photoOpen && (
+        <Dialog open={photoOpen} onClose={() => setPhotoOpen(false)}>
+          <VStack
+            className="studio-glass studio-scroll"
+            style={{
+              width: isWide ? '700px' : '94vw',
+              maxWidth: '94vw',
+              maxHeight: '92vh',
+              borderRadius: '16px',
+              padding: '16px',
+              gap: '12px',
+              color: '#f1f5f9',
+              boxSizing: 'border-box',
+            }}>
+            {/* Dialog Header */}
+            <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%', gap: '8px'}}>
+              <HStack style={{gap: '8px', alignItems: 'center', flexWrap: 'wrap'}}>
+                <Text style={{fontSize: '16px', fontWeight: '600', color: '#f8fafc'}}>
+                  Photo Preview
+                </Text>
+                <Text style={{fontSize: '11px', color: '#94a3b8'}}>
+                  {photoDimsLabel}
+                </Text>
+              </HStack>
+              <HStack style={{gap: '6px', alignItems: 'center'}}>
+                {photoHasReal && (
+                  <HStack
+                    style={{
+                      gap: '2px',
+                      padding: '2px',
+                      borderRadius: '999px',
+                      backgroundColor: 'rgba(255, 255, 255, 0.06)',
+                      border: '1px solid rgba(255, 255, 255, 0.12)',
+                    }}>
+                    <Button
+                      className="studio-btn"
+                      style={photoViewMode === '3d' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                      onClick={() => setPhotoViewMode('3d')}>
+                      3D
+                    </Button>
+                    <Button
+                      className="studio-btn"
+                      style={photoViewMode === 'split' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                      onClick={() => setPhotoViewMode('split')}>
+                      Split
+                    </Button>
+                    <Button
+                      className="studio-btn"
+                      style={photoViewMode === 'photoreal' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                      onClick={() => setPhotoViewMode('photoreal')}>
+                      Photoreal
+                    </Button>
+                  </HStack>
+                )}
+                <Button
+                  className="studio-btn"
+                  aria-label="Close photo preview"
+                  style={CHIP_BTN_BASE}
+                  onClick={() => setPhotoOpen(false)}>
+                  ×
+                </Button>
+              </HStack>
+            </HStack>
+
+            {/* Preview / Comparison Stage */}
+            <Box
+              style={{
+                position: 'relative',
+                width: '100%',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: 'rgba(6, 9, 15, 0.72)',
+                border: '1px solid rgba(255, 255, 255, 0.1)',
+                borderRadius: '12px',
+                padding: '6px',
+                boxSizing: 'border-box',
+                overflow: 'hidden',
+              }}>
+              {photoBusy ? (
+                <Box
+                  style={{
+                    width: photoStageW,
+                    maxWidth: '100%',
+                    height: photoStageH,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}>
+                  <Text style={{fontSize: '13px', color: '#94a3b8'}}>
+                    Capturing 2× HUD-free photo...
+                  </Text>
+                </Box>
+              ) : photoHasReal && photoViewMode === 'split' ? (
+                <Box
+                  className="studio-photo-split"
+                  style={{
+                    position: 'relative',
+                    width: photoStageW,
+                    maxWidth: '100%',
+                    height: photoStageH,
+                    borderRadius: '8px',
+                    overflow: 'hidden',
+                  }}>
+                  <Image
+                    src={photoRealDataUrl}
+                    alt="AI photoreal render"
+                    objectFit="cover"
+                    style={{
+                      position: 'absolute',
+                      top: '0',
+                      left: '0',
+                      width: photoStageW,
+                      height: photoStageH,
+                    }}
+                  />
+                  <Box
+                    style={{
+                      position: 'absolute',
+                      top: '0',
+                      left: '0',
+                      width: photoSplitPct + '%',
+                      height: photoStageH,
+                      overflow: 'hidden',
+                    }}>
+                    <Image
+                      src={photo3dDataUrl}
+                      alt="3D viewport capture"
+                      objectFit="cover"
+                      style={{
+                        position: 'absolute',
+                        top: '0',
+                        left: '0',
+                        width: photoStageW,
+                        height: photoStageH,
+                      }}
+                    />
+                  </Box>
+                  <Box
+                    style={{
+                      position: 'absolute',
+                      top: '0',
+                      bottom: '0',
+                      left: photoSplitPct + '%',
+                      width: '2px',
+                      backgroundColor: 'rgba(255, 255, 255, 0.92)',
+                      boxShadow: '0 0 8px rgba(0, 0, 0, 0.65)',
+                      zIndex: 3,
+                    }}
+                  />
+                  <Box
+                    className="studio-split-handle"
+                    style={{
+                      position: 'absolute',
+                      top: '50%',
+                      left: photoSplitPct + '%',
+                      transform: 'translate(-50%, -50%)',
+                      width: '30px',
+                      height: '30px',
+                      borderRadius: '999px',
+                      backgroundColor: 'rgba(15, 23, 42, 0.88)',
+                      border: '1.5px solid rgba(255, 255, 255, 0.92)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      zIndex: 4,
+                    }}>
+                    <Text style={{fontSize: '11px', fontWeight: '700', color: '#f8fafc'}}>
+                      ◂▸
+                    </Text>
+                  </Box>
+                  <Box
+                    style={{
+                      position: 'absolute',
+                      top: '8px',
+                      left: '8px',
+                      padding: '2px 7px',
+                      borderRadius: '6px',
+                      backgroundColor: 'rgba(15, 23, 42, 0.72)',
+                      zIndex: 4,
+                    }}>
+                    <Text style={{fontSize: '11px', fontWeight: '600', color: '#e2e8f0'}}>3D</Text>
+                  </Box>
+                  <Box
+                    style={{
+                      position: 'absolute',
+                      top: '8px',
+                      right: '8px',
+                      padding: '2px 7px',
+                      borderRadius: '6px',
+                      backgroundColor: 'rgba(15, 23, 42, 0.72)',
+                      zIndex: 4,
+                    }}>
+                    <Text style={{fontSize: '11px', fontWeight: '600', color: '#7dd3fc'}}>Photoreal</Text>
+                  </Box>
+                  <Box
+                    className="studio-split-slider-wrap"
+                    style={{
+                      position: 'absolute',
+                      top: '0',
+                      left: '0',
+                      right: '0',
+                      bottom: '0',
+                      zIndex: 5,
+                      display: 'flex',
+                      alignItems: 'center',
+                    }}>
+                    <Slider
+                      className="studio-split-slider"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={photoSplitPct}
+                      aria-label="Before and after split comparison"
+                      onChange={(e) => setPhotoSplitPct(Number(e.target.value))}
+                    />
+                  </Box>
+                </Box>
+              ) : photoHasReal && photoViewMode === 'photoreal' ? (
+                <Image
+                  src={photoRealDataUrl}
+                  alt="AI photoreal render"
+                  objectFit="contain"
+                  style={{
+                    width: photoStageW,
+                    maxWidth: '100%',
+                    height: photoStageH,
+                    borderRadius: '8px',
+                  }}
+                />
+              ) : photo3dDataUrl ? (
+                <Image
+                  src={photo3dDataUrl}
+                  alt="3D viewport photo"
+                  objectFit="contain"
+                  style={{
+                    width: photoStageW,
+                    maxWidth: '100%',
+                    height: photoStageH,
+                    borderRadius: '8px',
+                  }}
+                />
+              ) : (
+                <Box
+                  style={{
+                    width: photoStageW,
+                    maxWidth: '100%',
+                    height: photoStageH,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}>
+                  <Text style={{fontSize: '13px', color: '#94a3b8'}}>
+                    No photo captured yet
+                  </Text>
+                </Box>
+              )}
+
+              {photoRendering && (
+                <Box
+                  className="studio-pill"
+                  style={{
+                    position: 'absolute',
+                    bottom: '14px',
+                    left: '50%',
+                    transform: 'translateX(-50%)',
+                    padding: '6px 14px',
+                    zIndex: 6,
+                  }}>
+                  <Text style={{fontSize: '12px', fontWeight: '600', color: '#7dd3fc'}}>
+                    Rendering photoreal...
+                  </Text>
+                </Box>
+              )}
+            </Box>
+
+            {/* AI Photoreal Controls — State A (Image-Capable) & State B (Text-Only) */}
+            {(photoAiState === 'ready' || photoAiState === 'text-only') && (
+              <VStack style={{gap: '8px', width: '100%'}}>
+                <Input
+                  className="studio-input"
+                  aria-label="Photoreal prompt tweaks"
+                  placeholder="Optional tweaks: warmer dusk glow, keep windows single-pane, light rain..."
+                  value={photoTweak}
+                  onChange={(e) => setPhotoTweak(e.target.value)}
+                />
+                <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%', gap: '8px', flexWrap: 'wrap'}}>
+                  <Button
+                    className="studio-btn"
+                    style={CHIP_BTN_BASE}
+                    onClick={() => setPhotoContextOpen((prev) => !prev)}>
+                    {photoContextOpen ? 'Scene context ▾' : 'Scene context ▸'}
+                  </Button>
+                  <HStack style={{gap: '6px', alignItems: 'center', flexWrap: 'wrap'}}>
+                    {photoCanPhotoreal ? (
+                      <>
+                        <Button
+                          className="studio-btn"
+                          style={CHIP_BTN_BASE}
+                          onClick={() =>
+                            Aether.host('studio.copyPhotoPrompt', {
+                              tweak: photoTweak,
+                              prompt: photoScenePrompt,
+                            })
+                          }>
+                          Copy Prompt
+                        </Button>
+                        <Button
+                          className="studio-btn"
+                          disabled={photoRendering || photoBusy || !photo3dDataUrl}
+                          style={{
+                            backgroundColor: photoRendering ? 'rgba(56, 189, 248, 0.4)' : '#38bdf8',
+                            color: '#0b1120',
+                            border: 'none',
+                            borderRadius: '10px',
+                            padding: '6px 14px',
+                            fontSize: '13px',
+                            fontWeight: '600',
+                          }}
+                          onClick={() =>
+                            Aether.host('studio.photorealRender', {
+                              tweak: photoTweak,
+                              prompt: photoScenePrompt,
+                            })
+                          }>
+                          {photoRendering ? 'Rendering...' : photoHasReal ? 'Regenerate' : 'Make Photoreal'}
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        <Button
+                          className="studio-btn"
+                          style={CHIP_BTN_BASE}
+                          onClick={() => Aether.host('studio.openPhotoAiSettings')}>
+                          Settings…
+                        </Button>
+                        <Button
+                          className="studio-btn"
+                          style={{
+                            backgroundColor: 'rgba(56, 189, 248, 0.22)',
+                            color: '#7dd3fc',
+                            border: '1px solid rgba(56, 189, 248, 0.5)',
+                            borderRadius: '10px',
+                            padding: '6px 14px',
+                            fontSize: '13px',
+                            fontWeight: '600',
+                          }}
+                          onClick={() =>
+                            Aether.host('studio.copyPhotoPrompt', {
+                              tweak: photoTweak,
+                              prompt: photoScenePrompt,
+                            })
+                          }>
+                          Copy Scene Prompt
+                        </Button>
+                      </>
+                    )}
+                  </HStack>
+                </HStack>
+
+                {!photoCanPhotoreal && photoCapabilityReason && (
+                  <Text style={{fontSize: '11px', color: '#94a3b8'}}>
+                    {photoCapabilityReason}
+                  </Text>
+                )}
+
+                {photoContextOpen && (
+                  <Input
+                    className="studio-input studio-textarea studio-mono"
+                    multiline={true}
+                    rows={4}
+                    aria-label="Grounded 3D scene context prompt"
+                    value={photoScenePrompt}
+                    onChange={(e) => setPhotoScenePrompt(e.target.value)}
+                    style={{fontSize: '11px'}}
+                  />
+                )}
+              </VStack>
+            )}
+
+            {/* State C — Offline / No AI Connected */}
+            {photoAiState === 'offline' && (
+              <VStack
+                style={{
+                  gap: '8px',
+                  width: '100%',
+                  paddingTop: '8px',
+                  borderTop: '1px solid rgba(255, 255, 255, 0.1)',
+                }}>
+                <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%', gap: '8px', flexWrap: 'wrap'}}>
+                  <HStack style={{gap: '6px', alignItems: 'center', flexWrap: 'wrap'}}>
+                    <Button
+                      className="studio-btn"
+                      style={CHIP_BTN_BASE}
+                      onClick={() =>
+                        Aether.host('studio.copyPhotoPrompt', {
+                          tweak: photoTweak,
+                          prompt: photoScenePrompt,
+                        })
+                      }>
+                      Copy Scene Prompt
+                    </Button>
+                    <Button
+                      className="studio-btn"
+                      style={CHIP_BTN_BASE}
+                      onClick={() => setPhotoContextOpen((prev) => !prev)}>
+                      {photoContextOpen ? 'Scene context ▾' : 'Scene context ▸'}
+                    </Button>
+                  </HStack>
+                  <Button
+                    className="studio-btn"
+                    style={{
+                      backgroundColor: 'transparent',
+                      color: '#7dd3fc',
+                      border: 'none',
+                      padding: '4px 6px',
+                      fontSize: '12px',
+                      fontWeight: '600',
+                    }}
+                    onClick={() => Aether.host('studio.openPhotoAiSettings')}>
+                    Connect AI…
+                  </Button>
+                </HStack>
+                {photoContextOpen && (
+                  <Input
+                    className="studio-input studio-textarea studio-mono"
+                    multiline={true}
+                    rows={4}
+                    aria-label="Grounded 3D scene context prompt"
+                    value={photoScenePrompt}
+                    onChange={(e) => setPhotoScenePrompt(e.target.value)}
+                    style={{fontSize: '11px'}}
+                  />
+                )}
+              </VStack>
+            )}
+
+            {/* Dialog Footer Export Actions */}
+            <HStack
+              style={{
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                width: '100%',
+                paddingTop: '8px',
+                borderTop: '1px solid rgba(255, 255, 255, 0.1)',
+                gap: '8px',
+                flexWrap: 'wrap',
+              }}>
+              <Text style={{fontSize: '11px', color: '#94a3b8'}}>
+                {photoActiveVariant === 'photoreal' ? 'Exporting Photoreal PNG' : 'Exporting 3D PNG'}
+              </Text>
+              <HStack style={{gap: '8px', alignItems: 'center'}}>
+                <Button
+                  className="studio-btn"
+                  disabled={photoBusy || !photo3dDataUrl}
+                  style={CHIP_BTN_BASE}
+                  onClick={() => Aether.host('studio.sharePhoto', {variant: photoActiveVariant})}>
+                  {photoCanNativeShare ? 'Share' : 'Copy'}
+                </Button>
+                <Button
+                  className="studio-btn"
+                  disabled={photoBusy || !photo3dDataUrl}
+                  style={{
+                    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+                    color: '#f8fafc',
+                    border: '1px solid rgba(255, 255, 255, 0.22)',
+                    borderRadius: '10px',
+                    padding: '6px 14px',
+                    fontSize: '13px',
+                    fontWeight: '600',
+                  }}
+                  onClick={() => Aether.host('studio.savePhoto', {variant: photoActiveVariant})}>
+                  Save
+                </Button>
+              </HStack>
+            </HStack>
           </VStack>
         </Dialog>
       )}

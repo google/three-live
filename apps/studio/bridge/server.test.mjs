@@ -1387,3 +1387,99 @@ fs.writeFileSync(args[args.indexOf('-o') + 1], Buffer.concat([hdr, jb]));
     fs.rmSync(projectDir, {recursive: true, force: true});
   }
 });
+
+test('POST /project/photoreal returns 501 when unconfigured and proxies Gemini without mutating scene', async () => {
+  const http = await import('node:http');
+  const projectDir = makeTempDir();
+  fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0'}}));
+  const tinyPngB64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ZkAAAAASUVORK5CYII=';
+
+  // 1) Unconfigured bridge omits 'photoreal' capability and returns 501.
+  const srvOff = await startServer({projectDir, model: 'model.glb'});
+  try {
+    const health = await (await fetch(srvOff.baseUrl + '/health')).json();
+    assert.equal(health.ok, true);
+    assert.equal(Array.isArray(health.capabilities), true);
+    assert.equal(health.capabilities.includes('photoreal'), false);
+
+    const res501 = await fetch(srvOff.baseUrl + '/project/photoreal', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({imageBase64: tinyPngB64, prompt: 'test'}),
+    });
+    assert.equal(res501.status, 501);
+  } finally {
+    await srvOff.close();
+  }
+
+  // 2) Configured mock Gemini endpoint advertises 'photoreal', appends USER TWEAKS, and never mutates versions/patches.
+  let seenHeaderKey = '';
+  let seenPromptText = '';
+  const mockGemini = http.createServer((req, res) => {
+    seenHeaderKey = String(req.headers['x-goog-api-key'] || '');
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      const parts = body.contents?.[0]?.parts || [];
+      seenPromptText = parts.find((p) => typeof p.text === 'string')?.text || '';
+      res.writeHead(200, {'Content-Type': 'application/json'});
+      res.end(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{inlineData: {mimeType: 'image/png', data: tinyPngB64}}],
+              },
+            },
+          ],
+        }),
+      );
+    });
+  });
+  await new Promise((resolve) => mockGemini.listen(0, '127.0.0.1', resolve));
+  const mockAddr = mockGemini.address();
+  const mockUrl = `http://127.0.0.1:${mockAddr.port}/v1beta/models/gemini-2.5-flash-image:generateContent`;
+
+  const srvOn = await startServer({
+    projectDir,
+    model: 'model.glb',
+    photorealProvider: 'gemini',
+    photorealApiKey: 'mock-gemini-key',
+    photorealEndpoint: mockUrl,
+  });
+  try {
+    const health = await (await fetch(srvOn.baseUrl + '/health')).json();
+    assert.equal(health.capabilities.includes('photoreal'), true);
+
+    const beforeProj = await (await fetch(srvOn.baseUrl + '/project')).json();
+    const res = await fetch(srvOn.baseUrl + '/project/photoreal', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        imageBase64: tinyPngB64,
+        mimeType: 'image/png',
+        prompt: 'Base grounded scene prompt',
+        tweak: 'warmer dusk glow',
+      }),
+    });
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.ok, true);
+    assert.equal(data.imageBase64, tinyPngB64);
+    assert.equal(seenHeaderKey, 'mock-gemini-key');
+    assert.match(seenPromptText, /Base grounded scene prompt/);
+    assert.match(seenPromptText, /USER TWEAKS:\nwarmer dusk glow/);
+
+    // Verify scene versions and src/patches.js were NOT touched.
+    const afterProj = await (await fetch(srvOn.baseUrl + '/project')).json();
+    assert.equal(afterProj.versions.length, beforeProj.versions.length);
+    assert.equal(afterProj.activeVersionId, beforeProj.activeVersionId);
+    assert.equal(fs.existsSync(path.join(projectDir, 'src', 'patches.js')), false);
+  } finally {
+    await srvOn.close();
+    await new Promise((resolve) => mockGemini.close(resolve));
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});

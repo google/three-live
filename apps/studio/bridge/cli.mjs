@@ -54,6 +54,9 @@ Options:
   --batch-static <mode>         off | merge | preserve-ids (default: off)
   --asset-dir <dir>             Approved external GLB asset directory
   --export <label=path>         Extra export download entry (repeatable)
+  --photoreal-provider <name>   Optional photoreal proxy provider (gemini | openai)
+  --photoreal-model <name>      Optional photoreal image model override
+  --photoreal-key <key>         Optional photoreal API key (or STUDIO_PHOTOREAL_API_KEY env)
   --cors-origin <origin>        Allow cross-origin requests from <origin> (comma-separated or *)
   -h, --help                    Show this help text
 
@@ -132,6 +135,9 @@ function parseArgs(argv) {
       case '--compress': opts.compress = val; break;
       case '--batch-static': opts.batchStatic = val; break;
       case '--asset-dir': opts.assetDir = val; break;
+      case '--photoreal-provider': opts.photorealProvider = val; break;
+      case '--photoreal-model': opts.photorealModel = val; break;
+      case '--photoreal-key': opts.photorealApiKey = val; break;
       case '--cors-origin': opts.corsOrigin = val; break;
       case '--export': {
         const sep = val.indexOf('=');

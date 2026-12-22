@@ -37,6 +37,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {appendPhotoPromptTweak, DEFAULT_IMAGE_MODELS} from '../src/photoreal_prompt.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -831,6 +832,27 @@ export function createBridgeServer(rawOptions = {}) {
   const cliBin = findThreeLiveCli(rawOptions.cliBin);
   const buildCmd = rawOptions.buildCmd || fileConfig.buildCmd || null;
   const checkCmd = rawOptions.checkCmd || fileConfig.checkCmd || null;
+  const photorealProvider = String(
+    rawOptions.photorealProvider || fileConfig.photorealProvider || process.env.STUDIO_PHOTOREAL_PROVIDER || '',
+  )
+    .trim()
+    .toLowerCase();
+  const photorealApiKey = String(
+    rawOptions.photorealApiKey || process.env.STUDIO_PHOTOREAL_API_KEY || '',
+  ).trim();
+  const photorealModel = String(
+    rawOptions.photorealModel ||
+      fileConfig.photorealModel ||
+      process.env.STUDIO_PHOTOREAL_MODEL ||
+      DEFAULT_IMAGE_MODELS[photorealProvider] ||
+      '',
+  ).trim();
+  const photorealEndpoint = String(
+    rawOptions.photorealEndpoint || fileConfig.photorealEndpoint || '',
+  ).trim();
+  const photorealEnabled = Boolean(
+    (photorealProvider === 'gemini' || photorealProvider === 'openai') && photorealApiKey,
+  );
   const serveStatic = rawOptions.serveStatic ? path.resolve(rawOptions.serveStatic) : null;
   const rawCorsOrigin = rawOptions.corsOrigin || fileConfig.corsOrigin || null;
   const displayCorsOrigins = rawCorsOrigin
@@ -1286,6 +1308,7 @@ export function createBridgeServer(rawOptions = {}) {
     if (watchEnabled) capabilities.push('live-watch');
     if (buildCmd || cliBin) capabilities.push('build');
     if (checkCmd) capabilities.push('checks');
+    if (photorealEnabled) capabilities.push('photoreal');
     return {
       ok: true,
       service: 'three-live-studio-bridge',
@@ -2094,6 +2117,108 @@ export function createBridgeServer(rawOptions = {}) {
         reason: 'rebuild',
       });
       sendJson(res, 200, result, cHeaders);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/project/photoreal') {
+      requireJsonContentType(req);
+      if (!photorealEnabled) {
+        throw new HttpError(
+          501,
+          'Bridge photoreal rendering is not configured. Start with --photoreal-provider gemini|openai and STUDIO_PHOTOREAL_API_KEY, or use Direct API settings.',
+        );
+      }
+      const raw = await readBody(req, 25 * 1024 * 1024);
+      let parsed;
+      try {
+        parsed = JSON.parse(raw.toString('utf8') || '{}');
+      } catch {
+        throw new HttpError(400, 'Invalid JSON body');
+      }
+      const imageBase64 = String(parsed.imageBase64 || '').trim();
+      const mimeType = String(parsed.mimeType || 'image/png').trim() || 'image/png';
+      const prompt = appendPhotoPromptTweak(parsed.prompt, parsed.tweak);
+      if (!imageBase64) throw new HttpError(400, 'imageBase64 is required');
+      if (!prompt) throw new HttpError(400, 'prompt is required');
+      const model =
+        String(parsed.model || '').trim() ||
+        photorealModel ||
+        DEFAULT_IMAGE_MODELS[photorealProvider];
+      let outBase64 = '';
+      let outMime = 'image/png';
+      if (photorealProvider === 'gemini') {
+        const endpoint =
+          photorealEndpoint ||
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+        const upRes = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': photorealApiKey,
+          },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [
+                  {inlineData: {mimeType, data: imageBase64}},
+                  {text: prompt},
+                ],
+              },
+            ],
+            generationConfig: {responseModalities: ['IMAGE', 'TEXT']},
+          }),
+        });
+        if (!upRes.ok) {
+          const errText = await upRes.text().catch(() => '');
+          throw new HttpError(502, `Gemini photoreal HTTP ${upRes.status}: ${errText.slice(0, 240)}`);
+        }
+        const json = await upRes.json();
+        const parts = json?.candidates?.[0]?.content?.parts || [];
+        for (const p of parts) {
+          const inline = p && (p.inlineData || p.inline_data);
+          if (inline && inline.data) {
+            outBase64 = String(inline.data);
+            outMime = String(inline.mimeType || inline.mime_type || 'image/png');
+            break;
+          }
+        }
+        if (!outBase64) {
+          throw new HttpError(502, 'Gemini response contained no generated image');
+        }
+      } else {
+        const endpoint = photorealEndpoint || 'https://api.openai.com/v1/images/edits';
+        const form = new FormData();
+        form.append('model', model);
+        form.append('prompt', prompt);
+        form.append('image', new Blob([Buffer.from(imageBase64, 'base64')], {type: mimeType}), 'viewport.png');
+        const upRes = await fetch(endpoint, {
+          method: 'POST',
+          headers: {Authorization: `Bearer ${photorealApiKey}`},
+          body: form,
+        });
+        if (!upRes.ok) {
+          const errText = await upRes.text().catch(() => '');
+          throw new HttpError(502, `OpenAI photoreal HTTP ${upRes.status}: ${errText.slice(0, 240)}`);
+        }
+        const json = await upRes.json();
+        const first = Array.isArray(json?.data) ? json.data[0] : null;
+        if (first && first.b64_json) {
+          outBase64 = String(first.b64_json);
+        } else if (first && first.url) {
+          const imgRes = await fetch(first.url);
+          if (!imgRes.ok) throw new HttpError(502, `Failed to fetch generated image (${imgRes.status})`);
+          outBase64 = Buffer.from(await imgRes.arrayBuffer()).toString('base64');
+          outMime = imgRes.headers.get('content-type') || 'image/png';
+        } else {
+          throw new HttpError(502, 'OpenAI response contained no generated image');
+        }
+      }
+      sendJson(
+        res,
+        200,
+        {ok: true, provider: photorealProvider, model, mimeType: outMime, imageBase64: outBase64},
+        cHeaders,
+      );
       return;
     }
 

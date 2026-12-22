@@ -979,6 +979,7 @@ limitations under the License.
     <div class="header-links">
       <button class="action-btn" id="btn-share" title="Copy a link that opens this scene">🔗 Share</button>
       <button class="action-btn" id="btn-phone" title="Show a QR code that opens this scene on your phone">📱 Run on phone</button>
+      <button class="action-btn" id="btn-photo" onclick="captureViewerPhoto()" title="Capture clean 2x PNG photo">📷 Photo</button>
       <button class="action-btn" onclick="exportScene('glb')">Export .glb</button>
       <button class="action-btn" onclick="exportScene('usdz')">Export .usdz</button>
     </div>
@@ -2911,6 +2912,38 @@ return scene;`
       }
       document.getElementById('mcp-output').textContent = JSON.stringify(payload, null, 2);
       setToast('Executed WebMCP tool: ' + toolName);
+    }
+
+    async function captureViewerPhoto() {
+      if (!xrEl || typeof xrEl.toBlob !== 'function') {
+        setToast('Photo capture unavailable');
+        return;
+      }
+      try {
+        xrEl.viewer?.flushDaylightIbl?.();
+        const blob = await xrEl.toBlob({ mimeType: 'image/png', scale: 2, supersample: 2 });
+        const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12);
+        const filename = 'three-live-xr-' + currentMode + '_' + stamp + '.png';
+        const isTouch = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+        if (isTouch && typeof navigator.share === 'function' && typeof File === 'function') {
+          const pngFile = new File([blob], filename, { type: 'image/png' });
+          if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [pngFile] })) {
+            await navigator.share({ files: [pngFile], title: 'Three-Live Photo' });
+            setToast('Shared photo');
+            return;
+          }
+        }
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        setToast('Saved ' + filename);
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        setToast('Photo capture failed: ' + (err && err.message ? err.message : String(err)));
+      }
     }
 
     async function exportScene(format) {
