@@ -514,3 +514,43 @@ export function formatPhotoFilename(sceneTitle, variant = '3d', now = new Date()
   const suffix = String(variant || '').toLowerCase() === 'photoreal' ? '_photoreal' : '';
   return `${slug}_${y}${mo}${d}_${h}${mi}${suffix}.png`;
 }
+
+/**
+ * Normalizes a raw photoreal render error string into a concise, actionable
+ * user-facing message (stripping repeated bridge/adapter wrapper prefixes and
+ * pairing known failure classes like 503 capacity, 429 quota, auth, or timeout
+ * with a concrete next step).
+ */
+export function formatPhotorealError(raw) {
+  let detail = String(raw || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^(?:Photoreal render failed:\s*)+/i, '')
+    .replace(/^(?:Photoreal command failed:\s*)+/i, '')
+    .replace(/^(?:Photoreal agent reported failure:\s*)+/i, '')
+    .trim();
+  if (!detail) {
+    return 'Photoreal render failed. Retry or check your backend in AI Settings.';
+  }
+  if (detail.length > 200) {
+    detail = detail.slice(0, 197).trimEnd() + '…';
+  }
+  const low = detail.toLowerCase();
+  let hint = '';
+  if (/\b503\b|no capacity|overloaded|unavailable|temporarily busy|try again later/.test(low)) {
+    hint = 'Image backend is temporarily busy. Retry shortly or switch backends in AI Settings.';
+  } else if (/\b429\b|rate limit|quota|resource exhausted/.test(low)) {
+    hint = 'Image backend rate limit or quota reached. Retry shortly or switch backends in AI Settings.';
+  } else if (/\b401\b|\b403\b|unauthorized|forbidden|invalid api key|api key not valid|authentication/.test(low)) {
+    hint = 'Image AI authentication failed. Check your API key in AI Settings.';
+  } else if (/\b501\b|not configured/.test(low)) {
+    hint = 'Photoreal rendering is not configured. Connect an image backend in AI Settings.';
+  } else if (/timed out|timeout|\b504\b|\b408\b|exit code 124/.test(low)) {
+    hint = 'Photoreal render timed out. Retry or switch backends in AI Settings.';
+  } else if (/failed to fetch|networkerror|econnrefused|unreachable|could not connect|offline/.test(low)) {
+    hint = 'Could not reach the image backend. Check your connection or AI Settings.';
+  } else {
+    return `Photoreal render failed: ${detail}`;
+  }
+  return `${hint} (${detail})`;
+}

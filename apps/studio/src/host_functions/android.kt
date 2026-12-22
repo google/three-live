@@ -406,9 +406,13 @@ object AppHostFunctions {
       postState(store) {
         it.setState("directProvider", provider)
         it.setState("backendMode", "direct")
+        it.setState("photoError", "")
         updateBackendStatus(it)
-        if (readBool(it, "photoOpen", false) && readBool(it, "photoCanPhotoreal", false)) {
-          it.setState("backendModalOpen", "false")
+        if (readBool(it, "photoOpen", false)) {
+          if (readBool(it, "photoCanPhotoreal", false)) {
+            it.setState("backendModalOpen", "false")
+          }
+          syncPhotoStageLayout(it, readInt(it, "photoWidth", 0), readInt(it, "photoHeight", 0))
         }
       }
       showToast(store, "Saved Direct API settings locally")
@@ -443,9 +447,13 @@ object AppHostFunctions {
       // Preserve `backendMode` so saving Image AI settings never disrupts the Edit pane.
       postState(store) {
         it.setState("photoProvider", provider)
+        it.setState("photoError", "")
         updateBackendStatus(it)
-        if (readBool(it, "photoOpen", false) && readBool(it, "photoCanPhotoreal", false)) {
-          it.setState("backendModalOpen", "false")
+        if (readBool(it, "photoOpen", false)) {
+          if (readBool(it, "photoCanPhotoreal", false)) {
+            it.setState("backendModalOpen", "false")
+          }
+          syncPhotoStageLayout(it, readInt(it, "photoWidth", 0), readInt(it, "photoHeight", 0))
         }
       }
       showToast(
@@ -1174,6 +1182,7 @@ object AppHostFunctions {
         s.setState("photoOpen", "true")
         s.setState("photoBusy", "true")
         s.setState("photoRendering", "false")
+        s.setState("photoError", "")
         s.setState("photoViewMode", "3d")
         s.setState("photoSplitPct", "50")
         s.setState("photoRealDataUrl", "")
@@ -1340,6 +1349,50 @@ object AppHostFunctions {
       }
       null
     }
+
+    HostFunctionRegistry.register("studio.dismissPhotoError") { call ->
+      val store = call.stateStore ?: return@register null
+      postState(store) { s ->
+        s.setState("photoError", "")
+        if (readBool(s, "photoOpen", false)) {
+          syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
+        }
+      }
+      null
+    }
+  }
+
+  private fun formatPhotorealError(raw: String?): String {
+    var detail =
+      (raw ?: "")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .replace(Regex("^(?:Photoreal render failed:\\s*)+", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("^(?:Photoreal command failed:\\s*)+", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("^(?:Photoreal agent reported failure:\\s*)+", RegexOption.IGNORE_CASE), "")
+        .trim()
+    if (detail.isEmpty()) {
+      return "Photoreal render failed. Retry or check your backend in AI Settings."
+    }
+    if (detail.length > 200) detail = detail.substring(0, 197).trimEnd() + "…"
+    val low = detail.lowercase(Locale.US)
+    val hint =
+      when {
+        Regex("\\b503\\b|no capacity|overloaded|unavailable|temporarily busy|try again later").containsMatchIn(low) ->
+          "Image backend is temporarily busy. Retry shortly or switch backends in AI Settings."
+        Regex("\\b429\\b|rate limit|quota|resource exhausted").containsMatchIn(low) ->
+          "Image backend rate limit or quota reached. Retry shortly or switch backends in AI Settings."
+        Regex("\\b401\\b|\\b403\\b|unauthorized|forbidden|invalid api key|api key not valid|authentication").containsMatchIn(low) ->
+          "Image AI authentication failed. Check your API key in AI Settings."
+        Regex("\\b501\\b|not configured").containsMatchIn(low) ->
+          "Photoreal rendering is not configured. Connect an image backend in AI Settings."
+        Regex("timed out|timeout|\\b504\\b|\\b408\\b|exit code 124").containsMatchIn(low) ->
+          "Photoreal render timed out. Retry or switch backends in AI Settings."
+        Regex("failed to fetch|networkerror|econnrefused|unreachable|could not connect|offline").containsMatchIn(low) ->
+          "Could not reach the image backend. Check your connection or AI Settings."
+        else -> return "Photoreal render failed: $detail"
+      }
+    return "$hint ($detail)"
   }
 
   private fun runPhotorealRender(store: StateStore, promptOverride: String?, tweakOverride: String?) {
@@ -1365,7 +1418,13 @@ object AppHostFunctions {
     val tweak = (tweakOverride ?: readStr(store, "photoTweak", "")).trim()
     val fullPrompt = appendPhotoPromptTweak(basePrompt, tweak)
     val gen = photoRenderGen.incrementAndGet()
-    postState(store) { it.setState("photoRendering", "true") }
+    postState(store) { s ->
+      s.setState("photoRendering", "true")
+      s.setState("photoError", "")
+      if (readBool(s, "photoOpen", false)) {
+        syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
+      }
+    }
     io.execute {
       runCatching {
           val rawImageBytes =
@@ -1411,14 +1470,23 @@ object AppHostFunctions {
             s.setState("photoViewMode", "split")
             s.setState("photoSplitPct", "50")
             s.setState("photoRendering", "false")
+            s.setState("photoError", "")
             syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
           }
           showToast(store, "Photoreal render ready")
         }
         .onFailure { e ->
           if (gen != photoRenderGen.get()) return@onFailure
-          postState(store) { it.setState("photoRendering", "false") }
-          showToast(store, "Photoreal render failed: ${e.message ?: e}")
+          val friendly = formatPhotorealError(e.message ?: e.toString())
+          postState(store) { s ->
+            s.setState("photoRendering", "false")
+            s.setState("photoError", friendly)
+            if (readBool(s, "photoOpen", false)) {
+              syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
+            } else {
+              showToast(s, friendly)
+            }
+          }
         }
     }
   }
@@ -1819,7 +1887,8 @@ object AppHostFunctions {
     val pw = if (photoWidth > 0) photoWidth.toDouble() else vw
     val ph = if (photoHeight > 0) photoHeight.toDouble() else vh
     val aspect = max(0.25, min(4.0, pw / ph))
-    val hasExtraRow = readStr(store, "photoRealDataUrl", "").isNotEmpty()
+    val hasExtraRow =
+      readStr(store, "photoRealDataUrl", "").isNotEmpty() || readStr(store, "photoError", "").isNotEmpty()
     val chromeH = if (compact) (if (hasExtraRow) 184.0 else 124.0) else (if (hasExtraRow) 188.0 else 128.0)
     val availW = if (compact) max(120.0, floor(vw - 24.0)) else max(360.0, floor(min(vw * 0.92, 1280.0) - 44.0))
     val availH = if (compact) max(80.0, floor(vh - chromeH)) else max(240.0, floor(vh * 0.92 - chromeH))
