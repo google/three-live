@@ -28,6 +28,7 @@ import {
   NearestFilter,
   ShaderMaterial,
   UniformsUtils,
+  Vector2,
   Vector3,
   WebGLRenderTarget,
   ZeroFactor,
@@ -70,6 +71,7 @@ uniform sampler2D tDepth;
 uniform mat4 uProj;
 uniform mat4 uInvProj;
 uniform vec3 uLightDir;
+uniform vec2 uDepthTexel;
 uniform float uDistance;
 uniform float uIntensity;
 uniform float uSteps;
@@ -80,14 +82,28 @@ vec3 viewPos(vec2 uv,float d){
   return v.xyz/v.w;
 }
 void main(){
-  float d=texture2D(tDepth,vUv).x;
+  vec2 cUv=(floor(vUv/uDepthTexel)+0.5)*uDepthTexel;
+  float d=texture2D(tDepth,cUv).x;
   if(d>=0.9999){gl_FragColor=vec4(1.);return;}
   vec3 vp=viewPos(vUv,d);
   float distFade=1.-smoothstep(25.,45.,-vp.z);
   if(distFade<=0.001){gl_FragColor=vec4(1.);return;}
-  vec3 nc=cross(dFdx(vp),dFdy(vp));
+  vec3 vpC=viewPos(cUv,d);
+  vec2 tx=vec2(uDepthTexel.x,0.);
+  vec2 ty=vec2(0.,uDepthTexel.y);
+  vec2 uvL=clamp(cUv-tx,0.,1.);
+  vec2 uvR=clamp(cUv+tx,0.,1.);
+  vec2 uvD=clamp(cUv-ty,0.,1.);
+  vec2 uvU=clamp(cUv+ty,0.,1.);
+  vec3 pL=viewPos(uvL,texture2D(tDepth,uvL).x);
+  vec3 pR=viewPos(uvR,texture2D(tDepth,uvR).x);
+  vec3 pD=viewPos(uvD,texture2D(tDepth,uvD).x);
+  vec3 pU=viewPos(uvU,texture2D(tDepth,uvU).x);
+  vec3 dpdx=(abs(pR.z-vpC.z)<abs(vpC.z-pL.z))?(pR-vpC):(vpC-pL);
+  vec3 dpdy=(abs(pU.z-vpC.z)<abs(vpC.z-pD.z))?(pU-vpC):(vpC-pD);
+  vec3 nc=cross(dpdx,dpdy);
   float nl=length(nc);
-  if(nl<1e-6){gl_FragColor=vec4(1.);return;}
+  if(nl<1e-12){gl_FragColor=vec4(1.);return;}
   vec3 n=nc/nl;
   if(n.z<0.)n=-n;
   float ndl=dot(n,uLightDir);
@@ -177,6 +193,7 @@ function ensureContactShadowQuad(s: ViewerAOState): {quad: FullScreenQuad; mat: 
       uProj: {value: new Matrix4()},
       uInvProj: {value: new Matrix4()},
       uLightDir: {value: new Vector3()},
+      uDepthTexel: {value: new Vector2(1, 1)},
       uDistance: {value: 0.3},
       uIntensity: {value: 0.55},
       uSteps: {value: 8},
@@ -348,6 +365,7 @@ export const webglScreenSpaceAO: ScreenSpaceAOProvider = {
         (cs.mat.uniforms['uProj'].value as Matrix4).copy(cam.projectionMatrix);
         (cs.mat.uniforms['uInvProj'].value as Matrix4).copy(cam.projectionMatrixInverse);
         (cs.mat.uniforms['uLightDir'].value as Vector3).set(lightDir[0], lightDir[1], lightDir[2]);
+        (cs.mat.uniforms['uDepthTexel'].value as Vector2).set(1 / w, 1 / h);
         cs.mat.uniforms['uDistance'].value = csCfg.distance;
         cs.mat.uniforms['uIntensity'].value = csCfg.intensity * scale;
         cs.mat.uniforms['uSteps'].value = csCfg.steps;

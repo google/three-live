@@ -381,8 +381,33 @@ console.log('=== Testing WebGPU screen-space AO graph ===');
         Math.abs(stCs.csParams.value.y - 0.6) < 1e-6 &&
         stCs.csParams.value.z === 8 &&
         Math.abs(stCs.csLightDir.value.x - 0.6) < 1e-6 &&
-        Math.abs(stCs.csLightDir.value.y - 0.8) < 1e-6,
-      'WebGPU contact-shadow uniforms receive distance, intensity, steps, and view-space lightDir',
+        Math.abs(stCs.csLightDir.value.y - 0.8) < 1e-6 &&
+        Math.abs(stCs.csDepthTexel.value.x - 1 / 1280) < 1e-9 &&
+        Math.abs(stCs.csDepthTexel.value.y - 1 / 720) < 1e-9,
+      'WebGPU contact-shadow uniforms receive distance, intensity, steps, view-space lightDir, and depth texel size',
+    );
+
+    // Combined GTAO + contact shadows at default medium (0.5x halfRes) updates csDepthTexel to 1/640 x 1/360.
+    csViewer.container = {
+      getAttribute: (n: string) =>
+        n === 'ambient-occlusion'
+          ? 'gtao'
+          : n === 'screen-space-contact-shadows'
+            ? 'on'
+            : null,
+    };
+    webgpuScreenSpaceAO.render({
+      viewer: csViewer,
+      renderer: fakeRenderer,
+      scene,
+      camera,
+      width: 1280,
+      height: 720,
+    });
+    check(
+      Math.abs(stCs.csDepthTexel.value.x - 1 / 640) < 1e-9 &&
+        Math.abs(stCs.csDepthTexel.value.y - 1 / 360) < 1e-9,
+      'WebGPU GTAO medium (halfRes) passes 0.5x depth texel step to contact-shadow normal reconstruction',
     );
 
     // Combined GTAO + contact shadows renders both quads while deduplicating scenePass to 1x.

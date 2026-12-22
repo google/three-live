@@ -26,13 +26,13 @@ import {
   Fn,
   Loop,
   NodeUpdateType,
+  abs,
   clamp,
   cross,
-  dFdx,
-  dFdy,
   depthPass,
   dot,
   float,
+  floor,
   getScreenPosition,
   getViewPosition,
   int,
@@ -104,6 +104,8 @@ export interface WebGPUAOState {
   csInvProj?: any;
   // tslint:disable-next-line:no-any
   csLightDir?: any;
+  // tslint:disable-next-line:no-any
+  csDepthTexel?: any;
   // tslint:disable-next-line:no-any
   csParams?: any;
   /** Monotonic token bumped per `webgpuScreenSpaceAO.render()` to deduplicate nested `RENDER` updates. */
@@ -205,20 +207,41 @@ function ensureWebGPUContactShadow(s: WebGPUAOState): void {
   const uProj = uniform(new Matrix4());
   const uInvProj = uniform(new Matrix4());
   const uLightDir = uniform(new Vector3(0, 1, 0));
+  const uDepthTexel = uniform(new Vector2(1, 1));
   // x: distance (m), y: intensity (0..1), z: steps (8..12)
   const uParams = uniform(new Vector4(0.3, 0.55, 8, 0));
 
   // Uniform-control-flow raymarch (no discard or conditional textureSample) so
   // the generated WGSL validates cleanly under WebGPU and WebGL2 fallback.
+  // Reconstruct normals via depth-texel finite differences (1 / depthSize) so
+  // half-res / quarter-res NearestFilter depth never collapses to camera-facing (0,0,1).
   const csShade = Fn(() => {
     const uv0 = screenUV;
-    const d0 = depth.sample(uv0).r;
+    const cUv = floor(uv0.div(uDepthTexel)).add(0.5).mul(uDepthTexel).toConst();
+    const d0 = depth.sample(cUv).r;
     const vp = getViewPosition(uv0, d0, uInvProj).toConst();
-    const nc = cross(dFdx(vp), dFdy(vp)).toConst();
+    const vpC = getViewPosition(cUv, d0, uInvProj).toConst();
+    const tx = vec2(uDepthTexel.x, 0);
+    const ty = vec2(0, uDepthTexel.y);
+    const uvL = clamp(cUv.sub(tx), vec2(0), vec2(1)).toConst();
+    const uvR = clamp(cUv.add(tx), vec2(0), vec2(1)).toConst();
+    const uvD = clamp(cUv.sub(ty), vec2(0), vec2(1)).toConst();
+    const uvU = clamp(cUv.add(ty), vec2(0), vec2(1)).toConst();
+    const pL = getViewPosition(uvL, depth.sample(uvL).r, uInvProj).toConst();
+    const pR = getViewPosition(uvR, depth.sample(uvR).r, uInvProj).toConst();
+    const pD = getViewPosition(uvD, depth.sample(uvD).r, uInvProj).toConst();
+    const pU = getViewPosition(uvU, depth.sample(uvU).r, uInvProj).toConst();
+    const dpdx = abs(pR.z.sub(vpC.z))
+      .lessThan(abs(vpC.z.sub(pL.z)))
+      .select(pR.sub(vpC), vpC.sub(pL));
+    const dpdy = abs(pU.z.sub(vpC.z))
+      .lessThan(abs(vpC.z.sub(pD.z)))
+      .select(pU.sub(vpC), vpC.sub(pD));
+    const nc = cross(dpdx, dpdy).toConst();
     const nl = length(nc).toConst();
-    const safeN = nl.greaterThan(1e-6).select(nc.div(max(nl, float(1e-6))), vec3(0, 0, 1));
+    const safeN = nl.greaterThan(1e-12).select(nc.div(max(nl, float(1e-12))), vec3(0, 0, 1));
     const n = safeN.z.lessThan(0).select(safeN.negate(), safeN);
-    const validN = nl.greaterThan(1e-6).select(float(1), float(0));
+    const validN = nl.greaterThan(1e-12).select(float(1), float(0));
     const distFade = float(1).sub(smoothstep(25.0, 45.0, vp.z.negate()));
     const litMask = smoothstep(0.05, 0.2, dot(n, uLightDir));
     const jitter = interleavedGradientNoise(screenCoordinate).toConst();
@@ -273,6 +296,7 @@ function ensureWebGPUContactShadow(s: WebGPUAOState): void {
   s.csProj = uProj;
   s.csInvProj = uInvProj;
   s.csLightDir = uLightDir;
+  s.csDepthTexel = uDepthTexel;
   s.csParams = uParams;
   s.csMaterial = csMaterial;
   s.csQuad = new QuadMesh(csMaterial);
@@ -368,9 +392,12 @@ export const webgpuScreenSpaceAO: ScreenSpaceAOProvider = {
     if (csActive && lightDir) {
       ensureWebGPUContactShadow(s);
       const cam = camera as {projectionMatrix: Matrix4; projectionMatrixInverse: Matrix4};
+      const dw = Math.max(1, Math.floor(dbW * scale));
+      const dh = Math.max(1, Math.floor(dbH * scale));
       s.csProj.value.copy(cam.projectionMatrix);
       s.csInvProj.value.copy(cam.projectionMatrixInverse);
       s.csLightDir.value.set(lightDir[0], lightDir[1], lightDir[2]);
+      s.csDepthTexel.value.set(1 / dw, 1 / dh);
       s.csParams.value.set(csCfg.distance, csCfg.intensity * intScale, csCfg.steps, 0);
     }
     s.renderToken = (s.renderToken ?? 0) + 1;
