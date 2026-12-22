@@ -278,6 +278,7 @@ if [ -d "$REPO_ROOT/examples/scenes" ]; then
   mkdir -p "$OUT_DIR/scenes"
   cp -f "$REPO_ROOT/examples/scenes/manifest.json" "$OUT_DIR/scenes/"
   cp -f "$REPO_ROOT/examples/scenes/"*.js "$OUT_DIR/scenes/"
+  cp -f "$REPO_ROOT/examples/scenes/"thumb-*.jpg "$OUT_DIR/scenes/" 2>/dev/null || true
 fi
 
 # Verify AetherUX SSR emitted 'wasm-unsafe-eval' (required by three-live-meshopt)
@@ -318,6 +319,7 @@ if [ "$PLATFORM" = "android" ] || [ "$PLATFORM" = "ios" ]; then
       rm -rf "$NATIVE_OUT_DIR/apps/studio/ios/Resources/scenes"
       mkdir -p "$NATIVE_OUT_DIR/apps/studio/ios/Resources/scenes"
       cp -f "$REPO_ROOT/examples/scenes/manifest.json" "$REPO_ROOT/examples/scenes/"*.js "$NATIVE_OUT_DIR/apps/studio/ios/Resources/scenes/"
+      cp -f "$REPO_ROOT/examples/scenes/"thumb-*.jpg "$NATIVE_OUT_DIR/apps/studio/ios/Resources/scenes/" 2>/dev/null || true
     fi
   elif [ "$CLEAN_NATIVE" = "1" ]; then
     PREBUILD_ARGS+=(--clean)
@@ -353,8 +355,10 @@ if [ "$PLATFORM" = "android" ] || [ "$PLATFORM" = "ios" ]; then
 
   if [ "$PLATFORM" = "android" ]; then
     if [ -d "$REPO_ROOT/examples/scenes" ]; then
+      rm -rf "$NATIVE_OUT_DIR/apps/studio/android/app/src/main/assets/scenes"
       mkdir -p "$NATIVE_OUT_DIR/apps/studio/android/app/src/main/assets/scenes"
       cp -f "$REPO_ROOT/examples/scenes/manifest.json" "$REPO_ROOT/examples/scenes/"*.js "$NATIVE_OUT_DIR/apps/studio/android/app/src/main/assets/scenes/"
+      cp -f "$REPO_ROOT/examples/scenes/"thumb-*.jpg "$NATIVE_OUT_DIR/apps/studio/android/app/src/main/assets/scenes/" 2>/dev/null || true
     fi
     echo "Done: $NATIVE_OUT_DIR/apps/studio/android"
     echo "Next: assemble with 'cd $AETHERUX_DIR && AETHER_ANDROID_APP_DIR=$NATIVE_OUT_DIR/apps/studio/android/app ./gradlew :app:assembleDebug' (after building //client/core/android:aether_client_core_shared with --config=android_arm64), then run 'adb reverse tcp:4310 tcp:4310' for local bridge access."

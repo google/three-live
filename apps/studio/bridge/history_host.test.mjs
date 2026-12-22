@@ -96,6 +96,8 @@ async function createWebHostHarness(opts = {}) {
     removeAttribute(k) {
       this.attrs.delete(k);
     },
+    addEventListener() {},
+    removeEventListener() {},
     getCameraOrbit() {
       return {theta: 0.5, phi: 1.1, radius: 5};
     },
@@ -1178,4 +1180,165 @@ test('Studio Inspect/Edit UX: sectionFlip, persistent measureReadout, clearMeasu
   } finally {
     h.cleanup();
   }
+});
+
+test('Studio Project tab & Zero-State UX: closeProject, deduplicated exports, demo thumbs, wrap="soft", dock shift & 3-platform parity', async () => {
+  // 1. Every demo in examples/scenes/manifest.json has a committed thumb-*.jpg & tag
+  const scenesDir = path.resolve(STUDIO_ROOT, '..', '..', 'examples', 'scenes');
+  const manifest = JSON.parse(fs.readFileSync(path.join(scenesDir, 'manifest.json'), 'utf8'));
+  assert.ok(Array.isArray(manifest) && manifest.length >= 6);
+  for (const item of manifest) {
+    assert.ok(item.thumb && item.thumb.startsWith('thumb-'), `demo ${item.id} missing thumb`);
+    assert.ok(item.tag && item.tag.length > 0, `demo ${item.id} missing tag`);
+    const thumbPath = path.join(scenesDir, item.thumb);
+    assert.ok(fs.existsSync(thumbPath) && fs.statSync(thumbPath).size > 1024, `missing thumbnail ${thumbPath}`);
+  }
+
+  // 2. index.tsx sets wrap="soft" on Edit composer textarea, shifts dock, and drops Demo Scenes from Project tab
+  const indexSrc = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'index.tsx'), 'utf8');
+  assert.match(indexSrc, /id="studio_prompt_input"[\s\S]{0,200}wrap="soft"/);
+  assert.ok(indexSrc.includes('studio-dock-shifted'), 'index.tsx must shift #studio_dock when drawerOpen && isWide');
+  assert.ok(indexSrc.includes('studio_title_pill'), 'index.tsx must render interactive #studio_title_pill');
+  assert.ok(indexSrc.includes('studio_close_project_btn'), 'index.tsx must render Close project button');
+  assert.ok(!indexSrc.includes('DEMO SCENES'), 'Project tab must not duplicate DEMO SCENES');
+
+  // 3. Web host: bridge project deduplicates primary GLB into primaryGlbExportUrl + extraExportsList, closeProject resets cleanly & preserves reopenBridgeTitle
+  const h = await createWebHostHarness();
+  try {
+    h.state.set('bridgeConnected', true);
+    h.state.set('hasModel', true);
+    h.state.set('title', 'Test Villa');
+    h.state.set('reopenBridgeTitle', 'Test Villa');
+    h.state.set('modelFile', 'villa.glb');
+    h.state.set('modelUrl', 'http://127.0.0.1:4310/versions/v1/model.glb');
+    h.state.set('drawerOpen', true);
+    h.state.set('activeTab', 'project');
+    h.state.set('layerNames', ['Floor 1', 'Roof']);
+    h.state.set('hiddenLayerList', ['Roof']);
+    h.state.set('canShareLink', true);
+
+    h.hosts['studio.closeProject'].run({});
+    assert.equal(h.state.get('hasModel'), false);
+    assert.equal(h.state.get('modelUrl'), '');
+    assert.equal(h.state.get('inlineCode'), '');
+    assert.equal(h.state.get('drawerOpen'), false);
+    assert.equal(h.state.get('title'), 'Three-Live Studio');
+    assert.equal(h.state.get('bridgeConnected'), true);
+    assert.equal(h.state.get('reopenBridgeTitle'), 'Test Villa');
+    assert.deepEqual(h.state.get('layerNames'), []);
+    assert.equal(h.state.get('canShareLink'), false);
+  } finally {
+    h.cleanup();
+  }
+
+  // 4. Bridge single-file .js shareLink + demo/local state reset (no stale bridge files/exports)
+  {
+    const clipboardCalls = [];
+    const fetchCalls = [];
+    const bridgeProject = {
+      title: 'Single Script Bridge',
+      entryFile: 'scene.js',
+      modelFile: 'scene.glb',
+      modelBytes: 4096,
+      glbUrl: '/versions/v1/model.glb',
+      activeVersionId: 'v1',
+      files: [
+        {path: 'scene.js', name: 'scene.js', kind: 'source', bytes: 64, url: '/files/scene.js'},
+        {path: 'references/plan.png', name: 'plan.png', kind: 'reference', bytes: 120, url: '/files/references/plan.png'},
+      ],
+      exports: [
+        {id: 'primary', label: 'Export GLB', filename: 'scene.glb', bytes: 4096, url: '/versions/v1/model.glb'},
+      ],
+      versions: [{id: 'v1', label: 'v1', summary: 'Initial', glbUrl: '/versions/v1/model.glb', active: true}],
+    };
+    const h = await createWebHostHarness({
+      fetchWrapper: async (url) => {
+        const u = String(url);
+        fetchCalls.push(u);
+        if (u.endsWith('/health')) {
+          return {ok: true, status: 200, json: async () => ({ok: true, runner: 'none', capabilities: ['events']})};
+        }
+        if (u.endsWith('/project')) {
+          return {ok: true, status: 200, json: async () => bridgeProject};
+        }
+        if (u.endsWith('/files/scene.js')) {
+          return {ok: true, status: 200, text: async () => 'const s = new THREE.Scene(); s;'};
+        }
+        if (u.endsWith('/scenes/manifest.json')) {
+          return {ok: true, status: 200, json: async () => manifest};
+        }
+        if (u.endsWith('/scenes/espresso.js')) {
+          return {ok: true, status: 200, text: async () => 'const espresso = 1;'};
+        }
+        return {ok: false, status: 404, json: async () => ({}), text: async () => ''};
+      },
+    });
+    const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        clipboard: {
+          writeText: async (txt) => {
+            clipboardCalls.push(txt);
+          },
+        },
+      },
+    });
+    try {
+      await h.hosts['studio.init'].run({});
+      await new Promise((r) => setTimeout(r, 10));
+      await h.hosts['studio.connect'].run({args: {url: 'http://127.0.0.1:4310'}});
+      assert.equal(h.state.get('canShareLink'), true, 'single-file bridge .js should enable Share link');
+      assert.equal(h.state.get('files').length, 2);
+      assert.equal(h.state.get('refFiles').length, 1);
+
+      await h.hosts['studio.shareLink'].run({});
+      assert.ok(
+        fetchCalls.some((u) => u.endsWith('/files/scene.js')),
+        'studio.shareLink should fetch /files/<entryFile> for bridge .js projects',
+      );
+      assert.equal(clipboardCalls.length, 1);
+      assert.match(clipboardCalls[0], /#s=[zb]:/);
+
+      // Loading a demo after a bridge project must clear stale bridge files/refs/sources/modelBytesLabel
+      await h.hosts['studio.loadDemo'].run({args: {id: 'espresso'}});
+      assert.equal(h.state.get('activeDemoId'), 'espresso');
+      assert.deepEqual(h.state.get('files'), []);
+      assert.deepEqual(h.state.get('refFiles'), []);
+      assert.deepEqual(h.state.get('sourceFiles'), []);
+      assert.equal(h.state.get('modelBytesLabel'), '');
+      assert.equal(h.state.get('canShareLink'), true);
+    } finally {
+      if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc);
+      h.cleanup();
+    }
+  }
+
+  // 5. Cross-platform parity across Web, Android, iOS, and build.sh
+  const buildSh = fs.readFileSync(path.resolve(WEB_HOST_PATH, '../../..', 'build.sh'), 'utf8');
+  assert.match(
+    buildSh,
+    /rm -rf "\$NATIVE_OUT_DIR\/apps\/studio\/android\/app\/src\/main\/assets\/scenes"/,
+    'build.sh should clean Android assets/scenes before staging',
+  );
+  for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
+    const src = fs.readFileSync(hostPath, 'utf8');
+    for (const token of [
+      'studio.closeProject',
+      'studio.reopenBridgeProject',
+      'extraExportsList',
+      'primaryGlbExportUrl',
+      'primaryGlbSizeLabel',
+      'canShareLink',
+      'reopenBridgeTitle',
+      'thumbUrl',
+      '/files/',
+      '.gltf',
+    ]) {
+      assert.ok(src.includes(token), `${path.basename(hostPath)} must implement ${token}`);
+    }
+  }
+  const iosSrc = fs.readFileSync(IOS_HOST_PATH, 'utf8');
+  assert.ok(iosSrc.includes('COMPRESSION_ZLIB'), 'iOS studio.shareLink must use deflate-raw COMPRESSION_ZLIB');
+  assert.ok(iosSrc.includes('"z:\\(deflated)"'), 'iOS studio.shareLink must emit z: prefix');
 });

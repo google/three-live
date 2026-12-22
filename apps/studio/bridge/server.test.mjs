@@ -1536,3 +1536,92 @@ fs.writeFileSync(process.env.STUDIO_PHOTO_OUT_FILE, inBuf);
     fs.rmSync(projectDir, {recursive: true, force: true});
   }
 });
+
+test('POST /project/files & restoreSnapshot avoid entryFile/modelFile cross-wiring and preserve user GLBs', async () => {
+  const projectDir = makeTempDir();
+  const userGlbBytes = makeMinimalGlb({asset: {version: '2.0', extras: {tag: 'user-glb'}}});
+  fs.writeFileSync(path.join(projectDir, 'user.glb'), userGlbBytes);
+  const cliStub = path.join(projectDir, 'cli_stub.mjs');
+  fs.writeFileSync(
+    cliStub,
+    `import fs from 'node:fs';
+const args = process.argv.slice(2);
+const inFile = args[args.indexOf('convert') + 1];
+const outFile = args[args.indexOf('-o') + 1];
+const src = fs.readFileSync(inFile, 'utf8');
+const j = Buffer.from(JSON.stringify({asset:{version:'2.0',extras:{builtFrom:src.trim()}}}));
+const pad = (4 - j.length % 4) % 4;
+const jb = pad ? Buffer.concat([j, Buffer.alloc(pad, 0x20)]) : j;
+const hdr = Buffer.alloc(20);
+hdr.writeUInt32LE(0x46546c67,0); hdr.writeUInt32LE(2,4); hdr.writeUInt32LE(20+jb.length,8); hdr.writeUInt32LE(jb.length,12); hdr.writeUInt32LE(0x4e4f534a,16);
+fs.writeFileSync(outFile, Buffer.concat([hdr, jb]));
+`,
+  );
+
+  const srv = await startServer({
+    projectDir,
+    model: 'user.glb',
+    cliBin: cliStub,
+  });
+  try {
+    // 1. Start on GLB-only project (v1): add a stale patches file, then upload a .js with rebuild=1.
+    fs.mkdirSync(path.join(projectDir, 'src'), {recursive: true});
+    fs.writeFileSync(path.join(projectDir, 'src', 'patches.js'), '// stale patch\n');
+
+    const jsRes = await fetch(srv.baseUrl + '/project/files?rebuild=1', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-File-Name': 'chair.js',
+        'X-File-Kind': 'source',
+      },
+      body: 'export default "chair";\n',
+    });
+    assert.equal(jsRes.status, 200);
+    const jsData = await jsRes.json();
+    assert.equal(jsData.project.entryFile, 'chair.js');
+    assert.equal(jsData.project.modelFile, 'chair.glb', 'new .js should derive chair.glb instead of overwriting user.glb');
+    assert.deepEqual(
+      fs.readFileSync(path.join(projectDir, 'user.glb')),
+      userGlbBytes,
+      'user.glb on disk must remain untouched when uploading chair.js',
+    );
+    assert.equal(
+      fs.existsSync(path.join(projectDir, 'src', 'patches.js')),
+      false,
+      'stale src/patches.js should be cleared on entry swap',
+    );
+
+    // 2. Upload a new binary .glb -> entryFile must be cleared so subsequent builds never overwrite it.
+    const nextGlb = makeMinimalGlb({asset: {version: '2.0', extras: {tag: 'fresh-glb'}}});
+    const glbRes = await fetch(srv.baseUrl + '/project/files', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-File-Name': 'fresh.glb',
+        'X-File-Kind': 'model',
+      },
+      body: nextGlb,
+    });
+    assert.equal(glbRes.status, 200);
+    const glbData = await glbRes.json();
+    assert.equal(glbData.project.modelFile, 'fresh.glb');
+    assert.equal(glbData.project.entryFile, null, 'uploading .glb must clear stale entryFile');
+
+    // 3. Restoring v2 (chair.js) and then v1 (user.glb) must restore/clear entryFile cleanly.
+    const v2Res = await fetch(srv.baseUrl + '/versions/v2/restore', {method: 'POST'});
+    assert.equal(v2Res.status, 200);
+    const v2Data = await v2Res.json();
+    assert.equal(v2Data.project.entryFile, 'chair.js');
+    assert.equal(v2Data.project.modelFile, 'chair.glb');
+
+    const v1Res = await fetch(srv.baseUrl + '/versions/v1/restore', {method: 'POST'});
+    assert.equal(v1Res.status, 200);
+    const v1Data = await v1Res.json();
+    assert.equal(v1Data.project.entryFile, null, 'restoring GLB-only v1 must clear entryFile');
+    assert.equal(v1Data.project.modelFile, 'user.glb');
+  } finally {
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});

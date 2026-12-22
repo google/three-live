@@ -103,3 +103,67 @@ html, body {
 .ae-switch.active .ae-switch-thumb {
   transform: translateX(16px);
 }
+
+.studio-dock-shifted {
+  left: calc((100vw - 372px) / 2) !important;
+  max-width: calc(100vw - 396px) !important;
+}
+
+.studio-zero-state {
+  width: 94vw;
+  padding: 20px 16px 18px;
+}
+
+.studio-demo-strip {
+  scroll-snap-type: x mandatory;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 4px;
+}
+
+.studio-demo-strip .studio-demo-tile {
+  scroll-snap-align: start;
+  flex: 0 0 176px;
+}
+
+@media (min-width: 640px) {
+  .studio-zero-state {
+    width: 700px;
+    padding: 26px 26px 24px;
+  }
+
+  .studio-demo-strip.ae-stack.ae-row {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+    overflow-x: visible;
+    scroll-snap-type: none;
+    padding-bottom: 0;
+  }
+
+  .studio-demo-strip .studio-demo-tile {
+    flex: initial;
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  .studio-mobile-only {
+    display: none !important;
+  }
+}
+
+.studio-demo-tile:hover {
+  border-color: rgba(56, 189, 248, 0.52);
+  background: rgba(56, 189, 248, 0.08);
+  transform: translateY(-1px);
+}
+
+.studio-title-pill:hover {
+  border-color: rgba(255, 255, 255, 0.28);
+  background: rgba(22, 28, 40, 0.88);
+}
+
+.studio-btn-danger-subtle:hover {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.42);
+  color: #fca5a5;
+}

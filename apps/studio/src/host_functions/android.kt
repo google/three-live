@@ -121,6 +121,8 @@ object AppHostFunctions {
   private data class DemoScene(
     val id: String,
     val file: String,
+    val thumb: String,
+    val tag: String,
     val name: String,
     val description: String,
     val aliases: List<String>,
@@ -128,12 +130,12 @@ object AppHostFunctions {
 
   private val defaultDemoScenes =
     listOf(
-      DemoScene("espresso", "espresso.js", "Espresso", "Commercial E61 espresso machine with brushed steel body, brew group, and crema stream", listOf("artifact")),
-      DemoScene("spheres", "living_room.js", "Living Room", "Minimalist sunlit living room with walnut sofa, coffee table, and fluted ceramic & brass lamp", listOf("living_room", "living-room")),
-      DemoScene("cad", "cad_gears.js", "CAD Gears", "CNC-machined planetary gearbox with CSG billet carrier, 16-tooth involute gears, and instanced bolts", listOf("cad_gears", "cad-gears")),
-      DemoScene("tsl", "holo_tsl.js", "Holo TSL", "Loop-free TSL node materials with procedural Voronoi alloy core and animated Fresnel energy shield", listOf("holo_tsl", "holo-tsl")),
-      DemoScene("instanced", "instanced_lattice.js", "Instanced Lattice", "125-instance hardware GPU crystal lattice around a glowing core", listOf("instanced_lattice", "instanced-lattice")),
-      DemoScene("pagoda", "pagoda.js", "Pagoda", "Traditional five-story timber Japanese pagoda (3.2m tall) with upturned eaves and bronze sorin spire", emptyList()),
+      DemoScene("espresso", "espresso.js", "thumb-espresso.jpg", "PBR · Product", "Espresso", "Commercial E61 espresso machine with brushed steel body, brew group, and crema stream", listOf("artifact")),
+      DemoScene("spheres", "living_room.js", "thumb-spheres.jpg", "Interior · Light", "Living Room", "Minimalist sunlit living room with walnut sofa, coffee table, and fluted ceramic & brass lamp", listOf("living_room", "living-room")),
+      DemoScene("cad", "cad_gears.js", "thumb-cad.jpg", "CAD · CSG", "CAD Gears", "CNC-machined planetary gearbox with CSG billet carrier, 16-tooth involute gears, and instanced bolts", listOf("cad_gears", "cad-gears")),
+      DemoScene("tsl", "holo_tsl.js", "thumb-tsl.jpg", "Shaders · TSL", "Holo TSL", "Loop-free TSL node materials with procedural Voronoi alloy core and animated Fresnel energy shield", listOf("holo_tsl", "holo-tsl")),
+      DemoScene("instanced", "instanced_lattice.js", "thumb-instanced.jpg", "GPU Instancing", "Instanced Lattice", "125-instance hardware GPU crystal lattice around a glowing core", listOf("instanced_lattice", "instanced-lattice")),
+      DemoScene("pagoda", "pagoda.js", "thumb-pagoda.jpg", "Architecture", "Pagoda", "Traditional five-story timber Japanese pagoda (3.2m tall) with upturned eaves and bronze sorin spire", emptyList()),
     )
 
   private data class ProviderDefault(
@@ -995,6 +997,73 @@ object AppHostFunctions {
       null
     }
 
+    HostFunctionRegistry.register("studio.closeProject") { call ->
+      val store = call.stateStore ?: return@register null
+      synchronized(queuedReplayPatches) { queuedReplayPatches.clear() }
+      synchronized(activeBridgePendingPatches) { activeBridgePendingPatches.clear() }
+      synchronized(localVersions) {
+        localVersions.clear()
+      }
+      localPatchUndoDepth.set(0)
+      lastViewerMood = ""
+      loadedDemoId = ""
+      loadedDemoSource = ""
+      applySelection(store, JSONArray())
+      postState(store) { s ->
+        resetViewState(s)
+        clearCameraState(s)
+        s.setState("hasModel", "false")
+        s.setState("isLoadingModel", "false")
+        s.setState("modelUrl", "")
+        s.setState("inlineCode", "")
+        s.setState("activeDemoId", "")
+        s.setState("title", "Three-Live Studio")
+        s.setState("subtitle", "")
+        s.setState("entryFile", "")
+        s.setState("modelFile", "")
+        s.setState("modelBytesLabel", "0 B")
+        s.setState("meshCount", "0")
+        s.setState("triCount", "0")
+        s.setState("drawerOpen", "false")
+        s.setState("historyOpen", "false")
+        s.setState("layersOpen", "false")
+        s.setState("sunOpen", "false")
+        s.setState("photoOpen", "false")
+        s.setState("navigation", "orbit")
+        s.setState("activeBookmark", "")
+        s.setState("hasSolar", "false")
+        s.setState("hasWalkable", "false")
+        s.setState("hasBookmarks", "false")
+        s.setState("bookmarkNames", "[]")
+        s.setState("hasChecks", "false")
+        s.setState("checksSummary", "")
+        s.setState("checksItems", "[]")
+        s.setState("files", "[]")
+        s.setState("refFiles", "[]")
+        s.setState("sourceFiles", "[]")
+        s.setState("exportsList", "[]")
+        s.setState("extraExportsList", "[]")
+        s.setState("primaryGlbExportUrl", "")
+        s.setState("primaryGlbSizeLabel", "")
+        s.setState("canShareLink", "false")
+        s.setState("versions", "[]")
+        s.setState("historyItems", "[]")
+        s.setState("activeVersionId", "")
+        s.setState("activeVersionLabel", "")
+        s.setState("canUndo", "false")
+        s.setState("explicitLayersFromBridge", "false")
+        applyLayerState(s, emptyList(), emptyList(), "", "")
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.reopenBridgeProject") { call ->
+      val store = call.stateStore ?: return@register null
+      val url = readStr(store, "bridgeUrl", DEFAULT_BRIDGE_URL)
+      io.execute { connectBridge(store, url, silent = false) }
+      null
+    }
+
     HostFunctionRegistry.register("studio.exportModel") { call ->
       val store = call.stateStore ?: return@register null
       val format = (call.args["format"] ?: "glb").trim().lowercase(Locale.US)
@@ -1037,24 +1106,50 @@ object AppHostFunctions {
         copyToClipboard(store, url, "Copied demo link")
         return@register null
       }
-      if (code.isBlank()) {
-        showToast(store, "Share link works for .js scenes and demos (export .glb to share binary models)")
+      fun encodeAndCopy(source: String) {
+        if (source.isBlank()) {
+          showToast(store, "Share link works for single-file .js scenes and demos (export .glb to share binary models)")
+          return
+        }
+        val rawBytes = source.toByteArray(StandardCharsets.UTF_8)
+        if (rawBytes.size > MAX_LINK_SCRIPT_BYTES) {
+          showToast(store, "Scene exceeds 128 KB link limit")
+          return
+        }
+        val encoded = runCatching { "z:" + deflateRawBase64Url(rawBytes) }.getOrNull()
+        if (encoded == null || encoded.length > MAX_LINK_PAYLOAD_CHARS) {
+          showToast(store, "Scene is too large for a URL link")
+          return
+        }
+        val msg =
+          if (localPatchUndoDepth.get() > 0) "Copied share link (fast patches are not included)"
+          else "Copied share link"
+        copyToClipboard(store, "${PUBLIC_STUDIO_URL}#s=$encoded", msg)
+      }
+      if (code.isNotBlank()) {
+        encodeAndCopy(code)
         return@register null
       }
-      val rawBytes = code.toByteArray(StandardCharsets.UTF_8)
-      if (rawBytes.size > MAX_LINK_SCRIPT_BYTES) {
-        showToast(store, "Scene exceeds 128 KB link limit")
+      val entryFile = readStr(store, "entryFile", "").trim()
+      val connected = readBool(store, "bridgeConnected", false)
+      val sourceArr = runCatching { JSONArray(readStr(store, "sourceFiles", "[]")) }.getOrDefault(JSONArray())
+      if (connected && canShareBridgeEntry(entryFile, sourceArr)) {
+        val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
+        val relPath = entryFile.replace("\\", "/").split("/").joinToString("/") {
+          URLEncoder.encode(it, "UTF-8").replace("+", "%20")
+        }
+        ioExecutor.execute {
+          val (status, body) = runCatching { httpRequest("GET", apiUrl(base, "/files/$relPath")) }
+            .getOrDefault(0 to "")
+          if (status in 200..299 && body.isNotBlank()) {
+            encodeAndCopy(body)
+          } else {
+            showToast(store, "Could not load $entryFile from bridge")
+          }
+        }
         return@register null
       }
-      val encoded = runCatching { "z:" + deflateRawBase64Url(rawBytes) }.getOrNull()
-      if (encoded == null || encoded.length > MAX_LINK_PAYLOAD_CHARS) {
-        showToast(store, "Scene is too large for a URL link")
-        return@register null
-      }
-      val msg =
-        if (localPatchUndoDepth.get() > 0) "Copied share link (fast patches are not included)"
-        else "Copied share link"
-      copyToClipboard(store, "${PUBLIC_STUDIO_URL}#s=$encoded", msg)
+      showToast(store, "Share link works for single-file .js scenes and demos (export .glb to share binary models)")
       null
     }
 
@@ -1606,6 +1701,7 @@ object AppHostFunctions {
             val evType = optNullableString(ev, "type")
             if (evType == "project_updated") {
               if (readBool(store, "isEditing", false) || isRestoringVersion.get()) continue
+              if (!readBool(store, "hasModel", false) || readStr(store, "activeDemoId", "").isNotEmpty()) continue
               val proj = ev.optJSONObject("project") ?: continue
               val nextVer = optNullableString(ev, "versionId", optNullableString(proj, "activeVersionId"))
               val curVer = readStr(store, "activeVersionId", "")
@@ -2152,17 +2248,29 @@ object AppHostFunctions {
       if (kind == "source") sourceFiles.put(item)
     }
     val exports = JSONArray()
+    val extraExports = JSONArray()
+    var primaryGlbUrl = ""
+    var primaryGlbSize = formatBytes(project.optLong("modelBytes", 0L))
     val rawExports = project.optJSONArray("exports") ?: JSONArray()
     for (i in 0 until rawExports.length()) {
       val ex = rawExports.optJSONObject(i) ?: continue
-      exports.put(
+      val id = ex.optString("id")
+      val sizeLabel = formatBytes(ex.optLong("bytes", 0L))
+      val resolvedUrl = apiUrl(base, ex.optString("url"))
+      val item =
         JSONObject()
-          .put("id", ex.optString("id"))
+          .put("id", id)
           .put("label", ex.optString("label"))
           .put("filename", ex.optString("filename"))
-          .put("sizeLabel", formatBytes(ex.optLong("bytes", 0L)))
-          .put("url", apiUrl(base, ex.optString("url")))
-      )
+          .put("sizeLabel", sizeLabel)
+          .put("url", resolvedUrl)
+      exports.put(item)
+      if (id == "primary") {
+        primaryGlbUrl = resolvedUrl
+        primaryGlbSize = sizeLabel
+      } else {
+        extraExports.put(item)
+      }
     }
     val versions = JSONArray()
     val rawVersions = project.optJSONArray("versions") ?: JSONArray()
@@ -2198,8 +2306,10 @@ object AppHostFunctions {
       loadedDemoId = ""
       loadedDemoSource = ""
       if (!preserveView) resetViewState(s)
-      s.setState("title", project.optString("title", "Three-Live Studio"))
+      val projectTitle = project.optString("title", "Three-Live Studio")
+      s.setState("title", projectTitle)
       s.setState("subtitle", project.optString("subtitle", ""))
+      s.setState("reopenBridgeTitle", projectTitle)
       s.setState("activeDemoId", "")
       s.setState("entryFile", project.optString("entryFile", ""))
       s.setState("modelFile", project.optString("modelFile", ""))
@@ -2210,6 +2320,10 @@ object AppHostFunctions {
       s.setState("refFiles", refFiles.toString())
       s.setState("sourceFiles", sourceFiles.toString())
       s.setState("exportsList", exports.toString())
+      s.setState("extraExportsList", extraExports.toString())
+      s.setState("primaryGlbExportUrl", primaryGlbUrl)
+      s.setState("primaryGlbSizeLabel", primaryGlbSize)
+      s.setState("canShareLink", canShareBridgeEntry(project.optString("entryFile", ""), sourceFiles).toString())
       val activeVersionId = project.optString("activeVersionId", "")
       val (historyItems, activeVersionLabel) = buildHistoryState(versions, activeVersionId)
       s.setState("versions", versions.toString())
@@ -2324,17 +2438,29 @@ object AppHostFunctions {
       if (kind == "source") sourceFiles.put(item)
     }
     val exports = JSONArray()
+    val extraExports = JSONArray()
+    var primaryGlbUrl = ""
+    var primaryGlbSize = formatBytes(project.optLong("modelBytes", 0L))
     val rawExports = project.optJSONArray("exports") ?: JSONArray()
     for (i in 0 until rawExports.length()) {
       val ex = rawExports.optJSONObject(i) ?: continue
-      exports.put(
+      val id = ex.optString("id")
+      val sizeLabel = formatBytes(ex.optLong("bytes", 0L))
+      val resolvedUrl = apiUrl(base, ex.optString("url"))
+      val item =
         JSONObject()
-          .put("id", ex.optString("id"))
+          .put("id", id)
           .put("label", ex.optString("label"))
           .put("filename", ex.optString("filename"))
-          .put("sizeLabel", formatBytes(ex.optLong("bytes", 0L)))
-          .put("url", apiUrl(base, ex.optString("url")))
-      )
+          .put("sizeLabel", sizeLabel)
+          .put("url", resolvedUrl)
+      exports.put(item)
+      if (id == "primary") {
+        primaryGlbUrl = resolvedUrl
+        primaryGlbSize = sizeLabel
+      } else {
+        extraExports.put(item)
+      }
     }
     val versions = JSONArray()
     val rawVersions = project.optJSONArray("versions") ?: JSONArray()
@@ -2371,7 +2497,13 @@ object AppHostFunctions {
       }
     }
     val canUndoByVersion = resolveUndoTargetId(versions).isNotEmpty()
+    val entryFileStr = project.optString("entryFile", "")
+    val canShareBridge = canShareBridgeEntry(entryFileStr, sourceFiles)
     postState(store) { s ->
+      val nextTitle = project.optString("title", "")
+      if (nextTitle.isNotEmpty()) s.setState("reopenBridgeTitle", nextTitle)
+      s.setState("entryFile", entryFileStr)
+      s.setState("modelFile", project.optString("modelFile", ""))
       s.setState("modelBytesLabel", formatBytes(project.optLong("modelBytes", 0L)))
       project.optInt("meshCount", 0).takeIf { it > 0 }?.let { s.setState("meshCount", it.toString()) }
       project.optInt("triCount", 0).takeIf { it > 0 }?.let { s.setState("triCount", it.toString()) }
@@ -2379,6 +2511,10 @@ object AppHostFunctions {
       s.setState("refFiles", refFiles.toString())
       s.setState("sourceFiles", sourceFiles.toString())
       s.setState("exportsList", exports.toString())
+      s.setState("extraExportsList", extraExports.toString())
+      s.setState("primaryGlbExportUrl", primaryGlbUrl)
+      s.setState("primaryGlbSizeLabel", primaryGlbSize)
+      s.setState("canShareLink", canShareBridge.toString())
       val activeVersionId = project.optString("activeVersionId", "")
       val (historyItems, activeVersionLabel) = buildHistoryState(versions, activeVersionId)
       s.setState("versions", versions.toString())
@@ -2388,6 +2524,17 @@ object AppHostFunctions {
       s.setState("historyOpen", "false")
       s.setState("canUndo", (canUndoByVersion || localPatchUndoDepth.get() > 0).toString())
     }
+  }
+
+  private fun canShareBridgeEntry(entryFile: String, sourceFiles: JSONArray): Boolean {
+    val trimmed = entryFile.trim().lowercase(Locale.US)
+    if (trimmed.isEmpty() || (!trimmed.endsWith(".js") && !trimmed.endsWith(".mjs"))) return false
+    var nonPatchCount = 0
+    for (i in 0 until sourceFiles.length()) {
+      val pathStr = sourceFiles.optJSONObject(i)?.optString("path", "")?.replace("\\", "/") ?: ""
+      if (pathStr != "src/patches.js") nonPatchCount++
+    }
+    return nonPatchCount <= 1
   }
 
   private fun readUriBytes(uriStr: String): ByteArray {
@@ -2414,7 +2561,7 @@ object AppHostFunctions {
         val name = f.name.ifEmpty { "upload.bin" }
         val lower = name.lowercase(Locale.US)
         val kind = when {
-          lower.endsWith(".glb") -> "model"
+          lower.endsWith(".glb") || lower.endsWith(".gltf") -> "model"
           lower.endsWith(".js") || lower.endsWith(".mjs") -> "source"
           else -> "reference"
         }
@@ -2461,9 +2608,31 @@ object AppHostFunctions {
           s.setState("modelUrl", "")
           s.setState("inlineCode", text)
           s.setState("entryFile", name)
+          s.setState("modelFile", "")
+          s.setState("modelBytesLabel", "")
           s.setState("title", name.replace(Regex("\\.m?js$", RegexOption.IGNORE_CASE), ""))
+          s.setState("subtitle", "")
           s.setState("activeDemoId", "")
           s.setState("hasModel", "true")
+          s.setState("files", "[]")
+          s.setState("refFiles", "[]")
+          s.setState("sourceFiles", "[]")
+          s.setState("exportsList", "[]")
+          s.setState("extraExportsList", "[]")
+          s.setState("primaryGlbExportUrl", "")
+          s.setState("primaryGlbSizeLabel", "")
+          s.setState("canShareLink", "true")
+          s.setState("explicitLayersFromBridge", "false")
+          applyLayerState(s, emptyList(), emptyList(), "", "")
+          s.setState("hasChecks", "false")
+          s.setState("checksSummary", "")
+          s.setState("checksItems", "[]")
+          s.setState("hasSolar", "false")
+          s.setState("hasWalkable", "false")
+          s.setState("hasBookmarks", "false")
+          s.setState("bookmarkNames", "[]")
+          s.setState("navigation", "orbit")
+          s.setState("activeBookmark", "")
           s.setState("isLoadingModel", "true")
           s.setState("loadingLabel", "Compiling $name...")
         }
@@ -2477,15 +2646,38 @@ object AppHostFunctions {
         loadedDemoSource = ""
         resetLocalVersions(store, "patch", null, "Initial model")
         applySelection(store, JSONArray())
+        val sizeLabel = formatBytes(bytes.size.toLong())
         postState(store) { s ->
           resetViewState(s)
           clearCameraState(s)
           s.setState("inlineCode", "")
           s.setState("modelUrl", Uri.fromFile(out).toString())
+          s.setState("entryFile", "")
           s.setState("modelFile", name)
+          s.setState("modelBytesLabel", sizeLabel)
           s.setState("title", name.replace(Regex("\\.gl(b|tf)$", RegexOption.IGNORE_CASE), ""))
+          s.setState("subtitle", "")
           s.setState("activeDemoId", "")
           s.setState("hasModel", "true")
+          s.setState("files", "[]")
+          s.setState("refFiles", "[]")
+          s.setState("sourceFiles", "[]")
+          s.setState("exportsList", "[]")
+          s.setState("extraExportsList", "[]")
+          s.setState("primaryGlbExportUrl", "")
+          s.setState("primaryGlbSizeLabel", sizeLabel)
+          s.setState("canShareLink", "false")
+          s.setState("explicitLayersFromBridge", "false")
+          applyLayerState(s, emptyList(), emptyList(), "", "")
+          s.setState("hasChecks", "false")
+          s.setState("checksSummary", "")
+          s.setState("checksItems", "[]")
+          s.setState("hasSolar", "false")
+          s.setState("hasWalkable", "false")
+          s.setState("hasBookmarks", "false")
+          s.setState("bookmarkNames", "[]")
+          s.setState("navigation", "orbit")
+          s.setState("activeBookmark", "")
           s.setState("isLoadingModel", "true")
           s.setState("loadingLabel", "Loading $name...")
         }
@@ -3303,7 +3495,17 @@ object AppHostFunctions {
               val file = o.optString("file", "").trim()
               if (id.isEmpty() || file.isEmpty()) continue
               val aliases = parseStringArray(o.optJSONArray("aliases")?.toString())
-              add(DemoScene(id, file, o.optString("name", id), o.optString("description", ""), aliases))
+              add(
+                DemoScene(
+                  id,
+                  file,
+                  o.optString("thumb", ""),
+                  o.optString("tag", ""),
+                  o.optString("name", id),
+                  o.optString("description", ""),
+                  aliases,
+                )
+              )
             }
           }
         }
@@ -3317,6 +3519,17 @@ object AppHostFunctions {
     return list
   }
 
+  private fun resolveDemoThumbUrl(thumb: String): String {
+    if (thumb.isBlank()) return ""
+    val localDataUri =
+      runCatching {
+          val bytes = appContext.assets.open("scenes/$thumb").use { it.readBytes() }
+          if (bytes.isEmpty()) null else "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+        }
+        .getOrNull()
+    return localDataUri ?: (PUBLIC_SCENES_BASE_URL + URLEncoder.encode(thumb, "UTF-8"))
+  }
+
   private fun serializeDemos(demos: List<DemoScene>): String {
     val arr = JSONArray()
     for (d in demos) {
@@ -3324,6 +3537,9 @@ object AppHostFunctions {
         JSONObject()
           .put("id", d.id)
           .put("file", d.file)
+          .put("thumb", d.thumb)
+          .put("thumbUrl", resolveDemoThumbUrl(d.thumb))
+          .put("tag", d.tag)
           .put("name", d.name)
           .put("description", d.description)
           .put("aliases", JSONArray(d.aliases))
@@ -3382,10 +3598,19 @@ object AppHostFunctions {
       s.setState("inlineCode", if (sameCode) "" else code)
       s.setState("entryFile", preset.file)
       s.setState("modelFile", "")
+      s.setState("modelBytesLabel", "")
       s.setState("title", preset.name)
       s.setState("subtitle", preset.description)
       s.setState("activeDemoId", preset.id)
       s.setState("hasModel", "true")
+      s.setState("files", "[]")
+      s.setState("refFiles", "[]")
+      s.setState("sourceFiles", "[]")
+      s.setState("exportsList", "[]")
+      s.setState("extraExportsList", "[]")
+      s.setState("primaryGlbExportUrl", "")
+      s.setState("primaryGlbSizeLabel", "")
+      s.setState("canShareLink", "true")
       s.setState("isLoadingModel", "true")
       s.setState("loadingLabel", "Loading ${preset.name}...")
       s.setState("explicitLayersFromBridge", "false")
