@@ -807,8 +807,27 @@ object AppHostFunctions {
           postState(store) { it.setState("spatialMeasure", mode) }
           if (mode == "tape") {
             showToast(store, "Tape measure: tap two points on the model")
+          } else if (mode == "bounds") {
+            showToast(store, "Bounds dimensions enabled (tap a part in Edit for part bounds)")
           }
         }
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.onMeasureComplete") { call ->
+      val store = call.stateStore ?: return@register null
+      val formatted = call.args["formatted"]?.trim().orEmpty()
+      val meters = call.args["distanceMeters"]?.toDoubleOrNull()
+      val label =
+        formatted.ifEmpty {
+          if (meters != null && meters.isFinite()) {
+            if (meters < 1.0) String.format(Locale.US, "%.1f cm", meters * 100.0)
+            else String.format(Locale.US, "%.2f m", meters)
+          } else ""
+        }
+      if (label.isNotEmpty()) {
+        showToast(store, "Measured: $label")
       }
       null
     }

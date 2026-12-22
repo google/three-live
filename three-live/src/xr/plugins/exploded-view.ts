@@ -88,6 +88,13 @@ const EXPLODE_MODES = new Set<ExplodeMode>([
 export const TWO_HAND_EXPLODE_SPAN_METERS = 0.4;
 
 /**
+ * Maximum batched leader-line dash segments across an exploded assembly
+ * (matches Android `XRSpatialFeatures.kt` and iOS `XRSpatialRealityKitFeatures.swift`
+ * and keeps `__xr_explode_leaders__` well under `SECURITY_3D_MAX_VERTICES`).
+ */
+export const MAX_EXPLODE_LEADER_SEGMENTS = 512;
+
+/**
  * Computes staggered per-layer explosion progress `t_L` in `[0..1]` so inner
  * layers remain seated while outer layers peel away first (layer 1 moves before
  * layer 2..N), reaching exact `0` at `factor = 0` and exact `1` at `factor = 1`.
@@ -809,6 +816,15 @@ export class XRExplodedViewController {
         parsedTraits.push(t);
         if (t && t.layer > maxLayer) maxLayer = t.layer;
       }
+      const leaderScale = Math.max(1, Math.min(30, this.assemblyRadius / 0.75));
+      const leaderDash = 0.022 * leaderScale;
+      const leaderGap = 0.014 * leaderScale;
+      const leaderHalfThickness = 0.0016 * leaderScale;
+      const dashesPerPart =
+        this.parts.length > 64 ? 6 : this.parts.length > 16 ? 12 : 32;
+      const partStride =
+        this.parts.length > 96 ? Math.ceil(this.parts.length / 80) : 1;
+
       for (let i = 0; i < this.parts.length; i++) {
         const part = this.parts[i];
         if (!part.mesh || part.mesh.visible === false || isGrabbing(part.mesh))
@@ -839,17 +855,24 @@ export class XRExplodedViewController {
         );
 
         const showLeader = trait ? trait.leaderLine : true;
-        if (this.currentFactor > 0.02 && showLeader && vLen(offset) > 0.008) {
+        if (
+          this.currentFactor > 0.02 &&
+          showLeader &&
+          (trait !== null || i % partStride === 0) &&
+          leaderSegments.length < MAX_EXPLODE_LEADER_SEGMENTS &&
+          vLen(offset) > 0.008
+        ) {
           // Leader geometry lives in scene space (drawn through the root
           // matrix) so it stays attached while the model turns or is placed.
           const restPt = part.restCenterLocal;
           const explodedPt = vAdd(part.restCenterLocal, offset);
+          const remaining = MAX_EXPLODE_LEADER_SEGMENTS - leaderSegments.length;
           for (const seg of buildDashedSegments(
             restPt,
             explodedPt,
-            0.022,
-            0.014,
-            32,
+            leaderDash,
+            leaderGap,
+            Math.min(dashesPerPart, remaining),
           )) {
             leaderSegments.push(seg);
           }
@@ -860,17 +883,20 @@ export class XRExplodedViewController {
 
     // Update dashed leader-line dynamic mesh.
     if (leaderSegments.length > 0) {
+      const leaderScale = Math.max(1, Math.min(30, this.assemblyRadius / 0.75));
+      const leaderHalfThickness = 0.0016 * leaderScale;
       const key = `${Math.round(this.currentFactor * 500)}:${cfg.mode}:${Math.round(cfg.scale * 100)}:${leaderSegments.length}`;
       if (!this.leaderMesh) {
         this.leaderMesh = createDynamicMesh(
           viewer,
-          buildSegmentBarsGeometry(leaderSegments, 0.0016),
+          buildSegmentBarsGeometry(leaderSegments, leaderHalfThickness),
           {
             name: '__xr_explode_leaders__',
             color: [0.58, 0.82, 0.98, 0.85],
             roughness: 0.35,
             alphaBlend: true,
             pickable: false,
+            unlit: true,
           },
         );
         this.lastLeaderKey = key;
@@ -881,7 +907,7 @@ export class XRExplodedViewController {
           updateDynamicMesh(
             viewer,
             this.leaderMesh,
-            buildSegmentBarsGeometry(leaderSegments, 0.0016),
+            buildSegmentBarsGeometry(leaderSegments, leaderHalfThickness),
           );
           this.lastLeaderKey = key;
         }
@@ -912,6 +938,7 @@ export class XRExplodedViewController {
             alphaBlend: true,
             pickable: false,
             worldSpace: true,
+            unlit: true,
           },
         );
         this.sectionGizmoRadius = half;

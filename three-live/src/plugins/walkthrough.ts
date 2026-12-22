@@ -4623,6 +4623,14 @@ export class WalkthroughController {
     const canvas = this.host.viewer?.canvas;
     const origTarget = e.composedPath?.()[0] ?? e.target;
     if (canvas && (e.target === canvas || origTarget === canvas)) {
+      if (
+        !this.dragMoved &&
+        /^(tape|both|all)$/i.test(this.host.getAttribute?.('spatial-measure') ?? '')
+      ) {
+        this.dragMoved = true;
+        this.onPointerUp(e);
+        return;
+      }
       // Prevent ThreeView's bubble-phase pointerup from firing duplicate/stale
       // performMeshPick() clicks after mouse-look drags or walkthrough clicks.
       e.stopPropagation?.();

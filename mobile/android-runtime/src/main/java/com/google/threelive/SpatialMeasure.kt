@@ -168,16 +168,28 @@ object SpatialMeasure {
     axes: List<String> = listOf("x", "y", "z"),
     offset: Double = CALLOUT_OFFSET_METERS,
     tickHalf: Double = CALLOUT_TICK_HALF_METERS,
+    viewOrigin: DoubleArray? = null,
   ): List<Callout> {
     val out = ArrayList<Callout>(axes.size)
     val off = if (offset.isFinite()) Math.max(0.005, offset) else CALLOUT_OFFSET_METERS
     val tick = if (tickHalf.isFinite()) Math.max(0.003, tickHalf) else CALLOUT_TICK_HALF_METERS
+    val midX = (min[0] + max[0]) * 0.5
+    val midZ = (min[2] + max[2]) * 0.5
+    val sideX =
+      if (viewOrigin != null && viewOrigin.size >= 3 && viewOrigin[0].isFinite() && viewOrigin[0] < midX) -1.0
+      else 1.0
+    val sideZ =
+      if (viewOrigin != null && viewOrigin.size >= 3 && viewOrigin[2].isFinite() && viewOrigin[2] < midZ) -1.0
+      else 1.0
+    val xEdge = if (sideX > 0.0) max[0] + off else min[0] - off
+    val zEdge = if (sideZ > 0.0) max[2] + off else min[2] - off
+    val yEdge = min[1] - off * 0.5
     for (axis in axes) {
       when (axis) {
         "x" -> {
           val len = Math.max(0.0, max[0] - min[0])
-          val y = min[1] - off * 0.5
-          val z = max[2] + off
+          val y = yEdge
+          val z = zEdge
           out.add(
             Callout(
               axis = "x",
@@ -194,8 +206,8 @@ object SpatialMeasure {
         }
         "y" -> {
           val len = Math.max(0.0, max[1] - min[1])
-          val x = max[0] + off
-          val z = max[2] + off
+          val x = xEdge
+          val z = zEdge
           out.add(
             Callout(
               axis = "y",
@@ -205,15 +217,15 @@ object SpatialMeasure {
               tickStartB = doubleArrayOf(x + tick, min[1], z),
               tickEndA = doubleArrayOf(x - tick, max[1], z),
               tickEndB = doubleArrayOf(x + tick, max[1], z),
-              labelPosition = doubleArrayOf(x + tick * 2.4, (min[1] + max[1]) * 0.5, z),
+              labelPosition = doubleArrayOf(x + sideX * tick * 2.4, (min[1] + max[1]) * 0.5, z),
               lengthMeters = len,
             )
           )
         }
         "z" -> {
           val len = Math.max(0.0, max[2] - min[2])
-          val x = max[0] + off
-          val y = min[1] - off * 0.5
+          val x = xEdge
+          val y = yEdge
           out.add(
             Callout(
               axis = "z",
@@ -223,7 +235,7 @@ object SpatialMeasure {
               tickStartB = doubleArrayOf(x + tick, y, min[2]),
               tickEndA = doubleArrayOf(x - tick, y, max[2]),
               tickEndB = doubleArrayOf(x + tick, y, max[2]),
-              labelPosition = doubleArrayOf(x + tick * 2.4, y, (min[2] + max[2]) * 0.5),
+              labelPosition = doubleArrayOf(x + sideX * tick * 2.4, y, (min[2] + max[2]) * 0.5),
               lengthMeters = len,
             )
           )
@@ -631,17 +643,22 @@ object SpatialMeasure {
     end: DoubleArray,
     dashLength: Double = 0.025,
     gapLength: Double = 0.015,
+    maxDashes: Int = 128,
   ): List<Pair<DoubleArray, DoubleArray>> {
     val total = XRSpatialMath.dist3(start, end)
     if (total <= 1e-4) return emptyList()
+    val limit = Math.max(1, maxDashes)
     val dash = Math.max(0.004, dashLength)
     val gap = Math.max(0.002, gapLength)
     val stride = dash + gap
-    val out = ArrayList<Pair<DoubleArray, DoubleArray>>()
-    var d = 0.0
-    while (d < total && out.size < 128) {
+    val count = Math.min(limit, Math.max(1, Math.ceil(total / stride).toInt()))
+    val actualStride = total / count
+    val actualDash = Math.min(dash, actualStride * 0.65)
+    val out = ArrayList<Pair<DoubleArray, DoubleArray>>(count)
+    for (i in 0 until count) {
+      val d = i * actualStride
       val t0 = d / total
-      val t1 = Math.min(1.0, (d + dash) / total)
+      val t1 = Math.min(1.0, (d + actualDash) / total)
       val p0 =
         doubleArrayOf(
           start[0] + (end[0] - start[0]) * t0,
@@ -655,7 +672,6 @@ object SpatialMeasure {
           start[2] + (end[2] - start[2]) * t1,
         )
       if (XRSpatialMath.dist3(p0, p1) > 1e-4) out.add(p0 to p1)
-      d += stride
     }
     return out
   }

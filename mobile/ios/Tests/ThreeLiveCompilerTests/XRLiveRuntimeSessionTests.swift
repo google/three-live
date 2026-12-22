@@ -1715,6 +1715,15 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
     XCTAssertEqual(callouts.count, 2)
     XCTAssertEqual(callouts[0].lengthMeters, 1.0, accuracy: 1e-5)
     XCTAssertEqual(callouts[1].lengthMeters, 0.5, accuracy: 1e-5)
+    let frontCallouts = SpatialMeasure.buildDimensionCallouts(
+      min: SIMD3<Float>(0, 0, 0), max: SIMD3<Float>(4, 3, 2), axes: ["x", "y", "z"],
+      offset: 0.1, tickHalf: 0.04, viewOrigin: SIMD3<Float>(-5, 2, -5))
+    XCTAssertLessThan(frontCallouts[0].start.z, 0)
+    XCTAssertLessThan(frontCallouts[1].start.x, 0)
+    let cappedDashes = SpatialMeasure.buildDashedSegments(
+      start: SIMD3<Float>(0, 0, 0), end: SIMD3<Float>(20, 0, 0),
+      dashLength: 0.1, gapLength: 0.1, maxDashes: 6)
+    XCTAssertEqual(cappedDashes.count, 6)
     let labelGeo = SpatialMeasure.buildVectorLabelGeometry("64.0 cm")
     XCTAssertFalse(labelGeo.positions.isEmpty)
     XCTAssertEqual(labelGeo.indices.count % 12, 0)

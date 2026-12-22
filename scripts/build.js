@@ -3107,7 +3107,7 @@ function reportSizes() {
     {name: 'three-live-layers.min.js', budgetKb: '9'},
     {name: 'three-live-section.min.js', budgetKb: '4'},
     {name: 'three-live-explode.min.js', budgetKb: '12'},
-    {name: 'three-live-measure.min.js', budgetKb: '15'},
+    {name: 'three-live-measure.min.js', budgetKb: '16'},
     {name: 'three-live-tsl.min.js', budgetKb: '39'},
     {name: 'three-live-full.min.js', budgetKb: '648', noMangleBudgetKb: '651', noTerserBudgetKb: '670'},
     {name: 'three-live-full-webgpu.min.js', budgetKb: '765', noMangleBudgetKb: '770', noTerserBudgetKb: '790'},

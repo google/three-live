@@ -458,6 +458,10 @@ export interface DynamicMeshOptions {
    * identity and `applyWorldMatrix` cancels the viewer's `modelRootMatrix`.
    */
   readonly worldSpace?: boolean;
+  /** Renders with an unlit basic material (fast zero-light shader for UI overlays). */
+  readonly unlit?: boolean;
+  /** Disables depth testing and renders on top of scene geometry (e.g. measure overlays). */
+  readonly alwaysOnTop?: boolean;
   // tslint:disable-next-line:no-any Arbitrary JSON-like trait bag.
   readonly xr?: Record<string, any>;
 }
@@ -583,12 +587,16 @@ export function createDynamicMesh(
         occlusionStrength: 1,
         alphaMode: options.alphaBlend ? 'BLEND' : undefined,
         doubleSided: true,
+        unlit: options.unlit === true,
+        alwaysOnTop: options.alwaysOnTop === true,
         buffers: uploaded.buffers,
       },
     ],
   };
   if (Array.isArray(viewer.meshes)) viewer.meshes.push(mesh);
   if (options.worldSpace) {
+    (mesh as {worldSpace?: boolean; worldMatrix?: Float32Array}).worldSpace =
+      true;
     (mesh as {worldMatrix?: Float32Array}).worldMatrix = mat4Create();
     applyWorldMatrix(viewer, mesh);
   }

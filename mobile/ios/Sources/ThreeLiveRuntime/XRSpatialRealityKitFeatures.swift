@@ -789,6 +789,19 @@
       return origin + dir
     }
 
+    private func tapeVisualScale(dist: Float) -> SpatialMeasure.VisualScale {
+      let span: Float = (assemblyRadius.isFinite && assemblyRadius > 0) ? assemblyRadius * 2 : 0
+      return SpatialMeasure.computeVisualScale(spanMeters: Swift.max(dist, span * 0.25))
+    }
+
+    private func markerSegments(_ p: SIMD3<Float>, half: Float) -> [(SIMD3<Float>, SIMD3<Float>)] {
+      [
+        (SIMD3<Float>(p.x - half, p.y, p.z), SIMD3<Float>(p.x + half, p.y, p.z)),
+        (SIMD3<Float>(p.x, p.y - half, p.z), SIMD3<Float>(p.x, p.y + half, p.z)),
+        (SIMD3<Float>(p.x, p.y, p.z - half), SIMD3<Float>(p.x, p.y, p.z + half)),
+      ]
+    }
+
     /// Begins an interactive tape-measure segment at `start`.
     public func beginTape(_ start: SIMD3<Float>) {
       if let prev = activeTape {
@@ -799,8 +812,18 @@
       let labelEntity = ModelEntity()
       container.addChild(lineEntity)
       container.addChild(labelEntity)
+      let vs = tapeVisualScale(dist: 0)
+      let markerHalf = Swift.max(vs.tickHalf * 2.2, vs.barHalfThickness * 5.5)
+      let barGeo = SpatialMeasure.buildSegmentBarsGeometry(
+        markerSegments(start, half: markerHalf), halfThickness: vs.barHalfThickness * 1.25)
+      if let bMesh = Self.mesh(barGeo) {
+        lineEntity.model = ModelComponent(
+          mesh: bMesh, materials: [Self.material(Self.parseHexRgba("#38bdf8"))])
+      }
       let lblGeo = SpatialMeasure.buildVectorLabelGeometry(
-        SpatialMeasure.formatDimension(0, unit: measureUnit))
+        SpatialMeasure.formatDimension(0, unit: measureUnit),
+        charHeight: vs.labelCharHeight,
+        strokeWidth: vs.labelStrokeWidth)
       if let mesh = Self.mesh(lblGeo) {
         labelEntity.model = ModelComponent(
           mesh: mesh, materials: [Self.material(SIMD4<Float>(0.97, 0.98, 0.99, 1))])
@@ -814,10 +837,21 @@
       guard let t = activeTape else { return }
       t.end = end
       let dist = simd_length(t.end - t.start)
+      let vs = tapeVisualScale(dist: dist)
+      let markerHalf = Swift.max(vs.tickHalf * 1.8, vs.barHalfThickness * 4.5)
+      var segs = markerSegments(t.start, half: markerHalf)
+      segs.append(
+        contentsOf: SpatialMeasure.buildDashedSegments(
+          start: t.start, end: t.end, dashLength: vs.dashLength, gapLength: vs.gapLength))
+      if dist > 1e-4 {
+        segs.append(contentsOf: markerSegments(t.end, half: markerHalf))
+      }
       let barGeo = SpatialMeasure.buildSegmentBarsGeometry(
-        [(t.start, t.end)], halfThickness: 0.0022)
+        segs, halfThickness: vs.barHalfThickness * 1.15)
       let lblGeo = SpatialMeasure.buildVectorLabelGeometry(
-        SpatialMeasure.formatDimension(dist, unit: measureUnit))
+        SpatialMeasure.formatDimension(dist, unit: measureUnit),
+        charHeight: vs.labelCharHeight,
+        strokeWidth: vs.labelStrokeWidth)
       if let bMesh = Self.mesh(barGeo) {
         if t.lineEntity.model == nil {
           t.lineEntity.model = ModelComponent(
@@ -898,14 +932,18 @@
         let span = Swift.max(wb.size.x, Swift.max(wb.size.y, wb.size.z))
         let vs = SpatialMeasure.computeVisualScale(spanMeters: span)
         let unit = (cfg.unit == "auto" && measureUnit != "auto") ? measureUnit : cfg.unit
+        let camPos = SIMD3<Float>(camera.columns.3.x, camera.columns.3.y, camera.columns.3.z)
+        let faceX = camPos.x < (wb.min.x + wb.max.x) * 0.5 ? -1 : 1
+        let faceZ = camPos.z < (wb.min.z + wb.max.z) * 0.5 ? -1 : 1
         let key =
           "\(Int((wb.min.x * 1000).rounded())),\(Int((wb.min.y * 1000).rounded())),\(Int((wb.min.z * 1000).rounded()))|"
           + "\(Int((wb.max.x * 1000).rounded())),\(Int((wb.max.y * 1000).rounded())),\(Int((wb.max.z * 1000).rounded()))|"
-          + "\(unit)|\(cfg.axes.joined())|\(cfg.color)"
+          + "\(unit)|\(cfg.axes.joined())|\(cfg.color)|\(faceX),\(faceZ)"
         if key != dv.cacheKey {
           dv.cacheKey = key
           let callouts = SpatialMeasure.buildDimensionCallouts(
-            min: wb.min, max: wb.max, axes: cfg.axes, offset: vs.offset, tickHalf: vs.tickHalf)
+            min: wb.min, max: wb.max, axes: cfg.axes, offset: vs.offset, tickHalf: vs.tickHalf,
+            viewOrigin: camPos)
           var segs: [(SIMD3<Float>, SIMD3<Float>)] = []
           segs.reserveCapacity(callouts.count * 3)
           for c in callouts {
@@ -982,14 +1020,17 @@
           let size = simd_max(.zero, sceneMax - sceneMin)
           let span = Swift.max(size.x, Swift.max(size.y, size.z))
           let vs = SpatialMeasure.computeVisualScale(spanMeters: span)
+          let camPos = SIMD3<Float>(camera.columns.3.x, camera.columns.3.y, camera.columns.3.z)
+          let faceX = camPos.x < (sceneMin.x + sceneMax.x) * 0.5 ? -1 : 1
+          let faceZ = camPos.z < (sceneMin.z + sceneMax.z) * 0.5 ? -1 : 1
           let key =
             "scene|\(Int((sceneMin.x * 1000).rounded())),\(Int((sceneMin.y * 1000).rounded())),\(Int((sceneMin.z * 1000).rounded()))|"
-            + "\(Int((sceneMax.x * 1000).rounded())),\(Int((sceneMax.y * 1000).rounded())),\(Int((sceneMax.z * 1000).rounded()))|\(measureUnit)"
+            + "\(Int((sceneMax.x * 1000).rounded())),\(Int((sceneMax.y * 1000).rounded())),\(Int((sceneMax.z * 1000).rounded()))|\(measureUnit)|\(faceX),\(faceZ)"
           if key != dv.cacheKey {
             dv.cacheKey = key
             let callouts = SpatialMeasure.buildDimensionCallouts(
               min: sceneMin, max: sceneMax, axes: ["x", "y", "z"], offset: vs.offset,
-              tickHalf: vs.tickHalf)
+              tickHalf: vs.tickHalf, viewOrigin: camPos)
             var segs: [(SIMD3<Float>, SIMD3<Float>)] = []
             for c in callouts {
               segs.append((c.start, c.end))
@@ -1055,7 +1096,8 @@
 
     private func positionTape(_ t: TapeVisual, camera: simd_float4x4) {
       t.lineEntity.setTransformMatrix(matrix_identity_float4x4, relativeTo: nil)
-      let mid = (t.start + t.end) * 0.5 + SIMD3<Float>(0, 0.035, 0)
+      let vs = tapeVisualScale(dist: simd_length(t.end - t.start))
+      let mid = (t.start + t.end) * 0.5 + SIMD3<Float>(0, vs.labelLift, 0)
       t.labelEntity.setTransformMatrix(
         Self.billboardTransform(at: mid, camera: camera), relativeTo: nil)
     }
@@ -1491,6 +1533,11 @@
           restCaptured = false
           ensureRestAssemblyCaptured()
         }
+        let leaderScale = Swift.max(Float(1), Swift.min(Float(30), assemblyRadius / 0.75))
+        let leaderDash = Float(0.022) * leaderScale
+        let leaderGap = Float(0.014) * leaderScale
+        let dashesPerPart = restParts.count > 64 ? 6 : (restParts.count > 16 ? 12 : 32)
+        let partStride = restParts.count > 96 ? ((restParts.count + 79) / 80) : 1
         for (idx, part) in restParts.enumerated() {
           let tr = explodeTraits[part.node]
           if explicitOnly && tr == nil { continue }
@@ -1514,16 +1561,22 @@
               rotation: part.restTransform.rotation,
               scale: part.restTransform.scale
             ))
-          if currentExplodeFactor > 0.02 && (tr?.leaderLine != false),
+          if currentExplodeFactor > 0.02 && (tr?.leaderLine != false)
+            && (tr != nil || idx % partStride == 0) && leaderSegs.count < 512,
             let lb = resolvedNodeBounds(part.node)
           {
             let curWb = SpatialMeasure.computeWorldBounds(
               localMin: lb.min, localMax: lb.max,
               worldMatrix: live.session.worldMatrix(of: part.node))
-            if simd_length(curWb.center - part.restWorldCenter) > 0.01 && leaderSegs.count < 512 {
+            if simd_length(curWb.center - part.restWorldCenter) > 0.01 {
+              let remaining = 512 - leaderSegs.count
               leaderSegs.append(
                 contentsOf: SpatialMeasure.buildDashedSegments(
-                  start: part.restWorldCenter, end: curWb.center))
+                  start: part.restWorldCenter,
+                  end: curWb.center,
+                  dashLength: leaderDash,
+                  gapLength: leaderGap,
+                  maxDashes: min(dashesPerPart, remaining)))
             }
           }
         }
@@ -1533,7 +1586,9 @@
       if leaderSegs.isEmpty {
         explodeLeaderEntity?.isEnabled = false
       } else {
-        let geo = SpatialMeasure.buildSegmentBarsGeometry(leaderSegs, halfThickness: 0.0014)
+        let leaderScale = Swift.max(Float(1), Swift.min(Float(30), assemblyRadius / 0.75))
+        let geo = SpatialMeasure.buildSegmentBarsGeometry(
+          leaderSegs, halfThickness: Float(0.0014) * leaderScale)
         if let lMesh = Self.mesh(geo) {
           let mat = Self.material(Self.parseHexRgba("#94a3b8", alpha: 0.85))
           if let existing = explodeLeaderEntity {

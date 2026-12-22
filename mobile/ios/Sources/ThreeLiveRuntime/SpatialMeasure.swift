@@ -156,17 +156,25 @@ public enum SpatialMeasure {
     max mx: SIMD3<Float>,
     axes: [String] = ["x", "y", "z"],
     offset: Float = calloutOffsetMeters,
-    tickHalf: Float = calloutTickHalfMeters
+    tickHalf: Float = calloutTickHalfMeters,
+    viewOrigin: SIMD3<Float>? = nil
   ) -> [Callout] {
     let off = offset.isFinite ? Swift.max(0.005, offset) : calloutOffsetMeters
     let tick = tickHalf.isFinite ? Swift.max(0.003, tickHalf) : calloutTickHalfMeters
+    let midX = (mn.x + mx.x) * 0.5
+    let midZ = (mn.z + mx.z) * 0.5
+    let sideX: Float = (viewOrigin != nil && viewOrigin!.x.isFinite && viewOrigin!.x < midX) ? -1 : 1
+    let sideZ: Float = (viewOrigin != nil && viewOrigin!.z.isFinite && viewOrigin!.z < midZ) ? -1 : 1
+    let xEdge = sideX > 0 ? mx.x + off : mn.x - off
+    let zEdge = sideZ > 0 ? mx.z + off : mn.z - off
+    let yEdge = mn.y - off * 0.5
     var out: [Callout] = []
     for axis in axes {
       switch axis {
       case "x":
         let len = Swift.max(0, mx.x - mn.x)
-        let y = mn.y - off * 0.5
-        let z = mx.z + off
+        let y = yEdge
+        let z = zEdge
         out.append(
           Callout(
             axis: "x",
@@ -181,8 +189,8 @@ public enum SpatialMeasure {
           ))
       case "y":
         let len = Swift.max(0, mx.y - mn.y)
-        let x = mx.x + off
-        let z = mx.z + off
+        let x = xEdge
+        let z = zEdge
         out.append(
           Callout(
             axis: "y",
@@ -192,13 +200,13 @@ public enum SpatialMeasure {
             tickStartB: SIMD3<Float>(x + tick, mn.y, z),
             tickEndA: SIMD3<Float>(x - tick, mx.y, z),
             tickEndB: SIMD3<Float>(x + tick, mx.y, z),
-            labelPosition: SIMD3<Float>(x + tick * 2.4, (mn.y + mx.y) * 0.5, z),
+            labelPosition: SIMD3<Float>(x + sideX * tick * 2.4, (mn.y + mx.y) * 0.5, z),
             lengthMeters: len
           ))
       case "z":
         let len = Swift.max(0, mx.z - mn.z)
-        let x = mx.x + off
-        let y = mn.y - off * 0.5
+        let x = xEdge
+        let y = yEdge
         out.append(
           Callout(
             axis: "z",
@@ -208,7 +216,7 @@ public enum SpatialMeasure {
             tickStartB: SIMD3<Float>(x + tick, y, mn.z),
             tickEndA: SIMD3<Float>(x - tick, y, mx.z),
             tickEndB: SIMD3<Float>(x + tick, y, mx.z),
-            labelPosition: SIMD3<Float>(x + tick * 2.4, y, (mn.z + mx.z) * 0.5),
+            labelPosition: SIMD3<Float>(x + sideX * tick * 2.4, y, (mn.z + mx.z) * 0.5),
             lengthMeters: len
           ))
       default:
@@ -463,22 +471,27 @@ public enum SpatialMeasure {
     start: SIMD3<Float>,
     end: SIMD3<Float>,
     dashLength: Float = 0.025,
-    gapLength: Float = 0.015
+    gapLength: Float = 0.015,
+    maxDashes: Int = 128
   ) -> [(SIMD3<Float>, SIMD3<Float>)] {
     let total = simd_length(end - start)
     guard total > 1e-4 else { return [] }
+    let limit = max(1, maxDashes)
     let dash = max(0.004, dashLength)
     let gap = max(0.002, gapLength)
     let stride = dash + gap
+    let count = min(limit, max(1, Int(ceil(total / stride))))
+    let actualStride = total / Float(count)
+    let actualDash = min(dash, actualStride * 0.65)
     var out: [(SIMD3<Float>, SIMD3<Float>)] = []
-    var d: Float = 0
-    while d < total && out.count < 128 {
+    out.reserveCapacity(count)
+    for i in 0..<count {
+      let d = Float(i) * actualStride
       let t0 = d / total
-      let t1 = min(1, (d + dash) / total)
+      let t1 = min(1, (d + actualDash) / total)
       let p0 = start + (end - start) * t0
       let p1 = start + (end - start) * t1
       if simd_length(p1 - p0) > 1e-4 { out.append((p0, p1)) }
-      d += stride
     }
     return out
   }

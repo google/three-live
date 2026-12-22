@@ -1317,6 +1317,12 @@ export default function StudioApp() {
             error: e.error,
           })
         }
+        onMeasureComplete={(e) =>
+          Aether.host('studio.onMeasureComplete', {
+            distanceMeters: e.distanceMeters,
+            formatted: e.formatted,
+          })
+        }
       />
 
       {/* Loading curtain hiding progressive texture/shader hydration flicker */}
