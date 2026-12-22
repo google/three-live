@@ -682,6 +682,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
           self.isBridgeProjectActive(s)
           ? self.lock.withLock { self.savedBookmarks }
           : self.loadLocalSavedBookmarks(s)
+        s.setState(key: "viewerBookmarkName", value: "")
         self.syncBookmarkState(s, sceneList: loadedBms, savedList: activeSaved)
         applyLayerState(s, layers: effectiveLayers, hidden: hidden, solo: soloCur, filter: filter)
         let hadSolar = readBool(s, "hasSolar", false)
@@ -912,6 +913,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       guard let rawStore = call.stateStore else { return nil }
       postState(StoreBox(rawStore)) { [self] s in
         let nav = readStr(s, "navigation", "orbit")
+        s.setState(key: "viewerBookmarkName", value: "")
         if nav == "walkthrough" || nav == "fly" {
           emitCameraAction(s, ["level": true])
           s.setState(key: "frameIsLevel", value: "true")
@@ -935,6 +937,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       let deg = max(12, min(100, Int((2.0 * atan(12.0 / mm) * 180.0 / Double.pi).rounded())))
       postState(StoreBox(rawStore)) { [self] s in
         let nav = readStr(s, "navigation", "orbit")
+        s.setState(key: "viewerBookmarkName", value: "")
         s.setState(key: "maxFieldOfView", value: "100deg")
         s.setState(key: "frameLensMm", value: String(Int(mm.rounded())))
         if nav == "walkthrough" || nav == "fly" {
@@ -952,6 +955,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       else { return nil }
       let meters = max(0.4, min(4.0, raw))
       postState(StoreBox(rawStore)) { [self] s in
+        s.setState(key: "viewerBookmarkName", value: "")
         s.setState(key: "frameEyeHeight", value: String(meters))
         emitCameraAction(s, ["eyeHeight": meters])
       }
@@ -973,6 +977,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         let cur = readStr(s, "lastCameraOrbit", "")
         let curOrbit = cur.isEmpty ? readStr(s, "pinnedCameraOrbit", "") : cur
         let orbit = readBool(s, "frameIsLevel", false) ? frameLevelOrbit(curOrbit) : curOrbit
+        s.setState(key: "viewerBookmarkName", value: "")
         s.setState(key: "navigation", value: "orbit")
         s.setState(key: "pinnedCameraTarget", value: target)
         if !orbit.isEmpty { s.setState(key: "pinnedCameraOrbit", value: orbit) }
@@ -1006,6 +1011,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         ? String(format: "%.2fdeg 90deg %@", locale: posixLocale, atan2(nx, nz) * 180.0 / Double.pi, radius)
         : frameLevelOrbit(curOrbit)
       postState(box) { [self] s in
+        s.setState(key: "viewerBookmarkName", value: "")
         s.setState(key: "navigation", value: "orbit")
         s.setState(key: "pinnedCameraTarget", value: target)
         s.setState(key: "pinnedCameraOrbit", value: nextOrbit)
@@ -1027,12 +1033,18 @@ private final class StudioHostRuntime: @unchecked Sendable {
       let matchJson = match.map { stringifyJson($0) }
       postState(StoreBox(rawStore)) { [self] s in
         s.setState(key: "activeBookmark", value: name)
-        guard let mj = matchJson, let m = parseJsonObject(mj) else { return }
-        let rawNav = (m["navigation"] as? String) ?? ""
-        let nav = rawNav.isEmpty ? "orbit" : rawNav
-        s.setState(key: "navigation", value: nav)
+        guard let mj = matchJson, let m = parseJsonObject(mj) else {
+          s.setState(key: "viewerBookmarkName", value: name)
+          return
+        }
+        s.setState(key: "viewerBookmarkName", value: "")
+        let rawNavStr = (m["navigation"] as? String) ?? ""
+        let rawNav = rawNavStr.isEmpty ? "orbit" : rawNavStr
         let orbit = (m["orbit"] as? String) ?? ""
         let target = (m["target"] as? String) ?? ""
+        let hasEyePos = ((m["eyePosition"] as? [Any])?.count ?? 0) >= 3
+        let nav = ((rawNav == "walkthrough" || rawNav == "fly") && !hasEyePos && !orbit.isEmpty) ? "orbit" : rawNav
+        s.setState(key: "navigation", value: nav)
         if !orbit.isEmpty {
           s.setState(key: "pinnedCameraOrbit", value: orbit)
           s.setState(key: "frameIsLevel", value: frameIsLevelOrbit(orbit) ? "true" : "false")
@@ -1117,6 +1129,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
               let sc = self.lock.withLock { self.sceneBookmarkNames }
               self.syncBookmarkState(s, sceneList: sc, savedList: decoded)
               s.setState(key: "activeBookmark", value: name)
+              s.setState(key: "viewerBookmarkName", value: "")
               s.setState(key: "frameSaveOpen", value: "false")
               s.setState(key: "frameSaveName", value: "")
             }
@@ -1144,6 +1157,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         let sc = self.lock.withLock { self.sceneBookmarkNames }
         self.syncBookmarkState(s, sceneList: sc, savedList: decoded)
         s.setState(key: "activeBookmark", value: name)
+        s.setState(key: "viewerBookmarkName", value: "")
         s.setState(key: "frameSaveOpen", value: "false")
         s.setState(key: "frameSaveName", value: "")
       }
@@ -1164,6 +1178,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "pinnedCameraTarget", value: defTarget)
         s.setState(key: "fieldOfView", value: defFov)
         s.setState(key: "maxFieldOfView", value: "")
+        s.setState(key: "viewerBookmarkName", value: "")
         s.setState(key: "frameLensMm", value: "0")
         s.setState(key: "frameIsLevel", value: "false")
         s.setState(key: "cameraResetKey", value: String(readInt(s, "cameraResetKey", 0) + 1))
@@ -1348,6 +1363,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "pinnedCameraTarget", value: defTarget)
         s.setState(key: "fieldOfView", value: defFov)
         s.setState(key: "maxFieldOfView", value: "")
+        s.setState(key: "viewerBookmarkName", value: "")
         s.setState(key: "frameLensMm", value: "0")
         s.setState(key: "frameIsLevel", value: "false")
         s.setState(key: "cameraResetKey", value: String(readInt(s, "cameraResetKey", 0) + 1))
@@ -1393,6 +1409,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "photoOpen", value: "false")
         s.setState(key: "navigation", value: "orbit")
         s.setState(key: "activeBookmark", value: "")
+        s.setState(key: "viewerBookmarkName", value: "")
         s.setState(key: "hasSolar", value: "false")
         s.setState(key: "hasWalkable", value: "false")
         s.setState(key: "hasBookmarks", value: "false")
@@ -3421,6 +3438,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
           s.setState(key: "bookmarkNames", value: "[]")
           s.setState(key: "navigation", value: "orbit")
           s.setState(key: "activeBookmark", value: "")
+          s.setState(key: "viewerBookmarkName", value: "")
           s.setState(key: "isLoadingModel", value: "true")
           s.setState(key: "loadingLabel", value: "Compiling \(name)...")
         }
@@ -3479,6 +3497,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
             s.setState(key: "bookmarkNames", value: "[]")
             s.setState(key: "navigation", value: "orbit")
             s.setState(key: "activeBookmark", value: "")
+            s.setState(key: "viewerBookmarkName", value: "")
             s.setState(key: "isLoadingModel", value: "true")
             s.setState(key: "loadingLabel", value: "Loading \(name)...")
           }
@@ -4683,6 +4702,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "bookmarkNames", value: "[]")
       s.setState(key: "navigation", value: "orbit")
       s.setState(key: "activeBookmark", value: "")
+      s.setState(key: "viewerBookmarkName", value: "")
     }
     if sameCode {
       try? await Task.sleep(nanoseconds: 16_000_000)

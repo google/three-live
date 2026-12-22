@@ -185,6 +185,7 @@ export default function StudioApp() {
   const [hasBookmarks, setHasBookmarks] = useState(false);
   const [bookmarkNames, setBookmarkNames] = useState([]);
   const [activeBookmark, setActiveBookmark] = useState('');
+  const [viewerBookmarkName, setViewerBookmarkName] = useState('');
   const [navigation, setNavigation] = useState('orbit');
   const [walkFov, setWalkFov] = useState(70);
   const [lastCameraOrbit, setLastCameraOrbit] = useState('');
@@ -1663,7 +1664,7 @@ export default function StudioApp() {
         cameraResetKey={cameraResetKey}
         navigation={navigation}
         walkFov={walkFov + 'deg'}
-        bookmarkName={activeBookmark}
+        bookmarkName={viewerBookmarkName}
         selectedMeshes={selectedMeshes}
         outlineSelected={true}
         outlineColor="#38bdf8"
@@ -2581,7 +2582,7 @@ export default function StudioApp() {
                 onClick={() => {
                   setNavigation('walkthrough');
                   if (!activeBookmark && bookmarkNames.length > 0) {
-                    setActiveBookmark(bookmarkNames[0]);
+                    Aether.host('studio.selectBookmark', {name: bookmarkNames[0]});
                   }
                 }}>
                 Walk

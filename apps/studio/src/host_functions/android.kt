@@ -639,6 +639,7 @@ object AppHostFunctions {
         val activeSaved =
           if (isBridgeProjectActive(s)) synchronized(savedBookmarksLock) { savedBookmarks }
           else loadLocalSavedBookmarks(s)
+        s.setState("viewerBookmarkName", "")
         syncBookmarkState(s, loadedBms, activeSaved)
         applyLayerState(s, effectiveLayers, hidden, soloCur, filter)
         val hadSolar = readBool(s, "hasSolar", false)
@@ -857,6 +858,7 @@ object AppHostFunctions {
       val store = call.stateStore ?: return@register null
       postState(store) { s ->
         val nav = readStr(s, "navigation", "orbit")
+        s.setState("viewerBookmarkName", "")
         if (nav == "walkthrough" || nav == "fly") {
           emitCameraAction(s, JSONObject().put("level", true))
           s.setState("frameIsLevel", "true")
@@ -878,6 +880,7 @@ object AppHostFunctions {
       val deg = (2.0 * atan(12.0 / mm) * 180.0 / PI).roundToInt().coerceIn(12, 100)
       postState(store) { s ->
         val nav = readStr(s, "navigation", "orbit")
+        s.setState("viewerBookmarkName", "")
         s.setState("maxFieldOfView", "100deg")
         s.setState("frameLensMm", mm.roundToInt().toString())
         if (nav == "walkthrough" || nav == "fly") {
@@ -894,6 +897,7 @@ object AppHostFunctions {
       val raw = call.args["meters"]?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@register null
       val meters = raw.coerceIn(0.4, 4.0)
       postState(store) { s ->
+        s.setState("viewerBookmarkName", "")
         s.setState("frameEyeHeight", meters.toString())
         emitCameraAction(s, JSONObject().put("eyeHeight", meters))
       }
@@ -917,6 +921,7 @@ object AppHostFunctions {
       postState(store) { s ->
         val curOrbit = readStr(s, "lastCameraOrbit", "").ifEmpty { readStr(s, "pinnedCameraOrbit", "") }
         val orbit = if (readBool(s, "frameIsLevel", false)) frameLevelOrbit(curOrbit) else curOrbit
+        s.setState("viewerBookmarkName", "")
         s.setState("navigation", "orbit")
         s.setState("pinnedCameraTarget", target)
         if (orbit.isNotEmpty()) s.setState("pinnedCameraOrbit", orbit)
@@ -951,6 +956,7 @@ object AppHostFunctions {
         if (hasNormal) String.format(Locale.US, "%.2fdeg 90deg %s", atan2(nx, nz) * 180.0 / PI, radius)
         else frameLevelOrbit(curOrbit)
       postState(store) { s ->
+        s.setState("viewerBookmarkName", "")
         s.setState("navigation", "orbit")
         s.setState("pinnedCameraTarget", target)
         s.setState("pinnedCameraOrbit", nextOrbit)
@@ -974,11 +980,19 @@ object AppHostFunctions {
       }
       postState(store) { s ->
         s.setState("activeBookmark", name)
-        if (match == null) return@postState
-        val nav = match.optString("navigation", "orbit").ifEmpty { "orbit" }
-        s.setState("navigation", nav)
+        if (match == null) {
+          s.setState("viewerBookmarkName", name)
+          return@postState
+        }
+        s.setState("viewerBookmarkName", "")
+        val rawNav = match.optString("navigation", "orbit").ifEmpty { "orbit" }
         val orbit = match.optString("orbit", "")
         val target = match.optString("target", "")
+        val hasEyePos = (match.optJSONArray("eyePosition")?.length() ?: 0) >= 3
+        val nav =
+          if ((rawNav == "walkthrough" || rawNav == "fly") && !hasEyePos && orbit.isNotEmpty()) "orbit"
+          else rawNav
+        s.setState("navigation", nav)
         if (orbit.isNotEmpty()) {
           s.setState("pinnedCameraOrbit", orbit)
           s.setState("frameIsLevel", frameIsLevelOrbit(orbit).toString())
@@ -1051,6 +1065,7 @@ object AppHostFunctions {
             postState(store) { s ->
               syncBookmarkState(s, synchronized(savedBookmarksLock) { sceneBookmarkNames }, list)
               s.setState("activeBookmark", name)
+              s.setState("viewerBookmarkName", "")
               s.setState("frameSaveOpen", "false")
               s.setState("frameSaveName", "")
             }
@@ -1073,6 +1088,7 @@ object AppHostFunctions {
       postState(store) { s ->
         syncBookmarkState(s, synchronized(savedBookmarksLock) { sceneBookmarkNames }, next)
         s.setState("activeBookmark", name)
+        s.setState("viewerBookmarkName", "")
         s.setState("frameSaveOpen", "false")
         s.setState("frameSaveName", "")
       }
@@ -1092,6 +1108,7 @@ object AppHostFunctions {
         s.setState("pinnedCameraTarget", defTarget)
         s.setState("fieldOfView", defFov)
         s.setState("maxFieldOfView", "")
+        s.setState("viewerBookmarkName", "")
         s.setState("frameLensMm", "0")
         s.setState("frameIsLevel", "false")
         s.setState("cameraResetKey", (readInt(s, "cameraResetKey", 0) + 1).toString())
@@ -1267,6 +1284,7 @@ object AppHostFunctions {
         s.setState("pinnedCameraTarget", defTarget)
         s.setState("fieldOfView", defFov)
         s.setState("maxFieldOfView", "")
+        s.setState("viewerBookmarkName", "")
         s.setState("frameLensMm", "0")
         s.setState("frameIsLevel", "false")
         s.setState("cameraResetKey", (readInt(s, "cameraResetKey", 0) + 1).toString())
@@ -1313,6 +1331,7 @@ object AppHostFunctions {
         s.setState("photoOpen", "false")
         s.setState("navigation", "orbit")
         s.setState("activeBookmark", "")
+        s.setState("viewerBookmarkName", "")
         s.setState("hasSolar", "false")
         s.setState("hasWalkable", "false")
         s.setState("hasBookmarks", "false")
@@ -3071,6 +3090,7 @@ object AppHostFunctions {
           s.setState("bookmarkNames", "[]")
           s.setState("navigation", "orbit")
           s.setState("activeBookmark", "")
+          s.setState("viewerBookmarkName", "")
           s.setState("isLoadingModel", "true")
           s.setState("loadingLabel", "Compiling $name...")
         }
@@ -3116,6 +3136,7 @@ object AppHostFunctions {
           s.setState("bookmarkNames", "[]")
           s.setState("navigation", "orbit")
           s.setState("activeBookmark", "")
+          s.setState("viewerBookmarkName", "")
           s.setState("isLoadingModel", "true")
           s.setState("loadingLabel", "Loading $name...")
         }
@@ -4101,6 +4122,7 @@ object AppHostFunctions {
       s.setState("bookmarkNames", "[]")
       s.setState("navigation", "orbit")
       s.setState("activeBookmark", "")
+      s.setState("viewerBookmarkName", "")
     }
     if (sameCode) {
       mainHandler.postDelayed({ store.setState("inlineCode", code) }, 16L)

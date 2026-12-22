@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import {createBridgeServer} from './server.mjs';
 
 import {
@@ -107,6 +107,8 @@ test('Studio Phase A Frame controls maintain Web, Android, and iOS parity', () =
   assert.match(indexSrc, /id="studio_frame_update_bm_btn"/);
   assert.match(indexSrc, /maxFieldOfView=\{maxFieldOfView\}/);
   assert.match(indexSrc, /cameraAction=\{cameraAction\}/);
+  assert.match(indexSrc, /bookmarkName=\{viewerBookmarkName\}/);
+  assert.doesNotMatch(indexSrc, /bookmarkName=\{activeBookmark\}/);
   assert.match(indexSrc, /hitNX:\s*e\.hitNX/);
   assert.match(indexSrc, /min=\{20\}[\s\S]{0,180}aria-label="Walk field of view"/);
 
@@ -131,6 +133,7 @@ test('Studio Phase A Frame controls maintain Web, Android, and iOS parity', () =
     }
     assert.ok(src.includes('maxFieldOfView'), `${rel} missing maxFieldOfView`);
     assert.ok(src.includes('cameraAction'), `${rel} missing cameraAction`);
+    assert.ok(src.includes('viewerBookmarkName'), `${rel} missing viewerBookmarkName`);
     assert.ok(src.includes('/project/bookmarks'), `${rel} missing /project/bookmarks`);
   }
 });
@@ -195,5 +198,152 @@ test('POST /project/bookmarks persists and overwrites saved views in place witho
   } finally {
     await srv.close();
     fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});
+
+test('Updating an embedded bookmark in place clears viewerBookmarkName so re-select does not revert to stale GLB pose', async () => {
+  const indexSrc = fs.readFileSync(path.join(studioDir, 'src/index.tsx'), 'utf8');
+  assert.match(indexSrc, /bookmarkName=\{viewerBookmarkName\}/);
+  assert.doesNotMatch(indexSrc, /bookmarkName=\{activeBookmark\}/);
+  assert.doesNotMatch(indexSrc, /setActiveBookmark\(bookmarkNames\[0\]\)/);
+
+  // Verify Android and iOS only set viewerBookmarkName = name in the !match branch.
+  for (const rel of ['src/host_functions/android.kt', 'src/host_functions/ios.swift']) {
+    const src = fs.readFileSync(path.join(studioDir, rel), 'utf8');
+    const idx = src.indexOf('studio.selectBookmark');
+    assert.ok(idx >= 0, `${rel} missing studio.selectBookmark`);
+    const slice = src.slice(idx, idx + 1500);
+    assert.match(slice, /viewerBookmarkName.*name/);
+    assert.match(slice, /viewerBookmarkName.*""/);
+    assert.match(slice, /hasEyePos/);
+  }
+
+  // Runtime test on web.ts: select embedded Kitchen -> update in place -> select Living -> re-select Kitchen.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-bm-override-'));
+  const rawSrc = fs.readFileSync(path.join(studioDir, 'src/host_functions/web.ts'), 'utf8');
+  const jsSrc = rawSrc
+    .replace(/^import type \{HostFunctions\} from 'aether\/host';\s*$/m, '')
+    .replace(/^\}\s*satisfies\s+HostFunctions;\s*$/m, '};');
+  const modPath = path.join(tmpDir, 'web_host.mjs');
+  fs.writeFileSync(modPath, jsSrc, 'utf8');
+
+  const state = new Map([
+    ['hasModel', true],
+    ['navigation', 'orbit'],
+    ['title', 'House'],
+    ['bookmarkNames', ['Kitchen', 'Living']],
+    ['bridgeConnected', false],
+  ]);
+  const storage = new Map();
+  const attrs = new Map();
+  const cameraActions = [];
+  const mockViewer = {
+    setAttribute(k, v) {
+      attrs.set(k, String(v));
+      if (k === 'data-camera-action') cameraActions.push(JSON.parse(String(v)));
+    },
+    getAttribute(k) {
+      return attrs.has(k) ? attrs.get(k) : null;
+    },
+    hasAttribute(k) {
+      return attrs.has(k);
+    },
+    removeAttribute(k) {
+      attrs.delete(k);
+    },
+    getCameraOrbit() {
+      return {theta: 0.4, phi: Math.PI / 2, radius: 4.5};
+    },
+    getCameraTarget() {
+      return {x: 1, y: 1.5, z: -2};
+    },
+  };
+  const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevLs = globalThis.localStorage;
+  const prevAether = globalThis.Aether;
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const activeTimers = new Set();
+  globalThis.setTimeout = (fn, ms, ...rest) => {
+    const id = realSetTimeout(() => {
+      activeTimers.delete(id);
+      fn(...rest);
+    }, ms);
+    activeTimers.add(id);
+    return id;
+  };
+  globalThis.clearTimeout = (id) => {
+    activeTimers.delete(id);
+    return realClearTimeout(id);
+  };
+  const aether = {
+    read: (k) => state.get(k),
+    write: (k, v) => {
+      state.set(k, v);
+      if (k === 'viewerBookmarkName') {
+        if (v) attrs.set('data-bookmark-name', String(v));
+        else attrs.delete('data-bookmark-name');
+      }
+    },
+    batch: (fn) => fn(),
+  };
+  globalThis.Aether = aether;
+  globalThis.window = {Aether: aether, location: {origin: 'http://127.0.0.1', href: 'http://127.0.0.1/', search: '', hash: ''}};
+  globalThis.document = {querySelector: (sel) => (sel === 'three-live' || sel === 'ae-three-live' ? mockViewer : null)};
+  globalThis.localStorage = {
+    getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+    setItem: (k, v) => storage.set(k, String(v)),
+    removeItem: (k) => storage.delete(k),
+  };
+  try {
+    const mod = await import(pathToFileURL(modPath).href + '?t=' + Date.now());
+    const hosts = mod.default;
+    hosts['studio.onSceneLoaded'].run({args: {hasBookmarks: true, bookmarkNamesJson: '["Kitchen","Living"]'}});
+    assert.equal(state.get('viewerBookmarkName'), '');
+
+    // 1. Select un-overridden embedded bookmark -> viewerBookmarkName forwards to <ThreeLive>.
+    hosts['studio.selectBookmark'].run({args: {name: 'Kitchen'}});
+    assert.equal(state.get('activeBookmark'), 'Kitchen');
+    assert.equal(state.get('viewerBookmarkName'), 'Kitchen');
+
+    // 2. Framing edit clears viewerBookmarkName while keeping activeBookmark for Update button.
+    hosts['studio.levelCamera'].run({args: {}});
+    assert.equal(state.get('activeBookmark'), 'Kitchen');
+    assert.equal(state.get('viewerBookmarkName'), '');
+
+    // 3. Update "Kitchen" in place -> saved override stored, viewerBookmarkName cleared.
+    await hosts['studio.saveBookmarkView'].run({args: {name: 'Kitchen'}});
+    assert.equal(state.get('activeBookmark'), 'Kitchen');
+    assert.equal(state.get('viewerBookmarkName'), '');
+    assert.deepEqual(state.get('bookmarkNames'), ['Kitchen', 'Living']);
+
+    // 4. Switch to embedded "Living" -> viewerBookmarkName becomes "Living".
+    hosts['studio.selectBookmark'].run({args: {name: 'Living'}});
+    assert.equal(state.get('viewerBookmarkName'), 'Living');
+
+    // 5. Re-select overridden "Kitchen" -> viewerBookmarkName stays '', data-bookmark-name removed, cameraAction emitted.
+    const prevActions = cameraActions.length;
+    hosts['studio.selectBookmark'].run({args: {name: 'Kitchen'}});
+    assert.equal(state.get('activeBookmark'), 'Kitchen');
+    assert.equal(state.get('viewerBookmarkName'), '');
+    assert.equal(attrs.has('data-bookmark-name'), false);
+    assert.equal(cameraActions.length, prevActions + 1);
+    assert.equal(cameraActions[cameraActions.length - 1].jump, true);
+
+    // 6. resetCamera clears viewerBookmarkName after selecting an embedded bookmark.
+    hosts['studio.selectBookmark'].run({args: {name: 'Living'}});
+    assert.equal(state.get('viewerBookmarkName'), 'Living');
+    hosts['studio.resetCamera'].run({args: {}});
+    assert.equal(state.get('viewerBookmarkName'), '');
+  } finally {
+    for (const id of activeTimers) realClearTimeout(id);
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.localStorage = prevLs;
+    globalThis.Aether = prevAether;
+    fs.rmSync(tmpDir, {recursive: true, force: true});
   }
 });
