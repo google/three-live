@@ -131,3 +131,26 @@
   height: 100%;
   opacity: 0.01;
 }
+
+.studio-photo-overlay {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+}
+
+.studio-photo-scrim {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  background: rgba(4, 7, 13, 0.72);
+  z-index: 0;
+}

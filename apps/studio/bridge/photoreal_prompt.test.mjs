@@ -24,6 +24,7 @@ import {
   PHOTOREAL_TEXT_ONLY_REASON,
   appendPhotoPromptTweak,
   buildPhotorealScenePrompt,
+  computePhotoStageSize,
   computeSolarPosition,
   dedupeSceneCues,
   formatCameraLensCue,
@@ -124,7 +125,7 @@ test('appendPhotoPromptTweak appends USER TWEAKS section only when tweak is non-
   );
 });
 
-test('resolvePhotorealCapability distinguishes ready, text-only, and offline states cleanly', () => {
+test('resolvePhotorealCapability decouples Edit pane backend from Photo Image AI across ready, text-only, and offline states', () => {
   assert.equal(DEFAULT_IMAGE_MODELS.gemini, 'gemini-2.5-flash-image');
   assert.equal(DEFAULT_IMAGE_MODELS.openai, 'gpt-image-1');
 
@@ -134,24 +135,48 @@ test('resolvePhotorealCapability distinguishes ready, text-only, and offline sta
     directProvider: 'gemini',
     directApiKey: 'AIza-test-key',
   });
-  assert.deepEqual(gem, {canPhotoreal: true, state: 'ready', reason: '', provider: 'gemini'});
+  assert.equal(gem.canPhotoreal, true);
+  assert.equal(gem.state, 'ready');
+  assert.equal(gem.provider, 'gemini');
+  assert.equal(gem.backendLabel, 'Gemini · gemini-2.5-flash-image');
 
   const oai = resolvePhotorealCapability({
     backendMode: 'direct',
     directProvider: 'openai',
     directApiKey: 'sk-test-key',
   });
-  assert.deepEqual(oai, {canPhotoreal: true, state: 'ready', reason: '', provider: 'openai'});
+  assert.equal(oai.canPhotoreal, true);
+  assert.equal(oai.state, 'ready');
+  assert.equal(oai.provider, 'openai');
+  assert.equal(oai.backendLabel, 'OpenAI · gpt-image-1');
 
-  // State A: bridge advertising photoreal capability
+  // State A: bridge advertising photoreal capability with display label
   const bridgeReady = resolvePhotorealCapability({
     backendMode: 'bridge',
     bridgeConnected: true,
     bridgeCapabilities: ['edit', 'photoreal'],
+    bridgePhotorealLabel: 'Nano Banana',
   });
-  assert.deepEqual(bridgeReady, {canPhotoreal: true, state: 'ready', reason: '', provider: 'bridge'});
+  assert.equal(bridgeReady.canPhotoreal, true);
+  assert.equal(bridgeReady.state, 'ready');
+  assert.equal(bridgeReady.provider, 'bridge');
+  assert.equal(bridgeReady.backendLabel, 'Bridge · Nano Banana');
 
-  // State B: text-only providers
+  // State A: Bridge active in Edit pane + dedicated Photo Image AI key stays ready WITHOUT changing backendMode
+  const bridgePlusKey = resolvePhotorealCapability({
+    backendMode: 'bridge',
+    bridgeConnected: true,
+    bridgeAgent: 'Antigravity',
+    bridgeCapabilities: ['coding-agent'],
+    photoProvider: 'openai',
+    photoApiKey: 'sk-photo-only',
+  });
+  assert.equal(bridgePlusKey.canPhotoreal, true);
+  assert.equal(bridgePlusKey.state, 'ready');
+  assert.equal(bridgePlusKey.provider, 'openai');
+  assert.equal(bridgePlusKey.backendLabel, 'OpenAI · gpt-image-1');
+
+  // State B: text-only providers name the actual Edit backend cleanly
   const anth = resolvePhotorealCapability({
     backendMode: 'direct',
     directProvider: 'anthropic',
@@ -159,7 +184,7 @@ test('resolvePhotorealCapability distinguishes ready, text-only, and offline sta
   });
   assert.equal(anth.canPhotoreal, false);
   assert.equal(anth.state, 'text-only');
-  assert.equal(anth.reason, PHOTOREAL_TEXT_ONLY_REASON);
+  assert.match(anth.reason, /Anthropic.*text-only/);
 
   const custom = resolvePhotorealCapability({
     backendMode: 'direct',
@@ -172,14 +197,23 @@ test('resolvePhotorealCapability distinguishes ready, text-only, and offline sta
   const bridgeTextOnly = resolvePhotorealCapability({
     backendMode: 'bridge',
     bridgeConnected: true,
+    bridgeAgent: 'Antigravity',
     bridgeCapabilities: [],
   });
   assert.equal(bridgeTextOnly.canPhotoreal, false);
   assert.equal(bridgeTextOnly.state, 'text-only');
+  assert.match(bridgeTextOnly.reason, /Edit pane uses Antigravity/);
+  assert.doesNotMatch(bridgeTextOnly.reason, /gemini/i);
 
-  // State C: offline / missing key / disconnected bridge
-  const off = resolvePhotorealCapability({backendMode: 'offline'});
-  assert.deepEqual(off, {canPhotoreal: false, state: 'offline', reason: '', provider: ''});
+  // State C: offline ignores saved keys (no network calls when offline)
+  const off = resolvePhotorealCapability({
+    backendMode: 'offline',
+    photoProvider: 'gemini',
+    photoApiKey: 'AIza-ignored-offline',
+  });
+  assert.equal(off.canPhotoreal, false);
+  assert.equal(off.state, 'offline');
+  assert.equal(off.provider, '');
 
   const emptyKey = resolvePhotorealCapability({
     backendMode: 'direct',
@@ -196,6 +230,59 @@ test('resolvePhotorealCapability distinguishes ready, text-only, and offline sta
   });
   assert.equal(discBridge.canPhotoreal, false);
   assert.equal(discBridge.state, 'offline');
+  assert.ok(PHOTOREAL_TEXT_ONLY_REASON.length > 0);
+});
+
+test('computePhotoStageSize preserves captured aspect ratio on desktop and goes full-screen on mobile', () => {
+  // Desktop 1440x900 (1.60 aspect)
+  const desk = computePhotoStageSize({
+    viewportWidth: 1440,
+    viewportHeight: 900,
+    photoWidth: 2880,
+    photoHeight: 1800,
+    hasAiControls: true,
+  });
+  assert.equal(desk.compact, false);
+  assert.ok(desk.width > 800 && desk.height > 500, `expected generous desktop stage, got ${desk.width}x${desk.height}`);
+  assert.ok(Math.abs(desk.width / desk.height - 1.6) < 0.02, `expected ~1.6 aspect, got ${desk.width / desk.height}`);
+
+  // Desktop square 900x900 (1:1 aspect — must NOT stretch into wide rectangle)
+  const sq = computePhotoStageSize({
+    viewportWidth: 900,
+    viewportHeight: 900,
+    photoWidth: 1800,
+    photoHeight: 1800,
+    hasAiControls: true,
+  });
+  assert.equal(sq.compact, false);
+  assert.ok(Math.abs(sq.width / sq.height - 1.0) < 0.02, `expected ~1.0 aspect, got ${sq.width / sq.height}`);
+
+  // Portrait mobile 390x844 (0.462 aspect — full-screen compact mode, tall portrait stage)
+  const mob = computePhotoStageSize({
+    viewportWidth: 390,
+    viewportHeight: 844,
+    photoWidth: 780,
+    photoHeight: 1688,
+    hasAiControls: false,
+  });
+  assert.equal(mob.compact, true);
+  assert.equal(mob.modalWidth, 390);
+  assert.ok(mob.height > mob.width * 1.8, `expected tall portrait stage on mobile, got ${mob.width}x${mob.height}`);
+  assert.ok(
+    Math.abs(mob.width / mob.height - 780 / 1688) < 0.02,
+    `expected exact portrait aspect, got ${mob.width / mob.height}`,
+  );
+
+  // Landscape phone 844x390 — compact full-screen mode so it never clips vertically
+  const land = computePhotoStageSize({
+    viewportWidth: 844,
+    viewportHeight: 390,
+    photoWidth: 1688,
+    photoHeight: 780,
+    hasAiControls: false,
+  });
+  assert.equal(land.compact, true);
+  assert.ok(land.height <= 390 - 150);
 });
 
 test('formatTime12h, formatSolarDateHuman, computeSolarPosition, and formatPhotoFilename behave deterministically', () => {
@@ -239,4 +326,37 @@ test('global.css defines native-safe .studio-split-slider opacity >= 0.01 for An
   );
 
   assert.match(webCss, /\.studio-split-slider[\s\S]*?opacity:\s*0\s*;/);
+  assert.match(globalCss, /\.studio-photo-overlay\s*\{[\s\S]*?position:\s*fixed/);
+});
+
+test('Web, Android, and iOS Studio hosts all keep backendMode intact on openPhotoAiSettings and support savePhotoAiSettings', () => {
+  const studioRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const webSrc = fs.readFileSync(path.join(studioRoot, 'src', 'host_functions', 'web.ts'), 'utf8');
+  const androidSrc = fs.readFileSync(path.join(studioRoot, 'src', 'host_functions', 'android.kt'), 'utf8');
+  const iosSrc = fs.readFileSync(path.join(studioRoot, 'src', 'host_functions', 'ios.swift'), 'utf8');
+
+  for (const [name, src] of [
+    ['web.ts', webSrc],
+    ['android.kt', androidSrc],
+    ['ios.swift', iosSrc],
+  ]) {
+    assert.match(src, /studio\.savePhotoAiSettings/, `${name} must register studio.savePhotoAiSettings`);
+    assert.match(src, /studio\.selectPhotoProvider/, `${name} must register studio.selectPhotoProvider`);
+    assert.match(src, /photoSettingsOpen/, `${name} must toggle photoSettingsOpen`);
+    assert.match(src, /photoStageW/, `${name} must compute photoStageW`);
+    assert.match(src, /photoCompact/, `${name} must compute photoCompact`);
+    const openBlock = src.match(/studio\.openPhotoAiSettings[\s\S]{0,420}/);
+    assert.ok(openBlock, `${name} must define studio.openPhotoAiSettings`);
+    assert.doesNotMatch(
+      openBlock[0],
+      /backendMode.*direct/,
+      `${name} studio.openPhotoAiSettings must NOT overwrite backendMode to direct`,
+    );
+  }
+  assert.doesNotMatch(
+    webSrc,
+    /write\('photo3dDataUrl',\s*nextUrl\)/,
+    'web.ts must write data:image/png;base64,... (not blob: URL) to photo3dDataUrl',
+  );
+  assert.match(webSrc, /'data:image\/png;base64,'\s*\+\s*uploadB64/);
 });

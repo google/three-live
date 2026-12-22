@@ -33,8 +33,65 @@ export const PHOTOREAL_GEOMETRY_LOCK =
   'and object placement — do NOT add, remove, move, or reshape architectural elements or mullions.';
 
 export const PHOTOREAL_TEXT_ONLY_REASON =
-  'Current provider is text-only — Save/Share the PNG with the copied prompt, ' +
-  'or connect a Gemini/OpenAI key in Settings for 1-click rendering.';
+  'Edit backend handles 3D code edits, not image generation — Copy Scene Prompt for any image tool, ' +
+  'or configure Image AI in Settings for 1-click rendering.';
+
+/**
+ * Computes exact aspect-ratio-preserving Photo Preview stage dimensions that
+ * match the captured viewport (`photoWidth × photoHeight`) and fill the screen
+ * cleanly on mobile (full-screen) and desktop (centered modal).
+ */
+export function computePhotoStageSize({
+  viewportWidth = 1280,
+  viewportHeight = 800,
+  photoWidth = 0,
+  photoHeight = 0,
+  isMobile,
+  hasAiControls = false,
+} = {}) {
+  const vw = Number(viewportWidth) > 0 ? Number(viewportWidth) : 1280;
+  const vh = Number(viewportHeight) > 0 ? Number(viewportHeight) : 800;
+  const compact = typeof isMobile === 'boolean' ? isMobile : vw < 640 || vh < 560;
+  const pw = Number(photoWidth) > 0 ? Number(photoWidth) : vw;
+  const ph = Number(photoHeight) > 0 ? Number(photoHeight) : vh;
+  const aspect = Math.max(0.25, Math.min(4.0, pw / ph));
+
+  const chromeH = compact
+    ? hasAiControls
+      ? 228
+      : 176
+    : hasAiControls
+      ? 224
+      : 174;
+  const availW = compact
+    ? Math.max(220, Math.floor(vw - 20))
+    : Math.max(360, Math.floor(Math.min(vw * 0.92, 1360) - 44));
+  const availH = compact
+    ? Math.max(200, Math.floor(vh - chromeH))
+    : Math.max(240, Math.floor(vh * 0.92 - chromeH));
+
+  let stageW = availW;
+  let stageH = stageW / aspect;
+  if (stageH > availH) {
+    stageH = availH;
+    stageW = stageH * aspect;
+  }
+  const finalW = Math.max(160, Math.round(stageW));
+  const finalH = Math.max(160, Math.round(stageH));
+  const modalW = compact
+    ? Math.round(vw)
+    : Math.max(540, Math.min(Math.floor(vw * 0.92), finalW + 44));
+
+  return {
+    width: finalW,
+    height: finalH,
+    modalWidth: modalW,
+    widthPx: `${finalW}px`,
+    heightPx: `${finalH}px`,
+    modalWidthPx: `${modalW}px`,
+    compact,
+  };
+}
 
 const MONTHS = [
   'January',
@@ -307,61 +364,112 @@ export function appendPhotoPromptTweak(basePrompt, tweak) {
 
 /**
  * Resolves Studio's 3-state AI image-generation capability (`ready`, `text-only`,
- * or `offline`) from existing connection settings.
+ * or `offline`) independently from the Edit pane's coding-agent/LLM mode so
+ * users can keep Local Bridge (or Anthropic) active in Edit while optionally
+ * enabling 1-click Photoreal rendering via Bridge photoreal or a dedicated
+ * Gemini/OpenAI image key.
  */
 export function resolvePhotorealCapability({
   backendMode = 'offline',
   directProvider = 'gemini',
   directApiKey = '',
+  directImageModel = '',
   directEndpoint = '',
+  photoProvider = '',
+  photoApiKey = '',
+  photoImageModel = '',
   bridgeConnected = false,
+  bridgeAgent = '',
   bridgeCapabilities = [],
+  bridgePhotorealLabel = '',
 } = {}) {
   const mode = String(backendMode || 'offline').trim().toLowerCase();
-  const prov = String(directProvider || 'gemini').trim().toLowerCase();
-  const key = String(directApiKey || '').trim();
+  const dProv = String(directProvider || 'gemini').trim().toLowerCase();
+  const dKey = String(directApiKey || '').trim();
+  const dImgModel = String(directImageModel || '').trim();
   const ep = String(directEndpoint || '').trim();
+  const pProv = String(photoProvider || '').trim().toLowerCase();
+  const pKey = String(photoApiKey || '').trim();
+  const pImgModel = String(photoImageModel || '').trim();
   const caps = Array.isArray(bridgeCapabilities) ? bridgeCapabilities : [];
+  const bridgePhotoLabel = String(bridgePhotorealLabel || '').trim();
+  const editAgent = String(bridgeAgent || '').trim();
 
-  if (mode === 'direct') {
-    if ((prov === 'gemini' || prov === 'openai') && key.length > 0) {
+  // 1) Bridge-hosted photoreal proxy / custom photoreal command.
+  if (mode === 'bridge' && bridgeConnected && caps.includes('photoreal')) {
+    return {
+      canPhotoreal: true,
+      state: 'ready',
+      reason: '',
+      provider: 'bridge',
+      model: bridgePhotoLabel,
+      backendLabel: bridgePhotoLabel ? `Bridge · ${bridgePhotoLabel}` : 'Bridge Photoreal',
+    };
+  }
+
+  // 2) Dedicated Photo Image AI key or compatible Direct API key (works even
+  //    while the Edit pane stays connected to Local Bridge or Anthropic).
+  if (mode !== 'offline') {
+    const effProv =
+      pProv === 'gemini' || pProv === 'openai'
+        ? pProv
+        : dProv === 'gemini' || dProv === 'openai'
+          ? dProv
+          : '';
+    const effKey = pKey || (effProv && effProv === dProv ? dKey : '');
+    if ((effProv === 'gemini' || effProv === 'openai') && effKey.length > 0) {
+      const model =
+        pImgModel ||
+        (effProv === dProv ? dImgModel : '') ||
+        DEFAULT_IMAGE_MODELS[effProv];
+      const provName = effProv === 'gemini' ? 'Gemini' : 'OpenAI';
       return {
         canPhotoreal: true,
         state: 'ready',
         reason: '',
-        provider: prov,
+        provider: effProv,
+        model,
+        backendLabel: `${provName} · ${model}`,
       };
     }
-    if ((prov === 'anthropic' && key.length > 0) || (prov === 'openai-compatible' && ep.length > 0)) {
+  }
+
+  // 3) Connected text-only Edit backend (Bridge without photoreal, or Direct Anthropic/Custom).
+  if (mode === 'bridge' && bridgeConnected) {
+    const agentName = editAgent || 'Studio Bridge';
+    return {
+      canPhotoreal: false,
+      state: 'text-only',
+      reason:
+        `Edit pane uses ${agentName} (3D code edits, not image generation) — ` +
+        'Copy Scene Prompt for any image tool, or configure Image AI in Settings.',
+      provider: 'bridge',
+      model: '',
+      backendLabel: '',
+    };
+  }
+
+  if (mode === 'direct') {
+    if ((dProv === 'anthropic' && dKey.length > 0) || (dProv === 'openai-compatible' && ep.length > 0)) {
+      const label = dProv === 'anthropic' ? 'Anthropic' : 'Custom';
       return {
         canPhotoreal: false,
         state: 'text-only',
-        reason: PHOTOREAL_TEXT_ONLY_REASON,
-        provider: prov,
+        reason:
+          `Edit provider (${label}) is text-only — ` +
+          'Copy Scene Prompt for any image tool, or configure Image AI in Settings.',
+        provider: dProv,
+        model: '',
+        backendLabel: '',
       };
     }
     return {
       canPhotoreal: false,
       state: 'offline',
       reason: '',
-      provider: prov,
-    };
-  }
-
-  if (mode === 'bridge' && bridgeConnected) {
-    if (caps.includes('photoreal')) {
-      return {
-        canPhotoreal: true,
-        state: 'ready',
-        reason: '',
-        provider: 'bridge',
-      };
-    }
-    return {
-      canPhotoreal: false,
-      state: 'text-only',
-      reason: PHOTOREAL_TEXT_ONLY_REASON,
-      provider: 'bridge',
+      provider: dProv,
+      model: '',
+      backendLabel: '',
     };
   }
 
@@ -370,6 +478,8 @@ export function resolvePhotorealCapability({
     state: 'offline',
     reason: '',
     provider: '',
+    model: '',
+    backendLabel: '',
   };
 }
 

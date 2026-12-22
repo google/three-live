@@ -1483,3 +1483,56 @@ test('POST /project/photoreal returns 501 when unconfigured and proxies Gemini w
     fs.rmSync(projectDir, {recursive: true, force: true});
   }
 });
+
+test('POST /project/photoreal supports generic --photoreal-cmd and advertises photoreal metadata in /health', async () => {
+  const projectDir = makeTempDir();
+  fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0'}}));
+  const tinyPngB64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ZkAAAAASUVORK5CYII=';
+  const scriptPath = path.join(projectDir, 'photo_cmd.mjs');
+  const seenPromptPath = path.join(projectDir, 'seen_prompt.txt');
+  fs.writeFileSync(
+    scriptPath,
+    `import fs from 'node:fs';
+const inBuf = fs.readFileSync(process.env.STUDIO_PHOTO_IN_FILE);
+const prompt = fs.readFileSync(process.env.STUDIO_PHOTO_PROMPT_FILE, 'utf8');
+fs.writeFileSync(${JSON.stringify(seenPromptPath)}, prompt, 'utf8');
+fs.writeFileSync(process.env.STUDIO_PHOTO_OUT_FILE, inBuf);
+`,
+  );
+
+  const srv = await startServer({
+    projectDir,
+    model: 'model.glb',
+    photorealCmd: `${JSON.stringify(process.execPath)} ${JSON.stringify(scriptPath)}`,
+    photorealLabel: 'Local Flux CLI',
+  });
+  try {
+    const health = await (await fetch(srv.baseUrl + '/health')).json();
+    assert.equal(health.capabilities.includes('photoreal'), true);
+    assert.deepEqual(health.photoreal, {provider: 'custom', model: '', label: 'Local Flux CLI'});
+
+    const res = await fetch(srv.baseUrl + '/project/photoreal', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        imageBase64: tinyPngB64,
+        mimeType: 'image/png',
+        prompt: 'Base architectural prompt',
+        tweak: 'golden hour lighting',
+      }),
+    });
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.ok, true);
+    assert.equal(data.provider, 'custom');
+    assert.equal(data.model, 'Local Flux CLI');
+    assert.equal(data.imageBase64, tinyPngB64);
+    const seen = fs.readFileSync(seenPromptPath, 'utf8');
+    assert.match(seen, /Base architectural prompt/);
+    assert.match(seen, /USER TWEAKS:\ngolden hour lighting/);
+  } finally {
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});

@@ -92,8 +92,8 @@ object AppHostFunctions {
       "Preserve the EXACT camera angle, perspective, framing, geometry, openings, furniture, " +
       "and object placement — do NOT add, remove, move, or reshape architectural elements or mullions."
   private const val PHOTOREAL_TEXT_ONLY_REASON =
-    "Current provider is text-only — Save/Share the PNG with the copied prompt, " +
-      "or connect a Gemini/OpenAI key in Settings for 1-click rendering."
+    "Edit backend handles 3D code edits, not image generation — Copy Scene Prompt for any image tool, " +
+      "or configure Image AI in Settings for 1-click rendering."
   private val PHOTO_MONTHS =
     listOf(
       "January",
@@ -227,6 +227,7 @@ object AppHostFunctions {
   private val eventsGeneration = AtomicLong(0L)
   private val isRestoringVersion = AtomicBoolean(false)
   @Volatile private var bridgeCapabilities: Set<String> = emptySet()
+  @Volatile private var bridgePhotorealLabel: String = ""
   private val pendingEdit = AtomicReference<PendingEdit?>(null)
   private val localPatchUndoDepth = AtomicInteger(0)
   private val localNextVersion = AtomicInteger(1)
@@ -275,6 +276,10 @@ object AppHostFunctions {
         )
         it.setState("directImageModel", prefs.getString("directImageModel", "") ?: "")
         it.setState("directApiKey", prefs.getString("directApiKey", "") ?: "")
+        val savedPhotoProv = normalizePhotoProvider(prefs.getString("photoProvider", "gemini") ?: "gemini")
+        it.setState("photoProvider", savedPhotoProv.ifEmpty { "gemini" })
+        it.setState("photoImageModel", prefs.getString("photoImageModel", "") ?: "")
+        it.setState("photoApiKey", prefs.getString("photoApiKey", "") ?: "")
         it.setState("editSpeedMode", prefs.getString("editSpeedMode", "auto") ?: "auto")
         it.setState("arAvailable", "true")
         it.setState("photoCanNativeShare", "true")
@@ -282,6 +287,7 @@ object AppHostFunctions {
         it.setState("solarTz", localTzOffsetHours().toString())
         it.setState("timeOfDayLabel", formatHour(readDouble(it, "timeOfDay", DEFAULT_TIME_OF_DAY)))
         updateBackendStatus(it)
+        syncPhotoStageLayout(it, 0, 0)
       }
       io.execute {
         val demos = loadDemoManifest()
@@ -397,6 +403,42 @@ object AppHostFunctions {
         updateBackendStatus(it)
       }
       showToast(store, "Saved Direct API settings locally")
+      null
+    }
+
+    HostFunctionRegistry.register("studio.selectPhotoProvider") { call ->
+      val store = call.stateStore ?: return@register null
+      val provider = normalizePhotoProvider(call.args["provider"] ?: "gemini").ifEmpty { "gemini" }
+      prefs.edit().putString("photoProvider", provider).apply()
+      postState(store) {
+        it.setState("photoProvider", provider)
+        it.setState("photoImageModel", "")
+        updateBackendStatus(it)
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.savePhotoAiSettings") { call ->
+      val store = call.stateStore ?: return@register null
+      val provider = normalizePhotoProvider(readStr(store, "photoProvider", "gemini")).ifEmpty { "gemini" }
+      val model = readStr(store, "photoImageModel", "").trim()
+      val key = readStr(store, "photoApiKey", "").trim()
+      prefs
+        .edit()
+        .putString("photoProvider", provider)
+        .putString("photoImageModel", model)
+        .putString("photoApiKey", key)
+        .apply()
+      // Preserve `backendMode` so saving Image AI settings never disrupts the Edit pane.
+      postState(store) {
+        it.setState("photoProvider", provider)
+        updateBackendStatus(it)
+      }
+      showToast(
+        store,
+        if (key.isNotEmpty()) "Saved Photo Image AI settings locally"
+        else "Cleared dedicated Photo Image AI key",
+      )
       null
     }
 
@@ -929,6 +971,7 @@ object AppHostFunctions {
       val nextRev = readInt(store, "photoCaptureRevision", 0) + 1
       postState(store) { s ->
         updateBackendStatus(s)
+        syncPhotoStageLayout(s, 0, 0)
         s.setState("photoOpen", "true")
         s.setState("photoBusy", "true")
         s.setState("photoRendering", "false")
@@ -1007,6 +1050,7 @@ object AppHostFunctions {
               s.setState("photo3dDataUrl", previewDataUrl)
               s.setState("photoWidth", width.toString())
               s.setState("photoHeight", height.toString())
+              syncPhotoStageLayout(s, width, height)
               s.setState("photoScenePrompt", scenePrompt)
               s.setState("photoCanNativeShare", "true")
               s.setState("photoBusy", "false")
@@ -1023,6 +1067,7 @@ object AppHostFunctions {
 
     HostFunctionRegistry.register("studio.photorealRender") { call ->
       val store = call.stateStore ?: return@register null
+      if (readBool(store, "photoRendering", false)) return@register null
       val uploadB64 = photo3dUploadB64.get()
       if (uploadB64.isEmpty()) {
         showToast(store, "Capture a 3D photo first")
@@ -1032,7 +1077,7 @@ object AppHostFunctions {
       if (!cap.canPhotoreal) {
         showToast(
           store,
-          cap.reason.ifEmpty { "Connect a Gemini or OpenAI API key to render photoreal photos" },
+          cap.reason.ifEmpty { "Configure an Image AI key in Settings to render photoreal photos" },
         )
         return@register null
       }
@@ -1173,9 +1218,10 @@ object AppHostFunctions {
 
     HostFunctionRegistry.register("studio.openPhotoAiSettings") { call ->
       val store = call.stateStore ?: return@register null
+      // Preserve active `backendMode` (Edit pane) and open the dedicated Photoreal Image AI section.
       postState(store) { s ->
         s.setState("photoOpen", "false")
-        s.setState("backendMode", "direct")
+        s.setState("photoSettingsOpen", "true")
         s.setState("backendModalOpen", "true")
         updateBackendStatus(s)
       }
@@ -1511,31 +1557,135 @@ object AppHostFunctions {
     val state: String,
     val reason: String,
     val provider: String,
+    val model: String,
+    val backendLabel: String,
   )
+
+  private fun normalizePhotoProvider(raw: String): String {
+    val s = raw.trim().lowercase(Locale.US)
+    return if (s == "gemini" || s == "openai") s else ""
+  }
+
+  private fun resolvePhotoDirectCredentials(store: StateStore, provider: String): Pair<String, String> {
+    val dProv = normalizeProvider(readStr(store, "directProvider", "gemini"))
+    val dKey = readStr(store, "directApiKey", "").trim()
+    val dImgModel = readStr(store, "directImageModel", "").trim()
+    val pKey = readStr(store, "photoApiKey", "").trim()
+    val pImgModel = readStr(store, "photoImageModel", "").trim()
+    val effKey = pKey.ifEmpty { if (dProv == provider) dKey else "" }
+    val defaultModel = if (provider == "openai") DEFAULT_OPENAI_IMAGE_MODEL else DEFAULT_GEMINI_IMAGE_MODEL
+    val effModel =
+      pImgModel.ifEmpty {
+        if (dProv == provider && dImgModel.isNotEmpty()) dImgModel else defaultModel
+      }
+    return Pair(effKey, effModel)
+  }
+
+  private fun syncPhotoStageLayout(store: StateStore, photoWidth: Int, photoHeight: Int) {
+    val dm = appContext.resources.displayMetrics
+    val density = if (dm.density > 0f) dm.density.toDouble() else 1.0
+    val vw = if (dm.widthPixels > 0) dm.widthPixels.toDouble() / density else 390.0
+    val vh = if (dm.heightPixels > 0) dm.heightPixels.toDouble() / density else 844.0
+    val compact = vw < 640.0 || vh < 560.0
+    val pw = if (photoWidth > 0) photoWidth.toDouble() else vw
+    val ph = if (photoHeight > 0) photoHeight.toDouble() else vh
+    val aspect = max(0.25, min(4.0, pw / ph))
+    val hasAi = readBool(store, "photoCanPhotoreal", false)
+    val chromeH = if (compact) (if (hasAi) 228.0 else 176.0) else (if (hasAi) 224.0 else 174.0)
+    val availW = if (compact) max(220.0, floor(vw - 20.0)) else max(360.0, floor(min(vw * 0.92, 1360.0) - 44.0))
+    val availH = if (compact) max(200.0, floor(vh - chromeH)) else max(240.0, floor(vh * 0.92 - chromeH))
+    var stageW = availW
+    var stageH = stageW / aspect
+    if (stageH > availH) {
+      stageH = availH
+      stageW = stageH * aspect
+    }
+    val finalW = max(160, stageW.roundToInt())
+    val finalH = max(160, stageH.roundToInt())
+    val modalW = if (compact) vw.roundToInt() else max(540, min(floor(vw * 0.92).toInt(), finalW + 44))
+    store.setState("photoStageW", "${finalW}px")
+    store.setState("photoStageH", "${finalH}px")
+    store.setState("photoModalW", "${modalW}px")
+    store.setState("photoCompact", if (compact) "true" else "false")
+  }
 
   private fun resolvePhotoCapability(store: StateStore): PhotoCapability {
     val mode = readStr(store, "backendMode", "bridge").trim().lowercase(Locale.US)
     val connected = readBool(store, "bridgeConnected", false)
-    if (mode == "direct") {
-      val provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
-      val def = providerDefaults[provider] ?: providerDefaults.getValue("gemini")
-      val endpoint = readStr(store, "directEndpoint", "").trim().ifEmpty { def.endpoint }
-      val key = readStr(store, "directApiKey", "").trim()
-      if ((provider == "gemini" || provider == "openai") && key.isNotEmpty()) {
-        return PhotoCapability(true, "ready", "", provider)
-      }
-      if ((provider == "anthropic" && key.isNotEmpty()) || (provider == "openai-compatible" && endpoint.isNotEmpty())) {
-        return PhotoCapability(false, "text-only", PHOTOREAL_TEXT_ONLY_REASON, provider)
-      }
-      return PhotoCapability(false, "offline", "", provider)
+    val editAgent = readStr(store, "bridgeAgent", "").trim()
+    val dProv = normalizeProvider(readStr(store, "directProvider", "gemini"))
+    val dDef = providerDefaults[dProv] ?: providerDefaults.getValue("gemini")
+    val endpoint = readStr(store, "directEndpoint", "").trim().ifEmpty { dDef.endpoint }
+    val dKey = readStr(store, "directApiKey", "").trim()
+    val dImgModel = readStr(store, "directImageModel", "").trim()
+    val pProv = normalizePhotoProvider(readStr(store, "photoProvider", ""))
+    val pKey = readStr(store, "photoApiKey", "").trim()
+    val pImgModel = readStr(store, "photoImageModel", "").trim()
+
+    if (mode == "bridge" && connected && "photoreal" in bridgeCapabilities) {
+      val bLabel = bridgePhotorealLabel
+      return PhotoCapability(
+        canPhotoreal = true,
+        state = "ready",
+        reason = "",
+        provider = "bridge",
+        model = bLabel,
+        backendLabel = if (bLabel.isNotEmpty()) "Bridge · $bLabel" else "Bridge Photoreal",
+      )
     }
+
+    if (mode != "offline") {
+      val effProv =
+        pProv.ifEmpty { if (dProv == "gemini" || dProv == "openai") dProv else "" }
+      val effKey = pKey.ifEmpty { if (effProv == dProv) dKey else "" }
+      if ((effProv == "gemini" || effProv == "openai") && effKey.isNotEmpty()) {
+        val defaultModel = if (effProv == "openai") DEFAULT_OPENAI_IMAGE_MODEL else DEFAULT_GEMINI_IMAGE_MODEL
+        val model =
+          pImgModel.ifEmpty {
+            if (effProv == dProv && dImgModel.isNotEmpty()) dImgModel else defaultModel
+          }
+        val provName = if (effProv == "openai") "OpenAI" else "Gemini"
+        return PhotoCapability(
+          canPhotoreal = true,
+          state = "ready",
+          reason = "",
+          provider = effProv,
+          model = model,
+          backendLabel = "$provName · $model",
+        )
+      }
+    }
+
     if (mode == "bridge" && connected) {
-      if ("photoreal" in bridgeCapabilities) {
-        return PhotoCapability(true, "ready", "", "bridge")
-      }
-      return PhotoCapability(false, "text-only", PHOTOREAL_TEXT_ONLY_REASON, "bridge")
+      val agentName = editAgent.ifEmpty { "Studio Bridge" }
+      return PhotoCapability(
+        canPhotoreal = false,
+        state = "text-only",
+        reason =
+          "Edit pane uses $agentName (3D code edits, not image generation) — Copy Scene Prompt for any image tool, or configure Image AI in Settings.",
+        provider = "bridge",
+        model = "",
+        backendLabel = "",
+      )
     }
-    return PhotoCapability(false, "offline", "", "")
+
+    if (mode == "direct") {
+      if ((dProv == "anthropic" && dKey.isNotEmpty()) || (dProv == "openai-compatible" && endpoint.isNotEmpty())) {
+        val label = if (dProv == "anthropic") "Anthropic" else "Custom"
+        return PhotoCapability(
+          canPhotoreal = false,
+          state = "text-only",
+          reason =
+            "Edit provider ($label) is text-only — Copy Scene Prompt for any image tool, or configure Image AI in Settings.",
+          provider = dProv,
+          model = "",
+          backendLabel = "",
+        )
+      }
+      return PhotoCapability(false, "offline", "", dProv, "", "")
+    }
+
+    return PhotoCapability(false, "offline", "", "", "", "")
   }
 
   private fun updateBackendStatus(store: StateStore) {
@@ -1574,7 +1724,11 @@ object AppHostFunctions {
     val cap = resolvePhotoCapability(store)
     store.setState("photoCanPhotoreal", if (cap.canPhotoreal) "true" else "false")
     store.setState("photoAiState", cap.state)
+    store.setState("photoBackendLabel", cap.backendLabel)
     store.setState("photoCapabilityReason", cap.reason)
+    if (readBool(store, "photoOpen", false)) {
+      syncPhotoStageLayout(store, readInt(store, "photoWidth", 0), readInt(store, "photoHeight", 0))
+    }
   }
 
   private fun applySelection(store: StateStore, selections: JSONArray) {
@@ -1744,6 +1898,12 @@ object AppHostFunctions {
           }
         }
         bridgeCapabilities = caps
+        val photoMeta = health.optJSONObject("photoreal")
+        bridgePhotorealLabel =
+          photoMeta?.let {
+            optNullableString(it, "label", optNullableString(it, "model", optNullableString(it, "provider")))
+              .trim()
+          } ?: ""
         val liveWatch = health.optBoolean("watch", false) || caps.contains("live-watch")
         val preserveDirect = silent && readStr(store, "backendMode", "bridge") == "direct"
         val runner = optNullableString(health, "runner", "none")
@@ -1772,6 +1932,7 @@ object AppHostFunctions {
       .onFailure { err ->
         stopProjectEvents()
         bridgeCapabilities = emptySet()
+        bridgePhotorealLabel = ""
         postState(store) { s ->
           s.setState("bridgeConnected", "false")
           s.setState("bridgeRunner", "none")
@@ -3238,8 +3399,8 @@ object AppHostFunctions {
     return out.toByteArray()
   }
 
-  private fun resolveGeminiImageEndpoint(store: StateStore): String {
-    val model = readStr(store, "directImageModel", "").trim().ifEmpty { DEFAULT_GEMINI_IMAGE_MODEL }
+  private fun resolveGeminiImageEndpoint(store: StateStore, modelOverride: String = ""): String {
+    val model = modelOverride.ifEmpty { resolvePhotoDirectCredentials(store, "gemini").second }
     val custom = readStr(store, "directEndpoint", "").trim()
     if (custom.contains(":generateContent", ignoreCase = true)) return custom
     if (custom.isNotEmpty()) {
@@ -3270,9 +3431,9 @@ object AppHostFunctions {
   }
 
   private fun callDirectGeminiPhotoreal(store: StateStore, uploadB64: String, fullPrompt: String): ByteArray {
-    val key = readStr(store, "directApiKey", "").trim()
+    val (key, model) = resolvePhotoDirectCredentials(store, "gemini")
     if (key.isEmpty()) error("Gemini API key required")
-    val url = resolveGeminiImageEndpoint(store)
+    val url = resolveGeminiImageEndpoint(store, model)
     if (!isAllowedDirectEndpoint(url)) error("Endpoint must be https:// or http://localhost")
     val parts =
       JSONArray()
@@ -3305,11 +3466,10 @@ object AppHostFunctions {
   }
 
   private fun callDirectOpenAiPhotoreal(store: StateStore, uploadB64: String, fullPrompt: String): ByteArray {
-    val key = readStr(store, "directApiKey", "").trim()
+    val (key, model) = resolvePhotoDirectCredentials(store, "openai")
     if (key.isEmpty()) error("OpenAI API key required")
     val url = resolveOpenAiImageEditEndpoint(store)
     if (!isAllowedDirectEndpoint(url)) error("Endpoint must be https:// or http://localhost")
-    val model = readStr(store, "directImageModel", "").trim().ifEmpty { DEFAULT_OPENAI_IMAGE_MODEL }
     val boundary = "----ThreeLivePhoto${System.currentTimeMillis()}"
     val imageBytes = Base64.decode(uploadB64, Base64.DEFAULT)
     val body =

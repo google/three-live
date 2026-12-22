@@ -59,12 +59,11 @@ let queuedReplayPatches = [];
 let activeBridgePendingPatches = [];
 let isReplayingPatches = false;
 let photo3dBlob = null;
-let photo3dObjectUrl = '';
 let photo3dUploadBase64 = '';
 let photoRealBlob = null;
-let photoRealObjectUrl = '';
 let photoCaptureGen = 0;
 let photoRenderGen = 0;
+let bridgePhotorealLabel = '';
 
 const DEFAULT_IMAGE_MODELS = {
   gemini: 'gemini-2.5-flash-image',
@@ -77,8 +76,8 @@ const PHOTOREAL_GEOMETRY_LOCK =
   'and object placement — do NOT add, remove, move, or reshape architectural elements or mullions.';
 
 const PHOTOREAL_TEXT_ONLY_REASON =
-  'Current provider is text-only — Save/Share the PNG with the copied prompt, ' +
-  'or connect a Gemini/OpenAI key in Settings for 1-click rendering.';
+  'Edit backend handles 3D code edits, not image generation — Copy Scene Prompt for any image tool, ' +
+  'or configure Image AI in Settings for 1-click rendering.';
 
 const PHOTO_MONTHS = [
   'January',
@@ -1009,39 +1008,160 @@ function scheduleBridgeContextSync() {
   }, 250);
 }
 
+function normalizePhotoProvider(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'gemini' || s === 'openai') return s;
+  return '';
+}
+
+function getPhotoDirectConfig(providerOverride) {
+  const direct = getDirectConfig();
+  const explicitProv = normalizePhotoProvider(providerOverride || read('photoProvider', ''));
+  const provider =
+    explicitProv ||
+    (direct.provider === 'gemini' || direct.provider === 'openai' ? direct.provider : 'gemini');
+  const dedicatedKey = String(read('photoApiKey', '')).trim();
+  const apiKey = dedicatedKey || (direct.provider === provider ? direct.apiKey : '');
+  const dedicatedModel = String(read('photoImageModel', '')).trim();
+  const imageModel =
+    dedicatedModel ||
+    (direct.provider === provider ? direct.imageModel : '') ||
+    DEFAULT_IMAGE_MODELS[provider] ||
+    '';
+  return {provider, apiKey, imageModel};
+}
+
+function computePhotoStageLayout(photoWidth, photoHeight, hasAiControls) {
+  const vw =
+    typeof window !== 'undefined' && Number(window.innerWidth) > 0
+      ? Number(window.innerWidth)
+      : 1280;
+  const vh =
+    typeof window !== 'undefined' && Number(window.innerHeight) > 0
+      ? Number(window.innerHeight)
+      : 800;
+  const compact = vw < 640 || vh < 560;
+  const pw = Number(photoWidth) > 0 ? Number(photoWidth) : vw;
+  const ph = Number(photoHeight) > 0 ? Number(photoHeight) : vh;
+  const aspect = Math.max(0.25, Math.min(4.0, pw / ph));
+  const chromeH = compact ? (hasAiControls ? 228 : 176) : hasAiControls ? 224 : 174;
+  const availW = compact
+    ? Math.max(220, Math.floor(vw - 20))
+    : Math.max(360, Math.floor(Math.min(vw * 0.92, 1360) - 44));
+  const availH = compact
+    ? Math.max(200, Math.floor(vh - chromeH))
+    : Math.max(240, Math.floor(vh * 0.92 - chromeH));
+  let stageW = availW;
+  let stageH = stageW / aspect;
+  if (stageH > availH) {
+    stageH = availH;
+    stageW = stageH * aspect;
+  }
+  const finalW = Math.max(160, Math.round(stageW));
+  const finalH = Math.max(160, Math.round(stageH));
+  const modalW = compact
+    ? Math.round(vw)
+    : Math.max(540, Math.min(Math.floor(vw * 0.92), finalW + 44));
+  return {
+    widthPx: finalW + 'px',
+    heightPx: finalH + 'px',
+    modalWidthPx: modalW + 'px',
+    compact,
+  };
+}
+
+function syncPhotoStageLayout(photoWidthOverride, photoHeightOverride) {
+  const pw =
+    photoWidthOverride !== undefined ? Number(photoWidthOverride) : Number(read('photoWidth', 0));
+  const ph =
+    photoHeightOverride !== undefined ? Number(photoHeightOverride) : Number(read('photoHeight', 0));
+  const layout = computePhotoStageLayout(pw, ph, Boolean(read('photoCanPhotoreal', false)));
+  batch(() => {
+    write('photoStageW', layout.widthPx);
+    write('photoStageH', layout.heightPx);
+    write('photoModalW', layout.modalWidthPx);
+    write('photoCompact', layout.compact);
+  });
+}
+
 function resolvePhotoCapability() {
   const mode = String(read('backendMode', 'bridge')).trim().toLowerCase();
   const connected = Boolean(read('bridgeConnected', false));
-  if (mode === 'direct') {
-    const cfg = getDirectConfig();
-    if ((cfg.provider === 'gemini' || cfg.provider === 'openai') && cfg.apiKey.length > 0) {
-      return {canPhotoreal: true, state: 'ready', reason: '', provider: cfg.provider};
-    }
-    if (
-      (cfg.provider === 'anthropic' && cfg.apiKey.length > 0) ||
-      (cfg.provider === 'openai-compatible' && cfg.endpoint.length > 0)
-    ) {
+  const editAgent = String(read('bridgeAgent', '')).trim();
+  const direct = getDirectConfig();
+  const pProv = normalizePhotoProvider(read('photoProvider', ''));
+  const pKey = String(read('photoApiKey', '')).trim();
+  const pImgModel = String(read('photoImageModel', '')).trim();
+
+  if (mode === 'bridge' && connected && bridgeCapabilities.has('photoreal')) {
+    return {
+      canPhotoreal: true,
+      state: 'ready',
+      reason: '',
+      provider: 'bridge',
+      model: bridgePhotorealLabel,
+      backendLabel: bridgePhotorealLabel ? 'Bridge · ' + bridgePhotorealLabel : 'Bridge Photoreal',
+    };
+  }
+
+  if (mode !== 'offline') {
+    const effProv =
+      pProv || (direct.provider === 'gemini' || direct.provider === 'openai' ? direct.provider : '');
+    const effKey = pKey || (effProv && effProv === direct.provider ? direct.apiKey : '');
+    if ((effProv === 'gemini' || effProv === 'openai') && effKey.length > 0) {
+      const model =
+        pImgModel ||
+        (effProv === direct.provider ? direct.imageModel : '') ||
+        DEFAULT_IMAGE_MODELS[effProv];
+      const provName = effProv === 'gemini' ? 'Gemini' : 'OpenAI';
       return {
-        canPhotoreal: false,
-        state: 'text-only',
-        reason: PHOTOREAL_TEXT_ONLY_REASON,
-        provider: cfg.provider,
+        canPhotoreal: true,
+        state: 'ready',
+        reason: '',
+        provider: effProv,
+        model,
+        backendLabel: provName + ' · ' + model,
       };
     }
-    return {canPhotoreal: false, state: 'offline', reason: '', provider: cfg.provider};
   }
+
   if (mode === 'bridge' && connected) {
-    if (bridgeCapabilities.has('photoreal')) {
-      return {canPhotoreal: true, state: 'ready', reason: '', provider: 'bridge'};
-    }
+    const agentName = editAgent || 'Studio Bridge';
     return {
       canPhotoreal: false,
       state: 'text-only',
-      reason: PHOTOREAL_TEXT_ONLY_REASON,
+      reason:
+        'Edit pane uses ' +
+        agentName +
+        ' (3D code edits, not image generation) — Copy Scene Prompt for any image tool, or configure Image AI in Settings.',
       provider: 'bridge',
+      model: '',
+      backendLabel: '',
     };
   }
-  return {canPhotoreal: false, state: 'offline', reason: '', provider: ''};
+
+  if (mode === 'direct') {
+    if (
+      (direct.provider === 'anthropic' && direct.apiKey.length > 0) ||
+      (direct.provider === 'openai-compatible' && direct.endpoint.length > 0)
+    ) {
+      const label = direct.provider === 'anthropic' ? 'Anthropic' : 'Custom';
+      return {
+        canPhotoreal: false,
+        state: 'text-only',
+        reason:
+          'Edit provider (' +
+          label +
+          ') is text-only — Copy Scene Prompt for any image tool, or configure Image AI in Settings.',
+        provider: direct.provider,
+        model: '',
+        backendLabel: '',
+      };
+    }
+    return {canPhotoreal: false, state: 'offline', reason: '', provider: direct.provider, model: '', backendLabel: ''};
+  }
+
+  return {canPhotoreal: false, state: 'offline', reason: '', provider: '', model: '', backendLabel: ''};
 }
 
 function updateBackendStatus() {
@@ -1073,7 +1193,11 @@ function updateBackendStatus() {
   const photoCap = resolvePhotoCapability();
   write('photoCanPhotoreal', photoCap.canPhotoreal);
   write('photoAiState', photoCap.state);
+  write('photoBackendLabel', photoCap.backendLabel);
   write('photoCapabilityReason', photoCap.reason);
+  if (read('photoOpen', false)) {
+    syncPhotoStageLayout();
+  }
 }
 
 function localIsoDate() {
@@ -1365,6 +1489,10 @@ async function connectBridge(rawUrl, silent, skipProject) {
         ? health.capabilities.map((c) => String(c || '').trim()).filter(Boolean)
         : [],
     );
+    bridgePhotorealLabel =
+      health.photoreal && typeof health.photoreal === 'object'
+        ? String(health.photoreal.label || health.photoreal.model || health.photoreal.provider || '').trim()
+        : '';
     const liveWatch = Boolean(health.watch || bridgeCapabilities.has('live-watch'));
     const preserveDirect = Boolean(silent && String(read('backendMode', 'bridge')) === 'direct');
     batch(() => {
@@ -1393,6 +1521,7 @@ async function connectBridge(rawUrl, silent, skipProject) {
   } catch (err) {
     closeProjectEvents();
     bridgeCapabilities = new Set();
+    bridgePhotorealLabel = '';
     batch(() => {
       write('bridgeConnected', false);
       write('bridgeRunner', 'none');
@@ -2368,6 +2497,9 @@ export default {
         write('directModel', loadPref('directModel', 'gemini-2.5-flash'));
         write('directImageModel', loadPref('directImageModel', ''));
         write('directApiKey', loadPref('directApiKey', ''));
+        write('photoProvider', normalizePhotoProvider(loadPref('photoProvider', 'gemini')) || 'gemini');
+        write('photoImageModel', loadPref('photoImageModel', ''));
+        write('photoApiKey', loadPref('photoApiKey', ''));
         write('editSpeedMode', loadPref('editSpeedMode', 'auto'));
         write('arAvailable', isMobileUa);
         write('solarDate', localIsoDate());
@@ -2390,6 +2522,13 @@ export default {
         }).catch(() => {});
       }
       updateBackendStatus();
+      syncPhotoStageLayout(0, 0);
+
+      window.addEventListener('resize', () => {
+        if (read('photoOpen', false)) {
+          syncPhotoStageLayout();
+        }
+      });
 
       window.addEventListener('dragenter', (e) => {
         e.preventDefault();
@@ -2477,7 +2616,28 @@ export default {
 
       window.addEventListener('keydown', (e) => {
         if (e.isComposing) return;
-        const tag = e.target && e.target.tagName ? String(e.target.tagName).toLowerCase() : '';
+        const targetEl = e.target;
+        if (
+          e.key === 'Enter' &&
+          !e.shiftKey &&
+          targetEl &&
+          targetEl.id === 'studio_photo_tweak_input' &&
+          read('photoOpen', false) &&
+          read('photoCanPhotoreal', false)
+        ) {
+          e.preventDefault();
+          if (!read('photoRendering', false) && !read('photoBusy', false)) {
+            const fn = aether() && aether().host;
+            if (typeof fn === 'function') {
+              fn('studio.photorealRender', {
+                tweak: String(targetEl.value !== undefined ? targetEl.value : read('photoTweak', '')),
+                prompt: String(read('photoScenePrompt', '')),
+              });
+            }
+          }
+          return;
+        }
+        const tag = targetEl && targetEl.tagName ? String(targetEl.tagName).toLowerCase() : '';
         const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || Boolean(e.target && e.target.isContentEditable);
         if ((e.metaKey || e.ctrlKey) && e.key && e.key.toLowerCase() === 'k') {
           e.preventDefault();
@@ -2704,6 +2864,33 @@ export default {
       savePref('backendMode', 'direct');
       updateBackendStatus();
       showToast('Saved Direct API settings locally');
+    },
+  },
+
+  'studio.selectPhotoProvider': {
+    run: ({args}) => {
+      const provider = normalizePhotoProvider(args && args.provider) || 'gemini';
+      batch(() => {
+        write('photoProvider', provider);
+        write('photoImageModel', '');
+      });
+      savePref('photoProvider', provider);
+      updateBackendStatus();
+    },
+  },
+
+  'studio.savePhotoAiSettings': {
+    run: () => {
+      const provider = normalizePhotoProvider(read('photoProvider', 'gemini')) || 'gemini';
+      const model = String(read('photoImageModel', '')).trim();
+      const key = String(read('photoApiKey', '')).trim();
+      savePref('photoProvider', provider);
+      savePref('photoImageModel', model);
+      savePref('photoApiKey', key);
+      // Intentionally preserve `backendMode` so saving Image AI settings never
+      // disconnects or alters the Edit pane's active backend (e.g. Local Bridge).
+      updateBackendStatus();
+      showToast(key ? 'Saved Photo Image AI settings locally' : 'Cleared dedicated Photo Image AI key');
     },
   },
 
@@ -3551,15 +3738,8 @@ export default {
       }
       updateBackendStatus();
       const gen = ++photoCaptureGen;
-      if (photoRealObjectUrl) {
-        try {
-          URL.revokeObjectURL(photoRealObjectUrl);
-        } catch {
-          // Ignore.
-        }
-        photoRealObjectUrl = '';
-      }
       photoRealBlob = null;
+      const initialLayout = computePhotoStageLayout(0, 0, Boolean(read('photoCanPhotoreal', false)));
       batch(() => {
         write('photoOpen', true);
         write('photoBusy', true);
@@ -3568,6 +3748,10 @@ export default {
         write('photoSplitPct', 50);
         write('photoRealDataUrl', '');
         write('photoContextOpen', false);
+        write('photoStageW', initialLayout.widthPx);
+        write('photoStageH', initialLayout.heightPx);
+        write('photoModalW', initialLayout.modalWidthPx);
+        write('photoCompact', initialLayout.compact);
       });
       const tl = viewportElement();
       if (!tl) {
@@ -3646,6 +3830,7 @@ export default {
 
   'studio.photorealRender': {
     run: async ({args}) => {
+      if (read('photoRendering', false)) return;
       if (!photo3dBlob && !photo3dUploadBase64) {
         showToast('Capture a 3D photo first');
         return;
@@ -3653,7 +3838,7 @@ export default {
       updateBackendStatus();
       const cap = resolvePhotoCapability();
       if (!cap.canPhotoreal) {
-        showToast(cap.reason || 'Connect a Gemini or OpenAI API key to render photoreal photos');
+        showToast(cap.reason || 'Configure an Image AI key in Settings to render photoreal photos');
         return;
       }
       const basePrompt = String((args && args.prompt !== undefined ? args.prompt : read('photoScenePrompt', '')) || '').trim();
@@ -3667,10 +3852,10 @@ export default {
         if (!uploadB64) throw new Error('Could not encode captured photo');
         let result = null;
         if (cap.provider === 'gemini') {
-          const cfg = getDirectConfig();
+          const cfg = getPhotoDirectConfig('gemini');
           result = await callDirectGeminiPhotoreal(cfg, uploadB64, fullPrompt);
         } else if (cap.provider === 'openai') {
-          const cfg = getDirectConfig();
+          const cfg = getPhotoDirectConfig('openai');
           result = await callDirectOpenAiPhotoreal(cfg, uploadB64, fullPrompt);
         } else if (cap.provider === 'bridge') {
           const base = normalizeBaseUrl(read('bridgeUrl', ''));
@@ -3697,18 +3882,12 @@ export default {
         if (gen !== photoRenderGen) return;
         const realBlob = result && result.blob;
         if (!realBlob) throw new Error('Image model returned no image');
-        const nextUrl = URL.createObjectURL(realBlob);
-        if (photoRealObjectUrl) {
-          try {
-            URL.revokeObjectURL(photoRealObjectUrl);
-          } catch {
-            // Ignore.
-          }
-        }
+        const previewB64 = await blobToMaxEdgeBase64(realBlob, 1600);
+        if (gen !== photoRenderGen) return;
+        const nextDataUrl = 'data:image/png;base64,' + previewB64;
         photoRealBlob = realBlob;
-        photoRealObjectUrl = nextUrl;
         batch(() => {
-          write('photoRealDataUrl', nextUrl);
+          write('photoRealDataUrl', nextDataUrl);
           write('photoViewMode', 'split');
           write('photoSplitPct', 50);
           write('photoRendering', false);
@@ -3796,9 +3975,11 @@ export default {
 
   'studio.openPhotoAiSettings': {
     run: () => {
+      // Never mutate `backendMode` (which controls the Edit pane) — open the
+      // AI Backend modal with the dedicated Photoreal Image AI section expanded.
       batch(() => {
         write('photoOpen', false);
-        write('backendMode', 'direct');
+        write('photoSettingsOpen', true);
         write('backendModalOpen', true);
       });
       updateBackendStatus();
@@ -4197,21 +4378,18 @@ async function applyCapturedPhotoBlob(blob, gen, fovDegOverride, visibleNames) {
     mood: (lastViewerConfig && lastViewerConfig.mood) || '',
     visibleNames,
   });
-  const nextUrl = URL.createObjectURL(blob);
-  if (photo3dObjectUrl) {
-    try {
-      URL.revokeObjectURL(photo3dObjectUrl);
-    } catch {
-      // Ignore.
-    }
-  }
+  const previewDataUrl = 'data:image/png;base64,' + uploadB64;
+  const layout = computePhotoStageLayout(width, height, Boolean(read('photoCanPhotoreal', false)));
   photo3dBlob = blob;
-  photo3dObjectUrl = nextUrl;
   photo3dUploadBase64 = uploadB64;
   batch(() => {
-    write('photo3dDataUrl', nextUrl);
+    write('photo3dDataUrl', previewDataUrl);
     write('photoWidth', width);
     write('photoHeight', height);
+    write('photoStageW', layout.widthPx);
+    write('photoStageH', layout.heightPx);
+    write('photoModalW', layout.modalWidthPx);
+    write('photoCompact', layout.compact);
     write('photoScenePrompt', scenePrompt);
     write('photoCanNativeShare', canShare);
     write('photoBusy', false);
