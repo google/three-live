@@ -134,6 +134,33 @@
   cursor: pointer;
 }
 
+.studio-card {
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  padding: 11px 12px;
+  box-sizing: border-box;
+}
+
+.studio-seg-track {
+  background: rgba(0, 0, 0, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 9px;
+  padding: 2px;
+  box-sizing: border-box;
+}
+
+.studio-composer {
+  background: rgba(0, 0, 0, 0.32);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  box-sizing: border-box;
+}
+
+.studio-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
 .studio-input {
   background: rgba(255, 255, 255, 0.06);
   color: #f1f5f9;

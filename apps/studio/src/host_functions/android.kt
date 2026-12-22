@@ -876,7 +876,14 @@ object AppHostFunctions {
             it.setState("sectionAxis", axis)
             it.setState("sectionOffset", "0.5")
             it.setState("sectionOffsetLabel", "50%")
-            it.setState("sectionPlane", axis)
+            if (axis == "none") {
+              it.setState("sectionFlipped", "false")
+              it.setState("sectionPlane", "none")
+            } else {
+              val flipped = readBool(it, "sectionFlipped", false)
+              val signed = if (flipped) "-$axis" else axis
+              it.setState("sectionPlane", signed)
+            }
           }
         }
         "sectionOffset" -> {
@@ -884,33 +891,70 @@ object AppHostFunctions {
           val clamped = max(0.0, min(1.0, v))
           val axis = readStr(store, "sectionAxis", "none")
           if (axis != "x" && axis != "y" && axis != "z") return@register null
+          val flipped = readBool(store, "sectionFlipped", false)
+          val signed = if (flipped) "-$axis" else axis
           val meters = (clamped - 0.5) * 10.0
           val spec =
-            if (kotlin.math.abs(clamped - 0.5) < 0.005) axis
-            else String.format(Locale.US, "%s:%.2f", axis, meters)
+            if (kotlin.math.abs(clamped - 0.5) < 0.005) signed
+            else String.format(Locale.US, "%s:%.2f", signed, meters)
           postState(store) {
             it.setState("sectionOffset", clamped.toString())
             it.setState("sectionOffsetLabel", "${(clamped * 100.0).roundToInt()}%")
             it.setState("sectionPlane", spec)
           }
         }
+        "sectionFlip" -> {
+          val nextFlipped = raw.equals("true", ignoreCase = true) || raw == "1"
+          postState(store) {
+            it.setState("sectionFlipped", nextFlipped.toString())
+            val axis = readStr(it, "sectionAxis", "none")
+            if (axis == "x" || axis == "y" || axis == "z") {
+              val offset = readDouble(it, "sectionOffset", 0.5)
+              val signed = if (nextFlipped) "-$axis" else axis
+              val meters = (offset - 0.5) * 10.0
+              val spec =
+                if (kotlin.math.abs(offset - 0.5) < 0.005) signed
+                else String.format(Locale.US, "%s:%.2f", signed, meters)
+              it.setState("sectionPlane", spec)
+            }
+          }
+        }
         "spatialMeasure" -> {
           val mode = raw.trim().lowercase(Locale.US)
           if (mode != "none" && mode != "bounds" && mode != "tape") return@register null
-          postState(store) { it.setState("spatialMeasure", mode) }
+          val readout = if (mode == "bounds") "Bounds overlay active" else ""
+          postState(store) {
+            it.setState("spatialMeasure", mode)
+            it.setState("measureReadout", readout)
+          }
           if (mode == "tape") {
             showToast(store, "Tape measure: tap two points on the model")
           } else if (mode == "bounds") {
-            showToast(store, "Bounds dimensions enabled (tap a part in Edit for part bounds)")
+            showToast(store, "Bounds dimensions enabled")
           }
         }
       }
       null
     }
 
+    HostFunctionRegistry.register("studio.clearMeasure") { call ->
+      val store = call.stateStore ?: return@register null
+      val mode = readStr(store, "spatialMeasure", "none")
+      postState(store) {
+        it.setState("measureReadout", "")
+        if (mode == "tape") it.setState("spatialMeasure", "none")
+      }
+      if (mode == "tape") {
+        mainHandler.postDelayed({ store.setState("spatialMeasure", "tape") }, 16L)
+      }
+      showToast(store, "Measurements cleared")
+      null
+    }
+
     HostFunctionRegistry.register("studio.onMeasureStart") { call ->
       val store = call.stateStore ?: return@register null
       if (readStr(store, "spatialMeasure", "none") == "tape") {
+        postState(store) { it.setState("measureReadout", "Point 1 set — tap second point") }
         showToast(store, "Point 1 set — tap a second point to measure")
       }
       null
@@ -928,6 +972,7 @@ object AppHostFunctions {
           } else ""
         }
       if (label.isNotEmpty()) {
+        postState(store) { it.setState("measureReadout", "Last: $label") }
         showToast(store, "Measured: $label")
       }
       null
@@ -3203,8 +3248,10 @@ object AppHostFunctions {
     s.setState("sectionAxis", "none")
     s.setState("sectionOffset", "0.5")
     s.setState("sectionOffsetLabel", "50%")
+    s.setState("sectionFlipped", "false")
     s.setState("sectionPlane", "none")
     s.setState("spatialMeasure", "none")
+    s.setState("measureReadout", "")
     s.setState("xrMode", "none")
     s.setState("xrSimulator", "none")
     s.setState("xrDepth", "none")

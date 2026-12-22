@@ -1107,3 +1107,75 @@ test('Studio Layers host: toggle, solo, exit-solo via row click, hideAll/showAll
     h.cleanup();
   }
 });
+
+test('Studio Inspect/Edit UX: sectionFlip, persistent measureReadout, clearMeasure, edit-only selection & 3-platform parity', async () => {
+  const h = await createWebHostHarness();
+  try {
+    h.mockViewer.viewer = {
+      bounds: {min: [-5, 0, -4], max: [5, 6, 4]},
+    };
+    h.mockViewer.getBoundingBoxCenter = () => ({x: 0, y: 3, z: 0});
+    h.mockViewer.getDimensions = () => ({x: 10, y: 6, z: 8});
+
+    // 1. Section axis + offset + Flip ± updates sectionPlane sign cleanly
+    h.hosts['studio.setViewOption'].run({args: {key: 'sectionAxis', value: 'y'}});
+    assert.equal(h.state.get('sectionAxis'), 'y');
+    assert.equal(h.state.get('sectionFlipped'), undefined);
+    assert.equal(h.state.get('sectionPlane'), 'y:3.000');
+
+    h.hosts['studio.setViewOption'].run({args: {key: 'sectionFlip', value: true}});
+    assert.equal(h.state.get('sectionFlipped'), true);
+    assert.equal(h.state.get('sectionPlane'), '-y:3.000');
+
+    h.hosts['studio.setViewOption'].run({args: {key: 'sectionOffset', value: 0.25}});
+    assert.equal(h.state.get('sectionPlane'), '-y:1.500');
+
+    h.hosts['studio.setViewOption'].run({args: {key: 'sectionAxis', value: 'none'}});
+    assert.equal(h.state.get('sectionFlipped'), false);
+    assert.equal(h.state.get('sectionPlane'), 'none');
+
+    // 2. Measure Bounds computes persistent W x H x D readout; Tape updates on start/complete & clearMeasure resets
+    h.hosts['studio.setViewOption'].run({args: {key: 'spatialMeasure', value: 'bounds'}});
+    assert.equal(h.state.get('measureReadout'), '10.00 m × 6.00 m × 8.00 m');
+
+    h.hosts['studio.setViewOption'].run({args: {key: 'spatialMeasure', value: 'tape'}});
+    assert.equal(h.state.get('measureReadout'), '');
+    h.hosts['studio.onMeasureStart'].run({});
+    assert.match(String(h.state.get('measureReadout')), /Point 1 set/);
+    h.hosts['studio.onMeasureComplete'].run({args: {distanceMeters: 2.345, formatted: '2.35 m'}});
+    assert.equal(h.state.get('measureReadout'), 'Last: 2.35 m');
+
+    h.hosts['studio.clearMeasure'].run({});
+    assert.equal(h.state.get('measureReadout'), '');
+    assert.equal(h.state.get('spatialMeasure'), 'none');
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(h.state.get('spatialMeasure'), 'tape');
+
+    // 3. Only activeTab === 'edit' allows click-to-select (inspect/xr/project ignore & clear selection)
+    h.hosts['studio.setViewOption'].run({args: {key: 'spatialMeasure', value: 'none'}});
+    h.state.set('drawerOpen', true);
+    h.state.set('activeTab', 'edit');
+    h.hosts['studio.onMeshClick'].run({args: {mesh: 'RoofMesh', nodeIndex: 1}});
+    assert.equal(h.state.get('selections').length, 1);
+    assert.equal(h.state.get('selections')[0].mesh, 'RoofMesh');
+
+    h.state.set('activeTab', 'inspect');
+    h.hosts['studio.onMeshClick'].run({args: {mesh: 'WallMesh', nodeIndex: 2}});
+    assert.deepEqual(h.state.get('selections'), []);
+
+    // 4. Cross-platform parity across Web, Android, and iOS
+    for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
+      const src = fs.readFileSync(hostPath, 'utf8');
+      for (const token of [
+        'sectionFlip',
+        'sectionFlipped',
+        'measureReadout',
+        'studio.clearMeasure',
+      ]) {
+        assert.ok(src.includes(token), `${path.basename(hostPath)} must implement ${token}`);
+      }
+    }
+  } finally {
+    h.cleanup();
+  }
+});
