@@ -17,7 +17,10 @@
 package com.google.threelive.filament
 
 import com.google.threelive.GltfSceneIndex
+import com.google.threelive.OrbitCameraState
+import com.google.threelive.ThreeLiveCameraOptions
 import com.google.threelive.ThreeLiveRenderers
+import com.google.threelive.ThreeLiveSceneCameraOptions
 import com.google.threelive.XRLiveSceneCoreHelper
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -445,5 +448,59 @@ class ThreeLiveFilamentTest {
     assertEquals(0.05f, ThreeLiveFilamentRenderer.resolveEffectiveExposure(0.0f, null), 1e-6f)
     assertEquals(4.0f, ThreeLiveFilamentRenderer.resolveEffectiveExposure(10.0f, 2.0f), 1e-6f)
     assertEquals(1.0f, ThreeLiveFilamentRenderer.resolveEffectiveExposure(Float.NaN, null), 1e-6f)
+  }
+
+  @Test
+  fun sceneSwitchAndHostClearRestoreDefaultOrbitAndFov() {
+    val orbit = OrbitCameraState()
+    val pinnedHost =
+      ThreeLiveCameraOptions(
+        cameraOrbit = "45deg 60deg 5m",
+        cameraTarget = "1m 2m 0m",
+        minCameraOrbit = "-30deg 30deg 2m",
+        maxCameraOrbit = "60deg 120deg 8m",
+        fieldOfView = "55deg",
+        minFieldOfView = "20deg",
+        maxFieldOfView = "70deg",
+      )
+    ThreeLiveFilamentRenderer.applySceneLoadCamera(orbit, pinnedHost, null)
+    orbit.setBounds(doubleArrayOf(0.0, 0.0, 0.0), 1.0)
+    assertEquals(Math.toRadians(45.0), orbit.theta, 1e-9)
+    assertEquals(Math.toRadians(30.0), orbit.phi, 1e-9)
+    assertEquals(5.0, orbit.distance, 1e-9)
+    assertEquals(55.0, orbit.fieldOfViewDeg, 1e-9)
+
+    // Host clears pinned camera state on the same scene (e.g. Reset after pinned options).
+    val clearedHost = ThreeLiveCameraOptions()
+    ThreeLiveFilamentRenderer.applyHostCameraOptionsUpdate(orbit, pinnedHost, clearedHost, null)
+    orbit.snap()
+    val defaultIdeal = 1.0 / Math.sin(Math.toRadians(15.0))
+    assertEquals(0.0, orbit.theta, 1e-9)
+    assertEquals(Math.toRadians(15.0), orbit.phi, 1e-9)
+    assertEquals(1.05 * defaultIdeal, orbit.distance, 1e-9)
+    assertEquals(30.0, orbit.fieldOfViewDeg, 1e-9)
+    assertEquals(30.0, orbit.framedFieldOfViewDeg, 1e-9)
+    assertEquals(12.0, orbit.minimumFieldOfViewDeg, 1e-9)
+    assertEquals(30.0, orbit.maximumFieldOfViewDeg, 1e-9)
+    assertFalse(orbit.hasCustomTarget)
+
+    // Scene switch after pinned scene + manual drag/pan restores fresh auto-framing on load.
+    ThreeLiveFilamentRenderer.applySceneLoadCamera(
+      orbit,
+      pinnedHost,
+      ThreeLiveSceneCameraOptions(cameraTarget = "0m 1m 0m"),
+    )
+    orbit.setBounds(doubleArrayOf(0.0, 0.0, 0.0), 1.0)
+    orbit.drag(-80.0, 20.0, 100L)
+    orbit.snap()
+
+    ThreeLiveFilamentRenderer.applySceneLoadCamera(orbit, clearedHost, null)
+    orbit.setBounds(doubleArrayOf(0.0, 0.0, 0.0), 1.0)
+    assertEquals(0.0, orbit.theta, 1e-9)
+    assertEquals(Math.toRadians(15.0), orbit.phi, 1e-9)
+    assertEquals(1.05 * defaultIdeal, orbit.distance, 1e-9)
+    assertEquals(30.0, orbit.fieldOfViewDeg, 1e-9)
+    assertEquals(30.0, orbit.framedFieldOfViewDeg, 1e-9)
+    assertFalse(orbit.hasCustomTarget)
   }
 }

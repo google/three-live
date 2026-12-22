@@ -76,6 +76,7 @@ import com.google.threelive.OrbitCameraState
 import com.google.threelive.PlanarMirrorOccluderCullMode
 import com.google.threelive.SplatParser
 import com.google.threelive.ThreeLiveCameraOptions
+import com.google.threelive.ThreeLiveSceneCameraOptions
 import com.google.threelive.ThreeLivePick
 import com.google.threelive.ThreeLivePointer
 import com.google.threelive.ThreeLiveRenderer
@@ -413,12 +414,14 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     }
     destroyAsset()
     clearDynamicMeshes()
+    orbit.reset()
   }
 
   override fun load(glb: ByteBuffer) {
     if (disposed) return
     destroyAsset()
     clearDynamicMeshes()
+    orbit.reset()
     val index = GltfSceneIndex.fromGlb(glb) ?: return
     val src = glb.duplicate()
     src.rewind()
@@ -439,12 +442,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     mapNodes(loaded, index)
     if (!instancedAsset) loaded.releaseSourceData()
 
-    val effectiveCam = index.sceneCameraOptions?.applyAsDefaults(hostCameraOptions) ?: hostCameraOptions
-    if (effectiveCam != null) {
-      orbit.applyOptions(effectiveCam)
-    } else {
-      orbit.applyOptions(ThreeLiveCameraOptions())
-    }
+    applySceneLoadCamera(orbit, hostCameraOptions, index.sceneCameraOptions)
     val customBounds = if (index.nodeBoundsIgnore.any { it }) index.computeSceneBounds() else null
     if (customBounds != null) {
       orbit.setBounds(customBounds.first, customBounds.second)
@@ -847,9 +845,9 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private var hostCameraOptions: ThreeLiveCameraOptions? = null
 
   override fun setCameraOptions(options: ThreeLiveCameraOptions) {
+    val prev = hostCameraOptions
     hostCameraOptions = options
-    val effective = sceneIndex?.sceneCameraOptions?.applyAsDefaults(options) ?: options
-    orbit.applyOptions(effective)
+    applyHostCameraOptionsUpdate(orbit, prev, options, sceneIndex?.sceneCameraOptions)
     orbit.snap()
   }
 
@@ -4291,6 +4289,49 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       out[14] = t.getOrElse(2) { 0f }
       out[15] = 1f
       return out
+    }
+
+    /** Resets [orbit] and applies merged host + scene camera options for a newly loaded scene. */
+    internal fun applySceneLoadCamera(
+      orbit: OrbitCameraState,
+      hostOptions: ThreeLiveCameraOptions?,
+      sceneOptions: ThreeLiveSceneCameraOptions?,
+    ) {
+      orbit.reset()
+      val effective = sceneOptions?.applyAsDefaults(hostOptions) ?: hostOptions
+      orbit.applyOptions(effective ?: ThreeLiveCameraOptions())
+    }
+
+    /**
+     * Applies a host [ThreeLiveCameraOptions] update to an active [orbit], converting any
+     * previously host-set FOV/limit overrides cleared back to `null` into `"auto"` so defaults are
+     * restored.
+     */
+    internal fun applyHostCameraOptionsUpdate(
+      orbit: OrbitCameraState,
+      prevHost: ThreeLiveCameraOptions?,
+      nextHost: ThreeLiveCameraOptions,
+      sceneOptions: ThreeLiveSceneCameraOptions?,
+    ) {
+      val merged = sceneOptions?.applyAsDefaults(nextHost) ?: nextHost
+      val effective =
+        if (
+          prevHost != null &&
+            ((prevHost.fieldOfView != null && merged.fieldOfView == null) ||
+              (prevHost.minFieldOfView != null && merged.minFieldOfView == null) ||
+              (prevHost.maxFieldOfView != null && merged.maxFieldOfView == null))
+        ) {
+          merged.copy(
+            fieldOfView = merged.fieldOfView ?: if (prevHost.fieldOfView != null) "auto" else null,
+            minFieldOfView =
+              merged.minFieldOfView ?: if (prevHost.minFieldOfView != null) "auto" else null,
+            maxFieldOfView =
+              merged.maxFieldOfView ?: if (prevHost.maxFieldOfView != null) "auto" else null,
+          )
+        } else {
+          merged
+        }
+      orbit.applyOptions(effective)
     }
 
     /** Resolves effective Filament exposure multiplier from host `exposure` and optional mood override. */
