@@ -498,12 +498,21 @@ function requireJsonContentType(req) {
   }
 }
 
-function autoDetectEntry(projectDir) {
+function autoDetectEntry(projectDir, suppressed = null) {
+  const isSuppressed = (rel) => {
+    if (!suppressed || suppressed.size === 0) return false;
+    const key = toPosix(rel);
+    if (!suppressed.has(key)) return false;
+    const curHash = sha256File(path.join(projectDir, rel));
+    return curHash === suppressed.get(key);
+  };
   const preferred = ['scene.js', 'main.js', 'src/main.js', 'src/scene.js', 'index.js'];
   for (const rel of preferred) {
-    if (fs.existsSync(path.join(projectDir, rel))) return rel;
+    if (fs.existsSync(path.join(projectDir, rel)) && !isSuppressed(rel)) return rel;
   }
-  const files = listProjectFiles(projectDir, 2, 200).filter((f) => f.path.endsWith('.js'));
+  const files = listProjectFiles(projectDir, 2, 200).filter(
+    (f) => f.path.endsWith('.js') && !isSuppressed(f.path),
+  );
   return files.length ? files[0].path : null;
 }
 
@@ -1027,6 +1036,42 @@ export function createBridgeServer(rawOptions = {}) {
     }
   }
 
+  const suppressedEntries = new Map();
+  function recordSuppressedEntries(extraEntry = null) {
+    suppressedEntries.clear();
+    const preferred = ['scene.js', 'main.js', 'src/main.js', 'src/scene.js', 'index.js'];
+    for (const rel of preferred) {
+      const abs = path.join(projectDir, rel);
+      if (fs.existsSync(abs)) {
+        const h = sha256File(abs);
+        if (h) suppressedEntries.set(toPosix(rel), h);
+      }
+    }
+    for (const f of listProjectFiles(projectDir, 2, 200)) {
+      if (/\.m?js$/i.test(f.path)) {
+        const h = sha256File(path.join(projectDir, f.path));
+        if (h) suppressedEntries.set(toPosix(f.path), h);
+      }
+    }
+    if (extraEntry) {
+      const abs = path.join(projectDir, extraEntry);
+      if (fs.existsSync(abs)) {
+        const h = sha256File(abs);
+        if (h) suppressedEntries.set(toPosix(extraEntry), h);
+      }
+    }
+  }
+
+  function detectEntryIfActive() {
+    if (entryFile) return entryFile;
+    const detected = autoDetectEntry(projectDir, suppressedEntries);
+    if (detected) {
+      entryFile = detected;
+      suppressedEntries.clear();
+    }
+    return entryFile;
+  }
+
   let manifest = {nextId: 1, activeVersionId: null, versions: []};
   if (fs.existsSync(manifestPath)) {
     try {
@@ -1043,6 +1088,14 @@ export function createBridgeServer(rawOptions = {}) {
     !manifest.versions.some((v) => v && v.id === manifest.activeVersionId)
   ) {
     manifest.activeVersionId = manifest.versions[manifest.versions.length - 1].id;
+  }
+  if (!rawOptions.entry && !fileConfig.entry && manifest.activeVersionId) {
+    const activeRec = manifest.versions.find((v) => v && v.id === manifest.activeVersionId);
+    if (activeRec && !activeRec.entryFile && activeRec.modelFile) {
+      recordSuppressedEntries(entryFile);
+      entryFile = null;
+      if (!rawOptions.model && !fileConfig.model) modelFile = activeRec.modelFile;
+    }
   }
 
   function saveManifest() {
@@ -1181,8 +1234,10 @@ export function createBridgeServer(rawOptions = {}) {
         fs.mkdirSync(path.dirname(liveEntry), {recursive: true});
         fs.copyFileSync(snapEntry, liveEntry);
       }
+      suppressedEntries.clear();
       entryFile = record.entryFile;
     } else {
+      recordSuppressedEntries(entryFile);
       entryFile = null;
     }
     if (record.modelFile) {
@@ -1565,7 +1620,7 @@ export function createBridgeServer(rawOptions = {}) {
     activeRebuild = true;
     try {
       ensureBaselineSnapshot();
-      if (!entryFile) entryFile = autoDetectEntry(projectDir);
+      detectEntryIfActive();
       if (!modelFile) modelFile = autoDetectModel(projectDir);
       const before = lastWatchedHashes;
       const now = computeWorkspaceHashes();
@@ -1594,7 +1649,8 @@ export function createBridgeServer(rawOptions = {}) {
       }
 
       const canBuild = Boolean(
-        buildCmd || (entryFile && fs.existsSync(safeResolve(projectDir, entryFile))),
+        (buildCmd && suppressedEntries.size === 0) ||
+          (entryFile && fs.existsSync(safeResolve(projectDir, entryFile))),
       );
       const shouldBuild =
         canBuild && (force || entryChanged || sourceChanged || !modelChanged || !modelFile);
@@ -1783,7 +1839,7 @@ export function createBridgeServer(rawOptions = {}) {
           throw new Error(`Agent exited with code ${agentRes.code}${tail ? ': ' + tail : ''}`);
         }
 
-        if (!entryFile) entryFile = autoDetectEntry(projectDir);
+        detectEntryIfActive();
         if (!modelFile) modelFile = autoDetectModel(projectDir);
 
         const absEntryAfter = entryFile ? path.join(projectDir, entryFile) : null;
@@ -1878,7 +1934,11 @@ export function createBridgeServer(rawOptions = {}) {
         const sourceChanged =
           sourceChangedByAgent || Boolean(renderedPatch) || Boolean(rawPatch && rawPatch.persist !== false);
         const needsRebuild =
-          Boolean(buildCmd && (entryChanged || sourceChanged || !modelChangedByAgent)) ||
+          Boolean(
+            buildCmd &&
+              suppressedEntries.size === 0 &&
+              (entryChanged || sourceChanged || !modelChangedByAgent),
+          ) ||
           Boolean(
             entryFile &&
               (!absModelAfter ||
@@ -2473,6 +2533,7 @@ export function createBridgeServer(rawOptions = {}) {
           if ((ext === '.js' || ext === '.mjs') && (activate || !entryFile)) {
             const switchingEntry = !entryFile || toPosix(entryFile) !== relPosix;
             const prevEntry = entryFile;
+            suppressedEntries.clear();
             entryFile = relPosix;
             if (switchingEntry) {
               // Avoid overwriting an unrelated user-supplied .glb when
@@ -2494,7 +2555,9 @@ export function createBridgeServer(rawOptions = {}) {
           } else if ((ext === '.glb' || ext === '.gltf') && (activate || !modelFile)) {
             modelFile = relPosix;
             // Switching to an uploaded binary/glTF model must clear any prior
-            // JS entry so subsequent rebuilds/patches never overwrite it.
+            // JS entry and suppress pre-existing .js files so subsequent
+            // rebuilds/--watch/edits never resurrect them and overwrite it.
+            recordSuppressedEntries(entryFile);
             entryFile = null;
             const livePatches = path.join(projectDir, PATCHES_REL_PATH);
             if (fs.existsSync(livePatches)) {

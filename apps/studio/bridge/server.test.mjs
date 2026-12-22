@@ -1625,3 +1625,130 @@ fs.writeFileSync(outFile, Buffer.concat([hdr, jb]));
     fs.rmSync(projectDir, {recursive: true, force: true});
   }
 });
+
+test('POST /project/rebuild and POST /edit do not resurrect suppressed entryFile after GLB upload or GLB-only restore', async () => {
+  const projectDir = makeTempDir();
+  const cliStub = path.join(projectDir, 'cli_stub.mjs');
+  fs.writeFileSync(
+    cliStub,
+    `import fs from 'node:fs';
+const args = process.argv.slice(2);
+const inFile = args[args.indexOf('convert') + 1];
+const outFile = args[args.indexOf('-o') + 1];
+const src = fs.readFileSync(inFile, 'utf8');
+const j = Buffer.from(JSON.stringify({asset:{version:'2.0',extras:{builtFrom:src.trim()}}}));
+const pad = (4 - j.length % 4) % 4;
+const jb = pad ? Buffer.concat([j, Buffer.alloc(pad, 0x20)]) : j;
+const hdr = Buffer.alloc(20);
+hdr.writeUInt32LE(0x46546c67,0); hdr.writeUInt32LE(2,4); hdr.writeUInt32LE(20+jb.length,8); hdr.writeUInt32LE(jb.length,12); hdr.writeUInt32LE(0x4e4f534a,16);
+fs.writeFileSync(outFile, Buffer.concat([hdr, jb]));
+`,
+  );
+  const agentStub = path.join(projectDir, 'agent_stub.mjs');
+  fs.writeFileSync(
+    agentStub,
+    `import fs from 'node:fs';
+fs.writeFileSync(process.env.STUDIO_PATCH_OUT_FILE, JSON.stringify({
+  op: 'remove',
+  target: 'BoxA',
+  summary: 'Hide BoxA',
+  autoAccept: true,
+}));
+`,
+  );
+  fs.writeFileSync(path.join(projectDir, 'scene.js'), '// original script v1\n');
+  const initialGlb = makeMinimalGlb({asset: {version: '2.0', extras: {tag: 'script-v1'}}});
+  fs.writeFileSync(path.join(projectDir, 'scene.glb'), initialGlb);
+
+  const srv = await startServer({
+    projectDir,
+    entry: 'scene.js',
+    model: 'scene.glb',
+    cliBin: cliStub,
+    agentCmd: `${process.execPath} ${JSON.stringify(agentStub)}`,
+  });
+  try {
+    // 1. Upload a binary GLB over the existing scene.js project (scene.js stays on disk).
+    const uploadedGlb = makeMinimalGlb({asset: {version: '2.0', extras: {tag: 'uploaded-binary-glb'}}});
+    const upRes = await fetch(srv.baseUrl + '/project/files', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-File-Name': 'uploaded.glb',
+        'X-File-Kind': 'model',
+      },
+      body: uploadedGlb,
+    });
+    assert.equal(upRes.status, 200);
+    const upData = await upRes.json();
+    assert.equal(upData.project.entryFile, null);
+    assert.equal(upData.project.modelFile, 'uploaded.glb');
+    assert.equal(fs.existsSync(path.join(projectDir, 'scene.js')), true);
+
+    // 2. POST /project/rebuild (force: true) must NOT resurrect scene.js or overwrite uploaded.glb.
+    const rebRes = await fetch(srv.baseUrl + '/project/rebuild', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({force: true}),
+    });
+    assert.equal(rebRes.status, 200);
+    const rebData = await rebRes.json();
+    assert.equal(rebData.rebuilt, false, 'force rebuild must not resurrect suppressed scene.js');
+    assert.equal(rebData.project.entryFile, null);
+    assert.deepEqual(
+      fs.readFileSync(path.join(projectDir, 'uploaded.glb')),
+      uploadedGlb,
+      'uploaded.glb bytes must not be overwritten by POST /project/rebuild',
+    );
+
+    // 3. POST /edit with a Tier-1 patch must NOT resurrect scene.js or overwrite uploaded.glb.
+    const editRes = await fetch(srv.baseUrl + '/edit', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({prompt: 'hide BoxA', mode: 'auto'}),
+    });
+    assert.equal(editRes.status, 202);
+    const {streamUrl} = await editRes.json();
+    const sseText = await (await fetch(srv.baseUrl + streamUrl)).text();
+    assert.match(sseText, /"type":"ready"/);
+    assert.match(sseText, /"fastPatch":true/);
+    const afterEditProj = await (await fetch(srv.baseUrl + '/project')).json();
+    assert.equal(afterEditProj.entryFile, null, 'POST /edit must not resurrect suppressed scene.js');
+    assert.deepEqual(
+      fs.readFileSync(path.join(projectDir, 'uploaded.glb')),
+      uploadedGlb,
+      'uploaded.glb bytes must not be overwritten by POST /edit',
+    );
+
+    // 4. Restore v1 (scene.js), then restore v2 (GLB-only uploaded.glb) and verify /project/rebuild stays suppressed.
+    assert.equal((await fetch(srv.baseUrl + '/versions/v1/restore', {method: 'POST'})).status, 200);
+    const v2Restore = await fetch(srv.baseUrl + '/versions/v2/restore', {method: 'POST'});
+    assert.equal(v2Restore.status, 200);
+    const v2Data = await v2Restore.json();
+    assert.equal(v2Data.project.entryFile, null);
+
+    const rebAfterRestore = await fetch(srv.baseUrl + '/project/rebuild', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({force: true}),
+    });
+    const rebAfterData = await rebAfterRestore.json();
+    assert.equal(rebAfterData.rebuilt, false, 'rebuild after GLB-only restore must not resurrect scene.js');
+    assert.equal(rebAfterData.project.entryFile, null);
+    assert.deepEqual(fs.readFileSync(path.join(projectDir, 'uploaded.glb')), uploadedGlb);
+
+    // 5. Explicitly editing scene.js on disk (changed content hash) IS detected and rebuilt cleanly.
+    fs.writeFileSync(path.join(projectDir, 'scene.js'), '// newly authored v2\n');
+    const rebNew = await fetch(srv.baseUrl + '/project/rebuild', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({force: true}),
+    });
+    const rebNewData = await rebNew.json();
+    assert.equal(rebNewData.rebuilt, true, 'modified scene.js should lift suppression and rebuild');
+    assert.equal(rebNewData.project.entryFile, 'scene.js');
+  } finally {
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});

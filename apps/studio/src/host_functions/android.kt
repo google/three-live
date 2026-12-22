@@ -508,15 +508,22 @@ object AppHostFunctions {
       if (prompt.isEmpty() || readBool(store, "isEditing", false)) return@register null
       val mode = readStr(store, "backendMode", "bridge")
       val connected = readBool(store, "bridgeConnected", false)
+      val bridgeActive = isBridgeProjectActive(store)
       val speedMode = readStr(store, "editSpeedMode", "auto")
       val selections = readJsonArray(store, "selections")
       if (mode == "direct") {
         io.execute { runDirectEdit(store, prompt, selections, speedMode) }
         return@register null
       }
-      if (mode != "bridge" || !connected) {
+      if (mode != "bridge" || !bridgeActive) {
         postState(store) { it.setState("backendModalOpen", "true") }
-        showToast(store, "Connect a bridge, configure Direct API, or use Copy Prompt.")
+        showToast(
+          store,
+          if (connected && !bridgeActive)
+            "Demo scenes are local — switch to Direct API to edit, or reopen your Bridge project."
+          else
+            "Connect a bridge, configure Direct API, or use Copy Prompt.",
+        )
         return@register null
       }
       io.execute { runBridgeEdit(store, prompt, selections, speedMode) }
@@ -568,7 +575,7 @@ object AppHostFunctions {
           restoreVersion(store, targetId)
           return@execute
         }
-        if (!readBool(store, "bridgeConnected", false) && localPatchUndoDepth.get() > 0) {
+        if (!isBridgeProjectActive(store) && localPatchUndoDepth.get() > 0) {
           val ok = runCatching { dispatchSceneEdit(store, JSONObject().put("op", "undo")) }.isSuccess
           if (ok) showToast(store, "Undid last patch")
         }
@@ -949,13 +956,9 @@ object AppHostFunctions {
 
     HostFunctionRegistry.register("studio.clearMeasure") { call ->
       val store = call.stateStore ?: return@register null
-      val mode = readStr(store, "spatialMeasure", "none")
       postState(store) {
         it.setState("measureReadout", "")
-        if (mode == "tape") it.setState("spatialMeasure", "none")
-      }
-      if (mode == "tape") {
-        mainHandler.postDelayed({ store.setState("spatialMeasure", "tape") }, 16L)
+        it.setState("measureClearRevision", (readInt(it, "measureClearRevision", 0) + 1).toString())
       }
       showToast(store, "Measurements cleared")
       null
@@ -1007,6 +1010,7 @@ object AppHostFunctions {
 
     HostFunctionRegistry.register("studio.closeProject") { call ->
       val store = call.stateStore ?: return@register null
+      localOverrideSession.set(false)
       synchronized(queuedReplayPatches) { queuedReplayPatches.clear() }
       synchronized(activeBridgePendingPatches) { activeBridgePendingPatches.clear() }
       synchronized(localVersions) {
@@ -1079,7 +1083,7 @@ object AppHostFunctions {
         showToast(store, "Open a model before exporting")
         return@register null
       }
-      if (readBool(store, "bridgeConnected", false)) {
+      if (isBridgeProjectActive(store)) {
         val exports = readJsonArray(store, "exportsList")
         var matchUrl = ""
         for (i in 0 until exports.length()) {
@@ -1139,7 +1143,7 @@ object AppHostFunctions {
         return@register null
       }
       val entryFile = readStr(store, "entryFile", "").trim()
-      val connected = readBool(store, "bridgeConnected", false)
+      val connected = isBridgeProjectActive(store)
       val sourceArr = runCatching { JSONArray(readStr(store, "sourceFiles", "[]")) }.getOrDefault(JSONArray())
       if (connected && canShareBridgeEntry(entryFile, sourceArr)) {
         val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
@@ -1769,7 +1773,7 @@ object AppHostFunctions {
             val evType = optNullableString(ev, "type")
             if (evType == "project_updated") {
               if (readBool(store, "isEditing", false) || isRestoringVersion.get()) continue
-              if (!readBool(store, "hasModel", false) || readStr(store, "activeDemoId", "").isNotEmpty()) continue
+              if (!readBool(store, "hasModel", false) || !isBridgeProjectActive(store)) continue
               val proj = ev.optJSONObject("project") ?: continue
               val nextVer = optNullableString(ev, "versionId", optNullableString(proj, "activeVersionId"))
               val curVer = readStr(store, "activeVersionId", "")
@@ -1801,8 +1805,15 @@ object AppHostFunctions {
     }
   }
 
+  private val localOverrideSession = AtomicBoolean(false)
+
+  private fun isBridgeProjectActive(store: StateStore): Boolean =
+    readBool(store, "bridgeConnected", false) &&
+      readStr(store, "activeDemoId", "").isBlank() &&
+      !localOverrideSession.get()
+
   private fun syncBridgeContext(store: StateStore, selections: JSONArray) {
-    if (!readBool(store, "bridgeConnected", false) || !bridgeCapabilities.contains("context")) return
+    if (!isBridgeProjectActive(store) || !readBool(store, "hasModel", false) || !bridgeCapabilities.contains("context")) return
     val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
     if (base.isEmpty()) return
     val names = JSONArray()
@@ -2372,6 +2383,7 @@ object AppHostFunctions {
     val cam = project.optJSONObject("camera")
     postState(store) { s ->
       val prevUrl = readStr(s, "modelUrl", "")
+      localOverrideSession.set(false)
       loadedDemoId = ""
       loadedDemoSource = ""
       if (!preserveView) resetViewState(s)
@@ -2626,7 +2638,7 @@ object AppHostFunctions {
   }
 
   private fun handlePickedFiles(store: StateStore, files: List<PickedFile>) {
-    val connected = readBool(store, "bridgeConnected", false)
+    val connected = isBridgeProjectActive(store)
     val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
     if (connected) {
       var lastProject: JSONObject? = null
@@ -2662,6 +2674,7 @@ object AppHostFunctions {
       }
       return
     }
+    localOverrideSession.set(true)
     for (f in files) {
       val name = f.name.ifEmpty { "scene" }
       val lower = name.lowercase(Locale.US)
@@ -3007,7 +3020,7 @@ object AppHostFunctions {
     }
     runCatching {
         var source = readStr(store, "inlineCode", "")
-        val connected = readBool(store, "bridgeConnected", false)
+        val connected = isBridgeProjectActive(store)
         val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
         if (source.isBlank() && connected) {
           val entry = readStr(store, "entryFile", "")
@@ -3339,7 +3352,7 @@ object AppHostFunctions {
   }
 
   private fun restoreVersion(store: StateStore, versionId: String) {
-    if (!readBool(store, "bridgeConnected", false)) {
+    if (!isBridgeProjectActive(store)) {
       val rec: LocalVersion?
       val prevBase: String?
       val prevKeys: List<String>

@@ -529,6 +529,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       if prompt.isEmpty || readBool(rawStore, "isEditing", false) { return nil }
       let mode = readStr(rawStore, "backendMode", "bridge")
       let connected = readBool(rawStore, "bridgeConnected", false)
+      let bridgeActive = isBridgeProjectActive(rawStore)
       let speedMode = readStr(rawStore, "editSpeedMode", "auto")
       let selectionsJson = readStr(rawStore, "selections", "[]")
       if mode == "direct" {
@@ -538,9 +539,13 @@ private final class StudioHostRuntime: @unchecked Sendable {
         }
         return nil
       }
-      if mode != "bridge" || !connected {
+      if mode != "bridge" || !bridgeActive {
         postState(box) { s in s.setState(key: "backendModalOpen", value: "true") }
-        showToast(box, "Connect a bridge, configure Direct API, or use Copy Prompt.")
+        showToast(
+          box,
+          (connected && !bridgeActive)
+            ? "Demo scenes are local — switch to Direct API to edit, or reopen your Bridge project."
+            : "Connect a bridge, configure Direct API, or use Copy Prompt.")
         return nil
       }
       Task {
@@ -602,7 +607,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
           await self.restoreVersion(box, versionId: targetId)
           return
         }
-        if !self.readBool(box.store, "bridgeConnected", false)
+        if !self.isBridgeProjectActive(box.store)
           && self.lock.withLock({ self.localPatchUndoDepth > 0 })
         {
           if (try? await self.dispatchSceneEdit(box, payloadJson: "{\"op\":\"undo\"}")) != nil {
@@ -1012,16 +1017,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
     reg.register("studio.clearMeasure") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
-      let mode = readStr(rawStore, "spatialMeasure", "none")
-      postState(box) { s in
+      postState(box) { [self] s in
         s.setState(key: "measureReadout", value: "")
-        if mode == "tape" { s.setState(key: "spatialMeasure", value: "none") }
-      }
-      if mode == "tape" {
-        Task {
-          try? await Task.sleep(nanoseconds: 16_000_000)
-          postState(box) { s in s.setState(key: "spatialMeasure", value: "tape") }
-        }
+        s.setState(key: "measureClearRevision", value: String(readInt(s, "measureClearRevision", 0) + 1))
       }
       showToast(box, "Measurements cleared")
       return nil
@@ -1082,6 +1080,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
       lock.withLock {
+        localOverrideSession = false
         queuedReplayPatchJsons.removeAll()
         activeBridgePendingPatchJsons.removeAll()
         localVersions.removeAll()
@@ -1155,7 +1154,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         showToast(box, "Open a model before exporting")
         return nil
       }
-      if readBool(rawStore, "bridgeConnected", false) {
+      if isBridgeProjectActive(rawStore) {
         let exports = parseJsonArray(readStr(rawStore, "exportsList", "[]"))
         var matchUrl = ""
         for item in exports {
@@ -1231,7 +1230,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         return nil
       }
       let entryFile = readStr(rawStore, "entryFile", "").trimmingCharacters(in: .whitespacesAndNewlines)
-      let connected = readBool(rawStore, "bridgeConnected", false)
+      let connected = isBridgeProjectActive(rawStore)
       let sourceArr = parseJsonArray(readStr(rawStore, "sourceFiles", "[]")).compactMap { $0 as? [String: Any] }
       if connected && canShareBridgeEntry(entryFile, sourceFiles: sourceArr) {
         let base = normalizeBaseUrl(readStr(rawStore, "bridgeUrl", ""))
@@ -2033,7 +2032,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
           let evType = jsonString(ev["type"])
           if evType == "project_updated", let projObj = ev["project"] as? [String: Any] {
             if readBool(box.store, "isEditing", false) || lock.withLock({ isRestoringVersion }) { continue }
-            if !readBool(box.store, "hasModel", false) || !readStr(box.store, "activeDemoId", "").isEmpty { continue }
+            if !readBool(box.store, "hasModel", false) || !isBridgeProjectActive(box.store) { continue }
             let nextVer = jsonString(ev["versionId"], jsonString(projObj["activeVersionId"]))
             let curVer = readStr(box.store, "activeVersionId", "")
             let rawGlb = jsonString(projObj["glbUrl"])
@@ -2064,8 +2063,18 @@ private final class StudioHostRuntime: @unchecked Sendable {
     if !stillCurrent { task.cancel() }
   }
 
+  private var localOverrideSession = false
+
+  private func isBridgeProjectActive(_ store: AnyObject) -> Bool {
+    guard readBool(store, "bridgeConnected", false) else { return false }
+    guard readStr(store, "activeDemoId", "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      return false
+    }
+    return lock.withLock { !localOverrideSession }
+  }
+
   private func syncBridgeContext(_ box: StoreBox, selections: [[String: Any]]) {
-    guard readBool(box.store, "bridgeConnected", false) else { return }
+    guard isBridgeProjectActive(box.store), readBool(box.store, "hasModel", false) else { return }
     let hasCtx = lock.withLock { bridgeCapabilities.contains("context") }
     guard hasCtx else { return }
     let base = normalizeBaseUrl(readStr(box.store, "bridgeUrl", ""))
@@ -2769,6 +2778,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       let undoDepth = lock.withLock { localPatchUndoDepth }
       let viewerMood = jsonString((project["viewer"] as? [String: Any])?["mood"])
       lock.withLock {
+        localOverrideSession = false
         lastViewerMood = viewerMood
         loadedDemoId = ""
         loadedDemoSource = ""
@@ -2938,7 +2948,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
   }
 
   private func handlePickedFiles(_ box: StoreBox, files: [AetherUXSdk.PickedFile]) async {
-    let connected = readBool(box.store, "bridgeConnected", false)
+    let connected = isBridgeProjectActive(box.store)
     let base = normalizeBaseUrl(readStr(box.store, "bridgeUrl", ""))
     if connected {
       var lastProjectJson: String?
@@ -2993,6 +3003,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       return
     }
 
+    lock.withLock { localOverrideSession = true }
     for f in files {
       let name = f.name.isEmpty ? "scene" : f.name
       let lower = name.lowercased()
@@ -3444,7 +3455,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
     do {
       let selections = parseJsonArray(selectionsJson).compactMap { $0 as? [String: Any] }
       var source = readStr(box.store, "inlineCode", "")
-      let connected = readBool(box.store, "bridgeConnected", false)
+      let connected = isBridgeProjectActive(box.store)
       let base = normalizeBaseUrl(readStr(box.store, "bridgeUrl", ""))
       if source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && connected {
         let entry = readStr(box.store, "entryFile", "")
@@ -3893,7 +3904,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
   // MARK: - Version restore & copy prompt
 
   private func restoreVersion(_ box: StoreBox, versionId: String) async {
-    if !readBool(box.store, "bridgeConnected", false) {
+    if !isBridgeProjectActive(box.store) {
       let snap = lock.withLock { () -> (LocalVersion?, String?, [String], Int) in
         let rec = localVersions.first(where: { $0.id == versionId })
         return (rec, activeLocalBaseCode, activeLocalPatchJsons, localPatchUndoDepth)
