@@ -42,6 +42,14 @@ html, body {
   appearance: none;
 }
 
+.studio-photo-split img {
+  max-width: none;
+  max-height: none;
+  object-fit: cover;
+  pointer-events: none;
+  user-select: none;
+}
+
 .studio-split-handle {
   pointer-events: none;
 }

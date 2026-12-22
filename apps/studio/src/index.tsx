@@ -2358,13 +2358,13 @@ export default function StudioApp() {
                   <Image
                     src={photoRealDataUrl}
                     alt="AI photoreal render"
-                    objectFit="cover"
                     style={{
                       position: 'absolute',
                       top: '0',
                       left: '0',
                       width: photoStageW,
                       height: photoStageH,
+                      objectFit: 'cover',
                     }}
                   />
                   <Box
@@ -2379,13 +2379,13 @@ export default function StudioApp() {
                     <Image
                       src={photo3dDataUrl}
                       alt="3D viewport capture"
-                      objectFit="cover"
                       style={{
                         position: 'absolute',
                         top: '0',
                         left: '0',
                         width: photoStageW,
                         height: photoStageH,
+                        objectFit: 'cover',
                       }}
                     />
                   </Box>
@@ -2475,26 +2475,26 @@ export default function StudioApp() {
                 <Image
                   src={photoRealDataUrl}
                   alt="AI photoreal render"
-                  objectFit="contain"
                   style={{
                     width: photoStageW,
                     maxWidth: '100%',
                     height: photoStageH,
                     maxHeight: '100%',
                     borderRadius: '8px',
+                    objectFit: 'contain',
                   }}
                 />
               ) : photo3dDataUrl ? (
                 <Image
                   src={photo3dDataUrl}
                   alt="3D viewport photo"
-                  objectFit="contain"
                   style={{
                     width: photoStageW,
                     maxWidth: '100%',
                     height: photoStageH,
                     maxHeight: '100%',
                     borderRadius: '8px',
+                    objectFit: 'contain',
                   }}
                 />
               ) : (

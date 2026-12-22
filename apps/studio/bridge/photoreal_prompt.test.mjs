@@ -376,6 +376,8 @@ test('global.css defines native-safe .studio-split-slider opacity >= 0.01 for An
   );
 
   assert.match(webCss, /\.studio-split-slider[\s\S]*?opacity:\s*0\s*;/);
+  assert.match(webCss, /\.studio-photo-split\s+img\s*\{[\s\S]*?max-width:\s*none\s*;/);
+  assert.match(webCss, /\.studio-photo-split\s+img\s*\{[\s\S]*?object-fit:\s*cover\s*;/);
   assert.match(globalCss, /\.studio-photo-overlay\s*\{[\s\S]*?position:\s*fixed/);
   assert.match(globalCss, /\.studio-photo-panel\s*\{[\s\S]*?width:\s*100%/);
   const globalCssNoComments = globalCss.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -449,6 +451,12 @@ test('Photo Preview UX omits prompt-copy/context clutter and maintains Web, Andr
   assert.match(indexSrc, /Save 3D/);
   assert.match(photoOverlaySrc, /studio-photo-panel/);
   assert.match(photoOverlaySrc, /studio\.openPhotoAiSettings/);
+  // Split-compare <Image>s must keep objectFit inside style={{}} (not a top-level JSX prop)
+  // so AetherUX lowers image_aspect_scale across Web, Android, and iOS; Web overrides the
+  // base `img { max-width: 100% }` reset in global.web.css (`.studio-photo-split img`) without
+  // triggering AE1067 (`maxWidth: none`) on native.
+  assert.doesNotMatch(photoOverlaySrc, /<Image\b[^>]*\bobjectFit=/);
+  assert.match(photoOverlaySrc, /objectFit:\s*'cover'/);
 
   for (const [name, src] of [
     ['web.ts', webSrc],
