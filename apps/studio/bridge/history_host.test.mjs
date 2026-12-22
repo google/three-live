@@ -776,6 +776,7 @@ test('web.ts studio.openPhotoAiSettings reuses the single AI dialog over Photo P
       }
     };
     let openAiCalls = 0;
+    let nextOpenAiError = null;
     h = await createWebHostHarness({
       fetchWrapper: async (url, init, realFetch) => {
         const urlStr = String(url);
@@ -784,6 +785,14 @@ test('web.ts studio.openPhotoAiSettings reuses the single AI dialog over Photo P
         }
         if (urlStr.includes('api.openai.com/v1/images/edits')) {
           openAiCalls++;
+          if (nextOpenAiError) {
+            const {status, message} = nextOpenAiError;
+            nextOpenAiError = null;
+            return new Response(JSON.stringify({error: {message}}), {
+              status,
+              headers: {'Content-Type': 'application/json'},
+            });
+          }
           return new Response(JSON.stringify({data: [{b64_json: TINY_PNG_B64}]}), {
             status: 200,
             headers: {'Content-Type': 'application/json'},
@@ -843,7 +852,33 @@ test('web.ts studio.openPhotoAiSettings reuses the single AI dialog over Photo P
     assert.equal(h.state.get('backendMode'), 'bridge');
     assert.equal(h.state.get('backendStatusLabel'), 'Local · Custom Agent');
     assert.equal(h.state.get('photoViewMode'), 'split');
+    assert.equal(h.state.get('photoError'), '');
     assert.match(String(h.state.get('photoRealDataUrl')), /^data:image\/png;base64,/);
+
+    // 503 capacity failure while Photo Preview is open sets actionable photoError (and clears on dismiss)
+    h.state.set('toastMessage', '');
+    nextOpenAiError = {status: 503, message: 'HTTP 503 UNAVAILABLE: No capacity available'};
+    await h.hosts['studio.photorealRender'].run({args: {tweak: 'warmer', prompt: ''}});
+    assert.equal(h.state.get('photoRendering'), false);
+    const errMsg = String(h.state.get('photoError'));
+    assert.match(errMsg, /temporarily busy/i);
+    assert.match(errMsg, /AI Settings/);
+    assert.match(errMsg, /503/);
+    assert.equal(h.state.get('toastMessage'), '', 'Avoid duplicate toast while inline banner is visible');
+    h.hosts['studio.dismissPhotoError'].run({});
+    assert.equal(h.state.get('photoError'), '');
+
+    // Failure while Photo Preview is closed still surfaces via toastMessage
+    h.state.set('photoOpen', false);
+    nextOpenAiError = {status: 503, message: 'No capacity available'};
+    await h.hosts['studio.photorealRender'].run({args: {tweak: '', prompt: ''}});
+    assert.match(String(h.state.get('toastMessage')), /temporarily busy/i);
+
+    // Saving Photo AI settings clears any stale photoError
+    h.state.set('photoOpen', true);
+    h.state.set('photoError', 'Image AI authentication failed.');
+    await h.hosts['studio.savePhotoAiSettings'].run({});
+    assert.equal(h.state.get('photoError'), '');
   } finally {
     if (prevImage === undefined) delete globalThis.Image;
     else globalThis.Image = prevImage;
@@ -1341,4 +1376,69 @@ test('Studio Project tab & Zero-State UX: closeProject, deduplicated exports, de
   const iosSrc = fs.readFileSync(IOS_HOST_PATH, 'utf8');
   assert.ok(iosSrc.includes('COMPRESSION_ZLIB'), 'iOS studio.shareLink must use deflate-raw COMPRESSION_ZLIB');
   assert.ok(iosSrc.includes('"z:\\(deflated)"'), 'iOS studio.shareLink must emit z: prefix');
+});
+
+test('Studio syncs viewer ambientOcclusion* state across Web, Android, iOS, and index.tsx', async () => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-ao-parity-'));
+  fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0'}}));
+  fs.writeFileSync(
+    path.join(projectDir, 'studio.json'),
+    JSON.stringify({
+      title: 'AO House',
+      viewer: {
+        ambientOcclusion: 'gtao',
+        ambientOcclusionIntensity: 0.85,
+        ambientOcclusionRadius: '0.35m',
+        ambientOcclusionQuality: 'high',
+      },
+    }),
+  );
+  const srv = await startServer({projectDir, model: 'model.glb'});
+  let h = null;
+  try {
+    h = await createWebHostHarness();
+    await h.hosts['studio.connect'].run({args: {url: srv.baseUrl}});
+    await waitFor(() => h.state.get('bridgeConnected') === true && h.state.get('activeVersionId') === 'v1');
+    // Deferred while model has not yet finished loading on Web.
+    assert.equal(h.state.get('viewAmbientOcclusion'), 'off');
+    assert.equal(h.state.get('viewAmbientOcclusionRadius'), '');
+
+    await h.hosts['studio.onSceneLoaded'].run({args: {}});
+    assert.equal(h.state.get('viewAmbientOcclusion'), 'gtao');
+    assert.equal(h.state.get('viewAmbientOcclusionIntensity'), '0.85');
+    assert.equal(h.state.get('viewAmbientOcclusionRadius'), '0.35');
+    assert.equal(h.state.get('viewAmbientOcclusionQuality'), 'high');
+
+    await h.hosts['studio.closeProject'].run({});
+    assert.equal(h.state.get('viewAmbientOcclusion'), 'off');
+    assert.equal(h.state.get('viewAmbientOcclusionIntensity'), '');
+    assert.equal(h.state.get('viewAmbientOcclusionRadius'), '');
+    assert.equal(h.state.get('viewAmbientOcclusionQuality'), 'auto');
+  } finally {
+    if (h) h.cleanup();
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+
+  const indexSrc = fs.readFileSync(path.resolve(WEB_HOST_PATH, '../..', 'index.tsx'), 'utf8');
+  for (const prop of [
+    'ambientOcclusion={viewAmbientOcclusion}',
+    'ambientOcclusionIntensity={viewAmbientOcclusionIntensity}',
+    'ambientOcclusionRadius={viewAmbientOcclusionRadius}',
+    'ambientOcclusionQuality={viewAmbientOcclusionQuality}',
+  ]) {
+    assert.ok(indexSrc.includes(prop), `index.tsx must bind ${prop}`);
+  }
+  for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
+    const src = fs.readFileSync(hostPath, 'utf8');
+    for (const token of [
+      'viewAmbientOcclusion',
+      'viewAmbientOcclusionIntensity',
+      'viewAmbientOcclusionRadius',
+      'viewAmbientOcclusionQuality',
+      'ambientOcclusionRadius',
+    ]) {
+      assert.ok(src.includes(token), `${path.basename(hostPath)} must wire ${token}`);
+    }
+  }
 });
