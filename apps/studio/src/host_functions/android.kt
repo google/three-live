@@ -46,8 +46,10 @@ import java.nio.charset.StandardCharsets
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.Callable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -229,6 +231,8 @@ object AppHostFunctions {
   @Volatile private var bridgeCapabilities: Set<String> = emptySet()
   @Volatile private var bridgePhotorealLabel: String = ""
   private val pendingEdit = AtomicReference<PendingEdit?>(null)
+  private val activeBridgePatchFuture =
+    AtomicReference<Future<Result<Map<String, String>>>?>(null)
   private val localPatchUndoDepth = AtomicInteger(0)
   private val localNextVersion = AtomicInteger(1)
   private val localVersions = mutableListOf<LocalVersion>()
@@ -521,7 +525,10 @@ object AppHostFunctions {
         val op = call.args["op"] ?: ""
         if (op.isNotEmpty() && op != "undo") {
           if (call.args["applied"] == "true") showToast(store, "Patch applied ($op)")
-          else call.args["error"]?.takeIf { it.isNotEmpty() }?.let { showToast(store, "Patch error: $it") }
+          else
+            call.args["error"]
+              ?.takeIf { it.isNotEmpty() }
+              ?.let { reportPatchFailure(store, "Patch error", it) }
         }
       }
       null
@@ -617,14 +624,25 @@ object AppHostFunctions {
       }
       if (toReplay.isNotEmpty() && replayingPatches.compareAndSet(false, true)) {
         io.execute {
+          var replayErr: String? = null
           try {
             for (patch in toReplay) {
               val payload = JSONObject(patch.toString()).put("autoAccept", true)
-              val receipt = runCatching { dispatchSceneEdit(store, payload) }.getOrNull() ?: break
-              if (receipt["applied"] != "true") break
+              val res = runCatching { dispatchSceneEdit(store, payload) }
+              val receipt = res.getOrNull()
+              if (receipt == null || receipt["applied"] != "true") {
+                replayErr =
+                  receipt?.get("error")?.takeIf { it.isNotEmpty() }
+                    ?: res.exceptionOrNull()?.message
+                    ?: "Failed to apply saved patch"
+                break
+              }
             }
           } finally {
             replayingPatches.set(false)
+          }
+          if (!replayErr.isNullOrEmpty()) {
+            reportPatchFailure(store, "Patch replay failed", replayErr)
           }
         }
       }
@@ -1435,11 +1453,25 @@ object AppHostFunctions {
     prev?.let { runCatching { it.disconnect() } }
   }
 
+  private fun reportPatchFailure(store: StateStore, prefix: String, errMsg: String?) {
+    val msg = errMsg?.takeIf { it.isNotEmpty() } ?: "Fast patch was rejected by viewer"
+    postState(store) { it.setState("editError", "$prefix: $msg") }
+    showToast(store, "$prefix: $msg")
+  }
+
   private fun applyGlbOnlyLiveUpdate(store: StateStore, ev: JSONObject, proj: JSONObject) {
     val reason = optNullableString(ev, "reason")
     if (reason == "patch" && !ev.optBoolean("rebuilt", false)) {
       val patch = ev.optJSONObject("patch") ?: return
-      runCatching { dispatchSceneEdit(store, JSONObject(patch.toString()).put("autoAccept", true)) }
+      val res = runCatching { dispatchSceneEdit(store, JSONObject(patch.toString()).put("autoAccept", true)) }
+      val r = res.getOrNull()
+      if (r == null || r["applied"] != "true") {
+        reportPatchFailure(
+          store,
+          "Patch error",
+          r?.get("error")?.takeIf { it.isNotEmpty() } ?: res.exceptionOrNull()?.message,
+        )
+      }
     } else if (reason == "restore") {
       while (localPatchUndoDepth.get() > 0) {
         val r = runCatching { dispatchSceneEdit(store, JSONObject().put("op", "undo")) }.getOrNull()
@@ -1448,10 +1480,17 @@ object AppHostFunctions {
       val pending = proj.optJSONArray("pendingPatches") ?: return
       for (i in 0 until pending.length()) {
         val p = pending.optJSONObject(i) ?: continue
-        val r =
+        val res =
           runCatching { dispatchSceneEdit(store, JSONObject(p.toString()).put("autoAccept", true)) }
-            .getOrNull()
-        if (r == null || r["applied"] != "true") break
+        val r = res.getOrNull()
+        if (r == null || r["applied"] != "true") {
+          reportPatchFailure(
+            store,
+            "Patch replay failed",
+            r?.get("error")?.takeIf { it.isNotEmpty() } ?: res.exceptionOrNull()?.message,
+          )
+          break
+        }
       }
     }
   }
@@ -2797,6 +2836,7 @@ object AppHostFunctions {
       .put("mode", if (speedMode == "fast") "patch" else speedMode)
 
     activeSseConn.getAndSet(null)?.disconnect()
+    activeBridgePatchFuture.getAndSet(null)?.cancel(false)
     postState(store) { s ->
       s.setState("isEditing", "true")
       s.setState("editError", "")
@@ -2858,29 +2898,69 @@ object AppHostFunctions {
       }
       "patch" -> {
         val payload = ev.opt("payload") ?: return
-        val str =
+        val obj =
           runCatching {
-              val obj = if (payload is JSONObject) JSONObject(payload.toString()) else JSONObject(payload.toString())
-              if (!obj.has("autoAccept")) obj.put("autoAccept", true)
-              obj.toString()
+              val parsed = if (payload is JSONObject) JSONObject(payload.toString()) else JSONObject(payload.toString())
+              if (!parsed.has("autoAccept")) parsed.put("autoAccept", true)
+              parsed
             }
-            .getOrElse { if (payload is String) payload else payload.toString() }
-        postState(store) { s ->
-          s.setState("editPayload", str)
-          s.setState("editRevision", (readInt(s, "editRevision", 0) + 1).toString())
-        }
+            .getOrNull()
+        val future =
+          io.submit(
+            Callable<Result<Map<String, String>>> {
+              if (obj == null) Result.failure(IllegalArgumentException("Invalid patch payload from bridge"))
+              else runCatching { dispatchSceneEdit(store, obj) }
+            },
+          )
+        activeBridgePatchFuture.getAndSet(future)?.cancel(false)
       }
       "ready" -> {
-        setEditStep(store, ev.optString("message", "Updated"), "done")
-        postState(store) {
-          it.setState("isEditing", "false")
-          it.setState("editError", "")
-          it.setState("promptText", "")
+        val prevModelUrl = readStr(store, "modelUrl", "")
+        val proj = ev.optJSONObject("project")
+        val rawNextGlb = proj?.let { optNullableString(it, "glbUrl") } ?: ""
+        val nextGlbUrl = if (rawNextGlb.isNotEmpty()) apiUrl(base, rawNextGlb) else ""
+        proj?.let { applyProject(store, it, base, preserveView = true) }
+        val patchFuture = activeBridgePatchFuture.getAndSet(null)
+        val expectsLivePatch =
+          patchFuture != null &&
+            (ev.optBoolean("fastPatch", false) || nextGlbUrl.isEmpty() || nextGlbUrl == prevModelUrl)
+        if (expectsLivePatch) {
+          setEditStep(store, "Applying fast patch...", "running")
+          val outcome = runCatching { patchFuture.get() }.getOrElse { Result.failure(it) }
+          val receipt = outcome.getOrNull()
+          if (receipt != null && receipt["applied"] == "true") {
+            val msg = ev.optString("message", "Applied fast patch")
+            setEditStep(store, msg, "done")
+            postState(store) {
+              it.setState("isEditing", "false")
+              it.setState("editError", "")
+              it.setState("promptText", "")
+            }
+            showToast(store, msg)
+          } else {
+            val errMsg =
+              receipt?.get("error")?.takeIf { it.isNotEmpty() }
+                ?: outcome.exceptionOrNull()?.message
+                ?: "Fast patch was rejected by viewer"
+            setEditStep(store, "Patch failed", "error")
+            postState(store) {
+              it.setState("isEditing", "false")
+              it.setState("editError", "Patch error: $errMsg")
+            }
+            showToast(store, "Patch error: $errMsg")
+          }
+        } else {
+          setEditStep(store, ev.optString("message", "Updated"), "done")
+          postState(store) {
+            it.setState("isEditing", "false")
+            it.setState("editError", "")
+            it.setState("promptText", "")
+          }
+          showToast(store, ev.optString("message", "Scene updated"))
         }
-        ev.optJSONObject("project")?.let { applyProject(store, it, base, preserveView = true) }
-        showToast(store, ev.optString("message", "Scene updated"))
       }
       "error" -> {
+        activeBridgePatchFuture.getAndSet(null)?.cancel(false)
         setEditStep(store, "Failed", "error")
         postState(store) {
           it.setState("isEditing", "false")
@@ -2974,6 +3054,7 @@ object AppHostFunctions {
         if (proj != null) {
           val rawNext = optNullableString(proj, "glbUrl")
           val nextUrl = if (rawNext.isNotEmpty()) apiUrl(base, rawNext) else ""
+          var replayErr: String? = null
           if (nextUrl == prevUrl) {
             val pending = proj.optJSONArray("pendingPatches")
             val targetList = buildList {
@@ -2993,8 +3074,12 @@ object AppHostFunctions {
               }
             } else if (isPrefix(prevKeys, targetKeys) && localPatchUndoDepth.get() == prevKeys.size) {
               for (i in prevKeys.size until targetList.size) {
-                val r = runCatching { dispatchSceneEdit(store, JSONObject(targetList[i].toString()).put("autoAccept", true)) }.getOrNull()
-                if (r == null || r["applied"] != "true") break
+                val res = runCatching { dispatchSceneEdit(store, JSONObject(targetList[i].toString()).put("autoAccept", true)) }
+                val r = res.getOrNull()
+                if (r == null || r["applied"] != "true") {
+                  replayErr = r?.get("error")?.takeIf { it.isNotEmpty() } ?: res.exceptionOrNull()?.message ?: "Failed to apply saved patch"
+                  break
+                }
               }
             } else {
               while (localPatchUndoDepth.get() > 0) {
@@ -3002,14 +3087,24 @@ object AppHostFunctions {
                 if (r == null || r["applied"] != "true") break
               }
               for (p in targetList) {
-                val r = runCatching { dispatchSceneEdit(store, JSONObject(p.toString()).put("autoAccept", true)) }.getOrNull()
-                if (r == null || r["applied"] != "true") break
+                val res = runCatching { dispatchSceneEdit(store, JSONObject(p.toString()).put("autoAccept", true)) }
+                val r = res.getOrNull()
+                if (r == null || r["applied"] != "true") {
+                  replayErr = r?.get("error")?.takeIf { it.isNotEmpty() } ?: res.exceptionOrNull()?.message ?: "Failed to apply saved patch"
+                  break
+                }
               }
             }
           }
           applyProject(store, proj, base, preserveView = true)
+          if (!replayErr.isNullOrEmpty()) {
+            reportPatchFailure(store, "Patch replay failed", replayErr)
+          } else {
+            showToast(store, "Restored $versionId")
+          }
+        } else {
+          showToast(store, "Restored $versionId")
         }
-        showToast(store, "Restored $versionId")
       }
       .onFailure { showToast(store, "Restore failed: ${it.message}") }
     } finally {

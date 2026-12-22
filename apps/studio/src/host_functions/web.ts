@@ -48,6 +48,7 @@ let lastPointerMods = {shift: false, ctrl: false, meta: false, at: 0};
 let lastPointerDown = null;
 let lastMeshClickAt = 0;
 let pendingEditPromise = null;
+let activeBridgePatchWait = null;
 let pendingImage = null;
 let localVersions = [];
 let localNextVersionId = 1;
@@ -907,10 +908,19 @@ function closeProjectEvents() {
   }
 }
 
+function reportPatchFailure(prefix, errMsg) {
+  const msg = String(errMsg || 'Fast patch was rejected by viewer');
+  write('editError', prefix + ': ' + msg);
+  showToast(prefix + ': ' + msg);
+}
+
 async function applyGlbOnlyLiveUpdate(ev) {
   try {
     if (ev.reason === 'patch' && !ev.rebuilt && ev.patch && typeof ev.patch === 'object') {
-      await dispatchSceneEdit({...ev.patch, autoAccept: true});
+      const r = await dispatchSceneEdit({...ev.patch, autoAccept: true});
+      if (!r || !r.applied) {
+        reportPatchFailure('Patch error', r && r.error);
+      }
     } else if (ev.reason === 'restore') {
       while (localPatchUndoDepth > 0) {
         const r = await dispatchSceneEdit({op: 'undo'});
@@ -920,11 +930,14 @@ async function applyGlbOnlyLiveUpdate(ev) {
       for (const p of pending) {
         if (!p || typeof p !== 'object') continue;
         const r = await dispatchSceneEdit({...p, autoAccept: true});
-        if (!r || !r.applied) break;
+        if (!r || !r.applied) {
+          reportPatchFailure('Patch replay failed', r && r.error);
+          break;
+        }
       }
     }
-  } catch {
-    // Non-fatal if viewport edit queue is unavailable.
+  } catch (err) {
+    reportPatchFailure('Patch error', err && err.message ? err.message : String(err));
   }
 }
 
@@ -1881,41 +1894,95 @@ function handleSseEvent(ev, base) {
     if (logs.length > 10) logs.splice(0, logs.length - 10);
     write('editLogs', logs);
   } else if (ev.type === 'patch' && ev.payload) {
-    let payloadStr;
+    let parsedObj = null;
     try {
       const parsed = typeof ev.payload === 'string' ? JSON.parse(ev.payload) : {...ev.payload};
-      if (parsed && typeof parsed === 'object' && parsed.autoAccept === undefined) {
-        parsed.autoAccept = true;
+      if (parsed && typeof parsed === 'object') {
+        if (parsed.autoAccept === undefined) parsed.autoAccept = true;
+        parsedObj = parsed;
       }
-      payloadStr = JSON.stringify(parsed);
     } catch {
-      payloadStr = typeof ev.payload === 'string' ? ev.payload : JSON.stringify(ev.payload);
+      parsedObj = null;
     }
-    const rev = Number(read('editRevision', 0)) + 1;
-    batch(() => {
-      write('editPayload', payloadStr);
-      write('editRevision', rev);
-    });
+    if (parsedObj) {
+      activeBridgePatchWait = dispatchSceneEdit(parsedObj).then(
+        (receipt) => ({receipt}),
+        (err) => ({err}),
+      );
+    } else {
+      activeBridgePatchWait = Promise.resolve({
+        err: new Error('Invalid patch payload from bridge'),
+      });
+    }
   } else if (ev.type === 'ready') {
-    for (let i = 0; i < steps.length; i++) {
-      if (steps[i].status === 'running') steps[i] = {...steps[i], status: 'done'};
-    }
-    steps.push({id: String(ev.seq), message: String(ev.message || 'Updated'), status: 'done'});
-    batch(() => {
-      write('editSteps', steps);
-      write('isEditing', false);
-      write('editError', '');
-      write('promptText', '');
-    });
-    if (ev.project) {
-      applyProject(ev.project, base, true);
-    }
     if (activeUnsub) {
       activeUnsub();
       activeUnsub = null;
     }
-    showToast(ev.message || 'Scene updated');
+    const prevModelUrl = String(read('modelUrl', ''));
+    const nextGlbUrl = ev.project && ev.project.glbUrl ? apiUrl(base, ev.project.glbUrl) : '';
+    if (ev.project) {
+      applyProject(ev.project, base, true);
+    }
+    const patchWait = activeBridgePatchWait;
+    activeBridgePatchWait = null;
+    const expectsLivePatch =
+      Boolean(patchWait) &&
+      (ev.fastPatch === true || !nextGlbUrl || nextGlbUrl === prevModelUrl);
+    if (expectsLivePatch) {
+      for (let i = 0; i < steps.length; i++) {
+        if (steps[i].status === 'running') steps[i] = {...steps[i], status: 'done'};
+      }
+      steps.push({id: String(ev.seq) + '-apply', message: 'Applying fast patch...', status: 'running'});
+      write('editSteps', steps);
+      void (async () => {
+        const outcome = await patchWait;
+        const curSteps = Array.isArray(read('editSteps', [])) ? read('editSteps', []).slice() : [];
+        const receipt = outcome && outcome.receipt;
+        if (receipt && receipt.applied) {
+          for (let i = 0; i < curSteps.length; i++) {
+            if (curSteps[i].status === 'running') curSteps[i] = {...curSteps[i], status: 'done'};
+          }
+          curSteps.push({id: String(ev.seq), message: String(ev.message || 'Applied fast patch'), status: 'done'});
+          batch(() => {
+            write('editSteps', curSteps);
+            write('isEditing', false);
+            write('editError', '');
+            write('promptText', '');
+          });
+          showToast(ev.message || 'Applied fast patch');
+        } else {
+          const errMsg =
+            (receipt && receipt.error) ||
+            (outcome && outcome.err && outcome.err.message) ||
+            'Fast patch was rejected by viewer';
+          for (let i = 0; i < curSteps.length; i++) {
+            if (curSteps[i].status === 'running') curSteps[i] = {...curSteps[i], status: 'error'};
+          }
+          curSteps.push({id: String(ev.seq), message: 'Patch failed', status: 'error'});
+          batch(() => {
+            write('editSteps', curSteps);
+            write('isEditing', false);
+            write('editError', 'Patch error: ' + errMsg);
+          });
+          showToast('Patch error: ' + errMsg);
+        }
+      })();
+    } else {
+      for (let i = 0; i < steps.length; i++) {
+        if (steps[i].status === 'running') steps[i] = {...steps[i], status: 'done'};
+      }
+      steps.push({id: String(ev.seq), message: String(ev.message || 'Updated'), status: 'done'});
+      batch(() => {
+        write('editSteps', steps);
+        write('isEditing', false);
+        write('editError', '');
+        write('promptText', '');
+      });
+      showToast(ev.message || 'Scene updated');
+    }
   } else if (ev.type === 'error') {
+    activeBridgePatchWait = null;
     for (let i = 0; i < steps.length; i++) {
       if (steps[i].status === 'running') steps[i] = {...steps[i], status: 'error'};
     }
@@ -2946,7 +3013,7 @@ export default {
         if (receipt.applied) {
           showToast('Patch applied (' + receipt.op + ')');
         } else if (receipt.error) {
-          showToast('Patch error: ' + receipt.error);
+          reportPatchFailure('Patch error', receipt.error);
         }
       }
     },
@@ -3023,6 +3090,7 @@ export default {
         activeUnsub();
         activeUnsub = null;
       }
+      activeBridgePatchWait = null;
       batch(() => {
         write('isEditing', true);
         write('editError', '');
@@ -3176,6 +3244,7 @@ export default {
         if (!res.ok) throw new Error((data && data.error) || 'HTTP ' + res.status);
         if (data && data.project) {
           const nextUrl = data.project.glbUrl ? apiUrl(base, data.project.glbUrl) : '';
+          let replayErr = '';
           if (nextUrl === prevUrl) {
             const targetPending = Array.isArray(data.project.pendingPatches) ? data.project.pendingPatches : [];
             const targetKeys = targetPending.map((p) => JSON.stringify(p));
@@ -3190,7 +3259,10 @@ export default {
             } else if (isPrefix(prevKeys, targetKeys) && localPatchUndoDepth === prevKeys.length) {
               for (let i = prevKeys.length; i < targetPending.length; i++) {
                 const r = await dispatchSceneEdit({...targetPending[i], autoAccept: true});
-                if (!r || !r.applied) break;
+                if (!r || !r.applied) {
+                  replayErr = (r && r.error) || 'Failed to apply saved patch';
+                  break;
+                }
               }
             } else {
               while (localPatchUndoDepth > 0) {
@@ -3199,11 +3271,18 @@ export default {
               }
               for (const p of targetPending) {
                 const r = await dispatchSceneEdit({...p, autoAccept: true});
-                if (!r || !r.applied) break;
+                if (!r || !r.applied) {
+                  replayErr = (r && r.error) || 'Failed to apply saved patch';
+                  break;
+                }
               }
             }
           }
           applyProject(data.project, base, true);
+          if (replayErr) {
+            reportPatchFailure('Patch replay failed', replayErr);
+            return;
+          }
         }
         showToast('Restored ' + versionId);
       } catch (err) {
@@ -3328,15 +3407,22 @@ export default {
         const batchPatches = queuedReplayPatches.splice(0, queuedReplayPatches.length);
         isReplayingPatches = true;
         (async () => {
+          let replayErr = '';
           try {
             for (const p of batchPatches) {
               const r = await dispatchSceneEdit({...p, autoAccept: true});
-              if (!r || !r.applied) break;
+              if (!r || !r.applied) {
+                replayErr = (r && r.error) || 'Failed to apply saved patch';
+                break;
+              }
             }
-          } catch {
-            // Keep loaded base scene if replay fails.
+          } catch (err) {
+            replayErr = (err && err.message) || String(err);
           } finally {
             isReplayingPatches = false;
+          }
+          if (replayErr) {
+            reportPatchFailure('Patch replay failed', replayErr);
           }
         })();
       }

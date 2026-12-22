@@ -40,6 +40,14 @@ function makeMinimalGlb(gltfObj) {
   return Buffer.concat([header, json]);
 }
 
+async function waitFor(predicate, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
 async function startServer(opts) {
   const bridge = createBridgeServer(opts);
   await new Promise((resolve) => bridge.server.listen(0, '127.0.0.1', resolve));
@@ -103,6 +111,12 @@ async function createWebHostHarness(opts = {}) {
   function dispatchPendingEdit(payloadStr) {
     const parsed = JSON.parse(payloadStr);
     editLog.push(parsed);
+    if (typeof opts.onEditDispatch === 'function') {
+      const custom = opts.onEditDispatch(parsed, (receipt) => {
+        hosts['studio.onEditResult'].run({args: receipt});
+      });
+      if (custom !== undefined) return;
+    }
     if (parsed.op === 'undo') {
       if (undoStack.length > 0) undoStack.pop();
     } else {
@@ -118,6 +132,7 @@ async function createWebHostHarness(opts = {}) {
     });
   }
 
+  let activeSubOnDelta = null;
   const aetherApi = {
     read(k) {
       return state.get(k);
@@ -134,6 +149,16 @@ async function createWebHostHarness(opts = {}) {
     batch(fn) {
       fn();
     },
+    ...(opts.mockSubscribe
+      ? {
+          subscribe(_id, subOpts) {
+            activeSubOnDelta = subOpts.onStateDelta;
+            return () => {
+              activeSubOnDelta = null;
+            };
+          },
+        }
+      : {}),
     host(name, args = {}) {
       if (!hosts || !hosts[name]) {
         throw new Error(`Unknown host function: ${name}`);
@@ -248,6 +273,10 @@ async function createWebHostHarness(opts = {}) {
     setUndoDepth: (n) => {
       undoStack = Array.from({length: n}, (_, i) => ({op: 'stub', i}));
     },
+    emitSseEvent: (ev) => {
+      if (!activeSubOnDelta) throw new Error('No active SSE subscriber');
+      activeSubOnDelta({__studioSseEvent: JSON.stringify(ev)});
+    },
     cleanup() {
       for (const id of activeTimers) realClearTimeout(id);
       activeTimers.clear();
@@ -333,7 +362,7 @@ test('web.ts offline branched history keeps sibling branches, follows parentId o
 
     // Undo from v3 must restore parentId (v1), NOT linear predecessor (v2), and NOT pop v3!
     await h.hosts['studio.undoVersion'].run({});
-    await new Promise((r) => setTimeout(r, 10));
+    await waitFor(() => h.state.get('activeVersionId') === 'v1');
     assert.equal(h.state.get('activeVersionId'), 'v1');
     assert.equal(h.getUndoStack().length, 0);
     assert.deepEqual(
@@ -369,7 +398,7 @@ test('web.ts offline branched history keeps sibling branches, follows parentId o
     h.editLog.length = 0;
     h.executedScripts.length = 0;
     await h.hosts['studio.undoVersion'].run({});
-    await new Promise((r) => setTimeout(r, 10));
+    await waitFor(() => h.state.get('activeVersionId') === 'v3');
     assert.equal(h.state.get('activeVersionId'), 'v3');
     assert.match(h.executedScripts[0], /v1 base script/);
     assert.deepEqual(
@@ -509,12 +538,159 @@ test('web.ts bridge GLB-only branched restore replays sibling pendingPatches for
     // Undo on v3 restores v1 (parentId), NOT v2!
     h.editLog.length = 0;
     await h.hosts['studio.undoVersion'].run({});
-    await new Promise((r) => setTimeout(r, 25));
+    await waitFor(() => h.state.get('activeVersionId') === 'v1');
     assert.equal(h.state.get('activeVersionId'), 'v1');
     assert.deepEqual(
       h.editLog.map((e) => `${e.op}:${e.target || ''}`),
       ['undo:'],
     );
+  } finally {
+    if (h) h.cleanup();
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});
+
+test('web.ts bridge SSE Tier 1 patch waits for viewer receipt and surfaces rejections instead of clobbering with Applied fast patch', async () => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-sse-patch-err-'));
+  fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0'}}));
+  const srv = await startServer({projectDir, model: 'model.glb'});
+  let h = null;
+  let deliverReceipt = null;
+  try {
+    h = await createWebHostHarness({
+      mockSubscribe: true,
+      onEditDispatch(_parsed, emitReceipt) {
+        deliverReceipt = emitReceipt;
+        return true;
+      },
+      fetchWrapper: (url, init, realFetch) => {
+        if (String(url).endsWith('/edit') && init?.method === 'POST') {
+          return Promise.resolve(
+            new Response(JSON.stringify({editId: 'e1', streamUrl: '/edit/e1/stream'}), {
+              status: 200,
+              headers: {'Content-Type': 'application/json'},
+            }),
+          );
+        }
+        return realFetch(url, init);
+      },
+    });
+    h.hosts['studio.connect'].run({args: {url: srv.baseUrl}});
+    for (let i = 0; i < 60 && h.state.get('activeVersionId') !== 'v1'; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(h.state.get('bridgeConnected'), true);
+
+    // Case 1: Bridge emits patch + ready, then viewer asynchronously rejects the patch.
+    h.state.set('backendMode', 'bridge');
+    h.state.set('promptText', 'add a tesla');
+    await h.hosts['studio.sendEdit'].run({});
+    assert.equal(h.state.get('isEditing'), true);
+
+    h.emitSseEvent({
+      type: 'patch',
+      seq: 1,
+      payload: {op: 'append', code: 'scene.add(new THREE.Mesh())', summary: 'add car'},
+    });
+    h.emitSseEvent({
+      type: 'ready',
+      seq: 2,
+      fastPatch: true,
+      message: 'Applied fast patch',
+      project: {
+        title: 'Demo',
+        glbUrl: '/versions/v1/model.glb',
+        activeVersionId: 'v2',
+        pendingPatches: [{op: 'append', code: 'scene.add(new THREE.Mesh())'}],
+        versions: [
+          {id: 'v1', label: 'v1', glbUrl: '/versions/v1/model.glb', active: false},
+          {id: 'v2', label: 'v2', parentId: 'v1', glbUrl: '/versions/v1/model.glb', active: true},
+        ],
+      },
+    });
+    // Still waiting for viewer receipt before claiming success.
+    assert.equal(h.state.get('isEditing'), true);
+    assert.ok(deliverReceipt, 'Expected edit dispatch to await viewer receipt');
+
+    deliverReceipt({
+      op: 'append',
+      applied: false,
+      error: 'SecurityError: client-side scripts require allowClientScripts',
+    });
+    await waitFor(() => h.state.get('isEditing') === false);
+    assert.equal(h.state.get('isEditing'), false);
+    assert.match(String(h.state.get('editError')), /SecurityError: client-side scripts/);
+    assert.match(String(h.state.get('toastMessage')), /Patch error: SecurityError/);
+    assert.equal(h.state.get('promptText'), 'add a tesla', 'Prompt must be preserved when patch fails');
+
+    // Case 2: Subsequent patch succeeds asynchronously after ready -> clears editError & prompt.
+    deliverReceipt = null;
+    await h.hosts['studio.sendEdit'].run({});
+    h.emitSseEvent({
+      type: 'patch',
+      seq: 1,
+      payload: {op: 'append', code: 'scene.add(new THREE.Mesh())', summary: 'add car'},
+    });
+    h.emitSseEvent({
+      type: 'ready',
+      seq: 2,
+      fastPatch: true,
+      message: 'Applied fast patch',
+      project: {
+        title: 'Demo',
+        glbUrl: '/versions/v1/model.glb',
+        activeVersionId: 'v2',
+        pendingPatches: [{op: 'append', code: 'scene.add(new THREE.Mesh())'}],
+        versions: [
+          {id: 'v1', label: 'v1', glbUrl: '/versions/v1/model.glb', active: false},
+          {id: 'v2', label: 'v2', parentId: 'v1', glbUrl: '/versions/v1/model.glb', active: true},
+        ],
+      },
+    });
+    deliverReceipt({op: 'append', applied: true, undoDepth: 1});
+    await waitFor(() => h.state.get('isEditing') === false);
+    assert.equal(h.state.get('isEditing'), false);
+    assert.equal(h.state.get('editError'), '');
+    assert.equal(h.state.get('promptText'), '');
+    assert.equal(h.state.get('toastMessage'), 'Applied fast patch');
+  } finally {
+    if (h) h.cleanup();
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});
+
+test('web.ts surfaces Patch replay failed on studio.onSceneLoaded when a queued pending patch fails', async () => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-replay-err-'));
+  fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0'}}));
+  const srv = await startServer({projectDir, model: 'model.glb'});
+  let h = null;
+  try {
+    // Persist a pending patch on v2 via /project/patches so connecting queues replay on scene load.
+    const pRes = await fetch(`${srv.baseUrl}/project/patches`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({op: 'append', code: 'scene.add(new THREE.Mesh())', summary: 'add prop'}),
+    });
+    assert.equal(pRes.status, 200);
+
+    h = await createWebHostHarness({
+      onEditDispatch(parsed, emitReceipt) {
+        queueMicrotask(() => {
+          emitReceipt({op: parsed.op, applied: false, error: 'Unsupported replacement features'});
+        });
+        return true;
+      },
+    });
+    h.hosts['studio.connect'].run({args: {url: srv.baseUrl}});
+    for (let i = 0; i < 60 && h.state.get('activeVersionId') !== 'v2'; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 1, triCount: 2}});
+    await waitFor(() => /Patch replay failed/.test(String(h.state.get('editError') || '')));
+    assert.match(String(h.state.get('editError')), /Patch replay failed: Unsupported replacement features/);
+    assert.match(String(h.state.get('toastMessage')), /Patch replay failed: Unsupported replacement features/);
   } finally {
     if (h) h.cleanup();
     await srv.close();
@@ -536,6 +712,9 @@ test('Web, Android, and iOS host implementations maintain History + Undo + Tier 
     assert.match(src, /\/project\/files\?rebuild=1/, `${label} must persist Tier 2 edits via /project/files?rebuild=1`);
     assert.match(src, /activeLocalBaseCode/, `${label} must track activeLocalBaseCode for offline restores`);
     assert.match(src, /parentId/, `${label} must preserve parentId on version entries`);
+    assert.match(src, /reportPatchFailure/, `${label} must surface live and replayed Tier 1 patch errors via reportPatchFailure`);
+    assert.match(src, /Patch replay failed/, `${label} must surface Patch replay failed errors instead of swallowing them`);
+    assert.match(src, /expectsLivePatch/, `${label} must await viewer receipt on bridge fast-patch ready events`);
   }
 
   // Ensure none of the platforms destructively pop or truncate localVersions on undo/restore/branch

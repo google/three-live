@@ -849,5 +849,37 @@ final class SceneEditGoldenTests: XCTestCase {
     _ = try editor.undoNodeEdit()
     XCTAssertEqual(editor.currentGlb, base)
     XCTAssertEqual(SceneEditor.editTargets(SceneEditOptions(op: .append)), [])
+
+    // Replacements may carry safe KHR material extensions (emissive_strength, iridescence,
+    // anisotropy, dispersion), while KHR_materials_variants remains rejected.
+    let emExts = [
+      "KHR_materials_emissive_strength",
+      "KHR_materials_iridescence",
+      "KHR_materials_anisotropy",
+      "KHR_materials_dispersion",
+    ]
+    let emRep = try withJson(rep) {
+      $0["extensionsUsed"] = emExts
+      var mats = ($0["materials"] as? [[String: Any]]) ?? []
+      mats[0]["extensions"] = [
+        "KHR_materials_emissive_strength": ["emissiveStrength": 2.5],
+        "KHR_materials_iridescence": ["iridescenceFactor": 0.4],
+        "KHR_materials_anisotropy": ["anisotropyStrength": 0.3],
+        "KHR_materials_dispersion": ["dispersion": 0.1],
+      ]
+      $0["materials"] = mats
+    }
+    let emMerged = try SceneEditor.prepareSceneEditResult(
+      baseGlb: base, replacementGlb: emRep, options: SceneEditOptions(op: .append))
+    let emUsed = Set((try unpackJson(emMerged.glb)["extensionsUsed"] as? [String]) ?? [])
+    for extName in emExts {
+      XCTAssertTrue(emUsed.contains(extName), "Expected appended model to preserve \(extName)")
+    }
+    let varRep = try withJson(rep) { $0["extensionsUsed"] = ["KHR_materials_variants"] }
+    XCTAssertEqual(
+      message {
+        _ = try SceneEditor.prepareSceneEditResult(
+          baseGlb: base, replacementGlb: varRep, options: SceneEditOptions(op: .append))
+      }, "Unsupported replacement features")
   }
 }
