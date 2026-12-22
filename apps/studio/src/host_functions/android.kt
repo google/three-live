@@ -401,6 +401,9 @@ object AppHostFunctions {
         it.setState("directProvider", provider)
         it.setState("backendMode", "direct")
         updateBackendStatus(it)
+        if (readBool(it, "photoOpen", false) && readBool(it, "photoCanPhotoreal", false)) {
+          it.setState("backendModalOpen", "false")
+        }
       }
       showToast(store, "Saved Direct API settings locally")
       null
@@ -435,6 +438,9 @@ object AppHostFunctions {
       postState(store) {
         it.setState("photoProvider", provider)
         updateBackendStatus(it)
+        if (readBool(it, "photoOpen", false) && readBool(it, "photoCanPhotoreal", false)) {
+          it.setState("backendModalOpen", "false")
+        }
       }
       showToast(
         store,
@@ -988,7 +994,6 @@ object AppHostFunctions {
         s.setState("photoViewMode", "3d")
         s.setState("photoSplitPct", "50")
         s.setState("photoRealDataUrl", "")
-        s.setState("photoSetupOpen", "false")
         s.setState("photoCanNativeShare", "true")
         s.setState("photoCaptureOptions", "{\"scale\":2,\"maxDimension\":2048}")
         s.setState("photoCaptureRevision", nextRev.toString())
@@ -1141,49 +1146,14 @@ object AppHostFunctions {
       null
     }
 
-    HostFunctionRegistry.register("studio.togglePhotoSetup") { call ->
+    HostFunctionRegistry.register("studio.openPhotoAiSettings") { call ->
       val store = call.stateStore ?: return@register null
-      val wantOpen = (call.args["open"] ?: "false").trim().lowercase(Locale.US) in setOf("true", "1")
-      if (wantOpen && readStr(store, "backendMode", "bridge").trim().lowercase(Locale.US) == "offline") {
-        showToast(store, "Switch out of Offline mode in AI settings to render photoreal")
-        return@register null
-      }
+      // Reuse the single AI Backend dialog on top of Photo Preview without
+      // closing the captured photo or changing the Edit pane's `backendMode`.
       postState(store) { s ->
-        s.setState("photoSetupOpen", if (wantOpen) "true" else "false")
-        syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
-      }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.saveAndRenderPhoto") { call ->
-      val store = call.stateStore ?: return@register null
-      if (readStr(store, "backendMode", "bridge").trim().lowercase(Locale.US) == "offline") {
-        showToast(store, "Switch out of Offline mode in AI settings to render photoreal")
-        return@register null
-      }
-      val key = (call.args["apiKey"] ?: readStr(store, "photoApiKey", "")).trim()
-      if (key.isEmpty()) {
-        showToast(store, "Enter an API key to render photoreal")
-        return@register null
-      }
-      val directProv = normalizeProvider(readStr(store, "directProvider", "gemini"))
-      val rawProv = normalizePhotoProvider(call.args["provider"] ?: readStr(store, "photoProvider", ""))
-      val provider = rawProv.ifEmpty { if (directProv == "openai") "openai" else "gemini" }
-      val model = readStr(store, "photoImageModel", "").trim()
-      prefs
-        .edit()
-        .putString("photoProvider", provider)
-        .putString("photoImageModel", model)
-        .putString("photoApiKey", key)
-        .apply()
-      // Preserve `backendMode` so inline Photoreal setup never disconnects the Edit pane.
-      postState(store) { s ->
-        s.setState("photoProvider", provider)
-        s.setState("photoApiKey", key)
-        s.setState("photoSetupOpen", "false")
+        s.setState("photoSettingsOpen", "true")
+        s.setState("backendModalOpen", "true")
         updateBackendStatus(s)
-        syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
-        runPhotorealRender(s, readStr(s, "photoScenePrompt", ""), "")
       }
       null
     }
@@ -1200,11 +1170,11 @@ object AppHostFunctions {
     if (!cap.canPhotoreal) {
       if (readStr(store, "backendMode", "bridge").trim().lowercase(Locale.US) == "offline") {
         showToast(store, "Switch out of Offline mode in AI settings to render photoreal")
-      } else {
-        postState(store) { s ->
-          s.setState("photoSetupOpen", "true")
-          syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
-        }
+      }
+      postState(store) { s ->
+        s.setState("photoSettingsOpen", "true")
+        s.setState("backendModalOpen", "true")
+        updateBackendStatus(s)
       }
       return
     }
@@ -1257,7 +1227,6 @@ object AppHostFunctions {
             s.setState("photoRealDataUrl", previewDataUrl)
             s.setState("photoViewMode", "split")
             s.setState("photoSplitPct", "50")
-            s.setState("photoSetupOpen", "false")
             s.setState("photoRendering", "false")
             syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
           }
@@ -1645,8 +1614,7 @@ object AppHostFunctions {
     val pw = if (photoWidth > 0) photoWidth.toDouble() else vw
     val ph = if (photoHeight > 0) photoHeight.toDouble() else vh
     val aspect = max(0.25, min(4.0, pw / ph))
-    val hasExtraRow =
-      readStr(store, "photoRealDataUrl", "").isNotEmpty() || readBool(store, "photoSetupOpen", false)
+    val hasExtraRow = readStr(store, "photoRealDataUrl", "").isNotEmpty()
     val chromeH = if (compact) (if (hasExtraRow) 184.0 else 124.0) else (if (hasExtraRow) 188.0 else 128.0)
     val availW = if (compact) max(120.0, floor(vw - 24.0)) else max(360.0, floor(min(vw * 0.92, 1280.0) - 44.0))
     val availH = if (compact) max(80.0, floor(vh - chromeH)) else max(240.0, floor(vh * 0.92 - chromeH))

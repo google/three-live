@@ -560,7 +560,7 @@ test('Web, Android, and iOS host implementations maintain History + Undo + Tier 
   }
 });
 
-test('web.ts inline togglePhotoSetup and saveAndRenderPhoto keep Edit pane connected to Bridge', async () => {
+test('web.ts studio.openPhotoAiSettings reuses the single AI dialog over Photo Preview without disconnecting Bridge', async () => {
   const TINY_PNG_B64 =
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
   const TINY_PNG_BUF = Buffer.from(TINY_PNG_B64, 'base64');
@@ -634,27 +634,35 @@ test('web.ts inline togglePhotoSetup and saveAndRenderPhoto keep Edit pane conne
     assert.equal(h.state.get('backendStatusLabel'), 'Local · Custom Agent');
     assert.equal(h.state.get('photoCanPhotoreal'), false);
 
-    // Seed captured 3D photo, open inline setup tray -> stays in Photo overlay & preserves Bridge
+    // Seed captured 3D photo, open single AI Backend dialog -> stays over Photo overlay & preserves Bridge
     h.state.set('photoOpen', true);
     await h.hosts['studio.onPhotoCaptured'].run({args: {filePath: 'mock://bridge-capture.png'}});
-    h.hosts['studio.togglePhotoSetup'].run({args: {open: true}});
+    h.hosts['studio.openPhotoAiSettings'].run({});
     assert.equal(h.state.get('photoOpen'), true);
-    assert.equal(h.state.get('photoSetupOpen'), true);
+    assert.equal(h.state.get('backendModalOpen'), true);
+    assert.equal(h.state.get('photoSettingsOpen'), true);
     assert.equal(h.state.get('backendMode'), 'bridge');
     assert.equal(h.state.get('backendStatusLabel'), 'Local · Custom Agent');
 
-    // Save & Render saves dedicated OpenAI key, closes inline tray, renders immediately, and keeps Edit on Bridge
+    // Saving dedicated OpenAI key in the shared dialog enables Photoreal, keeps Edit on Bridge, and auto-closes the dialog
     h.hosts['studio.selectPhotoProvider'].run({args: {provider: 'openai'}});
     h.state.set('photoApiKey', 'sk-photo-test');
-    await h.hosts['studio.saveAndRenderPhoto'].run({});
-    assert.equal(openAiCalls, 1);
+    await h.hosts['studio.savePhotoAiSettings'].run({});
+    assert.equal(openAiCalls, 0);
+    assert.equal(h.state.get('photoOpen'), true);
+    assert.equal(h.state.get('backendModalOpen'), false);
     assert.equal(h.state.get('backendMode'), 'bridge');
     assert.equal(h.state.get('backendStatusLabel'), 'Local · Custom Agent');
     assert.equal(h.state.get('photoCanPhotoreal'), true);
-    assert.equal(h.state.get('photoSetupOpen'), false);
+    assert.equal(h.state.get('photoBackendLabel'), 'OpenAI · gpt-image-1');
+
+    // Subsequent 1-click Make Photoreal uses the saved key and still leaves Edit on Bridge
+    await h.hosts['studio.photorealRender'].run({args: {tweak: '', prompt: ''}});
+    assert.equal(openAiCalls, 1);
+    assert.equal(h.state.get('backendMode'), 'bridge');
+    assert.equal(h.state.get('backendStatusLabel'), 'Local · Custom Agent');
     assert.equal(h.state.get('photoViewMode'), 'split');
     assert.match(String(h.state.get('photoRealDataUrl')), /^data:image\/png;base64,/);
-    assert.equal(h.state.get('photoBackendLabel'), 'OpenAI · gpt-image-1');
   } finally {
     if (prevImage === undefined) delete globalThis.Image;
     else globalThis.Image = prevImage;
@@ -666,7 +674,7 @@ test('web.ts inline togglePhotoSetup and saveAndRenderPhoto keep Edit pane conne
   }
 });
 
-test('Web, Android, and iOS host implementations maintain Photo Preview + inline Image AI parity', () => {
+test('Web, Android, and iOS host implementations maintain Photo Preview + shared AI dialog parity', () => {
   const webSrc = fs.readFileSync(WEB_HOST_PATH, 'utf8');
   const androidSrc = fs.readFileSync(ANDROID_HOST_PATH, 'utf8');
   const iosSrc = fs.readFileSync(IOS_HOST_PATH, 'utf8');
@@ -677,9 +685,8 @@ test('Web, Android, and iOS host implementations maintain Photo Preview + inline
     ['ios.swift', iosSrc],
   ]) {
     assert.match(src, /photoBackendLabel/, `${label} must populate photoBackendLabel`);
-    assert.match(src, /photoSetupOpen/, `${label} must manage inline photoSetupOpen`);
-    assert.match(src, /studio\.togglePhotoSetup/, `${label} must implement studio.togglePhotoSetup`);
-    assert.match(src, /studio\.saveAndRenderPhoto/, `${label} must implement studio.saveAndRenderPhoto`);
+    assert.match(src, /studio\.openPhotoAiSettings/, `${label} must implement studio.openPhotoAiSettings`);
+    assert.doesNotMatch(src, /photoSetupOpen|studio\.togglePhotoSetup|studio\.saveAndRenderPhoto/, `${label} must not keep removed inline photo setup`);
     assert.match(src, /studio\.savePhotoAiSettings/, `${label} must implement studio.savePhotoAiSettings`);
     assert.match(src, /studio\.selectPhotoProvider/, `${label} must implement studio.selectPhotoProvider`);
     assert.match(src, /photoStageW/, `${label} must compute photoStageW/photoStageH`);

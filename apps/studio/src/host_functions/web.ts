@@ -1079,7 +1079,7 @@ function syncPhotoStageLayout(photoWidthOverride, photoHeightOverride) {
     photoWidthOverride !== undefined ? Number(photoWidthOverride) : Number(read('photoWidth', 0));
   const ph =
     photoHeightOverride !== undefined ? Number(photoHeightOverride) : Number(read('photoHeight', 0));
-  const hasExtraRow = Boolean(read('photoRealDataUrl', '')) || Boolean(read('photoSetupOpen', false));
+  const hasExtraRow = Boolean(read('photoRealDataUrl', ''));
   const layout = computePhotoStageLayout(pw, ph, hasExtraRow);
   batch(() => {
     write('photoStageW', layout.widthPx);
@@ -2632,16 +2632,14 @@ export default {
           e.key === 'Enter' &&
           !e.shiftKey &&
           targetEl &&
+          targetEl.id === 'studio_photo_tweak_input' &&
           read('photoOpen', false) &&
-          (targetEl.id === 'studio_photo_tweak_input' || targetEl.id === 'studio_photo_setup_key_input')
+          read('photoCanPhotoreal', false)
         ) {
           e.preventDefault();
-          const fn = aether() && aether().host;
-          if (typeof fn === 'function' && !read('photoRendering', false) && !read('photoBusy', false)) {
-            if (targetEl.id === 'studio_photo_setup_key_input') {
-              write('photoApiKey', String(targetEl.value !== undefined ? targetEl.value : read('photoApiKey', '')));
-              fn('studio.saveAndRenderPhoto', {});
-            } else if (read('photoCanPhotoreal', false)) {
+          if (!read('photoRendering', false) && !read('photoBusy', false)) {
+            const fn = aether() && aether().host;
+            if (typeof fn === 'function') {
               fn('studio.photorealRender', {
                 tweak: String(targetEl.value !== undefined ? targetEl.value : read('photoTweak', '')),
                 prompt: String(read('photoScenePrompt', '')),
@@ -2667,8 +2665,8 @@ export default {
           return;
         }
         if (e.key === 'Escape') {
-          if (read('photoOpen', false)) write('photoOpen', false);
-          else if (read('backendModalOpen', false)) write('backendModalOpen', false);
+          if (read('backendModalOpen', false)) write('backendModalOpen', false);
+          else if (read('photoOpen', false)) write('photoOpen', false);
           else if (read('sunOpen', false)) write('sunOpen', false);
           else if (read('layersOpen', false)) write('layersOpen', false);
           else if (clearSelection()) return;
@@ -2876,6 +2874,9 @@ export default {
       write('backendMode', 'direct');
       savePref('backendMode', 'direct');
       updateBackendStatus();
+      if (read('photoOpen', false) && read('photoCanPhotoreal', false)) {
+        write('backendModalOpen', false);
+      }
       showToast('Saved Direct API settings locally');
     },
   },
@@ -2906,6 +2907,9 @@ export default {
       // Intentionally preserve `backendMode` so saving Image AI settings never
       // disconnects or alters the Edit pane's active backend (e.g. Local Bridge).
       updateBackendStatus();
+      if (read('photoOpen', false) && read('photoCanPhotoreal', false)) {
+        write('backendModalOpen', false);
+      }
       showToast(key ? 'Saved Photo Image AI settings locally' : 'Cleared dedicated Photo Image AI key');
     },
   },
@@ -3771,7 +3775,6 @@ export default {
         write('photoViewMode', '3d');
         write('photoSplitPct', 50);
         write('photoRealDataUrl', '');
-        write('photoSetupOpen', false);
         write('photoStageW', initialLayout.widthPx);
         write('photoStageH', initialLayout.heightPx);
       });
@@ -3910,45 +3913,15 @@ export default {
     },
   },
 
-  'studio.togglePhotoSetup': {
-    run: ({args}) => {
-      const wantOpen = Boolean(args && args.open);
-      if (wantOpen && String(read('backendMode', 'bridge')).trim().toLowerCase() === 'offline') {
-        showToast('Switch out of Offline mode in AI settings to render photoreal');
-        return;
-      }
-      write('photoSetupOpen', wantOpen);
-      syncPhotoStageLayout();
-    },
-  },
-
-  'studio.saveAndRenderPhoto': {
-    run: async ({args}) => {
-      if (String(read('backendMode', 'bridge')).trim().toLowerCase() === 'offline') {
-        showToast('Switch out of Offline mode in AI settings to render photoreal');
-        return;
-      }
-      const key = String((args && args.apiKey !== undefined ? args.apiKey : read('photoApiKey', '')) || '').trim();
-      if (!key) {
-        showToast('Enter an API key to render photoreal');
-        return;
-      }
-      const directProv = normalizeDirectProvider(read('directProvider', 'gemini'));
-      const rawProv = normalizePhotoProvider((args && args.provider) || read('photoProvider', ''));
-      const provider = rawProv || (directProv === 'openai' ? 'openai' : 'gemini');
-      const model = String(read('photoImageModel', '')).trim();
-      savePref('photoProvider', provider);
-      savePref('photoImageModel', model);
-      savePref('photoApiKey', key);
-      // Preserve `backendMode` so inline Photoreal setup never disconnects the Edit pane.
+  'studio.openPhotoAiSettings': {
+    run: () => {
+      // Reuse the single AI Backend dialog on top of Photo Preview without
+      // closing the captured photo or changing the Edit pane's `backendMode`.
       batch(() => {
-        write('photoProvider', provider);
-        write('photoApiKey', key);
-        write('photoSetupOpen', false);
+        write('photoSettingsOpen', true);
+        write('backendModalOpen', true);
       });
       updateBackendStatus();
-      syncPhotoStageLayout();
-      await runPhotorealRender({tweak: '', prompt: read('photoScenePrompt', '')});
     },
   },
 } satisfies HostFunctions;
@@ -3964,10 +3937,11 @@ async function runPhotorealRender(args) {
   if (!cap.canPhotoreal) {
     if (String(read('backendMode', 'bridge')).trim().toLowerCase() === 'offline') {
       showToast('Switch out of Offline mode in AI settings to render photoreal');
-    } else {
-      write('photoSetupOpen', true);
-      syncPhotoStageLayout();
     }
+    batch(() => {
+      write('photoSettingsOpen', true);
+      write('backendModalOpen', true);
+    });
     return;
   }
   const basePrompt = String((args && args.prompt !== undefined ? args.prompt : read('photoScenePrompt', '')) || '').trim();
@@ -4019,7 +3993,6 @@ async function runPhotorealRender(args) {
       write('photoRealDataUrl', nextDataUrl);
       write('photoViewMode', 'split');
       write('photoSplitPct', 50);
-      write('photoSetupOpen', false);
       write('photoRendering', false);
     });
     syncPhotoStageLayout();
@@ -4423,11 +4396,7 @@ async function applyCapturedPhotoBlob(blob, gen, fovDegOverride, visibleNames) {
     visibleNames,
   });
   const previewDataUrl = 'data:image/png;base64,' + uploadB64;
-  const layout = computePhotoStageLayout(
-    width,
-    height,
-    Boolean(read('photoRealDataUrl', '')) || Boolean(read('photoSetupOpen', false)),
-  );
+  const layout = computePhotoStageLayout(width, height, Boolean(read('photoRealDataUrl', '')));
   photo3dBlob = blob;
   photo3dUploadBase64 = uploadB64;
   batch(() => {

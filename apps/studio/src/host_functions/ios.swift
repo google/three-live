@@ -419,6 +419,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "directProvider", value: provider)
         s.setState(key: "backendMode", value: "direct")
         updateBackendStatus(s)
+        if readBool(s, "photoOpen", false) && readBool(s, "photoCanPhotoreal", false) {
+          s.setState(key: "backendModalOpen", value: "false")
+        }
       }
       showToast(box, "Saved Direct API settings locally")
       return nil
@@ -453,6 +456,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
       postState(box) { [self] s in
         s.setState(key: "photoProvider", value: provider)
         updateBackendStatus(s)
+        if readBool(s, "photoOpen", false) && readBool(s, "photoCanPhotoreal", false) {
+          s.setState(key: "backendModalOpen", value: "false")
+        }
       }
       showToast(box, key.isEmpty ? "Cleared dedicated Photo Image AI key" : "Saved Photo Image AI settings locally")
       return nil
@@ -1069,7 +1075,6 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "photoViewMode", value: "3d")
         s.setState(key: "photoSplitPct", value: "50")
         s.setState(key: "photoRealDataUrl", value: "")
-        s.setState(key: "photoSetupOpen", value: "false")
         s.setState(key: "photoCanNativeShare", value: "true")
         s.setState(key: "photoCaptureOptions", value: "{\"scale\":2,\"maxDimension\":2048}")
         s.setState(key: "photoCaptureRevision", value: String(nextRev))
@@ -1201,55 +1206,15 @@ private final class StudioHostRuntime: @unchecked Sendable {
       return nil
     }
 
-    reg.register("studio.togglePhotoSetup") { [self] call in
+    reg.register("studio.openPhotoAiSettings") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
-      let openArg = (call.args["open"] ?? "false").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-      let wantOpen = openArg == "true" || openArg == "1"
-      if wantOpen
-        && readStr(rawStore, "backendMode", "bridge").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-          == "offline"
-      {
-        showToast(box, "Switch out of Offline mode in AI settings to render photoreal")
-        return nil
-      }
+      // Reuse the single AI Backend dialog on top of Photo Preview without
+      // closing the captured photo or changing the Edit pane's `backendMode`.
       postState(box) { [self] s in
-        s.setState(key: "photoSetupOpen", value: wantOpen ? "true" : "false")
-        syncPhotoStageLayoutOnMain(s, photoWidth: readInt(s, "photoWidth", 0), photoHeight: readInt(s, "photoHeight", 0))
-      }
-      return nil
-    }
-
-    reg.register("studio.saveAndRenderPhoto") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      if readStr(rawStore, "backendMode", "bridge").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        == "offline"
-      {
-        showToast(box, "Switch out of Offline mode in AI settings to render photoreal")
-        return nil
-      }
-      let key = (call.args["apiKey"] ?? readStr(rawStore, "photoApiKey", ""))
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !key.isEmpty else {
-        showToast(box, "Enter an API key to render photoreal")
-        return nil
-      }
-      let directProv = normalizeProvider(readStr(rawStore, "directProvider", "gemini"))
-      let rawProv = normalizePhotoProvider(call.args["provider"] ?? readStr(rawStore, "photoProvider", ""))
-      let provider = rawProv.isEmpty ? (directProv == "openai" ? "openai" : "gemini") : rawProv
-      let model = readStr(rawStore, "photoImageModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
-      defaults.set(provider, forKey: "photoProvider")
-      defaults.set(model, forKey: "photoImageModel")
-      savePhotoApiKey(key)
-      // Preserve `backendMode` so inline Photoreal setup never disconnects the Edit pane.
-      postState(box) { [self] s in
-        s.setState(key: "photoProvider", value: provider)
-        s.setState(key: "photoApiKey", value: key)
-        s.setState(key: "photoSetupOpen", value: "false")
+        s.setState(key: "photoSettingsOpen", value: "true")
+        s.setState(key: "backendModalOpen", value: "true")
         updateBackendStatus(s)
-        syncPhotoStageLayoutOnMain(s, photoWidth: readInt(s, "photoWidth", 0), photoHeight: readInt(s, "photoHeight", 0))
-        runPhotorealRender(box, promptOverride: readStr(s, "photoScenePrompt", ""), tweakOverride: "")
       }
       return nil
     }
@@ -1268,15 +1233,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
         == "offline"
       {
         showToast(box, "Switch out of Offline mode in AI settings to render photoreal")
-      } else {
-        postState(box) { [self] s in
-          s.setState(key: "photoSetupOpen", value: "true")
-          syncPhotoStageLayoutOnMain(
-            s,
-            photoWidth: readInt(s, "photoWidth", 0),
-            photoHeight: readInt(s, "photoHeight", 0)
-          )
-        }
+      }
+      postState(box) { [self] s in
+        s.setState(key: "photoSettingsOpen", value: "true")
+        s.setState(key: "backendModalOpen", value: "true")
+        updateBackendStatus(s)
       }
       return
     }
@@ -1333,7 +1294,6 @@ private final class StudioHostRuntime: @unchecked Sendable {
           s.setState(key: "photoRealDataUrl", value: previewDataUrl)
           s.setState(key: "photoViewMode", value: "split")
           s.setState(key: "photoSplitPct", value: "50")
-          s.setState(key: "photoSetupOpen", value: "false")
           s.setState(key: "photoRendering", value: "false")
           syncPhotoStageLayoutOnMain(
             s,
@@ -1890,8 +1850,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
     let pw = photoWidth > 0 ? Double(photoWidth) : vw
     let ph = photoHeight > 0 ? Double(photoHeight) : vh
     let aspect = max(0.25, min(4.0, pw / ph))
-    let hasExtraRow =
-      !readStr(store, "photoRealDataUrl", "").isEmpty || readBool(store, "photoSetupOpen", false)
+    let hasExtraRow = !readStr(store, "photoRealDataUrl", "").isEmpty
     let chromeH = compact ? (hasExtraRow ? 184.0 : 124.0) : (hasExtraRow ? 188.0 : 128.0)
     let availW = compact ? max(120.0, floor(vw - 24.0)) : max(360.0, floor(min(vw * 0.92, 1280.0) - 44.0))
     let availH = compact ? max(80.0, floor(vh - chromeH)) : max(240.0, floor(vh * 0.92 - chromeH))

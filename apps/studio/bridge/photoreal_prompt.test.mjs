@@ -385,20 +385,23 @@ test('Photo Preview UX omits prompt-copy/context clutter and maintains Web, Andr
   const studioRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const indexSrc = fs.readFileSync(path.join(studioRoot, 'src', 'index.tsx'), 'utf8');
   const photoIdx = indexSrc.indexOf('id="studio_photo_overlay"');
+  const modalIdx = indexSrc.indexOf('<Dialog open={backendModalOpen}');
   assert.ok(photoIdx > 0, 'index.tsx must render #studio_photo_overlay');
-  const photoOverlaySrc = indexSrc.slice(photoIdx);
+  assert.ok(modalIdx > photoIdx, 'AI Backend <Dialog> must render after #studio_photo_overlay so it stacks above Photo Preview');
+  const photoOverlaySrc = indexSrc.slice(photoIdx, modalIdx);
   const webSrc = fs.readFileSync(path.join(studioRoot, 'src', 'host_functions', 'web.ts'), 'utf8');
   const androidSrc = fs.readFileSync(path.join(studioRoot, 'src', 'host_functions', 'android.kt'), 'utf8');
   const iosSrc = fs.readFileSync(path.join(studioRoot, 'src', 'host_functions', 'ios.swift'), 'utf8');
 
-  // Streamlined 1-click Photo UX: no prompt-copying, raw scene context box, or redundant Configure Image AI chrome
+  // Streamlined 1-click Photo UX: no prompt-copying, raw scene context box, or duplicate inline AI setup form
   assert.doesNotMatch(photoOverlaySrc, /Copy Scene Prompt|Copy Prompt|Scene context|Configure Image AI/);
+  assert.doesNotMatch(indexSrc, /studio_photo_setup_tray|studio_photo_setup_key_input|photoSetupOpen|studio\.togglePhotoSetup|studio\.saveAndRenderPhoto/);
   assert.match(photoOverlaySrc, /Make Photoreal ✦/);
   assert.match(photoOverlaySrc, /Re-render ✦/);
   assert.match(indexSrc, /Save Photoreal/);
   assert.match(indexSrc, /Save 3D/);
   assert.match(photoOverlaySrc, /studio-photo-panel/);
-  assert.match(photoOverlaySrc, /studio\.saveAndRenderPhoto/);
+  assert.match(photoOverlaySrc, /studio\.openPhotoAiSettings/);
 
   for (const [name, src] of [
     ['web.ts', webSrc],
@@ -407,12 +410,12 @@ test('Photo Preview UX omits prompt-copy/context clutter and maintains Web, Andr
   ]) {
     assert.match(src, /studio\.savePhotoAiSettings/, `${name} must register studio.savePhotoAiSettings`);
     assert.match(src, /studio\.selectPhotoProvider/, `${name} must register studio.selectPhotoProvider`);
-    assert.match(src, /studio\.togglePhotoSetup/, `${name} must register studio.togglePhotoSetup`);
-    assert.match(src, /studio\.saveAndRenderPhoto/, `${name} must register studio.saveAndRenderPhoto`);
-    assert.match(src, /photoSetupOpen/, `${name} must manage photoSetupOpen`);
+    assert.match(src, /studio\.openPhotoAiSettings/, `${name} must register studio.openPhotoAiSettings`);
+    assert.doesNotMatch(src, /studio\.togglePhotoSetup/, `${name} must not expose removed studio.togglePhotoSetup`);
+    assert.doesNotMatch(src, /studio\.saveAndRenderPhoto/, `${name} must not expose removed studio.saveAndRenderPhoto`);
+    assert.doesNotMatch(src, /photoSetupOpen/, `${name} must not reference removed photoSetupOpen`);
     assert.match(src, /photoStageW/, `${name} must compute photoStageW`);
     assert.doesNotMatch(src, /studio\.copyPhotoPrompt/, `${name} must not expose removed studio.copyPhotoPrompt`);
-    assert.doesNotMatch(src, /studio\.openPhotoAiSettings/, `${name} must not expose removed studio.openPhotoAiSettings`);
     assert.match(src, /allowDirectEndpoint/, `${name} must gate directEndpoint behind allowDirectEndpoint`);
     assert.doesNotMatch(
       src,
