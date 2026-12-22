@@ -74,6 +74,9 @@ constructor(
 
     fun onPaintStroke(index: Int, points: Int, lengthMeters: Double) {}
 
+    /** Fired when the first tape-measure endpoint is anchored (web `measurestart`). */
+    fun onMeasureStart(point: DoubleArray) {}
+
     fun onMeasureComplete(
       start: DoubleArray,
       end: DoubleArray,
@@ -169,6 +172,14 @@ constructor(
 
   /** Interactive point-to-point tape measure toggle (`<xr-live spatial-measure="tape">`). */
   var tapeMeasureEnabled: Boolean = false
+    set(value) {
+      field = value
+      if (!value) cancelActiveTape()
+    }
+
+  /** Whether a first tape-measure point is currently anchored awaiting the second tap. */
+  val hasActiveTape: Boolean
+    get() = activeTape != null
 
   /** Default unit (`auto`, `m`, `cm`, `mm`, `in`, `ft-in`) for `spatial-measure`. */
   var measureUnit: String = "auto"
@@ -491,6 +502,7 @@ constructor(
           pointerUp()
         }
       }
+    binding.pickHandler = { pick -> handleTapePick(pick) }
     binding.frameHandler = { dt, cameraWorld -> frame(dt, cameraWorld) }
     session.grabGuards.add(grabGuard)
   }
@@ -537,13 +549,18 @@ constructor(
   val snapSocketCount: Int
     get() = socketTraits.size
 
-  /** Clears all locked and active tape-measure segments. */
-  fun clearMeasurements() {
+  /** Cancels any pending (in-progress) tape-measure point without clearing locked segments. */
+  fun cancelActiveTape() {
     activeTape?.let {
       if (it.lineMeshId >= 0) renderer.removeDynamicMesh(it.lineMeshId)
       if (it.labelMeshId >= 0) renderer.removeDynamicMesh(it.labelMeshId)
     }
     activeTape = null
+  }
+
+  /** Clears all locked and active tape-measure segments. */
+  fun clearMeasurements() {
+    cancelActiveTape()
     for (seg in tapeSegments) {
       if (seg.lineMeshId >= 0) renderer.removeDynamicMesh(seg.lineMeshId)
       if (seg.labelMeshId >= 0) renderer.removeDynamicMesh(seg.labelMeshId)
@@ -574,6 +591,7 @@ constructor(
       executor.shutdown()
     }
     binding.pointerHandler = null
+    binding.pickHandler = null
     binding.frameHandler = null
     clearMeasurements()
     for (dv in dimensionVisuals.values) {
@@ -642,11 +660,6 @@ constructor(
         return true
       }
     }
-    if (tapeMeasureEnabled && paintColor == null) {
-      val pt = tapePointOf(p) ?: return false
-      beginTape(pt)
-      return true
-    }
     val color = paintColor ?: return false
     if (p.pick != null) return false
     if (strokes.size >= MAX_STROKES)
@@ -668,10 +681,6 @@ constructor(
         session.setNodeTransform(h.node, null, r, s)
         renderer.setNodeTransform(h.node, t.translation, r, s)
       }
-      return
-    }
-    if (activeTape != null) {
-      tapePointOf(p)?.let { updateTape(it) }
       return
     }
     val stroke = painting ?: return
@@ -702,14 +711,152 @@ constructor(
       )
       return
     }
-    if (activeTape != null) {
-      endTape()
-      return
-    }
     val stroke = painting ?: return
     painting = null
     rebuild(stroke)
     listener?.onPaintStroke(stroke.index, stroke.builder.pointCount, stroke.builder.lengthMeters)
+  }
+
+  /**
+   * Raycasts the visible scene's triangle BVHs (falling back to local mesh AABBs when a mesh has no
+   * decoded triangle buffer) and returns the nearest world-space surface point, or `null`.
+   */
+  @JvmOverloads
+  fun raycastSurfacePoint(
+    origin: DoubleArray,
+    direction: DoubleArray,
+    maxDist: Double = 200.0,
+  ): DoubleArray? {
+    val dir = XRSpatialMath.normalizeRayDir(direction.copyOf()) ?: return null
+    var bestT = maxDist
+    var bestPoint: DoubleArray? = null
+    for (node in 0 until scene.nodeCount) {
+      val b = scene.meshBounds.getOrNull(scene.nodeMesh[node]) ?: continue
+      if (node in pointerNoneNodes || !session.isEffectivelyVisible(node)) continue
+      if (!session.nodeWorldMatrix(node, world)) continue
+      if (!XRSpatialMath.mat4Invert(world, invWorld)) continue
+      val lo =
+        XRSpatialMath.transformPoint(invWorld, origin[0], origin[1], origin[2], DoubleArray(3))
+      val lf =
+        XRSpatialMath.transformPoint(
+          invWorld,
+          origin[0] + dir[0],
+          origin[1] + dir[1],
+          origin[2] + dir[2],
+          DoubleArray(3),
+        )
+      val ld = doubleArrayOf(lf[0] - lo[0], lf[1] - lo[1], lf[2] - lo[2])
+      var tMin = 0.0
+      var tMax = Double.POSITIVE_INFINITY
+      var miss = false
+      for (k in 0 until 3) {
+        if (Math.abs(ld[k]) < 1e-9) {
+          if (lo[k] < b[k] || lo[k] > b[3 + k]) {
+            miss = true
+            break
+          }
+        } else {
+          val inv = 1.0 / ld[k]
+          var t1 = (b[k] - lo[k]) * inv
+          var t2 = (b[3 + k] - lo[k]) * inv
+          if (t1 > t2) {
+            val tmp = t1
+            t1 = t2
+            t2 = tmp
+          }
+          if (t1 > tMin) tMin = t1
+          if (t2 < tMax) tMax = t2
+          if (tMin > tMax) {
+            miss = true
+            break
+          }
+        }
+      }
+      if (miss || tMax < 1e-4 || tMin >= bestT) continue
+      val bvh = scene.collisionBvhForNode(node)
+      if (bvh != null) {
+        val hit =
+          bvh.raycastClosest(
+            lo[0],
+            lo[1],
+            lo[2],
+            ld[0],
+            ld[1],
+            ld[2],
+            tMin = 1e-4,
+            tMax = bestT,
+            cull = PlanarMirrorOccluderCullMode.DOUBLE,
+          ) ?: continue
+        val t = hit.distance
+        if (t < bestT) {
+          bestT = t
+          bestPoint =
+            doubleArrayOf(origin[0] + dir[0] * t, origin[1] + dir[1] * t, origin[2] + dir[2] * t)
+        }
+      } else {
+        val tLocal = if (tMin >= 1e-4) tMin else tMax
+        val wp =
+          XRSpatialMath.transformPoint(
+            world,
+            lo[0] + ld[0] * tLocal,
+            lo[1] + ld[1] * tLocal,
+            lo[2] + ld[2] * tLocal,
+            DoubleArray(3),
+          )
+        val dist = XRSpatialMath.dist3(origin, wp)
+        if (dist < bestT) {
+          bestT = dist
+          bestPoint = wp
+        }
+      }
+    }
+    return bestPoint
+  }
+
+  /**
+   * Handles a two-tap tape-measure tap using a world ray (preferring exact triangle-BVH surface
+   * hits, falling back to [pick]'s hit point). Returns `true` when consumed so mesh clicks do not
+   * fire while tape mode is active.
+   */
+  @JvmOverloads
+  fun handleTapeTap(
+    origin: DoubleArray,
+    direction: DoubleArray,
+    pick: ThreeLivePick? = null,
+  ): Boolean {
+    if (disposed || !tapeMeasureEnabled || paintColor != null) return false
+    val pt =
+      raycastSurfacePoint(origin, direction)
+        ?: pick?.hitPoint?.takeIf {
+          it.size >= 3 && it[0].isFinite() && it[1].isFinite() && it[2].isFinite()
+        }?.let { doubleArrayOf(it[0].toDouble(), it[1].toDouble(), it[2].toDouble()) }
+        ?: return false
+    commitTapeTap(pt)
+    return true
+  }
+
+  /**
+   * Handles a renderer tap [pick] when [tapeMeasureEnabled] is active: first tap anchors Point 1
+   * and fires [Listener.onMeasureStart]; second tap completes the segment and fires
+   * [Listener.onMeasureComplete]. Returns `true` to consume the tap without triggering selection.
+   */
+  fun handleTapePick(pick: ThreeLivePick): Boolean {
+    if (disposed || !tapeMeasureEnabled || paintColor != null) return false
+    val hit = pick.hitPoint
+    if (hit == null || hit.size < 3 || !hit[0].isFinite() || !hit[1].isFinite() || !hit[2].isFinite()) {
+      return true
+    }
+    commitTapeTap(doubleArrayOf(hit[0].toDouble(), hit[1].toDouble(), hit[2].toDouble()))
+    return true
+  }
+
+  private fun commitTapeTap(pt: DoubleArray) {
+    if (activeTape == null) {
+      beginTape(pt)
+    } else {
+      updateTape(pt)
+      endTape()
+    }
   }
 
   private fun paintAt(stroke: Stroke, p: ThreeLivePointer): Boolean {
@@ -742,26 +889,6 @@ constructor(
     stepDimensions(cameraWorld)
   }
 
-  private fun tapePointOf(p: ThreeLivePointer): DoubleArray? {
-    val hit = p.pick?.hitPoint
-    if (hit != null && hit.size >= 3) {
-      return doubleArrayOf(hit[0].toDouble(), hit[1].toDouble(), hit[2].toDouble())
-    }
-    val dir = XRSpatialMath.normalizeRayDir(p.direction.copyOf()) ?: return null
-    if (dir[1] < -1e-4) {
-      val fy = floorY ?: 0.0
-      val t = (fy - p.origin[1]) / dir[1]
-      if (t in 0.02..20.0) {
-        return doubleArrayOf(
-          p.origin[0] + dir[0] * t,
-          p.origin[1] + dir[1] * t,
-          p.origin[2] + dir[2] * t,
-        )
-      }
-    }
-    return doubleArrayOf(p.origin[0] + dir[0], p.origin[1] + dir[1], p.origin[2] + dir[2])
-  }
-
   private fun tapeVisualScale(dist: Double): SpatialMeasure.VisualScale {
     val span = if (assemblyRadius.isFinite() && assemblyRadius > 0.0) assemblyRadius * 2.0 else 0.0
     return SpatialMeasure.computeVisualScale(Math.max(dist, span * 0.25))
@@ -776,10 +903,7 @@ constructor(
 
   /** Begins an interactive tape-measure segment at [start]. */
   fun beginTape(start: DoubleArray) {
-    activeTape?.let {
-      if (it.lineMeshId >= 0) renderer.removeDynamicMesh(it.lineMeshId)
-      if (it.labelMeshId >= 0) renderer.removeDynamicMesh(it.labelMeshId)
-    }
+    cancelActiveTape()
     val vs = tapeVisualScale(0.0)
     val markerHalf = Math.max(vs.tickHalf * 2.2, vs.barHalfThickness * 5.5)
     val barGeo =
@@ -794,10 +918,23 @@ constructor(
         vs.labelStrokeWidth,
       )
     val lineId =
-      renderer.addDynamicMesh(barGeo.positions, barGeo.normals, barGeo.indices, MEASURE_COLOR)
+      renderer.addDynamicMesh(
+        barGeo.positions,
+        barGeo.normals,
+        barGeo.indices,
+        MEASURE_COLOR,
+        alwaysOnTop = true,
+      )
     val labelId =
-      renderer.addDynamicMesh(lblGeo.positions, lblGeo.normals, lblGeo.indices, LABEL_COLOR)
+      renderer.addDynamicMesh(
+        lblGeo.positions,
+        lblGeo.normals,
+        lblGeo.indices,
+        LABEL_COLOR,
+        alwaysOnTop = true,
+      )
     activeTape = TapeVisual(start.copyOf(3), start.copyOf(3), lineId, labelId)
+    listener?.onMeasureStart(start.copyOf(3))
   }
 
   /** Updates the endpoint of the active tape-measure segment. */
@@ -934,7 +1071,13 @@ constructor(
         val color = parseHexRgba(cfg.color)
         if (dv.barMeshId < 0) {
           dv.barMeshId =
-            renderer.addDynamicMesh(barGeo.positions, barGeo.normals, barGeo.indices, color)
+            renderer.addDynamicMesh(
+              barGeo.positions,
+              barGeo.normals,
+              barGeo.indices,
+              color,
+              alwaysOnTop = true,
+            )
         } else {
           renderer.updateDynamicMesh(dv.barMeshId, barGeo.positions, barGeo.normals, barGeo.indices)
         }
@@ -961,7 +1104,13 @@ constructor(
             )
           } else {
             dv.labelMeshIds.add(
-              renderer.addDynamicMesh(lGeo.positions, lGeo.normals, lGeo.indices, color)
+              renderer.addDynamicMesh(
+                lGeo.positions,
+                lGeo.normals,
+                lGeo.indices,
+                color,
+                alwaysOnTop = true,
+              )
             )
           }
           dv.labelPositions.add(c.labelPosition)
@@ -1028,7 +1177,13 @@ constructor(
           val color = parseHexRgba("#38bdf8")
           if (dv.barMeshId < 0) {
             dv.barMeshId =
-              renderer.addDynamicMesh(barGeo.positions, barGeo.normals, barGeo.indices, color)
+              renderer.addDynamicMesh(
+                barGeo.positions,
+                barGeo.normals,
+                barGeo.indices,
+                color,
+                alwaysOnTop = true,
+              )
           } else {
             renderer.updateDynamicMesh(dv.barMeshId, barGeo.positions, barGeo.normals, barGeo.indices)
           }
@@ -1055,7 +1210,13 @@ constructor(
               )
             } else {
               dv.labelMeshIds.add(
-                renderer.addDynamicMesh(lGeo.positions, lGeo.normals, lGeo.indices, color)
+                renderer.addDynamicMesh(
+                  lGeo.positions,
+                  lGeo.normals,
+                  lGeo.indices,
+                  color,
+                  alwaysOnTop = true,
+                )
               )
             }
             dv.labelPositions.add(c.labelPosition)
@@ -1700,7 +1861,13 @@ constructor(
         if (sectionGizmoMeshId >= 0) renderer.removeDynamicMesh(sectionGizmoMeshId)
         val gGeo = ExplodedView.buildSectionGizmoGeometry(halfExt)
         sectionGizmoMeshId =
-          renderer.addDynamicMesh(gGeo.positions, gGeo.normals, gGeo.indices, MEASURE_COLOR)
+          renderer.addDynamicMesh(
+            gGeo.positions,
+            gGeo.normals,
+            gGeo.indices,
+            MEASURE_COLOR,
+            alwaysOnTop = true,
+          )
         lastSectionGizmoRadius = halfExt
       }
       val d = sec.constant - XRSpatialMath.dot3(assemblyCenter, sec.normal)

@@ -73,6 +73,7 @@ import com.google.threelive.MaterialPickResult
 import com.google.threelive.MaterialPicker
 import com.google.threelive.MiniJson
 import com.google.threelive.OrbitCameraState
+import com.google.threelive.PlanarMirrorOccluderCullMode
 import com.google.threelive.SplatParser
 import com.google.threelive.ThreeLiveCameraOptions
 import com.google.threelive.ThreeLivePick
@@ -82,6 +83,7 @@ import com.google.threelive.ThreeLiveRendererListener
 import com.google.threelive.TslMaterialCompiler
 import com.google.threelive.TslValidatedGraph
 import com.google.threelive.XRLiveSceneCoreHelper
+import com.google.threelive.XRSpatialMath
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -229,6 +231,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private var arReticleMeshId = -1
   private var templateAsset: FilamentAsset? = null
   private var templateMaterial: MaterialInstance? = null
+  private var overlayTemplateAsset: FilamentAsset? = null
+  private var overlayTemplateMaterial: MaterialInstance? = null
   private var splatTemplateAsset: FilamentAsset? = null
   private var splatTemplateMaterial: MaterialInstance? = null
   private var compiledSplatMaterial: Material? = null
@@ -1205,14 +1209,32 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     normals: FloatArray?,
     indices: IntArray,
     color: FloatArray,
+  ): Int = addDynamicMesh(positions, normals, indices, color, alwaysOnTop = false)
+
+  override fun addDynamicMesh(
+    positions: FloatArray,
+    normals: FloatArray?,
+    indices: IntArray,
+    color: FloatArray,
+    alwaysOnTop: Boolean,
   ): Int {
     if (disposed) return -1
-    val material = dynamicMaterial() ?: return -1
-    val mi = MaterialInstance.duplicate(material, "three-live-dynamic")
+    val material =
+      if (alwaysOnTop) (overlayDynamicMaterial() ?: dynamicMaterial()) else dynamicMaterial()
+    if (material == null) return -1
+    val mi =
+      MaterialInstance.duplicate(
+        material,
+        if (alwaysOnTop) "three-live-dynamic-overlay" else "three-live-dynamic",
+      )
     setColor(mi, color)
+    if (alwaysOnTop) {
+      mi.setDepthCulling(false)
+      mi.setDepthWrite(false)
+    }
     val entity = EntityManager.get().create()
     val mesh = DynamicMesh(entity, mi)
-    if (!uploadGeometry(mesh, positions, indices, create = true)) {
+    if (!uploadGeometry(mesh, positions, indices, create = true, alwaysOnTop = alwaysOnTop)) {
       engine.destroyMaterialInstance(mi)
       EntityManager.get().destroy(entity)
       return -1
@@ -1380,6 +1402,12 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     }
     templateAsset = null
     templateMaterial = null
+    overlayTemplateAsset?.let {
+      resourceLoader.evictResourceData()
+      assetLoader.destroyAsset(it)
+    }
+    overlayTemplateAsset = null
+    overlayTemplateMaterial = null
     splatTemplateAsset?.let {
       resourceLoader.evictResourceData()
       assetLoader.destroyAsset(it)
@@ -2406,34 +2434,106 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
           if (node < 0 && instance < 0) {
             null
           } else {
-            ThreeLivePick(node, hitPointOnBounds(xPx, yPx, result.renderable), instance)
+            ThreeLivePick(node, hitPointForEntity(xPx, yPx, result.renderable, node), instance)
           }
         )
       }
     }
   }
 
-  /** Approximate world hit point: where the tap ray enters the renderable's world bounds. */
-  private fun hitPointOnBounds(xPx: Float, yPx: Float, entity: Int): FloatArray? {
+  /**
+   * Exact world-space raycast hit distance against [node]'s cached triangle BVH transformed by
+   * [entity]'s current Filament world matrix, or `null` when unavailable or missed.
+   */
+  private fun hitDistanceOnMesh(
+    origin: DoubleArray,
+    unitDir: DoubleArray,
+    entity: Int,
+    node: Int,
+    maxDist: Double,
+  ): Double? {
+    val bvh = sceneIndex?.collisionBvhForNode(node) ?: return null
+    val tm = engine.transformManager
+    val ti = tm.getInstance(entity)
+    if (ti == 0) return null
+    val worldF = tm.getWorldTransform(ti, FloatArray(16))
+    val world = DoubleArray(16) { worldF[it].toDouble() }
+    val invWorld = DoubleArray(16)
+    if (!XRSpatialMath.mat4Invert(world, invWorld)) return null
+    val lo = XRSpatialMath.transformPoint(invWorld, origin[0], origin[1], origin[2], DoubleArray(3))
+    val lf =
+      XRSpatialMath.transformPoint(
+        invWorld,
+        origin[0] + unitDir[0],
+        origin[1] + unitDir[1],
+        origin[2] + unitDir[2],
+        DoubleArray(3),
+      )
+    val ldX = lf[0] - lo[0]
+    val ldY = lf[1] - lo[1]
+    val ldZ = lf[2] - lo[2]
+    val hit =
+      bvh.raycastClosest(
+        lo[0],
+        lo[1],
+        lo[2],
+        ldX,
+        ldY,
+        ldZ,
+        tMin = 1e-4,
+        tMax = maxDist,
+        cull = PlanarMirrorOccluderCullMode.DOUBLE,
+      ) ?: return null
+    return hit.distance
+  }
+
+  /**
+   * World hit point for a picked renderable: prefers exact mesh triangle BVH intersection and
+   * falls back to the renderable's world AABB entry when triangle geometry is unavailable.
+   */
+  private fun hitPointForEntity(xPx: Float, yPx: Float, entity: Int, node: Int): FloatArray? {
     val origin = DoubleArray(3)
     val dir = DoubleArray(3)
     ray(xPx, yPx, origin, dir)
+    val unitDir = XRSpatialMath.normalizeRayDir(dir) ?: dir
+    if (node >= 0) {
+      val tMesh = hitDistanceOnMesh(origin, unitDir, entity, node, 1e6)
+      if (tMesh != null) {
+        return floatArrayOf(
+          (origin[0] + unitDir[0] * tMesh).toFloat(),
+          (origin[1] + unitDir[1] * tMesh).toFloat(),
+          (origin[2] + unitDir[2] * tMesh).toFloat(),
+        )
+      }
+    }
     val box = worldBounds(entity) ?: return null
-    val t = rayBoxEntry(origin, dir, box) ?: return null
+    val t = rayBoxEntry(origin, unitDir, box) ?: return null
     return floatArrayOf(
-      (origin[0] + dir[0] * t).toFloat(),
-      (origin[1] + dir[1] * t).toFloat(),
-      (origin[2] + dir[2] * t).toFloat(),
+      (origin[0] + unitDir[0] * t).toFloat(),
+      (origin[1] + unitDir[1] * t).toFloat(),
+      (origin[2] + unitDir[2] * t).toFloat(),
     )
   }
 
-  /** Synchronous approximate raycast against renderable world bounds (for pointer capture). */
+  /**
+   * Synchronous scene raycast using world AABBs for broad-phase culling and cached triangle BVHs
+   * for exact surface hits (falling back to world AABB when triangle geometry is unavailable).
+   */
   private fun raycastBounds(origin: DoubleArray, dir: DoubleArray): ThreeLivePick? {
+    val unitDir = XRSpatialMath.normalizeRayDir(dir.copyOf()) ?: return null
     var best = Double.POSITIVE_INFINITY
     var bestNode = -1
     for ((entity, node) in entityToNode) {
       val box = worldBounds(entity) ?: continue
-      val t = rayBoxEntry(origin, dir, box) ?: continue
+      val boxT = rayBoxEntry(origin, unitDir, box) ?: continue
+      if (boxT >= best) continue
+      val hasBvh = sceneIndex?.collisionBvhForNode(node) != null
+      val t =
+        if (hasBvh) {
+          hitDistanceOnMesh(origin, unitDir, entity, node, best) ?: continue
+        } else {
+          boxT
+        }
       if (t < best) {
         best = t
         bestNode = node
@@ -2443,9 +2543,9 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     return ThreeLivePick(
       bestNode,
       floatArrayOf(
-        (origin[0] + dir[0] * best).toFloat(),
-        (origin[1] + dir[1] * best).toFloat(),
-        (origin[2] + dir[2] * best).toFloat(),
+        (origin[0] + unitDir[0] * best).toFloat(),
+        (origin[1] + unitDir[1] * best).toFloat(),
+        (origin[2] + unitDir[2] * best).toFloat(),
       ),
     )
   }
@@ -2518,6 +2618,22 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     templateAsset = template
     templateMaterial = template.instance.materialInstances.firstOrNull()
     return templateMaterial
+  }
+
+  /**
+   * Blended unlit material template for `alwaysOnTop` measurement overlays so Filament draws them
+   * after opaque and transparent scene geometry with depth culling disabled.
+   */
+  private fun overlayDynamicMaterial(): MaterialInstance? {
+    overlayTemplateMaterial?.let {
+      return it
+    }
+    val template = assetLoader.createAsset(DynamicMeshTemplate.overlayGlb()) ?: return null
+    resourceLoader.loadResources(template)
+    template.releaseSourceData()
+    overlayTemplateAsset = template
+    overlayTemplateMaterial = template.instance.materialInstances.firstOrNull()
+    return overlayTemplateMaterial
   }
 
   /**
@@ -2661,6 +2777,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     positions: FloatArray,
     indices: IntArray,
     create: Boolean,
+    alwaysOnTop: Boolean = false,
   ): Boolean {
     val vertexCount = positions.size / 3
     val indexCount = indices.size - indices.size % 3
@@ -2696,13 +2813,21 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     val bounds = boundsOf(positions, vertexCount)
     val rm = engine.renderableManager
     if (create) {
-      RenderableManager.Builder(1)
-        .boundingBox(bounds)
-        .geometry(0, RenderableManager.PrimitiveType.TRIANGLES, vb, ib, 0, indexCount)
-        .material(0, mesh.material)
-        .culling(false)
-        .castShadows(false)
-        .build(engine, mesh.entity)
+      val builder =
+        RenderableManager.Builder(1)
+          .boundingBox(bounds)
+          .geometry(0, RenderableManager.PrimitiveType.TRIANGLES, vb, ib, 0, indexCount)
+          .material(0, mesh.material)
+          .culling(false)
+          .castShadows(false)
+      if (alwaysOnTop) {
+        builder
+          .receiveShadows(false)
+          .priority(7)
+          .globalBlendOrderEnabled(0, true)
+          .blendOrder(0, 0x7fff)
+      }
+      builder.build(engine, mesh.entity)
     } else {
       val ri = rm.getInstance(mesh.entity)
       rm.setGeometryAt(ri, 0, RenderableManager.PrimitiveType.TRIANGLES, vb, ib, 0, indexCount)

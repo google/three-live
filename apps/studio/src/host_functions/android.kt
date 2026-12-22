@@ -859,6 +859,14 @@ object AppHostFunctions {
       null
     }
 
+    HostFunctionRegistry.register("studio.onMeasureStart") { call ->
+      val store = call.stateStore ?: return@register null
+      if (readStr(store, "spatialMeasure", "none") == "tape") {
+        showToast(store, "Point 1 set — tap a second point to measure")
+      }
+      null
+    }
+
     HostFunctionRegistry.register("studio.onMeasureComplete") { call ->
       val store = call.stateStore ?: return@register null
       val formatted = call.args["formatted"]?.trim().orEmpty()

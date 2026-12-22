@@ -19,6 +19,9 @@
 
 import XCTest
 import simd
+#if canImport(RealityKit)
+  import RealityKit
+#endif
 
 @testable import ThreeLiveCompiler
 @testable import ThreeLiveRuntime
@@ -3485,6 +3488,133 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
     m8.setTier(3, baseDpr: 2.0, minRenderScale: 0.5)
     XCTAssertEqual(m8.tier, 0)
   }
+
+  #if canImport(RealityKit)
+    @MainActor
+    func testRealityKitTapeMeasureTwoTapSurfacePickingPreservesOrbitAndOverlayDepth() throws {
+      // Sloped ramp triangle: v0=(-2,0,-2), v1=(2,0,-2), v2=(0,2,2).
+      // World AABB spans z in [-2, 2], while surface satisfies z = -2 + 2*y.
+      let positions: [Float] = [
+        -2, 0, -2,
+        2, 0, -2,
+        0, 2, 2,
+      ]
+      let json = """
+        {"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],
+         "nodes":[{"name":"Ramp","mesh":0}],
+         "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+         "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-2,0,-2],"max":[2,2,2]}],
+         "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36}],
+         "buffers":[{"byteLength":36}]}
+        """
+      var jsonBytes = Data(json.utf8)
+      while jsonBytes.count % 4 != 0 { jsonBytes.append(0x20) }
+      var binBytes = Data(capacity: positions.count * 4)
+      for v in positions {
+        var le = v.bitPattern.littleEndian
+        withUnsafeBytes(of: &le) { binBytes.append(contentsOf: $0) }
+      }
+      let totalLen = UInt32(12 + 8 + jsonBytes.count + 8 + binBytes.count)
+      var glb = Data(capacity: Int(totalLen))
+      func appendU32(_ v: UInt32) {
+        var le = v.littleEndian
+        withUnsafeBytes(of: &le) { glb.append(contentsOf: $0) }
+      }
+      appendU32(0x4654_6C67)
+      appendU32(2)
+      appendU32(totalLen)
+      appendU32(UInt32(jsonBytes.count))
+      appendU32(0x4E4F_534A)
+      glb.append(jsonBytes)
+      appendU32(UInt32(binBytes.count))
+      appendU32(0x004E_4942)
+      glb.append(binBytes)
+
+      let session = try XCTUnwrap(XRLiveRuntimeSession(glbData: glb))
+      let root = Entity()
+      let live = XRLiveRealityKitSession(session: session, root: root)
+      let features = XRSpatialRealityKitFeatures(live: live)
+      features.tapeMeasureEnabled = true
+      features.measureUnit = "m"
+
+      var started: [SIMD3<Float>] = []
+      var completed: [(Float, String)] = []
+      features.onMeasureStart = { pt in started.append(pt) }
+      features.onMeasureComplete = { _, _, dist, formatted in completed.append((dist, formatted)) }
+
+      // 1-finger pan must NOT be captured by tape mode (orbit stays unlocked).
+      XCTAssertFalse(
+        features.pointerDown(
+          origin: SIMD3<Float>(0, 1, 5), direction: SIMD3<Float>(0, 0, -1), hitEntity: nil))
+
+      // Exact triangle-BVH hit lands at z=0 (not AABB front z=+2, floor y=0, or origin+dir).
+      let hit1 = try XCTUnwrap(
+        features.raycastSurfacePoint(
+          origin: SIMD3<Float>(0, 1, 5), direction: SIMD3<Float>(0, 0, -1)))
+      XCTAssertEqual(hit1.x, 0, accuracy: 1e-4)
+      XCTAssertEqual(hit1.y, 1, accuracy: 1e-4)
+      XCTAssertEqual(hit1.z, 0, accuracy: 1e-4)
+      // Empty AABB corner outside triangle returns nil.
+      XCTAssertNil(
+        features.raycastSurfacePoint(
+          origin: SIMD3<Float>(1.8, 1.8, 5), direction: SIMD3<Float>(0, 0, -1)))
+
+      // Tap 1 anchors Point 1 and fires onMeasureStart.
+      XCTAssertTrue(
+        features.handleTapeTap(origin: SIMD3<Float>(0, 1, 5), direction: SIMD3<Float>(0, 0, -1)))
+      XCTAssertTrue(features.hasActiveTape)
+      XCTAssertEqual(started.count, 1)
+      XCTAssertEqual(started[0].z, 0, accuracy: 1e-4)
+
+      // Orbit pan between Tap 1 and Tap 2 does not capture or cancel Point 1.
+      XCTAssertFalse(
+        features.pointerDown(
+          origin: SIMD3<Float>(0, 1, 5), direction: SIMD3<Float>(0, 0, -1), hitEntity: nil))
+      features.pointerMove(origin: SIMD3<Float>(0.2, 1, 5), direction: SIMD3<Float>(0, 0, -1))
+      features.pointerUp()
+      XCTAssertTrue(features.hasActiveTape)
+
+      // Tap 2 completes measurement at (0.5, 0.5, -1.0) -> sqrt(1.5) ~= 1.22 m.
+      XCTAssertTrue(
+        features.handleTapeTap(
+          origin: SIMD3<Float>(0.5, 0.5, 5), direction: SIMD3<Float>(0, 0, -1)))
+      XCTAssertFalse(features.hasActiveTape)
+      XCTAssertEqual(completed.count, 1)
+      XCTAssertEqual(completed[0].0, sqrt(1.5), accuracy: 1e-3)
+      XCTAssertEqual(completed[0].1, "1.22 m")
+
+      // Second tap within < 2 mm discards cleanly without emitting onMeasureComplete.
+      XCTAssertTrue(
+        features.handleTapeTap(origin: SIMD3<Float>(0, 1, 5), direction: SIMD3<Float>(0, 0, -1)))
+      XCTAssertTrue(
+        features.handleTapeTap(
+          origin: SIMD3<Float>(0.0005, 1, 5), direction: SIMD3<Float>(0, 0, -1)))
+      XCTAssertFalse(features.hasActiveTape)
+      XCTAssertEqual(completed.count, 1)
+
+      // Turning tapeMeasureEnabled off cancels pending Point 1.
+      XCTAssertTrue(
+        features.handleTapeTap(origin: SIMD3<Float>(0, 1, 5), direction: SIMD3<Float>(0, 0, -1)))
+      XCTAssertTrue(features.hasActiveTape)
+      features.tapeMeasureEnabled = false
+      XCTAssertFalse(features.hasActiveTape)
+
+      // Overlay material disables depth read/write when RealityKit supports it.
+      #if compiler(>=6.0)
+        if #available(iOS 18.0, macOS 15.0, visionOS 2.0, *) {
+          let overlayMat = XRSpatialRealityKitFeatures.material(
+            SIMD4<Float>(0.22, 0.74, 0.97, 1), alwaysOnTop: true)
+          XCTAssertFalse(overlayMat.readsDepth)
+          XCTAssertFalse(overlayMat.writesDepth)
+          let regularMat = XRSpatialRealityKitFeatures.material(
+            SIMD4<Float>(0.22, 0.74, 0.97, 1), alwaysOnTop: false)
+          XCTAssertTrue(regularMat.readsDepth)
+          XCTAssertTrue(regularMat.writesDepth)
+        }
+      #endif
+      features.dispose()
+    }
+  #endif
 }
 
 /// `URLProtocol` stub serving canned responses (keyed by path) for `SplatParser.loadURL` tests.

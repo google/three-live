@@ -918,6 +918,15 @@ private final class StudioHostRuntime: @unchecked Sendable {
       return nil
     }
 
+    reg.register("studio.onMeasureStart") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      if readStr(rawStore, "spatialMeasure", "none") == "tape" {
+        showToast(box, "Point 1 set — tap a second point to measure")
+      }
+      return nil
+    }
+
     reg.register("studio.onMeasureComplete") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
