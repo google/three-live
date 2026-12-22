@@ -20,13 +20,36 @@ export interface ResolveScreenSpaceAOOptions {
   presetQuality?: QualityPresetAoQuality;
 }
 
-/** Host attributes owned by the screen-space AO plugins. */
+/** Host attributes owned by the screen-space contact-shadow feature. */
+export const SCREEN_SPACE_CONTACT_SHADOW_ATTRIBUTES = [
+  'screen-space-contact-shadows',
+  'screen-space-contact-shadow-distance',
+  'screen-space-contact-shadow-intensity',
+] as const;
+
+/** Host attributes owned by the screen-space AO & contact-shadow plugin. */
 export const AMBIENT_OCCLUSION_ATTRIBUTES = [
   'ambient-occlusion',
   'ambient-occlusion-intensity',
   'ambient-occlusion-radius',
   'ambient-occlusion-quality',
+  ...SCREEN_SPACE_CONTACT_SHADOW_ATTRIBUTES,
 ] as const;
+
+/** Screen-space directional contact-shadow mode. */
+export type ScreenSpaceContactShadowsMode = 'off' | 'on' | 'auto';
+
+/** Resolved per-frame screen-space directional contact-shadow settings. */
+export interface ScreenSpaceContactShadowsConfig {
+  enabled: boolean;
+  mode: ScreenSpaceContactShadowsMode;
+  /** Maximum world-space raymarch length in meters (`0.05..2.0`, default `0.3`). */
+  distance: number;
+  /** Shadow darkening strength (`0..1`, default `0.55`). */
+  intensity: number;
+  /** Raymarch step count (`8` standard, `12` high). */
+  steps: number;
+}
 
 /** Resolved per-frame screen-space AO settings. */
 export interface ScreenSpaceAOConfig {
@@ -163,4 +186,127 @@ export function resolveScreenSpaceAOConfig(
     samples: quality === 'low' ? 8 : quality === 'medium' ? 12 : 16,
     denoiseSamples: quality === 'low' ? 8 : quality === 'medium' ? 12 : 16,
   };
+}
+
+/** Parses `screen-space-contact-shadows` (missing/unknown → `'off'`, bare → `'on'`). */
+export function parseScreenSpaceContactShadowsMode(
+  raw: string | null | undefined,
+): ScreenSpaceContactShadowsMode {
+  const v = String(raw ?? '').trim().toLowerCase();
+  if (v === 'on' || v === 'auto' || v === 'off') return v;
+  return raw != null && v === '' ? 'on' : 'off';
+}
+
+/**
+ * Resolves screen-space directional contact-shadow settings for `host`.
+ *
+ * - `on` (or bare attribute): enabled whenever `intensity > 0`.
+ * - `auto`: enabled on fine-pointer (desktop) devices unless the quality preset sets AO to `'off'`.
+ * - `off` / missing: disabled (zero cost).
+ */
+export function resolveScreenSpaceContactShadowsConfig(
+  host: AttributeHost | null | undefined,
+  opts: ResolveScreenSpaceAOOptions & {quality?: AmbientOcclusionQuality} = {},
+): ScreenSpaceContactShadowsConfig {
+  const get = (n: string) => host?.getAttribute?.(n) ?? null;
+  const mode = parseScreenSpaceContactShadowsMode(get('screen-space-contact-shadows'));
+  const lowPower = opts.lowPower ?? prefersLowPower();
+  const pq = opts.presetQuality ?? null;
+
+  const rawDist = get('screen-space-contact-shadow-distance')?.trim().toLowerCase();
+  const distNum = Number(rawDist?.replace(/m$/, ''));
+  const distance =
+    rawDist && Number.isFinite(distNum) && distNum > 0
+      ? Math.max(0.05, Math.min(2.0, distNum))
+      : 0.3;
+
+  const rawInt = get('screen-space-contact-shadow-intensity');
+  const intNum = rawInt != null && rawInt.trim() !== '' ? Number(rawInt) : NaN;
+  const intensity = Number.isFinite(intNum) ? Math.max(0, Math.min(1, intNum)) : 0.55;
+
+  const enabled =
+    intensity > 0 && (mode === 'on' || (mode === 'auto' && !lowPower && pq !== 'off'));
+  const steps = opts.quality === 'high' ? 12 : 8;
+
+  return {enabled, mode, distance, intensity, steps};
+}
+
+interface LightNodeLike {
+  visible?: boolean;
+  isDirectionalLight?: boolean;
+  castShadow?: boolean;
+  intensity?: number;
+  position?: {x: number; y: number; z: number};
+  matrixWorld?: {elements?: ArrayLike<number>};
+  target?: {position?: {x: number; y: number; z: number}; matrixWorld?: {elements?: ArrayLike<number>}};
+  children?: readonly LightNodeLike[];
+}
+
+function readWorldPos(
+  node: {position?: {x: number; y: number; z: number}; matrixWorld?: {elements?: ArrayLike<number>}} | undefined,
+): [number, number, number] {
+  const e = node?.matrixWorld?.elements;
+  if (e && e.length >= 15) {
+    const x = Number(e[12]);
+    const y = Number(e[13]);
+    const z = Number(e[14]);
+    if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) return [x, y, z];
+  }
+  const p = node?.position;
+  return [Number(p?.x) || 0, Number(p?.y) || 0, Number(p?.z) || 0];
+}
+
+/**
+ * Returns the unit view-space direction pointing **toward** the brightest visible
+ * shadow-casting `DirectionalLight` in `scene`, or `null` when none is active.
+ */
+export function resolvePrimaryDirectionalLightViewDir(
+  scene: unknown,
+  camera: unknown,
+  out: [number, number, number] = [0, 0, 0],
+): [number, number, number] | null {
+  let best: LightNodeLike | null = null;
+  let bestIntensity = 1e-3;
+  const visit = (node: LightNodeLike | null | undefined): void => {
+    if (!node || node.visible === false) return;
+    if (node.isDirectionalLight && node.castShadow) {
+      const inten = Number(node.intensity);
+      if (Number.isFinite(inten) && inten > bestIntensity) {
+        bestIntensity = inten;
+        best = node;
+      }
+    }
+    const ch = node.children;
+    if (ch) {
+      for (let i = 0; i < ch.length; i++) visit(ch[i]);
+    }
+  };
+  visit(scene as LightNodeLike | null | undefined);
+  if (!best) return null;
+  const chosen = best as LightNodeLike;
+  const [px, py, pz] = readWorldPos(chosen);
+  const [tx, ty, tz] = chosen.target ? readWorldPos(chosen.target) : [0, 0, 0];
+  let wx = px - tx;
+  let wy = py - ty;
+  let wz = pz - tz;
+  const wLen = Math.hypot(wx, wy, wz);
+  if (wLen < 1e-6) return null;
+  wx /= wLen;
+  wy /= wLen;
+  wz /= wLen;
+  const m = (camera as {matrixWorldInverse?: {elements?: ArrayLike<number>}} | null)?.matrixWorldInverse?.elements;
+  let vx = wx;
+  let vy = wy;
+  let vz = wz;
+  if (m && m.length >= 11) {
+    vx = Number(m[0]) * wx + Number(m[4]) * wy + Number(m[8]) * wz;
+    vy = Number(m[1]) * wx + Number(m[5]) * wy + Number(m[9]) * wz;
+    vz = Number(m[2]) * wx + Number(m[6]) * wy + Number(m[10]) * wz;
+  }
+  const vLen = Math.hypot(vx, vy, vz);
+  if (vLen < 1e-6) return null;
+  out[0] = vx / vLen;
+  out[1] = vy / vLen;
+  out[2] = vz / vLen;
+  return out;
 }

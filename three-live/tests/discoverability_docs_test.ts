@@ -125,6 +125,7 @@ for (const pluginAttr of [
   'solo-layer',
   'navigation',
   'ambient-occlusion',
+  'screen-space-contact-shadows',
   'section-axis',
   'explode',
   'spatial-measure',

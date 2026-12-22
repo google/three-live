@@ -1545,6 +1545,28 @@
       }
     },
     {
+      "id": "attr:screen-space-contact-shadows",
+      "category": "attribute",
+      "name": "<three-live screen-space-contact-shadows>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/screen_space_ao_test.ts",
+          "note": "WebGL and WebGPU depth-buffer raymarch toward the brightest shadow-casting directional light, reusing the GTAO depth prepass when active."
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/RenderQualityParityTests.swift",
+          "note": "XRScreenSpaceContactShadowsMode/Options normalized on XRLiveRealityKitSession; RealityKit has no custom depth-raymarch postpass so grounding relies on native shadows, GroundingShadowComponent (visionOS), and baked vertex AO."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-filament/src/test/java/com/google/threelive/filament/ThreeLiveFilamentTest.kt",
+          "note": "Maps to native Filament LightManager.ShadowOptions.screenSpaceContactShadows (with stepCount and maxShadowDistance) on shadow-casting directional lights."
+        }
+      }
+    },
+    {
       "id": "attr:section-plane",
       "category": "attribute",
       "name": "<three-live section-plane>",

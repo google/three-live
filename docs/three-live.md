@@ -106,6 +106,9 @@ bundles and entry points.
 | `ambient-occlusion-intensity` | `number` | `three-live`, `three-live-full`, `three-live-webgpu` | AO strength (`0.0`–`2.0`, default `1.0`). |
 | `ambient-occlusion-radius` | `number \| "auto"` | `three-live`, `three-live-full`, `three-live-webgpu` | World-space sampling radius in meters (`0.05`–`10`, e.g. `"0.3m"`), or `"auto"` (default: `clamp(0.08 * sceneRadius, 0.05, 0.5)`). Occluders must also lie within this depth range, which avoids halos behind foreground silhouettes. |
 | `ambient-occlusion-quality` | `"low" \| "medium" \| "high"` | `three-live`, `three-live-full`, `three-live-webgpu` | `"low"`: half-resolution, 8 samples; `"medium"` (default): full resolution, 12 samples; `"high"`: full resolution, 16 samples. Skipped in WebXR stereo. |
+| `screen-space-contact-shadows` | `"off" \| "on" \| "auto"` | `three-live`, `three-live-full`, `three-live-webgpu` | Short-range depth-buffer raymarched directional contact shadows toward the brightest visible shadow-casting `DirectionalLight` (8 steps, 12 when AO quality is `"high"`), reusing the GTAO depth prepass when both are active. `"on"` (or bare attribute) forces it on; `"auto"` enables on desktop unless the quality preset sets AO to `"off"`; `"off"` (default) skips it. On Android Filament maps to native `LightManager.ShadowOptions.screenSpaceContactShadows`. |
+| `screen-space-contact-shadow-distance` | `number` | `three-live`, `three-live-full`, `three-live-webgpu` | Maximum world-space raymarch distance in meters (`0.05`–`2.0`, default `0.3`, accepts `"0.3m"`). Maps to Filament `ShadowOptions.maxShadowDistance`. |
+| `screen-space-contact-shadow-intensity` | `number` | `three-live`, `three-live-full`, `three-live-webgpu` | Contact-shadow darkening strength (`0.0`–`1.0`, default `0.55`). Setting `0` disables the pass. |
 | `tone-mapping` | `string` | `three-live-viewer`+ | Tone mapping mode: `"neutral"` (default, Khronos PBR Neutral), `"aces"` (ACES Filmic), `"agx"` (AgX Filmic), `"reinhard"`, or `"none"`. |
 | `variant-name` | `string` | `three-live-studio` | Active `KHR_materials_variants` product material variant name (e.g. `"Midnight Black"`). Also readable/writable via `viewer.variantName` and `viewer.availableVariants`. |
 | `bloom` | `boolean \| string` | `three-live-studio` | Enables HDR emissive bloom (`bloom`, `bloom="1.4"`, or `bloom="strength:1.2 threshold:0.75 radius:0.5"`). |
@@ -126,7 +129,7 @@ bundles and entry points.
 
 ### Complete `<three-live>` Attribute & Opt-In Plugin Index
 
-Extracted directly from `ThreeLiveElement.observedAttributes` (**93 core attributes**), plugin attribute observers (**46 plugin attributes**), and [`docs/parity.json`](parity.json).
+Extracted directly from `ThreeLiveElement.observedAttributes` (**93 core attributes**), plugin attribute observers (**49 plugin attributes**), and [`docs/parity.json`](parity.json).
 
 #### Opt-In Plugins & Sidecar Bundles
 
@@ -259,6 +262,9 @@ Cross-platform columns (`✓` / `—`) reflect [`docs/parity.json`](parity.json)
 | `ambient-occlusion-intensity` | `three-live (also three-live-full, three-live-webgpu)` (`three-live.min.js`) | ✓ | ✓ | ✓ |
 | `ambient-occlusion-radius` | `three-live (also three-live-full, three-live-webgpu)` (`three-live.min.js`) | ✓ | ✓ | ✓ |
 | `ambient-occlusion-quality` | `three-live (also three-live-full, three-live-webgpu)` (`three-live.min.js`) | ✓ | ✓ | ✓ |
+| `screen-space-contact-shadows` | `three-live (also three-live-full, three-live-webgpu)` (`three-live.min.js`) | ✓ | ✓ | ✓ |
+| `screen-space-contact-shadow-distance` | `three-live (also three-live-full, three-live-webgpu)` (`three-live.min.js`) | ✓ | — | — |
+| `screen-space-contact-shadow-intensity` | `three-live (also three-live-full, three-live-webgpu)` (`three-live.min.js`) | ✓ | — | — |
 | `navigation` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | — | — |
 | `eye-height` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | — | — |
 | `crouch-height` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | — | — |

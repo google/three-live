@@ -321,6 +321,49 @@ class ThreeLiveFilamentTest {
     assertEquals("high", ThreeLiveFilamentRenderer.normalizeAmbientOcclusionQuality(" high "))
     assertEquals("medium", ThreeLiveFilamentRenderer.normalizeAmbientOcclusionQuality("bogus"))
 
+    assertEquals("off", ThreeLiveFilamentRenderer.normalizeScreenSpaceContactShadowsMode(null))
+    assertEquals("on", ThreeLiveFilamentRenderer.normalizeScreenSpaceContactShadowsMode(""))
+    assertEquals("on", ThreeLiveFilamentRenderer.normalizeScreenSpaceContactShadowsMode(" ON "))
+    assertEquals("auto", ThreeLiveFilamentRenderer.normalizeScreenSpaceContactShadowsMode("auto"))
+    assertEquals("off", ThreeLiveFilamentRenderer.normalizeScreenSpaceContactShadowsMode("bogus"))
+
+    val csOff =
+      ThreeLiveFilamentRenderer.buildLightShadowOptions(
+        mapSize = 2048,
+        constantBias = 0.001f,
+        normalBias = 0.5f,
+        lightSize = 0.15f,
+      )
+    assertFalse(csOff.screenSpaceContactShadows)
+
+    val csOn =
+      ThreeLiveFilamentRenderer.buildLightShadowOptions(
+        mapSize = 4096,
+        constantBias = 0.001f,
+        normalBias = 0.5f,
+        lightSize = 0.15f,
+        screenSpaceContactShadows = true,
+        contactShadowDistance = 0.45f,
+        contactShadowSteps = 12,
+      )
+    assertTrue(csOn.screenSpaceContactShadows)
+    assertEquals(2048, csOn.mapSize)
+    assertEquals(0.45f, csOn.maxShadowDistance, 1e-6f)
+    assertEquals(12, csOn.stepCount)
+
+    val csClamped =
+      ThreeLiveFilamentRenderer.buildLightShadowOptions(
+        mapSize = 1024,
+        constantBias = 0.001f,
+        normalBias = 0.5f,
+        lightSize = 0.15f,
+        screenSpaceContactShadows = true,
+        contactShadowDistance = 99f,
+        contactShadowSteps = 1,
+      )
+    assertEquals(2.0f, csClamped.maxShadowDistance, 1e-6f)
+    assertEquals(4, csClamped.stepCount)
+
     // lightSize -> Filament shadowBulbRadius (meters), matching USDZ inputs:radius = lightSize * 0.5.
     assertEquals(0.075f, ThreeLiveFilamentRenderer.shadowBulbRadiusFor(0.15f), 1e-6f)
     assertEquals(0.225f, ThreeLiveFilamentRenderer.shadowBulbRadiusFor(0.45f), 1e-6f)

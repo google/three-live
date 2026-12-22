@@ -246,6 +246,54 @@ public struct XRAmbientOcclusionOptions: Sendable, Equatable {
   }
 }
 
+/// Host screen-space directional contact-shadow mode (`"off"`, `"on"`, or `"auto"`).
+///
+/// RealityKit and AR Quick Look do not expose a custom depth-raymarch post-process pass, so on
+/// Apple platforms micro-contact grounding relies on RealityKit's native directional shadows
+/// (plus `GroundingShadowComponent` on visionOS and Rust-baked vertex AO when enabled).
+public enum XRScreenSpaceContactShadowsMode: String, Sendable, Equatable {
+  case off
+  case on
+  case auto
+
+  public init(parsing raw: String?) {
+    guard let raw else {
+      self = .off
+      return
+    }
+    switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "", "on": self = .on
+    case "auto": self = .auto
+    default: self = .off
+    }
+  }
+}
+
+/// Normalized configuration matching `<three-live screen-space-contact-shadows*>` attributes.
+public struct XRScreenSpaceContactShadowsOptions: Sendable, Equatable {
+  public var mode: XRScreenSpaceContactShadowsMode
+  /// Maximum world-space raymarch distance in meters (`0.05...2.0`, default `0.3`).
+  public var distance: Float
+  /// Darkening strength (`0...1`, default `0.55`).
+  public var intensity: Float
+
+  public init(
+    mode: XRScreenSpaceContactShadowsMode = .off,
+    distance: Float = 0.3,
+    intensity: Float = 0.55
+  ) {
+    self.mode = mode
+    self.distance = (distance.isFinite && distance > 0) ? min(2.0, max(0.05, distance)) : 0.3
+    self.intensity = intensity.isFinite ? min(1.0, max(0.0, intensity)) : 0.55
+  }
+
+  public var isEnabled: Bool {
+    mode != .off && intensity > 0
+  }
+
+  public static let off = XRScreenSpaceContactShadowsOptions(mode: .off)
+}
+
 /// Named camera bookmark parsed from glTF `scenes[i].extras.bookmarks`,
 /// `asset.extras.bookmarks`, or node-level `extras.bookmark` markers
 /// (cross-platform parity with `WalkthroughBookmark` in `three-live/src/plugins/walkthrough.ts`).

@@ -193,6 +193,10 @@
     #endif
     /// Active ambient occlusion mode (`"off"`, `"gtao"`, `"bake"`, or `"auto"`).
     public var ambientOcclusionMode: XRAmbientOcclusionMode = .off
+    /// Active screen-space contact-shadow configuration (`"off"`, `"on"`, or `"auto"`).
+    /// RealityKit has no custom depth-raymarch postpass; recorded here for API parity while
+    /// relying on RealityKit native shadows (and `GroundingShadowComponent` on visionOS).
+    public var screenSpaceContactShadows: XRScreenSpaceContactShadowsOptions = .off
 
     /// Last camera position used for nearest-N local shadow light selection.
     private var lastLocalShadowCameraPosition: SIMD3<Float> = .zero

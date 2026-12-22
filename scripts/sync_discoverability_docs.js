@@ -135,6 +135,14 @@ const PLUGIN_ATTR_SOURCES = [
     notes: 'Real-time screen-space GTAO / baked vertex AO (`ambient-occlusion` = `off|gtao|auto|bake`).',
   },
   {
+    bundle: 'three-live.min.js',
+    importPath: 'three-live (also three-live-full, three-live-webgpu)',
+    file: 'three-live/src/ao-config.ts',
+    kind: 'const-array',
+    symbol: 'SCREEN_SPACE_CONTACT_SHADOW_ATTRIBUTES',
+    notes: 'Screen-space directional contact shadows (`off|on|auto`), reusing the GTAO depth prepass when active.',
+  },
+  {
     bundle: 'three-live-walkthrough.min.js',
     importPath: 'three-live/walkthrough',
     file: 'three-live/src/plugins/walkthrough.ts',

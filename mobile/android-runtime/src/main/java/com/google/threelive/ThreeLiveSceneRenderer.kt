@@ -92,6 +92,18 @@ interface ThreeLiveSceneRenderer {
     quality: String = "",
   ) {}
 
+  /**
+   * Configures screen-space directional contact shadows (`"off"`, `"on"`, or `"auto"`, matching the
+   * web `screen-space-contact-shadows` attribute). [distance] is the maximum world-space raymarch
+   * distance in meters (`0.05..2.0`, default `0.3`); [intensity] is in `0..1` (default `0.55`).
+   * Renderers without screen-space contact shadows ignore it.
+   */
+  fun setScreenSpaceContactShadows(
+    mode: String,
+    distance: Float = 0.3f,
+    intensity: Float = 0.55f,
+  ) {}
+
   /** Sets a node's local transform (translation xyz, rotation quaternion xyzw, scale xyz). */
   fun setNodeTransform(
     nodeIndex: Int,

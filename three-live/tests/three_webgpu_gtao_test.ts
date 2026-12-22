@@ -306,4 +306,143 @@ console.log('=== Testing WebGPU screen-space AO graph ===');
   webgpuScreenSpaceAO.dispose?.(viewer);
 }
 
+// 7. Screen-space contact shadows reuse scenePass depth and lazily allocate csQuad
+{
+  const scene = new THREE.Scene();
+  const sun = new THREE.DirectionalLight(0xffffff, 2.5);
+  sun.castShadow = true;
+  sun.position.set(3, 4, 0);
+  sun.updateMatrixWorld(true);
+  sun.target.updateMatrixWorld(true);
+  scene.add(sun, sun.target);
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 100);
+  camera.updateMatrixWorld(true);
+
+  const probe = createWebGPUAOState(scene, camera);
+  const passProto = Object.getPrototypeOf(probe.scenePass);
+  const origProtoUpdateBefore = passProto.updateBefore;
+  probe.denoisePass?.dispose?.();
+  probe.denoiseNode?.dispose?.();
+  probe.aoNode?.dispose?.();
+  probe.scenePass?.dispose?.();
+  probe.material.dispose();
+
+  const renderedMats: unknown[] = [];
+  let depthRuns = 0;
+  passProto.updateBefore = () => {
+    depthRuns++;
+  };
+  const csViewer = {
+    container: {
+      getAttribute: (n: string) =>
+        n === 'screen-space-contact-shadows'
+          ? 'on'
+          : n === 'screen-space-contact-shadow-distance'
+            ? '0.4m'
+            : n === 'screen-space-contact-shadow-intensity'
+              ? '0.6'
+              : null,
+    },
+    bounds: {radius: 5},
+  };
+  const fakeRenderer = {
+    isWebGPURenderer: true,
+    autoClear: true,
+    getDrawingBufferSize(out: THREE.Vector2) {
+      return out.set(1280, 720);
+    },
+    render(mesh: {material?: unknown}) {
+      renderedMats.push(mesh?.material);
+      const st = getWebGPUAOState(csViewer);
+      if (st) st.scenePass.updateBefore({renderId: renderedMats.length});
+    },
+  };
+  try {
+    // Contact-shadows-only skips GTAO quad and builds lazy csQuad.
+    const ranOnly = webgpuScreenSpaceAO.render({
+      viewer: csViewer,
+      renderer: fakeRenderer,
+      scene,
+      camera,
+      width: 1280,
+      height: 720,
+    });
+    const stCs = getWebGPUAOState(csViewer)!;
+    check(
+      ranOnly &&
+        Boolean(stCs?.csQuad) &&
+        renderedMats.length === 1 &&
+        renderedMats[0] === stCs.csMaterial &&
+        depthRuns === 1,
+      'WebGPU contact-shadows-only renders csQuad once without running GTAO quad',
+    );
+    check(
+      Math.abs(stCs.csParams.value.x - 0.4) < 1e-6 &&
+        Math.abs(stCs.csParams.value.y - 0.6) < 1e-6 &&
+        stCs.csParams.value.z === 8 &&
+        Math.abs(stCs.csLightDir.value.x - 0.6) < 1e-6 &&
+        Math.abs(stCs.csLightDir.value.y - 0.8) < 1e-6 &&
+        Math.abs(stCs.csDepthTexel.value.x - 1 / 1280) < 1e-9 &&
+        Math.abs(stCs.csDepthTexel.value.y - 1 / 720) < 1e-9,
+      'WebGPU contact-shadow uniforms receive distance, intensity, steps, view-space lightDir, and depth texel size',
+    );
+
+    // Combined GTAO + contact shadows at default medium (0.5x halfRes) updates csDepthTexel to 1/640 x 1/360.
+    csViewer.container = {
+      getAttribute: (n: string) =>
+        n === 'ambient-occlusion'
+          ? 'gtao'
+          : n === 'screen-space-contact-shadows'
+            ? 'on'
+            : null,
+    };
+    webgpuScreenSpaceAO.render({
+      viewer: csViewer,
+      renderer: fakeRenderer,
+      scene,
+      camera,
+      width: 1280,
+      height: 720,
+    });
+    check(
+      Math.abs(stCs.csDepthTexel.value.x - 1 / 640) < 1e-9 &&
+        Math.abs(stCs.csDepthTexel.value.y - 1 / 360) < 1e-9,
+      'WebGPU GTAO medium (halfRes) passes 0.5x depth texel step to contact-shadow normal reconstruction',
+    );
+
+    // Combined GTAO + contact shadows renders both quads while deduplicating scenePass to 1x.
+    renderedMats.length = 0;
+    depthRuns = 0;
+    csViewer.container = {
+      getAttribute: (n: string) =>
+        n === 'ambient-occlusion'
+          ? 'gtao'
+          : n === 'screen-space-contact-shadows'
+            ? 'on'
+            : n === 'ambient-occlusion-quality'
+              ? 'high'
+              : null,
+    };
+    webgpuScreenSpaceAO.render({
+      viewer: csViewer,
+      renderer: fakeRenderer,
+      scene,
+      camera,
+      width: 1280,
+      height: 720,
+    });
+    check(
+      renderedMats.length === 2 &&
+        renderedMats[0] === stCs.material &&
+        renderedMats[1] === stCs.csMaterial &&
+        depthRuns === 1 &&
+        stCs.csParams.value.z === 12,
+      'WebGPU GTAO + contact shadows share one deduplicated depth prepass and use 12 steps on high quality',
+    );
+    webgpuScreenSpaceAO.dispose?.(csViewer);
+  } finally {
+    passProto.updateBefore = origProtoUpdateBefore;
+  }
+}
+
 console.log(`\n🏆 three_webgpu_gtao_test: ${passed} assertions passed.`);

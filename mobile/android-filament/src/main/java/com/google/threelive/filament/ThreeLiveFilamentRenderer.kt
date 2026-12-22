@@ -128,6 +128,11 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private var aoRadius: Float = 0.3f
   private var aoQuality: String = "medium"
   private var hasExplicitAoQuality: Boolean = false
+  /** Active screen-space contact-shadow mode (`"off"`, `"on"`, or `"auto"`). */
+  var contactShadowsMode: String = "off"
+    private set
+  private var contactShadowDistance: Float = 0.3f
+  private var contactShadowIntensity: Float = 0.55f
   private var hasExplicitBloom: Boolean = false
   private var maxDprOverride: Float? = null
   private var textureAnisotropyOverride: Int? = null
@@ -649,6 +654,27 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     hasExplicitAoQuality = qNorm == "low" || qNorm == "medium" || qNorm == "high"
     aoQuality = if (hasExplicitAoQuality) qNorm else "medium"
     applyAmbientOcclusionOptions()
+    if (contactShadowsMode != "off") {
+      applyShadowLightState()
+    }
+  }
+
+  /**
+   * Configures Filament's native screen-space directional contact shadows (`"off"`, `"on"`, or
+   * `"auto"`). Applied to shadow-casting directional lights via `LightManager.ShadowOptions`.
+   */
+  override fun setScreenSpaceContactShadows(
+    mode: String,
+    distance: Float,
+    intensity: Float,
+  ) {
+    if (disposed) return
+    contactShadowsMode = normalizeScreenSpaceContactShadowsMode(mode)
+    contactShadowDistance =
+      (if (distance.isFinite()) distance else 0.3f).coerceIn(0.05f, 2.0f)
+    contactShadowIntensity =
+      (if (intensity.isFinite()) intensity else 0.55f).coerceIn(0f, 1f)
+    applyShadowLightState()
   }
 
   /** Clears any explicit AO quality override so the active [qualityPreset] controls it. */
@@ -658,18 +684,34 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     if (!disposed && ambientOcclusionMode != "off") {
       applyAmbientOcclusionOptions()
     }
+    if (!disposed && contactShadowsMode != "off") {
+      applyShadowLightState()
+    }
+  }
+
+  private fun effectiveAoQuality(): String {
+    val presetAo = RenderScalePolicy.resolveQualityPresetConfig(qualityPreset).aoQuality
+    return if (hasExplicitAoQuality) {
+      aoQuality
+    } else if (presetAo != null && presetAo != com.google.threelive.QualityPresetAoQuality.OFF) {
+      presetAo.wireName
+    } else {
+      aoQuality
+    }
+  }
+
+  private fun isContactShadowsActive(): Boolean {
+    if (contactShadowsMode != "on" && contactShadowsMode != "auto") return false
+    if (contactShadowIntensity <= 0f) return false
+    if (adaptiveQualityState.aoMode == com.google.threelive.AdaptiveAoMode.SKIP) return false
+    if (contactShadowsMode == "on") return true
+    val presetAo = RenderScalePolicy.resolveQualityPresetConfig(qualityPreset).aoQuality
+    return hasExplicitAoQuality || presetAo != com.google.threelive.QualityPresetAoQuality.OFF
   }
 
   private fun applyAmbientOcclusionOptions() {
     val presetAo = RenderScalePolicy.resolveQualityPresetConfig(qualityPreset).aoQuality
-    val effQuality =
-      if (hasExplicitAoQuality) {
-        aoQuality
-      } else if (presetAo != null && presetAo != com.google.threelive.QualityPresetAoQuality.OFF) {
-        presetAo.wireName
-      } else {
-        aoQuality
-      }
+    val effQuality = effectiveAoQuality()
     val opts = buildAmbientOcclusionOptions(ambientOcclusionMode, aoIntensity, aoRadius, effQuality)
     if (!hasExplicitAoQuality && presetAo == com.google.threelive.QualityPresetAoQuality.OFF) {
       opts.enabled = false
@@ -749,7 +791,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       applyAmbientOcclusionOptions()
     }
     applyFilamentBloom(effectiveBloom())
-    if (shadowsChanged) {
+    if (shadowsChanged || contactShadowsMode != "off") {
       lastLocalShadowCamPos = null
       applyShadowLightState()
     }
@@ -766,8 +808,15 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     if (kotlin.math.abs(state.dprScale - prev.dprScale) > 1e-4) {
       applyDynamicResolutionOptions()
     }
-    if (state.aoMode != prev.aoMode && ambientOcclusionMode != "off") {
-      applyAmbientOcclusionOptions()
+    if (state.aoMode != prev.aoMode) {
+      if (ambientOcclusionMode != "off") {
+        applyAmbientOcclusionOptions()
+      }
+      val prevSkip = prev.aoMode == com.google.threelive.AdaptiveAoMode.SKIP
+      val nextSkip = state.aoMode == com.google.threelive.AdaptiveAoMode.SKIP
+      if (contactShadowsMode != "off" && prevSkip != nextSkip) {
+        applyShadowLightState()
+      }
     }
     if (state.skipBloom != prev.skipBloom) {
       applyFilamentBloom(effectiveBloom())
@@ -2103,14 +2152,19 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     constantBias: Float,
     normalBias: Float,
     lightSize: Float,
+    isDirectional: Boolean = false,
   ) {
+    val csOn = isDirectional && isContactShadowsActive()
     val opts =
-      LightManager.ShadowOptions().apply {
-        this.mapSize = mapSize.coerceIn(256, 2048)
-        this.constantBias = kotlin.math.abs(constantBias).coerceIn(0.0001f, 0.05f)
-        this.normalBias = normalBias.coerceIn(0f, 2f)
-        this.shadowBulbRadius = shadowBulbRadiusFor(lightSize)
-      }
+      buildLightShadowOptions(
+        mapSize = mapSize,
+        constantBias = constantBias,
+        normalBias = normalBias,
+        lightSize = lightSize,
+        screenSpaceContactShadows = csOn,
+        contactShadowDistance = contactShadowDistance,
+        contactShadowSteps = if (effectiveAoQuality() == "high") 12 else 8,
+      )
     runCatching {
       lm.javaClass
         .getMethod(
@@ -2291,6 +2345,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
           constantBias = 0.001f,
           normalBias = sunNormalBiasTexels,
           lightSize = 0.15f,
+          isDirectional = true,
         )
       }
     }
@@ -2388,6 +2443,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
           constantBias = sh.bias,
           normalBias = normalBiasTexels,
           lightSize = sh.lightSize,
+          isDirectional = pl.type == "directional",
         )
       }
     }
@@ -3643,6 +3699,40 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     private val SHADOW_MAPS_MODES = setOf("auto", "pcf", "pcss", "off")
     private val AMBIENT_OCCLUSION_MODES = setOf("off", "gtao", "bake", "auto")
     private val AMBIENT_OCCLUSION_QUALITIES = setOf("low", "medium", "high")
+    private val SCREEN_SPACE_CONTACT_SHADOW_MODES = setOf("off", "on", "auto")
+
+    /** Lowercases and trims [mode]; unknown values fall back to `"off"` (matches web). */
+    internal fun normalizeScreenSpaceContactShadowsMode(mode: String?): String {
+      if (mode == null) return "off"
+      val m = mode.trim().lowercase()
+      if (m.isEmpty()) return "on"
+      return if (m in SCREEN_SPACE_CONTACT_SHADOW_MODES) m else "off"
+    }
+
+    /** Builds Filament `LightManager.ShadowOptions`, including optional screen-space contact shadows. */
+    @JvmStatic
+    fun buildLightShadowOptions(
+      mapSize: Int,
+      constantBias: Float,
+      normalBias: Float,
+      lightSize: Float,
+      screenSpaceContactShadows: Boolean = false,
+      contactShadowDistance: Float = 0.3f,
+      contactShadowSteps: Int = 8,
+    ): LightManager.ShadowOptions =
+      LightManager.ShadowOptions().apply {
+        this.mapSize = mapSize.coerceIn(256, 2048)
+        this.constantBias = kotlin.math.abs(constantBias).coerceIn(0.0001f, 0.05f)
+        this.normalBias = normalBias.coerceIn(0f, 2f)
+        this.shadowBulbRadius = shadowBulbRadiusFor(lightSize)
+        this.screenSpaceContactShadows = screenSpaceContactShadows
+        if (screenSpaceContactShadows) {
+          this.maxShadowDistance =
+            (if (contactShadowDistance.isFinite()) contactShadowDistance else 0.3f)
+              .coerceIn(0.05f, 2.0f)
+          this.stepCount = contactShadowSteps.coerceIn(4, 16)
+        }
+      }
 
     /** Lowercases and trims [mode]; unknown values fall back to `"auto"` (matches web). */
     internal fun normalizeShadowMapsMode(mode: String): String {
