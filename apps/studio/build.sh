@@ -288,6 +288,14 @@ if [ -f "$OUT_DIR/index.html" ]; then
   if ! grep -q "'wasm-unsafe-eval'" "$OUT_DIR/index.html"; then
     echo "Warning: '$OUT_DIR/index.html' is missing 'wasm-unsafe-eval' in CSP. Rebuild aether_bundler from the pinned AetherUX revision ($PINNED_REV)." >&2
   fi
+  if ! grep -qE '@media[[:space:]]*\(min-width:[[:space:]]*640px\)[[:space:]]+and[[:space:]]+\(min-height:[[:space:]]*560px\)[[:space:]]*\{' "$OUT_DIR/index.html"; then
+    echo "Error: '$OUT_DIR/index.html' is missing joined '@media (min-width:640px) and (min-height:560px)' Photo Preview rule." >&2
+    exit 1
+  fi
+  if grep -qE '@media[[:space:]]*\(max-height:[[:space:]]*559px\)' "$OUT_DIR/index.html"; then
+    echo "Error: '$OUT_DIR/index.html' contains overlapping '@media (max-height:559px)' rule whose base-matching resets are dropped by Web atomic CSS." >&2
+    exit 1
+  fi
 fi
 
 if [ "$PLATFORM" = "android" ] || [ "$PLATFORM" = "ios" ]; then

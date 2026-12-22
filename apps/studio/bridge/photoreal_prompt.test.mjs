@@ -377,8 +377,47 @@ test('global.css defines native-safe .studio-split-slider opacity >= 0.01 for An
   assert.match(webCss, /\.studio-split-slider[\s\S]*?opacity:\s*0\s*;/);
   assert.match(globalCss, /\.studio-photo-overlay\s*\{[\s\S]*?position:\s*fixed/);
   assert.match(globalCss, /\.studio-photo-panel\s*\{[\s\S]*?width:\s*100%/);
-  assert.match(globalCss, /@media\s*\(min-width:\s*640px\)/);
-  assert.match(globalCss, /@media\s*\(max-height:\s*559px\)/);
+  const globalCssNoComments = globalCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  // Desktop lightbox must use nested @media (so AetherUX joins with ' and ' without
+  // AE1055) rather than an overlapping max-height reset block (whose base-matching
+  // resets are dropped by AetherUX Web atomic CSS emit_media).
+  assert.match(globalCssNoComments, /@media\s*\(min-width:\s*640px\)\s*\{\s*@media\s*\(min-height:\s*560px\)\s*\{/);
+  assert.doesNotMatch(
+    globalCssNoComments,
+    /@media\s*\(min-width:\s*640px\)\s*and\s*\(min-height:\s*560px\)/,
+    'global.css must nest @media (min-height: 560px) inside @media (min-width: 640px) rather than using a top-level compound query',
+  );
+  assert.doesNotMatch(
+    globalCssNoComments,
+    /@media\s*\(max-height:\s*559px\)/,
+    'global.css must not emit an overlapping @media (max-height: 559px) block (Web atomic CSS drops base-matching resets)',
+  );
+});
+
+test('compiled dist/index.html emits joined desktop @media query without overlapping max-height reset', (t) => {
+  const studioRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const distIndex = process.env.STUDIO_DIST_INDEX || path.join(studioRoot, 'dist', 'index.html');
+  if (!process.env.STUDIO_DIST_INDEX && !fs.existsSync(distIndex)) {
+    t.skip(`${distIndex} is not built (also verified unconditionally by apps/studio/build.sh)`);
+    return;
+  }
+  const html = fs.readFileSync(distIndex, 'utf8');
+  assert.match(
+    html,
+    /@media\s*\(min-width:\s*640px\)\s+and\s+\(min-height:\s*560px\)\s*\{/,
+    'compiled dist/index.html must emit joined @media (min-width:640px) and (min-height:560px)',
+  );
+  assert.doesNotMatch(
+    html,
+    /@media\s*\(max-height:\s*559px\)/,
+    'compiled dist/index.html must not emit @media (max-height:559px)',
+  );
+  assert.doesNotMatch(
+    html,
+    /@media\s*\(min-width:\s*640px\)\s*\{/,
+    'compiled dist/index.html must not emit an unguarded @media (min-width:640px) block that activates on landscape phones',
+  );
+  assert.doesNotMatch(html, /\)and\s*\(/, 'compiled dist/index.html must not contain malformed ")and (" media query');
 });
 
 test('Photo Preview UX omits prompt-copy/context clutter and maintains Web, Android, and iOS parity', () => {

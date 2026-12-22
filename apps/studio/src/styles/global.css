@@ -241,76 +241,49 @@
   display: none;
 }
 
+/* Desktop glass lightbox only when viewport is both >=640px wide and >=560px tall.
+   Nest @media (min-height) instead of a top-level compound query (AetherUX's
+   canonical_media_query strips the space before 'and' on top-level queries,
+   whereas nested blocks join with ' and ' cleanly across Web/Android/iOS without
+   AE1055) and avoid an overlapping @media (max-height: 559px) reset block
+   (AetherUX Web atomic CSS diffs each @media block only against base styles,
+   dropping resets that match base). */
 @media (min-width: 640px) {
-  .studio-photo-overlay {
-    align-items: center;
-    padding: 24px;
-  }
+  @media (min-height: 560px) {
+    .studio-photo-overlay {
+      align-items: center;
+      padding: 24px;
+    }
 
-  .studio-photo-scrim {
-    display: block;
-  }
+    .studio-photo-scrim {
+      display: block;
+    }
 
-  .studio-photo-panel {
-    width: auto;
-    height: auto;
-    min-width: 460px;
-    max-width: 92vw;
-    max-height: 92vh;
-    border-radius: 16px;
-    background: rgba(16, 20, 29, 0.88);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
-    border: 1px solid rgba(255, 255, 255, 0.13);
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
-    padding: 14px 16px;
-    gap: 10px;
-  }
+    .studio-photo-panel {
+      width: auto;
+      height: auto;
+      min-width: 460px;
+      max-width: 92vw;
+      max-height: 92vh;
+      border-radius: 16px;
+      background: rgba(16, 20, 29, 0.88);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid rgba(255, 255, 255, 0.13);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+      padding: 14px 16px;
+      gap: 10px;
+    }
 
-  .studio-photo-stage {
-    flex: 0 1 auto;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 12px;
-    padding: 6px;
-  }
+    .studio-photo-stage {
+      flex: 0 1 auto;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 12px;
+      padding: 6px;
+    }
 
-  .studio-photo-desktop-meta {
-    display: inline;
-  }
-}
-
-@media (max-height: 559px) {
-  .studio-photo-overlay {
-    align-items: stretch;
-    padding: 0;
-  }
-
-  .studio-photo-scrim {
-    display: none;
-  }
-
-  .studio-photo-panel {
-    width: 100%;
-    height: 100%;
-    min-width: 0;
-    max-width: 100%;
-    max-height: 100%;
-    border-radius: 0;
-    background: #090c12;
-    border: none;
-    box-shadow: none;
-    padding: 10px 12px 14px;
-    gap: 8px;
-  }
-
-  .studio-photo-stage {
-    flex: 1;
-    border: none;
-    border-radius: 8px;
-    padding: 0;
-  }
-
-  .studio-photo-desktop-meta {
-    display: none;
+    .studio-photo-desktop-meta {
+      display: inline;
+    }
   }
 }
