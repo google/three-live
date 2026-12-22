@@ -248,13 +248,8 @@
         color: XRPlatformColor(
           red: CGFloat(rgb.x), green: CGFloat(rgb.y), blue: CGFloat(rgb.z), alpha: 1))
       // Front-face culling is what turns the shell into a rim; without it the shell would hide
-      // the model, so older systems fall back to a hover highlight.
-      guard cullFrontFaces(&material) else {
-        #if os(visionOS)
-          entity.components.set(HoverEffectComponent())
-        #endif
-        return
-      }
+      // the model, so older systems draw a clean 12-edge bounding-box wireframe outline.
+      let canCullFront = cullFrontFaces(&material)
       let offset = XRLivePostProcessing.outlineShellOffset(thicknessPixels: outline.thickness)
       var targets: [(Entity, MeshResource)] = []
       func collect(_ e: Entity) {
@@ -263,16 +258,60 @@
         for child in e.children { collect(child) }
       }
       collect(entity)
-      for (owner, mesh) in targets {
-        let bounds = mesh.bounds
-        let radius = max(1e-3, simd_length(bounds.extents) / 2)
-        let s = 1 + offset / radius
-        let shell = ModelEntity(mesh: mesh, materials: [material])
-        shell.name = outlineShellName
-        shell.scale = SIMD3<Float>(repeating: s)
-        // Scale about the mesh's bounds center so off-center meshes stay aligned.
-        shell.position = bounds.center * (1 - s)
-        owner.addChild(shell)
+      if canCullFront {
+        for (owner, mesh) in targets {
+          let bounds = mesh.bounds
+          let radius = max(1e-3, simd_length(bounds.extents) / 2)
+          let s = 1 + offset / radius
+          let shell = ModelEntity(mesh: mesh, materials: [material])
+          shell.name = outlineShellName
+          shell.scale = SIMD3<Float>(repeating: s)
+          // Scale about the mesh's bounds center so off-center meshes stay aligned.
+          shell.position = bounds.center * (1 - s)
+          owner.addChild(shell)
+        }
+      } else {
+        #if os(visionOS)
+          entity.components.set(HoverEffectComponent())
+        #endif
+        for (owner, mesh) in targets {
+          let b = mesh.bounds
+          let ext = b.extents
+          let diag = simd_length(ext)
+          guard diag.isFinite, diag > 1e-5 else { continue }
+          let bar = max(0.003, min(0.05, diag * 0.012 * max(0.5, outline.thickness / 3.0)))
+          let holder = Entity()
+          holder.name = outlineShellName
+          let c = b.center
+          let hx = ext.x * 0.5
+          let hy = ext.y * 0.5
+          let hz = ext.z * 0.5
+          let xMesh = MeshResource.generateBox(size: SIMD3<Float>(ext.x + bar, bar, bar))
+          let yMesh = MeshResource.generateBox(size: SIMD3<Float>(bar, ext.y + bar, bar))
+          let zMesh = MeshResource.generateBox(size: SIMD3<Float>(bar, bar, ext.z + bar))
+          for sy in [-1 as Float, 1] {
+            for sz in [-1 as Float, 1] {
+              let e = ModelEntity(mesh: xMesh, materials: [material])
+              e.position = SIMD3<Float>(c.x, c.y + sy * hy, c.z + sz * hz)
+              holder.addChild(e)
+            }
+          }
+          for sx in [-1 as Float, 1] {
+            for sz in [-1 as Float, 1] {
+              let e = ModelEntity(mesh: yMesh, materials: [material])
+              e.position = SIMD3<Float>(c.x + sx * hx, c.y, c.z + sz * hz)
+              holder.addChild(e)
+            }
+          }
+          for sx in [-1 as Float, 1] {
+            for sy in [-1 as Float, 1] {
+              let e = ModelEntity(mesh: zMesh, materials: [material])
+              e.position = SIMD3<Float>(c.x + sx * hx, c.y + sy * hy, c.z)
+              holder.addChild(e)
+            }
+          }
+          owner.addChild(holder)
+        }
       }
     }
 

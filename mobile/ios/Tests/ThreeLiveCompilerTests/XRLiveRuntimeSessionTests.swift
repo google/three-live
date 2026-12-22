@@ -3615,6 +3615,77 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
       features.dispose()
     }
   #endif
+
+  func testSelectionAndOutlineResolverCrossPlatformParity() throws {
+    // 1. outline="none" suppresses everything including per-node trait outlines.
+    XCTAssertNil(
+      XRLiveOutlineResolver.resolveNodeOutline(
+        nodeName: "Box",
+        traitOutline: XRLiveOutline(enabled: true, color: "#ff0000"),
+        isSelected: true,
+        anySelected: true,
+        outlineSpec: "none",
+        outlineSelected: true,
+        outlineColor: "#38bdf8"))
+
+    // 2. selected-meshes + outline-selected + outline-color outlines selected nodes only.
+    let selOut = try XCTUnwrap(
+      XRLiveOutlineResolver.resolveNodeOutline(
+        nodeName: "Box",
+        traitOutline: nil,
+        isSelected: true,
+        anySelected: true,
+        outlineSpec: "",
+        outlineSelected: true,
+        outlineColor: "#ff8800"))
+    XCTAssertEqual(selOut.color, "#ff8800")
+    XCTAssertEqual(selOut.thickness, 3.0, accuracy: 1e-4)
+    XCTAssertNil(
+      XRLiveOutlineResolver.resolveNodeOutline(
+        nodeName: "Ball",
+        traitOutline: nil,
+        isSelected: false,
+        anySelected: true,
+        outlineSpec: "",
+        outlineSelected: true,
+        outlineColor: "#ff8800"))
+
+    // 3. Host outline="#00ff88 4.5 pulse" skips staging meshes like ground_plane.
+    let hostOut = try XCTUnwrap(
+      XRLiveOutlineResolver.resolveNodeOutline(
+        nodeName: "Chair",
+        traitOutline: nil,
+        isSelected: false,
+        anySelected: false,
+        outlineSpec: "#00ff88 4.5 pulse"))
+    XCTAssertEqual(hostOut.color, "#00ff88")
+    XCTAssertEqual(hostOut.thickness, 4.5, accuracy: 1e-4)
+    XCTAssertTrue(hostOut.pulse)
+    XCTAssertNil(
+      XRLiveOutlineResolver.resolveNodeOutline(
+        nodeName: "ground_plane",
+        traitOutline: nil,
+        isSelected: false,
+        anySelected: false,
+        outlineSpec: "#00ff88 4.5 pulse"))
+
+    // 4. XRLiveRuntimeSession tracks selectedNodeIndices via setSelectedMeshes.
+    let gltfJSON = """
+      {
+        "asset": {"version": "2.0"},
+        "nodes": [
+          {"name": "Wall_A"},
+          {"name": "Door_Main"}
+        ]
+      }
+      """
+    let session = try XCTUnwrap(XRLiveRuntimeSession(gltfJSONData: Data(gltfJSON.utf8)))
+    let resolved = session.setSelectedMeshes(#"["Wall_A","Door_Main"]"#)
+    XCTAssertEqual(resolved, Set([0, 1]))
+    XCTAssertEqual(session.selectedNodeIndices, Set([0, 1]))
+    XCTAssertEqual(session.setSelectedMeshes(""), Set())
+    XCTAssertTrue(session.selectedNodeIndices.isEmpty)
+  }
 }
 
 /// `URLProtocol` stub serving canned responses (keyed by path) for `SplatParser.loadURL` tests.

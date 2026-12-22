@@ -151,6 +151,84 @@ public enum XRLivePostProcessing {
   }
 }
 
+/// Shared selection-highlight and outline resolver matching Web `postprocessing-core.ts` and
+/// `ThreeJsView.setSelectedMeshes`. Platform-neutral so SwiftPM tests run on macOS and Linux.
+public enum XRLiveOutlineResolver {
+  /// Emissive RGB tint applied to selected meshes (`ThreeJsView.setSelectedMeshes` parity).
+  public static let selectionEmissiveRGB = SIMD3<Float>(0.15, 0.35, 0.60)
+
+  private static let stagingPrefixes = ["ground", "floor", "stage", "backdrop", "sky", "grid"]
+
+  /// Whether `raw` explicitly suppresses all outlines (`"false"`, `"0"`, `"none"`, `"off"`).
+  public static func isExplicitlyDisabled(_ raw: String?) -> Bool {
+    let lower = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return lower == "false" || lower == "0" || lower == "none" || lower == "off"
+  }
+
+  /// Parses host `<three-live outline="...">` with fallback `defaultColor`.
+  public static func parseHostOutlineAttribute(
+    _ raw: String?, defaultColor: String = "#38bdf8"
+  ) -> XRLiveOutline? {
+    let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty || isExplicitlyDisabled(trimmed) { return nil }
+    var color = XRJSON.safeHexColor(defaultColor, fallback: "#38bdf8")
+    var thickness: Float = 3.0
+    var pulse = false
+    for tok in trimmed.split(whereSeparator: { $0.isWhitespace }) {
+      let s = String(tok)
+      let lower = s.lowercased()
+      if lower == "true" || lower == "on" {
+        continue
+      } else if lower == "pulse" {
+        pulse = true
+      } else if s.hasPrefix("#") && (s.count == 4 || s.count == 7) {
+        color = XRJSON.safeHexColor(s, fallback: color)
+      } else if let n = Float(s), n.isFinite, n > 0 {
+        thickness = min(max(n, 0.5), 20.0)
+      }
+    }
+    return XRLiveOutline(enabled: true, color: color, thickness: thickness, pulse: pulse)
+  }
+
+  /// Staging/helper mesh names excluded from whole-scene host `outline` (mirrors Web).
+  public static func isHostOutlineStagingMesh(_ name: String?) -> Bool {
+    let lower = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if lower.isEmpty || lower.hasPrefix("__") { return true }
+    for p in stagingPrefixes {
+      if lower == p || lower.hasPrefix(p + "_") || lower.hasPrefix(p + "-") { return true }
+    }
+    return false
+  }
+
+  /// Resolves the effective `XRLiveOutline` for a single node (exact Web `postprocessing-core.ts` parity).
+  public static func resolveNodeOutline(
+    nodeName: String?,
+    traitOutline: XRLiveOutline?,
+    isSelected: Bool,
+    anySelected: Bool,
+    outlineSpec: String? = nil,
+    outlineSelected: Bool = false,
+    outlineColor: String = "#38bdf8"
+  ) -> XRLiveOutline? {
+    if isExplicitlyDisabled(outlineSpec) { return nil }
+    if let trait = traitOutline, trait.enabled { return trait }
+    let safeColor = XRJSON.safeHexColor(outlineColor, fallback: "#38bdf8")
+    let hostTrait = parseHostOutlineAttribute(outlineSpec, defaultColor: safeColor)
+    if anySelected {
+      guard isSelected else { return nil }
+      if let ht = hostTrait { return ht }
+      if outlineSelected {
+        return XRLiveOutline(enabled: true, color: safeColor, thickness: 3.0, pulse: false)
+      }
+      return nil
+    }
+    if let ht = hostTrait {
+      return isHostOutlineStagingMesh(nodeName) ? nil : ht
+    }
+    return nil
+  }
+}
+
 #if canImport(RealityKit) && canImport(CoreImage) && os(iOS)
   /// Full-screen `tone-mapping` + `bloom` for an iOS `ARView`, via
   /// `ARView.renderCallbacks.postProcess` and Core Image (tone-map LUT, thresholded Gaussian

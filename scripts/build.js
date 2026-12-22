@@ -3064,17 +3064,18 @@ function reportSizes() {
   const files = [
     // Ratcheted after Viewer Slim Tier 2 (+0.7 KB PR #374 solar/compileAsync;
     // +2.3 KB PR B model byte LRU + two-layer PMREM/skybox LRU; +0.01 KB for
-    // `selected-meshes` single-name/JSON-array parser; still 1.3 KB under the
-    // <model-viewer> 284.3 KB gz ceiling). Raising it needs an explicit
-    // "viewer budget" note in the PR; `node scripts/viewer-size-report.mjs`
-    // shows per-module bytes.
-    {name: 'three-live-viewer.min.js', budgetKb: '284', noMangleBudgetKb: '286', noTerserBudgetKb: '293'},
+    // `selected-meshes` single-name/JSON-array parser; +0.2 KB for DataTexture
+    // CPU rasterizer + WebGPU rasterizeTexture hook + sectionCapRenderer hook —
+    // 284.2 KB gz, still under the <model-viewer> 284.3 KB gz ceiling). Raising
+    // it needs an explicit "viewer budget" note in the PR;
+    // `node scripts/viewer-size-report.mjs` shows per-module bytes.
+    {name: 'three-live-viewer.min.js', budgetKb: '285', noMangleBudgetKb: '287', noTerserBudgetKb: '294'},
     // Viewer Slim Tier 1: the plugin-host seam (registry hooks for the animated
     // USD writer, KHR_animation_pointer, and MOZ_lightmap) costs ~0.4–0.5 KB gz
     // in bundles that ship every plugin, in exchange for −12 KB gz in
     // three-live-viewer.min.js; it fits in the existing webgpu / full headroom.
-    {name: 'three-live-webgpu.min.js', budgetKb: '448', noMangleBudgetKb: '450', noTerserBudgetKb: '461'},
-    {name: 'three-live.min.js', budgetKb: '499', noMangleBudgetKb: '503', noTerserBudgetKb: '514'},
+    {name: 'three-live-webgpu.min.js', budgetKb: '449', noMangleBudgetKb: '451', noTerserBudgetKb: '462'},
+    {name: 'three-live.min.js', budgetKb: '500', noMangleBudgetKb: '504', noTerserBudgetKb: '515'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
     {name: 'three-live-kit-mechanical.min.js', budgetKb: '20'},
@@ -3091,7 +3092,7 @@ function reportSizes() {
     {name: 'three-live-assets.min.js', budgetKb: '18'},
     {name: 'three-live-edits.min.js', budgetKb: '14'},
     {name: 'three-live-sandbox.min.js', budgetKb: '36', noTerserBudgetKb: '38'},
-    {name: 'three-live-r3f.min.js', budgetKb: '36', noTerserBudgetKb: '38'},
+    {name: 'three-live-r3f.min.js', budgetKb: '37', noTerserBudgetKb: '39'},
     {name: 'three-live-sandbox-edits.min.js', budgetKb: '14'},
     {name: 'three-live-sandbox-ai.min.js', budgetKb: '8'},
     {name: 'three-live-sandbox-engine.min.js', budgetKb: '218', noTerserBudgetKb: '222'},
@@ -3114,7 +3115,7 @@ function reportSizes() {
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '405'},
     {name: 'three-live-xr.min.js', budgetKb: '46', noTerserBudgetKb: '48'},
     {name: 'three-live-xr-sensors.min.js', budgetKb: '10'},
-    {name: 'three-live-spatial.min.js', budgetKb: '71', noMangleBudgetKb: '72', noTerserBudgetKb: '74'},
+    {name: 'three-live-spatial.min.js', budgetKb: '72', noMangleBudgetKb: '73', noTerserBudgetKb: '75'},
     {name: 'three-live-sim.min.js', budgetKb: '32', noTerserBudgetKb: '33'},
     {name: 'three-live-splat-webgpu.min.js', budgetKb: '14', noTerserBudgetKb: '15'},
   ];

@@ -185,6 +185,200 @@ data class XROutlineTrait(
   val pulse: Boolean = false,
 )
 
+/**
+ * Shared selection-highlight and outline resolver matching Web `postprocessing-core.ts` and
+ * `ThreeJsView.setSelectedMeshes`. Pure Kotlin so JVM unit tests verify exact cross-platform rules
+ * without requiring an EGL / Filament context.
+ */
+object XRLiveOutlineResolver {
+  /** Emissive tint applied to selected meshes (`ThreeJsView.setSelectedMeshes` parity). */
+  val SELECTION_EMISSIVE: FloatArray = floatArrayOf(0.15f, 0.35f, 0.60f)
+
+  private val STAGING_PREFIXES = listOf("ground", "floor", "stage", "backdrop", "sky", "grid")
+  private val HEX_RE = Regex("^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+  private val BOX_EDGES =
+    intArrayOf(
+      0, 1, 1, 3, 3, 2, 2, 0,
+      4, 5, 5, 7, 7, 6, 6, 4,
+      0, 4, 1, 5, 2, 6, 3, 7,
+    )
+  private val BAR_TRIS =
+    intArrayOf(
+      0, 1, 5, 0, 5, 4,
+      1, 2, 6, 1, 6, 5,
+      2, 3, 7, 2, 7, 6,
+      3, 0, 4, 3, 4, 7,
+      0, 3, 2, 0, 2, 1,
+      4, 5, 6, 4, 6, 7,
+    )
+
+  /** Parses `#rgb` / `#rrggbb` into sRGB RGBA floats in `[0..1]`. */
+  fun parseHexRgba(hex: String?, fallback: FloatArray = floatArrayOf(0.22f, 0.74f, 0.97f, 1f)): FloatArray {
+    val clean = hex?.trim()?.removePrefix("#").orEmpty()
+    if (clean.length == 3) {
+      val r = clean[0].digitToIntOrNull(16) ?: return fallback.copyOf()
+      val g = clean[1].digitToIntOrNull(16) ?: return fallback.copyOf()
+      val b = clean[2].digitToIntOrNull(16) ?: return fallback.copyOf()
+      return floatArrayOf((r * 17) / 255f, (g * 17) / 255f, (b * 17) / 255f, 1f)
+    }
+    if (clean.length == 6) {
+      val r = clean.substring(0, 2).toIntOrNull(16) ?: return fallback.copyOf()
+      val g = clean.substring(2, 4).toIntOrNull(16) ?: return fallback.copyOf()
+      val b = clean.substring(4, 6).toIntOrNull(16) ?: return fallback.copyOf()
+      return floatArrayOf(r / 255f, g / 255f, b / 255f, 1f)
+    }
+    return fallback.copyOf()
+  }
+
+  /** Whether [raw] explicitly suppresses all outlines (`"false"`, `"0"`, `"none"`, `"off"`). */
+  fun isExplicitlyDisabled(raw: String?): Boolean {
+    val lower = raw?.trim()?.lowercase().orEmpty()
+    return lower == "false" || lower == "0" || lower == "none" || lower == "off"
+  }
+
+  /** Parses host `<three-live outline="...">` attribute with fallback [defaultColor]. */
+  fun parseHostOutlineAttribute(raw: String?, defaultColor: String = "#38bdf8"): XROutlineTrait? {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty() || isExplicitlyDisabled(trimmed)) return null
+    var color = if (HEX_RE.matches(defaultColor.trim())) defaultColor.trim() else "#38bdf8"
+    var thickness = 3.0
+    var pulse = false
+    for (tok in trimmed.split(Regex("\\s+"))) {
+      val lower = tok.lowercase()
+      when {
+        lower == "true" || lower == "on" -> Unit
+        lower == "pulse" -> pulse = true
+        HEX_RE.matches(tok) -> color = tok
+        else -> tok.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }?.let {
+          thickness = it.coerceIn(0.5, 20.0)
+        }
+      }
+    }
+    return XROutlineTrait(enabled = true, color = color, thickness = thickness, pulse = pulse)
+  }
+
+  /** Staging/helper mesh names excluded from whole-scene host `outline` (mirrors Web). */
+  fun isHostOutlineStagingMesh(name: String?): Boolean {
+    val lower = name?.trim()?.lowercase().orEmpty()
+    if (lower.isEmpty() || lower.startsWith("__")) return true
+    return STAGING_PREFIXES.any { p -> lower == p || lower.startsWith("${p}_") || lower.startsWith("$p-") }
+  }
+
+  /** Resolves the effective [XROutlineTrait] for a single node (exact Web `postprocessing-core.ts` parity). */
+  fun resolveNodeOutline(
+    nodeName: String?,
+    traitOutline: XROutlineTrait?,
+    isSelected: Boolean,
+    anySelected: Boolean,
+    outlineSpec: String? = null,
+    outlineSelected: Boolean = false,
+    outlineColor: String = "#38bdf8",
+  ): XROutlineTrait? {
+    if (isExplicitlyDisabled(outlineSpec)) return null
+    if (traitOutline != null && traitOutline.enabled) return traitOutline
+    val safeColor = if (HEX_RE.matches(outlineColor.trim())) outlineColor.trim() else "#38bdf8"
+    val hostTrait = parseHostOutlineAttribute(outlineSpec, safeColor)
+    if (anySelected) {
+      if (!isSelected) return null
+      if (hostTrait != null) return hostTrait
+      if (outlineSelected) {
+        return XROutlineTrait(enabled = true, color = safeColor, thickness = 3.0, pulse = false)
+      }
+      return null
+    }
+    if (hostTrait != null) {
+      return if (isHostOutlineStagingMesh(nodeName)) null else hostTrait
+    }
+    return null
+  }
+
+  /**
+   * Builds 12 oriented bounding-box edge bars in world space from local [meshBounds]
+   * (`[minX, minY, minZ, maxX, maxY, maxZ]`) transformed by 4x4 column-major [worldMatrix].
+   */
+  fun buildSelectionOutlineBoxGeometry(
+    meshBounds: DoubleArray,
+    worldMatrix: DoubleArray,
+    thicknessPx: Double = 3.0,
+  ): Pair<FloatArray, IntArray>? {
+    if (meshBounds.size < 6 || worldMatrix.size < 16) return null
+    val corners = Array(8) { DoubleArray(3) }
+    var ci = 0
+    for (dx in 0..1) {
+      val x = if (dx == 0) meshBounds[0] else meshBounds[3]
+      for (dy in 0..1) {
+        val y = if (dy == 0) meshBounds[1] else meshBounds[4]
+        for (dz in 0..1) {
+          val z = if (dz == 0) meshBounds[2] else meshBounds[5]
+          XRSpatialMath.transformPoint(worldMatrix, x, y, z, corners[ci++])
+        }
+      }
+    }
+    val diag =
+      Math.sqrt(
+        (corners[7][0] - corners[0][0]).let { it * it } +
+          (corners[7][1] - corners[0][1]).let { it * it } +
+          (corners[7][2] - corners[0][2]).let { it * it }
+      )
+    if (!diag.isFinite() || diag < 1e-6) return null
+    val scale = (thicknessPx.coerceIn(0.5, 20.0) / 3.0)
+    val halfW = (diag * 0.008 * scale).coerceIn(0.003, 0.06)
+    val pos = FloatArray(12 * 8 * 3)
+    val idxArr = IntArray(12 * 36)
+    var vp = 0
+    var ip = 0
+    val signs =
+      arrayOf(
+        doubleArrayOf(-1.0, -1.0),
+        doubleArrayOf(1.0, -1.0),
+        doubleArrayOf(1.0, 1.0),
+        doubleArrayOf(-1.0, 1.0),
+      )
+    for (e in 0 until 12) {
+      val a = corners[BOX_EDGES[e * 2]]
+      val c = corners[BOX_EDGES[e * 2 + 1]]
+      val ex = c[0] - a[0]
+      val ey = c[1] - a[1]
+      val ez = c[2] - a[2]
+      val elen = Math.sqrt(ex * ex + ey * ey + ez * ez)
+      if (elen < 1e-6) continue
+      val ux = ex / elen
+      val uy = ey / elen
+      val uz = ez / elen
+      var rx = -uz
+      var ry = 0.0
+      var rz = ux
+      var rlen = Math.sqrt(rx * rx + rz * rz)
+      if (rlen < 1e-4) {
+        rx = 1.0
+        ry = 0.0
+        rz = 0.0
+        rlen = 1.0
+      }
+      rx = (rx / rlen) * halfW
+      rz = (rz / rlen) * halfW
+      val bx = uy * rz - uz * ry
+      val by = uz * rx - ux * rz
+      val bz = ux * ry - uy * rx
+      val blen = Math.sqrt(bx * bx + by * by + bz * bz).coerceAtLeast(1e-6)
+      val sx = (bx / blen) * halfW
+      val sy = (by / blen) * halfW
+      val sz = (bz / blen) * halfW
+      val baseV = vp / 3
+      for (ep in arrayOf(a, c)) {
+        for (sg in signs) {
+          pos[vp++] = (ep[0] + rx * sg[0] + sx * sg[1]).toFloat()
+          pos[vp++] = (ep[1] + ry * sg[0] + sy * sg[1]).toFloat()
+          pos[vp++] = (ep[2] + rz * sg[0] + sz * sg[1]).toFloat()
+        }
+      }
+      for (t in BAR_TRIS) idxArr[ip++] = baseV + t
+    }
+    if (ip == 0) return null
+    return pos.copyOf(vp) to idxArr.copyOf(ip)
+  }
+}
+
 /** Normalized inverse-kinematics `ik` trait (`userData.xr.ik`). */
 data class XRIKTrait(
   val root: String,

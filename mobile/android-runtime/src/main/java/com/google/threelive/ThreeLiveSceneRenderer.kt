@@ -55,6 +55,12 @@ interface ThreeLiveSceneRenderer {
   fun setCameraOptions(options: ThreeLiveCameraOptions)
 
   /**
+   * Resets the camera pose to the active scene/host default framing, target, and FOV (parity with
+   * Web `resetCamera()` and iOS `XROrbitCameraState`).
+   */
+  fun resetCamera() {}
+
+  /**
    * Sets the color the viewport clears to behind the scene (sRGB components in 0..1), as the
    * element's CSS `background-color` shows through a transparent web canvas. Null restores the
    * renderer's default backdrop.
@@ -308,6 +314,23 @@ interface ThreeLiveSceneRenderer {
 
   /** [setNodeFlash] for a spawned instance. */
   fun setInstanceFlash(instanceId: Int, on: Boolean) {}
+
+  /**
+   * Highlights the selected glTF nodes ([nodeIndices]) with an emissive selection tint (matching
+   * Web `selected-meshes`), restoring previously highlighted nodes. Other nodes sharing a material
+   * are unaffected.
+   */
+  fun setSelectedNodes(nodeIndices: IntArray) {}
+
+  /**
+   * Configures host silhouette/selection outline rendering matching Web `outline`,
+   * `outline-selected`, and `outline-color`.
+   */
+  fun setOutlineOptions(
+    outlineSpec: String = "",
+    outlineSelected: Boolean = false,
+    outlineColor: String = "#38bdf8",
+  ) {}
 
   /**
    * Follows an `xr-live-sim` character: orbits around [target] (world meters; `null` stops

@@ -1642,11 +1642,150 @@ class ThreeLiveRendererTest {
       roughnessFactor: Float,
     ) {}
 
+    var lastSelectedNodes: IntArray = IntArray(0)
+    var outlineSpec: String = ""
+    var outlineSelected: Boolean = false
+    var outlineColor: String = ""
+
+    override fun setSelectedNodes(nodeIndices: IntArray) {
+      lastSelectedNodes = nodeIndices.copyOf()
+    }
+
+    override fun setOutlineOptions(
+      outlineSpec: String,
+      outlineSelected: Boolean,
+      outlineColor: String,
+    ) {
+      this.outlineSpec = outlineSpec
+      this.outlineSelected = outlineSelected
+      this.outlineColor = outlineColor
+    }
+
     override fun playAnimation(animationIndex: Int) {
       animations.add(animationIndex)
     }
 
     override fun dispose() {}
+  }
+
+  @Test
+  fun resetCameraRestoresUnpinnedOrbitAndZoomWhilePreservingBounds() {
+    val cam = OrbitCameraState()
+    cam.setBounds(doubleArrayOf(2.0, 1.0, -3.0), 4.0)
+    val defaultTheta = cam.theta
+    val defaultPhi = cam.phi
+    val defaultDistance = cam.distance
+    val defaultFov = cam.fieldOfViewDeg
+
+    // Simulate user orbiting, zooming, and panning on a scene with NO authored camera-orbit.
+    cam.drag(120.0, 45.0, 1000L)
+    cam.zoom(2.0, 1000L)
+    cam.snap()
+    assertTrue(Math.abs(cam.theta - defaultTheta) > 0.1)
+    assertTrue(Math.abs(cam.distance - defaultDistance) > 0.1)
+
+    // Calling applyOptions("") without authored orbit intentionally preserves user orbit;
+    // explicit resetCamera() must restore default orbit, zoom, target, and FOV while keeping bounds.
+    cam.applyOptions(ThreeLiveCameraOptions())
+    assertTrue(Math.abs(cam.distance - defaultDistance) > 0.1)
+
+    cam.resetCamera()
+    assertEquals(defaultTheta, cam.theta, 1e-6)
+    assertEquals(defaultPhi, cam.phi, 1e-6)
+    assertEquals(defaultDistance, cam.distance, 1e-6)
+    assertEquals(defaultFov, cam.fieldOfViewDeg, 1e-6)
+    assertArrayEquals(doubleArrayOf(2.0, 1.0, -3.0), cam.target(), 1e-6)
+  }
+
+  @Test
+  fun selectionOutlineResolverAndBindingForwardParity() {
+    // 1. outline="none" suppresses everything including per-node traits.
+    assertNull(
+      XRLiveOutlineResolver.resolveNodeOutline(
+        nodeName = "Box",
+        traitOutline = XROutlineTrait(enabled = true, color = "#ff0000"),
+        isSelected = true,
+        anySelected = true,
+        outlineSpec = "none",
+        outlineSelected = true,
+        outlineColor = "#38bdf8",
+      )
+    )
+    // 2. selected-meshes + outline-selected + outline-color outlines only selected nodes.
+    val selOut =
+      XRLiveOutlineResolver.resolveNodeOutline(
+        nodeName = "Box",
+        traitOutline = null,
+        isSelected = true,
+        anySelected = true,
+        outlineSpec = "",
+        outlineSelected = true,
+        outlineColor = "#ff8800",
+      )
+    assertNotNull(selOut)
+    assertEquals("#ff8800", selOut!!.color)
+    assertNull(
+      XRLiveOutlineResolver.resolveNodeOutline(
+        nodeName = "Ball",
+        traitOutline = null,
+        isSelected = false,
+        anySelected = true,
+        outlineSpec = "",
+        outlineSelected = true,
+        outlineColor = "#ff8800",
+      )
+    )
+    // 3. Host outline="#00ff88 4.5 pulse" skips staging meshes like ground_plane.
+    val hostOut =
+      XRLiveOutlineResolver.resolveNodeOutline(
+        nodeName = "Chair",
+        traitOutline = null,
+        isSelected = false,
+        anySelected = false,
+        outlineSpec = "#00ff88 4.5 pulse",
+      )
+    assertNotNull(hostOut)
+    assertEquals("#00ff88", hostOut!!.color)
+    assertEquals(4.5, hostOut.thickness, 1e-6)
+    assertTrue(hostOut.pulse)
+    assertNull(
+      XRLiveOutlineResolver.resolveNodeOutline(
+        nodeName = "ground_plane",
+        traitOutline = null,
+        isSelected = false,
+        anySelected = false,
+        outlineSpec = "#00ff88 4.5 pulse",
+      )
+    )
+    // 4. Bounding-box wireframe bar geometry produces 12 edges (96 verts, 432 indices).
+    val identity =
+      doubleArrayOf(
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+      )
+    val geom =
+      XRLiveOutlineResolver.buildSelectionOutlineBoxGeometry(
+        doubleArrayOf(-1.0, 0.0, -1.0, 1.0, 2.0, 1.0),
+        identity,
+        3.0,
+      )
+    assertNotNull(geom)
+    assertEquals(12 * 8 * 3, geom!!.first.size)
+    assertEquals(12 * 36, geom.second.size)
+    assertTrue(geom.first.all { it.isFinite() })
+
+    // 5. ThreeLiveRuntimeBinding forwards setSelectedMeshes + setOutlineOptions to renderer.
+    val fake = FakeRenderer()
+    val binding = ThreeLiveRuntimeBinding(fake, glbOf(HIERARCHY))
+    val selected = binding.setSelectedMeshes("""["Box","Ball"]""")
+    assertEquals(setOf(1, 2), selected)
+    assertArrayEquals(intArrayOf(1, 2), fake.lastSelectedNodes)
+    binding.setOutlineOptions(outlineSpec = "", outlineSelected = true, outlineColor = "#38bdf8")
+    assertEquals(true, fake.outlineSelected)
+    assertEquals("#38bdf8", fake.outlineColor)
+    binding.dispose()
   }
 
   private fun glbOf(json: String): ByteBuffer {

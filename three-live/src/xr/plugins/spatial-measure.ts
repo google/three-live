@@ -1754,20 +1754,28 @@ export const spatialMeasurePlugin: ThreeLivePlugin = {
       cancelPendingMove();
       desktopDown = null;
     };
+    const stopKey = (e: Event, ev: string): void => {
+      e.preventDefault?.();
+      (e as {stopImmediatePropagation?: () => void}).stopImmediatePropagation?.();
+      e.stopPropagation?.();
+      emitPluginEvent(element, ev, {});
+    };
     const onKeyDown = (e: Event): void => {
       if ((e as KeyboardEvent).key !== 'Escape') return;
       cancelPendingMove();
       const viewer = viewerOf();
       if (!viewer) return;
       if (ctrl.cancelTape(viewer, 'mouse')) {
+        stopKey(e, 'measurecancel');
         viewer.requestRender?.();
       } else if (resolveSpatialMeasureConfig(element).tapeEnabled && ctrl.tapeSegments.length > 0) {
         ctrl.clearMeasurements(viewer);
+        stopKey(e, 'measureclear');
         viewer.requestRender?.();
       }
     };
 
-    const bound: Array<{target: EventTarget; name: string; fn: EventListener}> = [
+    const bound: Array<{target: EventTarget; name: string; fn: EventListener; cap?: boolean}> = [
       {target: element, name: 'xr-select-start', fn: onStart},
       {target: element, name: 'xr-select-move', fn: onMove},
       {target: element, name: 'xr-select-end', fn: onEnd},
@@ -1781,9 +1789,9 @@ export const spatialMeasurePlugin: ThreeLivePlugin = {
       typeof window !== 'undefined' &&
       typeof window.addEventListener === 'function'
     ) {
-      bound.push({target: window, name: 'keydown', fn: onKeyDown});
+      bound.push({target: window, name: 'keydown', fn: onKeyDown, cap: true});
     }
-    for (const item of bound) item.target.addEventListener(item.name, item.fn);
+    for (const item of bound) item.target.addEventListener(item.name, item.fn, Boolean(item.cap));
     listeners.set(element, bound);
   },
   // tslint:disable-next-line:no-any Host element is `<xr-live>`.
@@ -1809,7 +1817,7 @@ export const spatialMeasurePlugin: ThreeLivePlugin = {
       if (item.name === '__tl_measure_cleanup__') {
         (item.fn as () => void)();
       }
-      item.target.removeEventListener?.(item.name, item.fn);
+      item.target.removeEventListener?.(item.name, item.fn, Boolean((item as {cap?: boolean}).cap));
     }
     listeners.delete(element);
     controllers.get(element)?.dispose(element?._view ?? element?.viewer);

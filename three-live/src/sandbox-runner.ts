@@ -599,6 +599,8 @@ export interface SandboxWorkerSourceOptions {
   readonly allowClientScripts?: boolean;
   readonly allowedScriptUrl?: string | null;
   readonly inlineEngineSource?: string | null;
+  /** Optional pre-fetched domain kit sources inlined directly after `inlineEngineSource`. */
+  readonly inlineKitSources?: readonly string[] | null;
   /** Allowlisted domain kit bundle URLs imported right after the engine. */
   readonly kitSrcs?: readonly string[] | null;
   readonly transferMode?: SandboxTransferMode;
@@ -1390,6 +1392,13 @@ export function buildSandboxWorkerSource(
   const hasInlineEngine =
     typeof inlineSource === 'string' && inlineSource.length > 0;
   const kitSrcs = presetFill ? [] : (options?.kitSrcs ?? []);
+  const inlineKitSources =
+    hasInlineEngine &&
+    kitSrcs.length > 0 &&
+    options?.inlineKitSources?.length === kitSrcs.length &&
+    options.inlineKitSources.every(Boolean)
+      ? options.inlineKitSources
+      : null;
   const resolvedLimits =
     options?.limits != null
       ? toRuntimeSecurityLimits(resolveSandboxLimits(options.limits))
@@ -1403,7 +1412,7 @@ export function buildSandboxWorkerSource(
     revoked: REVOKED_WORKER_GLOBALS,
     ...(presetFill ? {presetFill: true} : {}),
     ...(hasInlineEngine ? {inlineEngine: true} : {}),
-    ...(kitSrcs.length > 0 ? {kitSrcs: [...kitSrcs]} : {}),
+    ...(kitSrcs.length > 0 && !inlineKitSources ? {kitSrcs: [...kitSrcs]} : {}),
     ...(!presetFill && options?.transferMode === 'structured'
       ? {transferMode: 'structured' as const}
       : {}),
@@ -1418,7 +1427,9 @@ export function buildSandboxWorkerSource(
   const installerExprs = rawInstallers
     .map((fn) => `(${fn.toString()})`)
     .join(',');
-  const prefix = hasInlineEngine ? `${inlineSource}\n` : '';
+  const prefix = hasInlineEngine
+    ? `${inlineSource}\n${inlineKitSources ? `${inlineKitSources.join('\n')}\n` : ''}`
+    : '';
   const tail = presetFill
     ? 'null,null'
     : `(${makePngDeflater.toString()}),(${decodeStoredPngRgba.toString()})`;
@@ -2461,38 +2472,65 @@ function fetchEngineSourceForInline(url: string): Promise<string | null> {
   return pending;
 }
 
+const INLINE_RETRY_RE = /^Sandbox failed to load (?:domain kit )?"/;
+
+function getInlineKitsAndWarm(engineSrc: string, kitSrcs: readonly string[], inlineEngine: string | null): string[] | null {
+  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    if (!inlineEngine) void fetchEngineSourceForInline(engineSrc);
+    for (const k of kitSrcs) if (!cachedEngineSources.has(k)) void fetchEngineSourceForInline(k);
+  }
+  if (!inlineEngine || !kitSrcs.length) return null;
+  const out = kitSrcs.map((u) => cachedEngineSources.get(u));
+  return out.every(Boolean) ? (out as string[]) : null;
+}
+
+async function fetchInlineBundle(
+  engineSrc: string,
+  kitSrcs: readonly string[],
+  existing?: string | null,
+): Promise<{engine: string; kits: string[] | null} | null> {
+  const [engine, ...kits] = await Promise.all([
+    existing ? Promise.resolve(existing) : fetchEngineSourceForInline(engineSrc),
+    ...kitSrcs.map(fetchEngineSourceForInline),
+  ]);
+  return engine && kits.every(Boolean) ? {engine, kits: kitSrcs.length ? (kits as string[]) : null} : null;
+}
+
+function inlineWorkerOpts(
+  job: SandboxExecutionJob,
+  inlineEngineSource: string | null,
+  inlineKitSources: readonly string[] | null,
+  kitSrcs: readonly string[],
+): SandboxWorkerSourceOptions {
+  return {
+    allowClientScripts: job.kind !== 'url',
+    allowedScriptUrl: job.kind === 'url' ? job.scriptUrl : null,
+    inlineEngineSource,
+    inlineKitSources,
+    kitSrcs,
+    transferMode: job.transferMode,
+    limits: job.limits,
+  };
+}
+
 function executeInSandboxIframe(
   job: SandboxExecutionJob,
   engineSrc: string,
   iframeSrc: string,
   callbacks: ScriptExecutionCallbacks,
   kitSrcs: readonly string[] = [],
+  allowInlineRetry = true,
 ): ScriptExecutionHandle {
   const nonce = newSandboxNonce();
   const inlineEngineSource =
     resolveInlineEngineSource(job.engine) ??
     cachedEngineSources.get(engineSrc) ??
     null;
+  const inlineKitSources = getInlineKitsAndWarm(engineSrc, kitSrcs, inlineEngineSource);
   const workerSource = buildSandboxWorkerSource(
     engineSrc,
     nonce,
-    job.kind === 'url'
-      ? {
-          allowClientScripts: false,
-          allowedScriptUrl: job.scriptUrl,
-          inlineEngineSource,
-          kitSrcs,
-          transferMode: job.transferMode,
-          limits: job.limits,
-        }
-      : {
-          allowClientScripts: true,
-          allowedScriptUrl: null,
-          inlineEngineSource,
-          kitSrcs,
-          transferMode: job.transferMode,
-          limits: job.limits,
-        },
+    inlineWorkerOpts(job, inlineEngineSource, inlineKitSources, kitSrcs),
   );
   const iframe = document.createElement('iframe');
   // Omit `allow-same-origin` so the iframe and its Worker run in a unique
@@ -2561,6 +2599,9 @@ function executeInSandboxIframe(
 
   let shutdown = (_fromDone = false): void => {};
 
+  let retryHandle: ScriptExecutionHandle | null = null;
+  let cancelledIframe = false;
+
   const onWindowMessage = (event: MessageEvent): void => {
     if (settled) return;
     if (!iframe.contentWindow || event.source !== iframe.contentWindow) {
@@ -2578,6 +2619,24 @@ function executeInSandboxIframe(
     }
     const validated = validateSandboxWorkerMessage(rawData, nonce, job.limits);
     if (!validated) return;
+    if (
+      validated.type === 'ERROR' &&
+      allowInlineRetry &&
+      (!inlineEngineSource || (kitSrcs.length > 0 && !inlineKitSources)) &&
+      INLINE_RETRY_RE.test(validated.message)
+    ) {
+      shutdown();
+      const origErr = new Error(`Worker script error: ${validated.message}`);
+      void fetchInlineBundle(engineSrc, kitSrcs, inlineEngineSource).then(
+        (fetched) => {
+          if (cancelledIframe) return;
+          if (!fetched) callbacks.onError?.(origErr);
+          else retryHandle = executeInSandboxIframe(job, engineSrc, iframeSrc, callbacks, kitSrcs, false);
+        },
+        () => { if (!cancelledIframe) callbacks.onError?.(origErr); },
+      );
+      return;
+    }
     dispatchValidatedSandboxMessage(
       validated,
       callbacks,
@@ -2634,7 +2693,14 @@ function executeInSandboxIframe(
     throw error;
   }
   container.appendChild(iframe);
-  return {terminate: shutdown, reportsDone: true};
+  return {
+    terminate: () => {
+      cancelledIframe = true;
+      retryHandle?.terminate();
+      shutdown();
+    },
+    reportsDone: true,
+  };
 }
 
 function runSandboxedJob(
@@ -2726,44 +2792,21 @@ function runSandboxedJob(
   const explicitInline = resolveInlineEngineSource(job.engine);
   const initialInline =
     explicitInline ?? cachedEngineSources.get(engineSrc) ?? null;
-  if (
-    !initialInline &&
-    typeof window !== 'undefined' &&
-    typeof document !== 'undefined'
-  ) {
-    // Warm-cache engine source in the background so subsequent compiles run
-    // directly from memory without repeating network importScripts calls.
-    void fetchEngineSourceForInline(engineSrc);
-  }
+  const initialInlineKits = getInlineKitsAndWarm(engineSrc, kitSrcs, initialInline);
 
   let cancelled = false;
   let activeShutdown: () => void = () => {};
 
   const spawnWorkerAttempt = (
     activeInline: string | null,
+    activeInlineKits: readonly string[] | null,
     allowInlineRetry: boolean,
   ): {ok: true} | {ok: false; message: string} => {
     const nonce = newSandboxNonce();
     const workerSource = buildSandboxWorkerSource(
       engineSrc,
       nonce,
-      job.kind === 'url'
-        ? {
-            allowClientScripts: false,
-            allowedScriptUrl: job.scriptUrl,
-            inlineEngineSource: activeInline,
-            kitSrcs,
-            transferMode: job.transferMode,
-            limits: job.limits,
-          }
-        : {
-            allowClientScripts: true,
-            allowedScriptUrl: null,
-            inlineEngineSource: activeInline,
-            kitSrcs,
-            transferMode: job.transferMode,
-            limits: job.limits,
-          },
+      inlineWorkerOpts(job, activeInline, activeInlineKits, kitSrcs),
     );
     let worker: Worker;
     let revokeWorkerUrl: () => void;
@@ -2799,8 +2842,10 @@ function runSandboxedJob(
     activeShutdown = shutdown;
 
     const recoverOrFail = (originalError: Error): void => {
+      const missingInline =
+        !activeInline || (kitSrcs.length > 0 && !activeInlineKits);
       const willRetry =
-        !cancelled && allowInlineRetry && !activeInline && !readyReceived;
+        !cancelled && allowInlineRetry && missingInline && !readyReceived;
       const heldCache =
         willRetry &&
         (typeof ENABLE_SANDBOX_HOST === 'undefined' || ENABLE_SANDBOX_HOST)
@@ -2821,7 +2866,7 @@ function runSandboxedJob(
         return;
       }
       if (heldCache) activeShutdown = releaseHeld;
-      void fetchEngineSourceForInline(engineSrc).then(
+      void fetchInlineBundle(engineSrc, kitSrcs, activeInline).then(
         (fetched) => {
           try {
             if (cancelled) return;
@@ -2829,7 +2874,11 @@ function runSandboxedJob(
               callbacks.onError?.(originalError);
               return;
             }
-            const retry = spawnWorkerAttempt(fetched, false);
+            const retry = spawnWorkerAttempt(
+              fetched.engine,
+              fetched.kits,
+              false,
+            );
             if (!retry.ok) {
               callbacks.onError?.(originalError);
             }
@@ -2866,9 +2915,9 @@ function runSandboxedJob(
       if (
         validated.type === 'ERROR' &&
         allowInlineRetry &&
-        !activeInline &&
+        (!activeInline || (kitSrcs.length > 0 && !activeInlineKits)) &&
         !readyReceived &&
-        validated.message.startsWith('Sandbox failed to load "')
+        INLINE_RETRY_RE.test(validated.message)
       ) {
         recoverOrFail(new Error(`Worker script error: ${validated.message}`));
         return;
@@ -2920,7 +2969,7 @@ function runSandboxedJob(
     return {ok: true};
   };
 
-  const started = spawnWorkerAttempt(initialInline, true);
+  const started = spawnWorkerAttempt(initialInline, initialInlineKits, true);
   if (!started.ok) {
     return reject(
       'Failed to initialize Web Worker for sandboxed execution (CSP may ' +

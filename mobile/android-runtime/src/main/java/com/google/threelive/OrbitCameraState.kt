@@ -497,6 +497,7 @@ class OrbitCameraState {
     followFrame = null
     turntableRad = 0.0
     customTarget = initialCustomTarget?.copyOf()
+    fieldOfViewDeg = framedFieldOfViewDeg.coerceIn(minimumFieldOfViewDeg, maximumFieldOfViewDeg)
     targetTheta = clampTheta(initialTheta ?: DEFAULT_THETA)
     targetPhi = clampPhi(initialPhi ?: DEFAULT_PHI)
     targetDistance = clampDistance(resolvedInitialDistance)

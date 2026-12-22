@@ -24,6 +24,7 @@
 import {mat4Create} from '../math';
 import {getSharedRegistry, type ThreeLivePlugin} from '../plugin';
 import {buildSectionCaps, type SectionCapSource} from '../section-cap';
+import {resolveSectionCapColor, resolveSectionCapMode} from '../section-plane';
 
 // tslint:disable:no-any Viewer internals (GL objects, glTF JSON, mesh records).
 
@@ -52,9 +53,19 @@ function idOf(o: object): number {
  */
 export function isSectionCapEligible(mesh: any, gltf: any): boolean {
   const xr = mesh?.extras?.xr ?? mesh?.userData?.xr;
+  const obj = mesh?.object3d;
+  const objMat = obj?.material;
+  const objMats = Array.isArray(objMat) ? objMat : objMat ? [objMat] : [];
+  const objTransparent = objMats.some(
+    (m: any) =>
+      Boolean(m?.transparent) ||
+      (typeof m?.transmission === 'number' && m.transmission > 0) ||
+      (typeof m?.opacity === 'number' && m.opacity < 0.99),
+  );
   return !(
     !mesh ||
     mesh.visible === false ||
+    obj?.visible === false ||
     mesh.isPluginMesh ||
     String(mesh.name ?? '').startsWith('__') ||
     mesh.boundsIgnore ||
@@ -65,6 +76,10 @@ export function isSectionCapEligible(mesh: any, gltf: any): boolean {
     mesh.userData?.sectionCap === false ||
     xr?.sectionCap === false ||
     mesh.instanceMatrices ||
+    obj?.isInstancedMesh ||
+    obj?.isSkinnedMesh ||
+    (Array.isArray(obj?.morphTargetInfluences) && obj.morphTargetInfluences.length > 0) ||
+    objTransparent ||
     gltf?.nodes?.[mesh.nodeIndex]?.skin !== undefined ||
     !Array.isArray(mesh.primitives) ||
     mesh.primitives.some(
@@ -87,12 +102,11 @@ const caches = new WeakMap<object, CapCache>();
 function release(viewer: any): void {
   const old = caches.get(viewer)?.mesh;
   caches.delete(viewer);
-  const gl = viewer?.getGLContext?.();
-  if (!old || !gl) return;
-  for (const prim of old.primitives) {
-    for (const b of prim.buffers) gl.deleteBuffer?.(b);
-    if (prim.vao) gl.deleteVertexArray?.(prim.vao);
-  }
+  const obj = old?.object3d;
+  if (!obj) return;
+  obj.parent?.remove?.(obj);
+  obj.geometry?.dispose?.();
+  obj.material?.dispose?.();
 }
 
 /** The cached cap mesh of `viewer` (for tests and debugging), or `null`. */
@@ -155,11 +169,16 @@ function srgbToLinear(c: number): number {
  */
 export function renderSectionCaps(
   viewer: any,
-  plane: {normal: readonly number[]; constant: number} | null,
-  color: readonly number[] | null,
+  plane: {normal: readonly number[]; constant: number; enabled?: boolean} | null,
+  color?: readonly number[] | null,
   isHidden?: (mesh: any) => boolean,
+  threeNs?: any,
 ): any | null {
-  if (!plane) {
+  if (color === undefined) {
+    if (resolveSectionCapMode(viewer) !== 'solid') plane = null;
+    else color = resolveSectionCapColor(viewer);
+  }
+  if (!plane || plane.enabled === false) {
     release(viewer);
     return null;
   }
@@ -191,8 +210,18 @@ export function renderSectionCaps(
     for (const p of mesh.primitives) mix(idOf(p.positions));
   }
   mix(eligible.length);
+  const syncMatrix = (m: any) => {
+    const obj = m?.object3d;
+    if (!obj) return;
+    obj.matrix.fromArray(r);
+    obj.matrixWorld.copy(obj.matrix);
+    obj.matrixWorldNeedsUpdate = false;
+  };
   const cached = caches.get(viewer);
-  if (cached?.sig === h) return cached.mesh;
+  if (cached?.sig === h) {
+    syncMatrix(cached.mesh);
+    return cached.mesh;
+  }
   release(viewer);
 
   const sources: SectionCapSource[] = eligible.map((mesh) => {
@@ -208,79 +237,45 @@ export function renderSectionCaps(
     let vo = 0;
     let io = 0;
     for (const p of mesh.primitives) {
-      const n = p.positions.length / 3;
+      const len = p.positions.length / 3;
       positions.set(p.positions, vo * 3);
-      for (let i = 0; i < (p.indices ? p.indices.length : n); i++) {
+      for (let i = 0; i < (p.indices ? p.indices.length : len); i++) {
         indices[io++] = (p.indices ? p.indices[i] : i) + vo;
       }
-      vo += n;
+      vo += len;
     }
     return {positions, indices, matrix: mesh.transform};
   });
   const caps = buildSectionCaps(sources, {normal: n, constant: c});
-  const gl = viewer.getGLContext?.();
   let mesh: any = null;
-  if (caps.indices.length > 0 && typeof gl?.createVertexArray === 'function') {
-    const vao = gl.createVertexArray();
-    gl.bindVertexArray(vao);
-    const buffers: unknown[] = [];
-    const attr = (data: Float32Array, loc: number) => {
-      const b = gl.createBuffer();
-      buffers.push(b);
-      gl.bindBuffer(gl.ARRAY_BUFFER, b);
-      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-      gl.enableVertexAttribArray(loc);
-      gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, 0, 0);
-    };
-    attr(caps.positions, 0);
-    attr(caps.normals, 1);
-    const ib = gl.createBuffer();
-    buffers.push(ib);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, caps.indices, gl.STATIC_DRAW);
-    gl.bindVertexArray(null);
+  if (caps.indices.length > 0 && threeNs && viewer.scene) {
+    const bc = [srgbToLinear(rgb[0]), srgbToLinear(rgb[1]), srgbToLinear(rgb[2]), 1];
+    const geo = new threeNs.BufferGeometry();
+    geo.setAttribute('position', new threeNs.BufferAttribute(caps.positions, 3));
+    geo.setAttribute('normal', new threeNs.BufferAttribute(caps.normals, 3));
+    geo.setIndex(new threeNs.BufferAttribute(caps.indices, 1));
+    const mat = new threeNs.MeshStandardMaterial({
+      color: new threeNs.Color().setRGB(bc[0], bc[1], bc[2]),
+      roughness: 1,
+      metalness: 0,
+      side: threeNs.DoubleSide,
+    });
+    mat.clippingPlanes = [];
+    const obj = new threeNs.Mesh(geo, mat);
+    obj.name = '__section_cap__';
+    obj.castShadow = false;
+    obj.receiveShadow = true;
+    obj.matrixAutoUpdate = false;
+    obj.userData = {sectionCap: false, boundsIgnore: true, noHit: true};
+    viewer.scene.add(obj);
     mesh = {
       name: '__section_cap__',
-      nodeIndex: -1,
-      transform: mat4Create(),
-      normalMatrix: new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]),
+      object3d: obj,
       extras: {sectionCap: false},
-      castShadow: false,
-      boundsIgnore: true,
-      // Root-space geometry (drawn with modelRootMatrix), never clipped.
       isPluginMesh: true,
-      primitives: [
-        {
-          vao,
-          indexCount: caps.indices.length,
-          indexType: gl.UNSIGNED_INT,
-          // `section-cap-color` is sRGB hex; the PBR base color is linear.
-          baseColor: [
-            srgbToLinear(rgb[0]),
-            srgbToLinear(rgb[1]),
-            srgbToLinear(rgb[2]),
-            1,
-          ],
-          metallic: 0,
-          roughness: 1,
-          clearcoat: 0,
-          clearcoatRoughness: 0,
-          positions: caps.positions,
-          normals: caps.normals,
-          indices: caps.indices,
-          texture: null,
-          metallicRoughnessTexture: null,
-          normalTexture: null,
-          occlusionTexture: null,
-          emissiveTexture: null,
-          emissiveFactor: [0, 0, 0],
-          normalScale: 1,
-          occlusionStrength: 1,
-          buffers,
-          doubleSided: true,
-        },
-      ],
+      primitives: [{indexCount: caps.indices.length, baseColor: bc, positions: caps.positions, normals: caps.normals, indices: caps.indices}],
     };
+    syncMatrix(mesh);
   }
   caches.set(viewer, {sig: h, mesh});
   return mesh;

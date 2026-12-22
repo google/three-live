@@ -439,5 +439,64 @@ console.log('=== Three WebGPU TSL Shaders & Hydrator Tests ===');
   );
 }
 
-console.log(`\nResults: ${passed} passed, ${failed} failed`);
-if (failed > 0) process.exit(1);
+// 6. WebGPUNodeShaderProvider.rasterizeTexture uses MeshBasicNodeMaterial + readRenderTargetPixelsAsync
+async function testWebGPURasterizeTexture(): Promise<void> {
+  const provider = createWebGPUNodeShaderProvider();
+  assert(
+    typeof provider.rasterizeTexture === 'function',
+    'createWebGPUNodeShaderProvider exposes rasterizeTexture',
+  );
+  // tslint:disable-next-line:no-any
+  let renderedMat: any = null;
+  let asyncReadCalls = 0;
+  let passedFlipY: boolean | null = null;
+  const fakeRenderer = {
+    toneMapping: 4,
+    toneMappingExposure: 1.5,
+    backend: {isWebGLBackend: false},
+    getRenderTarget: () => null,
+    setRenderTarget: () => {},
+    render: (scene: {children: Array<{material?: unknown}>}) => {
+      renderedMat = scene.children[0]?.material ?? null;
+    },
+    readRenderTargetPixelsAsync: async () => {
+      asyncReadCalls++;
+      return new Uint8Array(2 * 2 * 4).fill(180);
+    },
+  };
+  const tex = new THREE.Texture();
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.flipY = false;
+  const fakeCanvas = {tagName: 'CANVAS'} as unknown as HTMLCanvasElement;
+  const out = await provider.rasterizeTexture!(
+    fakeRenderer,
+    tex,
+    2,
+    2,
+    (src, sw, sh, _w, _h, flipY) => {
+      passedFlipY = flipY;
+      return src.length === sw * sh * 4 ? fakeCanvas : null;
+    },
+  );
+  assert(out === fakeCanvas, 'rasterizeTexture resolves canvas via readRenderTargetPixelsAsync');
+  assert(
+    Boolean(renderedMat?.isMeshBasicNodeMaterial && renderedMat?.fragmentNode),
+    'rasterizeTexture renders with MeshBasicNodeMaterial + TSL fragmentNode (not GLSL ShaderMaterial)',
+  );
+  assert(asyncReadCalls === 1, 'rasterizeTexture calls readRenderTargetPixelsAsync once');
+  assert(passedFlipY === true, 'WebGPU native backend flips flipY=false RT rows to top-left canvas');
+  assert(
+    fakeRenderer.toneMapping === 4 && fakeRenderer.toneMappingExposure === 1.5,
+    'rasterizeTexture restores renderer toneMapping & exposure',
+  );
+}
+
+testWebGPURasterizeTexture()
+  .then(() => {
+    console.log(`\nResults: ${passed} passed, ${failed} failed`);
+    if (failed > 0) process.exit(1);
+  })
+  .catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });

@@ -27,16 +27,24 @@
 import {
   AddEquation,
   BackSide,
+  BufferAttribute,
+  BufferGeometry,
   Color,
   CustomBlending,
   DoubleSide,
   FrontSide,
   LessEqualDepth,
   Matrix4,
+  Mesh,
   MeshBasicNodeMaterial,
   NoBlending,
+  NoToneMapping,
   OneFactor,
   OneMinusSrcAlphaFactor,
+  OrthographicCamera,
+  RenderTarget,
+  Scene,
+  SRGBColorSpace,
   Texture,
   Vector2,
   Vector3,
@@ -492,6 +500,79 @@ function createPlanarMirrorFallbackMaterial(
   };
 }
 
+function rasterizeTexture(
+  renderer: unknown,
+  tex: unknown,
+  w: number,
+  h: number,
+  toCanvas: (
+    src: ArrayLike<number>,
+    sw: number,
+    sh: number,
+    w: number,
+    h: number,
+    flipY: boolean,
+    encSrgb: boolean,
+  ) => HTMLCanvasElement | null,
+): Promise<HTMLCanvasElement | null> | null {
+  // tslint:disable-next-line:no-any
+  const r = renderer as any;
+  const t = tex as Texture;
+  if (!r || typeof r.readRenderTargetPixelsAsync !== 'function') return null;
+  const rt = new RenderTarget(w, h);
+  const c = TSL.texture(t, TSL.uv());
+  const rgb =
+    t.colorSpace === SRGBColorSpace
+      ? TSL.mix(
+          TSL.pow(TSL.max(c.rgb, 0.0), TSL.vec3(1 / 2.4)).mul(1.055).sub(0.055),
+          c.rgb.mul(12.92),
+          TSL.step(c.rgb, TSL.vec3(0.0031308)),
+        )
+      : c.rgb;
+  const mat = new MeshBasicNodeMaterial();
+  mat.fragmentNode = TSL.vec4(rgb, c.a);
+  mat.depthTest = false;
+  mat.depthWrite = false;
+  mat.blending = NoBlending;
+  mat.toneMapped = false;
+  const geo = new BufferGeometry();
+  geo.setAttribute('position', new BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
+  geo.setAttribute('uv', new BufferAttribute(new Float32Array([0, 0, 2, 0, 0, 2]), 2));
+  const scene = new Scene();
+  scene.add(new Mesh(geo, mat));
+  const cam = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const prevRt = r.getRenderTarget?.() ?? null;
+  const prevTm = r.toneMapping;
+  const prevEx = r.toneMappingExposure;
+  const cleanup = () => {
+    rt.dispose();
+    mat.dispose();
+    geo.dispose();
+  };
+  try {
+    r.toneMapping = NoToneMapping;
+    r.toneMappingExposure = 1;
+    r.setRenderTarget(rt);
+    r.render(scene, cam);
+    const flipRows = r.backend?.isWebGLBackend ? Boolean(t.flipY) : !t.flipY;
+    return Promise.resolve(r.readRenderTargetPixelsAsync(rt, 0, 0, w, h))
+      .then((raw: ArrayBufferView | null) => {
+        if (!raw) return null;
+        const src: ArrayLike<number> =
+          raw instanceof Uint8Array || raw instanceof Uint8ClampedArray || raw instanceof Float32Array
+            ? raw
+            : new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+        return toCanvas(src, w, h, w, h, flipRows, false);
+      })
+      .catch(() => null)
+      .finally(cleanup);
+  } finally {
+    r.setRenderTarget(prevRt);
+    r.toneMapping = prevTm;
+    r.toneMappingExposure = prevEx;
+  }
+}
+
 export function createWebGPUNodeShaderProvider(): WebGPUNodeShaderProvider {
   return {
     createContactShadowMaterials,
@@ -499,5 +580,6 @@ export function createWebGPUNodeShaderProvider(): WebGPUNodeShaderProvider {
     createBloomMaterials,
     createPlanarMirrorMaterial,
     createPlanarMirrorFallbackMaterial,
+    rasterizeTexture,
   };
 }

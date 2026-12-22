@@ -174,6 +174,7 @@ interface LightingViewerState {
   hasMetered: boolean;
   lastMeterSig: string;
   meterRev: number;
+  meterAsyncInFlight: boolean;
   // tslint:disable-next-line:no-any
   grp: any | null;
   // tslint:disable-next-line:no-any
@@ -246,6 +247,7 @@ function getState(viewer: object): LightingViewerState {
       hasMetered: false,
       lastMeterSig: '',
       meterRev: 0,
+      meterAsyncInFlight: false,
       grp: null,
       sun: null,
       hemi: null,
@@ -923,18 +925,23 @@ function computeMeterSignature(viewer: any, st: LightingViewerState): string {
 function sampleAdaptiveExposure(viewer: any, st: LightingViewerState, T: Record<string, any>): void {
   if (viewer.getLightingBridge().d() || !st.ae.enabled) return;
   const renderer = viewer.renderer;
+  const hasSyncRead = typeof renderer?.readRenderTargetPixels === 'function';
+  const hasAsyncRead = typeof renderer?.readRenderTargetPixelsAsync === 'function';
   if (
     !renderer ||
     typeof renderer.setRenderTarget !== 'function' ||
-    typeof renderer.readRenderTargetPixels !== 'function'
+    (!hasSyncRead && !hasAsyncRead)
   ) {
+    return;
+  }
+  if (!hasSyncRead && hasAsyncRead && st.meterAsyncInFlight) {
     return;
   }
   const prevTarget = renderer.getRenderTarget();
   const prevToneMapping = renderer.toneMapping;
   const prevExposure = renderer.toneMappingExposure;
   const gl = viewer.gl;
-  const usePbo = supportsWebGL2Pbo(gl);
+  const usePbo = hasSyncRead && supportsWebGL2Pbo(gl);
   let restoreShadows: (() => void) | null = null;
   try {
     if (!st.mt) {
@@ -981,9 +988,36 @@ function sampleAdaptiveExposure(viewer: any, st: LightingViewerState, T: Record<
         st.fences[writeSlot] = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
         st.pboIdx = writeSlot ^ 1;
       }
-    } else {
+    } else if (hasSyncRead) {
       renderer.readRenderTargetPixels(st.mt, 0, 0, 16, 16, st.mp);
       st.ae.updateFromRgba(st.mp, false);
+    } else if (hasAsyncRead) {
+      st.meterAsyncInFlight = true;
+      const target = st.mt;
+      void Promise.resolve(renderer.readRenderTargetPixelsAsync(target, 0, 0, 16, 16))
+        .then((pixels: ArrayBufferView | null | undefined) => {
+          st.meterAsyncInFlight = false;
+          if (viewer.getLightingBridge?.().d?.() || !st.ae.enabled || !pixels) return;
+          let rgba: Uint8Array;
+          if (pixels instanceof Uint8Array) {
+            rgba = pixels;
+          } else if (pixels instanceof Uint8ClampedArray) {
+            rgba = new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+          } else if (pixels instanceof Float32Array) {
+            rgba = st.mp;
+            const n = Math.min(pixels.length, rgba.length);
+            for (let i = 0; i < n; i++) {
+              rgba[i] = Math.max(0, Math.min(255, Math.round(pixels[i] * 255)));
+            }
+          } else {
+            rgba = new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+          }
+          st.ae.updateFromRgba(rgba, false);
+          viewer.requestRender?.();
+        })
+        .catch(() => {
+          st.meterAsyncInFlight = false;
+        });
     }
   } catch {
     // Headless / minimal WebGL mock contexts safely skip GPU readback.
