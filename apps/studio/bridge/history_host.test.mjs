@@ -948,3 +948,100 @@ test('web.ts Direct OpenAI Photoreal works with default/unkeyed photoProvider, i
     if (h) h.cleanup();
   }
 });
+
+test('Studio Layers host: toggle, solo, exit-solo via row click, hideAll/showAll, filter & 3-platform parity', async () => {
+  const h = await createWebHostHarness();
+  try {
+    h.hosts['studio.onSceneLoaded'].run({
+      args: {
+        layerNamesJson: JSON.stringify(['Floor 1', 'Floor 2', 'Roof']),
+        meshCount: 12,
+        triCount: 400,
+      },
+    });
+    assert.deepEqual(h.state.get('layerNames'), ['Floor 1', 'Floor 2', 'Roof']);
+    assert.equal(h.state.get('hiddenLayersStr'), '');
+    assert.equal(h.state.get('soloLayer'), '');
+    assert.equal(h.state.get('visibleLayerCount'), 3);
+    assert.equal(h.state.get('hiddenLayerCount'), 0);
+
+    // Hide Roof then unhide Roof -> hiddenLayersStr returns to ''
+    h.hosts['studio.toggleLayer'].run({args: {name: 'Roof'}});
+    assert.equal(h.state.get('hiddenLayersStr'), 'Roof');
+    assert.equal(h.state.get('visibleLayerCount'), 2);
+    assert.equal(h.state.get('hiddenLayerCount'), 1);
+    assert.equal(h.state.get('layerRows').find((r) => r.name === 'Roof').hidden, true);
+
+    h.hosts['studio.toggleLayer'].run({args: {name: 'Roof'}});
+    assert.equal(h.state.get('hiddenLayersStr'), '');
+    assert.equal(h.state.get('visibleLayerCount'), 3);
+    assert.equal(h.state.get('hiddenLayerCount'), 0);
+
+    // Solo Floor 2 -> effective row visibility dims Floor 1 and Roof; un-solo via '' restores all
+    h.hosts['studio.soloLayer'].run({args: {name: 'Floor 2'}});
+    assert.equal(h.state.get('soloLayer'), 'Floor 2');
+    assert.equal(h.state.get('visibleLayerCount'), 1);
+    assert.equal(h.state.get('hiddenLayerCount'), 2);
+    assert.deepEqual(
+      h.state.get('layerRows').map((r) => [r.name, r.hidden, r.solo]),
+      [
+        ['Floor 1', true, false],
+        ['Floor 2', false, true],
+        ['Roof', true, false],
+      ],
+    );
+
+    // Clear solo via 1-click pill exit (name: '')
+    h.hosts['studio.soloLayer'].run({args: {name: ''}});
+    assert.equal(h.state.get('soloLayer'), '');
+    assert.equal(h.state.get('hiddenLayersStr'), '');
+    assert.equal(h.state.get('visibleLayerCount'), 3);
+
+    // Solo Floor 2, then click dimmed Floor 1 row -> exits solo, keeps Floor 2 + Floor 1 visible, Roof hidden
+    h.hosts['studio.soloLayer'].run({args: {name: 'Floor 2'}});
+    h.hosts['studio.toggleLayer'].run({args: {name: 'Floor 1'}});
+    assert.equal(h.state.get('soloLayer'), '');
+    assert.equal(h.state.get('hiddenLayersStr'), 'Roof');
+    assert.equal(h.state.get('visibleLayerCount'), 2);
+    assert.equal(h.state.get('hiddenLayerCount'), 1);
+
+    // Hide all & Show all
+    h.hosts['studio.hideAllLayers'].run({});
+    assert.equal(h.state.get('hiddenLayersStr'), 'Floor 1,Floor 2,Roof');
+    assert.equal(h.state.get('visibleLayerCount'), 0);
+    assert.equal(h.state.get('hiddenLayerCount'), 3);
+    assert.equal(h.state.get('soloLayer'), '');
+
+    h.hosts['studio.showAllLayers'].run({});
+    assert.equal(h.state.get('hiddenLayersStr'), '');
+    assert.equal(h.state.get('visibleLayerCount'), 3);
+    assert.equal(h.state.get('hiddenLayerCount'), 0);
+
+    // Filter layers (case-insensitive) while preserving global counts
+    h.hosts['studio.toggleLayer'].run({args: {name: 'Roof'}});
+    h.hosts['studio.setLayerFilter'].run({args: {query: 'floor'}});
+    assert.deepEqual(
+      h.state.get('layerRows').map((r) => r.name),
+      ['Floor 1', 'Floor 2'],
+    );
+    assert.equal(h.state.get('visibleLayerCount'), 2);
+    assert.equal(h.state.get('hiddenLayerCount'), 1);
+
+    // Cross-platform host parity: Web, Android, iOS register all 5 layer host actions + applyLayerState
+    for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
+      const src = fs.readFileSync(hostPath, 'utf8');
+      for (const fn of [
+        'studio.toggleLayer',
+        'studio.soloLayer',
+        'studio.showAllLayers',
+        'studio.hideAllLayers',
+        'studio.setLayerFilter',
+        'applyLayerState',
+      ]) {
+        assert.ok(src.includes(fn), `${path.basename(hostPath)} must implement ${fn}`);
+      }
+    }
+  } finally {
+    h.cleanup();
+  }
+});

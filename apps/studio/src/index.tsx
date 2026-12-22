@@ -162,6 +162,9 @@ export default function StudioApp() {
   const [hiddenLayerList, setHiddenLayerList] = useState([]);
   const [hiddenLayersStr, setHiddenLayersStr] = useState('');
   const [soloLayer, setSoloLayer] = useState('');
+  const [layerFilter, setLayerFilter] = useState('');
+  const [visibleLayerCount, setVisibleLayerCount] = useState(0);
+  const [hiddenLayerCount, setHiddenLayerCount] = useState(0);
 
   // Popover, drawer & modal visibility
   const [layersOpen, setLayersOpen] = useState(false);
@@ -262,6 +265,13 @@ export default function StudioApp() {
 
   const showWalk = hasWalkable || hasBookmarks;
   const showLayers = layerNames.length > 0;
+  const allLayersVisible = hiddenLayerCount === 0;
+  const allLayersHidden = layerNames.length > 0 && visibleLayerCount === 0;
+  const showLayerFilter = layerNames.length >= 8;
+  const layersCountLabel =
+    hiddenLayerCount > 0
+      ? visibleLayerCount + '/' + layerNames.length
+      : String(layerNames.length);
   const isWalking = navigation === 'walkthrough';
   const showTitleText = subtitle ? title + ' · ' + subtitle : title;
   const statsLabel = meshCount + ' meshes · ' + triCount + ' tris · ' + modelBytesLabel;
@@ -1345,9 +1355,10 @@ export default function StudioApp() {
 
       {/* Floating HUD Overlay */}
       <Box className="studio-overlay-layer">
-        {/* Top-Left: Layers Chip (auto-hidden when scene has no layers) */}
+        {/* Top-Left: Layers Chip & Popover (auto-hidden when scene has no layers) */}
         {showLayers && (
           <VStack
+            id="studio_layers_hud"
             className="studio-interactive"
             style={{
               position: 'fixed',
@@ -1355,72 +1366,261 @@ export default function StudioApp() {
               left: '14px',
               gap: '8px',
               alignItems: 'flex-start',
-              maxWidth: '260px',
+              maxWidth: '280px',
             }}>
-            <Button
-              className="studio-pill studio-btn"
-              style={{
-                color: '#f1f5f9',
-                padding: '7px 14px',
-                fontSize: '13px',
-                fontWeight: '500',
-              }}
-              onClick={() => setLayersOpen((prev) => !prev)}>
-              {'Layers (' + layerNames.length + ')'}
-            </Button>
+            {soloLayer ? (
+              <HStack
+                className="studio-pill"
+                style={{
+                  borderColor: 'rgba(56, 189, 248, 0.45)',
+                  backgroundColor: 'rgba(16, 26, 40, 0.86)',
+                  padding: '3px 4px 3px 6px',
+                  gap: '2px',
+                  alignItems: 'center',
+                  maxWidth: '264px',
+                }}>
+                <Button
+                  className="studio-btn"
+                  aria-label="Toggle layers popover"
+                  style={{
+                    backgroundColor: 'transparent',
+                    border: 'none',
+                    color: '#7dd3fc',
+                    padding: '4px 6px',
+                    fontSize: '13px',
+                    fontWeight: '600',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    minWidth: 0,
+                    flex: 1,
+                  }}
+                  onClick={() => setLayersOpen((prev) => !prev)}>
+                  <Text style={{fontSize: '10px', color: '#38bdf8'}}>●</Text>
+                  <Text
+                    style={{
+                      fontSize: '13px',
+                      fontWeight: '600',
+                      color: '#7dd3fc',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      maxWidth: '170px',
+                    }}>
+                    {'Solo: ' + soloLayer}
+                  </Text>
+                </Button>
+                <Button
+                  className="studio-btn"
+                  aria-label="Exit solo layer"
+                  style={{
+                    backgroundColor: 'rgba(56, 189, 248, 0.16)',
+                    border: 'none',
+                    borderRadius: '999px',
+                    color: '#bae6fd',
+                    padding: '3px 7px',
+                    fontSize: '13px',
+                    fontWeight: '600',
+                  }}
+                  onClick={() => Aether.host('studio.soloLayer', {name: ''})}>
+                  ×
+                </Button>
+              </HStack>
+            ) : (
+              <Button
+                className="studio-pill studio-btn"
+                aria-label="Toggle layers popover"
+                style={{
+                  color: hiddenLayerCount > 0 ? '#e0f2fe' : '#f1f5f9',
+                  borderColor: hiddenLayerCount > 0 ? 'rgba(56, 189, 248, 0.4)' : undefined,
+                  padding: '7px 14px',
+                  fontSize: '13px',
+                  fontWeight: '500',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                }}
+                onClick={() => setLayersOpen((prev) => !prev)}>
+                <Text
+                  style={{
+                    fontSize: '13px',
+                    fontWeight: '500',
+                    color: hiddenLayerCount > 0 ? '#e0f2fe' : '#f1f5f9',
+                  }}>
+                  {hiddenLayerCount > 0 ? '● Layers' : 'Layers'}
+                </Text>
+                <Text
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: '600',
+                    color: hiddenLayerCount > 0 ? '#7dd3fc' : '#94a3b8',
+                  }}>
+                  {layersCountLabel}
+                </Text>
+              </Button>
+            )}
             {layersOpen && (
               <VStack
-                className="studio-glass studio-scroll"
+                className="studio-glass"
                 style={{
                   borderRadius: '14px',
-                  padding: '8px',
-                  gap: '4px',
-                  width: '240px',
-                  maxHeight: '55vh',
+                  padding: '10px',
+                  gap: '8px',
+                  width: '264px',
+                  maxWidth: '86vw',
+                  maxHeight: '58vh',
                   boxSizing: 'border-box',
                 }}>
-                <HStack style={{justifyContent: 'space-between', alignItems: 'center', padding: '2px 4px 6px'}}>
-                  <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8'}}>
-                    SCENE LAYERS
-                  </Text>
-                  <Button
-                    className="studio-btn"
-                    style={CHIP_BTN_BASE}
-                    onClick={() => Aether.host('studio.showAllLayers')}>
-                    Show all
-                  </Button>
-                </HStack>
-                {layerRows.map((row) => (
-                  <HStack
-                    key={row.name}
-                    style={{
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      gap: '6px',
-                      width: '100%',
-                    }}>
+                <HStack
+                  style={{
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    width: '100%',
+                    padding: '0 2px',
+                  }}>
+                  <HStack style={{gap: '6px', alignItems: 'center'}}>
+                    <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8', letterSpacing: '0.04em'}}>
+                      LAYERS
+                    </Text>
+                    <Text style={{fontSize: '11px', color: '#64748b'}}>
+                      {layersCountLabel}
+                    </Text>
+                  </HStack>
+                  <HStack style={{gap: '2px', alignItems: 'center'}}>
                     <Button
-                      className="studio-btn"
-                      style={{
-                        ...CHIP_BTN_BASE,
-                        flex: 1,
-                        minWidth: 0,
-                        textAlign: 'left',
-                        opacity: row.hidden ? 0.45 : 1,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                      }}
-                      onClick={() => Aether.host('studio.toggleLayer', {name: row.name})}>
-                      {(row.hidden ? '○ ' : '● ') + row.name}
+                      className="studio-text-action"
+                      disabled={allLayersVisible}
+                      style={{color: allLayersVisible ? '#475569' : '#94a3b8'}}
+                      onClick={() => Aether.host('studio.showAllLayers')}>
+                      Show all
                     </Button>
+                    <Text style={{fontSize: '11px', color: '#475569'}}>·</Text>
                     <Button
-                      className="studio-btn"
-                      style={row.solo ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
-                      onClick={() => Aether.host('studio.soloLayer', {name: row.name})}>
-                      S
+                      className="studio-text-action"
+                      disabled={allLayersHidden}
+                      style={{color: allLayersHidden ? '#475569' : '#94a3b8'}}
+                      onClick={() => Aether.host('studio.hideAllLayers')}>
+                      Hide all
                     </Button>
                   </HStack>
-                ))}
+                </HStack>
+                {showLayerFilter && (
+                  <HStack style={{gap: '4px', alignItems: 'center', width: '100%'}}>
+                    <Box style={{flex: 1, minWidth: 0}}>
+                      <Input
+                        className="studio-input"
+                        aria-label="Filter layers"
+                        placeholder="Filter layers..."
+                        value={layerFilter}
+                        onChange={(e) => Aether.host('studio.setLayerFilter', {query: e.target.value})}
+                        style={{padding: '5px 8px', fontSize: '12px', borderRadius: '8px'}}
+                      />
+                    </Box>
+                    {layerFilter && (
+                      <Button
+                        className="studio-text-action"
+                        aria-label="Clear layer filter"
+                        style={{padding: '4px 6px', fontSize: '13px'}}
+                        onClick={() => Aether.host('studio.setLayerFilter', {query: ''})}>
+                        ×
+                      </Button>
+                    )}
+                  </HStack>
+                )}
+                <ScrollView
+                  className="studio-scroll"
+                  style={{
+                    width: '100%',
+                    maxHeight: '42vh',
+                    boxSizing: 'border-box',
+                  }}>
+                  <VStack style={{gap: '2px', width: '100%'}}>
+                    {layerRows.map((row) => (
+                      <HStack
+                        key={row.name}
+                        className="studio-list-row"
+                        style={{
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: '4px',
+                          padding: '2px 4px 2px 2px',
+                          width: '100%',
+                          minHeight: '30px',
+                          boxSizing: 'border-box',
+                          backgroundColor: row.solo ? 'rgba(56, 189, 248, 0.12)' : 'transparent',
+                        }}>
+                        <Button
+                          className="studio-btn"
+                          aria-label={(row.hidden ? 'Show ' : 'Hide ') + row.name}
+                          style={{
+                            backgroundColor: 'transparent',
+                            border: 'none',
+                            flex: 1,
+                            minWidth: 0,
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '8px',
+                            padding: '4px 6px',
+                            textAlign: 'left',
+                          }}
+                          onClick={() => Aether.host('studio.toggleLayer', {name: row.name})}>
+                          <Text
+                            style={{
+                              fontSize: '11px',
+                              color: row.hidden ? '#475569' : '#38bdf8',
+                            }}>
+                            {row.hidden ? '○' : '●'}
+                          </Text>
+                          <Text
+                            style={{
+                              fontSize: '12px',
+                              fontWeight: row.solo ? '600' : '500',
+                              color: row.hidden ? '#64748b' : '#e2e8f0',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                              flex: 1,
+                              minWidth: 0,
+                              textAlign: 'left',
+                            }}>
+                            {row.name}
+                          </Text>
+                        </Button>
+                        <Button
+                          className="studio-btn studio-layer-solo"
+                          aria-label={(row.solo ? 'Exit solo ' : 'Solo ') + row.name}
+                          style={
+                            row.solo
+                              ? {
+                                  backgroundColor: 'rgba(56, 189, 248, 0.22)',
+                                  color: '#7dd3fc',
+                                  border: '1px solid rgba(56, 189, 248, 0.45)',
+                                  fontWeight: '600',
+                                }
+                              : {
+                                  backgroundColor: 'transparent',
+                                  color: '#64748b',
+                                  border: '1px solid transparent',
+                                }
+                          }
+                          onClick={() => Aether.host('studio.soloLayer', {name: row.name})}>
+                          Solo
+                        </Button>
+                      </HStack>
+                    ))}
+                    {layerRows.length === 0 && layerFilter && (
+                      <Text
+                        style={{
+                          fontSize: '12px',
+                          color: '#64748b',
+                          padding: '10px 6px',
+                          textAlign: 'center',
+                        }}>
+                        No matching layers
+                      </Text>
+                    )}
+                  </VStack>
+                </ScrollView>
               </VStack>
             )}
           </VStack>

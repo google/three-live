@@ -594,9 +594,9 @@ object AppHostFunctions {
         val useBridgeLayers = readBool(s, "explicitLayersFromBridge", false)
         val effectiveLayers =
           if (useBridgeLayers) parseStringArray(readStr(s, "layerNames", "[]")) else layers
-        val hidden = parseStringArray(readStr(s, "hiddenLayerList", "[]")).filter { it in effectiveLayers }
+        val hidden = parseStringArray(readStr(s, "hiddenLayerList", "[]"))
         val soloCur = readStr(s, "soloLayer", "")
-        val solo = if (soloCur in effectiveLayers) soloCur else ""
+        val filter = readStr(s, "layerFilter", "")
         call.args["meshCount"]?.toIntOrNull()?.takeIf { it > 0 }?.let { s.setState("meshCount", it.toString()) }
         call.args["triCount"]?.toIntOrNull()?.takeIf { it > 0 }?.let { s.setState("triCount", it.toString()) }
         s.setState("hasWalkable", (call.args["hasWalkable"] == "true").toString())
@@ -605,11 +605,7 @@ object AppHostFunctions {
           (call.args["hasBookmarks"] == "true" || bookmarks.isNotEmpty()).toString(),
         )
         if (bookmarks.isNotEmpty()) s.setState("bookmarkNames", JSONArray(bookmarks).toString())
-        s.setState("layerNames", JSONArray(effectiveLayers).toString())
-        s.setState("hiddenLayerList", JSONArray(hidden).toString())
-        s.setState("hiddenLayersStr", hidden.joinToString(","))
-        s.setState("soloLayer", solo)
-        s.setState("layerRows", buildLayerRowsJson(effectiveLayers, hidden, solo))
+        applyLayerState(s, effectiveLayers, hidden, soloCur, filter)
         val hadSolar = readBool(s, "hasSolar", false)
         if (call.args["hasSolar"] == "true" && solar != null) {
           applySolarMeta(s, solar, preserveUserTime = hadSolar)
@@ -707,27 +703,36 @@ object AppHostFunctions {
       val name = call.args["name"] ?: return@register null
       postState(store) { s ->
         val layers = parseStringArray(readStr(s, "layerNames", "[]"))
-        val hidden = parseStringArray(readStr(s, "hiddenLayerList", "[]")).toMutableSet()
-        if (!hidden.remove(name)) hidden.add(name)
-        val hiddenList = hidden.toList()
+        if (name !in layers) return@postState
         val solo = readStr(s, "soloLayer", "")
-        s.setState("hiddenLayerList", JSONArray(hiddenList).toString())
-        s.setState("hiddenLayersStr", hiddenList.joinToString(","))
-        s.setState("layerRows", buildLayerRowsJson(layers, hiddenList, solo))
+        val nextHidden =
+          if (solo.isNotEmpty() && solo in layers) {
+            if (name == solo) layers.toList() else layers.filter { it != solo && it != name }
+          } else {
+            val hidden = parseStringArray(readStr(s, "hiddenLayerList", "[]")).toMutableSet()
+            if (!hidden.remove(name)) hidden.add(name)
+            hidden.toList()
+          }
+        val filter = readStr(s, "layerFilter", "")
+        applyLayerState(s, layers, nextHidden, "", filter)
       }
       null
     }
 
     HostFunctionRegistry.register("studio.soloLayer") { call ->
       val store = call.stateStore ?: return@register null
-      val name = call.args["name"] ?: return@register null
+      val name = (call.args["name"] ?: "").trim()
       postState(store) { s ->
         val layers = parseStringArray(readStr(s, "layerNames", "[]"))
         val hidden = parseStringArray(readStr(s, "hiddenLayerList", "[]"))
         val cur = readStr(s, "soloLayer", "")
-        val nextSolo = if (cur == name) "" else name
-        s.setState("soloLayer", nextSolo)
-        s.setState("layerRows", buildLayerRowsJson(layers, hidden, nextSolo))
+        val nextSolo = when {
+          name.isEmpty() || cur == name -> ""
+          name in layers -> name
+          else -> cur
+        }
+        val filter = readStr(s, "layerFilter", "")
+        applyLayerState(s, layers, hidden, nextSolo, filter)
       }
       null
     }
@@ -736,10 +741,30 @@ object AppHostFunctions {
       val store = call.stateStore ?: return@register null
       postState(store) { s ->
         val layers = parseStringArray(readStr(s, "layerNames", "[]"))
-        s.setState("hiddenLayerList", "[]")
-        s.setState("hiddenLayersStr", "")
-        s.setState("soloLayer", "")
-        s.setState("layerRows", buildLayerRowsJson(layers, emptyList(), ""))
+        val filter = readStr(s, "layerFilter", "")
+        applyLayerState(s, layers, emptyList(), "", filter)
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.hideAllLayers") { call ->
+      val store = call.stateStore ?: return@register null
+      postState(store) { s ->
+        val layers = parseStringArray(readStr(s, "layerNames", "[]"))
+        val filter = readStr(s, "layerFilter", "")
+        applyLayerState(s, layers, layers.toList(), "", filter)
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.setLayerFilter") { call ->
+      val store = call.stateStore ?: return@register null
+      val query = call.args["query"] ?: ""
+      postState(store) { s ->
+        val layers = parseStringArray(readStr(s, "layerNames", "[]"))
+        val hidden = parseStringArray(readStr(s, "hiddenLayerList", "[]"))
+        val solo = readStr(s, "soloLayer", "")
+        applyLayerState(s, layers, hidden, solo, query)
       }
       null
     }
@@ -1829,12 +1854,51 @@ object AppHostFunctions {
     syncBridgeContext(store, selections)
   }
 
-  private fun buildLayerRowsJson(layers: List<String>, hidden: List<String>, solo: String): String {
+  private fun buildLayerRowsJson(
+    layers: List<String>,
+    hidden: List<String>,
+    solo: String,
+    filter: String = "",
+  ): String {
+    val hiddenSet = hidden.toSet()
+    val q = filter.trim().lowercase(Locale.US)
     val arr = JSONArray()
     for (name in layers) {
-      arr.put(JSONObject().put("name", name).put("hidden", name in hidden).put("solo", solo == name))
+      if (q.isNotEmpty() && !name.lowercase(Locale.US).contains(q)) continue
+      val isHidden = if (solo.isNotEmpty()) solo != name else name in hiddenSet
+      arr.put(JSONObject().put("name", name).put("hidden", isHidden).put("solo", solo == name))
     }
     return arr.toString()
+  }
+
+  private fun applyLayerState(
+    s: StateStore,
+    layers: List<String>,
+    hidden: List<String>,
+    solo: String,
+    filter: String,
+  ) {
+    val list = layers.filter { it.isNotEmpty() }
+    val layerSet = list.toSet()
+    val cleanHidden = LinkedHashSet<String>()
+    for (h in hidden) {
+      if (h in layerSet) cleanHidden.add(h)
+    }
+    val hiddenList = cleanHidden.toList()
+    val cleanSolo = if (solo in layerSet) solo else ""
+    val visibleCount = if (cleanSolo.isNotEmpty()) 1 else max(0, list.size - hiddenList.size)
+    val hiddenCount = max(0, list.size - visibleCount)
+    s.setState("layerNames", JSONArray(list).toString())
+    s.setState("hiddenLayerList", JSONArray(hiddenList).toString())
+    s.setState("hiddenLayersStr", hiddenList.joinToString(","))
+    s.setState("soloLayer", cleanSolo)
+    s.setState("layerFilter", filter)
+    s.setState("visibleLayerCount", visibleCount.toString())
+    s.setState("hiddenLayerCount", hiddenCount.toString())
+    s.setState("layerRows", buildLayerRowsJson(list, hiddenList, cleanSolo, filter))
+    if (list.isEmpty()) {
+      s.setState("layersOpen", "false")
+    }
   }
 
   private fun formatBytes(bytes: Long): String =
@@ -2139,18 +2203,14 @@ object AppHostFunctions {
       val layersArr = project.optJSONArray("layerNames")
       if (layersArr != null && layersArr.length() > 0) {
         val list = (0 until layersArr.length()).map { layersArr.optString(it) }.filter { it.isNotEmpty() }
-        val hidden = if (preserveView) parseStringArray(readStr(s, "hiddenLayerList", "[]")).filter { it in list } else emptyList()
-        val solo = if (preserveView) readStr(s, "soloLayer", "").takeIf { it in list } ?: "" else ""
-        s.setState("layerNames", JSONArray(list).toString())
+        val hidden = if (preserveView) parseStringArray(readStr(s, "hiddenLayerList", "[]")) else emptyList()
+        val solo = if (preserveView) readStr(s, "soloLayer", "") else ""
+        val filter = if (preserveView) readStr(s, "layerFilter", "") else ""
         s.setState("explicitLayersFromBridge", "true")
-        s.setState("hiddenLayerList", JSONArray(hidden).toString())
-        s.setState("hiddenLayersStr", hidden.joinToString(","))
-        s.setState("soloLayer", solo)
-        s.setState("layerRows", buildLayerRowsJson(list, hidden, solo))
+        applyLayerState(s, list, hidden, solo, filter)
       } else if (!preserveView) {
         s.setState("explicitLayersFromBridge", "false")
-        s.setState("layerNames", "[]")
-        s.setState("layerRows", "[]")
+        applyLayerState(s, emptyList(), emptyList(), "", "")
       }
       if (!preserveView) {
         val orbit = cam?.optString("orbit", "") ?: ""
@@ -3284,11 +3344,7 @@ object AppHostFunctions {
       s.setState("isLoadingModel", "true")
       s.setState("loadingLabel", "Loading ${preset.name}...")
       s.setState("explicitLayersFromBridge", "false")
-      s.setState("layerNames", "[]")
-      s.setState("layerRows", "[]")
-      s.setState("hiddenLayerList", "[]")
-      s.setState("hiddenLayersStr", "")
-      s.setState("soloLayer", "")
+      applyLayerState(s, emptyList(), emptyList(), "", "")
       s.setState("hasChecks", "false")
       s.setState("checksSummary", "")
       s.setState("checksItems", "[]")

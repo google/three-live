@@ -50,3 +50,22 @@ html, body {
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
 }
+
+.studio-list-row:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.studio-text-action:hover:not(:disabled) {
+  color: #e2e8f0;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.studio-text-action:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.studio-layer-solo:hover {
+  color: #e2e8f0;
+  background: rgba(255, 255, 255, 0.08);
+}

@@ -193,6 +193,88 @@ function makeHouseFixture(container: unknown) {
   layersPlugin.onElementDisconnected?.(host);
 }
 
+// 3b. Reactive hidden-layers & solo-layer clearing (empty string + attribute removal)
+{
+  const prevMO = (globalThis as Record<string, unknown>).MutationObserver;
+  const prevNode = (globalThis as Record<string, unknown>).Node;
+  let observerCb: ((records: Array<{attributeName: string | null}>) => void) | null = null;
+  class MockNode {}
+  class MockMutationObserver {
+    constructor(cb: (records: Array<{attributeName: string | null}>) => void) {
+      observerCb = cb;
+    }
+    observe(): void {}
+    disconnect(): void {
+      observerCb = null;
+    }
+  }
+  (globalThis as Record<string, unknown>).Node = MockNode;
+  (globalThis as Record<string, unknown>).MutationObserver = MockMutationObserver;
+  try {
+    const attrs = new Map<string, string>();
+    const host = Object.assign(new MockNode(), {
+      getAttribute: (k: string) => (attrs.has(k) ? attrs.get(k)! : null),
+      setAttribute: (k: string, v: string) => {
+        attrs.set(k, String(v));
+        observerCb?.([{attributeName: k}]);
+      },
+      hasAttribute: (k: string) => attrs.has(k),
+      removeAttribute: (k: string) => {
+        attrs.delete(k);
+        observerCb?.([{attributeName: k}]);
+      },
+      dispatchEvent: () => true,
+      viewer: null as unknown,
+    });
+    const {viewer, meshes} = makeHouseFixture(host);
+    host.viewer = viewer;
+
+    layersPlugin.onElementConnected?.(host);
+    // Hide Roof then clear via empty string -> Roof must restore (HiddenHelper stays false)
+    host.setAttribute('hidden-layers', 'Roof');
+    assert.strictEqual(meshes[3].visible, false);
+    assert.strictEqual(meshes[0].visible, true);
+
+    host.setAttribute('hidden-layers', '');
+    assert.strictEqual(meshes[3].visible, true);
+    assert.strictEqual(meshes[1].visible, false);
+
+    // Hide Floor 2 then remove attribute -> Floor 2 must restore
+    host.setAttribute('hidden-layers', 'Floor 2');
+    assert.strictEqual(meshes[2].visible, false);
+    host.removeAttribute('hidden-layers');
+    assert.strictEqual(meshes[2].visible, true);
+    assert.strictEqual(meshes[1].visible, false);
+
+    // Solo Floor 2 then clear via empty string -> all non-hidden layers restore
+    host.setAttribute('solo-layer', 'Floor 2');
+    assert.strictEqual(meshes[0].visible, false);
+    assert.strictEqual(meshes[2].visible, true);
+    assert.strictEqual(meshes[3].visible, false);
+
+    host.setAttribute('solo-layer', '');
+    assert.strictEqual(meshes[0].visible, true);
+    assert.strictEqual(meshes[2].visible, true);
+    assert.strictEqual(meshes[3].visible, true);
+    assert.strictEqual(meshes[1].visible, false);
+
+    // Solo Floor 2, then exit solo with a new hidden-layers set in same batch
+    host.setAttribute('solo-layer', 'Floor 2');
+    assert.strictEqual(meshes[0].visible, false);
+    attrs.set('hidden-layers', 'Roof');
+    attrs.set('solo-layer', '');
+    observerCb?.([{attributeName: 'hidden-layers'}, {attributeName: 'solo-layer'}]);
+    assert.strictEqual(meshes[0].visible, true);
+    assert.strictEqual(meshes[2].visible, true);
+    assert.strictEqual(meshes[3].visible, false);
+
+    layersPlugin.onElementDisconnected?.(host);
+  } finally {
+    (globalThis as Record<string, unknown>).MutationObserver = prevMO;
+    (globalThis as Record<string, unknown>).Node = prevNode;
+  }
+}
+
 // 4. resolveSectionOffset unit & normalized parsing
 {
   assert.deepStrictEqual(resolveSectionOffset(undefined, 0, 10), {
