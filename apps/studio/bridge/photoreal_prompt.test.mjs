@@ -288,51 +288,50 @@ test('computePhotoStageSize preserves captured aspect ratio on desktop and goes 
     viewportHeight: 844,
     photoWidth: 780,
     photoHeight: 1688,
-    hasAiControls: false,
+    hasTweakBar: false,
   });
   assert.equal(mob.compact, true);
-  assert.equal(mob.modalWidth, 390);
   assert.ok(mob.height > mob.width * 1.8, `expected tall portrait stage on mobile, got ${mob.width}x${mob.height}`);
   assert.ok(
     Math.abs(mob.width / mob.height - 780 / 1688) < 0.02,
     `expected exact portrait aspect, got ${mob.width / mob.height}`,
   );
 
-  // Landscape phone 844x390 — compact full-screen mode so it never clips vertically
+  // Landscape phone 844x390 pre-render (1-row footer, chromeH=124) — generous, unclipped
   const land = computePhotoStageSize({
     viewportWidth: 844,
     viewportHeight: 390,
     photoWidth: 1688,
     photoHeight: 780,
-    hasAiControls: false,
+    hasTweakBar: false,
   });
   assert.equal(land.compact, true);
-  assert.ok(land.height <= 390 - 176, `expected unclipped landscape height <= 214, got ${land.height}`);
+  assert.ok(land.height <= 390 - 124, `expected unclipped landscape height <= 266, got ${land.height}`);
 
-  // Landscape phone 844x390 and 667x375 WITH hasAiControls=true (chromeH=228): must not clamp to 200px & clip
-  const landAi = computePhotoStageSize({
+  // Landscape phones 844x390 and 667x375 post-render / setup-open (chromeH=184): zero vertical clipping
+  const landTweak = computePhotoStageSize({
     viewportWidth: 844,
     viewportHeight: 390,
     photoWidth: 1688,
     photoHeight: 780,
-    hasAiControls: true,
+    hasTweakBar: true,
   });
-  assert.equal(landAi.compact, true);
-  assert.ok(landAi.height <= 390 - 228, `expected landscape+AI height <= 162, got ${landAi.height}`);
+  assert.equal(landTweak.compact, true);
+  assert.ok(landTweak.height <= 390 - 184, `expected landscape+tweak height <= 206, got ${landTweak.height}`);
   assert.ok(
-    Math.abs(landAi.width / landAi.height - 1688 / 780) < 0.03,
-    `expected preserved landscape aspect, got ${landAi.width}x${landAi.height}`,
+    Math.abs(landTweak.width / landTweak.height - 1688 / 780) < 0.03,
+    `expected preserved landscape aspect, got ${landTweak.width}x${landTweak.height}`,
   );
 
-  const landSeAi = computePhotoStageSize({
+  const landSeTweak = computePhotoStageSize({
     viewportWidth: 667,
     viewportHeight: 375,
     photoWidth: 1334,
     photoHeight: 750,
-    hasAiControls: true,
+    hasTweakBar: true,
   });
-  assert.equal(landSeAi.compact, true);
-  assert.ok(landSeAi.height <= 375 - 228, `expected small landscape+AI height <= 147, got ${landSeAi.height}`);
+  assert.equal(landSeTweak.compact, true);
+  assert.ok(landSeTweak.height <= 375 - 184, `expected small landscape+tweak height <= 191, got ${landSeTweak.height}`);
 });
 
 test('formatTime12h, formatSolarDateHuman, computeSolarPosition, and formatPhotoFilename behave deterministically', () => {
@@ -377,13 +376,29 @@ test('global.css defines native-safe .studio-split-slider opacity >= 0.01 for An
 
   assert.match(webCss, /\.studio-split-slider[\s\S]*?opacity:\s*0\s*;/);
   assert.match(globalCss, /\.studio-photo-overlay\s*\{[\s\S]*?position:\s*fixed/);
+  assert.match(globalCss, /\.studio-photo-panel\s*\{[\s\S]*?width:\s*100%/);
+  assert.match(globalCss, /@media\s*\(min-width:\s*640px\)/);
+  assert.match(globalCss, /@media\s*\(max-height:\s*559px\)/);
 });
 
-test('Web, Android, and iOS Studio hosts all keep backendMode intact on openPhotoAiSettings and support savePhotoAiSettings', () => {
+test('Photo Preview UX omits prompt-copy/context clutter and maintains Web, Android, and iOS parity', () => {
   const studioRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const indexSrc = fs.readFileSync(path.join(studioRoot, 'src', 'index.tsx'), 'utf8');
+  const photoIdx = indexSrc.indexOf('id="studio_photo_overlay"');
+  assert.ok(photoIdx > 0, 'index.tsx must render #studio_photo_overlay');
+  const photoOverlaySrc = indexSrc.slice(photoIdx);
   const webSrc = fs.readFileSync(path.join(studioRoot, 'src', 'host_functions', 'web.ts'), 'utf8');
   const androidSrc = fs.readFileSync(path.join(studioRoot, 'src', 'host_functions', 'android.kt'), 'utf8');
   const iosSrc = fs.readFileSync(path.join(studioRoot, 'src', 'host_functions', 'ios.swift'), 'utf8');
+
+  // Streamlined 1-click Photo UX: no prompt-copying, raw scene context box, or redundant Configure Image AI chrome
+  assert.doesNotMatch(photoOverlaySrc, /Copy Scene Prompt|Copy Prompt|Scene context|Configure Image AI/);
+  assert.match(photoOverlaySrc, /Make Photoreal ✦/);
+  assert.match(photoOverlaySrc, /Re-render ✦/);
+  assert.match(indexSrc, /Save Photoreal/);
+  assert.match(indexSrc, /Save 3D/);
+  assert.match(photoOverlaySrc, /studio-photo-panel/);
+  assert.match(photoOverlaySrc, /studio\.saveAndRenderPhoto/);
 
   for (const [name, src] of [
     ['web.ts', webSrc],
@@ -392,16 +407,12 @@ test('Web, Android, and iOS Studio hosts all keep backendMode intact on openPhot
   ]) {
     assert.match(src, /studio\.savePhotoAiSettings/, `${name} must register studio.savePhotoAiSettings`);
     assert.match(src, /studio\.selectPhotoProvider/, `${name} must register studio.selectPhotoProvider`);
-    assert.match(src, /photoSettingsOpen/, `${name} must toggle photoSettingsOpen`);
+    assert.match(src, /studio\.togglePhotoSetup/, `${name} must register studio.togglePhotoSetup`);
+    assert.match(src, /studio\.saveAndRenderPhoto/, `${name} must register studio.saveAndRenderPhoto`);
+    assert.match(src, /photoSetupOpen/, `${name} must manage photoSetupOpen`);
     assert.match(src, /photoStageW/, `${name} must compute photoStageW`);
-    assert.match(src, /photoCompact/, `${name} must compute photoCompact`);
-    const openBlock = src.match(/studio\.openPhotoAiSettings[\s\S]{0,420}/);
-    assert.ok(openBlock, `${name} must define studio.openPhotoAiSettings`);
-    assert.doesNotMatch(
-      openBlock[0],
-      /backendMode.*direct/,
-      `${name} studio.openPhotoAiSettings must NOT overwrite backendMode to direct`,
-    );
+    assert.doesNotMatch(src, /studio\.copyPhotoPrompt/, `${name} must not expose removed studio.copyPhotoPrompt`);
+    assert.doesNotMatch(src, /studio\.openPhotoAiSettings/, `${name} must not expose removed studio.openPhotoAiSettings`);
     assert.match(src, /allowDirectEndpoint/, `${name} must gate directEndpoint behind allowDirectEndpoint`);
     assert.doesNotMatch(
       src,
@@ -411,7 +422,7 @@ test('Web, Android, and iOS Studio hosts all keep backendMode intact on openPhot
     assert.doesNotMatch(
       src,
       /max\(200(?:\.0)?,\s*floor\(vh\s*-\s*chromeH\)\)|Math\.max\(200,\s*Math\.floor\(vh\s*-\s*chromeH\)\)/,
-      `${name} must not clamp compact availH to 200px (clips landscape phones with AI controls)`,
+      `${name} must not clamp compact availH to 200px (clips landscape phones)`,
     );
   }
   assert.doesNotMatch(

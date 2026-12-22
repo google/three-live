@@ -560,7 +560,10 @@ test('Web, Android, and iOS host implementations maintain History + Undo + Tier 
   }
 });
 
-test('web.ts openPhotoAiSettings and savePhotoAiSettings keep Edit pane connected to Bridge', async () => {
+test('web.ts inline togglePhotoSetup and saveAndRenderPhoto keep Edit pane connected to Bridge', async () => {
+  const TINY_PNG_B64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const TINY_PNG_BUF = Buffer.from(TINY_PNG_B64, 'base64');
   const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-photo-settings-'));
   fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0'}}));
   const srv = await startServer({
@@ -570,9 +573,56 @@ test('web.ts openPhotoAiSettings and savePhotoAiSettings keep Edit pane connecte
     agentCmd: 'true',
     agentLabel: 'Custom Agent',
   });
+  const prevImage = globalThis.Image;
+  const prevFileReader = globalThis.FileReader;
   let h = null;
   try {
-    h = await createWebHostHarness();
+    globalThis.Image = class MockImage {
+      constructor() {
+        this.naturalWidth = 1280;
+        this.naturalHeight = 800;
+        this.width = 1280;
+        this.height = 800;
+      }
+      set src(_v) {
+        queueMicrotask(() => this.onload && this.onload());
+      }
+    };
+    globalThis.FileReader = class MockFileReader {
+      readAsDataURL() {
+        this.result = 'data:image/png;base64,' + TINY_PNG_B64;
+        queueMicrotask(() => this.onload && this.onload());
+      }
+    };
+    let openAiCalls = 0;
+    h = await createWebHostHarness({
+      fetchWrapper: async (url, init, realFetch) => {
+        const urlStr = String(url);
+        if (urlStr === 'mock://bridge-capture.png') {
+          return new Response(TINY_PNG_BUF, {status: 200, headers: {'Content-Type': 'image/png'}});
+        }
+        if (urlStr.includes('api.openai.com/v1/images/edits')) {
+          openAiCalls++;
+          return new Response(JSON.stringify({data: [{b64_json: TINY_PNG_B64}]}), {
+            status: 200,
+            headers: {'Content-Type': 'application/json'},
+          });
+        }
+        return realFetch(url, init);
+      },
+    });
+    const origCreateElement = globalThis.document.createElement;
+    globalThis.document.createElement = (tag) => {
+      if (tag === 'canvas') {
+        return {
+          width: 0,
+          height: 0,
+          getContext: () => ({drawImage() {}}),
+          toDataURL: () => 'data:image/png;base64,' + TINY_PNG_B64,
+        };
+      }
+      return origCreateElement(tag);
+    };
     h.state.set('backendMode', 'bridge');
     h.state.set('bridgeUrl', srv.baseUrl);
     h.hosts['studio.connect'].run({args: {url: srv.baseUrl}});
@@ -583,35 +633,40 @@ test('web.ts openPhotoAiSettings and savePhotoAiSettings keep Edit pane connecte
     assert.equal(h.state.get('bridgeConnected'), true);
     assert.equal(h.state.get('backendStatusLabel'), 'Local · Custom Agent');
     assert.equal(h.state.get('photoCanPhotoreal'), false);
-    assert.equal(h.state.get('photoAiState'), 'text-only');
-    assert.match(String(h.state.get('photoCapabilityReason')), /Edit pane uses Custom Agent/);
 
-    // Clicking Configure Image AI must NOT flip backendMode to 'direct'
+    // Seed captured 3D photo, open inline setup tray -> stays in Photo overlay & preserves Bridge
     h.state.set('photoOpen', true);
-    h.hosts['studio.openPhotoAiSettings'].run({});
-    assert.equal(h.state.get('photoOpen'), false);
-    assert.equal(h.state.get('backendModalOpen'), true);
-    assert.equal(h.state.get('photoSettingsOpen'), true);
+    await h.hosts['studio.onPhotoCaptured'].run({args: {filePath: 'mock://bridge-capture.png'}});
+    h.hosts['studio.togglePhotoSetup'].run({args: {open: true}});
+    assert.equal(h.state.get('photoOpen'), true);
+    assert.equal(h.state.get('photoSetupOpen'), true);
     assert.equal(h.state.get('backendMode'), 'bridge');
     assert.equal(h.state.get('backendStatusLabel'), 'Local · Custom Agent');
 
-    // Saving a dedicated Photo Image AI key enables Photoreal while Edit stays on Bridge
+    // Save & Render saves dedicated OpenAI key, closes inline tray, renders immediately, and keeps Edit on Bridge
     h.hosts['studio.selectPhotoProvider'].run({args: {provider: 'openai'}});
     h.state.set('photoApiKey', 'sk-photo-test');
-    h.hosts['studio.savePhotoAiSettings'].run({});
+    await h.hosts['studio.saveAndRenderPhoto'].run({});
+    assert.equal(openAiCalls, 1);
     assert.equal(h.state.get('backendMode'), 'bridge');
     assert.equal(h.state.get('backendStatusLabel'), 'Local · Custom Agent');
     assert.equal(h.state.get('photoCanPhotoreal'), true);
-    assert.equal(h.state.get('photoAiState'), 'ready');
+    assert.equal(h.state.get('photoSetupOpen'), false);
+    assert.equal(h.state.get('photoViewMode'), 'split');
+    assert.match(String(h.state.get('photoRealDataUrl')), /^data:image\/png;base64,/);
     assert.equal(h.state.get('photoBackendLabel'), 'OpenAI · gpt-image-1');
   } finally {
+    if (prevImage === undefined) delete globalThis.Image;
+    else globalThis.Image = prevImage;
+    if (prevFileReader === undefined) delete globalThis.FileReader;
+    else globalThis.FileReader = prevFileReader;
     if (h) h.cleanup();
     await srv.close();
     fs.rmSync(projectDir, {recursive: true, force: true});
   }
 });
 
-test('Web, Android, and iOS host implementations maintain Photo Preview + separate Image AI parity', () => {
+test('Web, Android, and iOS host implementations maintain Photo Preview + inline Image AI parity', () => {
   const webSrc = fs.readFileSync(WEB_HOST_PATH, 'utf8');
   const androidSrc = fs.readFileSync(ANDROID_HOST_PATH, 'utf8');
   const iosSrc = fs.readFileSync(IOS_HOST_PATH, 'utf8');
@@ -622,18 +677,16 @@ test('Web, Android, and iOS host implementations maintain Photo Preview + separa
     ['ios.swift', iosSrc],
   ]) {
     assert.match(src, /photoBackendLabel/, `${label} must populate photoBackendLabel`);
-    assert.match(src, /photoSettingsOpen/, `${label} must toggle photoSettingsOpen without switching backendMode`);
+    assert.match(src, /photoSetupOpen/, `${label} must manage inline photoSetupOpen`);
+    assert.match(src, /studio\.togglePhotoSetup/, `${label} must implement studio.togglePhotoSetup`);
+    assert.match(src, /studio\.saveAndRenderPhoto/, `${label} must implement studio.saveAndRenderPhoto`);
     assert.match(src, /studio\.savePhotoAiSettings/, `${label} must implement studio.savePhotoAiSettings`);
     assert.match(src, /studio\.selectPhotoProvider/, `${label} must implement studio.selectPhotoProvider`);
     assert.match(src, /photoStageW/, `${label} must compute photoStageW/photoStageH`);
-    assert.match(src, /photoCompact/, `${label} must compute photoCompact for full-screen mobile layout`);
   }
 
   // Web must use data:image/png;base64, URLs (not blob: URLs) for Aether <Image> reactive binding
   assert.match(webSrc, /'data:image\/png;base64,'/, 'web.ts must bind raster data:image/png;base64, URLs for Photo Preview');
-  // Ensure openPhotoAiSettings never overwrites backendMode to direct
-  const openWebMatch = webSrc.match(/'studio\.openPhotoAiSettings':[\s\S]{0,400}/);
-  assert.ok(openWebMatch && !/write\('backendMode',\s*'direct'\)/.test(openWebMatch[0]), 'web.ts openPhotoAiSettings must not mutate backendMode');
 });
 
 test('web.ts Direct OpenAI Photoreal works with default/unkeyed photoProvider, isolates custom directEndpoint, and fits landscape phones', async () => {
@@ -721,16 +774,18 @@ test('web.ts Direct OpenAI Photoreal works with default/unkeyed photoProvider, i
     await h.hosts['studio.onPhotoCaptured'].run({args: {filePath: 'mock://capture.png'}});
     assert.match(String(h.state.get('photo3dDataUrl')), /^data:image\/png;base64,/);
 
-    // Verify landscape phone with AI controls active never overflows (390 - 228 = 162)
-    const stageH = parseInt(String(h.state.get('photoStageH')), 10);
-    assert.equal(h.state.get('photoCompact'), true);
-    assert.ok(stageH <= 162, `expected landscape phone stageH <= 162, got ${stageH}`);
+    // Verify landscape phone pre-render stage fits cleanly (390 - 124 = 266)
+    const stageHPre = parseInt(String(h.state.get('photoStageH')), 10);
+    assert.ok(stageHPre <= 266, `expected landscape phone pre-render stageH <= 266, got ${stageHPre}`);
 
     // Render with reused Direct OpenAI key -> hits api.openai.com with sk-direct-openai
+    // and shrinks stage cleanly for the post-render tweak row (390 - 184 = 206)
     await h.hosts['studio.photorealRender'].run({args: {prompt: 'test scene'}});
     assert.equal(seenRequests.length, 1);
     assert.equal(seenRequests[0].url, 'https://api.openai.com/v1/images/edits');
     assert.equal(seenRequests[0].headers.Authorization, 'Bearer sk-direct-openai');
+    const stageHPost = parseInt(String(h.state.get('photoStageH')), 10);
+    assert.ok(stageHPost <= 206, `expected landscape phone post-render stageH <= 206, got ${stageHPost}`);
 
     // 2) Edit uses openai-compatible with custom directEndpoint + dedicated Gemini photoApiKey
     //    MUST NOT send x-goog-api-key to custom-llm.example!
