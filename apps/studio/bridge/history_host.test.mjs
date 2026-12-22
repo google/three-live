@@ -40,6 +40,14 @@ function makeMinimalGlb(gltfObj) {
   return Buffer.concat([header, json]);
 }
 
+async function waitFor(predicate, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
 async function startServer(opts) {
   const bridge = createBridgeServer(opts);
   await new Promise((resolve) => bridge.server.listen(0, '127.0.0.1', resolve));
@@ -354,7 +362,7 @@ test('web.ts offline branched history keeps sibling branches, follows parentId o
 
     // Undo from v3 must restore parentId (v1), NOT linear predecessor (v2), and NOT pop v3!
     await h.hosts['studio.undoVersion'].run({});
-    await new Promise((r) => setTimeout(r, 10));
+    await waitFor(() => h.state.get('activeVersionId') === 'v1');
     assert.equal(h.state.get('activeVersionId'), 'v1');
     assert.equal(h.getUndoStack().length, 0);
     assert.deepEqual(
@@ -390,7 +398,7 @@ test('web.ts offline branched history keeps sibling branches, follows parentId o
     h.editLog.length = 0;
     h.executedScripts.length = 0;
     await h.hosts['studio.undoVersion'].run({});
-    await new Promise((r) => setTimeout(r, 10));
+    await waitFor(() => h.state.get('activeVersionId') === 'v3');
     assert.equal(h.state.get('activeVersionId'), 'v3');
     assert.match(h.executedScripts[0], /v1 base script/);
     assert.deepEqual(
@@ -530,7 +538,7 @@ test('web.ts bridge GLB-only branched restore replays sibling pendingPatches for
     // Undo on v3 restores v1 (parentId), NOT v2!
     h.editLog.length = 0;
     await h.hosts['studio.undoVersion'].run({});
-    await new Promise((r) => setTimeout(r, 25));
+    await waitFor(() => h.state.get('activeVersionId') === 'v1');
     assert.equal(h.state.get('activeVersionId'), 'v1');
     assert.deepEqual(
       h.editLog.map((e) => `${e.op}:${e.target || ''}`),
@@ -610,7 +618,7 @@ test('web.ts bridge SSE Tier 1 patch waits for viewer receipt and surfaces rejec
       applied: false,
       error: 'SecurityError: client-side scripts require allowClientScripts',
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await waitFor(() => h.state.get('isEditing') === false);
     assert.equal(h.state.get('isEditing'), false);
     assert.match(String(h.state.get('editError')), /SecurityError: client-side scripts/);
     assert.match(String(h.state.get('toastMessage')), /Patch error: SecurityError/);
@@ -641,7 +649,7 @@ test('web.ts bridge SSE Tier 1 patch waits for viewer receipt and surfaces rejec
       },
     });
     deliverReceipt({op: 'append', applied: true, undoDepth: 1});
-    await new Promise((r) => setTimeout(r, 20));
+    await waitFor(() => h.state.get('isEditing') === false);
     assert.equal(h.state.get('isEditing'), false);
     assert.equal(h.state.get('editError'), '');
     assert.equal(h.state.get('promptText'), '');
@@ -680,7 +688,7 @@ test('web.ts surfaces Patch replay failed on studio.onSceneLoaded when a queued 
       await new Promise((r) => setTimeout(r, 15));
     }
     h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 1, triCount: 2}});
-    await new Promise((r) => setTimeout(r, 30));
+    await waitFor(() => /Patch replay failed/.test(String(h.state.get('editError') || '')));
     assert.match(String(h.state.get('editError')), /Patch replay failed: Unsupported replacement features/);
     assert.match(String(h.state.get('toastMessage')), /Patch replay failed: Unsupported replacement features/);
   } finally {
