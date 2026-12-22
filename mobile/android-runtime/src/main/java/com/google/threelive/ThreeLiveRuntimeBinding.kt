@@ -115,6 +115,12 @@ class ThreeLiveRuntimeBinding(private val renderer: ThreeLiveSceneRenderer, glb:
    */
   var pointerHandler: ThreeLiveRendererListener? = null
 
+  /**
+   * Extra tap-pick handler consulted before `pointer/onSelect` and [Callbacks.onMeshClick]
+   * (spatial features such as two-tap tape measure plug in here). Return `true` to consume the tap.
+   */
+  var pickHandler: ((ThreeLivePick) -> Boolean)? = null
+
   /** Extra per-frame hook, run after the session step (spatial features plug in here). */
   var frameHandler: ((dtSeconds: Double, cameraWorld: FloatArray) -> Unit)? = null
 
@@ -219,6 +225,7 @@ class ThreeLiveRuntimeBinding(private val renderer: ThreeLiveSceneRenderer, glb:
     object : ThreeLiveRendererListener {
       override fun onPick(pick: ThreeLivePick) {
         if (disposed) return
+        if (pickHandler?.invoke(pick) == true) return
         val node = pick.nodeIndex
         if (node < 0 && pick.instanceId >= 0) {
           callbacks?.onInstanceClick(pick.instanceId, pick.hitPoint)
@@ -342,6 +349,7 @@ class ThreeLiveRuntimeBinding(private val renderer: ThreeLiveSceneRenderer, glb:
     renderer.setFallbackClipsSuperseded(false)
     if (renderer.listener === rendererListener) renderer.listener = null
     pointerHandler = null
+    pickHandler = null
     frameHandler = null
     frameListeners.clear()
   }

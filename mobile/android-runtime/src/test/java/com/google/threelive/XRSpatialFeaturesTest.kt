@@ -797,6 +797,7 @@ class XRSpatialFeaturesTest {
     var positions: FloatArray,
     var indices: IntArray,
     var matrix: FloatArray = FloatArray(16),
+    var alwaysOnTop: Boolean = false,
   )
 
   private class FakeRenderer : ThreeLiveSceneRenderer {
@@ -848,9 +849,17 @@ class XRSpatialFeaturesTest {
       normals: FloatArray?,
       indices: IntArray,
       color: FloatArray,
+    ): Int = addDynamicMesh(positions, normals, indices, color, alwaysOnTop = false)
+
+    override fun addDynamicMesh(
+      positions: FloatArray,
+      normals: FloatArray?,
+      indices: IntArray,
+      color: FloatArray,
+      alwaysOnTop: Boolean,
     ): Int {
       val id = next++
-      meshes[id] = Mesh(positions, indices)
+      meshes[id] = Mesh(positions, indices, alwaysOnTop = alwaysOnTop)
       return id
     }
 
@@ -923,6 +932,155 @@ class XRSpatialFeaturesTest {
     while (glb.position() < totalLen) glb.put(0x20.toByte())
     glb.rewind()
     return glb
+  }
+
+  private fun glbWithPositions(json: String, positions: FloatArray): ByteBuffer {
+    val jsonBytes = json.toByteArray(Charsets.UTF_8)
+    val paddedJsonLen = (jsonBytes.size + 3) and -4
+    val binLen = positions.size * 4
+    val paddedBinLen = (binLen + 3) and -4
+    val totalLen = 12 + 8 + paddedJsonLen + 8 + paddedBinLen
+    val glb = ByteBuffer.allocateDirect(totalLen).order(ByteOrder.LITTLE_ENDIAN)
+    glb.putInt(0x46546C67)
+    glb.putInt(2)
+    glb.putInt(totalLen)
+    glb.putInt(paddedJsonLen)
+    glb.putInt(0x4E4F534A)
+    glb.put(jsonBytes)
+    while (glb.position() < 20 + paddedJsonLen) glb.put(0x20.toByte())
+    glb.putInt(paddedBinLen)
+    glb.putInt(0x004E4942)
+    for (v in positions) glb.putFloat(v)
+    while (glb.position() < totalLen) glb.put(0.toByte())
+    glb.rewind()
+    return glb
+  }
+
+  @Test
+  fun tapeMeasureTwoTapSurfacePickingPreservesOrbitAndOverlayDepth() {
+    // Sloped ramp triangle: v0=(-2,0,-2), v1=(2,0,-2), v2=(0,2,2).
+    // World AABB spans z in [-2, 2], while surface satisfies z = -2 + 2*y.
+    val positions =
+      floatArrayOf(
+        -2f, 0f, -2f,
+        2f, 0f, -2f,
+        0f, 2f, 2f,
+      )
+    val glb =
+      glbWithPositions(
+        """{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],
+          "nodes":[{"name":"Ramp","mesh":0}],
+          "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+          "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-2,0,-2],"max":[2,2,2]}],
+          "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36}],
+          "buffers":[{"byteLength":36}]}""",
+        positions,
+      )
+    val r = FakeRenderer()
+    val b = ThreeLiveRuntimeBinding(r, glb)
+    var meshClicks = 0
+    b.callbacks =
+      object : ThreeLiveRuntimeBinding.Callbacks {
+        override fun onMeshClick(
+          nodeIndex: Int,
+          nodeName: String?,
+          meshName: String?,
+          point: FloatArray?,
+        ) {
+          meshClicks++
+        }
+      }
+    val f = XRSpatialFeatures(b, r)
+    f.tapeMeasureEnabled = true
+    f.measureUnit = "m"
+
+    val starts = ArrayList<DoubleArray>()
+    val completes = ArrayList<Pair<Double, String>>()
+    f.listener =
+      object : XRSpatialFeatures.Listener {
+        override fun onMeasureStart(point: DoubleArray) {
+          starts.add(point)
+        }
+
+        override fun onMeasureComplete(
+          start: DoubleArray,
+          end: DoubleArray,
+          distanceMeters: Double,
+          formatted: String,
+        ) {
+          completes.add(distanceMeters to formatted)
+        }
+      }
+
+    // 1-finger pointerDown must NOT capture for tape so orbit drag remains unlocked.
+    assertFalse(
+      "pointerDown must not lock 1-finger orbit in tape mode",
+      r.listener!!.onPointerDown(
+        ThreeLivePointer(doubleArrayOf(0.0, 1.0, 5.0), doubleArrayOf(0.0, 0.0, -1.0), ThreeLivePick(0, floatArrayOf(0f, 1f, 0f)))
+      ),
+    )
+
+    // Exact triangle BVH raycast hits z=0 (not AABB front z=+2), and misses empty AABB corner.
+    val hit1 = f.raycastSurfacePoint(doubleArrayOf(0.0, 1.0, 5.0), doubleArrayOf(0.0, 0.0, -1.0))!!
+    assertArrayEquals(doubleArrayOf(0.0, 1.0, 0.0), hit1, 1e-4)
+    assertNull(
+      "empty AABB corner outside triangle must not produce a surface hit",
+      f.raycastSurfacePoint(doubleArrayOf(1.8, 1.8, 5.0), doubleArrayOf(0.0, 0.0, -1.0)),
+    )
+
+    // Tap 1 via ray anchors Point 1, fires onMeasureStart, marks overlays alwaysOnTop, and leaves orbit free.
+    assertTrue(f.handleTapeTap(doubleArrayOf(0.0, 1.0, 5.0), doubleArrayOf(0.0, 0.0, -1.0)))
+    assertTrue(f.hasActiveTape)
+    assertEquals(1, starts.size)
+    assertArrayEquals(doubleArrayOf(0.0, 1.0, 0.0), starts[0], 1e-4)
+    assertTrue("tape overlay meshes must set alwaysOnTop", r.meshes.values.all { it.alwaysOnTop })
+
+    // Orbit pan between Tap 1 and Tap 2 does not capture or cancel Point 1.
+    assertFalse(
+      r.listener!!.onPointerDown(
+        ThreeLivePointer(doubleArrayOf(0.0, 1.0, 5.0), doubleArrayOf(0.0, 0.0, -1.0), null)
+      )
+    )
+    r.listener!!.onPointerMove(
+      ThreeLivePointer(doubleArrayOf(0.2, 1.0, 5.0), doubleArrayOf(0.0, 0.0, -1.0), null)
+    )
+    r.listener!!.onPointerUp(
+      ThreeLivePointer(doubleArrayOf(0.2, 1.0, 5.0), doubleArrayOf(0.0, 0.0, -1.0), null)
+    )
+    assertTrue("orbit gesture between taps must keep Point 1 active", f.hasActiveTape)
+
+    // Tap 2 via ray hits (0.5, 0.5, -1.0) and completes measurement (~1.22 m).
+    assertTrue(f.handleTapeTap(doubleArrayOf(0.5, 0.5, 5.0), doubleArrayOf(0.0, 0.0, -1.0)))
+    assertFalse(f.hasActiveTape)
+    assertEquals(1, completes.size)
+    assertEquals(kotlin.math.sqrt(1.5), completes[0].first, 1e-3)
+    assertEquals("1.22 m", completes[0].second)
+
+    // Renderer onPick path consumes taps in tape mode without firing onMeshClick.
+    r.listener!!.onPick(ThreeLivePick(0, floatArrayOf(0f, 1f, 0f)))
+    assertTrue(f.hasActiveTape)
+    assertEquals(0, meshClicks)
+    // Second tap within < 2 mm cancels without emitting onMeasureComplete.
+    r.listener!!.onPick(ThreeLivePick(0, floatArrayOf(0.0005f, 1f, 0f)))
+    assertFalse(f.hasActiveTape)
+    assertEquals(1, completes.size)
+    assertEquals(0, meshClicks)
+
+    // Turning tapeMeasureEnabled off cancels pending Point 1 without clearing locked segments.
+    r.listener!!.onPick(ThreeLivePick(0, floatArrayOf(0f, 1f, 0f)))
+    assertTrue(f.hasActiveTape)
+    f.tapeMeasureEnabled = false
+    assertFalse(f.hasActiveTape)
+
+    // Bounds callout meshes also set alwaysOnTop.
+    f.measureBoundsEnabled = true
+    r.listener!!.onFrame(1.0 / 60.0, IDENTITY)
+    assertTrue(r.meshes.values.isNotEmpty() && r.meshes.values.all { it.alwaysOnTop })
+
+    // Normal taps fire onMeshClick again once tape mode is off.
+    r.listener!!.onPick(ThreeLivePick(0, floatArrayOf(0f, 1f, 0f)))
+    assertEquals(1, meshClicks)
+    f.dispose()
   }
 
   @Test

@@ -1323,6 +1323,7 @@ export default function StudioApp() {
             error: e.error,
           })
         }
+        onMeasureStart={() => Aether.host('studio.onMeasureStart', {})}
         onMeasureComplete={(e) =>
           Aether.host('studio.onMeasureComplete', {
             distanceMeters: e.distanceMeters,
