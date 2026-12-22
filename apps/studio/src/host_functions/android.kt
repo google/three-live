@@ -249,6 +249,11 @@ object AppHostFunctions {
   private val activeBridgePendingPatches = mutableListOf<String>()
   private val replayingPatches = AtomicBoolean(false)
   private val cameraActionRev = AtomicInteger(0)
+  private val photoRevCounter = AtomicInteger(0)
+  private val frameAutoGen = AtomicInteger(0)
+  private val frameUndoPose = AtomicReference<JSONObject?>(null)
+  private val silentCaptureLock = Any()
+  private val pendingSilentCaptures = mutableMapOf<Int, Pair<CountDownLatch, AtomicReference<Result<JSONObject>>>>()
   private val savedBookmarksLock = Any()
   private var savedBookmarks: List<JSONObject> = emptyList()
   private var sceneBookmarkNames: List<String> = emptyList()
@@ -1096,6 +1101,176 @@ object AppHostFunctions {
       null
     }
 
+    HostFunctionRegistry.register("studio.autoFrameShot") { call ->
+      val store = call.stateStore ?: return@register null
+      if (!readBool(store, "hasModel", false) || readBool(store, "frameAutoBusy", false)) return@register null
+      val useBridge = isBridgeProjectActive(store) && bridgeCapabilities.contains("auto-frame")
+      val useDirect = isDirectReady(store)
+      if (!useBridge && !useDirect) {
+        postState(store) { s ->
+          s.setState("frameAutoError", "Connect a Direct API key or bridge --frame-cmd in AI Settings to use Auto-frame.")
+          s.setState("backendModalOpen", "true")
+        }
+        return@register null
+      }
+      val gen = frameAutoGen.incrementAndGet()
+      val undo = JSONObject()
+        .put("navigation", readStr(store, "navigation", "orbit"))
+        .put("orbit", readStr(store, "lastCameraOrbit", "").ifEmpty { readStr(store, "pinnedCameraOrbit", "") })
+        .put("target", readStr(store, "pinnedCameraTarget", ""))
+        .put("fieldOfView", readStr(store, "fieldOfView", ""))
+        .put("maxFieldOfView", readStr(store, "maxFieldOfView", ""))
+        .put("walkFov", readInt(store, "walkFov", 70))
+        .put("eyeHeight", readDouble(store, "frameEyeHeight", 1.65))
+        .put("frameLensMm", readInt(store, "frameLensMm", 0))
+        .put("frameIsLevel", readBool(store, "frameIsLevel", false))
+        .put("activeBookmark", readStr(store, "activeBookmark", ""))
+      frameUndoPose.set(undo)
+      postState(store) { s ->
+        s.setState("frameAutoBusy", "true")
+        s.setState("frameAutoError", "")
+        s.setState("frameAutoStatus", "Step 1/4 · Inspecting scene…")
+        s.setState("frameHasUndo", "true")
+      }
+      io.execute {
+        val history = mutableListOf<String>()
+        var sceneSummary: JSONObject? = null
+        try {
+          for (step in 1..4) {
+            if (gen != frameAutoGen.get()) return@execute
+            postState(store) { it.setState("frameAutoStatus", "Step $step/4 · Capturing view…") }
+            val snap = captureSilentSnapshotBlocking(store, 768)
+            if (gen != frameAutoGen.get()) return@execute
+            if (sceneSummary == null) {
+              sceneSummary = fetchAutoFrameSceneSummary(store)
+              if (gen != frameAutoGen.get()) return@execute
+            }
+            val nav = readStr(store, "navigation", "orbit")
+            val curOrbit = readStr(store, "lastCameraOrbit", "").ifEmpty { readStr(store, "pinnedCameraOrbit", "") }
+            val curTarget = readStr(store, "pinnedCameraTarget", "")
+            val selsArr = readJsonArray(store, "selections")
+            val sels = JSONArray()
+            for (i in 0 until min(8, selsArr.length())) {
+              selsArr.optJSONObject(i)?.optString("mesh", "")?.takeIf { it.isNotEmpty() }?.let { sels.put(it) }
+            }
+            postState(store) { it.setState("frameAutoStatus", "Step $step/4 · Evaluating framing…") }
+            val proposal =
+              if (useBridge) {
+                val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
+                val reqObj = JSONObject()
+                  .put("imageBase64", snap.optString("imageBase64"))
+                  .put("mimeType", snap.optString("mimeType", "image/png"))
+                  .put("step", step)
+                  .put("maxSteps", 4)
+                  .put("navigation", nav)
+                  .put("orbit", curOrbit)
+                  .put("target", curTarget)
+                  .put("fovDeg", snap.optDouble("fovDeg", 30.0))
+                  .put("activeBookmark", readStr(store, "activeBookmark", ""))
+                  .put("selection", sels)
+                  .put("history", JSONArray(history))
+                  .put("sceneSummary", sceneSummary ?: JSONObject.NULL)
+                val (code, body) = httpRequest(
+                  "POST",
+                  apiUrl(base, "/project/frame"),
+                  mapOf("Content-Type" to "application/json"),
+                  reqObj.toString().toByteArray(StandardCharsets.UTF_8),
+                )
+                val parsed = JSONObject(body)
+                if (code !in 200..299 || !parsed.optBoolean("ok", false)) {
+                  error(parsed.optString("error", "Auto-frame HTTP $code"))
+                }
+                parseAutoFrameJsonObj(parsed.optJSONObject("proposal") ?: error("Missing proposal"))
+              } else {
+                val ctx = JSONObject()
+                  .put("step", step)
+                  .put("maxSteps", 4)
+                  .put("navigation", nav)
+                  .put("orbit", curOrbit)
+                  .put("target", curTarget)
+                  .put("fovDeg", snap.optDouble("fovDeg", 30.0))
+                  .put("activeBookmark", readStr(store, "activeBookmark", ""))
+                  .put("selection", sels)
+                  .put("previousCritiques", JSONArray(history.takeLast(4)))
+                  .put("sceneSummary", sceneSummary ?: JSONObject.NULL)
+                val userText = "Evaluate the attached viewport screenshot and return the next camera JSON:\n$ctx"
+                callDirectVisionAutoFrame(store, snap.optString("imageBase64"), snap.optString("mimeType", "image/png"), userText)
+              }
+            if (gen != frameAutoGen.get()) return@execute
+            val done = proposal.optBoolean("done", false)
+            if (proposal.has("orbit") || proposal.has("target") || proposal.has("eyePosition") || proposal.has("fovDeg")) {
+              val copy = JSONObject(proposal.toString()).put("jump", true)
+              applyCameraRelay(store, copy)
+            }
+            val note = proposal.optString("critique", "").ifEmpty { if (done) "Framing complete" else "Adjusted camera" }
+            history.add(note)
+            postState(store) { it.setState("frameAutoStatus", note) }
+            if (done) break
+            Thread.sleep(350L)
+          }
+        } catch (err: Exception) {
+          if (gen != frameAutoGen.get()) return@execute
+          val msg = (err.message ?: err.toString()).take(220)
+          postState(store) { s ->
+            s.setState("frameAutoError", msg)
+            s.setState("frameAutoStatus", "")
+          }
+        } finally {
+          if (gen == frameAutoGen.get()) {
+            postState(store) { it.setState("frameAutoBusy", "false") }
+          }
+        }
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.cancelAutoFrame") { call ->
+      val store = call.stateStore ?: return@register null
+      frameAutoGen.incrementAndGet()
+      postState(store) { s ->
+        s.setState("frameAutoBusy", "false")
+        s.setState("frameAutoStatus", "Auto-frame canceled")
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.undoFrame") { call ->
+      val store = call.stateStore ?: return@register null
+      val prev = frameUndoPose.getAndSet(null) ?: return@register null
+      postState(store) { s ->
+        s.setState("viewerBookmarkName", "")
+        val orbit = prev.optString("orbit", "")
+        val target = prev.optString("target", "")
+        s.setState("navigation", prev.optString("navigation", "orbit"))
+        s.setState("pinnedCameraOrbit", orbit)
+        s.setState("lastCameraOrbit", orbit)
+        s.setState("pinnedCameraTarget", target)
+        s.setState("fieldOfView", prev.optString("fieldOfView", ""))
+        s.setState("maxFieldOfView", prev.optString("maxFieldOfView", ""))
+        s.setState("walkFov", prev.optInt("walkFov", 70).toString())
+        s.setState("frameEyeHeight", prev.optDouble("eyeHeight", 1.65).toString())
+        s.setState("frameLensMm", prev.optInt("frameLensMm", 0).toString())
+        s.setState("frameIsLevel", prev.optBoolean("frameIsLevel", false).toString())
+        s.setState("activeBookmark", prev.optString("activeBookmark", ""))
+        s.setState("frameHasUndo", "false")
+        s.setState("frameAutoStatus", "Restored previous view")
+        s.setState("frameAutoError", "")
+        if (orbit.isNotEmpty() || target.isNotEmpty()) {
+          val act = JSONObject().put("jump", true)
+          if (orbit.isNotEmpty()) act.put("orbit", orbit)
+          if (target.isNotEmpty()) act.put("target", target)
+          emitCameraAction(s, act)
+        }
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.dismissFrameError") { call ->
+      val store = call.stateStore ?: return@register null
+      postState(store) { it.setState("frameAutoError", "") }
+      null
+    }
+
     HostFunctionRegistry.register("studio.resetCamera") { call ->
       val store = call.stateStore ?: return@register null
       applySelection(store, JSONArray())
@@ -1295,6 +1470,16 @@ object AppHostFunctions {
     HostFunctionRegistry.register("studio.closeProject") { call ->
       val store = call.stateStore ?: return@register null
       localOverrideSession.set(false)
+      frameAutoGen.incrementAndGet()
+      frameUndoPose.set(null)
+      postState(store) { s ->
+        s.setState("frameOpen", "false")
+        s.setState("frameAutoBusy", "false")
+        s.setState("frameAutoStatus", "")
+        s.setState("frameAutoError", "")
+        s.setState("frameHasUndo", "false")
+        s.setState("savedBookmarkCount", "0")
+      }
       synchronized(savedBookmarksLock) {
         sceneBookmarkNames = emptyList()
         savedBookmarks = emptyList()
@@ -1468,7 +1653,7 @@ object AppHostFunctions {
       }
       photoCaptureGen.incrementAndGet()
       photoRealBytes.set(null)
-      val nextRev = readInt(store, "photoCaptureRevision", 0) + 1
+      val nextRev = nextPhotoCaptureRev(store)
       postState(store) { s ->
         updateBackendStatus(s)
         syncPhotoStageLayout(s, 0, 0)
@@ -1488,6 +1673,35 @@ object AppHostFunctions {
 
     HostFunctionRegistry.register("studio.onPhotoCaptured") { call ->
       val store = call.stateStore ?: return@register null
+      val rev = call.args["revision"]?.toDoubleOrNull()?.toInt() ?: -1
+      val silentWaiter = synchronized(silentCaptureLock) { pendingSilentCaptures.remove(rev) }
+      if (silentWaiter != null) {
+        val (latch, slot) = silentWaiter
+        val err = call.args["error"]?.trim().orEmpty()
+        val fp = call.args["filePath"]?.trim().orEmpty()
+        val rawFov = call.args["fovDeg"]?.toDoubleOrNull() ?: 30.0
+        io.execute {
+          val res = runCatching {
+            if (err.isNotEmpty()) error(err)
+            if (fp.isEmpty()) error("Empty capture path")
+            val rawBytes = File(fp).readBytes()
+            val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: error("Decode failed")
+            val w = bmp.width
+            val h = bmp.height
+            val png = encodeScaledPng(bmp, 768)
+            bmp.recycle()
+            JSONObject()
+              .put("imageBase64", Base64.encodeToString(png, Base64.NO_WRAP))
+              .put("mimeType", "image/png")
+              .put("width", w)
+              .put("height", h)
+              .put("fovDeg", rawFov)
+          }
+          slot.set(res)
+          latch.countDown()
+        }
+        return@register null
+      }
       val gen = photoCaptureGen.get()
       val err = call.args["error"]?.trim().orEmpty()
       if (err.isNotEmpty()) {
@@ -1967,6 +2181,223 @@ object AppHostFunctions {
     store.setState("savedBookmarkCount", savedList.size.toString())
   }
 
+  private fun nextPhotoCaptureRev(store: StateStore): Int {
+    val cur = readInt(store, "photoCaptureRevision", 0)
+    return photoRevCounter.updateAndGet { prev -> max(prev, cur) + 1 }
+  }
+
+  private val autoFrameSystemPrompt =
+    listOf(
+        "You are an architectural photographer adjusting ONLY the virtual camera of a live 3D scene.",
+        "Never ask to edit, add, remove, or move 3D geometry.",
+        "Apply these 6 framing rules:",
+        "1. Vertical lines: keep walls vertical (orbit phi=90deg, walkthrough pitchDeg=0) unless framing an elevated exterior overview.",
+        "2. Clear foreground: step around, widen, or slightly reposition so pendants, columns, doorframes, or trunks do not block the focal subject.",
+        "3. Clean symmetry or two-point angle: either square up cleanly to a centered opening/wall or hold a confident 25-40deg two-point corner composition.",
+        "4. Natural focal length: pick vertical fovDeg (36x24mm full-frame) between 24 and 72 (typically 38-67 for interiors, 27-53 for exteriors).",
+        "5. Balanced headroom & ground: leave breathing room above roof/ceiling and grounded floor below; do not clip the hero subject.",
+        "6. Minimal displacement: refine the current vantage rather than jumping to the opposite side unless completely blocked.",
+        "Reply with ONLY one JSON object (no markdown prose):",
+        "{\"done\":boolean,\"navigation\":\"orbit\"|\"walkthrough\",\"orbit\":\"thetaDeg phiDeg radiusM\",\"target\":\"xM yM zM\",\"eyePosition\":[x,y,z],\"yawDeg\":number,\"pitchDeg\":number,\"eyeHeight\":number,\"fovDeg\":number,\"critique\":\"short 1-line note\"}",
+        "Omit unused pose fields. Set done=true once framing satisfies all 6 rules.",
+      )
+      .joinToString("\n")
+
+  private fun sanitizeCameraRelayObj(raw: JSONObject): JSONObject {
+    val out = JSONObject()
+    val nav = raw.optString("navigation", "").trim().lowercase(Locale.US)
+    if (nav == "orbit" || nav == "walkthrough" || nav == "fly") out.put("navigation", nav)
+    val orbitRaw = raw.optString("orbit", "").trim().take(120)
+    if (orbitRaw.isNotEmpty()) {
+      val p = frameParseOrbit(orbitRaw)
+      if (p != null) {
+        val phi = p.second.coerceIn(1.0, 179.0)
+        var r = p.third
+        if (r.endsWith("m")) {
+          val rv = r.dropLast(1).toDoubleOrNull()
+          r = if (rv != null && rv.isFinite()) String.format(Locale.US, "%.3fm", rv.coerceIn(0.1, 5000.0)) else ""
+        }
+        if (r.isNotEmpty()) out.put("orbit", String.format(Locale.US, "%.2fdeg %.2fdeg %s", p.first, phi, r))
+      }
+    }
+    val targetRaw = raw.optString("target", "").trim()
+    if (targetRaw.isNotEmpty()) {
+      val parts = targetRaw.split(Regex("\\s+")).filter { it.isNotEmpty() }
+      if (parts.size >= 3) {
+        val x = parts[0].removeSuffix("m").removeSuffix("M").toDoubleOrNull()
+        val y = parts[1].removeSuffix("m").removeSuffix("M").toDoubleOrNull()
+        val z = parts[2].removeSuffix("m").removeSuffix("M").toDoubleOrNull()
+        if (x != null && y != null && z != null && x.isFinite() && y.isFinite() && z.isFinite()) {
+          out.put("target", String.format(Locale.US, "%.4fm %.4fm %.4fm", x, y, z))
+        }
+      }
+    }
+    raw.optJSONArray("eyePosition")?.takeIf { it.length() >= 3 }?.let { arr ->
+      val ex = arr.optDouble(0, Double.NaN)
+      val ey = arr.optDouble(1, Double.NaN)
+      val ez = arr.optDouble(2, Double.NaN)
+      if (ex.isFinite() && ey.isFinite() && ez.isFinite()) {
+        out.put("eyePosition", JSONArray().put(ex).put(ey).put(ez))
+      }
+    }
+    if (raw.has("yawDeg") && !raw.isNull("yawDeg")) raw.optDouble("yawDeg", Double.NaN).takeIf { it.isFinite() }?.let { out.put("yawDeg", it) }
+    if (raw.has("pitchDeg") && !raw.isNull("pitchDeg")) raw.optDouble("pitchDeg", Double.NaN).takeIf { it.isFinite() }?.let { out.put("pitchDeg", it.coerceIn(-85.0, 85.0)) }
+    if (raw.has("eyeHeight") && !raw.isNull("eyeHeight")) raw.optDouble("eyeHeight", Double.NaN).takeIf { it.isFinite() }?.let { out.put("eyeHeight", it.coerceIn(0.4, 4.0)) }
+    if (raw.has("fovDeg") && !raw.isNull("fovDeg")) raw.optDouble("fovDeg", Double.NaN).takeIf { it.isFinite() }?.let { out.put("fovDeg", it.coerceIn(18.0, 100.0)) }
+    if (raw.has("jump") && !raw.isNull("jump")) out.put("jump", raw.optBoolean("jump", true))
+    return out
+  }
+
+  private fun parseAutoFrameJsonObj(obj: JSONObject): JSONObject {
+    val out = sanitizeCameraRelayObj(obj)
+    val done = obj.optBoolean("done", false)
+    out.put("done", done)
+    out.put("critique", obj.optString("critique", "").replace(Regex("\\s+"), " ").trim().take(160))
+    if (!done && !out.has("orbit") && !out.has("target") && !out.has("eyePosition") && !out.has("fovDeg")) {
+      error("Auto-frame response contained no camera adjustment")
+    }
+    return out
+  }
+
+  private fun parseAutoFrameText(raw: String): JSONObject {
+    var s = raw.trim()
+    Regex("```(?:json)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE).find(s)?.let { s = it.groupValues[1].trim() }
+    val first = s.indexOf('{')
+    val last = s.lastIndexOf('}')
+    if (first >= 0 && last > first) s = s.substring(first, last + 1)
+    return parseAutoFrameJsonObj(JSONObject(s))
+  }
+
+  private fun applyCameraRelay(store: StateStore, raw: JSONObject) {
+    val cam = sanitizeCameraRelayObj(raw)
+    if (cam.length() == 0) return
+    postState(store) { s ->
+      s.setState("viewerBookmarkName", "")
+      val nav = cam.optString("navigation", "").ifEmpty { readStr(s, "navigation", "orbit") }
+      if (cam.has("navigation")) s.setState("navigation", nav)
+      val orbit = cam.optString("orbit", "")
+      val target = cam.optString("target", "")
+      if (orbit.isNotEmpty()) {
+        s.setState("pinnedCameraOrbit", orbit)
+        s.setState("lastCameraOrbit", orbit)
+        s.setState("frameIsLevel", frameIsLevelOrbit(orbit).toString())
+      }
+      if (target.isNotEmpty()) s.setState("pinnedCameraTarget", target)
+      if (cam.has("fovDeg")) {
+        val fov = cam.optDouble("fovDeg")
+        s.setState("maxFieldOfView", "100deg")
+        if (nav == "walkthrough" || nav == "fly") s.setState("walkFov", fov.roundToInt().toString())
+        else s.setState("fieldOfView", "${fov}deg")
+      }
+      if (cam.has("eyeHeight")) s.setState("frameEyeHeight", cam.optDouble("eyeHeight").toString())
+      if (orbit.isNotEmpty() || target.isNotEmpty() || cam.has("eyePosition") || cam.has("eyeHeight") || cam.has("jump")) {
+        val act = JSONObject().put("jump", cam.optBoolean("jump", true))
+        if (orbit.isNotEmpty()) act.put("orbit", orbit)
+        if (target.isNotEmpty()) act.put("target", target)
+        cam.optJSONArray("eyePosition")?.let { act.put("eyePosition", it) }
+        if (cam.has("yawDeg")) act.put("yawDeg", cam.optDouble("yawDeg"))
+        if (cam.has("pitchDeg")) act.put("pitchDeg", cam.optDouble("pitchDeg"))
+        if (cam.has("eyeHeight")) act.put("eyeHeight", cam.optDouble("eyeHeight"))
+        emitCameraAction(s, act)
+      }
+    }
+  }
+
+  private fun captureSilentSnapshotBlocking(store: StateStore, maxDimension: Int): JSONObject {
+    val rev = nextPhotoCaptureRev(store)
+    val latch = CountDownLatch(1)
+    val slot = AtomicReference<Result<JSONObject>>(Result.failure(IllegalStateException("Capture timed out")))
+    synchronized(silentCaptureLock) { pendingSilentCaptures[rev] = Pair(latch, slot) }
+    postState(store) { s ->
+      s.setState("photoCaptureOptions", "{\"scale\":1,\"maxDimension\":$maxDimension,\"mimeType\":\"image/png\"}")
+      s.setState("photoCaptureRevision", rev.toString())
+    }
+    val ok = latch.await(12, TimeUnit.SECONDS)
+    if (!ok) {
+      synchronized(silentCaptureLock) { pendingSilentCaptures.remove(rev) }
+      error("Timed out capturing viewport frame")
+    }
+    return slot.get().getOrThrow()
+  }
+
+  private fun handleBridgeCaptureRequest(store: StateStore, base: String, reqId: String, maxDim: Int) {
+    val url = apiUrl(base, "/context/capture-result/${Uri.encode(reqId)}")
+    val body = runCatching { captureSilentSnapshotBlocking(store, maxDim) }.fold(
+      onSuccess = { it },
+      onFailure = { JSONObject().put("error", it.message ?: it.toString()) },
+    )
+    runCatching {
+      httpRequest("POST", url, mapOf("Content-Type" to "application/json"), body.toString().toByteArray(StandardCharsets.UTF_8))
+    }
+  }
+
+  private fun fetchAutoFrameSceneSummary(store: StateStore): JSONObject? {
+    if (isBridgeProjectActive(store)) {
+      val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
+      runCatching {
+        val (code, text) = httpRequest("GET", apiUrl(base, "/project/scene-summary"))
+        if (code in 200..299) {
+          val obj = JSONObject(text)
+          if (obj.optBoolean("ok", false)) return JSONObject().put("bounds", obj.opt("bounds") ?: JSONObject.NULL).put("items", obj.optJSONArray("items") ?: JSONArray())
+        }
+      }
+    }
+    val layers = parseStringArray(readStr(store, "layerNames", "[]"))
+    val items = JSONArray()
+    layers.take(64).forEach { items.put(JSONObject().put("name", it)) }
+    return JSONObject().put("bounds", JSONObject.NULL).put("items", items)
+  }
+
+  private fun callDirectVisionAutoFrame(store: StateStore, imageBase64: String, mimeType: String, userText: String): JSONObject {
+    val provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
+    val def = providerDefaults[provider] ?: providerDefaults.getValue("gemini")
+    val endpoint = readStr(store, "directEndpoint", "").trim().ifEmpty { def.endpoint }
+    val model = readStr(store, "directModel", "").trim().ifEmpty { def.model }
+    val key = readStr(store, "directApiKey", "").trim()
+    if (!isAllowedDirectEndpoint(endpoint)) error("Endpoint must be https:// or http://localhost")
+    if (provider == "anthropic") {
+      val headers = mutableMapOf("Content-Type" to "application/json", "anthropic-version" to "2023-06-01")
+      if (key.isNotEmpty()) headers["x-api-key"] = key
+      val content = JSONArray()
+        .put(JSONObject().put("type", "image").put("source", JSONObject().put("type", "base64").put("media_type", mimeType).put("data", imageBase64)))
+        .put(JSONObject().put("type", "text").put("text", userText))
+      val body = JSONObject()
+        .put("model", model.ifEmpty { "claude-sonnet-4-20250514" })
+        .put("max_tokens", 512)
+        .put("system", autoFrameSystemPrompt)
+        .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
+      val (code, text) = httpRequest("POST", endpoint, headers, body.toString().toByteArray(StandardCharsets.UTF_8))
+      if (code !in 200..299) error("Anthropic HTTP $code: ${text.take(200)}")
+      val arr = JSONObject(text).optJSONArray("content") ?: JSONArray()
+      val out = buildString {
+        for (i in 0 until arr.length()) {
+          val b = arr.optJSONObject(i) ?: continue
+          if (b.optString("type") == "text") append(b.optString("text"))
+        }
+      }
+      return parseAutoFrameText(out)
+    }
+    val headers = mutableMapOf("Content-Type" to "application/json")
+    if (key.isNotEmpty()) headers["Authorization"] = "Bearer $key"
+    val userContent = JSONArray()
+      .put(JSONObject().put("type", "text").put("text", userText))
+      .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:$mimeType;base64,$imageBase64")))
+    val body = JSONObject()
+      .put("temperature", 0.2)
+      .put("stream", false)
+      .put(
+        "messages",
+        JSONArray()
+          .put(JSONObject().put("role", "system").put("content", autoFrameSystemPrompt))
+          .put(JSONObject().put("role", "user").put("content", userContent)),
+      )
+    if (model.isNotEmpty()) body.put("model", model)
+    val (code, text) = httpRequest("POST", endpoint, headers, body.toString().toByteArray(StandardCharsets.UTF_8))
+    if (code !in 200..299) error("LLM HTTP $code: ${text.take(200)}")
+    val out = JSONObject(text).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content", "") ?: ""
+    return parseAutoFrameText(out)
+  }
+
   private fun showToast(store: StateStore, msg: String) {
     mainHandler.post {
       toastRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -2154,6 +2585,23 @@ object AppHostFunctions {
               val summary =
                 optNullableString(ev, "summary", if (nextVer.isNotEmpty()) "Updated $nextVer" else "Scene reloaded")
               showToast(store, "Live reload · $summary")
+            } else if (evType == "camera") {
+              if (!isBridgeProjectActive(store) || !readBool(store, "hasModel", false)) continue
+              ev.optJSONObject("camera")?.let { applyCameraRelay(store, it) }
+            } else if (evType == "capture_request") {
+              if (!isBridgeProjectActive(store) || !readBool(store, "hasModel", false)) continue
+              val reqId = optNullableString(ev, "requestId")
+              if (reqId.isNotEmpty()) {
+                val maxDim = ev.optInt("maxDimension", 768).coerceIn(128, 2048)
+                io.execute { handleBridgeCaptureRequest(store, base, reqId, maxDim) }
+              }
+            } else if (evType == "bookmarks") {
+              if (!isBridgeProjectActive(store)) continue
+              val arr = ev.optJSONArray("savedBookmarks") ?: continue
+              val list = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+              postState(store) { s ->
+                syncBookmarkState(s, synchronized(savedBookmarksLock) { sceneBookmarkNames }, list)
+              }
             } else if (evType == "watch_error") {
               val msg = optNullableString(ev, "message")
               if (msg.isNotEmpty()) showToast(store, "Watch build failed: $msg")

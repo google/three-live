@@ -59,6 +59,7 @@ Options:
   --photoreal-key <key>         Optional photoreal API key (or STUDIO_PHOTOREAL_API_KEY env)
   --photoreal-cmd <cmd>         Optional custom shell command for photoreal image rendering
   --photoreal-label <text>      Optional display label for --photoreal-cmd
+  --frame-cmd <cmd>             Optional custom shell command for AI auto-framing
   --cors-origin <origin>        Allow cross-origin requests from <origin> (comma-separated or *)
   -h, --help                    Show this help text
 
@@ -142,6 +143,7 @@ function parseArgs(argv) {
       case '--photoreal-key': opts.photorealApiKey = val; break;
       case '--photoreal-cmd': opts.photorealCmd = val; break;
       case '--photoreal-label': opts.photorealLabel = val; break;
+      case '--frame-cmd': opts.frameCmd = val; break;
       case '--cors-origin': opts.corsOrigin = val; break;
       case '--export': {
         const sep = val.indexOf('=');

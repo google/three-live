@@ -121,6 +121,38 @@ export const MCP_TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'studio_set_camera',
+    description:
+      'Move the camera of the connected Three-Live Studio viewport without modifying scene geometry (orbit/target or walkthrough eyePosition/yawDeg/pitchDeg/eyeHeight, plus optional vertical fovDeg).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        navigation: {type: 'string', enum: ['orbit', 'walkthrough', 'fly']},
+        orbit: {type: 'string', description: 'Camera orbit string, e.g. "35deg 90deg 8.5m".'},
+        target: {type: 'string', description: 'Camera target string, e.g. "0m 1.5m 0m".'},
+        eyePosition: {type: 'array', items: {type: 'number'}, minItems: 3, maxItems: 3},
+        yawDeg: {type: 'number'},
+        pitchDeg: {type: 'number'},
+        eyeHeight: {type: 'number'},
+        fovDeg: {type: 'number', description: 'Vertical field of view in degrees (18-100).'},
+        jump: {type: 'boolean', description: 'Skip camera easing when true.'},
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'studio_capture_viewport',
+    description:
+      'Capture a clean viewport screenshot (default 768px max edge) from the connected Three-Live Studio window to inspect camera framing.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        maxDimension: {type: 'number', description: 'Maximum edge in pixels (128-2048, default 768).'},
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 export function normalizeBridgeUrl(raw) {
@@ -196,6 +228,13 @@ export function createStudioMcpHandler(options = {}) {
       if (!id) throw new Error('versionId is required');
       return await callBridge('POST', `/versions/${encodeURIComponent(id)}/restore`, {});
     }
+    if (name === 'studio_set_camera') {
+      return await callBridge('POST', '/context/camera', a);
+    }
+    if (name === 'studio_capture_viewport') {
+      const maxDimension = Number.isFinite(Number(a.maxDimension)) ? Number(a.maxDimension) : 768;
+      return await callBridge('POST', '/context/capture', {maxDimension});
+    }
     throw new Error(`Unknown tool "${name}"`);
   }
 
@@ -247,15 +286,25 @@ export function createStudioMcpHandler(options = {}) {
       const toolArgs = (msg.params && msg.params.arguments) || {};
       try {
         const data = await callTool(toolName, toolArgs);
-        return isNotification
-          ? null
-          : {
-              jsonrpc: '2.0',
-              id,
-              result: {
-                content: [{type: 'text', text: JSON.stringify(data, null, 2)}],
-              },
-            };
+        if (isNotification) return null;
+        const content = [];
+        if (
+          toolName === 'studio_capture_viewport' &&
+          data &&
+          typeof data.imageBase64 === 'string' &&
+          data.imageBase64.length > 0
+        ) {
+          content.push({
+            type: 'image',
+            data: data.imageBase64,
+            mimeType: typeof data.mimeType === 'string' && data.mimeType ? data.mimeType : 'image/png',
+          });
+          const meta = {width: data.width || 0, height: data.height || 0, fovDeg: data.fovDeg || 0};
+          content.push({type: 'text', text: JSON.stringify(meta)});
+        } else {
+          content.push({type: 'text', text: JSON.stringify(data, null, 2)});
+        }
+        return {jsonrpc: '2.0', id, result: {content}};
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         return isNotification

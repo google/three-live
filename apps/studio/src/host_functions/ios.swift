@@ -221,6 +221,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private var activeBridgePendingPatchJsons: [String] = []
   private var replayingPatches = false
   private var cameraActionRev = 0
+  private var photoRevCounter = 0
+  private var frameAutoGen = 0
+  private var frameAutoTask: Task<Void, Never>?
+  private var frameUndoPoseJson: String?
+  private var pendingSilentCaptures: [Int: CheckedContinuation<String, Error>] = [:]
   private var savedBookmarks: [[String: Any]] = []
   private var sceneBookmarkNames: [String] = []
   private var demoCatalog: [DemoScene] = []
@@ -1165,6 +1170,203 @@ private final class StudioHostRuntime: @unchecked Sendable {
       return nil
     }
 
+    reg.register("studio.autoFrameShot") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      if !readBool(rawStore, "hasModel", false) || readBool(rawStore, "frameAutoBusy", false) { return nil }
+      let useBridge = isBridgeProjectActive(rawStore) && lock.withLock { bridgeCapabilities.contains("auto-frame") }
+      let useDirect = isDirectReady(rawStore)
+      if !useBridge && !useDirect {
+        postState(box) { s in
+          s.setState(key: "frameAutoError", value: "Connect a Direct API key or bridge --frame-cmd in AI Settings to use Auto-frame.")
+          s.setState(key: "backendModalOpen", value: "true")
+        }
+        return nil
+      }
+      let curOrbit0 = readStr(rawStore, "lastCameraOrbit", "")
+      let undo: [String: Any] = [
+        "navigation": readStr(rawStore, "navigation", "orbit"),
+        "orbit": curOrbit0.isEmpty ? readStr(rawStore, "pinnedCameraOrbit", "") : curOrbit0,
+        "target": readStr(rawStore, "pinnedCameraTarget", ""),
+        "fieldOfView": readStr(rawStore, "fieldOfView", ""),
+        "maxFieldOfView": readStr(rawStore, "maxFieldOfView", ""),
+        "walkFov": readInt(rawStore, "walkFov", 70),
+        "eyeHeight": readDouble(rawStore, "frameEyeHeight", 1.65),
+        "frameLensMm": readInt(rawStore, "frameLensMm", 0),
+        "frameIsLevel": readBool(rawStore, "frameIsLevel", false),
+        "activeBookmark": readStr(rawStore, "activeBookmark", ""),
+      ]
+      let undoStr = stringifyJson(undo)
+      let (gen, prevTask) = lock.withLock { () -> (Int, Task<Void, Never>?) in
+        frameAutoGen += 1
+        frameUndoPoseJson = undoStr
+        let prev = frameAutoTask
+        frameAutoTask = nil
+        return (frameAutoGen, prev)
+      }
+      prevTask?.cancel()
+      postState(box) { s in
+        s.setState(key: "frameAutoBusy", value: "true")
+        s.setState(key: "frameAutoError", value: "")
+        s.setState(key: "frameAutoStatus", value: "Step 1/4 · Inspecting scene…")
+        s.setState(key: "frameHasUndo", value: "true")
+      }
+      let task = Task { [self] in
+        var history: [String] = []
+        var summaryJson: String?
+        do {
+          for step in 1...4 {
+            if Task.isCancelled || lock.withLock({ frameAutoGen != gen }) { return }
+            postState(box) { s in s.setState(key: "frameAutoStatus", value: "Step \(step)/4 · Capturing view…") }
+            let snapJson = try await captureSilentSnapshot(box, maxDimension: 768)
+            guard let snap = parseJsonObject(snapJson) else { throw StudioError("Invalid capture payload") }
+            if Task.isCancelled || lock.withLock({ frameAutoGen != gen }) { return }
+            if summaryJson == nil {
+              summaryJson = await fetchAutoFrameSceneSummaryJson(box)
+              if Task.isCancelled || lock.withLock({ frameAutoGen != gen }) { return }
+            }
+            let nav = readStr(box.store, "navigation", "orbit")
+            let co = readStr(box.store, "lastCameraOrbit", "")
+            let curOrbit = co.isEmpty ? readStr(box.store, "pinnedCameraOrbit", "") : co
+            let curTarget = readStr(box.store, "pinnedCameraTarget", "")
+            let sels = parseJsonArray(readStr(box.store, "selections", "[]")).compactMap { ($0 as? [String: Any])?["mesh"] as? String }.prefix(8)
+            let summaryObj: Any = summaryJson.flatMap { parseJsonObject($0) } ?? NSNull()
+            postState(box) { s in s.setState(key: "frameAutoStatus", value: "Step \(step)/4 · Evaluating framing…") }
+            let b64 = (snap["imageBase64"] as? String) ?? ""
+            let mime = (snap["mimeType"] as? String) ?? "image/png"
+            let fov = (snap["fovDeg"] as? NSNumber)?.doubleValue ?? 30.0
+            let proposal: [String: Any]
+            if useBridge {
+              let base = normalizeBaseUrl(readStr(box.store, "bridgeUrl", ""))
+              let reqObj: [String: Any] = [
+                "imageBase64": b64,
+                "mimeType": mime,
+                "step": step,
+                "maxSteps": 4,
+                "navigation": nav,
+                "orbit": curOrbit,
+                "target": curTarget,
+                "fovDeg": fov,
+                "activeBookmark": readStr(box.store, "activeBookmark", ""),
+                "selection": Array(sels),
+                "history": history,
+                "sceneSummary": summaryObj,
+              ]
+              let body = try JSONSerialization.data(withJSONObject: reqObj)
+              let (code, text) = try await httpRequest(method: "POST", urlStr: apiUrl(base, "/project/frame"), headers: ["Content-Type": "application/json"], body: body)
+              guard let parsed = parseJsonObject(text), (200...299).contains(code), jsonBool(parsed["ok"]),
+                let prop = parsed["proposal"] as? [String: Any]
+              else {
+                throw StudioError((parseJsonObject(text)?["error"] as? String) ?? "Auto-frame HTTP \(code)")
+              }
+              proposal = try parseAutoFrameJsonObj(prop)
+            } else {
+              let ctx: [String: Any] = [
+                "step": step,
+                "maxSteps": 4,
+                "navigation": nav,
+                "orbit": curOrbit,
+                "target": curTarget,
+                "fovDeg": fov,
+                "activeBookmark": readStr(box.store, "activeBookmark", ""),
+                "selection": Array(sels),
+                "previousCritiques": Array(history.suffix(4)),
+                "sceneSummary": summaryObj,
+              ]
+              let userText = "Evaluate the attached viewport screenshot and return the next camera JSON:\n" + stringifyJson(ctx)
+              let respText = try await callDirectVisionAutoFrame(box, imageBase64: b64, mimeType: mime, userText: userText)
+              proposal = try parseAutoFrameText(respText)
+            }
+            if Task.isCancelled || lock.withLock({ frameAutoGen != gen }) { return }
+            let done = (proposal["done"] as? Bool) ?? false
+            if proposal["orbit"] != nil || proposal["target"] != nil || proposal["eyePosition"] != nil || proposal["fovDeg"] != nil {
+              var copy = proposal
+              copy["jump"] = true
+              applyCameraRelay(box, rawJson: stringifyJson(copy))
+            }
+            let rawCrit = (proposal["critique"] as? String) ?? ""
+            let note = rawCrit.isEmpty ? (done ? "Framing complete" : "Adjusted camera") : rawCrit
+            history.append(note)
+            postState(box) { s in s.setState(key: "frameAutoStatus", value: note) }
+            if done { break }
+            try await Task.sleep(nanoseconds: 350_000_000)
+          }
+        } catch {
+          if Task.isCancelled || lock.withLock({ frameAutoGen != gen }) { return }
+          let msg = String(error.localizedDescription.prefix(220))
+          postState(box) { s in
+            s.setState(key: "frameAutoError", value: msg)
+            s.setState(key: "frameAutoStatus", value: "")
+          }
+        }
+        if lock.withLock({ frameAutoGen == gen }) {
+          lock.withLock { frameAutoTask = nil }
+          postState(box) { s in s.setState(key: "frameAutoBusy", value: "false") }
+        }
+      }
+      lock.withLock { if frameAutoGen == gen { frameAutoTask = task } }
+      return nil
+    }
+
+    reg.register("studio.cancelAutoFrame") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let prev = lock.withLock { () -> Task<Void, Never>? in
+        frameAutoGen += 1
+        let t = frameAutoTask
+        frameAutoTask = nil
+        return t
+      }
+      prev?.cancel()
+      postState(StoreBox(rawStore)) { s in
+        s.setState(key: "frameAutoBusy", value: "false")
+        s.setState(key: "frameAutoStatus", value: "Auto-frame canceled")
+      }
+      return nil
+    }
+
+    reg.register("studio.undoFrame") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let prevJson = lock.withLock { () -> String? in
+        let j = frameUndoPoseJson
+        frameUndoPoseJson = nil
+        return j
+      }
+      guard let pj = prevJson else { return nil }
+      postState(StoreBox(rawStore)) { [self] s in
+        guard let prev = parseJsonObject(pj) else { return }
+        s.setState(key: "viewerBookmarkName", value: "")
+        let orbit = (prev["orbit"] as? String) ?? ""
+        let target = (prev["target"] as? String) ?? ""
+        s.setState(key: "navigation", value: (prev["navigation"] as? String) ?? "orbit")
+        s.setState(key: "pinnedCameraOrbit", value: orbit)
+        s.setState(key: "lastCameraOrbit", value: orbit)
+        s.setState(key: "pinnedCameraTarget", value: target)
+        s.setState(key: "fieldOfView", value: (prev["fieldOfView"] as? String) ?? "")
+        s.setState(key: "maxFieldOfView", value: (prev["maxFieldOfView"] as? String) ?? "")
+        s.setState(key: "walkFov", value: String((prev["walkFov"] as? NSNumber)?.intValue ?? 70))
+        s.setState(key: "frameEyeHeight", value: String((prev["eyeHeight"] as? NSNumber)?.doubleValue ?? 1.65))
+        s.setState(key: "frameLensMm", value: String((prev["frameLensMm"] as? NSNumber)?.intValue ?? 0))
+        s.setState(key: "frameIsLevel", value: jsonBool(prev["frameIsLevel"]) ? "true" : "false")
+        s.setState(key: "activeBookmark", value: (prev["activeBookmark"] as? String) ?? "")
+        s.setState(key: "frameHasUndo", value: "false")
+        s.setState(key: "frameAutoStatus", value: "Restored previous view")
+        s.setState(key: "frameAutoError", value: "")
+        if !orbit.isEmpty || !target.isEmpty {
+          var act: [String: Any] = ["jump": true]
+          if !orbit.isEmpty { act["orbit"] = orbit }
+          if !target.isEmpty { act["target"] = target }
+          emitCameraAction(s, act)
+        }
+      }
+      return nil
+    }
+
+    reg.register("studio.dismissFrameError") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      postState(StoreBox(rawStore)) { s in s.setState(key: "frameAutoError", value: "") }
+      return nil
+    }
+
     reg.register("studio.resetCamera") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
@@ -1374,10 +1576,26 @@ private final class StudioHostRuntime: @unchecked Sendable {
     reg.register("studio.closeProject") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
-      lock.withLock {
+      let cancelledFrame = lock.withLock { () -> Task<Void, Never>? in
         localOverrideSession = false
+        frameAutoGen += 1
+        frameUndoPoseJson = nil
+        let ft = frameAutoTask
+        frameAutoTask = nil
         sceneBookmarkNames.removeAll()
         savedBookmarks.removeAll()
+        return ft
+      }
+      cancelledFrame?.cancel()
+      postState(box) { s in
+        s.setState(key: "frameOpen", value: "false")
+        s.setState(key: "frameAutoBusy", value: "false")
+        s.setState(key: "frameAutoStatus", value: "")
+        s.setState(key: "frameAutoError", value: "")
+        s.setState(key: "frameHasUndo", value: "false")
+        s.setState(key: "savedBookmarkCount", value: "0")
+      }
+      lock.withLock {
         queuedReplayPatchJsons.removeAll()
         activeBridgePendingPatchJsons.removeAll()
         localVersions.removeAll()
@@ -1574,7 +1792,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         photoCaptureGen += 1
         photoRealBytes = nil
       }
-      let nextRev = readInt(rawStore, "photoCaptureRevision", 0) + 1
+      let nextRev = nextPhotoCaptureRev(rawStore)
       postState(box) { [self] s in
         updateBackendStatus(s)
         syncPhotoStageLayoutOnMain(s, photoWidth: 0, photoHeight: 0)
@@ -1595,6 +1813,32 @@ private final class StudioHostRuntime: @unchecked Sendable {
     reg.register("studio.onPhotoCaptured") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
+      let rev = Int(Double(call.args["revision"] ?? "") ?? -1)
+      let silentCont = lock.withLock { pendingSilentCaptures.removeValue(forKey: rev) }
+      if let cont = silentCont {
+        let err = (call.args["error"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let fp = (call.args["filePath"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawFov = Double(call.args["fovDeg"] ?? "") ?? 30.0
+        Task { [self] in
+          do {
+            if !err.isEmpty { throw StudioError(err) }
+            guard !fp.isEmpty else { throw StudioError("Empty capture path") }
+            let rawData = try Data(contentsOf: URL(fileURLWithPath: fp))
+            let (w, h, scaledPng, _) = try processCapturedImage(rawData, previewMaxEdge: 768, uploadMaxEdge: 768)
+            let payload: [String: Any] = [
+              "imageBase64": scaledPng.base64EncodedString(),
+              "mimeType": "image/png",
+              "width": w,
+              "height": h,
+              "fovDeg": rawFov,
+            ]
+            cont.resume(returning: stringifyJson(payload))
+          } catch {
+            cont.resume(throwing: error)
+          }
+        }
+        return nil
+      }
       let gen = lock.withLock { photoCaptureGen }
       let err = (call.args["error"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       if !err.isEmpty {
@@ -2213,6 +2457,233 @@ private final class StudioHostRuntime: @unchecked Sendable {
     s.setState(key: "savedBookmarkCount", value: String(savedList.count))
   }
 
+  private func nextPhotoCaptureRev(_ s: StateStore) -> Int {
+    let cur = readInt(s, "photoCaptureRevision", 0)
+    return lock.withLock { () -> Int in
+      photoRevCounter = max(photoRevCounter, cur) + 1
+      return photoRevCounter
+    }
+  }
+
+  private let autoFrameSystemPrompt = [
+    "You are an architectural photographer adjusting ONLY the virtual camera of a live 3D scene.",
+    "Never ask to edit, add, remove, or move 3D geometry.",
+    "Apply these 6 framing rules:",
+    "1. Vertical lines: keep walls vertical (orbit phi=90deg, walkthrough pitchDeg=0) unless framing an elevated exterior overview.",
+    "2. Clear foreground: step around, widen, or slightly reposition so pendants, columns, doorframes, or trunks do not block the focal subject.",
+    "3. Clean symmetry or two-point angle: either square up cleanly to a centered opening/wall or hold a confident 25-40deg two-point corner composition.",
+    "4. Natural focal length: pick vertical fovDeg (36x24mm full-frame) between 24 and 72 (typically 38-67 for interiors, 27-53 for exteriors).",
+    "5. Balanced headroom & ground: leave breathing room above roof/ceiling and grounded floor below; do not clip the hero subject.",
+    "6. Minimal displacement: refine the current vantage rather than jumping to the opposite side unless completely blocked.",
+    "Reply with ONLY one JSON object (no markdown prose):",
+    "{\"done\":boolean,\"navigation\":\"orbit\"|\"walkthrough\",\"orbit\":\"thetaDeg phiDeg radiusM\",\"target\":\"xM yM zM\",\"eyePosition\":[x,y,z],\"yawDeg\":number,\"pitchDeg\":number,\"eyeHeight\":number,\"fovDeg\":number,\"critique\":\"short 1-line note\"}",
+    "Omit unused pose fields. Set done=true once framing satisfies all 6 rules.",
+  ].joined(separator: "\n")
+
+  private func sanitizeCameraRelayObj(_ raw: [String: Any]) -> [String: Any] {
+    var out: [String: Any] = [:]
+    let nav = ((raw["navigation"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if nav == "orbit" || nav == "walkthrough" || nav == "fly" { out["navigation"] = nav }
+    let orbitRaw = String(((raw["orbit"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
+    if !orbitRaw.isEmpty, let p = frameParseOrbit(orbitRaw) {
+      let phi = max(1.0, min(179.0, p.phi))
+      var r = p.radius
+      if r.hasSuffix("m") {
+        if let rv = Double(r.dropLast(1)), rv.isFinite {
+          r = String(format: "%.3fm", locale: posixLocale, max(0.1, min(5000.0, rv)))
+        } else {
+          r = ""
+        }
+      }
+      if !r.isEmpty { out["orbit"] = String(format: "%.2fdeg %.2fdeg %@", locale: posixLocale, p.theta, phi, r) }
+    }
+    let targetRaw = ((raw["target"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if !targetRaw.isEmpty {
+      let parts = targetRaw.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+      if parts.count >= 3,
+        let x = Double(parts[0].replacingOccurrences(of: "m", with: "", options: .caseInsensitive)),
+        let y = Double(parts[1].replacingOccurrences(of: "m", with: "", options: .caseInsensitive)),
+        let z = Double(parts[2].replacingOccurrences(of: "m", with: "", options: .caseInsensitive)),
+        x.isFinite, y.isFinite, z.isFinite
+      {
+        out["target"] = String(format: "%.4fm %.4fm %.4fm", locale: posixLocale, x, y, z)
+      }
+    }
+    if let arr = raw["eyePosition"] as? [Any], arr.count >= 3,
+      let ex = (arr[0] as? NSNumber)?.doubleValue,
+      let ey = (arr[1] as? NSNumber)?.doubleValue,
+      let ez = (arr[2] as? NSNumber)?.doubleValue,
+      ex.isFinite, ey.isFinite, ez.isFinite
+    {
+      out["eyePosition"] = [ex, ey, ez]
+    }
+    if let v = (raw["yawDeg"] as? NSNumber)?.doubleValue, v.isFinite { out["yawDeg"] = v }
+    if let v = (raw["pitchDeg"] as? NSNumber)?.doubleValue, v.isFinite { out["pitchDeg"] = max(-85.0, min(85.0, v)) }
+    if let v = (raw["eyeHeight"] as? NSNumber)?.doubleValue, v.isFinite { out["eyeHeight"] = max(0.4, min(4.0, v)) }
+    if let v = (raw["fovDeg"] as? NSNumber)?.doubleValue, v.isFinite { out["fovDeg"] = max(18.0, min(100.0, v)) }
+    if let j = raw["jump"] as? Bool { out["jump"] = j }
+    return out
+  }
+
+  private func parseAutoFrameJsonObj(_ obj: [String: Any]) throws -> [String: Any] {
+    var out = sanitizeCameraRelayObj(obj)
+    let done = jsonBool(obj["done"])
+    out["done"] = done
+    let crit = ((obj["critique"] as? String) ?? "")
+      .components(separatedBy: .whitespacesAndNewlines)
+      .filter { !$0.isEmpty }
+      .joined(separator: " ")
+    out["critique"] = String(crit.prefix(160))
+    if !done && out["orbit"] == nil && out["target"] == nil && out["eyePosition"] == nil && out["fovDeg"] == nil {
+      throw StudioError("Auto-frame response contained no camera adjustment")
+    }
+    return out
+  }
+
+  private func parseAutoFrameText(_ raw: String) throws -> [String: Any] {
+    var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let fenced = firstCapture(jsonFenceRegex, in: s) { s = fenced.trimmingCharacters(in: .whitespacesAndNewlines) }
+    if let first = s.firstIndex(of: "{"), let last = s.lastIndex(of: "}"), first < last {
+      s = String(s[first...last])
+    }
+    guard let obj = parseJsonObject(s) else { throw StudioError("Auto-frame model returned invalid JSON") }
+    return try parseAutoFrameJsonObj(obj)
+  }
+
+  private func applyCameraRelay(_ box: StoreBox, rawJson: String) {
+    postState(box) { [self] s in
+      guard let raw = parseJsonObject(rawJson) else { return }
+      let cam = sanitizeCameraRelayObj(raw)
+      if cam.isEmpty { return }
+      s.setState(key: "viewerBookmarkName", value: "")
+      let nav = (cam["navigation"] as? String) ?? readStr(s, "navigation", "orbit")
+      if cam["navigation"] != nil { s.setState(key: "navigation", value: nav) }
+      let orbit = (cam["orbit"] as? String) ?? ""
+      let target = (cam["target"] as? String) ?? ""
+      if !orbit.isEmpty {
+        s.setState(key: "pinnedCameraOrbit", value: orbit)
+        s.setState(key: "lastCameraOrbit", value: orbit)
+        s.setState(key: "frameIsLevel", value: frameIsLevelOrbit(orbit) ? "true" : "false")
+      }
+      if !target.isEmpty { s.setState(key: "pinnedCameraTarget", value: target) }
+      if let fov = (cam["fovDeg"] as? NSNumber)?.doubleValue {
+        s.setState(key: "maxFieldOfView", value: "100deg")
+        if nav == "walkthrough" || nav == "fly" { s.setState(key: "walkFov", value: String(Int(fov.rounded()))) }
+        else { s.setState(key: "fieldOfView", value: "\(fov)deg") }
+      }
+      if let eh = (cam["eyeHeight"] as? NSNumber)?.doubleValue { s.setState(key: "frameEyeHeight", value: String(eh)) }
+      if !orbit.isEmpty || !target.isEmpty || cam["eyePosition"] != nil || cam["eyeHeight"] != nil || cam["jump"] != nil {
+        var act: [String: Any] = ["jump": (cam["jump"] as? Bool) ?? true]
+        if !orbit.isEmpty { act["orbit"] = orbit }
+        if !target.isEmpty { act["target"] = target }
+        if let ep = cam["eyePosition"] { act["eyePosition"] = ep }
+        if let y = cam["yawDeg"] { act["yawDeg"] = y }
+        if let p = cam["pitchDeg"] { act["pitchDeg"] = p }
+        if let eh = cam["eyeHeight"] { act["eyeHeight"] = eh }
+        emitCameraAction(s, act)
+      }
+    }
+  }
+
+  private func captureSilentSnapshot(_ box: StoreBox, maxDimension: Int) async throws -> String {
+    let rev = nextPhotoCaptureRev(box.store)
+    return try await withCheckedThrowingContinuation { cont in
+      lock.withLock { pendingSilentCaptures[rev] = cont }
+      postState(box) { s in
+        s.setState(key: "photoCaptureOptions", value: "{\"scale\":1,\"maxDimension\":\(maxDimension),\"mimeType\":\"image/png\"}")
+        s.setState(key: "photoCaptureRevision", value: String(rev))
+      }
+      Task { [self] in
+        try? await Task.sleep(nanoseconds: 12_000_000_000)
+        if let expired = lock.withLock({ pendingSilentCaptures.removeValue(forKey: rev) }) {
+          expired.resume(throwing: StudioError("Timed out capturing viewport frame"))
+        }
+      }
+    }
+  }
+
+  private func handleBridgeCaptureRequest(_ box: StoreBox, base: String, reqId: String, maxDim: Int) async {
+    let url = apiUrl(base, "/context/capture-result/\(reqId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? reqId)")
+    let bodyStr: String
+    do {
+      bodyStr = try await captureSilentSnapshot(box, maxDimension: maxDim)
+    } catch {
+      bodyStr = stringifyJson(["error": error.localizedDescription])
+    }
+    _ = try? await httpRequest(method: "POST", urlStr: url, headers: ["Content-Type": "application/json"], body: bodyStr.data(using: .utf8))
+  }
+
+  private func fetchAutoFrameSceneSummaryJson(_ box: StoreBox) async -> String {
+    if isBridgeProjectActive(box.store) {
+      let base = normalizeBaseUrl(readStr(box.store, "bridgeUrl", ""))
+      if let (code, text) = try? await httpRequest(method: "GET", urlStr: apiUrl(base, "/project/scene-summary")),
+        (200...299).contains(code),
+        let obj = parseJsonObject(text),
+        jsonBool(obj["ok"])
+      {
+        return stringifyJson(["bounds": obj["bounds"] ?? NSNull(), "items": obj["items"] ?? []])
+      }
+    }
+    let layers = parseStringArray(readStr(box.store, "layerNames", "[]")).prefix(64).map { ["name": $0] }
+    return stringifyJson(["bounds": NSNull(), "items": layers])
+  }
+
+  private func callDirectVisionAutoFrame(_ box: StoreBox, imageBase64: String, mimeType: String, userText: String) async throws -> String {
+    let store = box.store
+    let provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
+    let def = providerDefault(for: provider)
+    let rawEndpoint = readStr(store, "directEndpoint", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let endpoint = rawEndpoint.isEmpty ? def.endpoint : rawEndpoint
+    let rawModel = readStr(store, "directModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let model = rawModel.isEmpty ? def.model : rawModel
+    let key = readStr(store, "directApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard isAllowedDirectEndpoint(endpoint) else { throw StudioError("Endpoint must be https:// or http://localhost") }
+    if provider == "anthropic" {
+      var headers = ["Content-Type": "application/json", "anthropic-version": "2023-06-01"]
+      if !key.isEmpty { headers["x-api-key"] = key }
+      let body: [String: Any] = [
+        "model": model.isEmpty ? "claude-sonnet-4-20250514" : model,
+        "max_tokens": 512,
+        "system": autoFrameSystemPrompt,
+        "messages": [[
+          "role": "user",
+          "content": [
+            ["type": "image", "source": ["type": "base64", "media_type": mimeType, "data": imageBase64]],
+            ["type": "text", "text": userText],
+          ],
+        ]],
+      ]
+      let (code, text) = try await httpRequest(method: "POST", urlStr: endpoint, headers: headers, body: try JSONSerialization.data(withJSONObject: body))
+      guard (200..<300).contains(code) else { throw StudioError("Anthropic HTTP \(code): \(String(text.prefix(200)))") }
+      let blocks = (parseJsonObject(text)?["content"] as? [Any]) ?? []
+      return blocks.compactMap { b -> String? in
+        guard let obj = b as? [String: Any], (obj["type"] as? String) == "text" else { return nil }
+        return obj["text"] as? String
+      }.joined()
+    }
+    var headers = ["Content-Type": "application/json"]
+    if !key.isEmpty { headers["Authorization"] = "Bearer \(key)" }
+    var body: [String: Any] = [
+      "temperature": 0.2,
+      "stream": false,
+      "messages": [
+        ["role": "system", "content": autoFrameSystemPrompt],
+        [
+          "role": "user",
+          "content": [
+            ["type": "text", "text": userText],
+            ["type": "image_url", "image_url": ["url": "data:\(mimeType);base64,\(imageBase64)"]],
+          ],
+        ],
+      ],
+    ]
+    if !model.isEmpty { body["model"] = model }
+    let (code, text) = try await httpRequest(method: "POST", urlStr: endpoint, headers: headers, body: try JSONSerialization.data(withJSONObject: body))
+    guard (200..<300).contains(code) else { throw StudioError("LLM HTTP \(code): \(String(text.prefix(200)))") }
+    let first = ((parseJsonObject(text)?["choices"] as? [Any])?.first) as? [String: Any]
+    return jsonString((first?["message"] as? [String: Any])?["content"])
+  }
+
   private func showToast(_ box: StoreBox, _ msg: String) {
     DispatchQueue.main.async { [self] in
       let prev = lock.withLock { () -> DispatchWorkItem? in
@@ -2427,6 +2898,24 @@ private final class StudioHostRuntime: @unchecked Sendable {
             }
             let summary = jsonString(ev["summary"], nextVer.isEmpty ? "Scene reloaded" : "Updated \(nextVer)")
             showToast(box, "Live reload · \(summary)")
+          } else if evType == "camera", let camObj = ev["camera"] as? [String: Any] {
+            if !isBridgeProjectActive(box.store) || !readBool(box.store, "hasModel", false) { continue }
+            applyCameraRelay(box, rawJson: stringifyJson(camObj))
+          } else if evType == "capture_request" {
+            if !isBridgeProjectActive(box.store) || !readBool(box.store, "hasModel", false) { continue }
+            let reqId = jsonString(ev["requestId"])
+            if !reqId.isEmpty {
+              let maxDim = max(128, min(2048, (ev["maxDimension"] as? NSNumber)?.intValue ?? 768))
+              Task { [self] in await handleBridgeCaptureRequest(box, base: base, reqId: reqId, maxDim: maxDim) }
+            }
+          } else if evType == "bookmarks", let arr = ev["savedBookmarks"] as? [Any] {
+            if !isBridgeProjectActive(box.store) { continue }
+            let listJson = stringifyJson(arr)
+            postState(box) { [self] s in
+              let decoded = parseJsonArray(listJson).compactMap { $0 as? [String: Any] }
+              let sc = self.lock.withLock { self.sceneBookmarkNames }
+              self.syncBookmarkState(s, sceneList: sc, savedList: decoded)
+            }
           } else if evType == "watch_error" {
             let msg = jsonString(ev["message"])
             if !msg.isEmpty { showToast(box, "Watch build failed: \(msg)") }
