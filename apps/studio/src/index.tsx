@@ -334,6 +334,11 @@ export default function StudioApp() {
   const [refFiles, setRefFiles] = useState([]);
   const [sourceFiles, setSourceFiles] = useState([]);
   const [exportsList, setExportsList] = useState([]);
+  const [extraExportsList, setExtraExportsList] = useState([]);
+  const [primaryGlbExportUrl, setPrimaryGlbExportUrl] = useState('');
+  const [primaryGlbSizeLabel, setPrimaryGlbSizeLabel] = useState('');
+  const [canShareLink, setCanShareLink] = useState(false);
+  const [reopenBridgeTitle, setReopenBridgeTitle] = useState('');
   const [hasChecks, setHasChecks] = useState(false);
   const [checksOk, setChecksOk] = useState(true);
   const [checksSummary, setChecksSummary] = useState('');
@@ -568,6 +573,7 @@ export default function StudioApp() {
                 id="studio_prompt_input"
                 className="studio-textarea"
                 rows={4}
+                wrap="soft"
                 placeholder="Describe an edit to this 3D scene..."
                 value={promptText}
                 onChange={(e) => setPromptText(e.target.value)}
@@ -838,6 +844,18 @@ export default function StudioApp() {
                   </VStack>
                 )}
               </VStack>
+            )}
+
+            {/* Close Project action (separated at bottom to avoid misclicks) */}
+            {hasModel && (
+              <Box style={{paddingTop: '4px', width: '100%'}}>
+                <Button
+                  id="studio_close_project_btn"
+                  className="studio-btn-danger-subtle"
+                  onClick={() => Aether.host('studio.closeProject')}>
+                  Close project
+                </Button>
+              </Box>
             )}
           </VStack>
         </ScrollView>
@@ -1222,7 +1240,7 @@ export default function StudioApp() {
         </ScrollView>
       )}
 
-      {/* Project Tab (Active model, exports, demos, source/reference files, checks) */}
+      {/* Project Tab (Active model, deduplicated Export & Share list, Files, Checks, Close project) */}
       {activeTab === 'project' && (
         <ScrollView
           className="studio-scroll"
@@ -1234,8 +1252,8 @@ export default function StudioApp() {
             boxSizing: 'border-box',
           }}>
           <VStack style={{gap: '12px', width: '100%', boxSizing: 'border-box'}}>
-            {/* Active Model & Export */}
-            <VStack className="studio-card" style={{gap: '8px', width: '100%'}}>
+            {/* Active Model */}
+            <VStack className="studio-card" style={{gap: '6px', width: '100%'}}>
               <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
                 <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8', letterSpacing: '0.04em'}}>
                   ACTIVE MODEL
@@ -1244,12 +1262,12 @@ export default function StudioApp() {
                   className="studio-text-action"
                   style={{color: '#7dd3fc'}}
                   onClick={() => Aether.host('studio.pickFiles', {mode: 'model'})}>
-                  Open / Replace
+                  {hasModel ? 'Replace' : 'Open'}
                 </Button>
               </HStack>
               <VStack style={{gap: '2px'}}>
                 <Text style={{fontSize: '13px', fontWeight: '500', color: '#f1f5f9'}}>
-                  {modelFile || (inlineCode ? 'Inline sandbox script' : 'No model loaded')}
+                  {modelFile || (inlineCode ? (title || 'Inline sandbox script') : 'No model loaded')}
                 </Text>
                 {hasModel && (
                   <Text className="studio-tabular" style={{fontSize: '11px', color: '#94a3b8'}}>
@@ -1257,62 +1275,137 @@ export default function StudioApp() {
                   </Text>
                 )}
               </VStack>
-              {hasModel && (
-                <HStack style={{gap: '6px', flexWrap: 'wrap', alignItems: 'center', paddingTop: '2px'}}>
-                  <Button
-                    className="studio-btn"
-                    style={CHIP_BTN_BASE}
-                    onClick={() => Aether.host('studio.exportModel', {format: 'glb'})}>
-                    Export .glb
-                  </Button>
-                  <Button
-                    className="studio-btn"
-                    style={CHIP_BTN_BASE}
-                    onClick={() => Aether.host('studio.exportModel', {format: 'usdz'})}>
-                    Export .usdz
-                  </Button>
-                  <Button
-                    className="studio-btn"
-                    style={CHIP_BTN_BASE}
-                    onClick={() => Aether.host('studio.shareLink')}>
-                    Share link
-                  </Button>
-                </HStack>
-              )}
-              {exportsList.length > 0 && (
-                <HStack style={{gap: '6px', flexWrap: 'wrap', alignItems: 'center'}}>
-                  {exportsList.map((ex) => (
-                    <Button
-                      key={ex.id}
-                      className="studio-btn"
-                      style={CHIP_BTN_BASE}
-                      onClick={() =>
-                        Aether.host('studio.openUrl', {url: ex.url, download: true, filename: ex.filename})
-                      }>
-                      {ex.label + ' (' + ex.sizeLabel + ')'}
-                    </Button>
-                  ))}
-                </HStack>
-              )}
             </VStack>
 
-            {/* Demo Scenes */}
-            {demoScenes.length > 0 && (
-              <VStack className="studio-card" style={{gap: '8px', width: '100%'}}>
+            {/* Export & Share (clean borderless rows, zero duplicate GLB chips) */}
+            {hasModel && (
+              <VStack className="studio-card" style={{gap: '6px', width: '100%'}}>
                 <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8', letterSpacing: '0.04em'}}>
-                  DEMO SCENES
+                  EXPORT &amp; SHARE
                 </Text>
-                <HStack style={{gap: '5px', flexWrap: 'wrap', alignItems: 'center'}}>
-                  {demoScenes.map((d) => (
+                <VStack style={{gap: '2px', width: '100%'}}>
+                  <HStack
+                    className="studio-list-row"
+                    style={{
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      padding: '6px 6px',
+                      gap: '8px',
+                      width: '100%',
+                      boxSizing: 'border-box',
+                    }}>
+                    <VStack style={{gap: '1px', flex: 1, minWidth: 0}}>
+                      <Text style={{fontSize: '12px', fontWeight: '500', color: '#e2e8f0'}}>
+                        glTF Binary (.glb)
+                      </Text>
+                      <Text className="studio-tabular" style={{fontSize: '11px', color: '#64748b'}}>
+                        {primaryGlbSizeLabel ? 'Web & 3D · ' + primaryGlbSizeLabel : 'Web & 3D standard'}
+                      </Text>
+                    </VStack>
                     <Button
-                      key={d.id}
-                      className="studio-btn"
-                      style={activeDemoId === d.id ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
-                      onClick={() => Aether.host('studio.loadDemo', {id: d.id})}>
-                      {d.name}
+                      className="studio-text-action"
+                      style={{color: '#7dd3fc', fontWeight: '600'}}
+                      onClick={() => Aether.host('studio.exportModel', {format: 'glb'})}>
+                      Download
                     </Button>
+                  </HStack>
+
+                  <HStack
+                    className="studio-list-row"
+                    style={{
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      padding: '6px 6px',
+                      gap: '8px',
+                      width: '100%',
+                      boxSizing: 'border-box',
+                    }}>
+                    <VStack style={{gap: '1px', flex: 1, minWidth: 0}}>
+                      <Text style={{fontSize: '12px', fontWeight: '500', color: '#e2e8f0'}}>
+                        USDZ (.usdz)
+                      </Text>
+                      <Text style={{fontSize: '11px', color: '#64748b'}}>
+                        Apple AR &amp; Quick Look
+                      </Text>
+                    </VStack>
+                    <Button
+                      className="studio-text-action"
+                      style={{color: '#7dd3fc', fontWeight: '600'}}
+                      onClick={() => Aether.host('studio.exportModel', {format: 'usdz'})}>
+                      Export
+                    </Button>
+                  </HStack>
+
+                  {extraExportsList.map((ex) => (
+                    <HStack
+                      key={ex.id}
+                      className="studio-list-row"
+                      style={{
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        padding: '6px 6px',
+                        gap: '8px',
+                        width: '100%',
+                        boxSizing: 'border-box',
+                      }}>
+                      <VStack style={{gap: '1px', flex: 1, minWidth: 0}}>
+                        <Text
+                          style={{
+                            fontSize: '12px',
+                            fontWeight: '500',
+                            color: '#e2e8f0',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}>
+                          {ex.label}
+                        </Text>
+                        <Text className="studio-tabular" style={{fontSize: '11px', color: '#64748b'}}>
+                          {ex.filename + (ex.sizeLabel ? ' · ' + ex.sizeLabel : '')}
+                        </Text>
+                      </VStack>
+                      <Button
+                        className="studio-text-action"
+                        style={{color: '#7dd3fc', fontWeight: '600'}}
+                        onClick={() =>
+                          Aether.host('studio.openUrl', {url: ex.url, download: true, filename: ex.filename})
+                        }>
+                        Download
+                      </Button>
+                    </HStack>
                   ))}
-                </HStack>
+
+                  {canShareLink && (
+                    <VStack style={{gap: '4px', width: '100%', paddingTop: '4px'}}>
+                      <Box style={{height: '1px', width: '100%', backgroundColor: 'rgba(255, 255, 255, 0.07)'}} />
+                      <HStack
+                        className="studio-list-row"
+                        style={{
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          padding: '6px 6px',
+                          gap: '8px',
+                          width: '100%',
+                          boxSizing: 'border-box',
+                        }}>
+                        <VStack style={{gap: '1px', flex: 1, minWidth: 0}}>
+                          <Text style={{fontSize: '12px', fontWeight: '500', color: '#e2e8f0'}}>
+                            Share link
+                          </Text>
+                          <Text style={{fontSize: '11px', color: '#64748b'}}>
+                            Copy self-contained scene URL
+                          </Text>
+                        </VStack>
+                        <Button
+                          className="studio-text-action"
+                          style={{color: '#7dd3fc', fontWeight: '600'}}
+                          onClick={() => Aether.host('studio.shareLink')}>
+                          Copy
+                        </Button>
+                      </HStack>
+                    </VStack>
+                  )}
+                </VStack>
               </VStack>
             )}
 
@@ -1480,6 +1573,18 @@ export default function StudioApp() {
                   </VStack>
                 )}
               </VStack>
+            )}
+
+            {/* Close Project action (separated at bottom to avoid misclicks) */}
+            {hasModel && (
+              <Box style={{paddingTop: '4px', width: '100%'}}>
+                <Button
+                  id="studio_close_project_btn"
+                  className="studio-btn-danger-subtle"
+                  onClick={() => Aether.host('studio.closeProject')}>
+                  Close project
+                </Button>
+              </Box>
             )}
           </VStack>
         </ScrollView>
@@ -1886,48 +1991,90 @@ export default function StudioApp() {
           </VStack>
         )}
 
-        {/* Top-Center: Project Title Pill */}
-        <Box
-          className="studio-pill studio-interactive"
-          style={{
-            position: 'fixed',
-            top: '14px',
-            left: '50%',
-            transform: 'translateX(-50%)',
-            padding: '7px 16px',
-            maxWidth: '52vw',
-          }}>
-          <Text
-            style={{fontSize: '13px', fontWeight: '600', color: '#f1f5f9', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis'}}>
-            {showTitleText}
-          </Text>
-        </Box>
+        {/* Top-Center: Interactive Project Title Pill (shortcut to Project tab; hidden in zero state) */}
+        {hasModel && (
+          <Button
+            id="studio_title_pill"
+            aria-label="Open project details"
+            className="studio-pill studio-interactive studio-title-pill studio-btn"
+            style={{
+              position: 'fixed',
+              top: '14px',
+              left: '50%',
+              transform: 'translateX(-50%)',
+              padding: '6px 14px',
+              maxWidth: '52vw',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '7px',
+              borderColor:
+                drawerOpen && activeTab === 'project'
+                  ? 'rgba(56, 189, 248, 0.5)'
+                  : undefined,
+              backgroundColor:
+                drawerOpen && activeTab === 'project'
+                  ? 'rgba(16, 28, 44, 0.88)'
+                  : undefined,
+            }}
+            onClick={() => {
+              if (drawerOpen && activeTab === 'project') {
+                setDrawerOpen(false);
+              } else {
+                setDrawerOpen(true);
+                selectDrawerTab('project');
+              }
+            }}>
+            <Text
+              style={{
+                fontSize: '13px',
+                fontWeight: '600',
+                color: drawerOpen && activeTab === 'project' ? '#bae6fd' : '#f1f5f9',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                minWidth: 0,
+                flex: 1,
+              }}>
+              {showTitleText}
+            </Text>
+            <Text
+              style={{
+                fontSize: '11px',
+                color: drawerOpen && activeTab === 'project' ? '#7dd3fc' : '#94a3b8',
+              }}>
+              ▾
+            </Text>
+          </Button>
+        )}
 
-        {/* Empty State Drop Card */}
+        {/* Empty State Welcome Card & Visual Demo Gallery (3x2 grid on desktop, horizontal carousel on narrow) */}
         {!hasModel && (
           <VStack
-            className="studio-glass studio-interactive"
+            id="studio_zero_state"
+            className="studio-glass studio-interactive studio-scroll studio-zero-state"
             style={{
               position: 'fixed',
               top: '50%',
               left: '50%',
               transform: 'translate(-50%, -50%)',
-              width: '440px',
-              maxWidth: '92vw',
+              maxWidth: '94vw',
+              maxHeight: '84vh',
               borderRadius: '20px',
-              padding: '28px 24px',
               gap: '16px',
               alignItems: 'center',
               textAlign: 'center',
               boxSizing: 'border-box',
             }}>
-            <Text style={{fontSize: '20px', fontWeight: '600', color: '#f8fafc'}}>
-              Three-Live Studio
-            </Text>
-            <Text style={{fontSize: '14px', color: '#94a3b8'}}>
-              Drop reference files (PDFs / images) to generate a 3D model, or drop an existing .js or .glb to open.
-            </Text>
-            <HStack style={{gap: '10px', flexWrap: 'wrap', justifyContent: 'center'}}>
+            <VStack style={{gap: '6px', alignItems: 'center', maxWidth: '480px'}}>
+              <Text style={{fontSize: '21px', fontWeight: '600', color: '#f8fafc'}}>
+                Three-Live Studio
+              </Text>
+              <Text style={{fontSize: '13px', color: '#94a3b8'}}>
+                Drop a .glb, .js, PDF, or image to open or generate a 3D scene.
+              </Text>
+            </VStack>
+
+            <HStack style={{gap: '8px', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'center'}}>
               <Button
                 className="studio-btn"
                 style={{
@@ -1935,19 +2082,33 @@ export default function StudioApp() {
                   color: '#0b1120',
                   border: 'none',
                   borderRadius: '999px',
-                  padding: '9px 18px',
+                  padding: '8px 18px',
                   fontSize: '13px',
                   fontWeight: '600',
                 }}
                 onClick={() => Aether.host('studio.pickFiles', {mode: 'all'})}>
                 Open Files
               </Button>
+              {bridgeConnected && reopenBridgeTitle && (
+                <Button
+                  id="studio_reopen_bridge_btn"
+                  className="studio-btn"
+                  style={{
+                    ...CHIP_BTN_ACTIVE,
+                    borderRadius: '999px',
+                    padding: '8px 15px',
+                    fontSize: '13px',
+                  }}
+                  onClick={() => Aether.host('studio.reopenBridgeProject')}>
+                  {'Reopen ' + reopenBridgeTitle}
+                </Button>
+              )}
               <Button
                 className="studio-btn"
                 style={{
                   ...CHIP_BTN_BASE,
                   borderRadius: '999px',
-                  padding: '9px 16px',
+                  padding: '8px 15px',
                   fontSize: '13px',
                   display: 'flex',
                   alignItems: 'center',
@@ -1958,31 +2119,74 @@ export default function StudioApp() {
                 <span>{bridgeConnected ? backendStatusLabel : 'Connect AI →'}</span>
               </Button>
             </HStack>
+
             {demoScenes.length > 0 && (
               <VStack
                 style={{
-                  gap: '8px',
+                  gap: '10px',
                   width: '100%',
                   paddingTop: '14px',
-                  borderTop: '1px solid rgba(255, 255, 255, 0.1)',
-                  alignItems: 'center',
+                  borderTop: '1px solid rgba(255, 255, 255, 0.09)',
+                  alignItems: 'flex-start',
                 }}>
-                <Text style={{fontSize: '11px', fontWeight: '600', color: '#64748b', letterSpacing: '0.06em'}}>
-                  OR TRY A DEMO
-                </Text>
-                <HStack style={{gap: '6px', flexWrap: 'wrap', justifyContent: 'center'}}>
+                <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
+                  <Text style={{fontSize: '11px', fontWeight: '600', color: '#64748b', letterSpacing: '0.06em'}}>
+                    EXPLORE DEMOS
+                  </Text>
+                  <Text className="studio-mobile-only" style={{fontSize: '11px', color: '#64748b'}}>
+                    Swipe →
+                  </Text>
+                </HStack>
+
+                <HStack
+                  className="studio-scroll-x studio-demo-strip"
+                  style={{gap: '10px', width: '100%', alignItems: 'stretch'}}>
                   {demoScenes.map((d) => (
                     <Button
                       key={d.id}
-                      className="studio-btn"
-                      style={{
-                        ...CHIP_BTN_BASE,
-                        borderRadius: '10px',
-                        padding: '6px 11px',
-                        fontSize: '12px',
-                      }}
+                      className="studio-demo-tile"
+                      aria-label={'Open ' + d.name + ' demo'}
+                      style={{width: '176px', minWidth: '176px', display: 'flex', flexDirection: 'column'}}
                       onClick={() => Aether.host('studio.loadDemo', {id: d.id})}>
-                      {d.name}
+                      <Box
+                        style={{
+                          width: '100%',
+                          height: '112px',
+                          backgroundColor: '#0d1016',
+                          overflow: 'hidden',
+                        }}>
+                        {d.thumbUrl && (
+                          <Image
+                            src={d.thumbUrl}
+                            alt={d.name}
+                            objectFit="cover"
+                            style={{width: '100%', height: '112px'}}
+                          />
+                        )}
+                      </Box>
+                      <VStack style={{padding: '8px 10px 9px', gap: '2px', width: '100%', boxSizing: 'border-box'}}>
+                        <Text
+                          style={{
+                            fontSize: '12px',
+                            fontWeight: '600',
+                            color: '#f1f5f9',
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}>
+                          {d.name}
+                        </Text>
+                        <Text
+                          style={{
+                            fontSize: '11px',
+                            color: '#94a3b8',
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}>
+                          {d.tag || d.description}
+                        </Text>
+                      </VStack>
                     </Button>
                   ))}
                 </HStack>
@@ -1994,15 +2198,19 @@ export default function StudioApp() {
         {/* Walk-mode Bookmark Strip (only when in Walk mode and bookmarks exist) */}
         {isWalking && bookmarkNames.length > 0 && (
           <HStack
-            className="studio-pill studio-interactive studio-scroll-x"
+            className={
+              drawerOpen && isWide
+                ? 'studio-pill studio-interactive studio-scroll-x studio-dock-shifted'
+                : 'studio-pill studio-interactive studio-scroll-x'
+            }
             style={{
               position: 'fixed',
               bottom: '68px',
-              left: drawerOpen && isWide ? '36%' : '50%',
+              left: '50%',
               transform: 'translateX(-50%)',
               padding: '4px 6px',
               gap: '4px',
-              maxWidth: drawerOpen && isWide ? '64vw' : '92vw',
+              maxWidth: '92vw',
               alignItems: 'center',
             }}>
             {bookmarkNames.map((bm) => (
@@ -2099,7 +2307,11 @@ export default function StudioApp() {
         {/* Bottom-Center Dock */}
         <HStack
           id="studio_dock"
-          className="studio-pill studio-interactive studio-scroll-x"
+          className={
+            drawerOpen && isWide
+              ? 'studio-pill studio-interactive studio-scroll-x studio-dock-shifted'
+              : 'studio-pill studio-interactive studio-scroll-x'
+          }
           style={{
             position: 'fixed',
             bottom: '16px',

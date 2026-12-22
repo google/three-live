@@ -1452,8 +1452,11 @@ function applyProject(project, base, preserveView) {
   }
 
   batch(() => {
+    const primaryExport = exportsList.find((ex) => ex.id === 'primary') || null;
+    const extraExports = exportsList.filter((ex) => ex.id !== 'primary');
     write('title', project.title || 'Three-Live Studio');
     write('subtitle', project.subtitle || '');
+    write('reopenBridgeTitle', project.title || 'Bridge Project');
     write('activeDemoId', '');
     write('entryFile', project.entryFile || '');
     write('modelFile', project.modelFile || '');
@@ -1468,6 +1471,10 @@ function applyProject(project, base, preserveView) {
     write('refFiles', files.filter((f) => f.kind === 'reference'));
     write('sourceFiles', files.filter((f) => f.kind === 'source'));
     write('exportsList', exportsList);
+    write('extraExportsList', extraExports);
+    write('primaryGlbExportUrl', primaryExport ? primaryExport.url : '');
+    write('primaryGlbSizeLabel', primaryExport ? primaryExport.sizeLabel : formatBytes(project.modelBytes || 0));
+    write('canShareLink', false);
     const activeVersionId = project.activeVersionId || '';
     const historyState = buildHistoryState(versions, activeVersionId);
     write('versions', versions);
@@ -1653,6 +1660,11 @@ function openLocalScript(name, text, opts) {
     write('subtitle', o.subtitle || '');
     write('activeDemoId', demoId);
     write('hasModel', true);
+    write('exportsList', []);
+    write('extraExportsList', []);
+    write('primaryGlbExportUrl', '');
+    write('primaryGlbSizeLabel', '');
+    write('canShareLink', true);
     write('isLoadingModel', true);
     write('loadingLabel', 'Loading ' + (o.title || name) + '...');
     write('defaultCameraOrbit', '');
@@ -1694,6 +1706,9 @@ async function loadDemoManifest() {
       .map((p) => ({
         id: String(p.id),
         file: String(p.file),
+        thumb: typeof p.thumb === 'string' ? p.thumb : '',
+        thumbUrl: typeof p.thumb === 'string' && p.thumb ? sceneAssetUrl(p.thumb) : '',
+        tag: typeof p.tag === 'string' ? p.tag : '',
         name: String(p.name || p.id),
         description: String(p.description || ''),
         aliases: Array.isArray(p.aliases) ? p.aliases.map(String) : [],
@@ -1834,8 +1849,14 @@ async function uploadOrOpenEntries(entries) {
         write('modelUrl', uri);
         write('modelFile', name);
         write('title', name.replace(/\.(glb|gltf)$/i, ''));
+        write('subtitle', '');
         write('activeDemoId', '');
         write('hasModel', true);
+        write('exportsList', []);
+        write('extraExportsList', []);
+        write('primaryGlbExportUrl', '');
+        write('primaryGlbSizeLabel', entry.file && entry.file.size ? formatBytes(entry.file.size) : '');
+        write('canShareLink', false);
         write('isLoadingModel', true);
         write('loadingLabel', 'Loading ' + name + '...');
         write('defaultCameraOrbit', '');
@@ -3860,6 +3881,98 @@ export default {
     },
   },
 
+  'studio.closeProject': {
+    run: () => {
+      cancelSafetyReveal();
+      lastViewerConfig = null;
+      queuedReplayPatches = [];
+      activeBridgePendingPatches = [];
+      activeDirectSource = '';
+      loadedDemoId = '';
+      loadedDemoSource = '';
+      localPatchUndoDepth = 0;
+      localVersions = [];
+      clearSelection();
+      clearCameraAttrs();
+      resetViewState(false);
+      const tl = viewportElement();
+      if (tl) {
+        if (tl.hasAttribute('src')) tl.removeAttribute('src');
+        if (tl.hasAttribute('code')) tl.removeAttribute('code');
+        try {
+          if (typeof tl.clearScene === 'function') tl.clearScene();
+        } catch {
+          // Ignore if viewer not ready.
+        }
+      }
+      if (typeof window !== 'undefined' && window.location && window.location.hash) {
+        try {
+          history.replaceState(null, '', window.location.pathname + window.location.search);
+        } catch {
+          // Ignore.
+        }
+      }
+      batch(() => {
+        write('hasModel', false);
+        write('isLoadingModel', false);
+        write('modelUrl', '');
+        write('inlineCode', '');
+        write('activeDemoId', '');
+        write('title', 'Three-Live Studio');
+        write('subtitle', '');
+        write('entryFile', '');
+        write('modelFile', '');
+        write('modelBytesLabel', '0 B');
+        write('meshCount', 0);
+        write('triCount', 0);
+        write('drawerOpen', false);
+        write('historyOpen', false);
+        write('layersOpen', false);
+        write('sunOpen', false);
+        write('photoOpen', false);
+        write('defaultCameraOrbit', '');
+        write('defaultCameraTarget', '');
+        write('defaultFieldOfView', '');
+        write('pinnedCameraOrbit', '');
+        write('pinnedCameraTarget', '');
+        write('fieldOfView', '');
+        write('minCameraOrbit', '');
+        write('maxCameraOrbit', '');
+        write('navigation', 'orbit');
+        write('activeBookmark', '');
+        write('hasSolar', false);
+        write('hasWalkable', false);
+        write('hasBookmarks', false);
+        write('bookmarkNames', []);
+        write('hasChecks', false);
+        write('checksSummary', '');
+        write('checksItems', []);
+        write('files', []);
+        write('refFiles', []);
+        write('sourceFiles', []);
+        write('exportsList', []);
+        write('extraExportsList', []);
+        write('primaryGlbExportUrl', '');
+        write('primaryGlbSizeLabel', '');
+        write('canShareLink', false);
+        write('versions', []);
+        write('historyItems', []);
+        write('activeVersionId', '');
+        write('activeVersionLabel', '');
+        write('canUndo', false);
+        write('explicitLayersFromBridge', false);
+        applyLayerState([], [], '', '');
+      });
+    },
+  },
+
+  'studio.reopenBridgeProject': {
+    run: () => {
+      const url = String(read('bridgeUrl', ''));
+      void connectBridge(url, false, false);
+    },
+  },
+
   'studio.exportModel': {
     run: async ({args}) => {
       const format = String((args && args.format) || 'glb').trim().toLowerCase();
@@ -3867,12 +3980,19 @@ export default {
         showToast('Open a model before exporting');
         return;
       }
+      const primaryUrl = String(read('primaryGlbExportUrl', '')).trim();
+      const slug = slugifyFilename(read('title', '') || read('modelFile', '') || read('entryFile', ''), 'scene');
+      if (format === 'glb' && primaryUrl) {
+        const fn = String(read('modelFile', '')).trim() || slug + '.glb';
+        triggerBlobDownload(primaryUrl, fn, false);
+        showToast('Downloading ' + fn);
+        return;
+      }
       const tl = document.querySelector('three-live');
       if (!tl) {
         showToast('3D viewer is still initializing');
         return;
       }
-      const slug = slugifyFilename(read('title', '') || read('modelFile', '') || read('entryFile', ''), 'scene');
       try {
         if (format === 'glb') {
           if (typeof tl.exportScene !== 'function') {

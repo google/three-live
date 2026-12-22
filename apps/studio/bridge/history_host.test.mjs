@@ -1179,3 +1179,70 @@ test('Studio Inspect/Edit UX: sectionFlip, persistent measureReadout, clearMeasu
     h.cleanup();
   }
 });
+
+test('Studio Project tab & Zero-State UX: closeProject, deduplicated exports, demo thumbs, wrap="soft", dock shift & 3-platform parity', async () => {
+  // 1. Every demo in examples/scenes/manifest.json has a committed thumb-*.jpg & tag
+  const scenesDir = path.resolve(STUDIO_ROOT, '..', '..', 'examples', 'scenes');
+  const manifest = JSON.parse(fs.readFileSync(path.join(scenesDir, 'manifest.json'), 'utf8'));
+  assert.ok(Array.isArray(manifest) && manifest.length >= 6);
+  for (const item of manifest) {
+    assert.ok(item.thumb && item.thumb.startsWith('thumb-'), `demo ${item.id} missing thumb`);
+    assert.ok(item.tag && item.tag.length > 0, `demo ${item.id} missing tag`);
+    const thumbPath = path.join(scenesDir, item.thumb);
+    assert.ok(fs.existsSync(thumbPath) && fs.statSync(thumbPath).size > 1024, `missing thumbnail ${thumbPath}`);
+  }
+
+  // 2. index.tsx sets wrap="soft" on Edit composer textarea, shifts dock, and drops Demo Scenes from Project tab
+  const indexSrc = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'index.tsx'), 'utf8');
+  assert.match(indexSrc, /id="studio_prompt_input"[\s\S]{0,200}wrap="soft"/);
+  assert.ok(indexSrc.includes('studio-dock-shifted'), 'index.tsx must shift #studio_dock when drawerOpen && isWide');
+  assert.ok(indexSrc.includes('studio_title_pill'), 'index.tsx must render interactive #studio_title_pill');
+  assert.ok(indexSrc.includes('studio_close_project_btn'), 'index.tsx must render Close project button');
+  assert.ok(!indexSrc.includes('DEMO SCENES'), 'Project tab must not duplicate DEMO SCENES');
+
+  // 3. Web host: bridge project deduplicates primary GLB into primaryGlbExportUrl + extraExportsList, closeProject resets cleanly & preserves reopenBridgeTitle
+  const h = await createWebHostHarness();
+  try {
+    h.state.set('bridgeConnected', true);
+    h.state.set('hasModel', true);
+    h.state.set('title', 'Test Villa');
+    h.state.set('reopenBridgeTitle', 'Test Villa');
+    h.state.set('modelFile', 'villa.glb');
+    h.state.set('modelUrl', 'http://127.0.0.1:4310/versions/v1/model.glb');
+    h.state.set('drawerOpen', true);
+    h.state.set('activeTab', 'project');
+    h.state.set('layerNames', ['Floor 1', 'Roof']);
+    h.state.set('hiddenLayerList', ['Roof']);
+    h.state.set('canShareLink', true);
+
+    h.hosts['studio.closeProject'].run({});
+    assert.equal(h.state.get('hasModel'), false);
+    assert.equal(h.state.get('modelUrl'), '');
+    assert.equal(h.state.get('inlineCode'), '');
+    assert.equal(h.state.get('drawerOpen'), false);
+    assert.equal(h.state.get('title'), 'Three-Live Studio');
+    assert.equal(h.state.get('bridgeConnected'), true);
+    assert.equal(h.state.get('reopenBridgeTitle'), 'Test Villa');
+    assert.deepEqual(h.state.get('layerNames'), []);
+    assert.equal(h.state.get('canShareLink'), false);
+  } finally {
+    h.cleanup();
+  }
+
+  // 4. Cross-platform parity across Web, Android, and iOS
+  for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
+    const src = fs.readFileSync(hostPath, 'utf8');
+    for (const token of [
+      'studio.closeProject',
+      'studio.reopenBridgeProject',
+      'extraExportsList',
+      'primaryGlbExportUrl',
+      'primaryGlbSizeLabel',
+      'canShareLink',
+      'reopenBridgeTitle',
+      'thumbUrl',
+    ]) {
+      assert.ok(src.includes(token), `${path.basename(hostPath)} must implement ${token}`);
+    }
+  }
+});

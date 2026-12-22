@@ -66,6 +66,8 @@ private struct LocalVersion: Sendable {
 private struct DemoScene: Sendable {
   let id: String
   let file: String
+  let thumb: String
+  let tag: String
   let name: String
   let description: String
   let aliases: [String]
@@ -105,12 +107,12 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private let posixLocale = Locale(identifier: "en_US_POSIX")
 
   private let defaultDemoScenes: [DemoScene] = [
-    DemoScene(id: "espresso", file: "espresso.js", name: "Espresso", description: "Commercial E61 espresso machine with brushed steel body, brew group, and crema stream", aliases: ["artifact"]),
-    DemoScene(id: "spheres", file: "living_room.js", name: "Living Room", description: "Minimalist sunlit living room with walnut sofa, coffee table, and fluted ceramic & brass lamp", aliases: ["living_room", "living-room"]),
-    DemoScene(id: "cad", file: "cad_gears.js", name: "CAD Gears", description: "CNC-machined planetary gearbox with CSG billet carrier, 16-tooth involute gears, and instanced bolts", aliases: ["cad_gears", "cad-gears"]),
-    DemoScene(id: "tsl", file: "holo_tsl.js", name: "Holo TSL", description: "Loop-free TSL node materials with procedural Voronoi alloy core and animated Fresnel energy shield", aliases: ["holo_tsl", "holo-tsl"]),
-    DemoScene(id: "instanced", file: "instanced_lattice.js", name: "Instanced Lattice", description: "125-instance hardware GPU crystal lattice around a glowing core", aliases: ["instanced_lattice", "instanced-lattice"]),
-    DemoScene(id: "pagoda", file: "pagoda.js", name: "Pagoda", description: "Traditional five-story timber Japanese pagoda (3.2m tall) with upturned eaves and bronze sorin spire", aliases: []),
+    DemoScene(id: "espresso", file: "espresso.js", thumb: "thumb-espresso.jpg", tag: "PBR · Product", name: "Espresso", description: "Commercial E61 espresso machine with brushed steel body, brew group, and crema stream", aliases: ["artifact"]),
+    DemoScene(id: "spheres", file: "living_room.js", thumb: "thumb-spheres.jpg", tag: "Interior · Light", name: "Living Room", description: "Minimalist sunlit living room with walnut sofa, coffee table, and fluted ceramic & brass lamp", aliases: ["living_room", "living-room"]),
+    DemoScene(id: "cad", file: "cad_gears.js", thumb: "thumb-cad.jpg", tag: "CAD · CSG", name: "CAD Gears", description: "CNC-machined planetary gearbox with CSG billet carrier, 16-tooth involute gears, and instanced bolts", aliases: ["cad_gears", "cad-gears"]),
+    DemoScene(id: "tsl", file: "holo_tsl.js", thumb: "thumb-tsl.jpg", tag: "Shaders · TSL", name: "Holo TSL", description: "Loop-free TSL node materials with procedural Voronoi alloy core and animated Fresnel energy shield", aliases: ["holo_tsl", "holo-tsl"]),
+    DemoScene(id: "instanced", file: "instanced_lattice.js", thumb: "thumb-instanced.jpg", tag: "GPU Instancing", name: "Instanced Lattice", description: "125-instance hardware GPU crystal lattice around a glowing core", aliases: ["instanced_lattice", "instanced-lattice"]),
+    DemoScene(id: "pagoda", file: "pagoda.js", thumb: "thumb-pagoda.jpg", tag: "Architecture", name: "Pagoda", description: "Traditional five-story timber Japanese pagoda (3.2m tall) with upturned eaves and bronze sorin spire", aliases: []),
   ]
 
   private let providerDefaults: [String: ProviderDefault] = [
@@ -1061,6 +1063,75 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "fieldOfView", value: defFov)
         s.setState(key: "cameraResetKey", value: String(readInt(s, "cameraResetKey", 0) + 1))
       }
+      return nil
+    }
+
+    reg.register("studio.closeProject") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      lock.withLock {
+        queuedReplayPatchJsons.removeAll()
+        activeBridgePendingPatchJsons.removeAll()
+        localVersions.removeAll()
+        localPatchUndoDepth = 0
+        lastViewerMood = ""
+        loadedDemoId = ""
+        loadedDemoSource = ""
+      }
+      applySelection(box, selections: [])
+      postState(box) { [self] s in
+        resetViewState(s)
+        clearCameraState(s)
+        s.setState(key: "hasModel", value: "false")
+        s.setState(key: "isLoadingModel", value: "false")
+        s.setState(key: "modelUrl", value: "")
+        s.setState(key: "inlineCode", value: "")
+        s.setState(key: "activeDemoId", value: "")
+        s.setState(key: "title", value: "Three-Live Studio")
+        s.setState(key: "subtitle", value: "")
+        s.setState(key: "entryFile", value: "")
+        s.setState(key: "modelFile", value: "")
+        s.setState(key: "modelBytesLabel", value: "0 B")
+        s.setState(key: "meshCount", value: "0")
+        s.setState(key: "triCount", value: "0")
+        s.setState(key: "drawerOpen", value: "false")
+        s.setState(key: "historyOpen", value: "false")
+        s.setState(key: "layersOpen", value: "false")
+        s.setState(key: "sunOpen", value: "false")
+        s.setState(key: "photoOpen", value: "false")
+        s.setState(key: "navigation", value: "orbit")
+        s.setState(key: "activeBookmark", value: "")
+        s.setState(key: "hasSolar", value: "false")
+        s.setState(key: "hasWalkable", value: "false")
+        s.setState(key: "hasBookmarks", value: "false")
+        s.setState(key: "bookmarkNames", value: "[]")
+        s.setState(key: "hasChecks", value: "false")
+        s.setState(key: "checksSummary", value: "")
+        s.setState(key: "checksItems", value: "[]")
+        s.setState(key: "files", value: "[]")
+        s.setState(key: "refFiles", value: "[]")
+        s.setState(key: "sourceFiles", value: "[]")
+        s.setState(key: "exportsList", value: "[]")
+        s.setState(key: "extraExportsList", value: "[]")
+        s.setState(key: "primaryGlbExportUrl", value: "")
+        s.setState(key: "primaryGlbSizeLabel", value: "")
+        s.setState(key: "canShareLink", value: "false")
+        s.setState(key: "versions", value: "[]")
+        s.setState(key: "historyItems", value: "[]")
+        s.setState(key: "activeVersionId", value: "")
+        s.setState(key: "activeVersionLabel", value: "")
+        s.setState(key: "canUndo", value: "false")
+        s.setState(key: "explicitLayersFromBridge", value: "false")
+        applyLayerState(s, layers: [], hidden: [], solo: "", filter: "")
+      }
+      return nil
+    }
+
+    reg.register("studio.reopenBridgeProject") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let url = readStr(rawStore, "bridgeUrl", defaultBridgeUrl)
+      Task { await self.connectBridge(box, rawUrl: url, silent: false) }
       return nil
     }
 
@@ -2428,7 +2499,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
 
   private func buildProjectLists(_ project: [String: Any], base: String) -> (
     filesJson: String, refFilesJson: String, sourceFilesJson: String,
-    exportsJson: String, versionsJson: String, historyItemsJson: String,
+    exportsJson: String, extraExportsJson: String, primaryGlbUrl: String, primaryGlbSize: String,
+    versionsJson: String, historyItemsJson: String,
     activeVersionLabel: String, canUndoByVersion: Bool
   ) {
     var files: [[String: Any]] = []
@@ -2452,15 +2524,28 @@ private final class StudioHostRuntime: @unchecked Sendable {
     }
 
     var exports: [[String: Any]] = []
+    var extraExports: [[String: Any]] = []
+    var primaryGlbUrl = ""
+    var primaryGlbSize = formatBytes(jsonInt64(project["modelBytes"], 0))
     for raw in (project["exports"] as? [Any]) ?? [] {
       guard let ex = raw as? [String: Any] else { continue }
-      exports.append([
-        "id": jsonString(ex["id"]),
+      let id = jsonString(ex["id"])
+      let sizeLabel = formatBytes(jsonInt64(ex["bytes"], 0))
+      let url = apiUrl(base, jsonString(ex["url"]))
+      let item: [String: Any] = [
+        "id": id,
         "label": jsonString(ex["label"]),
         "filename": jsonString(ex["filename"]),
-        "sizeLabel": formatBytes(jsonInt64(ex["bytes"], 0)),
-        "url": apiUrl(base, jsonString(ex["url"])),
-      ])
+        "sizeLabel": sizeLabel,
+        "url": url,
+      ]
+      exports.append(item)
+      if id == "primary" {
+        primaryGlbUrl = url
+        primaryGlbSize = sizeLabel
+      } else {
+        extraExports.append(item)
+      }
     }
 
     let rawVersions = (project["versions"] as? [Any]) ?? []
@@ -2503,7 +2588,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
     let historyState = buildHistoryState(versions, activeVersionId: jsonString(project["activeVersionId"]))
     return (
       stringifyJson(files), stringifyJson(refFiles), stringifyJson(sourceFiles),
-      stringifyJson(exports), stringifyJson(versions), historyState.historyItemsJson,
+      stringifyJson(exports), stringifyJson(extraExports), primaryGlbUrl, primaryGlbSize,
+      stringifyJson(versions), historyState.historyItemsJson,
       historyState.activeVersionLabel, canUndoByVersion
     )
   }
@@ -2525,8 +2611,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
       }
       if !preserveView { resetViewState(s) }
 
-      s.setState(key: "title", value: title.isEmpty ? "Three-Live Studio" : title)
+      let effectiveTitle = title.isEmpty ? "Three-Live Studio" : title
+      s.setState(key: "title", value: effectiveTitle)
       s.setState(key: "subtitle", value: jsonString(project["subtitle"]))
+      s.setState(key: "reopenBridgeTitle", value: effectiveTitle)
       s.setState(key: "activeDemoId", value: "")
       s.setState(key: "entryFile", value: jsonString(project["entryFile"]))
       s.setState(key: "modelFile", value: jsonString(project["modelFile"]))
@@ -2539,6 +2627,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "refFiles", value: lists.refFilesJson)
       s.setState(key: "sourceFiles", value: lists.sourceFilesJson)
       s.setState(key: "exportsList", value: lists.exportsJson)
+      s.setState(key: "extraExportsList", value: lists.extraExportsJson)
+      s.setState(key: "primaryGlbExportUrl", value: lists.primaryGlbUrl)
+      s.setState(key: "primaryGlbSizeLabel", value: lists.primaryGlbSize)
+      s.setState(key: "canShareLink", value: "false")
       s.setState(key: "versions", value: lists.versionsJson)
       s.setState(key: "historyItems", value: lists.historyItemsJson)
       s.setState(key: "activeVersionId", value: jsonString(project["activeVersionId"]))
@@ -3808,8 +3900,20 @@ private final class StudioHostRuntime: @unchecked Sendable {
         guard !id.isEmpty, !file.isEmpty else { continue }
         let name = jsonString(o["name"], id)
         let desc = jsonString(o["description"])
+        let thumb = jsonString(o["thumb"])
+        let tag = jsonString(o["tag"])
         let aliases = ((o["aliases"] as? [Any]) ?? []).compactMap { $0 as? String }
-        parsed.append(DemoScene(id: id, file: file, name: name.isEmpty ? id : name, description: desc, aliases: aliases))
+        parsed.append(
+          DemoScene(
+            id: id,
+            file: file,
+            thumb: thumb,
+            tag: tag,
+            name: name.isEmpty ? id : name,
+            description: desc,
+            aliases: aliases
+          )
+        )
       }
     }
     let list = parsed.isEmpty ? defaultDemoScenes : parsed
@@ -3817,11 +3921,30 @@ private final class StudioHostRuntime: @unchecked Sendable {
     return list
   }
 
+  private func resolveDemoThumbUrl(_ thumb: String) -> String {
+    let trimmed = thumb.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    let nsThumb = trimmed as NSString
+    if let url = Bundle.main.url(
+      forResource: nsThumb.deletingPathExtension,
+      withExtension: nsThumb.pathExtension,
+      subdirectory: "scenes"),
+      let data = try? Data(contentsOf: url),
+      !data.isEmpty
+    {
+      return "data:image/jpeg;base64," + data.base64EncodedString()
+    }
+    return publicScenesBaseUrl + encodePathSegment(trimmed)
+  }
+
   private func serializeDemos(_ demos: [DemoScene]) -> String {
     let arr: [[String: Any]] = demos.map { d in
       [
         "id": d.id,
         "file": d.file,
+        "thumb": d.thumb,
+        "thumbUrl": resolveDemoThumbUrl(d.thumb),
+        "tag": d.tag,
         "name": d.name,
         "description": d.description,
         "aliases": d.aliases,
@@ -3894,6 +4017,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "subtitle", value: preset.description)
       s.setState(key: "activeDemoId", value: preset.id)
       s.setState(key: "hasModel", value: "true")
+      s.setState(key: "exportsList", value: "[]")
+      s.setState(key: "extraExportsList", value: "[]")
+      s.setState(key: "primaryGlbExportUrl", value: "")
+      s.setState(key: "primaryGlbSizeLabel", value: "")
+      s.setState(key: "canShareLink", value: "true")
       s.setState(key: "isLoadingModel", value: "true")
       s.setState(key: "loadingLabel", value: "Loading \(preset.name)...")
       s.setState(key: "explicitLayersFromBridge", value: "false")
