@@ -1052,7 +1052,7 @@ function getPhotoDirectConfig(providerOverride) {
   return {provider, apiKey, imageModel, usingDedicatedKey, allowDirectEndpoint};
 }
 
-function computePhotoStageLayout(photoWidth, photoHeight, hasAiControls) {
+function computePhotoStageLayout(photoWidth, photoHeight, hasExtraRow) {
   const vw =
     typeof window !== 'undefined' && Number(window.innerWidth) > 0
       ? Number(window.innerWidth)
@@ -1065,10 +1065,10 @@ function computePhotoStageLayout(photoWidth, photoHeight, hasAiControls) {
   const pw = Number(photoWidth) > 0 ? Number(photoWidth) : vw;
   const ph = Number(photoHeight) > 0 ? Number(photoHeight) : vh;
   const aspect = Math.max(0.25, Math.min(4.0, pw / ph));
-  const chromeH = compact ? (hasAiControls ? 228 : 176) : hasAiControls ? 224 : 174;
+  const chromeH = compact ? (hasExtraRow ? 184 : 124) : hasExtraRow ? 188 : 128;
   const availW = compact
-    ? Math.max(120, Math.floor(vw - 20))
-    : Math.max(360, Math.floor(Math.min(vw * 0.92, 1360) - 44));
+    ? Math.max(120, Math.floor(vw - 24))
+    : Math.max(360, Math.floor(Math.min(vw * 0.92, 1280) - 44));
   const availH = compact
     ? Math.max(80, Math.floor(vh - chromeH))
     : Math.max(240, Math.floor(vh * 0.92 - chromeH));
@@ -1081,14 +1081,9 @@ function computePhotoStageLayout(photoWidth, photoHeight, hasAiControls) {
   const minStage = compact ? 80 : 160;
   const finalW = Math.max(minStage, Math.min(availW, Math.round(stageW)));
   const finalH = Math.max(minStage, Math.min(availH, Math.round(stageH)));
-  const modalW = compact
-    ? Math.round(vw)
-    : Math.max(540, Math.min(Math.floor(vw * 0.92), finalW + 44));
   return {
     widthPx: finalW + 'px',
     heightPx: finalH + 'px',
-    modalWidthPx: modalW + 'px',
-    compact,
   };
 }
 
@@ -1097,12 +1092,11 @@ function syncPhotoStageLayout(photoWidthOverride, photoHeightOverride) {
     photoWidthOverride !== undefined ? Number(photoWidthOverride) : Number(read('photoWidth', 0));
   const ph =
     photoHeightOverride !== undefined ? Number(photoHeightOverride) : Number(read('photoHeight', 0));
-  const layout = computePhotoStageLayout(pw, ph, Boolean(read('photoCanPhotoreal', false)));
+  const hasExtraRow = Boolean(read('photoRealDataUrl', ''));
+  const layout = computePhotoStageLayout(pw, ph, hasExtraRow);
   batch(() => {
     write('photoStageW', layout.widthPx);
     write('photoStageH', layout.heightPx);
-    write('photoModalW', layout.modalWidthPx);
-    write('photoCompact', layout.compact);
   });
 }
 
@@ -2738,8 +2732,8 @@ export default {
           return;
         }
         if (e.key === 'Escape') {
-          if (read('photoOpen', false)) write('photoOpen', false);
-          else if (read('backendModalOpen', false)) write('backendModalOpen', false);
+          if (read('backendModalOpen', false)) write('backendModalOpen', false);
+          else if (read('photoOpen', false)) write('photoOpen', false);
           else if (read('sunOpen', false)) write('sunOpen', false);
           else if (read('layersOpen', false)) write('layersOpen', false);
           else if (clearSelection()) return;
@@ -2947,6 +2941,9 @@ export default {
       write('backendMode', 'direct');
       savePref('backendMode', 'direct');
       updateBackendStatus();
+      if (read('photoOpen', false) && read('photoCanPhotoreal', false)) {
+        write('backendModalOpen', false);
+      }
       showToast('Saved Direct API settings locally');
     },
   },
@@ -2977,6 +2974,9 @@ export default {
       // Intentionally preserve `backendMode` so saving Image AI settings never
       // disconnects or alters the Edit pane's active backend (e.g. Local Bridge).
       updateBackendStatus();
+      if (read('photoOpen', false) && read('photoCanPhotoreal', false)) {
+        write('backendModalOpen', false);
+      }
       showToast(key ? 'Saved Photo Image AI settings locally' : 'Cleared dedicated Photo Image AI key');
     },
   },
@@ -3853,7 +3853,7 @@ export default {
       updateBackendStatus();
       const gen = ++photoCaptureGen;
       photoRealBlob = null;
-      const initialLayout = computePhotoStageLayout(0, 0, Boolean(read('photoCanPhotoreal', false)));
+      const initialLayout = computePhotoStageLayout(0, 0, false);
       batch(() => {
         write('photoOpen', true);
         write('photoBusy', true);
@@ -3861,11 +3861,8 @@ export default {
         write('photoViewMode', '3d');
         write('photoSplitPct', 50);
         write('photoRealDataUrl', '');
-        write('photoContextOpen', false);
         write('photoStageW', initialLayout.widthPx);
         write('photoStageH', initialLayout.heightPx);
-        write('photoModalW', initialLayout.modalWidthPx);
-        write('photoCompact', initialLayout.compact);
       });
       const tl = viewportElement();
       if (!tl) {
@@ -3944,74 +3941,7 @@ export default {
 
   'studio.photorealRender': {
     run: async ({args}) => {
-      if (read('photoRendering', false)) return;
-      if (!photo3dBlob && !photo3dUploadBase64) {
-        showToast('Capture a 3D photo first');
-        return;
-      }
-      updateBackendStatus();
-      const cap = resolvePhotoCapability();
-      if (!cap.canPhotoreal) {
-        showToast(cap.reason || 'Configure an Image AI key in Settings to render photoreal photos');
-        return;
-      }
-      const basePrompt = String((args && args.prompt !== undefined ? args.prompt : read('photoScenePrompt', '')) || '').trim();
-      const tweak = String((args && args.tweak !== undefined ? args.tweak : read('photoTweak', '')) || '').trim();
-      const fullPrompt = appendPhotoPromptTweak(basePrompt, tweak);
-      const gen = ++photoRenderGen;
-      write('photoRendering', true);
-      try {
-        const uploadB64 =
-          photo3dUploadBase64 || (photo3dBlob ? await blobToMaxEdgeBase64(photo3dBlob, 1600) : '');
-        if (!uploadB64) throw new Error('Could not encode captured photo');
-        let result = null;
-        if (cap.provider === 'gemini') {
-          const cfg = getPhotoDirectConfig('gemini');
-          result = await callDirectGeminiPhotoreal(cfg, uploadB64, fullPrompt);
-        } else if (cap.provider === 'openai') {
-          const cfg = getPhotoDirectConfig('openai');
-          result = await callDirectOpenAiPhotoreal(cfg, uploadB64, fullPrompt);
-        } else if (cap.provider === 'bridge') {
-          const base = normalizeBaseUrl(read('bridgeUrl', ''));
-          const res = await fetch(apiUrl(base, '/project/photoreal'), {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({
-              imageBase64: uploadB64,
-              mimeType: 'image/png',
-              prompt: basePrompt,
-              tweak,
-            }),
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok || !data || !data.imageBase64) {
-            throw new Error((data && data.error) || 'Bridge HTTP ' + res.status);
-          }
-          result = {
-            blob: base64ToBlob(String(data.imageBase64), String(data.mimeType || 'image/png')),
-          };
-        } else {
-          throw new Error('Unsupported photoreal provider');
-        }
-        if (gen !== photoRenderGen) return;
-        const realBlob = result && result.blob;
-        if (!realBlob) throw new Error('Image model returned no image');
-        const previewB64 = await blobToMaxEdgeBase64(realBlob, 1600);
-        if (gen !== photoRenderGen) return;
-        const nextDataUrl = 'data:image/png;base64,' + previewB64;
-        photoRealBlob = realBlob;
-        batch(() => {
-          write('photoRealDataUrl', nextDataUrl);
-          write('photoViewMode', 'split');
-          write('photoSplitPct', 50);
-          write('photoRendering', false);
-        });
-        showToast('Photoreal render ready');
-      } catch (err) {
-        if (gen !== photoRenderGen) return;
-        write('photoRendering', false);
-        showToast('Photoreal render failed: ' + (err && err.message ? err.message : String(err)));
-      }
+      await runPhotorealRender(args);
     },
   },
 
@@ -4069,30 +3999,11 @@ export default {
     },
   },
 
-  'studio.copyPhotoPrompt': {
-    run: async ({args}) => {
-      const basePrompt = String((args && args.prompt !== undefined ? args.prompt : read('photoScenePrompt', '')) || '').trim();
-      const tweak = String((args && args.tweak !== undefined ? args.tweak : read('photoTweak', '')) || '').trim();
-      const combined = appendPhotoPromptTweak(basePrompt, tweak);
-      if (!combined) {
-        showToast('No scene prompt to copy');
-        return;
-      }
-      try {
-        await writeClipboardText(combined);
-        showToast('Copied scene prompt');
-      } catch {
-        showToast('Could not write to clipboard');
-      }
-    },
-  },
-
   'studio.openPhotoAiSettings': {
     run: () => {
-      // Never mutate `backendMode` (which controls the Edit pane) — open the
-      // AI Backend modal with the dedicated Photoreal Image AI section expanded.
+      // Reuse the single AI Backend dialog on top of Photo Preview without
+      // closing the captured photo or changing the Edit pane's `backendMode`.
       batch(() => {
-        write('photoOpen', false);
         write('photoSettingsOpen', true);
         write('backendModalOpen', true);
       });
@@ -4100,6 +4011,84 @@ export default {
     },
   },
 } satisfies HostFunctions;
+
+async function runPhotorealRender(args) {
+  if (read('photoRendering', false)) return;
+  if (!photo3dBlob && !photo3dUploadBase64) {
+    showToast('Capture a 3D photo first');
+    return;
+  }
+  updateBackendStatus();
+  const cap = resolvePhotoCapability();
+  if (!cap.canPhotoreal) {
+    if (String(read('backendMode', 'bridge')).trim().toLowerCase() === 'offline') {
+      showToast('Switch out of Offline mode in AI settings to render photoreal');
+    }
+    batch(() => {
+      write('photoSettingsOpen', true);
+      write('backendModalOpen', true);
+    });
+    return;
+  }
+  const basePrompt = String((args && args.prompt !== undefined ? args.prompt : read('photoScenePrompt', '')) || '').trim();
+  const tweak = String((args && args.tweak !== undefined ? args.tweak : read('photoTweak', '')) || '').trim();
+  const fullPrompt = appendPhotoPromptTweak(basePrompt, tweak);
+  const gen = ++photoRenderGen;
+  write('photoRendering', true);
+  try {
+    const uploadB64 =
+      photo3dUploadBase64 || (photo3dBlob ? await blobToMaxEdgeBase64(photo3dBlob, 1600) : '');
+    if (!uploadB64) throw new Error('Could not encode captured photo');
+    let result = null;
+    if (cap.provider === 'gemini') {
+      const cfg = getPhotoDirectConfig('gemini');
+      result = await callDirectGeminiPhotoreal(cfg, uploadB64, fullPrompt);
+    } else if (cap.provider === 'openai') {
+      const cfg = getPhotoDirectConfig('openai');
+      result = await callDirectOpenAiPhotoreal(cfg, uploadB64, fullPrompt);
+    } else if (cap.provider === 'bridge') {
+      const base = normalizeBaseUrl(read('bridgeUrl', ''));
+      const res = await fetch(apiUrl(base, '/project/photoreal'), {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          imageBase64: uploadB64,
+          mimeType: 'image/png',
+          prompt: basePrompt,
+          tweak,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data || !data.imageBase64) {
+        throw new Error((data && data.error) || 'Bridge HTTP ' + res.status);
+      }
+      result = {
+        blob: base64ToBlob(String(data.imageBase64), String(data.mimeType || 'image/png')),
+      };
+    } else {
+      throw new Error('Unsupported photoreal provider');
+    }
+    if (gen !== photoRenderGen) return;
+    const realBlob = result && result.blob;
+    if (!realBlob) throw new Error('Image model returned no image');
+    const previewB64 = await blobToMaxEdgeBase64(realBlob, 1600);
+    if (gen !== photoRenderGen) return;
+    const nextDataUrl = 'data:image/png;base64,' + previewB64;
+    photoRealBlob = realBlob;
+    batch(() => {
+      write('photoRealDataUrl', nextDataUrl);
+      write('photoViewMode', 'split');
+      write('photoSplitPct', 50);
+      write('photoRendering', false);
+    });
+    syncPhotoStageLayout();
+    showToast('Photoreal render ready');
+  } catch (err) {
+    if (gen !== photoRenderGen) return;
+    write('photoRendering', false);
+    showToast('Photoreal render failed: ' + (err && err.message ? err.message : String(err)));
+  }
+}
 
 function formatPhotoTime12h(hour) {
   const clamped = Math.max(0, Math.min(24, Number(hour) || 0));
@@ -4493,7 +4482,7 @@ async function applyCapturedPhotoBlob(blob, gen, fovDegOverride, visibleNames) {
     visibleNames,
   });
   const previewDataUrl = 'data:image/png;base64,' + uploadB64;
-  const layout = computePhotoStageLayout(width, height, Boolean(read('photoCanPhotoreal', false)));
+  const layout = computePhotoStageLayout(width, height, Boolean(read('photoRealDataUrl', '')));
   photo3dBlob = blob;
   photo3dUploadBase64 = uploadB64;
   batch(() => {
@@ -4502,8 +4491,6 @@ async function applyCapturedPhotoBlob(blob, gen, fovDegOverride, visibleNames) {
     write('photoHeight', height);
     write('photoStageW', layout.widthPx);
     write('photoStageH', layout.heightPx);
-    write('photoModalW', layout.modalWidthPx);
-    write('photoCompact', layout.compact);
     write('photoScenePrompt', scenePrompt);
     write('photoCanNativeShare', canShare);
     write('photoBusy', false);

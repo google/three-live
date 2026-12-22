@@ -420,6 +420,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "directProvider", value: provider)
         s.setState(key: "backendMode", value: "direct")
         updateBackendStatus(s)
+        if readBool(s, "photoOpen", false) && readBool(s, "photoCanPhotoreal", false) {
+          s.setState(key: "backendModalOpen", value: "false")
+        }
       }
       showToast(box, "Saved Direct API settings locally")
       return nil
@@ -454,6 +457,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
       postState(box) { [self] s in
         s.setState(key: "photoProvider", value: provider)
         updateBackendStatus(s)
+        if readBool(s, "photoOpen", false) && readBool(s, "photoCanPhotoreal", false) {
+          s.setState(key: "backendModalOpen", value: "false")
+        }
       }
       showToast(box, key.isEmpty ? "Cleared dedicated Photo Image AI key" : "Saved Photo Image AI settings locally")
       return nil
@@ -1085,7 +1091,6 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "photoViewMode", value: "3d")
         s.setState(key: "photoSplitPct", value: "50")
         s.setState(key: "photoRealDataUrl", value: "")
-        s.setState(key: "photoContextOpen", value: "false")
         s.setState(key: "photoCanNativeShare", value: "true")
         s.setState(key: "photoCaptureOptions", value: "{\"scale\":2,\"maxDimension\":2048}")
         s.setState(key: "photoCaptureRevision", value: String(nextRev))
@@ -1175,83 +1180,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
 
     reg.register("studio.photorealRender") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
-      if readBool(rawStore, "photoRendering", false) { return nil }
-      let box = StoreBox(rawStore)
-      let uploadB64 = lock.withLock { photo3dUploadB64 }
-      guard !uploadB64.isEmpty else {
-        showToast(box, "Capture a 3D photo first")
-        return nil
-      }
-      let cap = resolvePhotoCapability(rawStore)
-      guard cap.canPhotoreal else {
-        showToast(
-          box,
-          cap.reason.isEmpty ? "Configure an Image AI key in Settings to render photoreal photos" : cap.reason
-        )
-        return nil
-      }
-      let basePrompt = (call.args["prompt"] ?? readStr(rawStore, "photoScenePrompt", ""))
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-      let tweak = (call.args["tweak"] ?? readStr(rawStore, "photoTweak", ""))
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-      let fullPrompt = appendPhotoPromptTweak(basePrompt, tweak)
-      let gen = lock.withLock { () -> Int in
-        photoRenderGen += 1
-        return photoRenderGen
-      }
-      postState(box) { s in s.setState(key: "photoRendering", value: "true") }
-      Task { [self] in
-        do {
-          let rawImgData: Data
-          if cap.provider == "gemini" {
-            rawImgData = try await callDirectGeminiPhotoreal(box.store, uploadB64: uploadB64, fullPrompt: fullPrompt)
-          } else if cap.provider == "openai" {
-            rawImgData = try await callDirectOpenAiPhotoreal(box.store, uploadB64: uploadB64, fullPrompt: fullPrompt)
-          } else if cap.provider == "bridge" {
-            let base = normalizeBaseUrl(readStr(box.store, "bridgeUrl", defaultBridgeUrl))
-            let payload: [String: Any] = [
-              "imageBase64": uploadB64,
-              "mimeType": "image/png",
-              "prompt": basePrompt,
-              "tweak": tweak,
-            ]
-            let body = try JSONSerialization.data(withJSONObject: payload)
-            let (code, text) = try await httpRequest(
-              method: "POST",
-              urlStr: apiUrl(base, "/project/photoreal"),
-              headers: ["Content-Type": "application/json"],
-              body: body
-            )
-            let json = parseJsonObject(text)
-            guard (200..<300).contains(code),
-              let b64 = json?["imageBase64"] as? String,
-              let decoded = Data(base64Encoded: b64)
-            else {
-              let errMsg = jsonString(json?["error"], "Bridge HTTP \(code)")
-              throw StudioError(errMsg)
-            }
-            rawImgData = decoded
-          } else {
-            throw StudioError("Unsupported photoreal provider")
-          }
-          guard lock.withLock({ photoRenderGen }) == gen else { return }
-          let (_, _, previewPng, fullPng) = try processCapturedImage(rawImgData, uploadMaxEdge: 4096)
-          guard lock.withLock({ photoRenderGen }) == gen else { return }
-          lock.withLock { photoRealBytes = fullPng }
-          let previewDataUrl = "data:image/png;base64,\(previewPng.base64EncodedString())"
-          postState(box) { s in
-            s.setState(key: "photoRealDataUrl", value: previewDataUrl)
-            s.setState(key: "photoViewMode", value: "split")
-            s.setState(key: "photoSplitPct", value: "50")
-            s.setState(key: "photoRendering", value: "false")
-          }
-          showToast(box, "Photoreal render ready")
-        } catch {
-          guard lock.withLock({ photoRenderGen }) == gen else { return }
-          postState(box) { s in s.setState(key: "photoRendering", value: "false") }
-          showToast(box, "Photoreal render failed: \(error.localizedDescription)")
-        }
-      }
+      runPhotorealRender(StoreBox(rawStore), promptOverride: call.args["prompt"], tweakOverride: call.args["tweak"])
       return nil
     }
 
@@ -1293,33 +1222,107 @@ private final class StudioHostRuntime: @unchecked Sendable {
       return nil
     }
 
-    reg.register("studio.copyPhotoPrompt") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      let basePrompt = (call.args["prompt"] ?? readStr(rawStore, "photoScenePrompt", ""))
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-      let tweak = (call.args["tweak"] ?? readStr(rawStore, "photoTweak", ""))
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-      let combined = appendPhotoPromptTweak(basePrompt, tweak)
-      guard !combined.isEmpty else {
-        showToast(box, "No scene prompt to copy")
-        return nil
-      }
-      copyToClipboard(box, text: combined, toast: "Copied scene prompt")
-      return nil
-    }
-
     reg.register("studio.openPhotoAiSettings") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
-      // Preserve active `backendMode` (Edit pane) and open the dedicated Photoreal Image AI section.
+      // Reuse the single AI Backend dialog on top of Photo Preview without
+      // closing the captured photo or changing the Edit pane's `backendMode`.
       postState(box) { [self] s in
-        s.setState(key: "photoOpen", value: "false")
         s.setState(key: "photoSettingsOpen", value: "true")
         s.setState(key: "backendModalOpen", value: "true")
         updateBackendStatus(s)
       }
       return nil
+    }
+  }
+
+  private func runPhotorealRender(_ box: StoreBox, promptOverride: String?, tweakOverride: String?) {
+    if readBool(box.store, "photoRendering", false) { return }
+    let uploadB64 = lock.withLock { photo3dUploadB64 }
+    guard !uploadB64.isEmpty else {
+      showToast(box, "Capture a 3D photo first")
+      return
+    }
+    let cap = resolvePhotoCapability(box.store)
+    guard cap.canPhotoreal else {
+      if readStr(box.store, "backendMode", "bridge").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        == "offline"
+      {
+        showToast(box, "Switch out of Offline mode in AI settings to render photoreal")
+      }
+      postState(box) { [self] s in
+        s.setState(key: "photoSettingsOpen", value: "true")
+        s.setState(key: "backendModalOpen", value: "true")
+        updateBackendStatus(s)
+      }
+      return
+    }
+    let basePrompt = (promptOverride ?? readStr(box.store, "photoScenePrompt", ""))
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let tweak = (tweakOverride ?? readStr(box.store, "photoTweak", ""))
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let fullPrompt = appendPhotoPromptTweak(basePrompt, tweak)
+    let gen = lock.withLock { () -> Int in
+      photoRenderGen += 1
+      return photoRenderGen
+    }
+    postState(box) { s in s.setState(key: "photoRendering", value: "true") }
+    Task { [self] in
+      do {
+        let rawImgData: Data
+        if cap.provider == "gemini" {
+          rawImgData = try await callDirectGeminiPhotoreal(box.store, uploadB64: uploadB64, fullPrompt: fullPrompt)
+        } else if cap.provider == "openai" {
+          rawImgData = try await callDirectOpenAiPhotoreal(box.store, uploadB64: uploadB64, fullPrompt: fullPrompt)
+        } else if cap.provider == "bridge" {
+          let base = normalizeBaseUrl(readStr(box.store, "bridgeUrl", defaultBridgeUrl))
+          let payload: [String: Any] = [
+            "imageBase64": uploadB64,
+            "mimeType": "image/png",
+            "prompt": basePrompt,
+            "tweak": tweak,
+          ]
+          let body = try JSONSerialization.data(withJSONObject: payload)
+          let (code, text) = try await httpRequest(
+            method: "POST",
+            urlStr: apiUrl(base, "/project/photoreal"),
+            headers: ["Content-Type": "application/json"],
+            body: body
+          )
+          let json = parseJsonObject(text)
+          guard (200..<300).contains(code),
+            let b64 = json?["imageBase64"] as? String,
+            let decoded = Data(base64Encoded: b64)
+          else {
+            let errMsg = jsonString(json?["error"], "Bridge HTTP \(code)")
+            throw StudioError(errMsg)
+          }
+          rawImgData = decoded
+        } else {
+          throw StudioError("Unsupported photoreal provider")
+        }
+        guard lock.withLock({ photoRenderGen }) == gen else { return }
+        let (_, _, previewPng, fullPng) = try processCapturedImage(rawImgData, uploadMaxEdge: 4096)
+        guard lock.withLock({ photoRenderGen }) == gen else { return }
+        lock.withLock { photoRealBytes = fullPng }
+        let previewDataUrl = "data:image/png;base64,\(previewPng.base64EncodedString())"
+        postState(box) { [self] s in
+          s.setState(key: "photoRealDataUrl", value: previewDataUrl)
+          s.setState(key: "photoViewMode", value: "split")
+          s.setState(key: "photoSplitPct", value: "50")
+          s.setState(key: "photoRendering", value: "false")
+          syncPhotoStageLayoutOnMain(
+            s,
+            photoWidth: readInt(s, "photoWidth", 0),
+            photoHeight: readInt(s, "photoHeight", 0)
+          )
+        }
+        showToast(box, "Photoreal render ready")
+      } catch {
+        guard lock.withLock({ photoRenderGen }) == gen else { return }
+        postState(box) { s in s.setState(key: "photoRendering", value: "false") }
+        showToast(box, "Photoreal render failed: \(error.localizedDescription)")
+      }
     }
   }
 
@@ -1884,9 +1887,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
     let pw = photoWidth > 0 ? Double(photoWidth) : vw
     let ph = photoHeight > 0 ? Double(photoHeight) : vh
     let aspect = max(0.25, min(4.0, pw / ph))
-    let hasAi = readBool(store, "photoCanPhotoreal", false)
-    let chromeH = compact ? (hasAi ? 228.0 : 176.0) : (hasAi ? 224.0 : 174.0)
-    let availW = compact ? max(120.0, floor(vw - 20.0)) : max(360.0, floor(min(vw * 0.92, 1360.0) - 44.0))
+    let hasExtraRow = !readStr(store, "photoRealDataUrl", "").isEmpty
+    let chromeH = compact ? (hasExtraRow ? 184.0 : 124.0) : (hasExtraRow ? 188.0 : 128.0)
+    let availW = compact ? max(120.0, floor(vw - 24.0)) : max(360.0, floor(min(vw * 0.92, 1280.0) - 44.0))
     let availH = compact ? max(80.0, floor(vh - chromeH)) : max(240.0, floor(vh * 0.92 - chromeH))
     var stageW = availW
     var stageH = stageW / aspect
@@ -1897,11 +1900,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
     let minStage = compact ? 80 : 160
     let finalW = max(minStage, min(Int(availW), Int(stageW.rounded())))
     let finalH = max(minStage, min(Int(availH), Int(stageH.rounded())))
-    let modalW = compact ? Int(vw.rounded()) : max(540, min(Int(floor(vw * 0.92)), finalW + 44))
     store.setState(key: "photoStageW", value: "\(finalW)px")
     store.setState(key: "photoStageH", value: "\(finalH)px")
-    store.setState(key: "photoModalW", value: "\(modalW)px")
-    store.setState(key: "photoCompact", value: compact ? "true" : "false")
   }
 
   private func resolvePhotoCapability(_ store: StateStore) -> PhotoCapability {

@@ -33,8 +33,7 @@ export const PHOTOREAL_GEOMETRY_LOCK =
   'and object placement — do NOT add, remove, move, or reshape architectural elements or mullions.';
 
 export const PHOTOREAL_TEXT_ONLY_REASON =
-  'Edit backend handles 3D code edits, not image generation — Copy Scene Prompt for any image tool, ' +
-  'or configure Image AI in Settings for 1-click rendering.';
+  'Connect a Gemini or OpenAI key (or configure bridge photoreal) to enhance this photo.';
 
 /**
  * Computes exact aspect-ratio-preserving Photo Preview stage dimensions that
@@ -47,6 +46,7 @@ export function computePhotoStageSize({
   photoWidth = 0,
   photoHeight = 0,
   isMobile,
+  hasTweakBar,
   hasAiControls = false,
 } = {}) {
   const vw = Number(viewportWidth) > 0 ? Number(viewportWidth) : 1280;
@@ -55,17 +55,18 @@ export function computePhotoStageSize({
   const pw = Number(photoWidth) > 0 ? Number(photoWidth) : vw;
   const ph = Number(photoHeight) > 0 ? Number(photoHeight) : vh;
   const aspect = Math.max(0.25, Math.min(4.0, pw / ph));
+  const extraRow = typeof hasTweakBar === 'boolean' ? hasTweakBar : Boolean(hasAiControls);
 
   const chromeH = compact
-    ? hasAiControls
-      ? 228
-      : 176
-    : hasAiControls
-      ? 224
-      : 174;
+    ? extraRow
+      ? 184
+      : 124
+    : extraRow
+      ? 188
+      : 128;
   const availW = compact
-    ? Math.max(120, Math.floor(vw - 20))
-    : Math.max(360, Math.floor(Math.min(vw * 0.92, 1360) - 44));
+    ? Math.max(120, Math.floor(vw - 24))
+    : Math.max(360, Math.floor(Math.min(vw * 0.92, 1280) - 44));
   const availH = compact
     ? Math.max(80, Math.floor(vh - chromeH))
     : Math.max(240, Math.floor(vh * 0.92 - chromeH));
@@ -79,17 +80,12 @@ export function computePhotoStageSize({
   const minStage = compact ? 80 : 160;
   const finalW = Math.max(minStage, Math.min(availW, Math.round(stageW)));
   const finalH = Math.max(minStage, Math.min(availH, Math.round(stageH)));
-  const modalW = compact
-    ? Math.round(vw)
-    : Math.max(540, Math.min(Math.floor(vw * 0.92), finalW + 44));
 
   return {
     width: finalW,
     height: finalH,
-    modalWidth: modalW,
     widthPx: `${finalW}px`,
     heightPx: `${finalH}px`,
-    modalWidthPx: `${modalW}px`,
     compact,
   };
 }

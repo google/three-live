@@ -405,6 +405,9 @@ object AppHostFunctions {
         it.setState("directProvider", provider)
         it.setState("backendMode", "direct")
         updateBackendStatus(it)
+        if (readBool(it, "photoOpen", false) && readBool(it, "photoCanPhotoreal", false)) {
+          it.setState("backendModalOpen", "false")
+        }
       }
       showToast(store, "Saved Direct API settings locally")
       null
@@ -439,6 +442,9 @@ object AppHostFunctions {
       postState(store) {
         it.setState("photoProvider", provider)
         updateBackendStatus(it)
+        if (readBool(it, "photoOpen", false) && readBool(it, "photoCanPhotoreal", false)) {
+          it.setState("backendModalOpen", "false")
+        }
       }
       showToast(
         store,
@@ -1006,7 +1012,6 @@ object AppHostFunctions {
         s.setState("photoViewMode", "3d")
         s.setState("photoSplitPct", "50")
         s.setState("photoRealDataUrl", "")
-        s.setState("photoContextOpen", "false")
         s.setState("photoCanNativeShare", "true")
         s.setState("photoCaptureOptions", "{\"scale\":2,\"maxDimension\":2048}")
         s.setState("photoCaptureRevision", nextRev.toString())
@@ -1095,79 +1100,7 @@ object AppHostFunctions {
 
     HostFunctionRegistry.register("studio.photorealRender") { call ->
       val store = call.stateStore ?: return@register null
-      if (readBool(store, "photoRendering", false)) return@register null
-      val uploadB64 = photo3dUploadB64.get()
-      if (uploadB64.isEmpty()) {
-        showToast(store, "Capture a 3D photo first")
-        return@register null
-      }
-      val cap = resolvePhotoCapability(store)
-      if (!cap.canPhotoreal) {
-        showToast(
-          store,
-          cap.reason.ifEmpty { "Configure an Image AI key in Settings to render photoreal photos" },
-        )
-        return@register null
-      }
-      val basePrompt = (call.args["prompt"] ?: readStr(store, "photoScenePrompt", "")).trim()
-      val tweak = (call.args["tweak"] ?: readStr(store, "photoTweak", "")).trim()
-      val fullPrompt = appendPhotoPromptTweak(basePrompt, tweak)
-      val gen = photoRenderGen.incrementAndGet()
-      postState(store) { it.setState("photoRendering", "true") }
-      io.execute {
-        runCatching {
-            val rawImageBytes =
-              when (cap.provider) {
-                "gemini" -> callDirectGeminiPhotoreal(store, uploadB64, fullPrompt)
-                "openai" -> callDirectOpenAiPhotoreal(store, uploadB64, fullPrompt)
-                "bridge" -> {
-                  val base = normalizeBaseUrl(readStr(store, "bridgeUrl", DEFAULT_BRIDGE_URL))
-                  val body =
-                    JSONObject()
-                      .put("imageBase64", uploadB64)
-                      .put("mimeType", "image/png")
-                      .put("prompt", basePrompt)
-                      .put("tweak", tweak)
-                      .toString()
-                      .toByteArray(StandardCharsets.UTF_8)
-                  val (code, text) =
-                    httpRequest(
-                      "POST",
-                      apiUrl(base, "/project/photoreal"),
-                      mapOf("Content-Type" to "application/json"),
-                      body,
-                    )
-                  val json = runCatching { JSONObject(text) }.getOrNull()
-                  if (code !in 200..299 || json == null || json.optString("imageBase64").isEmpty()) {
-                    error(json?.optString("error")?.ifEmpty { null } ?: "Bridge HTTP $code")
-                  }
-                  Base64.decode(json.optString("imageBase64"), Base64.DEFAULT)
-                }
-                else -> error("Unsupported photoreal provider")
-              }
-            if (gen != photoRenderGen.get()) return@execute
-            val bmp = BitmapFactory.decodeByteArray(rawImageBytes, 0, rawImageBytes.size)
-              ?: error("Image model returned unreadable image")
-            val pngBytes = encodeScaledPng(bmp, 4096)
-            val previewBytes = encodeScaledPng(bmp, 1024)
-            bmp.recycle()
-            if (gen != photoRenderGen.get()) return@execute
-            photoRealBytes.set(pngBytes)
-            val previewDataUrl = "data:image/png;base64," + Base64.encodeToString(previewBytes, Base64.NO_WRAP)
-            postState(store) { s ->
-              s.setState("photoRealDataUrl", previewDataUrl)
-              s.setState("photoViewMode", "split")
-              s.setState("photoSplitPct", "50")
-              s.setState("photoRendering", "false")
-            }
-            showToast(store, "Photoreal render ready")
-          }
-          .onFailure { e ->
-            if (gen != photoRenderGen.get()) return@onFailure
-            postState(store) { it.setState("photoRendering", "false") }
-            showToast(store, "Photoreal render failed: ${e.message ?: e}")
-          }
-      }
+      runPhotorealRender(store, call.args["prompt"], call.args["tweak"])
       null
     }
 
@@ -1231,29 +1164,97 @@ object AppHostFunctions {
       null
     }
 
-    HostFunctionRegistry.register("studio.copyPhotoPrompt") { call ->
-      val store = call.stateStore ?: return@register null
-      val basePrompt = (call.args["prompt"] ?: readStr(store, "photoScenePrompt", "")).trim()
-      val tweak = (call.args["tweak"] ?: readStr(store, "photoTweak", "")).trim()
-      val combined = appendPhotoPromptTweak(basePrompt, tweak)
-      if (combined.isEmpty()) {
-        showToast(store, "No scene prompt to copy")
-        return@register null
-      }
-      copyToClipboard(store, combined, "Copied scene prompt")
-      null
-    }
-
     HostFunctionRegistry.register("studio.openPhotoAiSettings") { call ->
       val store = call.stateStore ?: return@register null
-      // Preserve active `backendMode` (Edit pane) and open the dedicated Photoreal Image AI section.
+      // Reuse the single AI Backend dialog on top of Photo Preview without
+      // closing the captured photo or changing the Edit pane's `backendMode`.
       postState(store) { s ->
-        s.setState("photoOpen", "false")
         s.setState("photoSettingsOpen", "true")
         s.setState("backendModalOpen", "true")
         updateBackendStatus(s)
       }
       null
+    }
+  }
+
+  private fun runPhotorealRender(store: StateStore, promptOverride: String?, tweakOverride: String?) {
+    if (readBool(store, "photoRendering", false)) return
+    val uploadB64 = photo3dUploadB64.get()
+    if (uploadB64.isEmpty()) {
+      showToast(store, "Capture a 3D photo first")
+      return
+    }
+    val cap = resolvePhotoCapability(store)
+    if (!cap.canPhotoreal) {
+      if (readStr(store, "backendMode", "bridge").trim().lowercase(Locale.US) == "offline") {
+        showToast(store, "Switch out of Offline mode in AI settings to render photoreal")
+      }
+      postState(store) { s ->
+        s.setState("photoSettingsOpen", "true")
+        s.setState("backendModalOpen", "true")
+        updateBackendStatus(s)
+      }
+      return
+    }
+    val basePrompt = (promptOverride ?: readStr(store, "photoScenePrompt", "")).trim()
+    val tweak = (tweakOverride ?: readStr(store, "photoTweak", "")).trim()
+    val fullPrompt = appendPhotoPromptTweak(basePrompt, tweak)
+    val gen = photoRenderGen.incrementAndGet()
+    postState(store) { it.setState("photoRendering", "true") }
+    io.execute {
+      runCatching {
+          val rawImageBytes =
+            when (cap.provider) {
+              "gemini" -> callDirectGeminiPhotoreal(store, uploadB64, fullPrompt)
+              "openai" -> callDirectOpenAiPhotoreal(store, uploadB64, fullPrompt)
+              "bridge" -> {
+                val base = normalizeBaseUrl(readStr(store, "bridgeUrl", DEFAULT_BRIDGE_URL))
+                val body =
+                  JSONObject()
+                    .put("imageBase64", uploadB64)
+                    .put("mimeType", "image/png")
+                    .put("prompt", basePrompt)
+                    .put("tweak", tweak)
+                    .toString()
+                    .toByteArray(StandardCharsets.UTF_8)
+                val (code, text) =
+                  httpRequest(
+                    "POST",
+                    apiUrl(base, "/project/photoreal"),
+                    mapOf("Content-Type" to "application/json"),
+                    body,
+                  )
+                val json = runCatching { JSONObject(text) }.getOrNull()
+                if (code !in 200..299 || json == null || json.optString("imageBase64").isEmpty()) {
+                  error(json?.optString("error")?.ifEmpty { null } ?: "Bridge HTTP $code")
+                }
+                Base64.decode(json.optString("imageBase64"), Base64.DEFAULT)
+              }
+              else -> error("Unsupported photoreal provider")
+            }
+          if (gen != photoRenderGen.get()) return@execute
+          val bmp = BitmapFactory.decodeByteArray(rawImageBytes, 0, rawImageBytes.size)
+            ?: error("Image model returned unreadable image")
+          val pngBytes = encodeScaledPng(bmp, 4096)
+          val previewBytes = encodeScaledPng(bmp, 1024)
+          bmp.recycle()
+          if (gen != photoRenderGen.get()) return@execute
+          photoRealBytes.set(pngBytes)
+          val previewDataUrl = "data:image/png;base64," + Base64.encodeToString(previewBytes, Base64.NO_WRAP)
+          postState(store) { s ->
+            s.setState("photoRealDataUrl", previewDataUrl)
+            s.setState("photoViewMode", "split")
+            s.setState("photoSplitPct", "50")
+            s.setState("photoRendering", "false")
+            syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
+          }
+          showToast(store, "Photoreal render ready")
+        }
+        .onFailure { e ->
+          if (gen != photoRenderGen.get()) return@onFailure
+          postState(store) { it.setState("photoRendering", "false") }
+          showToast(store, "Photoreal render failed: ${e.message ?: e}")
+        }
     }
   }
 
@@ -1652,9 +1653,9 @@ object AppHostFunctions {
     val pw = if (photoWidth > 0) photoWidth.toDouble() else vw
     val ph = if (photoHeight > 0) photoHeight.toDouble() else vh
     val aspect = max(0.25, min(4.0, pw / ph))
-    val hasAi = readBool(store, "photoCanPhotoreal", false)
-    val chromeH = if (compact) (if (hasAi) 228.0 else 176.0) else (if (hasAi) 224.0 else 174.0)
-    val availW = if (compact) max(120.0, floor(vw - 20.0)) else max(360.0, floor(min(vw * 0.92, 1360.0) - 44.0))
+    val hasExtraRow = readStr(store, "photoRealDataUrl", "").isNotEmpty()
+    val chromeH = if (compact) (if (hasExtraRow) 184.0 else 124.0) else (if (hasExtraRow) 188.0 else 128.0)
+    val availW = if (compact) max(120.0, floor(vw - 24.0)) else max(360.0, floor(min(vw * 0.92, 1280.0) - 44.0))
     val availH = if (compact) max(80.0, floor(vh - chromeH)) else max(240.0, floor(vh * 0.92 - chromeH))
     var stageW = availW
     var stageH = stageW / aspect
@@ -1665,11 +1666,8 @@ object AppHostFunctions {
     val minStage = if (compact) 80 else 160
     val finalW = max(minStage, min(availW.toInt(), stageW.roundToInt()))
     val finalH = max(minStage, min(availH.toInt(), stageH.roundToInt()))
-    val modalW = if (compact) vw.roundToInt() else max(540, min(floor(vw * 0.92).toInt(), finalW + 44))
     store.setState("photoStageW", "${finalW}px")
     store.setState("photoStageH", "${finalH}px")
-    store.setState("photoModalW", "${modalW}px")
-    store.setState("photoCompact", if (compact) "true" else "false")
   }
 
   private fun resolvePhotoCapability(store: StateStore): PhotoCapability {
