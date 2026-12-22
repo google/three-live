@@ -208,6 +208,10 @@ export default function StudioApp() {
   const [viewToneMapping, setViewToneMapping] = useState('neutral');
   const [viewBloom, setViewBloom] = useState(0);
   const [viewBloomLabel, setViewBloomLabel] = useState('0.00');
+  const [viewAmbientOcclusion, setViewAmbientOcclusion] = useState('off');
+  const [viewAmbientOcclusionIntensity, setViewAmbientOcclusionIntensity] = useState('');
+  const [viewAmbientOcclusionRadius, setViewAmbientOcclusionRadius] = useState('');
+  const [viewAmbientOcclusionQuality, setViewAmbientOcclusionQuality] = useState('auto');
   const [explode, setExplode] = useState(0);
   const [explodeLabel, setExplodeLabel] = useState('0%');
   const [sectionAxis, setSectionAxis] = useState('none');
@@ -1618,6 +1622,10 @@ export default function StudioApp() {
         exposure={viewExposure}
         toneMapping={viewToneMapping}
         bloom={viewBloom}
+        ambientOcclusion={viewAmbientOcclusion}
+        ambientOcclusionIntensity={viewAmbientOcclusionIntensity}
+        ambientOcclusionRadius={viewAmbientOcclusionRadius}
+        ambientOcclusionQuality={viewAmbientOcclusionQuality}
         explode={explode}
         sectionPlane={sectionPlane}
         spatialMeasure={spatialMeasure}

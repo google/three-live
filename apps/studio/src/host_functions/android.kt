@@ -2306,6 +2306,10 @@ object AppHostFunctions {
       loadedDemoId = ""
       loadedDemoSource = ""
       if (!preserveView) resetViewState(s)
+      val viewerCfg = project.optJSONObject("viewer")
+      if (!preserveView || viewerCfg != null) {
+        applyViewerAmbientOcclusion(s, viewerCfg)
+      }
       val projectTitle = project.optString("title", "Three-Live Studio")
       s.setState("title", projectTitle)
       s.setState("subtitle", project.optString("subtitle", ""))
@@ -3428,8 +3432,47 @@ object AppHostFunctions {
     return lines.joinToString("\n").trim()
   }
 
+  private fun applyViewerAmbientOcclusion(s: StateStore, viewer: JSONObject?) {
+    val rawMode = viewer?.optString("ambientOcclusion", "")?.trim()?.lowercase(Locale.US) ?: ""
+    val mode =
+      if (rawMode == "gtao" || rawMode == "bake" || rawMode == "auto" || rawMode == "off") {
+        rawMode
+      } else {
+        "off"
+      }
+    val rawInt = viewer?.opt("ambientOcclusionIntensity")
+    val intVal =
+      when (rawInt) {
+        is Number -> rawInt.toDouble()
+        is String -> rawInt.trim().toDoubleOrNull()
+        else -> null
+      }?.takeIf { it.isFinite() }
+    val intensity = intVal?.let { max(0.0, min(2.0, it)).toString() } ?: ""
+    val rawRad = viewer?.opt("ambientOcclusionRadius")
+    val radVal =
+      when (rawRad) {
+        is Number -> rawRad.toDouble()
+        is String -> {
+          val t = rawRad.trim().lowercase(Locale.US)
+          if (t.isEmpty() || t == "auto") null else t.removeSuffix("m").toDoubleOrNull()
+        }
+        else -> null
+      }?.takeIf { it.isFinite() && it > 0.0 }
+    val radius = radVal?.let { max(0.05, min(10.0, it)).toString() } ?: ""
+    val rawQ = viewer?.optString("ambientOcclusionQuality", "")?.trim()?.lowercase(Locale.US) ?: ""
+    val quality = if (rawQ == "low" || rawQ == "medium" || rawQ == "high") rawQ else "auto"
+    s.setState("viewAmbientOcclusion", mode)
+    s.setState("viewAmbientOcclusionIntensity", intensity)
+    s.setState("viewAmbientOcclusionRadius", radius)
+    s.setState("viewAmbientOcclusionQuality", quality)
+  }
+
   private fun resetViewState(s: StateStore) {
     s.setState("autoRotate", "false")
+    s.setState("viewAmbientOcclusion", "off")
+    s.setState("viewAmbientOcclusionIntensity", "")
+    s.setState("viewAmbientOcclusionRadius", "")
+    s.setState("viewAmbientOcclusionQuality", "auto")
     s.setState("viewExposure", "1.0")
     s.setState("viewExposureLabel", "1.00")
     s.setState("viewToneMapping", "neutral")
