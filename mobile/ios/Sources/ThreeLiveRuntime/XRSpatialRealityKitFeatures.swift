@@ -33,6 +33,8 @@
     public var onHandlesChange: ((_ mesh: String, _ scale: Float, _ yawDeg: Float) -> Void)?
     /// `{index, points, lengthMeters}` when a stroke ends (web `xr-paint-stroke`).
     public var onPaintStroke: ((_ index: Int, _ points: Int, _ lengthMeters: Float) -> Void)?
+    /// `{point}` when the first tape-measure endpoint is anchored (web `measurestart`).
+    public var onMeasureStart: ((_ point: SIMD3<Float>) -> Void)?
     /// `{start, end, distanceMeters, formatted}` when a tape segment ends (web `measurecomplete`).
     public var onMeasureComplete:
       (
@@ -89,7 +91,13 @@
     /// Scene-wide bounding-box dimension callout toggle (`<xr-live spatial-measure>`).
     public var measureBoundsEnabled: Bool = false
     /// Interactive point-to-point tape measure toggle (`<xr-live spatial-measure="tape">`).
-    public var tapeMeasureEnabled: Bool = false
+    public var tapeMeasureEnabled: Bool = false {
+      didSet {
+        if !tapeMeasureEnabled { cancelActiveTape() }
+      }
+    }
+    /// Whether a first tape-measure point is currently anchored awaiting the second tap.
+    public var hasActiveTape: Bool { activeTape != nil }
     /// Default unit (`"auto"`, `"m"`, `"cm"`, `"mm"`, `"in"`, `"ft-in"`) for `spatial-measure`.
     public var measureUnit: String = "auto"
     /// Currently selected node indices (used by `dimensions.showOnSelect`).
@@ -564,13 +572,18 @@
       }
     }
 
-    /// Clears all locked and active tape-measure segments.
-    public func clearMeasurements() {
+    /// Cancels any pending (in-progress) tape-measure point without clearing locked segments.
+    public func cancelActiveTape() {
       if let active = activeTape {
         active.lineEntity.removeFromParent()
         active.labelEntity.removeFromParent()
         activeTape = nil
       }
+    }
+
+    /// Clears all locked and active tape-measure segments.
+    public func clearMeasurements() {
+      cancelActiveTape()
       for seg in tapeSegments {
         seg.lineEntity.removeFromParent()
         seg.labelEntity.removeFromParent()
@@ -656,11 +669,6 @@
         drag = (h.node, d)
         return true
       }
-      if tapeMeasureEnabled && paintColor == nil {
-        guard let pt = tapePoint(origin: origin, direction: direction) else { return false }
-        beginTape(pt)
-        return true
-      }
       guard let color = paintColor, hitEntity.flatMap({ live.nodeIndex(for: $0) }) == nil,
         let dir = ManipulationHandles.normalizeRay(direction)
       else { return false }
@@ -690,12 +698,6 @@
           XRNodeTransform(translation: t.translation, rotation: next.rotation, scale: next.scale))
         return
       }
-      if activeTape != nil {
-        if let pt = tapePoint(origin: origin, direction: direction) {
-          updateTape(pt)
-        }
-        return
-      }
       guard let i = painting, i < strokes.count,
         let dir = ManipulationHandles.normalizeRay(direction),
         strokes[i].builder.points.count < TubeStrokeBuilder.maxStrokePoints
@@ -723,10 +725,6 @@
         }
         return
       }
-      if activeTape != nil {
-        endTape()
-        return
-      }
       guard let i = painting, i < strokes.count else { return }
       painting = nil
       rebuild(i)
@@ -734,7 +732,125 @@
       onPaintStroke?(s.index, s.builder.points.count, s.builder.lengthMeters)
     }
 
+    /// Raycasts the visible scene's glTF triangle BVHs (falling back to local mesh AABBs when
+    /// triangle buffers are unavailable) and returns the closest world-space surface point.
+    public func raycastSurfacePoint(
+      origin: SIMD3<Float>,
+      direction: SIMD3<Float>,
+      maxDist: Float = 200.0
+    ) -> SIMD3<Float>? {
+      guard let dir = ManipulationHandles.normalizeRay(direction) else { return nil }
+      let session = live.session
+      var bestT = maxDist
+      var bestPoint: SIMD3<Float>? = nil
+      for node in 0..<session.nodeCount {
+        guard !pointerNoneNodes.contains(node), session.isEffectivelyVisible(node),
+          let lb = resolvedNodeBounds(node)
+        else { continue }
+        let world = session.worldMatrix(of: node)
+        let det = world.determinant
+        guard det.isFinite, abs(det) > 1e-8 else { continue }
+        let inv = world.inverse
+        let lo4 = inv * SIMD4<Float>(origin.x, origin.y, origin.z, 1)
+        let lf4 = inv * SIMD4<Float>(origin.x + dir.x, origin.y + dir.y, origin.z + dir.z, 1)
+        let lo = SIMD3<Float>(lo4.x, lo4.y, lo4.z)
+        let ld = SIMD3<Float>(lf4.x - lo4.x, lf4.y - lo4.y, lf4.z - lo4.z)
+        var tMin: Float = 0
+        var tMax = Float.infinity
+        var miss = false
+        for k in 0..<3 {
+          if abs(ld[k]) < 1e-8 {
+            if lo[k] < lb.min[k] || lo[k] > lb.max[k] {
+              miss = true
+              break
+            }
+          } else {
+            let invD = 1 / ld[k]
+            var t1 = (lb.min[k] - lo[k]) * invD
+            var t2 = (lb.max[k] - lo[k]) * invD
+            if t1 > t2 { swap(&t1, &t2) }
+            if t1 > tMin { tMin = t1 }
+            if t2 < tMax { tMax = t2 }
+            if tMin > tMax {
+              miss = true
+              break
+            }
+          }
+        }
+        if miss || tMax < 1e-4 || tMin >= bestT { continue }
+        if let bvh = session.collisionBvh(forNode: node) {
+          if let hit = bvh.raycastClosest(
+            origin: SIMD3<Double>(Double(lo.x), Double(lo.y), Double(lo.z)),
+            direction: SIMD3<Double>(Double(ld.x), Double(ld.y), Double(ld.z)),
+            tMin: 1e-4,
+            tMax: Double(bestT),
+            cull: .double
+          ) {
+            let t = Float(hit.distance)
+            if t < bestT {
+              bestT = t
+              bestPoint = origin + dir * t
+            }
+          }
+        } else {
+          let tLocal = tMin >= 1e-4 ? tMin : tMax
+          let lp = lo + ld * tLocal
+          let wp4 = world * SIMD4<Float>(lp.x, lp.y, lp.z, 1)
+          let wp = SIMD3<Float>(wp4.x, wp4.y, wp4.z)
+          let dist = simd_length(wp - origin)
+          if dist < bestT {
+            bestT = dist
+            bestPoint = wp
+          }
+        }
+      }
+      return bestPoint
+    }
+
+    /// Handles a two-tap tape-measure tap using a world ray (preferring exact glTF triangle BVH
+    /// surface hits and falling back to an explicit `hitPoint`, e.g. from RealityKit `hitTest`).
+    /// Returns `true` when consumed so mesh selection does not fire during tape mode.
+    @discardableResult
+    public func handleTapeTap(
+      origin: SIMD3<Float>,
+      direction: SIMD3<Float>,
+      hitPoint: SIMD3<Float>? = nil
+    ) -> Bool {
+      guard !disposed, tapeMeasureEnabled, paintColor == nil else { return false }
+      let validFallback = hitPoint.flatMap {
+        ($0.x.isFinite && $0.y.isFinite && $0.z.isFinite) ? $0 : nil
+      }
+      guard let pt = raycastSurfacePoint(origin: origin, direction: direction) ?? validFallback
+      else { return false }
+      if activeTape == nil {
+        beginTape(pt)
+      } else {
+        updateTape(pt)
+        endTape()
+      }
+      return true
+    }
+
     #if os(iOS)
+      /// Convenience for ARView: handles a two-tap tape-measure tap at a view point without
+      /// capturing 1-finger pan/orbit gestures.
+      @discardableResult
+      public func handleTapeTap(at point: CGPoint, in arView: ARView) -> Bool {
+        guard !disposed, tapeMeasureEnabled, paintColor == nil else { return false }
+        let rkHit = arView.hitTest(point, query: .nearest, mask: .all).first?.position
+        if let ray = arView.ray(through: point) {
+          return handleTapeTap(origin: ray.origin, direction: ray.direction, hitPoint: rkHit)
+        }
+        guard let pt = rkHit else { return false }
+        if activeTape == nil {
+          beginTape(pt)
+        } else {
+          updateTape(pt)
+          endTape()
+        }
+        return true
+      }
+
       /// Convenience for ARView: builds the world ray for a view point and forwards it.
       @discardableResult
       public func pointerDown(at point: CGPoint, in arView: ARView) -> Bool {
@@ -777,18 +893,6 @@
 
     // MARK: Spatial Measure & Magnetic Snap
 
-    private func tapePoint(origin: SIMD3<Float>, direction: SIMD3<Float>) -> SIMD3<Float>? {
-      guard let dir = ManipulationHandles.normalizeRay(direction) else { return nil }
-      if dir.y < -1e-4 {
-        let fy = floorY ?? 0
-        let t = (fy - origin.y) / dir.y
-        if t >= 0.02 && t <= 20.0 {
-          return origin + dir * t
-        }
-      }
-      return origin + dir
-    }
-
     private func tapeVisualScale(dist: Float) -> SpatialMeasure.VisualScale {
       let span: Float = (assemblyRadius.isFinite && assemblyRadius > 0) ? assemblyRadius * 2 : 0
       return SpatialMeasure.computeVisualScale(spanMeters: Swift.max(dist, span * 0.25))
@@ -804,10 +908,7 @@
 
     /// Begins an interactive tape-measure segment at `start`.
     public func beginTape(_ start: SIMD3<Float>) {
-      if let prev = activeTape {
-        prev.lineEntity.removeFromParent()
-        prev.labelEntity.removeFromParent()
-      }
+      cancelActiveTape()
       let lineEntity = ModelEntity()
       let labelEntity = ModelEntity()
       container.addChild(lineEntity)
@@ -818,7 +919,8 @@
         markerSegments(start, half: markerHalf), halfThickness: vs.barHalfThickness * 1.25)
       if let bMesh = Self.mesh(barGeo) {
         lineEntity.model = ModelComponent(
-          mesh: bMesh, materials: [Self.material(Self.parseHexRgba("#38bdf8"))])
+          mesh: bMesh,
+          materials: [Self.material(Self.parseHexRgba("#38bdf8"), alwaysOnTop: true)])
       }
       let lblGeo = SpatialMeasure.buildVectorLabelGeometry(
         SpatialMeasure.formatDimension(0, unit: measureUnit),
@@ -826,10 +928,12 @@
         strokeWidth: vs.labelStrokeWidth)
       if let mesh = Self.mesh(lblGeo) {
         labelEntity.model = ModelComponent(
-          mesh: mesh, materials: [Self.material(SIMD4<Float>(0.97, 0.98, 0.99, 1))])
+          mesh: mesh,
+          materials: [Self.material(SIMD4<Float>(0.97, 0.98, 0.99, 1), alwaysOnTop: true)])
       }
       activeTape = TapeVisual(
         start: start, end: start, lineEntity: lineEntity, labelEntity: labelEntity)
+      onMeasureStart?(start)
     }
 
     /// Updates the endpoint of the active tape-measure segment.
@@ -855,7 +959,8 @@
       if let bMesh = Self.mesh(barGeo) {
         if t.lineEntity.model == nil {
           t.lineEntity.model = ModelComponent(
-            mesh: bMesh, materials: [Self.material(Self.parseHexRgba("#38bdf8"))])
+            mesh: bMesh,
+            materials: [Self.material(Self.parseHexRgba("#38bdf8"), alwaysOnTop: true)])
         } else {
           t.lineEntity.model?.mesh = bMesh
         }
@@ -863,7 +968,8 @@
       if let lMesh = Self.mesh(lblGeo) {
         if t.labelEntity.model == nil {
           t.labelEntity.model = ModelComponent(
-            mesh: lMesh, materials: [Self.material(SIMD4<Float>(0.97, 0.98, 0.99, 1))])
+            mesh: lMesh,
+            materials: [Self.material(SIMD4<Float>(0.97, 0.98, 0.99, 1), alwaysOnTop: true)])
         } else {
           t.labelEntity.model?.mesh = lMesh
         }
@@ -953,7 +1059,7 @@
           }
           let barGeo = SpatialMeasure.buildSegmentBarsGeometry(
             segs, halfThickness: vs.barHalfThickness)
-          let mat = Self.material(Self.parseHexRgba(cfg.color))
+          let mat = Self.material(Self.parseHexRgba(cfg.color), alwaysOnTop: true)
           if let bMesh = Self.mesh(barGeo) {
             if let existing = dv.barEntity {
               existing.model = ModelComponent(mesh: bMesh, materials: [mat])
@@ -1039,7 +1145,7 @@
             }
             let barGeo = SpatialMeasure.buildSegmentBarsGeometry(
               segs, halfThickness: vs.barHalfThickness)
-            let mat = Self.material(Self.parseHexRgba("#38bdf8"))
+            let mat = Self.material(Self.parseHexRgba("#38bdf8"), alwaysOnTop: true)
             if let bMesh = Self.mesh(barGeo) {
               if let existing = dv.barEntity {
                 existing.model = ModelComponent(mesh: bMesh, materials: [mat])
@@ -1614,7 +1720,7 @@
           sectionGizmoEntity?.removeFromParent()
           let gGeo = ExplodedView.buildSectionGizmoGeometry(halfExtent: halfExt)
           if let gMesh = Self.mesh(gGeo) {
-            let mat = Self.material(Self.parseHexRgba("#38bdf8", alpha: 0.9))
+            let mat = Self.material(Self.parseHexRgba("#38bdf8", alpha: 0.9), alwaysOnTop: true)
             let ge = ModelEntity(mesh: gMesh, materials: [mat])
             container.addChild(ge)
             sectionGizmoEntity = ge
@@ -2769,10 +2875,20 @@
 
     // MARK: Geometry helpers
 
-    static func material(_ c: SIMD4<Float>) -> UnlitMaterial {
-      UnlitMaterial(
+    static func material(_ c: SIMD4<Float>, alwaysOnTop: Bool = false) -> UnlitMaterial {
+      var mat = UnlitMaterial(
         color: XRPlatformColor(
           red: CGFloat(c.x), green: CGFloat(c.y), blue: CGFloat(c.z), alpha: CGFloat(c.w)))
+      if alwaysOnTop {
+        #if compiler(>=6.0)
+          if #available(iOS 18.0, macOS 15.0, visionOS 2.0, *) {
+            mat.readsDepth = false
+            mat.writesDepth = false
+            mat.blending = .transparent(opacity: .init(scale: Float(c.w)))
+          }
+        #endif
+      }
+      return mat
     }
 
     static func box(center: SIMD3<Float>, size: SIMD3<Float>, yaw: Float) -> simd_float4x4 {

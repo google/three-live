@@ -2469,12 +2469,6 @@ export default {
         true,
       );
 
-      window.addEventListener('measurestart', () => {
-        if (String(read('spatialMeasure', 'none')) === 'tape') {
-          showToast('Point 1 set — click a second point to measure (Esc to cancel)');
-        }
-      });
-
       window.addEventListener('keydown', (e) => {
         if (e.isComposing) return;
         const tag = e.target && e.target.tagName ? String(e.target.tagName).toLowerCase() : '';
@@ -3403,6 +3397,14 @@ export default {
             );
           }
         }
+      }
+    },
+  },
+
+  'studio.onMeasureStart': {
+    run: () => {
+      if (String(read('spatialMeasure', 'none')) === 'tape') {
+        showToast('Point 1 set — click a second point to measure (Esc to cancel)');
       }
     },
   },

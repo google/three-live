@@ -56,6 +56,22 @@ internal object DynamicMeshTemplate {
   /** Builds the template GLB as a direct buffer. */
   fun glb(): ByteBuffer = buildGlb(JSON)
 
+  private const val OVERLAY_JSON =
+    """{"asset":{"version":"2.0"},"extensionsUsed":["KHR_materials_unlit"],""" +
+      """"scenes":[{"nodes":[0]}],"scene":0,"nodes":[{"mesh":0}],""" +
+      """"meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],""" +
+      """"materials":[{"pbrMetallicRoughness":{"baseColorFactor":[1,1,1,1]},""" +
+      """"alphaMode":"BLEND","doubleSided":true,"extensions":{"KHR_materials_unlit":{}}}],""" +
+      """"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3",""" +
+      """"min":[0,0,0],"max":[1,1,0]}],""" +
+      """"bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"byteLength":36}]}"""
+
+  /**
+   * Builds a blended `KHR_materials_unlit` template GLB so `alwaysOnTop` overlays render in
+   * Filament's transparent pass after all opaque scene geometry with depth culling disabled.
+   */
+  fun overlayGlb(): ByteBuffer = buildGlb(OVERLAY_JSON)
+
   /**
    * A one-triangle GLB with `KHR_materials_unlit`, `alphaMode: "BLEND"`, `COLOR_0`, `TEXCOORD_0`
    * and a 1x1 `baseColorTexture` so gltfio binds the `baseColorMap` sampler and vertex colors.

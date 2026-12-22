@@ -544,4 +544,18 @@ test('Web, Android, and iOS host implementations maintain History + Undo + Tier 
   assert.doesNotMatch(iosSrc, /localVersions\.removeSubrange\(/, 'ios.swift must not truncate localVersions');
   // Ensure iOS uses deterministic JSON key sorting for patch prefix comparisons
   assert.match(iosSrc, /\.sortedKeys/, 'ios.swift stringifyJson must use .sortedKeys for deterministic patch prefix matching');
+
+  // Ensure Point-1 & completion measure toasts exist identically across Web, Android, and iOS
+  const indexSrc = fs.readFileSync(path.resolve(__dirname, '../src/index.tsx'), 'utf8');
+  assert.match(indexSrc, /onMeasureStart=/, 'index.tsx must wire onMeasureStart on <ThreeLive>');
+  assert.match(indexSrc, /onMeasureComplete=/, 'index.tsx must wire onMeasureComplete on <ThreeLive>');
+  for (const [label, src] of [
+    ['web.ts', webSrc],
+    ['android.kt', androidSrc],
+    ['ios.swift', iosSrc],
+  ]) {
+    assert.match(src, /studio\.onMeasureStart/, `${label} must register studio.onMeasureStart`);
+    assert.match(src, /Point 1 set/, `${label} must emit a Point-1 toast on studio.onMeasureStart`);
+    assert.match(src, /studio\.onMeasureComplete/, `${label} must register studio.onMeasureComplete`);
+  }
 });

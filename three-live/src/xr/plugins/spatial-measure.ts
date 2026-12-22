@@ -1625,6 +1625,7 @@ export const spatialMeasurePlugin: ThreeLivePlugin = {
       if (!pt) return;
       claimEvent(e);
       ctrl.beginTape(viewer, pt, d?.hand ?? 'screen', cfg.defaultUnit);
+      emitPluginEvent(element, 'measurestart', {point: [...pt]});
     };
     const onMove = (e: Event): void => {
       const cfg = resolveSpatialMeasureConfig(element);

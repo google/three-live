@@ -240,6 +240,19 @@ interface ThreeLiveSceneRenderer {
     color: FloatArray,
   ): Int = -1
 
+  /**
+   * Adds a world-space dynamic mesh, optionally rendered [alwaysOnTop] (depth testing and depth
+   * writing disabled, drawn after opaque and transparent scene meshes — matching Web's
+   * `alwaysOnTop: true` for measurement bounds and tape overlays).
+   */
+  fun addDynamicMesh(
+    positions: FloatArray,
+    normals: FloatArray?,
+    indices: IntArray,
+    color: FloatArray,
+    alwaysOnTop: Boolean,
+  ): Int = addDynamicMesh(positions, normals, indices, color)
+
   /** Replaces the geometry of a dynamic mesh created by [addDynamicMesh]. */
   fun updateDynamicMesh(
     meshId: Int,
