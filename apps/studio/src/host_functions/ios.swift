@@ -236,6 +236,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private var photoCaptureGen = 0
   private var photoRenderGen = 0
   private var pendingPhotoOrientation = "landscape"
+  private var pendingPhotoAction = ""
   private var lastViewerMood = ""
   private var loadedDemoId = ""
   private var loadedDemoSource = ""
@@ -443,7 +444,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "backendModalContext", value: "")
         s.setState(key: "photoError", value: "")
         updateBackendStatus(s)
-        if readBool(s, "photoOpen", false) {
+        if readBool(s, "photoOpen", false) || readBool(s, "photoMode", false) {
           if readBool(s, "photoCanPhotoreal", false) || (wasAutoFrame && directReady) {
             s.setState(key: "backendModalOpen", value: "false")
           }
@@ -495,7 +496,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "photoProvider", value: provider)
         s.setState(key: "photoError", value: "")
         updateBackendStatus(s)
-        if readBool(s, "photoOpen", false) {
+        if readBool(s, "photoOpen", false) || readBool(s, "photoMode", false) {
           if readBool(s, "photoCanPhotoreal", false) {
             s.setState(key: "backendModalTab", value: "")
             s.setState(key: "backendModalNotice", value: "")
@@ -770,6 +771,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       let canSelect =
         (readBool(rawStore, "drawerOpen", false) && readStr(rawStore, "activeTab", "edit") == "edit")
         || readBool(rawStore, "frameOpen", false)
+        || readBool(rawStore, "photoMode", false)
       if !canSelect {
         applySelection(box, selections: [])
         return nil
@@ -1265,6 +1267,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "frameAutoError", value: "")
         s.setState(key: "frameAutoStatus", value: "Step 1/4 · Inspecting scene…")
         s.setState(key: "frameHasUndo", value: "true")
+        if readBool(s, "photoMode", false) {
+          s.setState(key: "frameOpen", value: "false")
+          s.setState(key: "sunOpen", value: "false")
+        }
         if readBool(s, "photoOpen", false) {
           syncPhotoStageLayoutOnMain(s, photoWidth: readInt(s, "photoWidth", 0), photoHeight: readInt(s, "photoHeight", 0))
         }
@@ -1828,6 +1834,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "historyOpen", value: "false")
         s.setState(key: "layersOpen", value: "false")
         s.setState(key: "sunOpen", value: "false")
+        s.setState(key: "frameOpen", value: "false")
+        s.setState(key: "frameSaveOpen", value: "false")
+        s.setState(key: "photoMode", value: "false")
         s.setState(key: "photoOpen", value: "false")
         s.setState(key: "navigation", value: "orbit")
         s.setState(key: "activeBookmark", value: "")
@@ -1988,9 +1997,132 @@ private final class StudioHostRuntime: @unchecked Sendable {
       return nil
     }
 
+    reg.register("studio.enterPhotoMode") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      guard readBool(rawStore, "hasModel", false) else {
+        showToast(box, "Open a model before opening Photo mode")
+        return nil
+      }
+      postState(box) { [self] s in
+        let vp = currentViewportPointsOnMain()
+        let orient = normalizePhotoOrientation(
+          readStr(s, "photoOrientation", ""),
+          viewportWidth: vp.width,
+          viewportHeight: vp.height
+        )
+        s.setState(key: "photoMode", value: "true")
+        s.setState(key: "photoOpen", value: "false")
+        s.setState(key: "photoOrientation", value: orient)
+        s.setState(key: "photoCanNativeShare", value: "true")
+        s.setState(key: "layersOpen", value: "false")
+        s.setState(key: "sunOpen", value: "false")
+        s.setState(key: "frameOpen", value: "false")
+        s.setState(key: "frameSaveOpen", value: "false")
+        s.setState(key: "frameAutoError", value: "")
+        s.setState(key: "photoError", value: "")
+        updateBackendStatus(s)
+        syncPhotoStageLayoutOnMain(s, photoWidth: 0, photoHeight: 0)
+      }
+      return nil
+    }
+
+    reg.register("studio.reframePhoto") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      lock.withLock {
+        photoCaptureGen += 1
+        photoRenderGen += 1
+        pendingPhotoAction = ""
+      }
+      postState(box) { [self] s in
+        s.setState(key: "photoRendering", value: "false")
+        s.setState(key: "photoBusy", value: "false")
+        s.setState(key: "photoOpen", value: "false")
+        s.setState(key: "photoError", value: "")
+        syncPhotoStageLayoutOnMain(s, photoWidth: 0, photoHeight: 0)
+      }
+      return nil
+    }
+
+    reg.register("studio.exitPhotoMode") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let prevTask = lock.withLock { () -> Task<Void, Never>? in
+        frameAutoGen += 1
+        photoCaptureGen += 1
+        photoRenderGen += 1
+        pendingPhotoAction = ""
+        let t = frameAutoTask
+        frameAutoTask = nil
+        return t
+      }
+      prevTask?.cancel()
+      let keepSel = readBool(rawStore, "drawerOpen", false) && readStr(rawStore, "activeTab", "edit") == "edit"
+      if !keepSel { applySelection(box, selections: []) }
+      postState(box) { s in
+        s.setState(key: "photoMode", value: "false")
+        s.setState(key: "photoOpen", value: "false")
+        s.setState(key: "photoBusy", value: "false")
+        s.setState(key: "photoRendering", value: "false")
+        s.setState(key: "photoError", value: "")
+        s.setState(key: "frameOpen", value: "false")
+        s.setState(key: "frameSaveOpen", value: "false")
+        s.setState(key: "sunOpen", value: "false")
+        s.setState(key: "frameAutoBusy", value: "false")
+        s.setState(key: "frameAutoError", value: "")
+        s.setState(key: "frameAutoStatus", value: "")
+      }
+      return nil
+    }
+
+    reg.register("studio.shootPhoto") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      guard readBool(rawStore, "hasModel", false) else {
+        showToast(box, "Open a model before capturing a photo")
+        return nil
+      }
+      if readBool(rawStore, "photoBusy", false)
+        || readBool(rawStore, "photoRendering", false)
+        || readBool(rawStore, "frameAutoBusy", false)
+      {
+        return nil
+      }
+      let action = (call.args["action"] ?? "photoreal").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      if action == "photoreal" {
+        let cap = resolvePhotoCapability(rawStore)
+        if !cap.canPhotoreal {
+          if readStr(rawStore, "backendMode", "bridge").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "offline" {
+            showToast(box, "Switch out of Offline mode in AI settings to render photoreal")
+          }
+          postState(box) { [self] s in
+            s.setState(key: "backendModalTab", value: "")
+            s.setState(key: "backendModalNotice", value: "")
+            s.setState(key: "backendModalContext", value: "")
+            s.setState(key: "photoSettingsOpen", value: "true")
+            s.setState(key: "backendModalOpen", value: "true")
+            updateBackendStatus(s)
+          }
+          return nil
+        }
+      }
+      applySelection(box, selections: [])
+      lock.withLock { pendingPhotoAction = action }
+      postState(box) { s in
+        s.setState(key: "frameOpen", value: "false")
+        s.setState(key: "frameSaveOpen", value: "false")
+        s.setState(key: "sunOpen", value: "false")
+        s.setState(key: "frameAutoError", value: "")
+      }
+      startPhotoCapture(box, orientationOverride: nil, openOverlay: action == "photoreal")
+      return nil
+    }
+
     reg.register("studio.capturePhoto") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
-      startPhotoCapture(StoreBox(rawStore), orientationOverride: nil)
+      lock.withLock { pendingPhotoAction = "" }
+      startPhotoCapture(StoreBox(rawStore), orientationOverride: nil, openOverlay: true)
       return nil
     }
 
@@ -2012,9 +2144,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
           return
         }
         if readBool(s, "photoOpen", false) && readBool(s, "hasModel", false) {
-          startPhotoCaptureOnMain(s, orientation: next)
+          lock.withLock { pendingPhotoAction = "" }
+          startPhotoCaptureOnMain(s, orientation: next, openOverlay: true)
         } else {
           s.setState(key: "photoOrientation", value: next)
+          syncPhotoStageLayoutOnMain(s, photoWidth: 0, photoHeight: 0)
         }
       }
       return nil
@@ -2062,13 +2196,25 @@ private final class StudioHostRuntime: @unchecked Sendable {
       let targetAspect = targetOrient == "portrait" ? (3.0 / 4.0) : (4.0 / 3.0)
       let err = (call.args["error"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       if !err.isEmpty {
-        postState(box) { s in s.setState(key: "photoBusy", value: "false") }
+        lock.withLock { pendingPhotoAction = "" }
+        postState(box) { s in
+          s.setState(key: "photoBusy", value: "false")
+          if readBool(s, "photoMode", false) && readStr(s, "photo3dDataUrl", "").isEmpty {
+            s.setState(key: "photoOpen", value: "false")
+          }
+        }
         showToast(box, "Photo capture failed: \(err)")
         return nil
       }
       let filePath = (call.args["filePath"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       guard !filePath.isEmpty else {
-        postState(box) { s in s.setState(key: "photoBusy", value: "false") }
+        lock.withLock { pendingPhotoAction = "" }
+        postState(box) { s in
+          s.setState(key: "photoBusy", value: "false")
+          if readBool(s, "photoMode", false) && readStr(s, "photo3dDataUrl", "").isEmpty {
+            s.setState(key: "photoOpen", value: "false")
+          }
+        }
         return nil
       }
       let rawFov = Double(call.args["fovDeg"] ?? "")
@@ -2127,10 +2273,30 @@ private final class StudioHostRuntime: @unchecked Sendable {
             s.setState(key: "photoScenePrompt", value: scenePrompt)
             s.setState(key: "photoCanNativeShare", value: "true")
             s.setState(key: "photoBusy", value: "false")
+            let action = lock.withLock { () -> String in
+              let a = pendingPhotoAction
+              pendingPhotoAction = ""
+              return a
+            }
+            if action == "photoreal" {
+              runPhotorealRender(box, promptOverride: scenePrompt, tweakOverride: "")
+            } else if action == "save" {
+              let filename = formatPhotoFilename(readStr(s, "title", "scene"), variant: "3d")
+              Task { [self] in await savePhotoToLibraryOrFiles(box, filename: filename, pngBytes: effectiveData) }
+            } else if action == "share" {
+              let filename = formatPhotoFilename(readStr(s, "title", "scene"), variant: "3d")
+              Task { @MainActor [self] in presentPhotoShareSheet(box, filename: filename, pngBytes: effectiveData) }
+            }
           }
         } catch {
           guard lock.withLock({ photoCaptureGen }) == gen else { return }
-          postState(box) { s in s.setState(key: "photoBusy", value: "false") }
+          lock.withLock { pendingPhotoAction = "" }
+          postState(box) { s in
+            s.setState(key: "photoBusy", value: "false")
+            if readBool(s, "photoMode", false) && readStr(s, "photo3dDataUrl", "").isEmpty {
+              s.setState(key: "photoOpen", value: "false")
+            }
+          }
           showToast(box, "Photo capture failed: \(error.localizedDescription)")
         }
       }
@@ -3297,6 +3463,27 @@ private final class StudioHostRuntime: @unchecked Sendable {
     let finalH = max(minStage, min(Int(availH), Int(stageH.rounded())))
     store.setState(key: "photoStageW", value: "\(finalW)px")
     store.setState(key: "photoStageH", value: "\(finalH)px")
+    let orient = normalizePhotoOrientation(
+      readStr(store, "photoOrientation", ""),
+      viewportWidth: vw,
+      viewportHeight: vh
+    )
+    let vfAspect = orient == "portrait" ? (3.0 / 4.0) : (4.0 / 3.0)
+    var vfW = vw
+    var vfH = vh
+    if vw / vh > vfAspect {
+      vfW = max(1.0, min(vw, (vh * vfAspect).rounded()))
+    } else if vw / vh < vfAspect {
+      vfH = max(1.0, min(vh, (vw / vfAspect).rounded()))
+    }
+    let vfWi = Int(vfW.rounded())
+    let vfHi = Int(vfH.rounded())
+    let vfX = max(0, (Int(vw.rounded()) - vfWi) / 2)
+    let vfY = max(0, (Int(vh.rounded()) - vfHi) / 2)
+    store.setState(key: "vfPadX", value: "\(vfX)px")
+    store.setState(key: "vfPadY", value: "\(vfY)px")
+    store.setState(key: "vfFrameW", value: "\(vfWi)px")
+    store.setState(key: "vfFrameH", value: "\(vfHi)px")
   }
 
   private func resolvePhotoCapability(_ store: StateStore) -> PhotoCapability {
@@ -5723,7 +5910,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
     updateBackendStatus(store)
   }
 
-  private func startPhotoCapture(_ box: StoreBox, orientationOverride: String?) {
+  private func startPhotoCapture(_ box: StoreBox, orientationOverride: String?, openOverlay: Bool = true) {
     postState(box) { [self] s in
       guard readBool(s, "hasModel", false) else {
         showToast(box, "Open a model before capturing a photo")
@@ -5735,11 +5922,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
         viewportWidth: vp.width,
         viewportHeight: vp.height
       )
-      startPhotoCaptureOnMain(s, orientation: orient)
+      startPhotoCaptureOnMain(s, orientation: orient, openOverlay: openOverlay)
     }
   }
 
-  private func startPhotoCaptureOnMain(_ s: StateStore, orientation orient: String) {
+  private func startPhotoCaptureOnMain(_ s: StateStore, orientation orient: String, openOverlay: Bool = true) {
     let targetW = orient == "portrait" ? 1440 : 1920
     let targetH = orient == "portrait" ? 1920 : 1440
     lock.withLock {
@@ -5751,7 +5938,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
     let nextRev = nextPhotoCaptureRev(s)
     updateBackendStatus(s)
     syncPhotoStageLayoutOnMain(s, photoWidth: targetW, photoHeight: targetH)
-    s.setState(key: "photoOpen", value: "true")
+    if openOverlay { s.setState(key: "photoOpen", value: "true") }
     s.setState(key: "photoBusy", value: "true")
     s.setState(key: "photoRendering", value: "false")
     s.setState(key: "photoError", value: "")

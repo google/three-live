@@ -318,8 +318,13 @@ export default function StudioApp() {
   const [photoApiKey, setPhotoApiKey] = useState('');
   const [photoSettingsOpen, setPhotoSettingsOpen] = useState(false);
 
-  // Photo Preview Overlay & AI Photoreal Render state
+  // Photo Preview Overlay & Live Viewfinder state
+  const [photoMode, setPhotoMode] = useState(false);
   const [photoOpen, setPhotoOpen] = useState(false);
+  const [vfPadX, setVfPadX] = useState('0px');
+  const [vfPadY, setVfPadY] = useState('0px');
+  const [vfFrameW, setVfFrameW] = useState('100%');
+  const [vfFrameH, setVfFrameH] = useState('100%');
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoRendering, setPhotoRendering] = useState(false);
   const [photoError, setPhotoError] = useState('');
@@ -410,7 +415,7 @@ export default function StudioApp() {
   const effectivePhotoOrientation = photoOrientation === 'portrait' ? 'portrait' : 'landscape';
   const frameHasSelection = selections.length > 0;
   const frameTargetLabel = selections.length > 0 ? selections[selections.length - 1].mesh : '';
-  const showBookmarkStrip = bookmarkNames.length > 0 && (isWalking || savedBookmarkCount > 0);
+  const showBookmarkStrip = bookmarkNames.length > 0 && (isWalking || savedBookmarkCount > 0 || photoMode);
   const popoverBottom = showBookmarkStrip ? '112px' : '68px';
   const frameStatusLabel =
     (frameIsLevel ? 'Level' : 'Tilted') + (frameLensMm > 0 ? ' · ' + frameLensMm + 'mm' : '');
@@ -433,10 +438,7 @@ export default function StudioApp() {
     setBackendModalOpen(false);
   };
   const closePhotoPreview = () => {
-    if (frameAutoBusy) {
-      Aether.host('studio.cancelAutoFrame');
-    }
-    setPhotoOpen(false);
+    Aether.host('studio.exitPhotoMode');
   };
 
   const selectDrawerTab = (tab) => {
@@ -1805,10 +1807,45 @@ export default function StudioApp() {
         </Box>
       )}
 
+      {/* Live Viewfinder 4-edge dark matte (leaves central 4:3 or 3:4 frame interactive) */}
+      {photoMode && !photoOpen && (
+        <Box id="studio_viewfinder_matte" className="studio-viewfinder-matte">
+          {vfPadY !== '0px' && (
+            <Box
+              className="studio-viewfinder-bar"
+              style={{top: '0px', left: '0px', right: '0px', height: vfPadY}}
+            />
+          )}
+          {vfPadY !== '0px' && (
+            <Box
+              className="studio-viewfinder-bar"
+              style={{bottom: '0px', left: '0px', right: '0px', height: vfPadY}}
+            />
+          )}
+          {vfPadX !== '0px' && (
+            <Box
+              className="studio-viewfinder-bar"
+              style={{top: vfPadY, bottom: vfPadY, left: '0px', width: vfPadX}}
+            />
+          )}
+          {vfPadX !== '0px' && (
+            <Box
+              className="studio-viewfinder-bar"
+              style={{top: vfPadY, bottom: vfPadY, right: '0px', width: vfPadX}}
+            />
+          )}
+          <Box
+            id="studio_viewfinder_frame"
+            className="studio-viewfinder-frame"
+            style={{top: vfPadY, left: vfPadX, width: vfFrameW, height: vfFrameH}}
+          />
+        </Box>
+      )}
+
       {/* Floating HUD Overlay */}
       <Box className="studio-overlay-layer">
-        {/* Top-Left: Layers Chip & Popover (auto-hidden when scene has no layers) */}
-        {showLayers && (
+        {/* Top-Left: Layers Chip & Popover (auto-hidden when scene has no layers or in Photo viewfinder) */}
+        {!photoMode && showLayers && (
           <VStack
             id="studio_layers_hud"
             className="studio-interactive"
@@ -2086,8 +2123,8 @@ export default function StudioApp() {
           </VStack>
         )}
 
-        {/* Top-Center: Interactive Project Title Pill (shortcut to Project tab; hidden in zero state) */}
-        {hasModel && (
+        {/* Top-Center: Interactive Project Title Pill (shortcut to Project tab; hidden in zero state or Photo viewfinder) */}
+        {!photoMode && hasModel && (
           <Button
             id="studio_title_pill"
             aria-label="Open project details"
@@ -2290,11 +2327,120 @@ export default function StudioApp() {
           </VStack>
         )}
 
-        {/* Bookmark Strip (shown in Walk mode or when custom saved views exist) */}
-        {showBookmarkStrip && (
+        {/* Live Viewfinder Top Bar: 4:3 | 3:4, Save/Update bookmark, Exit */}
+        {photoMode && !photoOpen && (
+          <HStack
+            id="studio_viewfinder_top"
+            className="studio-pill studio-interactive studio-scroll-x"
+            style={{
+              position: 'fixed',
+              top: '14px',
+              left: '50%',
+              transform: 'translateX(-50%)',
+              padding: '4px 6px',
+              gap: '6px',
+              alignItems: 'center',
+              maxWidth: '94vw',
+            }}>
+            <HStack
+              id="studio_photo_orientation_toggle"
+              style={{
+                gap: '2px',
+                padding: '2px',
+                borderRadius: '999px',
+                backgroundColor: 'rgba(255, 255, 255, 0.06)',
+                border: '1px solid rgba(255, 255, 255, 0.12)',
+              }}>
+              <Button
+                id="studio_photo_orient_landscape"
+                className="studio-btn"
+                disabled={photoBusy || frameAutoBusy}
+                aria-label="Landscape 4:3"
+                style={effectivePhotoOrientation === 'landscape' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                onClick={() => Aether.host('studio.setPhotoOrientation', {orientation: 'landscape'})}>
+                4:3
+              </Button>
+              <Button
+                id="studio_photo_orient_portrait"
+                className="studio-btn"
+                disabled={photoBusy || frameAutoBusy}
+                aria-label="Portrait 3:4"
+                style={effectivePhotoOrientation === 'portrait' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                onClick={() => Aether.host('studio.setPhotoOrientation', {orientation: 'portrait'})}>
+                3:4
+              </Button>
+            </HStack>
+            <Box style={{width: '1px', height: '18px', backgroundColor: 'rgba(255, 255, 255, 0.14)', margin: '0 2px'}} />
+            {frameSaveOpen ? (
+              <HStack style={{gap: '4px', alignItems: 'center'}}>
+                <input
+                  id="studio_frame_save_input"
+                  type="text"
+                  className="studio-input"
+                  aria-label="Bookmark name"
+                  placeholder="View name"
+                  value={frameSaveName}
+                  onChange={(e) => setFrameSaveName(e.target.value)}
+                  style={{width: '140px', padding: '4px 8px', fontSize: '12px'}}
+                />
+                <Button
+                  id="studio_frame_save_confirm_btn"
+                  className="studio-btn"
+                  style={CHIP_BTN_ACTIVE}
+                  onClick={() => Aether.host('studio.saveBookmarkView', {name: frameSaveName})}>
+                  Save
+                </Button>
+                <Button
+                  id="studio_frame_save_cancel_btn"
+                  className="studio-btn"
+                  style={CHIP_BTN_BASE}
+                  onClick={() => {
+                    setFrameSaveOpen(false);
+                    setFrameSaveName('');
+                  }}>
+                  Cancel
+                </Button>
+              </HStack>
+            ) : (
+              <HStack style={{gap: '4px', alignItems: 'center'}}>
+                {activeBookmark ? (
+                  <Button
+                    id="studio_frame_update_bm_btn"
+                    className="studio-btn"
+                    style={PILL_BTN_BASE}
+                    onClick={() => Aether.host('studio.saveBookmarkView', {name: activeBookmark})}>
+                    {'Update "' + activeBookmark + '"'}
+                  </Button>
+                ) : null}
+                <Button
+                  id="studio_frame_save_as_btn"
+                  className="studio-btn"
+                  style={PILL_BTN_BASE}
+                  onClick={() => {
+                    setFrameSaveName('');
+                    setFrameSaveOpen(true);
+                  }}>
+                  {activeBookmark ? 'Save as…' : 'Save view'}
+                </Button>
+              </HStack>
+            )}
+            <Box style={{width: '1px', height: '18px', backgroundColor: 'rgba(255, 255, 255, 0.14)', margin: '0 2px'}} />
+            <Button
+              id="studio_viewfinder_exit_btn"
+              className="studio-btn"
+              aria-label="Exit photo mode"
+              style={PILL_BTN_BASE}
+              onClick={() => Aether.host('studio.exitPhotoMode')}>
+              Exit
+            </Button>
+          </HStack>
+        )}
+
+        {/* Bookmark Strip (shown in Walk mode, Photo viewfinder, or when custom saved views exist) */}
+        {!photoOpen && showBookmarkStrip && (
           <HStack
             className={
-              drawerOpen && isWide
+              !photoMode && drawerOpen && isWide
                 ? 'studio-pill studio-interactive studio-scroll-x studio-dock-shifted'
                 : 'studio-pill studio-interactive studio-scroll-x'
             }
@@ -2320,8 +2466,73 @@ export default function StudioApp() {
           </HStack>
         )}
 
-        {/* Camera Frame Popover (deterministic architectural framing tools) */}
-        {hasModel && frameOpen && (
+        {/* Live Viewfinder Auto-frame Status Pill & Error Banner */}
+        {photoMode && !photoOpen && frameAutoBusy && (
+          <Box
+            id="studio_frame_auto_status"
+            className="studio-pill"
+            style={{
+              position: 'fixed',
+              bottom: popoverBottom,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              padding: '6px 14px',
+              maxWidth: '90vw',
+            }}>
+            <Text style={{fontSize: '12px', fontWeight: '600', color: '#7dd3fc'}}>
+              {frameAutoStatus || 'Auto-framing…'}
+            </Text>
+          </Box>
+        )}
+
+        {photoMode && !photoOpen && frameAutoError && !frameAutoBusy && (
+          <HStack
+            id="studio_frame_auto_error"
+            className="studio-interactive"
+            style={{
+              position: 'fixed',
+              bottom: popoverBottom,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              gap: '8px',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              width: '440px',
+              maxWidth: '92vw',
+              backgroundColor: 'rgba(69, 10, 10, 0.88)',
+              border: '1px solid rgba(248, 113, 113, 0.45)',
+              borderRadius: '12px',
+              padding: '8px 10px',
+              boxSizing: 'border-box',
+            }}>
+            <Text style={{fontSize: '12px', color: '#fecaca', flex: 1, minWidth: '160px'}}>
+              {frameAutoError}
+            </Text>
+            <HStack style={{gap: '6px', alignItems: 'center'}}>
+              <Button
+                id="studio_frame_error_settings_btn"
+                type="button"
+                className="studio-btn"
+                style={CHIP_BTN_BASE}
+                onClick={() => Aether.host('studio.openAutoFrameAiSettings')}>
+                AI Settings
+              </Button>
+              <Button
+                id="studio_frame_error_dismiss_btn"
+                type="button"
+                className="studio-btn"
+                aria-label="Dismiss auto-frame error"
+                style={CHIP_BTN_BASE}
+                onClick={() => Aether.host('studio.dismissFrameError')}>
+                ✕
+              </Button>
+            </HStack>
+          </HStack>
+        )}
+
+        {/* Camera Adjust Popover (deterministic architectural framing tools inside Photo viewfinder) */}
+        {photoMode && !photoOpen && hasModel && frameOpen && (
           <VStack
             id="studio_frame_popover"
             className="studio-glass studio-interactive"
@@ -2340,10 +2551,10 @@ export default function StudioApp() {
             <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
               <VStack style={{gap: '2px'}}>
                 <Text style={{fontSize: '13px', fontWeight: '600', color: '#f1f5f9'}}>
-                  {'Frame · ' + frameStatusLabel}
+                  {'Adjust · ' + frameStatusLabel}
                 </Text>
                 <Text style={{fontSize: '11px', color: '#94a3b8'}}>
-                  Vertical walls, lens focal length & saved views
+                  Vertical walls, lens focal length & foreground framing
                 </Text>
               </VStack>
               <Button
@@ -2507,65 +2718,11 @@ export default function StudioApp() {
                 </Button>
               )}
             </HStack>
-
-            {frameSaveOpen ? (
-              <HStack style={{gap: '6px', alignItems: 'center', width: '100%'}}>
-                <input
-                  id="studio_frame_save_input"
-                  type="text"
-                  className="studio-input"
-                  aria-label="Bookmark name"
-                  placeholder="View name"
-                  value={frameSaveName}
-                  onChange={(e) => setFrameSaveName(e.target.value)}
-                  style={{flex: 1, minWidth: 0, padding: '5px 8px', fontSize: '12px'}}
-                />
-                <Button
-                  id="studio_frame_save_confirm_btn"
-                  className="studio-btn"
-                  style={CHIP_BTN_ACTIVE}
-                  onClick={() => Aether.host('studio.saveBookmarkView', {name: frameSaveName})}>
-                  Save
-                </Button>
-                <Button
-                  id="studio_frame_save_cancel_btn"
-                  className="studio-btn"
-                  style={CHIP_BTN_BASE}
-                  onClick={() => {
-                    setFrameSaveOpen(false);
-                    setFrameSaveName('');
-                  }}>
-                  Cancel
-                </Button>
-              </HStack>
-            ) : (
-              <HStack style={{gap: '6px', alignItems: 'center', justifyContent: 'flex-end', width: '100%', flexWrap: 'wrap'}}>
-                {activeBookmark ? (
-                  <Button
-                    id="studio_frame_update_bm_btn"
-                    className="studio-btn"
-                    style={CHIP_BTN_ACTIVE}
-                    onClick={() => Aether.host('studio.saveBookmarkView', {name: activeBookmark})}>
-                    {'Update "' + activeBookmark + '"'}
-                  </Button>
-                ) : null}
-                <Button
-                  id="studio_frame_save_as_btn"
-                  className="studio-btn"
-                  style={activeBookmark ? CHIP_BTN_BASE : CHIP_BTN_ACTIVE}
-                  onClick={() => {
-                    setFrameSaveName('');
-                    setFrameSaveOpen(true);
-                  }}>
-                  {activeBookmark ? 'Save as…' : 'Save view'}
-                </Button>
-              </HStack>
-            )}
           </VStack>
         )}
 
         {/* Optional Sun / Solar Lighting Popover (only when hasSolar && sunOpen) */}
-        {hasSolar && sunOpen && (
+        {!photoOpen && hasSolar && sunOpen && (
           <VStack
             className="studio-glass studio-interactive"
             style={{
@@ -2643,7 +2800,109 @@ export default function StudioApp() {
           </VStack>
         )}
 
-        {/* Bottom-Center Dock */}
+        {/* Live Viewfinder Bottom Bar */}
+        {photoMode && !photoOpen && (
+          <HStack
+            id="studio_viewfinder_bar"
+            className="studio-pill studio-interactive studio-scroll-x"
+            style={{
+              position: 'fixed',
+              bottom: '16px',
+              left: '50%',
+              transform: 'translateX(-50%)',
+              padding: '4px 6px',
+              gap: '4px',
+              alignItems: 'center',
+              maxWidth: '94vw',
+            }}>
+            <Button
+              id="studio_frame_auto_btn"
+              className="studio-btn"
+              disabled={photoBusy || frameAutoBusy}
+              style={frameAutoBusy ? PILL_BTN_ACTIVE : PILL_BTN_BASE}
+              onClick={() => Aether.host('studio.autoFrameShot')}>
+              {frameAutoBusy ? 'Framing…' : 'Auto-frame ✦'}
+            </Button>
+            {frameAutoBusy && (
+              <Button
+                id="studio_frame_auto_cancel_btn"
+                className="studio-btn"
+                style={PILL_BTN_BASE}
+                onClick={() => Aether.host('studio.cancelAutoFrame')}>
+                Cancel
+              </Button>
+            )}
+            {!frameAutoBusy && frameHasUndo && (
+              <Button
+                id="studio_frame_undo_btn"
+                className="studio-btn"
+                disabled={photoBusy}
+                style={PILL_BTN_BASE}
+                onClick={() => Aether.host('studio.undoFrame')}>
+                Undo
+              </Button>
+            )}
+            <Button
+              id="studio_frame_btn"
+              className="studio-btn"
+              disabled={photoBusy || frameAutoBusy}
+              style={frameOpen ? PILL_BTN_ACTIVE : PILL_BTN_BASE}
+              onClick={() => {
+                setSunOpen(false);
+                setFrameOpen((prev) => !prev);
+              }}>
+              Adjust ▾
+            </Button>
+            {hasSolar && (
+              <Button
+                className="studio-btn"
+                disabled={photoBusy || frameAutoBusy}
+                style={sunOpen ? PILL_BTN_ACTIVE : PILL_BTN_BASE}
+                onClick={() => {
+                  setFrameOpen(false);
+                  setSunOpen((prev) => !prev);
+                }}>
+                Sun ▾
+              </Button>
+            )}
+            <Box style={{width: '1px', height: '18px', backgroundColor: 'rgba(255, 255, 255, 0.14)', margin: '0 2px'}} />
+            <Button
+              id="studio_vf_make_photoreal"
+              className="studio-btn"
+              disabled={photoBusy || photoRendering || frameAutoBusy}
+              style={{
+                backgroundColor: photoBusy || photoRendering ? 'rgba(56, 189, 248, 0.4)' : '#38bdf8',
+                color: '#0b1120',
+                border: 'none',
+                borderRadius: '999px',
+                padding: '6px 14px',
+                fontSize: '12px',
+                fontWeight: '600',
+                whiteSpace: 'nowrap',
+              }}
+              onClick={() => Aether.host('studio.shootPhoto', {action: 'photoreal'})}>
+              {photoRendering ? 'Rendering...' : 'Make Photoreal ✦'}
+            </Button>
+            <Button
+              className="studio-btn"
+              disabled={photoBusy || frameAutoBusy}
+              style={PILL_BTN_BASE}
+              onClick={() => Aether.host('studio.shootPhoto', {action: 'share'})}>
+              {photoCanNativeShare ? 'Share' : 'Copy'}
+            </Button>
+            <Button
+              id="studio_vf_save_btn"
+              className="studio-btn"
+              disabled={photoBusy || frameAutoBusy}
+              style={PILL_BTN_BASE}
+              onClick={() => Aether.host('studio.shootPhoto', {action: 'save'})}>
+              {photoBusy ? 'Saving…' : 'Save 3D'}
+            </Button>
+          </HStack>
+        )}
+
+        {/* Bottom-Center Dock (normal 3D mode) */}
+        {!photoMode && (
         <HStack
           id="studio_dock"
           className={
@@ -2721,19 +2980,6 @@ export default function StudioApp() {
             </HStack>
           )}
           <Box style={{width: '1px', height: '18px', backgroundColor: 'rgba(255, 255, 255, 0.12)', margin: '0 2px'}} />
-          {hasModel && (
-            <Button
-              id="studio_frame_btn"
-              className="studio-btn"
-              style={frameOpen ? PILL_BTN_ACTIVE : PILL_BTN_BASE}
-              onClick={() => {
-                setSunOpen(false);
-                setLayersOpen(false);
-                setFrameOpen((prev) => !prev);
-              }}>
-              Frame ▾
-            </Button>
-          )}
           {hasSolar && (
             <Button
               className="studio-btn"
@@ -2748,9 +2994,10 @@ export default function StudioApp() {
           )}
           {hasModel && (
             <Button
+              id="studio_photo_btn"
               className="studio-btn"
-              style={photoOpen ? PILL_BTN_ACTIVE : PILL_BTN_BASE}
-              onClick={() => Aether.host('studio.capturePhoto')}>
+              style={photoMode || photoOpen ? PILL_BTN_ACTIVE : PILL_BTN_BASE}
+              onClick={() => Aether.host('studio.enterPhotoMode')}>
               Photo
             </Button>
           )}
@@ -2790,15 +3037,16 @@ export default function StudioApp() {
             Edit ✦
           </Button>
         </HStack>
+        )}
       </Box>
 
-      {/* Collapsible Edit Surface: Right drawer on desktop/tablet, bottom sheet on phone */}
-      {drawerOpen && isWide && (
+      {/* Collapsible Edit Surface: Right drawer on desktop/tablet, bottom sheet on phone (hidden in Photo viewfinder) */}
+      {!photoMode && drawerOpen && isWide && (
         <Box id="studio_drawer" className="studio-drawer studio-glass">
           {renderDrawer(false)}
         </Box>
       )}
-      {drawerOpen && !isWide && (
+      {!photoMode && drawerOpen && !isWide && (
         <Box
           id="studio_sheet"
           className="studio-sheet studio-glass"
@@ -2820,17 +3068,29 @@ export default function StudioApp() {
         </Box>
       )}
 
-      {/* Photo Preview & AI Photoreal Render Overlay (Responsive CSS: full-screen mobile, glass lightbox desktop) */}
+      {/* Photo Compare / Result Overlay (shown during/after Photoreal render or direct capture) */}
       {photoOpen && (
         <Box id="studio_photo_overlay" className="studio-photo-overlay">
           <Box
             className="studio-photo-scrim"
-            onClick={closePhotoPreview}
+            onClick={() =>
+              photoMode ? Aether.host('studio.reframePhoto') : Aether.host('studio.exitPhotoMode')
+            }
           />
           <VStack className="studio-photo-panel studio-scroll">
-            {/* Minimal Header: 3D Capture badge before photoreal, 3D | Split | Photoreal once enhanced */}
+            {/* Minimal Header: Reframe button, 3D Capture badge or 3D | Split | Photoreal, dimensions, close */}
             <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%', gap: '8px'}}>
               <HStack style={{gap: '8px', alignItems: 'center', flexWrap: 'wrap'}}>
+                {photoMode && (
+                  <Button
+                    id="studio_photo_reframe_btn"
+                    className="studio-btn"
+                    disabled={photoBusy}
+                    style={CHIP_BTN_BASE}
+                    onClick={() => Aether.host('studio.reframePhoto')}>
+                    ← Reframe
+                  </Button>
+                )}
                 <Text style={{fontSize: '15px', fontWeight: '600', color: '#f8fafc'}}>
                   Photo
                 </Text>
@@ -2876,34 +3136,6 @@ export default function StudioApp() {
                     </Button>
                   </HStack>
                 )}
-                <HStack
-                  id="studio_photo_orientation_toggle"
-                  style={{
-                    gap: '2px',
-                    padding: '2px',
-                    borderRadius: '999px',
-                    backgroundColor: 'rgba(255, 255, 255, 0.06)',
-                    border: '1px solid rgba(255, 255, 255, 0.12)',
-                  }}>
-                  <Button
-                    id="studio_photo_orient_landscape"
-                    className="studio-btn"
-                    disabled={photoBusy || photoRendering || frameAutoBusy}
-                    aria-label="Landscape 4:3"
-                    style={effectivePhotoOrientation === 'landscape' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
-                    onClick={() => Aether.host('studio.setPhotoOrientation', {orientation: 'landscape'})}>
-                    4:3
-                  </Button>
-                  <Button
-                    id="studio_photo_orient_portrait"
-                    className="studio-btn"
-                    disabled={photoBusy || photoRendering || frameAutoBusy}
-                    aria-label="Portrait 3:4"
-                    style={effectivePhotoOrientation === 'portrait' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
-                    onClick={() => Aether.host('studio.setPhotoOrientation', {orientation: 'portrait'})}>
-                    3:4
-                  </Button>
-                </HStack>
                 {photoDimsLabel && (
                   <Text
                     className="studio-photo-desktop-meta"
@@ -3125,25 +3357,6 @@ export default function StudioApp() {
                   </Text>
                 </Box>
               )}
-
-              {frameAutoBusy && !photoRendering && (
-                <Box
-                  id="studio_frame_auto_status"
-                  className="studio-pill"
-                  style={{
-                    position: 'absolute',
-                    bottom: '14px',
-                    left: '50%',
-                    transform: 'translateX(-50%)',
-                    padding: '6px 14px',
-                    zIndex: 6,
-                    maxWidth: '90%',
-                  }}>
-                  <Text style={{fontSize: '12px', fontWeight: '600', color: '#7dd3fc'}}>
-                    {frameAutoStatus || 'Auto-framing…'}
-                  </Text>
-                </Box>
-              )}
             </Box>
 
             {/* Actionable inline Photoreal error banner */}
@@ -3204,47 +3417,6 @@ export default function StudioApp() {
                     aria-label="Dismiss photoreal error"
                     style={CHIP_BTN_BASE}
                     onClick={() => Aether.host('studio.dismissPhotoError')}>
-                    ✕
-                  </Button>
-                </HStack>
-              </HStack>
-            )}
-
-            {/* Actionable inline Auto-frame error banner */}
-            {frameAutoError && (
-              <HStack
-                id="studio_frame_auto_error"
-                style={{
-                  gap: '8px',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  flexWrap: 'wrap',
-                  width: '100%',
-                  backgroundColor: 'rgba(239, 68, 68, 0.14)',
-                  border: '1px solid rgba(248, 113, 113, 0.38)',
-                  borderRadius: '10px',
-                  padding: '8px 10px',
-                  boxSizing: 'border-box',
-                }}>
-                <Text style={{fontSize: '12px', color: '#fecaca', flex: 1, minWidth: '160px'}}>
-                  {frameAutoError}
-                </Text>
-                <HStack style={{gap: '6px', alignItems: 'center'}}>
-                  <Button
-                    id="studio_frame_error_settings_btn"
-                    type="button"
-                    className="studio-btn"
-                    style={CHIP_BTN_BASE}
-                    onClick={() => Aether.host('studio.openAutoFrameAiSettings')}>
-                    AI Settings
-                  </Button>
-                  <Button
-                    id="studio_frame_error_dismiss_btn"
-                    type="button"
-                    className="studio-btn"
-                    aria-label="Dismiss auto-frame error"
-                    style={CHIP_BTN_BASE}
-                    onClick={() => Aether.host('studio.dismissFrameError')}>
                     ✕
                   </Button>
                 </HStack>
@@ -3317,47 +3489,11 @@ export default function StudioApp() {
                 flexWrap: 'wrap',
               }}>
               <HStack style={{gap: '8px', alignItems: 'center', flexWrap: 'wrap'}}>
-                <Button
-                  id="studio_frame_auto_btn"
-                  className="studio-btn"
-                  disabled={photoRendering || photoBusy || frameAutoBusy || !photo3dDataUrl}
-                  style={{
-                    backgroundColor: frameAutoBusy ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.1)',
-                    color: '#e2e8f0',
-                    border: '1px solid rgba(255, 255, 255, 0.2)',
-                    borderRadius: '10px',
-                    padding: '7px 12px',
-                    fontSize: '13px',
-                    fontWeight: '600',
-                    whiteSpace: 'nowrap',
-                  }}
-                  onClick={() => Aether.host('studio.autoFrameShot')}>
-                  {frameAutoBusy ? 'Framing…' : 'Auto-frame ✦'}
-                </Button>
-                {frameAutoBusy && (
-                  <Button
-                    id="studio_frame_auto_cancel_btn"
-                    className="studio-btn"
-                    style={CHIP_BTN_BASE}
-                    onClick={() => Aether.host('studio.cancelAutoFrame')}>
-                    Cancel
-                  </Button>
-                )}
-                {!frameAutoBusy && frameHasUndo && (
-                  <Button
-                    id="studio_frame_undo_btn"
-                    className="studio-btn"
-                    disabled={photoBusy || photoRendering}
-                    style={CHIP_BTN_BASE}
-                    onClick={() => Aether.host('studio.undoFrame')}>
-                    Undo
-                  </Button>
-                )}
                 {!photoHasReal ? (
                   <Button
                     id="studio_photo_make_photoreal"
                     className="studio-btn"
-                    disabled={photoRendering || photoBusy || frameAutoBusy || !photo3dDataUrl}
+                    disabled={photoRendering || photoBusy || !photo3dDataUrl}
                     style={{
                       backgroundColor: photoRendering ? 'rgba(56, 189, 248, 0.4)' : '#38bdf8',
                       color: '#0b1120',

@@ -26,6 +26,7 @@ import {
   buildPhotorealScenePrompt,
   computeCenterCropRect,
   computePhotoStageSize,
+  computeViewfinderMatte,
   computeSolarPosition,
   dedupeSceneCues,
   formatCameraLensCue,
@@ -460,10 +461,19 @@ test('Photo Preview UX omits prompt-copy/context clutter and maintains Web, Andr
   // triggering AE1067 (`maxWidth: none`) on native.
   assert.doesNotMatch(photoOverlaySrc, /<Image\b[^>]*\bobjectFit=/);
   assert.match(photoOverlaySrc, /objectFit:\s*'cover'/);
-  assert.match(photoOverlaySrc, /id="studio_photo_orientation_toggle"/);
-  assert.match(photoOverlaySrc, /id="studio_photo_orient_landscape"/);
-  assert.match(photoOverlaySrc, /id="studio_photo_orient_portrait"/);
-  assert.match(photoOverlaySrc, /studio\.setPhotoOrientation/);
+  assert.match(photoOverlaySrc, /id="studio_photo_reframe_btn"/);
+  assert.match(indexSrc, /id="studio_viewfinder_matte"/);
+  assert.match(indexSrc, /id="studio_viewfinder_top"/);
+  assert.match(indexSrc, /id="studio_viewfinder_bar"/);
+  assert.match(indexSrc, /id="studio_viewfinder_exit_btn"/);
+  assert.match(indexSrc, /id="studio_photo_orientation_toggle"/);
+  assert.match(indexSrc, /id="studio_photo_orient_landscape"/);
+  assert.match(indexSrc, /id="studio_photo_orient_portrait"/);
+  assert.match(indexSrc, /studio\.setPhotoOrientation/);
+  assert.match(indexSrc, /studio\.enterPhotoMode/);
+  assert.match(indexSrc, /studio\.exitPhotoMode/);
+  assert.match(indexSrc, /studio\.reframePhoto/);
+  assert.match(indexSrc, /studio\.shootPhoto/);
 
   for (const [name, src] of [
     ['web.ts', webSrc],
@@ -474,6 +484,10 @@ test('Photo Preview UX omits prompt-copy/context clutter and maintains Web, Andr
     assert.match(src, /studio\.selectPhotoProvider/, `${name} must register studio.selectPhotoProvider`);
     assert.match(src, /studio\.openPhotoAiSettings/, `${name} must register studio.openPhotoAiSettings`);
     assert.match(src, /studio\.setPhotoOrientation/, `${name} must register studio.setPhotoOrientation`);
+    assert.match(src, /studio\.enterPhotoMode/, `${name} must register studio.enterPhotoMode`);
+    assert.match(src, /studio\.exitPhotoMode/, `${name} must register studio.exitPhotoMode`);
+    assert.match(src, /studio\.reframePhoto/, `${name} must register studio.reframePhoto`);
+    assert.match(src, /studio\.shootPhoto/, `${name} must register studio.shootPhoto`);
     assert.match(src, /studio\.dismissPhotoError/, `${name} must register studio.dismissPhotoError`);
     assert.match(src, /formatPhotorealError/, `${name} must implement formatPhotorealError`);
     assert.match(src, /photoError/, `${name} must populate and clear photoError`);
@@ -550,6 +564,20 @@ test('normalizePhotoOrientation, getPhotoCaptureDimensions, and computeCenterCro
   });
   assert.ok(mobP.width <= 366 && mobP.height <= 844 - 184);
   assert.ok(Math.abs(mobP.width / mobP.height - 3 / 4) < 0.02);
+
+  // Live viewfinder 4-edge matte dimensions on desktop (pillarbox) and portrait phone (letterbox)
+  assert.deepEqual(
+    computeViewfinderMatte({viewportWidth: 1280, viewportHeight: 800, orientation: 'landscape'}),
+    {orientation: 'landscape', frameW: 1067, frameH: 800, padX: 106, padY: 0, frameWPx: '1067px', frameHPx: '800px', padXPx: '106px', padYPx: '0px'},
+  );
+  assert.deepEqual(
+    computeViewfinderMatte({viewportWidth: 1280, viewportHeight: 800, orientation: 'portrait'}),
+    {orientation: 'portrait', frameW: 600, frameH: 800, padX: 340, padY: 0, frameWPx: '600px', frameHPx: '800px', padXPx: '340px', padYPx: '0px'},
+  );
+  assert.deepEqual(
+    computeViewfinderMatte({viewportWidth: 390, viewportHeight: 844, orientation: 'portrait'}),
+    {orientation: 'portrait', frameW: 390, frameH: 520, padX: 0, padY: 162, frameWPx: '390px', frameHPx: '520px', padXPx: '0px', padYPx: '162px'},
+  );
 });
 
 test('formatPhotorealError produces concise actionable hints and strips repeated wrapper prefixes', () => {

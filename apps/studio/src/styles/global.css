@@ -44,6 +44,26 @@
   z-index: 10;
 }
 
+.studio-viewfinder-matte {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9;
+}
+
+.studio-viewfinder-bar {
+  position: fixed;
+  background: rgba(4, 7, 13, 0.72);
+  pointer-events: none;
+}
+
+.studio-viewfinder-frame {
+  position: fixed;
+  border: 1px solid rgba(255, 255, 255, 0.36);
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
 .studio-interactive {
   pointer-events: auto;
 }

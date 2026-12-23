@@ -265,6 +265,7 @@ object AppHostFunctions {
   private val photoCaptureGen = AtomicInteger(0)
   private val photoRenderGen = AtomicInteger(0)
   private val pendingPhotoOrientation = AtomicReference<String>("landscape")
+  private val pendingPhotoAction = AtomicReference<String>("")
   @Volatile private var lastViewerMood = ""
   @Volatile private var loadedDemoId = ""
   @Volatile private var loadedDemoSource = ""
@@ -430,7 +431,7 @@ object AppHostFunctions {
         it.setState("backendModalContext", "")
         it.setState("photoError", "")
         updateBackendStatus(it)
-        if (readBool(it, "photoOpen", false)) {
+        if (readBool(it, "photoOpen", false) || readBool(it, "photoMode", false)) {
           if (readBool(it, "photoCanPhotoreal", false) || (wasAutoFrame && directReady)) {
             it.setState("backendModalOpen", "false")
           }
@@ -481,7 +482,7 @@ object AppHostFunctions {
         it.setState("photoProvider", provider)
         it.setState("photoError", "")
         updateBackendStatus(it)
-        if (readBool(it, "photoOpen", false)) {
+        if (readBool(it, "photoOpen", false) || readBool(it, "photoMode", false)) {
           if (readBool(it, "photoCanPhotoreal", false)) {
             it.setState("backendModalTab", "")
             it.setState("backendModalNotice", "")
@@ -714,7 +715,8 @@ object AppHostFunctions {
       }
       val canSelect =
         (readBool(store, "drawerOpen", false) && readStr(store, "activeTab", "edit") == "edit") ||
-          readBool(store, "frameOpen", false)
+          readBool(store, "frameOpen", false) ||
+          readBool(store, "photoMode", false)
       if (!canSelect) {
         applySelection(store, JSONArray())
         return@register null
@@ -1190,6 +1192,10 @@ object AppHostFunctions {
         s.setState("frameAutoError", "")
         s.setState("frameAutoStatus", "Step 1/4 · Inspecting scene…")
         s.setState("frameHasUndo", "true")
+        if (readBool(s, "photoMode", false)) {
+          s.setState("frameOpen", "false")
+          s.setState("sunOpen", "false")
+        }
         if (readBool(s, "photoOpen", false)) {
           syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
         }
@@ -1711,6 +1717,9 @@ object AppHostFunctions {
         s.setState("historyOpen", "false")
         s.setState("layersOpen", "false")
         s.setState("sunOpen", "false")
+        s.setState("frameOpen", "false")
+        s.setState("frameSaveOpen", "false")
+        s.setState("photoMode", "false")
         s.setState("photoOpen", "false")
         s.setState("navigation", "orbit")
         s.setState("activeBookmark", "")
@@ -1846,9 +1855,115 @@ object AppHostFunctions {
       null
     }
 
+    HostFunctionRegistry.register("studio.enterPhotoMode") { call ->
+      val store = call.stateStore ?: return@register null
+      if (!readBool(store, "hasModel", false)) {
+        showToast(store, "Open a model before opening Photo mode")
+        return@register null
+      }
+      val orient = resolvePhotoOrientation(store, null)
+      postState(store) { s ->
+        s.setState("photoMode", "true")
+        s.setState("photoOpen", "false")
+        s.setState("photoOrientation", orient)
+        s.setState("photoCanNativeShare", "true")
+        s.setState("layersOpen", "false")
+        s.setState("sunOpen", "false")
+        s.setState("frameOpen", "false")
+        s.setState("frameSaveOpen", "false")
+        s.setState("frameAutoError", "")
+        s.setState("photoError", "")
+        updateBackendStatus(s)
+        syncPhotoStageLayout(s, 0, 0)
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.reframePhoto") { call ->
+      val store = call.stateStore ?: return@register null
+      photoCaptureGen.incrementAndGet()
+      photoRenderGen.incrementAndGet()
+      pendingPhotoAction.set("")
+      postState(store) { s ->
+        s.setState("photoRendering", "false")
+        s.setState("photoBusy", "false")
+        s.setState("photoOpen", "false")
+        s.setState("photoError", "")
+        syncPhotoStageLayout(s, 0, 0)
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.exitPhotoMode") { call ->
+      val store = call.stateStore ?: return@register null
+      frameAutoGen.incrementAndGet()
+      photoCaptureGen.incrementAndGet()
+      photoRenderGen.incrementAndGet()
+      pendingPhotoAction.set("")
+      val keepSel = readBool(store, "drawerOpen", false) && readStr(store, "activeTab", "edit") == "edit"
+      if (!keepSel) applySelection(store, JSONArray())
+      postState(store) { s ->
+        s.setState("photoMode", "false")
+        s.setState("photoOpen", "false")
+        s.setState("photoBusy", "false")
+        s.setState("photoRendering", "false")
+        s.setState("photoError", "")
+        s.setState("frameOpen", "false")
+        s.setState("frameSaveOpen", "false")
+        s.setState("sunOpen", "false")
+        s.setState("frameAutoBusy", "false")
+        s.setState("frameAutoError", "")
+        s.setState("frameAutoStatus", "")
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.shootPhoto") { call ->
+      val store = call.stateStore ?: return@register null
+      if (!readBool(store, "hasModel", false)) {
+        showToast(store, "Open a model before capturing a photo")
+        return@register null
+      }
+      if (readBool(store, "photoBusy", false) ||
+        readBool(store, "photoRendering", false) ||
+        readBool(store, "frameAutoBusy", false)
+      ) {
+        return@register null
+      }
+      val action = (call.args["action"] ?: "photoreal").trim().lowercase(Locale.US)
+      if (action == "photoreal") {
+        val cap = resolvePhotoCapability(store)
+        if (!cap.canPhotoreal) {
+          if (readStr(store, "backendMode", "bridge").trim().lowercase(Locale.US) == "offline") {
+            showToast(store, "Switch out of Offline mode in AI settings to render photoreal")
+          }
+          postState(store) { s ->
+            s.setState("backendModalTab", "")
+            s.setState("backendModalNotice", "")
+            s.setState("backendModalContext", "")
+            s.setState("photoSettingsOpen", "true")
+            s.setState("backendModalOpen", "true")
+            updateBackendStatus(s)
+          }
+          return@register null
+        }
+      }
+      applySelection(store, JSONArray())
+      postState(store) { s ->
+        s.setState("frameOpen", "false")
+        s.setState("frameSaveOpen", "false")
+        s.setState("sunOpen", "false")
+        s.setState("frameAutoError", "")
+      }
+      pendingPhotoAction.set(action)
+      startPhotoCapture(store, null, openOverlay = (action == "photoreal"))
+      null
+    }
+
     HostFunctionRegistry.register("studio.capturePhoto") { call ->
       val store = call.stateStore ?: return@register null
-      startPhotoCapture(store, null)
+      pendingPhotoAction.set("")
+      startPhotoCapture(store, null, openOverlay = true)
       null
     }
 
@@ -1862,9 +1977,13 @@ object AppHostFunctions {
         return@register null
       }
       if (readBool(store, "photoOpen", false) && readBool(store, "hasModel", false)) {
-        startPhotoCapture(store, next)
+        pendingPhotoAction.set("")
+        startPhotoCapture(store, next, openOverlay = true)
       } else {
-        postState(store) { it.setState("photoOrientation", next) }
+        postState(store) { s ->
+          s.setState("photoOrientation", next)
+          syncPhotoStageLayout(s, 0, 0)
+        }
       }
       null
     }
@@ -1918,13 +2037,25 @@ object AppHostFunctions {
       val targetAspect = if (targetOrient == "portrait") 3.0 / 4.0 else 4.0 / 3.0
       val err = call.args["error"]?.trim().orEmpty()
       if (err.isNotEmpty()) {
-        postState(store) { it.setState("photoBusy", "false") }
+        pendingPhotoAction.set("")
+        postState(store) { s ->
+          s.setState("photoBusy", "false")
+          if (readBool(s, "photoMode", false) && readStr(s, "photo3dDataUrl", "").isEmpty()) {
+            s.setState("photoOpen", "false")
+          }
+        }
         showToast(store, "Photo capture failed: $err")
         return@register null
       }
       val filePath = call.args["filePath"]?.trim().orEmpty()
       if (filePath.isEmpty()) {
-        postState(store) { it.setState("photoBusy", "false") }
+        pendingPhotoAction.set("")
+        postState(store) { s ->
+          s.setState("photoBusy", "false")
+          if (readBool(s, "photoMode", false) && readStr(s, "photo3dDataUrl", "").isEmpty()) {
+            s.setState("photoOpen", "false")
+          }
+        }
         return@register null
       }
       val rawFov = call.args["fovDeg"]?.toDoubleOrNull()
@@ -1982,11 +2113,23 @@ object AppHostFunctions {
               s.setState("photoScenePrompt", scenePrompt)
               s.setState("photoCanNativeShare", "true")
               s.setState("photoBusy", "false")
+              val action = pendingPhotoAction.getAndSet("")
+              when (action) {
+                "photoreal" -> runPhotorealRender(s, scenePrompt, "")
+                "save" -> performSavePhoto(s, false, fullBytes)
+                "share" -> performSharePhoto(s, false, fullBytes)
+              }
             }
           }
           .onFailure { e ->
             if (gen != photoCaptureGen.get()) return@onFailure
-            postState(store) { it.setState("photoBusy", "false") }
+            pendingPhotoAction.set("")
+            postState(store) { s ->
+              s.setState("photoBusy", "false")
+              if (readBool(s, "photoMode", false) && readStr(s, "photo3dDataUrl", "").isEmpty()) {
+                s.setState("photoOpen", "false")
+              }
+            }
             showToast(store, "Photo capture failed: ${e.message ?: e}")
           }
       }
@@ -2009,15 +2152,7 @@ object AppHostFunctions {
         showToast(store, "No photo to save")
         return@register null
       }
-      val filename = formatPhotoFilename(readStr(store, "title", "scene"), if (useReal) "photoreal" else "3d")
-      io.execute {
-        runCatching {
-            val savedUri = savePngToGallery(filename, bytes)
-            if (savedUri == null) error("Could not save to Pictures")
-            showToast(store, "Saved $filename to Photos")
-          }
-          .onFailure { e -> showToast(store, "Save failed: ${e.message ?: e}") }
-      }
+      performSavePhoto(store, useReal, bytes)
       null
     }
 
@@ -2031,31 +2166,7 @@ object AppHostFunctions {
         showToast(store, "No photo to share")
         return@register null
       }
-      val filename = formatPhotoFilename(readStr(store, "title", "scene"), if (useReal) "photoreal" else "3d")
-      val title = readStr(store, "title", "Three-Live Studio")
-      io.execute {
-        runCatching {
-            val shareUri = resolveShareablePhotoUri(filename, bytes) ?: error("Could not prepare share URI")
-            mainHandler.post {
-              runCatching {
-                  val send =
-                    Intent(Intent.ACTION_SEND).apply {
-                      type = "image/png"
-                      putExtra(Intent.EXTRA_STREAM, shareUri)
-                      putExtra(Intent.EXTRA_SUBJECT, title)
-                      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                  val chooser =
-                    Intent.createChooser(send, "Share Photo").apply {
-                      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                  appContext.startActivity(chooser)
-                }
-                .onFailure { e -> showToast(store, "Share failed: ${e.message ?: e}") }
-            }
-          }
-          .onFailure { e -> showToast(store, "Share failed: ${e.message ?: e}") }
-      }
+      performSharePhoto(store, useReal, bytes)
       null
     }
 
@@ -2966,6 +3077,20 @@ object AppHostFunctions {
     val finalH = max(minStage, min(availH.toInt(), stageH.roundToInt()))
     store.setState("photoStageW", "${finalW}px")
     store.setState("photoStageH", "${finalH}px")
+    val orient = resolvePhotoOrientation(store, null)
+    val vfAspect = if (orient == "portrait") 3.0 / 4.0 else 4.0 / 3.0
+    var vfW = vw
+    var vfH = vh
+    if (vw / vh > vfAspect) vfW = max(1.0, min(vw, (vh * vfAspect).roundToInt().toDouble()))
+    else if (vw / vh < vfAspect) vfH = max(1.0, min(vh, (vw / vfAspect).roundToInt().toDouble()))
+    val vfWi = vfW.roundToInt()
+    val vfHi = vfH.roundToInt()
+    val vfX = max(0, (vw.roundToInt() - vfWi) / 2)
+    val vfY = max(0, (vh.roundToInt() - vfHi) / 2)
+    store.setState("vfPadX", "${vfX}px")
+    store.setState("vfPadY", "${vfY}px")
+    store.setState("vfFrameW", "${vfWi}px")
+    store.setState("vfFrameH", "${vfHi}px")
   }
 
   private fun resolvePhotoCapability(store: StateStore): PhotoCapability {
@@ -5079,7 +5204,47 @@ object AppHostFunctions {
     updateBackendStatus(store)
   }
 
-  private fun startPhotoCapture(store: StateStore, orientationOverride: String?) {
+  private fun performSavePhoto(store: StateStore, useReal: Boolean, bytes: ByteArray) {
+    val filename = formatPhotoFilename(readStr(store, "title", "scene"), if (useReal) "photoreal" else "3d")
+    io.execute {
+      runCatching {
+          val savedUri = savePngToGallery(filename, bytes)
+          if (savedUri == null) error("Could not save to Pictures")
+          showToast(store, "Saved $filename to Photos")
+        }
+        .onFailure { e -> showToast(store, "Save failed: ${e.message ?: e}") }
+    }
+  }
+
+  private fun performSharePhoto(store: StateStore, useReal: Boolean, bytes: ByteArray) {
+    val filename = formatPhotoFilename(readStr(store, "title", "scene"), if (useReal) "photoreal" else "3d")
+    val title = readStr(store, "title", "Three-Live Studio")
+    io.execute {
+      runCatching {
+          val shareUri = resolveShareablePhotoUri(filename, bytes) ?: error("Could not prepare share URI")
+          mainHandler.post {
+            runCatching {
+                val send =
+                  Intent(Intent.ACTION_SEND).apply {
+                    type = "image/png"
+                    putExtra(Intent.EXTRA_STREAM, shareUri)
+                    putExtra(Intent.EXTRA_SUBJECT, title)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                  }
+                val chooser =
+                  Intent.createChooser(send, "Share Photo").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                  }
+                appContext.startActivity(chooser)
+              }
+              .onFailure { e -> showToast(store, "Share failed: ${e.message ?: e}") }
+          }
+        }
+        .onFailure { e -> showToast(store, "Share failed: ${e.message ?: e}") }
+    }
+  }
+
+  private fun startPhotoCapture(store: StateStore, orientationOverride: String?, openOverlay: Boolean = true) {
     if (!readBool(store, "hasModel", false)) {
       showToast(store, "Open a model before capturing a photo")
       return
@@ -5095,7 +5260,7 @@ object AppHostFunctions {
     postState(store) { s ->
       updateBackendStatus(s)
       syncPhotoStageLayout(s, targetW, targetH)
-      s.setState("photoOpen", "true")
+      if (openOverlay) s.setState("photoOpen", "true")
       s.setState("photoBusy", "true")
       s.setState("photoRendering", "false")
       s.setState("photoError", "")
