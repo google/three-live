@@ -1260,7 +1260,10 @@ function syncPhotoStageLayout(photoWidthOverride, photoHeightOverride) {
     photoWidthOverride !== undefined ? Number(photoWidthOverride) : Number(read('photoWidth', 0));
   const ph =
     photoHeightOverride !== undefined ? Number(photoHeightOverride) : Number(read('photoHeight', 0));
-  const hasExtraRow = Boolean(read('photoRealDataUrl', '')) || Boolean(read('photoError', ''));
+  const hasExtraRow =
+    Boolean(read('photoRealDataUrl', '')) ||
+    Boolean(read('photoError', '')) ||
+    Boolean(read('frameAutoError', ''));
   const layout = computePhotoStageLayout(pw, ph, hasExtraRow);
   batch(() => {
     write('photoStageW', layout.widthPx);
@@ -1569,6 +1572,7 @@ function syncBookmarkState(sceneList, savedList) {
 const AUTO_FRAME_SYSTEM_PROMPT = [
   'You are an architectural photographer adjusting ONLY the virtual camera of a live 3D scene.',
   'Never ask to edit, add, remove, or move 3D geometry.',
+  "Compose for the attached screenshot's exact aspect ratio (4:3 landscape or 3:4 portrait).",
   'Apply these 6 framing rules:',
   '1. Vertical lines: keep walls vertical (orbit phi=90deg, walkthrough pitchDeg=0) unless framing an elevated exterior overview.',
   '2. Clear foreground: step around, widen, or slightly reposition so pendants, columns, doorframes, or trunks do not block the focal subject.',
@@ -1751,15 +1755,25 @@ function applyCameraRelayPayload(raw) {
   }
 }
 
-async function captureSilentViewportSnapshot(maxDimension) {
+async function captureSilentViewportSnapshot(maxDimension, orientation) {
   const tl = viewportElement();
   if (!tl) throw new Error('3D viewport is not ready');
   if (typeof requestAnimationFrame === 'function') {
     await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
   }
+  const cap = Number(maxDimension) || 768;
+  const blobOpts =
+    orientation === 'portrait' || orientation === 'landscape'
+      ? {
+          mimeType: 'image/png',
+          width: orientation === 'portrait' ? Math.round((cap * 3) / 4) : cap,
+          height: orientation === 'portrait' ? cap : Math.round((cap * 3) / 4),
+          maxDimension: cap,
+        }
+      : {mimeType: 'image/png', scale: 1, maxDimension: cap};
   let blob = null;
   if (typeof tl.toBlob === 'function') {
-    blob = await tl.toBlob({mimeType: 'image/png', scale: 1, maxDimension: maxDimension || 768});
+    blob = await tl.toBlob(blobOpts);
   } else {
     const canvas = tl.shadowRoot ? tl.shadowRoot.querySelector('canvas') : tl.querySelector('canvas');
     if (canvas && typeof canvas.toBlob === 'function') {
@@ -3680,11 +3694,11 @@ export default {
         write('photoError', '');
       });
       updateBackendStatus();
-      if (read('photoOpen', false) && read('photoCanPhotoreal', false)) {
+      if ((read('photoOpen', false) && read('photoCanPhotoreal', false)) || (wasAutoFrame && directReady)) {
         write('backendModalOpen', false);
-      } else if (wasAutoFrame && directReady) {
+      }
+      if (wasAutoFrame && directReady) {
         write('frameAutoError', '');
-        write('backendModalOpen', false);
       }
       if (read('photoOpen', false)) syncPhotoStageLayout();
       showToast(
@@ -4670,9 +4684,12 @@ export default {
           'frameAutoError',
           'Connect a Direct API key or bridge --frame-cmd in AI Settings to use Auto-frame.',
         );
+        if (read('photoOpen', false)) syncPhotoStageLayout();
         openAutoFrameBackendModal();
         return;
       }
+      const orient = resolvePhotoCaptureOrientation(undefined);
+      const aspectRatio = orient === 'portrait' ? '3:4' : '4:3';
       const gen = ++frameAutoGen;
       if (frameAutoAbort) {
         try {
@@ -4709,13 +4726,18 @@ export default {
         write('frameAutoStatus', 'Step 1/4 · Inspecting scene…');
         write('frameHasUndo', true);
       });
+      if (read('photoOpen', false)) syncPhotoStageLayout();
       const history = [];
       let sceneSummary = null;
+      let appliedAny = false;
+      let appliedOnLastStep = false;
+      let lastNote = '';
+      let hadError = false;
       try {
         for (let step = 1; step <= 4; step++) {
           if (gen !== frameAutoGen) return;
           write('frameAutoStatus', 'Step ' + step + '/4 · Capturing view…');
-          const snap = await captureSilentViewportSnapshot(768);
+          const snap = await captureSilentViewportSnapshot(768, orient);
           if (gen !== frameAutoGen) return;
           if (!sceneSummary) {
             sceneSummary = await fetchAutoFrameSceneSummary();
@@ -4745,6 +4767,8 @@ export default {
                 orbit: curOrbit,
                 target: curTarget,
                 fovDeg: snap.fovDeg,
+                orientation: orient,
+                aspectRatio,
                 activeBookmark: String(read('activeBookmark', '')),
                 selection: sels,
                 history,
@@ -4766,6 +4790,8 @@ export default {
                 orbit: curOrbit,
                 target: curTarget,
                 fovDeg: snap.fovDeg,
+                orientation: orient,
+                aspectRatio,
                 activeBookmark: String(read('activeBookmark', '')),
                 selection: sels,
                 previousCritiques: history.slice(-4),
@@ -4782,22 +4808,46 @@ export default {
           if (gen !== frameAutoGen) return;
           if (proposal.orbit || proposal.target || proposal.eyePosition || proposal.fovDeg !== undefined) {
             applyCameraRelayPayload({...proposal, jump: true});
+            appliedAny = true;
+            appliedOnLastStep = true;
+          } else {
+            appliedOnLastStep = false;
           }
           const note = proposal.critique || (proposal.done ? 'Framing complete' : 'Adjusted camera');
+          lastNote = note;
           history.push(note);
           write('frameAutoStatus', note);
           if (proposal.done) break;
           await new Promise((resolve) => setTimeout(resolve, 350));
+          appliedOnLastStep = false;
         }
       } catch (err) {
         if (gen !== frameAutoGen) return;
+        hadError = true;
         const msg = err && err.message ? err.message : String(err || 'Auto-frame failed');
         write('frameAutoError', msg.slice(0, 220));
         write('frameAutoStatus', '');
+        if (read('photoOpen', false)) syncPhotoStageLayout();
       } finally {
         if (gen === frameAutoGen) {
           frameAutoAbort = null;
           write('frameAutoBusy', false);
+          if (!appliedAny) {
+            frameUndoPose = null;
+            write('frameHasUndo', false);
+          }
+        }
+      }
+      if (gen === frameAutoGen && !hadError) {
+        if (appliedAny && read('photoOpen', false)) {
+          if (appliedOnLastStep) {
+            await new Promise((resolve) => setTimeout(resolve, 150));
+          }
+          if (gen === frameAutoGen && read('photoOpen', false)) {
+            await startPhotoCapture(orient);
+          }
+        } else if (!appliedAny) {
+          showToast(lastNote || 'Framing already looks balanced');
         }
       }
     },
@@ -4876,12 +4926,19 @@ export default {
         }
         emitCameraAction(act);
       }
+      if (read('photoOpen', false)) {
+        syncPhotoStageLayout();
+        setTimeout(() => {
+          if (read('photoOpen', false)) void startPhotoCapture(undefined);
+        }, 150);
+      }
     },
   },
 
   'studio.dismissFrameError': {
     run: () => {
       write('frameAutoError', '');
+      if (read('photoOpen', false)) syncPhotoStageLayout();
     },
   },
 

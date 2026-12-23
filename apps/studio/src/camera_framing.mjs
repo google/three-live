@@ -223,6 +223,7 @@ export function buildAutoFrameSystemPrompt() {
   return [
     'You are an architectural photographer adjusting ONLY the virtual camera of a live 3D scene.',
     'Never ask to edit, add, remove, or move 3D geometry.',
+    "Compose for the attached screenshot's exact aspect ratio (4:3 landscape or 3:4 portrait).",
     'Apply these 6 framing rules:',
     '1. Vertical lines: keep walls vertical (orbit phi=90deg, walkthrough pitchDeg=0) unless framing an elevated exterior overview.',
     '2. Clear foreground: step around, widen, or slightly reposition so pendants, columns, doorframes, or trunks do not block the focal subject.',
@@ -246,6 +247,8 @@ export function buildAutoFrameUserPrompt(ctx) {
     orbit: c.orbit || '',
     target: c.target || '',
     fovDeg: Number.isFinite(Number(c.fovDeg)) ? Number(c.fovDeg) : 30,
+    orientation: c.orientation === 'portrait' ? 'portrait' : 'landscape',
+    aspectRatio: c.aspectRatio || (c.orientation === 'portrait' ? '3:4' : '4:3'),
     activeBookmark: c.activeBookmark || '',
     selection: Array.isArray(c.selection) ? c.selection.slice(0, 8) : [],
     previousCritiques: Array.isArray(c.history) ? c.history.slice(-4) : [],
