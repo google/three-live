@@ -280,4 +280,40 @@ final class CameraBookmarksTests: XCTestCase {
     XCTAssertEqual(wtHostBridge.pose.yawDeg, 45.0, accuracy: 1e-5)
     XCTAssertEqual(wtHostBridge.pose.pitchDeg, -5.0, accuracy: 1e-5)
   }
+
+  func testNormalizedClampsOptionalFovDegAndLensShift() {
+    let bm = CameraBookmark.normalized(
+      name: "Hero",
+      position: SIMD3<Double>(1, 0, 2),
+      fovDeg: 180.0,
+      lensShift: -0.9
+    )
+    XCTAssertEqual(bm?.fovDeg ?? 0, 110.0, accuracy: 1e-9)
+    XCTAssertEqual(bm?.lensShift ?? 0, -0.35, accuracy: 1e-9)
+
+    let wt = WalkthroughController()
+    var shifts: [Double] = []
+    var fovs: [Double?] = []
+    wt.onLensShiftChanged = { shifts.append($0) }
+    wt.onWalkFovChanged = { fovs.append($0) }
+    let shifted = CameraBookmark.normalized(
+      name: "Shifted",
+      position: SIMD3<Double>(0, 0, 0),
+      fovDeg: 27.0,
+      lensShift: 0.18
+    )!
+    let neutral = CameraBookmark.normalized(
+      name: "Neutral",
+      position: SIMD3<Double>(2, 0, 0)
+    )!
+    wt.setBookmarks([shifted, neutral])
+    XCTAssertTrue(wt.goToBookmark(named: "Shifted", instant: true))
+    XCTAssertEqual(wt.walkFov, 27.0, accuracy: 1e-6)
+    XCTAssertEqual(wt.lensShift, 0.18, accuracy: 1e-6)
+    XCTAssertEqual(shifts.last ?? -1, 0.18, accuracy: 1e-6)
+    XCTAssertEqual((fovs.last ?? nil) ?? -1, 27.0, accuracy: 1e-6)
+    XCTAssertTrue(wt.goToBookmark(named: "Neutral", instant: true))
+    XCTAssertEqual(wt.lensShift, 0.0, accuracy: 1e-6)
+    XCTAssertEqual(shifts.last ?? -1, 0.0, accuracy: 1e-6)
+  }
 }

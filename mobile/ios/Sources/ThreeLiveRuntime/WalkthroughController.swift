@@ -424,8 +424,24 @@ public final class WalkthroughController {
       floorRing.active = false
     }
     hasInitializedPose = true
+    if let fov = bm.fovDeg, fov.isFinite, fov > 0 {
+      inheritsOrbitFov = false
+      let clamped = max(12.0, min(110.0, fov))
+      config.walkFov = clamped
+      if mode != .orbit { onWalkFovChanged?(clamped) }
+    }
+    let nextShift = max(-0.35, min(0.35, bm.lensShift ?? 0.0))
+    if abs(nextShift - lensShift) > 1e-6 || bm.lensShift != nil {
+      lensShift = nextShift
+      onLensShiftChanged?(nextShift)
+    }
     return true
   }
+
+  /// Invoked when a bookmark updates vertical lens shift in `[-0.35, 0.35]` (`0.0` when omitted).
+  public var onLensShiftChanged: ((Double) -> Void)?
+  /// Current bookmark-applied vertical architectural lens shift (`[-0.35, 0.35]`).
+  public private(set) var lensShift: Double = 0.0
 
   /// Invoked when `walkFov` changes while in `.walkthrough` or `.fly` mode (`nil` = inherit orbit FOV).
   public var onWalkFovChanged: ((Double?) -> Void)?
@@ -436,7 +452,7 @@ public final class WalkthroughController {
     get { config.walkFov }
     set {
       inheritsOrbitFov = false
-      let clamped = max(35.0, min(110.0, (newValue.isFinite && newValue > 0) ? newValue : 75.0))
+      let clamped = max(12.0, min(110.0, (newValue.isFinite && newValue > 0) ? newValue : 75.0))
       config.walkFov = clamped
       if mode != .orbit {
         onWalkFovChanged?(clamped)
@@ -765,7 +781,7 @@ public final class WalkthroughController {
         let numStr = (s.hasSuffix("deg") ? String(s.dropLast(3)) : s)
           .trimmingCharacters(in: .whitespacesAndNewlines)
         if let fn = Double(numStr), fn.isFinite, fn > 0 {
-          config.walkFov = max(35.0, min(110.0, fn))
+          config.walkFov = max(12.0, min(110.0, fn))
         } else {
           config.walkFov = 75.0
         }

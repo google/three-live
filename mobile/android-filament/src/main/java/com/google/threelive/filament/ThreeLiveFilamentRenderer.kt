@@ -396,9 +396,12 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     return sv
   }
 
+  private var cameraLensShift: Float = 0.0f
+
   /** Immediately clears the loaded scene and dynamic meshes so the viewport renders blank. */
   override fun clear() {
     if (disposed) return
+    cameraLensShift = 0.0f
     envBalancedMaterials.clear()
     lightBaselines.clear()
     baselineBloom = null
@@ -512,6 +515,12 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     engine.destroyColorGrading(prev)
     // The clear color is pre-inverted through the active curve; recompute it for the new mode.
     setClearColor(lastClearSrgb)
+  }
+
+  /** Sets vertical architectural lens shift (`[-0.35, 0.35]`). */
+  override fun setCameraLensShift(shiftY: Float) {
+    if (disposed) return
+    cameraLensShift = if (shiftY.isFinite()) shiftY.coerceIn(-0.35f, 0.35f) else 0.0f
   }
 
   /** Sets the host exposure multiplier (`<three-live exposure>`), layered with active mood exposure. */
@@ -1871,7 +1880,24 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     camera.lookAt(eye[0], eye[1], eye[2], target[0], target[1], target[2], 0.0, 1.0, 0.0)
     val aspect = if (viewportHeight > 0) viewportWidth.toDouble() / viewportHeight else 1.0
     val far = Math.max(orbit.boundsRadius * 20, 100.0)
-    camera.setProjection(orbit.effectiveFieldOfViewDeg(aspect), aspect, 0.05, far, Camera.Fov.VERTICAL)
+    val fovDeg = orbit.effectiveFieldOfViewDeg(aspect)
+    val near = 0.05
+    val shift = cameraLensShift.toDouble()
+    if (kotlin.math.abs(shift) > 1e-4) {
+      val halfH = near * kotlin.math.tan(Math.toRadians(fovDeg) * 0.5)
+      val halfW = halfH * aspect
+      camera.setProjection(
+        Camera.Projection.PERSPECTIVE,
+        -halfW,
+        halfW,
+        halfH * (-1.0 + 2.0 * shift),
+        halfH * (1.0 + 2.0 * shift),
+        near,
+        far,
+      )
+    } else {
+      camera.setProjection(fovDeg, aspect, near, far, Camera.Fov.VERTICAL)
+    }
     camera.getModelMatrix(cameraWorld)
     if (shadowMapsMode != "off") {
       val idx = sceneIndex

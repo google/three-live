@@ -54,6 +54,10 @@ class WalkthroughControllerTest {
 
     wt.walkFov = 80.0
     assertEquals(80.0, wt.walkFov, 1e-6)
+    wt.walkFov = 27.0
+    assertEquals(27.0, wt.walkFov, 1e-6)
+    wt.walkFov = 4.0
+    assertEquals(12.0, wt.walkFov, 1e-6)
     wt.walkFov = 200.0
     assertEquals(110.0, wt.walkFov, 1e-6)
 

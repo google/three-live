@@ -483,6 +483,28 @@
       }
     },
     {
+      "id": "attr:camera-lens-shift",
+      "category": "attribute",
+      "name": "<three-live camera-lens-shift>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "apps/studio/bridge/camera_framing.test.mjs",
+          "notes": "Vertical architectural lens shift in [-0.35, 0.35] via camera.setViewOffset (preserved across resize and beginCapture)."
+        },
+        "ios": {
+          "status": "supported",
+          "test": "apps/studio/bridge/camera_framing.test.mjs",
+          "notes": "Applied by @aether/three-live ThreeLiveView via reverse-Z ProjectiveTransformCameraComponent on iOS 18+ (+2*shiftY)."
+        },
+        "android": {
+          "status": "supported",
+          "test": "apps/studio/bridge/camera_framing.test.mjs",
+          "notes": "Applied by ThreeLiveFilamentRenderer.setCameraLensShift via asymmetric Camera.Projection.PERSPECTIVE frustum."
+        }
+      }
+    },
+    {
       "id": "attr:camera-fit-fill",
       "category": "attribute",
       "name": "<three-live camera-fit-fill>",

@@ -129,7 +129,7 @@ bundles and entry points.
 
 ### Complete `<three-live>` Attribute & Opt-In Plugin Index
 
-Extracted directly from `ThreeLiveElement.observedAttributes` (**93 core attributes**), plugin attribute observers (**49 plugin attributes**), and [`docs/parity.json`](parity.json).
+Extracted directly from `ThreeLiveElement.observedAttributes` (**94 core attributes**), plugin attribute observers (**49 plugin attributes**), and [`docs/parity.json`](parity.json).
 
 #### Opt-In Plugins & Sidecar Bundles
 
@@ -191,6 +191,7 @@ Cross-platform columns (`✓` / `—`) reflect [`docs/parity.json`](parity.json)
 | `min-camera-orbit` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
 | `max-camera-orbit` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
 | `field-of-view` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
+| `camera-lens-shift` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
 | `camera-fit-fill` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
 | `selected-meshes` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |
 | `ar` | `ThreeLiveElement` (core) | ✓ | ✓ | ✓ |

@@ -42,7 +42,7 @@ Key kit conventions (auto-synced from source):
 - `THREE.Interior.ShowerEnclosureGeometry` / `createShowerGroup` configure plumbing via `fixtures?: boolean | ShowerFixtureOptions` (`showerhead`, `handheld`, `valveStyle`, `bodyJets`; no standalone `ShowerFixtureGeometry`).
 - `THREE.Interior.LightFixtureGeometry` / `createLightFixtureGroup` and `BathAccessoryGeometry` (incl. `'floating-shelf'`) cover built-in lighting and bath hardware.
 
-## `<three-live>` Attributes & Opt-In Plugins (93 Core + 49 Plugin Attributes)
+## `<three-live>` Attributes & Opt-In Plugins (94 Core + 49 Plugin Attributes)
 
 - `three-live/studio` (`three-live-studio.min.js`)
 - `three-live/cad` (`three-live-cad.min.js`)

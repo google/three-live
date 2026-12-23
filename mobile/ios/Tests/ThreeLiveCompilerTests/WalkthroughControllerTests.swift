@@ -46,9 +46,13 @@ final class WalkthroughControllerTests: XCTestCase {
     XCTAssertEqual(wt.pose.yawDeg, 0.0, accuracy: 1e-6)
     XCTAssertEqual(wt.pose.pitchDeg, 85.0, accuracy: 1e-6)
 
-    // walkFov clamps to [35, 110].
+    // walkFov clamps to [12, 110].
     wt.walkFov = 80
     XCTAssertEqual(wt.walkFov, 80, accuracy: 1e-6)
+    wt.walkFov = 27
+    XCTAssertEqual(wt.walkFov, 27, accuracy: 1e-6)
+    wt.walkFov = 4
+    XCTAssertEqual(wt.walkFov, 12, accuracy: 1e-6)
     wt.walkFov = 200
     XCTAssertEqual(wt.walkFov, 110, accuracy: 1e-6)
 

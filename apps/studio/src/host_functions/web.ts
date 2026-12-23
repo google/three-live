@@ -464,6 +464,9 @@ function resetCameraToDefault() {
     write('fieldOfView', defFov);
     write('maxFieldOfView', '');
     write('viewerBookmarkName', '');
+    write('cameraLensShift', 0);
+    write('hiddenMeshList', []);
+    write('hiddenMeshesStr', '');
     write('frameLensMm', 0);
     write('frameIsLevel', false);
     write('cameraResetKey', Number(read('cameraResetKey', 0)) + 1);
@@ -701,6 +704,7 @@ function clearCameraAttrs(el) {
     'camera-orbit',
     'camera-target',
     'field-of-view',
+    'camera-lens-shift',
     'min-field-of-view',
     'max-field-of-view',
     'min-camera-orbit',
@@ -2198,6 +2202,9 @@ function openLocalScript(name, text, opts) {
     write('navigation', 'orbit');
     write('activeBookmark', '');
     write('viewerBookmarkName', '');
+    write('cameraLensShift', 0);
+    write('hiddenMeshList', []);
+    write('hiddenMeshesStr', '');
     write('explicitLayersFromBridge', false);
     applyLayerState([], [], '', '');
     write('hasChecks', false);
@@ -2380,6 +2387,9 @@ async function uploadOrOpenEntries(entries) {
       write('frameAutoStatus', '');
       write('frameAutoError', '');
       write('frameHasUndo', false);
+      write('cameraLensShift', 0);
+      write('hiddenMeshList', []);
+      write('hiddenMeshesStr', '');
       write('savedBookmarkCount', 0);
       loadedDemoSource = '';
       queuedReplayPatches = [];
@@ -3575,6 +3585,7 @@ export default {
   'studio.setBackendMode': {
     run: ({args}) => {
       const mode = String((args && args.mode) || 'bridge');
+      write('backendModalTab', '');
       write('backendMode', mode);
       savePref('backendMode', mode);
       if (mode === 'offline') {
@@ -4409,6 +4420,31 @@ export default {
     },
   },
 
+  'studio.onBookmarkChange': {
+    run: ({args}) => {
+      const name = String((args && args.name) || '');
+      const rawShift = args && args.lensShift;
+      const hasShift =
+        rawShift !== undefined &&
+        rawShift !== null &&
+        rawShift !== '' &&
+        typeof rawShift !== 'boolean' &&
+        Number.isFinite(Number(rawShift));
+      const sh = hasShift ? Math.max(-0.35, Math.min(0.35, Number(rawShift))) : null;
+      batch(() => {
+        write('activeBookmark', name);
+        if (sh !== null) write('cameraLensShift', sh);
+      });
+      if (sh !== null) {
+        const tl = viewportElement();
+        if (tl) {
+          if (Math.abs(sh) > 1e-4) tl.setAttribute('camera-lens-shift', sh.toFixed(4));
+          else tl.removeAttribute('camera-lens-shift');
+        }
+      }
+    },
+  },
+
   'studio.selectBookmark': {
     run: ({args}) => {
       const name = String((args && args.name) || '').trim();
@@ -4416,9 +4452,11 @@ export default {
       const match = savedBookmarks.find((b) => b && b.name.toLowerCase() === name.toLowerCase());
       const tl = viewportElement();
       if (!match) {
+        if (tl) tl.removeAttribute('camera-lens-shift');
         batch(() => {
           write('activeBookmark', name);
           write('viewerBookmarkName', name);
+          write('cameraLensShift', 0);
         });
         return;
       }
@@ -4442,6 +4480,15 @@ export default {
           else write('fieldOfView', match.fovDeg + 'deg');
         }
         if (match.eyeHeight) write('frameEyeHeight', match.eyeHeight);
+        const sh =
+          typeof match.lensShift === 'number' && Number.isFinite(match.lensShift)
+            ? Math.max(-0.35, Math.min(0.35, match.lensShift))
+            : 0;
+        write('cameraLensShift', sh);
+        if (tl) {
+          if (Math.abs(sh) > 1e-4) tl.setAttribute('camera-lens-shift', sh.toFixed(4));
+          else tl.removeAttribute('camera-lens-shift');
+        }
         if (match.orbit) write('frameIsLevel', frameIsLevelOrbit(match.orbit));
       });
       emitCameraAction({
@@ -4500,6 +4547,8 @@ export default {
           // Fall back to orbit/target if walkthrough pose unavailable.
         }
       }
+      const sh = Number(read('cameraLensShift', 0));
+      if (Number.isFinite(sh) && Math.abs(sh) > 1e-4) entry.lensShift = Math.max(-0.35, Math.min(0.35, sh));
 
       const existed = mergeBookmarkNameList(sceneBookmarkNames, savedBookmarks).some(
         (n) => n.toLowerCase() === name.toLowerCase(),
@@ -4559,7 +4608,7 @@ export default {
             'Connect a Direct API key or bridge --frame-cmd in AI Settings to use Auto-frame.',
           );
           write('photoSettingsOpen', false);
-          write('backendMode', 'direct');
+          write('backendModalTab', 'direct');
           write('backendModalOpen', true);
         });
         updateBackendStatus();
@@ -4586,6 +4635,7 @@ export default {
         maxFieldOfView: String(read('maxFieldOfView', '')),
         walkFov: Number(read('walkFov', 70)),
         eyeHeight: eh0,
+        cameraLensShift: Number(read('cameraLensShift', 0)),
         frameLensMm: Number(read('frameLensMm', 0)),
         frameIsLevel: Boolean(read('frameIsLevel', false)),
         activeBookmark: String(read('activeBookmark', '')),
@@ -4743,6 +4793,12 @@ export default {
         write('maxFieldOfView', prev.maxFieldOfView || '');
         write('walkFov', prev.walkFov || 70);
         write('frameEyeHeight', prev.eyeHeight || 1.65);
+        const prevShift = Number(prev.cameraLensShift) || 0;
+        write('cameraLensShift', prevShift);
+        if (tl) {
+          if (Math.abs(prevShift) > 1e-4) tl.setAttribute('camera-lens-shift', prevShift.toFixed(4));
+          else tl.removeAttribute('camera-lens-shift');
+        }
         write('frameLensMm', prev.frameLensMm || 0);
         write('frameIsLevel', Boolean(prev.frameIsLevel));
         write('activeBookmark', prev.activeBookmark || '');
@@ -4767,6 +4823,74 @@ export default {
   'studio.dismissFrameError': {
     run: () => {
       write('frameAutoError', '');
+    },
+  },
+
+  'studio.setLensShift': {
+    run: ({args}) => {
+      const raw = Number(args && args.shift);
+      const next = Number.isFinite(raw) ? Math.max(-0.35, Math.min(0.35, Number(raw.toFixed(3)))) : 0;
+      batch(() => {
+        write('viewerBookmarkName', '');
+        write('cameraLensShift', next);
+      });
+      const tl = viewportElement();
+      if (tl) {
+        tl.removeAttribute('data-bookmark-name');
+        if (Math.abs(next) > 1e-4) tl.setAttribute('camera-lens-shift', next.toFixed(4));
+        else tl.removeAttribute('camera-lens-shift');
+      }
+    },
+  },
+
+  'studio.toggleCutaway': {
+    run: () => {
+      const cur = String(read('cutawayMode', 'auto'));
+      const next = cur === 'off' ? 'auto' : 'off';
+      write('cutawayMode', next);
+      const tl = viewportElement();
+      if (tl) {
+        if (next === 'off') tl.setAttribute('cutaway', 'off');
+        else tl.removeAttribute('cutaway');
+      }
+    },
+  },
+
+  'studio.hideSelectedMeshes': {
+    run: () => {
+      const sels = Array.isArray(read('selections', [])) ? read('selections', []) : [];
+      if (sels.length === 0) return;
+      const cur = Array.isArray(read('hiddenMeshList', [])) ? read('hiddenMeshList', []).slice() : [];
+      const seen = new Set(cur);
+      let added = 0;
+      for (const s of sels) {
+        const name = String((s && s.mesh) || '').trim();
+        if (name && !seen.has(name)) {
+          seen.add(name);
+          cur.push(name);
+          added += 1;
+        }
+      }
+      if (added === 0) return;
+      const encoded = JSON.stringify(cur);
+      clearSelection();
+      batch(() => {
+        write('hiddenMeshList', cur);
+        write('hiddenMeshesStr', encoded);
+      });
+      showToast('Hid ' + added + (added === 1 ? ' mesh' : ' meshes'));
+    },
+  },
+
+  'studio.restoreHiddenMeshes': {
+    run: () => {
+      const cur = Array.isArray(read('hiddenMeshList', [])) ? read('hiddenMeshList', []) : [];
+      if (cur.length === 0) return;
+      batch(() => {
+        write('hiddenMeshList', []);
+        write('hiddenMeshesStr', '');
+      });
+      showToast('Restored hidden meshes');
     },
   },
 
@@ -4968,6 +5092,9 @@ export default {
       write('frameAutoStatus', '');
       write('frameAutoError', '');
       write('frameHasUndo', false);
+      write('cameraLensShift', 0);
+      write('hiddenMeshList', []);
+      write('hiddenMeshesStr', '');
       write('savedBookmarkCount', 0);
       loadedDemoSource = '';
       localPatchUndoDepth = 0;
@@ -5021,6 +5148,9 @@ export default {
         write('navigation', 'orbit');
         write('activeBookmark', '');
         write('viewerBookmarkName', '');
+        write('cameraLensShift', 0);
+        write('hiddenMeshList', []);
+        write('hiddenMeshesStr', '');
         write('hasSolar', false);
         write('hasWalkable', false);
         write('hasBookmarks', false);
@@ -5351,6 +5481,7 @@ export default {
       // Reuse the single AI Backend dialog on top of Photo Preview without
       // closing the captured photo or changing the Edit pane's `backendMode`.
       batch(() => {
+        write('backendModalTab', '');
         write('photoSettingsOpen', true);
         write('backendModalOpen', true);
       });
@@ -5360,11 +5491,11 @@ export default {
 
   'studio.openAutoFrameAiSettings': {
     run: () => {
-      // Open the single AI Backend dialog on Direct API (without persisting
-      // `backendMode` so an existing Bridge Edit preference stays intact).
+      // Open the single AI Backend dialog on the Direct API tab without changing
+      // live or persisted `backendMode` (so dismissing preserves Bridge/Offline).
       batch(() => {
         write('photoSettingsOpen', false);
-        write('backendMode', 'direct');
+        write('backendModalTab', 'direct');
         write('backendModalOpen', true);
       });
       updateBackendStatus();

@@ -119,6 +119,10 @@ export interface WalkthroughBookmark {
   pitch?: number;
   /** Optional 3D world point `[tx, ty, tz]` to look at when `yawDeg`/`pitchDeg` are omitted. */
   target?: [number, number, number];
+  /** Optional vertical field of view override in degrees (`[12, 110]`). */
+  fovDeg?: number;
+  /** Optional vertical architectural lens shift (`[-0.35, 0.35]`). */
+  lensShift?: number;
 }
 
 export type WalkthroughBookmarkInput = Omit<WalkthroughBookmark, 'position'> & {
@@ -393,6 +397,10 @@ function normalizeBookmark(
   if (rawTarget) bm.target = [rawTarget[0], rawTarget[1], rawTarget[2]];
   if (yawDeg !== undefined) bm.yawDeg = yawDeg;
   if (pitchDeg !== undefined) bm.pitchDeg = pitchDeg;
+  const rawFov = readBookmarkFiniteNum(raw.fovDeg);
+  if (rawFov !== undefined) bm.fovDeg = Math.max(12, Math.min(110, rawFov));
+  const rawShift = readBookmarkFiniteNum(raw.lensShift);
+  if (rawShift !== undefined) bm.lensShift = Math.max(-0.35, Math.min(0.35, rawShift));
   return bm;
 }
 
@@ -2324,7 +2332,7 @@ export class WalkthroughController {
     if (fov === null) {
       this.walkFov = null;
     } else if (typeof fov === 'number' && Number.isFinite(fov) && fov > 0) {
-      this.walkFov = Math.max(25, Math.min(MAX_WALK_FOV, fov));
+      this.walkFov = Math.max(12, Math.min(MAX_WALK_FOV, fov));
     } else {
       this.walkFov = DEFAULT_WALK_FOV;
     }
@@ -2715,6 +2723,11 @@ export class WalkthroughController {
       this.grounded = !this.flying;
     }
     if (fromOrbit) this.setNavigationMode('walkthrough');
+    if (bm.fovDeg !== undefined && Number.isFinite(bm.fovDeg)) {
+      this.walkFov = Math.max(12, Math.min(110, bm.fovDeg));
+      this.applyWalkFovToViewer(this.host.viewer);
+    }
+    this.host.viewer?.setCameraLensShift?.(bm.lensShift ?? 0);
     this.stopMotion();
     if (jump) {
       this.refreshStandingPlatform(this.host.viewer);
@@ -4240,7 +4253,7 @@ export class WalkthroughController {
         const fn = Number(rawFovAttr.replace(/deg$/i, ''));
         this.walkFov =
           Number.isFinite(fn) && fn > 0
-            ? Math.max(25, Math.min(MAX_WALK_FOV, fn))
+            ? Math.max(12, Math.min(MAX_WALK_FOV, fn))
             : DEFAULT_WALK_FOV;
       } else {
         this.walkFov = hasA('field-of-view') ? null : DEFAULT_WALK_FOV;

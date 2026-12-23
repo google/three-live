@@ -305,17 +305,23 @@ public struct CameraBookmark: Sendable, Equatable {
   public var position: SIMD3<Double>
   public var yawDeg: Double?
   public var pitchDeg: Double?
+  public var fovDeg: Double?
+  public var lensShift: Double?
 
   public init(
     name: String,
     position: SIMD3<Double>,
     yawDeg: Double? = nil,
-    pitchDeg: Double? = nil
+    pitchDeg: Double? = nil,
+    fovDeg: Double? = nil,
+    lensShift: Double? = nil
   ) {
     self.name = name
     self.position = position
     self.yawDeg = yawDeg
     self.pitchDeg = pitchDeg
+    self.fovDeg = fovDeg
+    self.lensShift = lensShift
   }
 
   /// Normalizes a bookmark from `position` (foot/floor height) or `eyePosition` (eye height),
@@ -327,7 +333,9 @@ public struct CameraBookmark: Sendable, Equatable {
     yawDeg: Double? = nil,
     pitchDeg: Double? = nil,
     target: SIMD3<Double>? = nil,
-    eyeHeight: Double = defaultEyeHeight
+    eyeHeight: Double = defaultEyeHeight,
+    fovDeg: Double? = nil,
+    lensShift: Double? = nil
   ) -> CameraBookmark? {
     let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return nil }
@@ -365,11 +373,15 @@ public struct CameraBookmark: Sendable, Equatable {
         }
       }
     }
+    let resolvedFov: Double? = (fovDeg != nil && fovDeg!.isFinite) ? max(12.0, min(110.0, fovDeg!)) : nil
+    let resolvedShift: Double? = (lensShift != nil && lensShift!.isFinite) ? max(-0.35, min(0.35, lensShift!)) : nil
     return CameraBookmark(
       name: trimmed,
       position: footPos,
       yawDeg: resolvedYaw,
-      pitchDeg: resolvedPitch
+      pitchDeg: resolvedPitch,
+      fovDeg: resolvedFov,
+      lensShift: resolvedShift
     )
   }
 
@@ -1449,7 +1461,9 @@ public final class XRLiveRuntimeSession {
           eyePosition: eyePos,
           yawDeg: rawYaw,
           pitchDeg: rawPitch,
-          target: target
+          target: target,
+          fovDeg: XRJSON.number(bmObj["fovDeg"]),
+          lensShift: XRJSON.number(bmObj["lensShift"])
         )
       else { return }
       let key = normalized.name.lowercased()

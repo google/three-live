@@ -362,18 +362,28 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
     hosts['studio.resetCamera'].run({args: {}});
     assert.equal(state.get('viewerBookmarkName'), '');
 
-    // 7. openAutoFrameAiSettings switches modal to direct, collapses photoSettingsOpen,
-    //    and leaves persisted backendMode untouched.
+    // 7. openAutoFrameAiSettings switches modal tab to direct via backendModalTab,
+    //    collapses photoSettingsOpen, and leaves live & persisted backendMode untouched.
     state.set('backendMode', 'bridge');
+    state.set('backendModalTab', '');
     state.set('photoSettingsOpen', true);
     state.set('backendModalOpen', false);
     storage.clear();
     hosts['studio.openAutoFrameAiSettings'].run({args: {}});
-    assert.equal(state.get('backendMode'), 'direct');
+    assert.equal(state.get('backendMode'), 'bridge');
+    assert.equal(state.get('backendModalTab'), 'direct');
     assert.equal(state.get('photoSettingsOpen'), false);
     assert.equal(state.get('backendModalOpen'), true);
     assert.equal(storage.has('studio.backendMode'), false);
     assert.equal(storage.has('backendMode'), false);
+    // Explicitly picking a mode clears the temporary modal tab override.
+    hosts['studio.setBackendMode'].run({args: {mode: 'direct'}});
+    assert.equal(state.get('backendModalTab'), '');
+    assert.equal(state.get('backendMode'), 'direct');
+    // Embedded bookmark onBookmarkChange syncs cameraLensShift slider state.
+    hosts['studio.onBookmarkChange'].run({args: {name: 'Hero', lensShift: 0.18}});
+    assert.equal(state.get('activeBookmark'), 'Hero');
+    assert.equal(state.get('cameraLensShift'), 0.18);
 
     // 8. Switching from walkthrough to an orbit saved bookmark exits walkthrough
     //    BEFORE emitting data-camera-action (so deactivateWalkthrough does not clobber pose).
@@ -617,5 +627,81 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
     bridge.server.closeAllConnections?.();
     await new Promise((resolve) => bridge.server.close(resolve));
     fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});
+
+test('Phase C lens shift, cutaway, hiddenMeshes & bookmark fovDeg/lensShift parity', () => {
+  const repoRoot = path.resolve(studioDir, '../..');
+  const indexSrc = fs.readFileSync(path.join(studioDir, 'src/index.tsx'), 'utf8');
+  assert.match(indexSrc, /aria-label="Vertical lens shift"/);
+  assert.match(indexSrc, /id="studio_frame_cutaway_btn"/);
+  assert.match(indexSrc, /id="studio_frame_hide_sel_btn"/);
+  assert.match(indexSrc, /id="studio_frame_restore_hidden_btn"/);
+  assert.match(indexSrc, /cameraLensShift=\{cameraLensShift\}/);
+  assert.match(indexSrc, /cutaway=\{cutawayMode\}/);
+  assert.match(indexSrc, /hiddenMeshes=\{hiddenMeshesStr\}/);
+
+  for (const rel of [
+    'src/host_functions/web.ts',
+    'src/host_functions/android.kt',
+    'src/host_functions/ios.swift',
+  ]) {
+    const src = fs.readFileSync(path.join(studioDir, rel), 'utf8');
+    for (const h of [
+      'studio.setLensShift',
+      'studio.toggleCutaway',
+      'studio.hideSelectedMeshes',
+      'studio.restoreHiddenMeshes',
+    ]) {
+      assert.ok(src.includes(h), `${rel} missing ${h}`);
+    }
+  }
+
+  const webView = fs.readFileSync(path.join(repoRoot, 'three-live/src/three-js-view.ts'), 'utf8');
+  assert.ok(webView.includes('setCameraLensShift'));
+  assert.ok(webView.includes('setViewOffset'));
+  const webWalk = fs.readFileSync(path.join(repoRoot, 'three-live/src/plugins/walkthrough.ts'), 'utf8');
+  assert.ok(webWalk.includes('this.walkFov = Math.max(12, Math.min(110, bm.fovDeg))'));
+  assert.ok(webWalk.includes('setCameraLensShift?.(bm.lensShift ?? 0)'));
+  const ktWalk = fs.readFileSync(
+    path.join(repoRoot, 'mobile/android-runtime/src/main/java/com/google/threelive/WalkthroughController.kt'),
+    'utf8',
+  );
+  assert.ok(ktWalk.includes('onLensShiftChanged'));
+  assert.ok(ktWalk.includes('val clamped = fov.coerceIn(12.0, 110.0)'));
+  const swiftWalk = fs.readFileSync(
+    path.join(repoRoot, 'mobile/ios/Sources/ThreeLiveRuntime/WalkthroughController.swift'),
+    'utf8',
+  );
+  assert.ok(swiftWalk.includes('onLensShiftChanged'));
+  assert.ok(swiftWalk.includes('let clamped = max(12.0, min(110.0, fov))'));
+
+  // Studio selectBookmark must reset cameraLensShift to 0 when a bookmark omits lensShift,
+  // and setLensShift must clear viewerBookmarkName across all 3 platforms.
+  const webHost = fs.readFileSync(path.join(studioDir, 'src/host_functions/web.ts'), 'utf8');
+  assert.match(webHost, /if \(!match\)[\s\S]{0,200}write\('cameraLensShift', 0\)/);
+  assert.match(webHost, /'studio\.setLensShift'[\s\S]{0,260}write\('viewerBookmarkName', ''\)/);
+  const ktHost = fs.readFileSync(path.join(studioDir, 'src/host_functions/android.kt'), 'utf8');
+  assert.match(ktHost, /if \(match == null\)[\s\S]{0,160}s\.setState\("cameraLensShift", "0"\)/);
+  assert.match(ktHost, /"studio\.setLensShift"[\s\S]{0,360}s\.setState\("viewerBookmarkName", ""\)/);
+  const swHost = fs.readFileSync(path.join(studioDir, 'src/host_functions/ios.swift'), 'utf8');
+  assert.match(swHost, /guard let mj = matchJson[\s\S]{0,180}setState\(key: "cameraLensShift", value: "0"\)/);
+  assert.match(swHost, /"studio\.setLensShift"[\s\S]{0,360}setState\(key: "viewerBookmarkName", value: ""\)/);
+  const webEl = fs.readFileSync(path.join(repoRoot, 'three-live/src/three-live-element.ts'), 'utf8');
+  assert.ok(webEl.includes('camera-lens-shift'));
+  const filament = fs.readFileSync(
+    path.join(repoRoot, 'mobile/android-filament/src/main/java/com/google/threelive/filament/ThreeLiveFilamentRenderer.kt'),
+    'utf8',
+  );
+  assert.ok(filament.includes('override fun setCameraLensShift'));
+  assert.ok(filament.includes('Camera.Projection.PERSPECTIVE'));
+  for (const rel of [
+    'three-live/src/plugins/walkthrough.ts',
+    'mobile/android-runtime/src/main/java/com/google/threelive/XRLiveRuntimeSession.kt',
+    'mobile/ios/Sources/ThreeLiveRuntime/XRLiveRuntimeSession.swift',
+  ]) {
+    const src = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+    assert.ok(src.includes('fovDeg'), `${rel} missing fovDeg`);
+    assert.ok(src.includes('lensShift'), `${rel} missing lensShift`);
   }
 });

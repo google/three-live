@@ -364,8 +364,28 @@ constructor(
       floorRing.active = false
     }
     hasInitializedPose = true
+    bm.fovDeg?.let { fov ->
+      if (fov.isFinite() && fov > 0.0) {
+        inheritsOrbitFov = false
+        val clamped = fov.coerceIn(12.0, 110.0)
+        config.walkFov = clamped
+        if (mode != WalkthroughNavigationMode.ORBIT) onWalkFovChanged?.invoke(clamped)
+      }
+    }
+    val nextShift = (bm.lensShift ?: 0.0).coerceIn(-0.35, 0.35)
+    if (kotlin.math.abs(nextShift - lensShift) > 1e-6 || bm.lensShift != null) {
+      lensShift = nextShift
+      onLensShiftChanged?.invoke(nextShift)
+    }
     return true
   }
+
+  /** Invoked when a bookmark updates vertical lens shift in `[-0.35, 0.35]` (`0.0` when omitted). */
+  var onLensShiftChanged: ((Double) -> Unit)? = null
+
+  /** Current bookmark-applied vertical architectural lens shift (`[-0.35, 0.35]`). */
+  var lensShift: Double = 0.0
+    private set
 
   /** Invoked when [walkFov] changes while in WALKTHROUGH or FLY mode (`null` = inherit orbit FOV). */
   var onWalkFovChanged: ((Double?) -> Unit)? = null
@@ -378,7 +398,7 @@ constructor(
     get() = config.walkFov
     set(value) {
       inheritsOrbitFov = false
-      val clamped = max(35.0, min(110.0, if (value.isFinite() && value > 0.0) value else 75.0))
+      val clamped = max(12.0, min(110.0, if (value.isFinite() && value > 0.0) value else 75.0))
       config.walkFov = clamped
       if (mode != WalkthroughNavigationMode.ORBIT) {
         onWalkFovChanged?.invoke(clamped)
@@ -627,7 +647,7 @@ constructor(
         val numStr = (if (s.endsWith("deg")) s.dropLast(3) else s).trim()
         val fn = numStr.toDoubleOrNull()
         config.walkFov =
-          if (fn != null && fn.isFinite() && fn > 0.0) max(35.0, min(110.0, fn)) else 75.0
+          if (fn != null && fn.isFinite() && fn > 0.0) max(12.0, min(110.0, fn)) else 75.0
       } else {
         inheritsOrbitFov = false
         config.walkFov = 75.0

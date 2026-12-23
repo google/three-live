@@ -1058,7 +1058,7 @@ const $mvRenderer = Symbol('renderer');
 
 export class ThreeLiveElement extends BaseElement {
   static readonly observedAttributes =
-    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt interaction-prompt interaction-prompt-style bounds camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-fit-fill selected-meshes ar ar-modes ar-scale ar-placement ar-usdz-max-texture-size exposure exposure-min exposure-max exposure-speed max-dpr texture-anisotropy shadow-intensity shadow-softness tone-mapping time-of-day mood sun-azimuth daylight-lamps daylight-controls sky sky-clouds ibl-neutrality solar-latitude solar-longitude solar-date solar-tz north-yaw fog bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size max-local-shadow-lights max-active-local-lights quality section-plane section-gizmo section-cap section-cap-color cutaway min-field-of-view max-field-of-view pan-sensitivity zoom-sensitivity with-credentials interaction-prompt-threshold a11y animation-crossfade-duration generate-schema orientation scale skybox-height'.split(
+    'src ios-src script-src sandbox capabilities allow-client-scripts poster reveal loading touch-action alt interaction-prompt interaction-prompt-style bounds camera-controls disable-zoom disable-pan disable-tap orbit-sensitivity interpolation-decay camera-orbit camera-target camera-projection min-camera-orbit max-camera-orbit field-of-view camera-lens-shift camera-fit-fill selected-meshes ar ar-modes ar-scale ar-placement ar-usdz-max-texture-size exposure exposure-min exposure-max exposure-speed max-dpr texture-anisotropy shadow-intensity shadow-softness tone-mapping time-of-day mood sun-azimuth daylight-lamps daylight-controls sky sky-clouds ibl-neutrality solar-latitude solar-longitude solar-date solar-tz north-yaw fog bloom bloom-threshold bloom-radius outline outline-selected outline-color environment-image skybox-image autoplay animation-name variant-name auto-rotate auto-rotate-delay rotation-per-second renderer shadow-maps shadow-map-size max-local-shadow-lights max-active-local-lights quality section-plane section-gizmo section-cap section-cap-color cutaway min-field-of-view max-field-of-view pan-sensitivity zoom-sensitivity with-credentials interaction-prompt-threshold a11y animation-crossfade-duration generate-schema orientation scale skybox-height'.split(
       ' ',
     );
 
@@ -2112,6 +2112,11 @@ export class ThreeLiveElement extends BaseElement {
       case 'ios-src':
         this.syncSchema();
         break;
+
+      case 'camera-lens-shift': {
+        if (v) v.setCameraLensShift?.(Number(newVal) || 0);
+        break;
+      }
 
       case 'camera-fit-fill': {
         if (v) v.setCameraFitFill(this.parseCameraFitFill(newVal));
@@ -5487,6 +5492,9 @@ export class ThreeLiveElement extends BaseElement {
     vExt.setInterpolationDecay?.(this.interpolationDecay);
     this.viewer.setTouchAction?.(this.touchAction);
     this.viewer.cutawayEnabled = this.cutawayEnabled;
+    if (this.hasAttribute('camera-lens-shift')) {
+      this.viewer.setCameraLensShift?.(Number(this.getAttr('camera-lens-shift')) || 0);
+    }
     if (this.cameraProjection === 'orthographic') {
       this.viewer.setCameraProjection?.('orthographic');
     }
