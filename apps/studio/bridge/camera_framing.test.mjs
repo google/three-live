@@ -461,6 +461,37 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
     assert.equal(toBlobCalls.length, 2);
     assert.equal(toBlobCalls[1].width, 1440);
     assert.equal(toBlobCalls[1].height, 1920);
+
+    // 11. Auto-frame captures at the active photo aspect (576x768 for 3:4, 768x576 for 4:3)
+    //     and saving a Direct Anthropic key from Auto-frame context closes the modal even while photoOpen.
+    state.set('photoOpen', true);
+    state.set('photoOrientation', 'portrait');
+    state.set('directProvider', 'anthropic');
+    state.set('directApiKey', 'sk-ant-test');
+    state.set('directModel', 'claude-sonnet-4-20250514');
+    state.set('backendModalOpen', true);
+    state.set('backendModalContext', 'auto-frame');
+    state.set('frameAutoError', 'missing key');
+    hosts['studio.saveDirectSettings'].run({args: {}});
+    assert.equal(state.get('backendModalOpen'), false);
+    assert.equal(state.get('frameAutoError'), '');
+    assert.equal(state.get('photoOpen'), true);
+
+    toBlobCalls.length = 0;
+    await hosts['studio.autoFrameShot'].run({args: {}});
+    assert.equal(toBlobCalls.length, 1);
+    assert.equal(toBlobCalls[0].width, 576);
+    assert.equal(toBlobCalls[0].height, 768);
+    // Step failed (mock toBlob returns null) without moving camera -> frameHasUndo cleared.
+    assert.equal(state.get('frameHasUndo'), false);
+    assert.equal(state.get('frameAutoBusy'), false);
+
+    state.set('photoOrientation', 'landscape');
+    toBlobCalls.length = 0;
+    await hosts['studio.autoFrameShot'].run({args: {}});
+    assert.equal(toBlobCalls.length, 1);
+    assert.equal(toBlobCalls[0].width, 768);
+    assert.equal(toBlobCalls[0].height, 576);
   } finally {
     for (const id of activeTimers) realClearTimeout(id);
     globalThis.setTimeout = realSetTimeout;
@@ -477,6 +508,7 @@ test('Auto-frame prompt/parser clamps bounds and enforces strict JSON', () => {
   const sys = buildAutoFrameSystemPrompt();
   assert.match(sys, /ONLY the virtual camera/i);
   assert.match(sys, /6 framing rules/i);
+  assert.match(sys, /4:3 landscape or 3:4 portrait/i);
 
   const parsed = parseAutoFrameResponse(
     '```json\n{"done":false,"navigation":"orbit","orbit":"32.5deg 220deg -5m","target":"1m 2m 3m","fovDeg":140,"critique":"  Step   back  "}\n```',
@@ -522,6 +554,16 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
   assert.match(indexSrc, /id="studio_frame_auto_error"/);
   assert.doesNotMatch(indexSrc, /studio_frame_auto_prompt|studio_frame_prompt_input/);
   assert.match(indexSrc, /id="studio_frame_error_settings_btn"[\s\S]{0,200}studio\.openAutoFrameAiSettings/);
+  // Auto-frame lives exclusively inside Photo Preview (not inside #studio_frame_popover).
+  const framePopStart = indexSrc.indexOf('id="studio_frame_popover"');
+  const photoStart = indexSrc.indexOf('id="studio_photo_overlay"');
+  assert.ok(framePopStart > 0 && photoStart > framePopStart);
+  const framePopoverSrc = indexSrc.slice(framePopStart, photoStart);
+  const photoOverlaySrc = indexSrc.slice(photoStart);
+  assert.doesNotMatch(framePopoverSrc, /studio_frame_auto_btn|studio\.autoFrameShot/);
+  assert.match(photoOverlaySrc, /id="studio_frame_auto_btn"[\s\S]{0,900}studio\.autoFrameShot/);
+  assert.match(photoOverlaySrc, /id="studio_frame_auto_status"/);
+  assert.match(photoOverlaySrc, /id="studio_frame_auto_error"/);
   assert.match(indexSrc, /id="studio_backend_modal_notice"/);
   assert.match(indexSrc, /id="studio_backend_modal_done"/);
   assert.match(indexSrc, /id="studio_backend_modal_x"/);
@@ -550,6 +592,7 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
       'backendModalContext',
       'bridgeSetupOpen',
       'photoOrientation',
+      'aspectRatio',
       '/project/frame',
       '/project/scene-summary',
       'capture_request',

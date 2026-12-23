@@ -226,7 +226,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private var frameAutoTask: Task<Void, Never>?
   private var frameUndoPoseJson: String?
   private var lastWalkPoseJson: String?
-  private var pendingSilentCaptures: [Int: CheckedContinuation<String, Error>] = [:]
+  private var pendingSilentCaptures: [Int: (CheckedContinuation<String, Error>, Double?)] = [:]
   private var savedBookmarks: [[String: Any]] = []
   private var sceneBookmarkNames: [String] = []
   private var demoCatalog: [DemoScene] = []
@@ -444,8 +444,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "photoError", value: "")
         updateBackendStatus(s)
         if readBool(s, "photoOpen", false) {
-          if readBool(s, "photoCanPhotoreal", false) {
+          if readBool(s, "photoCanPhotoreal", false) || (wasAutoFrame && directReady) {
             s.setState(key: "backendModalOpen", value: "false")
+          }
+          if wasAutoFrame && directReady {
+            s.setState(key: "frameAutoError", value: "")
           }
           syncPhotoStageLayoutOnMain(s, photoWidth: readInt(s, "photoWidth", 0), photoHeight: readInt(s, "photoHeight", 0))
         } else if wasAutoFrame && directReady {
@@ -1217,6 +1220,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
       if !useBridge && !useDirect {
         postState(box) { [self] s in
           s.setState(key: "frameAutoError", value: "Connect a Direct API key or bridge --frame-cmd in AI Settings to use Auto-frame.")
+          if readBool(s, "photoOpen", false) {
+            syncPhotoStageLayoutOnMain(s, photoWidth: readInt(s, "photoWidth", 0), photoHeight: readInt(s, "photoHeight", 0))
+          }
           openAutoFrameBackendModal(s)
         }
         return nil
@@ -1254,20 +1260,32 @@ private final class StudioHostRuntime: @unchecked Sendable {
         return (frameAutoGen, prev)
       }
       prevTask?.cancel()
-      postState(box) { s in
+      postState(box) { [self] s in
         s.setState(key: "frameAutoBusy", value: "true")
         s.setState(key: "frameAutoError", value: "")
         s.setState(key: "frameAutoStatus", value: "Step 1/4 · Inspecting scene…")
         s.setState(key: "frameHasUndo", value: "true")
+        if readBool(s, "photoOpen", false) {
+          syncPhotoStageLayoutOnMain(s, photoWidth: readInt(s, "photoWidth", 0), photoHeight: readInt(s, "photoHeight", 0))
+        }
       }
       let task = Task { [self] in
+        let rawOrient = readStr(box.store, "photoOrientation", "")
+        let vp = await MainActor.run { currentViewportPointsOnMain() }
+        let orient = normalizePhotoOrientation(rawOrient, viewportWidth: vp.width, viewportHeight: vp.height)
+        let aspectRatio = orient == "portrait" ? "3:4" : "4:3"
+        let targetAspect = orient == "portrait" ? (3.0 / 4.0) : (4.0 / 3.0)
         var history: [String] = []
         var summaryJson: String?
+        var appliedAny = false
+        var appliedOnLastStep = false
+        var lastNote = ""
+        var hadError = false
         do {
           for step in 1...4 {
             if Task.isCancelled || lock.withLock({ frameAutoGen != gen }) { return }
             postState(box) { s in s.setState(key: "frameAutoStatus", value: "Step \(step)/4 · Capturing view…") }
-            let snapJson = try await captureSilentSnapshot(box, maxDimension: 768)
+            let snapJson = try await captureSilentSnapshot(box, maxDimension: 768, targetAspect: targetAspect)
             guard let snap = parseJsonObject(snapJson) else { throw StudioError("Invalid capture payload") }
             if Task.isCancelled || lock.withLock({ frameAutoGen != gen }) { return }
             if step == 1 && (nav0 == "walkthrough" || nav0 == "fly"),
@@ -1308,6 +1326,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
                 "orbit": curOrbit,
                 "target": curTarget,
                 "fovDeg": fov,
+                "orientation": orient,
+                "aspectRatio": aspectRatio,
                 "activeBookmark": readStr(box.store, "activeBookmark", ""),
                 "selection": Array(sels),
                 "history": history,
@@ -1329,6 +1349,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
                 "orbit": curOrbit,
                 "target": curTarget,
                 "fovDeg": fov,
+                "orientation": orient,
+                "aspectRatio": aspectRatio,
                 "activeBookmark": readStr(box.store, "activeBookmark", ""),
                 "selection": Array(sels),
                 "previousCritiques": Array(history.suffix(4)),
@@ -1344,25 +1366,51 @@ private final class StudioHostRuntime: @unchecked Sendable {
               var copy = proposal
               copy["jump"] = true
               applyCameraRelay(box, rawJson: stringifyJson(copy))
+              appliedAny = true
+              appliedOnLastStep = true
+            } else {
+              appliedOnLastStep = false
             }
             let rawCrit = (proposal["critique"] as? String) ?? ""
             let note = rawCrit.isEmpty ? (done ? "Framing complete" : "Adjusted camera") : rawCrit
+            lastNote = note
             history.append(note)
             postState(box) { s in s.setState(key: "frameAutoStatus", value: note) }
             if done { break }
             try await Task.sleep(nanoseconds: 350_000_000)
+            appliedOnLastStep = false
           }
         } catch {
           if Task.isCancelled || lock.withLock({ frameAutoGen != gen }) { return }
+          hadError = true
           let msg = String(error.localizedDescription.prefix(220))
-          postState(box) { s in
+          postState(box) { [self] s in
             s.setState(key: "frameAutoError", value: msg)
             s.setState(key: "frameAutoStatus", value: "")
+            if readBool(s, "photoOpen", false) {
+              syncPhotoStageLayoutOnMain(s, photoWidth: readInt(s, "photoWidth", 0), photoHeight: readInt(s, "photoHeight", 0))
+            }
           }
         }
         if lock.withLock({ frameAutoGen == gen }) {
-          lock.withLock { frameAutoTask = nil }
-          postState(box) { s in s.setState(key: "frameAutoBusy", value: "false") }
+          lock.withLock {
+            frameAutoTask = nil
+            if !appliedAny { frameUndoPoseJson = nil }
+          }
+          await postStateAsync(box) { s in
+            s.setState(key: "frameAutoBusy", value: "false")
+            if !appliedAny { s.setState(key: "frameHasUndo", value: "false") }
+          }
+          if !hadError {
+            if appliedAny && readBool(box.store, "photoOpen", false) {
+              if appliedOnLastStep { try? await Task.sleep(nanoseconds: 150_000_000) }
+              if !Task.isCancelled && lock.withLock({ frameAutoGen == gen }) && readBool(box.store, "photoOpen", false) {
+                startPhotoCapture(box, orientationOverride: orient)
+              }
+            } else if !appliedAny {
+              showToast(box, lastNote.isEmpty ? "Framing already looks balanced" : lastNote)
+            }
+          }
         }
       }
       lock.withLock { if frameAutoGen == gen { frameAutoTask = task } }
@@ -1393,7 +1441,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
         return j
       }
       guard let pj = prevJson else { return nil }
-      postState(StoreBox(rawStore)) { [self] s in
+      let box = StoreBox(rawStore)
+      postState(box) { [self] s in
         guard let prev = parseJsonObject(pj) else { return }
         s.setState(key: "viewerBookmarkName", value: "")
         let rawNav = (prev["navigation"] as? String) ?? ""
@@ -1429,13 +1478,27 @@ private final class StudioHostRuntime: @unchecked Sendable {
           }
           emitCameraAction(s, act)
         }
+        if readBool(s, "photoOpen", false) {
+          syncPhotoStageLayoutOnMain(s, photoWidth: readInt(s, "photoWidth", 0), photoHeight: readInt(s, "photoHeight", 0))
+          Task { [self] in
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            if readBool(box.store, "photoOpen", false) {
+              startPhotoCapture(box, orientationOverride: nil)
+            }
+          }
+        }
       }
       return nil
     }
 
     reg.register("studio.dismissFrameError") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
-      postState(StoreBox(rawStore)) { s in s.setState(key: "frameAutoError", value: "") }
+      postState(StoreBox(rawStore)) { [self] s in
+        s.setState(key: "frameAutoError", value: "")
+        if readBool(s, "photoOpen", false) {
+          syncPhotoStageLayoutOnMain(s, photoWidth: readInt(s, "photoWidth", 0), photoHeight: readInt(s, "photoHeight", 0))
+        }
+      }
       return nil
     }
 
@@ -1961,8 +2024,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
       let rev = Int(Double(call.args["revision"] ?? "") ?? -1)
-      let silentCont = lock.withLock { pendingSilentCaptures.removeValue(forKey: rev) }
-      if let cont = silentCont {
+      let silentEntry = lock.withLock { pendingSilentCaptures.removeValue(forKey: rev) }
+      if let (cont, silentAspect) = silentEntry {
         let err = (call.args["error"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let fp = (call.args["filePath"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let rawFov = Double(call.args["fovDeg"] ?? "") ?? 30.0
@@ -1975,7 +2038,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
             if !err.isEmpty { throw StudioError(err) }
             guard !fp.isEmpty else { throw StudioError("Empty capture path") }
             let rawData = try Data(contentsOf: URL(fileURLWithPath: fp))
-            let (w, h, scaledPng, _) = try processCapturedImage(rawData, previewMaxEdge: 768, uploadMaxEdge: 768)
+            let effectiveData =
+              (silentAspect.flatMap { $0 > 0 ? cropPngToAspect(rawData, targetAspect: $0) : nil }) ?? rawData
+            let (w, h, scaledPng, _) = try processCapturedImage(effectiveData, previewMaxEdge: 768, uploadMaxEdge: 768)
             var payload: [String: Any] = [
               "imageBase64": scaledPng.base64EncodedString(),
               "mimeType": "image/png",
@@ -2639,6 +2704,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private let autoFrameSystemPrompt = [
     "You are an architectural photographer adjusting ONLY the virtual camera of a live 3D scene.",
     "Never ask to edit, add, remove, or move 3D geometry.",
+    "Compose for the attached screenshot's exact aspect ratio (4:3 landscape or 3:4 portrait).",
     "Apply these 6 framing rules:",
     "1. Vertical lines: keep walls vertical (orbit phi=90deg, walkthrough pitchDeg=0) unless framing an elevated exterior overview.",
     "2. Clear foreground: step around, widen, or slightly reposition so pendants, columns, doorframes, or trunks do not block the focal subject.",
@@ -2756,17 +2822,21 @@ private final class StudioHostRuntime: @unchecked Sendable {
     }
   }
 
-  private func captureSilentSnapshot(_ box: StoreBox, maxDimension: Int) async throws -> String {
+  private func captureSilentSnapshot(
+    _ box: StoreBox,
+    maxDimension: Int,
+    targetAspect: Double? = nil
+  ) async throws -> String {
     let rev = nextPhotoCaptureRev(box.store)
     return try await withCheckedThrowingContinuation { cont in
-      lock.withLock { pendingSilentCaptures[rev] = cont }
+      lock.withLock { pendingSilentCaptures[rev] = (cont, targetAspect) }
       postState(box) { s in
         s.setState(key: "photoCaptureOptions", value: "{\"scale\":1,\"maxDimension\":\(maxDimension),\"mimeType\":\"image/png\"}")
         s.setState(key: "photoCaptureRevision", value: String(rev))
       }
       Task { [self] in
         try? await Task.sleep(nanoseconds: 12_000_000_000)
-        if let expired = lock.withLock({ pendingSilentCaptures.removeValue(forKey: rev) }) {
+        if let (expired, _) = lock.withLock({ pendingSilentCaptures.removeValue(forKey: rev) }) {
           expired.resume(throwing: StudioError("Timed out capturing viewport frame"))
         }
       }
@@ -3210,7 +3280,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
     let ph = photoHeight > 0 ? Double(photoHeight) : vh
     let aspect = max(0.25, min(4.0, pw / ph))
     let hasExtraRow =
-      !readStr(store, "photoRealDataUrl", "").isEmpty || !readStr(store, "photoError", "").isEmpty
+      !readStr(store, "photoRealDataUrl", "").isEmpty ||
+      !readStr(store, "photoError", "").isEmpty ||
+      !readStr(store, "frameAutoError", "").isEmpty
     let chromeH = compact ? (hasExtraRow ? 184.0 : 124.0) : (hasExtraRow ? 188.0 : 128.0)
     let availW = compact ? max(120.0, floor(vw - 24.0)) : max(360.0, floor(min(vw * 0.92, 1280.0) - 44.0))
     let availH = compact ? max(80.0, floor(vh - chromeH)) : max(240.0, floor(vh * 0.92 - chromeH))

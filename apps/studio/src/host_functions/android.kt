@@ -254,7 +254,7 @@ object AppHostFunctions {
   private val frameUndoPose = AtomicReference<JSONObject?>(null)
   private val lastWalkPose = AtomicReference<JSONObject?>(null)
   private val silentCaptureLock = Any()
-  private val pendingSilentCaptures = mutableMapOf<Int, Pair<CountDownLatch, AtomicReference<Result<JSONObject>>>>()
+  private val pendingSilentCaptures = mutableMapOf<Int, Triple<CountDownLatch, AtomicReference<Result<JSONObject>>, Double?>>()
   private val savedBookmarksLock = Any()
   private var savedBookmarks: List<JSONObject> = emptyList()
   private var sceneBookmarkNames: List<String> = emptyList()
@@ -431,8 +431,11 @@ object AppHostFunctions {
         it.setState("photoError", "")
         updateBackendStatus(it)
         if (readBool(it, "photoOpen", false)) {
-          if (readBool(it, "photoCanPhotoreal", false)) {
+          if (readBool(it, "photoCanPhotoreal", false) || (wasAutoFrame && directReady)) {
             it.setState("backendModalOpen", "false")
+          }
+          if (wasAutoFrame && directReady) {
+            it.setState("frameAutoError", "")
           }
           syncPhotoStageLayout(it, readInt(it, "photoWidth", 0), readInt(it, "photoHeight", 0))
         } else if (wasAutoFrame && directReady) {
@@ -1149,10 +1152,16 @@ object AppHostFunctions {
       if (!useBridge && !useDirect) {
         postState(store) { s ->
           s.setState("frameAutoError", "Connect a Direct API key or bridge --frame-cmd in AI Settings to use Auto-frame.")
+          if (readBool(s, "photoOpen", false)) {
+            syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
+          }
           openAutoFrameBackendModal(s)
         }
         return@register null
       }
+      val orient = resolvePhotoOrientation(store, null)
+      val aspectRatio = if (orient == "portrait") "3:4" else "4:3"
+      val targetAspect = if (orient == "portrait") 3.0 / 4.0 else 4.0 / 3.0
       val gen = frameAutoGen.incrementAndGet()
       val nav0 = readStr(store, "navigation", "orbit")
       val undo = JSONObject()
@@ -1181,15 +1190,22 @@ object AppHostFunctions {
         s.setState("frameAutoError", "")
         s.setState("frameAutoStatus", "Step 1/4 · Inspecting scene…")
         s.setState("frameHasUndo", "true")
+        if (readBool(s, "photoOpen", false)) {
+          syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
+        }
       }
       io.execute {
         val history = mutableListOf<String>()
         var sceneSummary: JSONObject? = null
+        var appliedAny = false
+        var appliedOnLastStep = false
+        var lastNote = ""
+        var hadError = false
         try {
           for (step in 1..4) {
             if (gen != frameAutoGen.get()) return@execute
             postState(store) { it.setState("frameAutoStatus", "Step $step/4 · Capturing view…") }
-            val snap = captureSilentSnapshotBlocking(store, 768)
+            val snap = captureSilentSnapshotBlocking(store, 768, targetAspect)
             if (gen != frameAutoGen.get()) return@execute
             if (step == 1 && (nav0 == "walkthrough" || nav0 == "fly")) {
               snap.optJSONObject("walkPose")?.let { wp ->
@@ -1229,6 +1245,8 @@ object AppHostFunctions {
                   .put("orbit", curOrbit)
                   .put("target", curTarget)
                   .put("fovDeg", snap.optDouble("fovDeg", 30.0))
+                  .put("orientation", orient)
+                  .put("aspectRatio", aspectRatio)
                   .put("activeBookmark", readStr(store, "activeBookmark", ""))
                   .put("selection", sels)
                   .put("history", JSONArray(history))
@@ -1252,6 +1270,8 @@ object AppHostFunctions {
                   .put("orbit", curOrbit)
                   .put("target", curTarget)
                   .put("fovDeg", snap.optDouble("fovDeg", 30.0))
+                  .put("orientation", orient)
+                  .put("aspectRatio", aspectRatio)
                   .put("activeBookmark", readStr(store, "activeBookmark", ""))
                   .put("selection", sels)
                   .put("previousCritiques", JSONArray(history.takeLast(4)))
@@ -1264,23 +1284,47 @@ object AppHostFunctions {
             if (proposal.has("orbit") || proposal.has("target") || proposal.has("eyePosition") || proposal.has("fovDeg")) {
               val copy = JSONObject(proposal.toString()).put("jump", true)
               applyCameraRelay(store, copy)
+              appliedAny = true
+              appliedOnLastStep = true
+            } else {
+              appliedOnLastStep = false
             }
             val note = proposal.optString("critique", "").ifEmpty { if (done) "Framing complete" else "Adjusted camera" }
+            lastNote = note
             history.add(note)
             postState(store) { it.setState("frameAutoStatus", note) }
             if (done) break
             Thread.sleep(350L)
+            appliedOnLastStep = false
           }
         } catch (err: Exception) {
           if (gen != frameAutoGen.get()) return@execute
+          hadError = true
           val msg = (err.message ?: err.toString()).take(220)
           postState(store) { s ->
             s.setState("frameAutoError", msg)
             s.setState("frameAutoStatus", "")
+            if (readBool(s, "photoOpen", false)) {
+              syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
+            }
           }
         } finally {
           if (gen == frameAutoGen.get()) {
-            postState(store) { it.setState("frameAutoBusy", "false") }
+            if (!appliedAny) frameUndoPose.set(null)
+            postState(store) { s ->
+              s.setState("frameAutoBusy", "false")
+              if (!appliedAny) s.setState("frameHasUndo", "false")
+            }
+          }
+        }
+        if (gen == frameAutoGen.get() && !hadError) {
+          if (appliedAny && readBool(store, "photoOpen", false)) {
+            if (appliedOnLastStep) Thread.sleep(150L)
+            if (gen == frameAutoGen.get() && readBool(store, "photoOpen", false)) {
+              startPhotoCapture(store, orient)
+            }
+          } else if (!appliedAny) {
+            showToast(store, lastNote.ifEmpty { "Framing already looks balanced" })
           }
         }
       }
@@ -1336,13 +1380,25 @@ object AppHostFunctions {
           }
           emitCameraAction(s, act)
         }
+        if (readBool(s, "photoOpen", false)) {
+          syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
+          io.execute {
+            runCatching { Thread.sleep(150L) }
+            if (readBool(store, "photoOpen", false)) startPhotoCapture(store, null)
+          }
+        }
       }
       null
     }
 
     HostFunctionRegistry.register("studio.dismissFrameError") { call ->
       val store = call.stateStore ?: return@register null
-      postState(store) { it.setState("frameAutoError", "") }
+      postState(store) { s ->
+        s.setState("frameAutoError", "")
+        if (readBool(s, "photoOpen", false)) {
+          syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
+        }
+      }
       null
     }
 
@@ -1818,7 +1874,7 @@ object AppHostFunctions {
       val rev = call.args["revision"]?.toDoubleOrNull()?.toInt() ?: -1
       val silentWaiter = synchronized(silentCaptureLock) { pendingSilentCaptures.remove(rev) }
       if (silentWaiter != null) {
-        val (latch, slot) = silentWaiter
+        val (latch, slot, silentAspect) = silentWaiter
         val err = call.args["error"]?.trim().orEmpty()
         val fp = call.args["filePath"]?.trim().orEmpty()
         val rawFov = call.args["fovDeg"]?.toDoubleOrNull() ?: 30.0
@@ -1832,7 +1888,13 @@ object AppHostFunctions {
             if (err.isNotEmpty()) error(err)
             if (fp.isEmpty()) error("Empty capture path")
             val rawBytes = File(fp).readBytes()
-            val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: error("Decode failed")
+            val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: error("Decode failed")
+            val bmp =
+              if (silentAspect != null && silentAspect > 0.0) {
+                cropBitmapToAspect(decoded, rawBytes, silentAspect).first
+              } else {
+                decoded
+              }
             val w = bmp.width
             val h = bmp.height
             val png = encodeScaledPng(bmp, 768)
@@ -2356,6 +2418,7 @@ object AppHostFunctions {
     listOf(
         "You are an architectural photographer adjusting ONLY the virtual camera of a live 3D scene.",
         "Never ask to edit, add, remove, or move 3D geometry.",
+        "Compose for the attached screenshot's exact aspect ratio (4:3 landscape or 3:4 portrait).",
         "Apply these 6 framing rules:",
         "1. Vertical lines: keep walls vertical (orbit phi=90deg, walkthrough pitchDeg=0) unless framing an elevated exterior overview.",
         "2. Clear foreground: step around, widen, or slightly reposition so pendants, columns, doorframes, or trunks do not block the focal subject.",
@@ -2472,11 +2535,15 @@ object AppHostFunctions {
     }
   }
 
-  private fun captureSilentSnapshotBlocking(store: StateStore, maxDimension: Int): JSONObject {
+  private fun captureSilentSnapshotBlocking(
+    store: StateStore,
+    maxDimension: Int,
+    targetAspect: Double? = null,
+  ): JSONObject {
     val rev = nextPhotoCaptureRev(store)
     val latch = CountDownLatch(1)
     val slot = AtomicReference<Result<JSONObject>>(Result.failure(IllegalStateException("Capture timed out")))
-    synchronized(silentCaptureLock) { pendingSilentCaptures[rev] = Pair(latch, slot) }
+    synchronized(silentCaptureLock) { pendingSilentCaptures[rev] = Triple(latch, slot, targetAspect) }
     postState(store) { s ->
       s.setState("photoCaptureOptions", "{\"scale\":1,\"maxDimension\":$maxDimension,\"mimeType\":\"image/png\"}")
       s.setState("photoCaptureRevision", rev.toString())
@@ -2882,7 +2949,9 @@ object AppHostFunctions {
     val ph = if (photoHeight > 0) photoHeight.toDouble() else vh
     val aspect = max(0.25, min(4.0, pw / ph))
     val hasExtraRow =
-      readStr(store, "photoRealDataUrl", "").isNotEmpty() || readStr(store, "photoError", "").isNotEmpty()
+      readStr(store, "photoRealDataUrl", "").isNotEmpty() ||
+        readStr(store, "photoError", "").isNotEmpty() ||
+        readStr(store, "frameAutoError", "").isNotEmpty()
     val chromeH = if (compact) (if (hasExtraRow) 184.0 else 124.0) else (if (hasExtraRow) 188.0 else 128.0)
     val availW = if (compact) max(120.0, floor(vw - 24.0)) else max(360.0, floor(min(vw * 0.92, 1280.0) - 44.0))
     val availH = if (compact) max(80.0, floor(vh - chromeH)) else max(240.0, floor(vh * 0.92 - chromeH))

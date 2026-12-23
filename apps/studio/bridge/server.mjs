@@ -2501,6 +2501,13 @@ export function createBridgeServer(rawOptions = {}) {
           orbit: parsed.orbit || '',
           target: parsed.target || '',
           fovDeg: parsed.fovDeg,
+          orientation: parsed.orientation === 'portrait' ? 'portrait' : 'landscape',
+          aspectRatio:
+            typeof parsed.aspectRatio === 'string' && parsed.aspectRatio.trim()
+              ? parsed.aspectRatio.trim().slice(0, 16)
+              : parsed.orientation === 'portrait'
+                ? '3:4'
+                : '4:3',
           activeBookmark: parsed.activeBookmark || '',
           selection: Array.isArray(parsed.selection) ? parsed.selection : [],
           history: Array.isArray(parsed.history) ? parsed.history : [],
