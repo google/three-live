@@ -1055,6 +1055,51 @@ console.log('=== Running Hosted Compiler Bundle & AI Protocol Tests ===');
         lazyOk,
         'Lazy kit registrar loads on demand, supports cross-kit reads, caches, freezes, and locks off globalThis',
       );
+
+      // ThreeEngine.generateUSDZ rejects user-script calls, strips options.limits, and enforces maxHeapBytes.
+      const genRealm = vm.createContext({
+        __three_live_host__: {version: 1, now: () => 1},
+      });
+      vm.runInContext(bundleSource, genRealm);
+      vm.runInContext('ThreeEngine.installSandboxHardening();', genRealm);
+      const genUsdzRes: {
+        userErr: string;
+        userBlocked: boolean;
+        hostStrippedObj: boolean;
+        hostStrippedFn: boolean;
+        hostHeapBlocked: boolean;
+      } = vm.runInContext(
+        `(() => {
+          const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+          const bigImgGlb = {
+            gltf: { asset: { version: '2.0' }, images: Array.from({ length: 20 }, () => ({ uri: tinyPng })) },
+            bin: new ArrayBuffer(0),
+          };
+          const high = { maxMeshes: 999, maxTextures: 999, maxVertices: 999999, maxIndices: 999999 };
+          let userErr = '';
+          try {
+            ThreeEngine.compileToGLB('ThreeEngine.generateUSDZ({ gltf: { asset: { version: "2.0" } }, bin: new ArrayBuffer(0) }, { limits: { maxTextures: 999, maxMeshes: 999, maxVertices: 999999, maxIndices: 999999 } });');
+          } catch (e) {
+            userErr = String(e);
+          }
+          const userBlocked = /ThreeEngine\\.generateUSDZ/.test(userErr) && /SecurityError|user script/i.test(userErr);
+          let hostStrippedObj = false;
+          try { ThreeEngine.generateUSDZ(bigImgGlb, { limits: high }); } catch (e) { hostStrippedObj = /MAX_TEXTURES/.test(String(e)); }
+          let hostStrippedFn = false;
+          try { ThreeEngine.generateUSDZ(bigImgGlb, Object.assign(() => {}, { limits: high })); } catch (e) { hostStrippedFn = /MAX_TEXTURES/.test(String(e)); }
+          let hostHeapBlocked = false;
+          try { ThreeEngine.generateUSDZ({ gltf: { asset: { version: '2.0' } }, bin: new ArrayBuffer(17 * 1024 * 1024) }); } catch (e) { hostHeapBlocked = /SECURITY_3D_MAX_HEAP_BYTES/.test(String(e)); }
+          return { userErr, userBlocked, hostStrippedObj, hostStrippedFn, hostHeapBlocked };
+        })()`,
+        genRealm,
+      );
+      assert(
+        genUsdzRes.userBlocked &&
+          genUsdzRes.hostStrippedObj &&
+          genUsdzRes.hostStrippedFn &&
+          genUsdzRes.hostHeapBlocked,
+        `ThreeEngine.generateUSDZ blocks user scripts, strips options.limits, and enforces maxHeapBytes (${JSON.stringify(genUsdzRes)})`,
+      );
     }
   }
 }

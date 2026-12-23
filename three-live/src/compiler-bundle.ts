@@ -58,13 +58,14 @@ import THREE, {
   clearAuthorWarnings,
   type CompilerExtensionInstaller,
   PerspectiveCamera,
-  glbToUSDZ as rawGlbToUSDZ,
   registerCompilerExtension as rawRegisterCompilerExtension,
   Scene,
 } from './three-author';
 import {
   type ConvertAnimOptions,
   type USDZOptions,
+  generateUSDZ as rawGenerateUSDZ,
+  glbToUSDZ as rawGlbToUSDZ,
   sceneToCanvas3D,
   sceneToGLB,
   sceneToUSDZ,
@@ -964,24 +965,47 @@ export function compileToUSDZ(
   }
 }
 
+const stripUsdzLimits = (options?: USDZOptions): USDZOptions | undefined =>
+  options != null ? {...options, limits: undefined} : options;
+
+function assertGlbHeapLimit(len: number): void {
+  if (len > securityLimits.maxHeapBytes) {
+    throw new Error(
+      `GLB input size (${len} bytes) exceeds SECURITY_3D_MAX_HEAP_BYTES (${securityLimits.maxHeapBytes})`,
+    );
+  }
+}
+
 /** Transcodes a binary `.glb` buffer into an Apple 64-byte aligned `.usdz` `Uint8Array`. */
 export function compileGlbToUSDZ(
   glbBytes: Uint8Array | ArrayBuffer,
   options?: USDZOptions,
 ): Uint8Array {
   assertNotInUserScript('ThreeEngine.glbToUSDZ');
-  const len = glbBytes.byteLength;
-  if (len > securityLimits.maxHeapBytes) {
-    throw new Error(
-      `GLB input size (${len} bytes) exceeds SECURITY_3D_MAX_HEAP_BYTES (${securityLimits.maxHeapBytes})`,
-    );
-  }
+  assertGlbHeapLimit(glbBytes.byteLength);
   const u8 =
     glbBytes instanceof Uint8Array ? glbBytes : new Uint8Array(glbBytes);
-  return rawGlbToUSDZ(
-    u8,
-    options != null ? {...options, limits: undefined} : options,
-  );
+  return rawGlbToUSDZ(u8, stripUsdzLimits(options));
+}
+
+/** Generates an Apple 64-byte aligned `.usdz` `Uint8Array` from a Scene or GLB. */
+export function compileGenerateUSDZ(
+  source: Parameters<typeof rawGenerateUSDZ>[0],
+  options?: USDZOptions,
+): Uint8Array {
+  assertNotInUserScript('ThreeEngine.generateUSDZ');
+  const safeOpts = stripUsdzLimits(options);
+  if (source && typeof (source as {toUSDZ?: unknown}).toUSDZ === 'function') {
+    return (source as {toUSDZ: (o?: USDZOptions) => Uint8Array}).toUSDZ(safeOpts);
+  }
+  const len =
+    source instanceof ArrayBuffer || ArrayBuffer.isView(source)
+      ? source.byteLength
+      : source && typeof source === 'object' && 'bin' in source && source.bin
+        ? (source.bin as ArrayBuffer | ArrayBufferView).byteLength
+        : 0;
+  assertGlbHeapLimit(len);
+  return rawGenerateUSDZ(source, safeOpts);
 }
 
 function runHostedSceneEval(
@@ -2124,6 +2148,6 @@ if (g['__three_live_reserve_boa_keywords__']) {
   g['__three_live_reserve_boa_keywords__'] = [typeof of, typeof async];
 }
 
-export {compileGlbToUSDZ as glbToUSDZ};
+export {compileGenerateUSDZ as generateUSDZ, compileGlbToUSDZ as glbToUSDZ};
 // tslint:disable-next-line:no-default-export
 export default THREE;
