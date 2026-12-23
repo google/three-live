@@ -1420,11 +1420,16 @@ export class Model {
 
   /** @internal */
   // tslint:disable-next-line:no-any
-  async exportToGltf(baseGltf: any, baseBin: Uint8Array | undefined, maxTex = Infinity): Promise<{gltf: any; bin: Uint8Array}> {
+  async exportToGltf(baseGltf: any, baseBin: Uint8Array | ArrayBuffer | ArrayBufferView | undefined, maxTex = Infinity): Promise<{gltf: any; bin: Uint8Array}> {
     // tslint:disable-next-line:no-any
     const gltf: any = JSON.parse(JSON.stringify(baseGltf ?? {}));
-    const initBinLen = baseBin?.byteLength ?? 0;
-    const parts: Uint8Array[] = initBinLen ? [baseBin!] : [];
+    const baseBytes = baseBin
+      ? ArrayBuffer.isView(baseBin)
+        ? new Uint8Array(baseBin.buffer, baseBin.byteOffset, baseBin.byteLength)
+        : new Uint8Array(baseBin)
+      : undefined;
+    const initBinLen = baseBytes?.byteLength ?? 0;
+    const parts: Uint8Array[] = initBinLen ? [baseBytes!] : [];
     let binLen = initBinLen;
     const newTexIdx = new Map<THREE.Texture, number>();
     const patchedSamplers = new Set<number>();

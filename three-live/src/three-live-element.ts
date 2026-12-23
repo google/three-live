@@ -116,6 +116,7 @@ import {
   packGLBDataToArrayBuffer,
   registerDecoder,
   toGLBData,
+  UNBOUNDED_HOST_SCENE_LIMITS,
   type CameraDetail,
   type DecoderType,
   type GLBData,
@@ -3364,6 +3365,7 @@ export class ThreeLiveElement extends BaseElement {
     const blob = createUsdz(merged, {
       includeAnchoringProperties: this.arPlacement !== 'wall',
       ...(cap !== undefined ? {maxTextureSize: cap} : {}),
+      limits: this.currentModelLimits ?? UNBOUNDED_HOST_SCENE_LIMITS,
     });
     return URL.createObjectURL(blob!);
   }

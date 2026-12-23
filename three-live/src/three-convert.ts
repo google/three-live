@@ -65,6 +65,7 @@ import type {
 import {
   extractKhrLights,
   type GLBData,
+  type HostSceneLimits,
   type LightGpu,
   type LightShadowGpu,
   toGLBData,
@@ -9390,6 +9391,7 @@ export function extractMeshesFromScene(
 export function extractMeshesFromGLB(
   glb: GLBData,
   rawNodes?: Object3D[],
+  limits: HostSceneLimits = securityLimits,
 ): USDAMeshData[] {
   const result: USDAMeshData[] = [];
   const gltf = glb.gltf;
@@ -9418,9 +9420,10 @@ export function extractMeshesFromGLB(
   const checkCount = (len: number, max: number, label: string, cap: string) => {
     if (len > max) throw new Error(`GLB ${label} count (${len}) exceeds ${cap} (${max})`);
   };
-  checkCount(nodes.length, securityLimits.maxMeshes * 4, 'node', 'MAX_SCENE_NODES');
-  checkCount(meshes.length, securityLimits.maxMeshes, 'mesh', 'MAX_MESHES');
-  checkCount(gltfImages.length, securityLimits.maxTextures, 'image', 'MAX_TEXTURES');
+  const {maxMeshes, maxTextures, maxVertices, maxIndices} = limits;
+  checkCount(nodes.length, maxMeshes * 4, 'node', 'MAX_SCENE_NODES');
+  checkCount(meshes.length, maxMeshes, 'mesh', 'MAX_MESHES');
+  checkCount(gltfImages.length, maxTextures, 'image', 'MAX_TEXTURES');
   let extractedMeshes = 0;
   let extractedVertices = 0;
   let extractedIndices = 0;
@@ -9591,7 +9594,7 @@ export function extractMeshesFromGLB(
     const acc = accessors[accessorIndex];
     if (!acc) throw new Error(`Accessor ${accessorIndex} not found`);
     const count = Math.floor(Number(acc.count ?? 0));
-    if (!Number.isFinite(count) || count < 0 || count > securityLimits.maxIndices) {
+    if (!Number.isFinite(count) || count < 0 || count > maxIndices) {
       throw new Error(`Invalid accessor count ${acc.count}`);
     }
     const ct = Number(acc.componentType ?? 5126);
@@ -9738,10 +9741,10 @@ export function extractMeshesFromGLB(
     if (cached) {
       for (let ci = 0; ci < cached.length; ci++) {
         const entry = cached[ci]!;
-        checkLimit(++extractedMeshes, securityLimits.maxMeshes, 'primitives');
-        checkLimit((extractedVertices += entry.vCount), securityLimits.maxVertices, 'vertices');
+        checkLimit(++extractedMeshes, maxMeshes, 'primitives');
+        checkLimit((extractedVertices += entry.vCount), maxVertices, 'vertices');
         if (entry.iCount > 0) {
-          checkLimit((extractedIndices += entry.iCount), securityLimits.maxIndices, 'indices');
+          checkLimit((extractedIndices += entry.iCount), maxIndices, 'indices');
         }
         out.push({
           ...entry.base,
@@ -9760,9 +9763,9 @@ export function extractMeshesFromGLB(
       const posAccIdx = attrs?.POSITION;
       if (posAccIdx === undefined) continue;
 
-      checkLimit(++extractedMeshes, securityLimits.maxMeshes, 'primitives');
+      checkLimit(++extractedMeshes, maxMeshes, 'primitives');
       const {acc: posAcc, values: positions} = decodeFloatAccessor(posAccIdx, 3);
-      checkLimit((extractedVertices += posAcc.count), securityLimits.maxVertices, 'vertices');
+      checkLimit((extractedVertices += posAcc.count), maxVertices, 'vertices');
 
       let normals: Float32Array | undefined;
       const normAccIdx = attrs?.NORMAL;
@@ -9868,7 +9871,7 @@ export function extractMeshesFromGLB(
         const {acc: idxAcc, buffer: idxBuf, byteOffset: idxOff} =
           getBufferSlice(prim.indices);
         countedIdx = idxAcc.count;
-        checkLimit((extractedIndices += countedIdx), securityLimits.maxIndices, 'indices');
+        checkLimit((extractedIndices += countedIdx), maxIndices, 'indices');
         indices =
           idxAcc.componentType === 5125
             ? new Uint32Array(idxBuf, idxOff, countedIdx)
@@ -10653,6 +10656,12 @@ export interface USDZOptions extends ConvertAnimOptions {
   includeAnchoringProperties?: boolean;
   /** Maximum texture width/height in pixels (`ar-usdz-max-texture-size`). */
   maxTextureSize?: number;
+  /**
+   * Optional per-call mesh/texture/vertex/index quotas for `glbToUSDZ` /
+   * `generateUSDZ` (defaults to `securityLimits`). Ignored on sandboxed
+   * `THREE.*` exports.
+   */
+  limits?: HostSceneLimits;
 }
 
 function shouldAutoBakeUSDZ(options?: USDZOptions): boolean {
@@ -10697,7 +10706,7 @@ export function glbToUSDZ(
 ): Uint8Array {
   const glbData = toGLBData(glbOrBuffer, {skipRequiredDecoderCheck: true});
   return finalizeUSDZ(
-    extractMeshesFromGLB(glbData),
+    extractMeshesFromGLB(glbData, undefined, options?.limits),
     Boolean(glbData.gltf?.asset?.extras?.threeLiveAOBaked),
     options,
   );
