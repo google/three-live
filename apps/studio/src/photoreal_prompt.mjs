@@ -89,6 +89,43 @@ export function computeCenterCropRect(srcWidth, srcHeight, targetAspect) {
 }
 
 /**
+ * Computes the centered `4:3` or `3:4` live viewfinder cutout and surrounding
+ * 4-edge matte dimensions for a viewport of `viewportWidth × viewportHeight`.
+ */
+export function computeViewfinderMatte({
+  viewportWidth = 1280,
+  viewportHeight = 800,
+  orientation = 'landscape',
+} = {}) {
+  const vw = Math.max(1, Math.round(Number(viewportWidth) > 0 ? Number(viewportWidth) : 1280));
+  const vh = Math.max(1, Math.round(Number(viewportHeight) > 0 ? Number(viewportHeight) : 800));
+  const orient = normalizePhotoOrientation(orientation, vw, vh);
+  const aspect = orient === 'portrait' ? 3 / 4 : 4 / 3;
+  let frameW = vw;
+  let frameH = vh;
+  if (vw / vh > aspect) {
+    frameW = Math.max(1, Math.min(vw, Math.round(vh * aspect)));
+    frameH = vh;
+  } else if (vw / vh < aspect) {
+    frameW = vw;
+    frameH = Math.max(1, Math.min(vh, Math.round(vw / aspect)));
+  }
+  const padX = Math.max(0, Math.floor((vw - frameW) / 2));
+  const padY = Math.max(0, Math.floor((vh - frameH) / 2));
+  return {
+    orientation: orient,
+    frameW,
+    frameH,
+    padX,
+    padY,
+    frameWPx: `${frameW}px`,
+    frameHPx: `${frameH}px`,
+    padXPx: `${padX}px`,
+    padYPx: `${padY}px`,
+  };
+}
+
+/**
  * Computes exact aspect-ratio-preserving Photo Preview stage dimensions that
  * match the captured viewport (`photoWidth × photoHeight`) and fill the screen
  * cleanly on mobile (full-screen) and desktop (centered modal).

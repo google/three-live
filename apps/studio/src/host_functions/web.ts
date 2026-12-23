@@ -1265,9 +1265,29 @@ function syncPhotoStageLayout(photoWidthOverride, photoHeightOverride) {
     Boolean(read('photoError', '')) ||
     Boolean(read('frameAutoError', ''));
   const layout = computePhotoStageLayout(pw, ph, hasExtraRow);
+  const vw =
+    typeof window !== 'undefined' && Number(window.innerWidth) > 0
+      ? Math.round(Number(window.innerWidth))
+      : 1280;
+  const vh =
+    typeof window !== 'undefined' && Number(window.innerHeight) > 0
+      ? Math.round(Number(window.innerHeight))
+      : 800;
+  const orient = resolvePhotoCaptureOrientation(undefined);
+  const vfAspect = orient === 'portrait' ? 3 / 4 : 4 / 3;
+  let vfW = vw;
+  let vfH = vh;
+  if (vw / vh > vfAspect) vfW = Math.max(1, Math.min(vw, Math.round(vh * vfAspect)));
+  else if (vw / vh < vfAspect) vfH = Math.max(1, Math.min(vh, Math.round(vw / vfAspect)));
+  const vfX = Math.max(0, Math.floor((vw - vfW) / 2));
+  const vfY = Math.max(0, Math.floor((vh - vfH) / 2));
   batch(() => {
     write('photoStageW', layout.widthPx);
     write('photoStageH', layout.heightPx);
+    write('vfPadX', vfX + 'px');
+    write('vfPadY', vfY + 'px');
+    write('vfFrameW', vfW + 'px');
+    write('vfFrameH', vfH + 'px');
   });
 }
 
@@ -1755,6 +1775,45 @@ function applyCameraRelayPayload(raw) {
   }
 }
 
+async function cropBlobToAspect(blob, targetAspect, maxEdge) {
+  if (
+    !blob ||
+    !(targetAspect > 0) ||
+    typeof document === 'undefined' ||
+    typeof document.createElement !== 'function'
+  ) {
+    return blob;
+  }
+  const img = await loadBlobAsImage(blob);
+  const sw = Math.max(1, img.naturalWidth || img.width || 1);
+  const sh = Math.max(1, img.naturalHeight || img.height || 1);
+  const srcAspect = sw / sh;
+  if (Math.abs(srcAspect - targetAspect) < 0.005) return blob;
+  let cw = sw;
+  let ch = sh;
+  if (srcAspect > targetAspect) cw = Math.max(1, Math.min(sw, Math.round(sh * targetAspect)));
+  else ch = Math.max(1, Math.min(sh, Math.round(sw / targetAspect)));
+  if (cw > 2 && cw % 2 === 1) cw -= 1;
+  if (ch > 2 && ch % 2 === 1) ch -= 1;
+  const sx = Math.max(0, Math.floor((sw - cw) / 2));
+  const sy = Math.max(0, Math.floor((sh - ch) / 2));
+  let dw = cw;
+  let dh = ch;
+  if (maxEdge > 0 && Math.max(dw, dh) > maxEdge) {
+    const k = maxEdge / Math.max(dw, dh);
+    dw = Math.max(2, Math.round((dw * k) / 2) * 2);
+    dh = Math.max(2, Math.round((dh * k) / 2) * 2);
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = dw;
+  canvas.height = dh;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return blob;
+  ctx.drawImage(img, sx, sy, cw, ch, 0, 0, dw, dh);
+  const out = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+  return out || blob;
+}
+
 async function captureSilentViewportSnapshot(maxDimension, orientation) {
   const tl = viewportElement();
   if (!tl) throw new Error('3D viewport is not ready');
@@ -1762,15 +1821,22 @@ async function captureSilentViewportSnapshot(maxDimension, orientation) {
     await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
   }
   const cap = Number(maxDimension) || 768;
+  const vw =
+    typeof window !== 'undefined' && Number(window.innerWidth) > 0 ? Number(window.innerWidth) : 1280;
+  const vh =
+    typeof window !== 'undefined' && Number(window.innerHeight) > 0 ? Number(window.innerHeight) : 800;
+  const hasOrient = orientation === 'portrait' || orientation === 'landscape';
+  const targetAspect = orientation === 'portrait' ? 3 / 4 : 4 / 3;
+  const cropAfter = hasOrient && vw / vh < targetAspect - 0.01;
   const blobOpts =
-    orientation === 'portrait' || orientation === 'landscape'
+    hasOrient && !cropAfter
       ? {
           mimeType: 'image/png',
           width: orientation === 'portrait' ? Math.round((cap * 3) / 4) : cap,
           height: orientation === 'portrait' ? cap : Math.round((cap * 3) / 4),
           maxDimension: cap,
         }
-      : {mimeType: 'image/png', scale: 1, maxDimension: cap};
+      : {mimeType: 'image/png', scale: 1, maxDimension: cropAfter ? Math.max(cap, 2048) : cap};
   let blob = null;
   if (typeof tl.toBlob === 'function') {
     blob = await tl.toBlob(blobOpts);
@@ -1779,6 +1845,9 @@ async function captureSilentViewportSnapshot(maxDimension, orientation) {
     if (canvas && typeof canvas.toBlob === 'function') {
       blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
     }
+  }
+  if (blob && cropAfter) {
+    blob = await cropBlobToAspect(blob, targetAspect, cap);
   }
   if (!blob) throw new Error('Viewer returned empty frame');
   const b64 = await blobToMaxEdgeBase64(blob, maxDimension || 768);
@@ -3290,7 +3359,7 @@ export default {
       syncPhotoStageLayout(0, 0);
 
       window.addEventListener('resize', () => {
-        if (read('photoOpen', false)) {
+        if (read('photoOpen', false) || read('photoMode', false)) {
           syncPhotoStageLayout();
         }
       });
@@ -3469,10 +3538,21 @@ export default {
         }
         if (e.key === 'Escape') {
           if (e.defaultPrevented) return;
-          if (read('backendModalOpen', false)) write('backendModalOpen', false);
-          else if (read('photoOpen', false)) write('photoOpen', false);
-          else if (read('frameOpen', false)) write('frameOpen', false);
+          if (read('backendModalOpen', false)) {
+            batch(() => {
+              write('backendModalTab', '');
+              write('backendModalNotice', '');
+              write('backendModalContext', '');
+              write('backendModalOpen', false);
+            });
+          } else if (read('photoOpen', false)) {
+            if (read('photoMode', false)) reframePhoto();
+            else write('photoOpen', false);
+          } else if (read('frameSaveOpen', false)) {
+            write('frameSaveOpen', false);
+          } else if (read('frameOpen', false)) write('frameOpen', false);
           else if (read('sunOpen', false)) write('sunOpen', false);
+          else if (read('photoMode', false)) exitPhotoMode();
           else if (read('layersOpen', false)) write('layersOpen', false);
           else if (clearSelection()) return;
           else if (read('navigation', 'orbit') !== 'orbit') {
@@ -3694,7 +3774,10 @@ export default {
         write('photoError', '');
       });
       updateBackendStatus();
-      if ((read('photoOpen', false) && read('photoCanPhotoreal', false)) || (wasAutoFrame && directReady)) {
+      if (
+        ((read('photoOpen', false) || read('photoMode', false)) && read('photoCanPhotoreal', false)) ||
+        (wasAutoFrame && directReady)
+      ) {
         write('backendModalOpen', false);
       }
       if (wasAutoFrame && directReady) {
@@ -3736,7 +3819,7 @@ export default {
       // disconnects or alters the Edit pane's active backend (e.g. Local Bridge).
       updateBackendStatus();
       write('photoError', '');
-      if (read('photoOpen', false) && read('photoCanPhotoreal', false)) {
+      if ((read('photoOpen', false) || read('photoMode', false)) && read('photoCanPhotoreal', false)) {
         batch(() => {
           write('backendModalTab', '');
           write('backendModalNotice', '');
@@ -4208,7 +4291,8 @@ export default {
       }
       const canSelect =
         (read('drawerOpen', false) && String(read('activeTab', 'edit')) === 'edit') ||
-        read('frameOpen', false);
+        read('frameOpen', false) ||
+        read('photoMode', false);
       if (!canSelect) {
         clearSelection();
         return;
@@ -4725,6 +4809,10 @@ export default {
         write('frameAutoError', '');
         write('frameAutoStatus', 'Step 1/4 · Inspecting scene…');
         write('frameHasUndo', true);
+        if (read('photoMode', false)) {
+          write('frameOpen', false);
+          write('sunOpen', false);
+        }
       });
       if (read('photoOpen', false)) syncPhotoStageLayout();
       const history = [];
@@ -5252,6 +5340,9 @@ export default {
         write('historyOpen', false);
         write('layersOpen', false);
         write('sunOpen', false);
+        write('frameOpen', false);
+        write('frameSaveOpen', false);
+        write('photoMode', false);
         write('photoOpen', false);
         write('defaultCameraOrbit', '');
         write('defaultCameraTarget', '');
@@ -5436,9 +5527,102 @@ export default {
     },
   },
 
+  'studio.enterPhotoMode': {
+    run: () => {
+      if (!read('hasModel', false)) {
+        showToast('Open a model before opening Photo mode');
+        return;
+      }
+      const orient = resolvePhotoCaptureOrientation(undefined);
+      let canShare = false;
+      try {
+        if (typeof navigator !== 'undefined' && typeof navigator.canShare === 'function' && typeof File === 'function') {
+          canShare = Boolean(navigator.canShare({files: [new File([new Uint8Array(1)], 'photo.png', {type: 'image/png'})]}));
+        }
+      } catch {
+        canShare = false;
+      }
+      batch(() => {
+        write('photoMode', true);
+        write('photoOpen', false);
+        write('photoOrientation', orient);
+        write('photoCanNativeShare', canShare);
+        write('layersOpen', false);
+        write('sunOpen', false);
+        write('frameOpen', false);
+        write('frameSaveOpen', false);
+        write('frameAutoError', '');
+        write('photoError', '');
+      });
+      updateBackendStatus();
+      syncPhotoStageLayout(0, 0);
+    },
+  },
+
+  'studio.reframePhoto': {
+    run: () => {
+      reframePhoto();
+    },
+  },
+
+  'studio.exitPhotoMode': {
+    run: () => {
+      exitPhotoMode();
+    },
+  },
+
+  'studio.shootPhoto': {
+    run: async ({args}) => {
+      if (!read('hasModel', false)) {
+        showToast('Open a model before capturing a photo');
+        return;
+      }
+      if (read('photoBusy', false) || read('photoRendering', false) || read('frameAutoBusy', false)) return;
+      const action = String((args && args.action) || 'photoreal').trim().toLowerCase();
+      if (action === 'photoreal') {
+        updateBackendStatus();
+        const cap = resolvePhotoCapability();
+        if (!cap.canPhotoreal) {
+          if (String(read('backendMode', 'bridge')).trim().toLowerCase() === 'offline') {
+            showToast('Switch out of Offline mode in AI settings to render photoreal');
+          }
+          batch(() => {
+            write('backendModalTab', '');
+            write('backendModalNotice', '');
+            write('backendModalContext', '');
+            write('photoSettingsOpen', true);
+            write('backendModalOpen', true);
+          });
+          return;
+        }
+      }
+      clearSelection();
+      batch(() => {
+        write('frameOpen', false);
+        write('frameSaveOpen', false);
+        write('sunOpen', false);
+        write('frameAutoError', '');
+      });
+      const ok = await startPhotoCapture(undefined, action === 'photoreal');
+      if (!ok) {
+        if (action === 'photoreal' && read('photoMode', false)) {
+          write('photoOpen', false);
+        }
+        return;
+      }
+      if (action === 'photoreal') {
+        await runPhotorealRender({tweak: '', prompt: String(read('photoScenePrompt', '') || '')});
+      } else if (action === 'save') {
+        await saveCurrentPhoto('3d');
+      } else if (action === 'share') {
+        await shareCurrentPhoto('3d');
+      }
+    },
+  },
+
   'studio.capturePhoto': {
     run: async () => {
-      await startPhotoCapture(undefined);
+      await startPhotoCapture(undefined, true);
     },
   },
 
@@ -5454,9 +5638,10 @@ export default {
         return;
       }
       if (read('photoOpen', false) && read('hasModel', false)) {
-        await startPhotoCapture(next);
+        await startPhotoCapture(next, true);
       } else {
         write('photoOrientation', next);
+        syncPhotoStageLayout(0, 0);
       }
     },
   },
@@ -5506,55 +5691,13 @@ export default {
 
   'studio.savePhoto': {
     run: async ({args}) => {
-      const requested = String((args && args.variant) || '3d').toLowerCase();
-      const useReal = requested === 'photoreal' && Boolean(photoRealBlob);
-      const blob = useReal ? photoRealBlob : photo3dBlob;
-      if (!blob) {
-        showToast('No photo to save');
-        return;
-      }
-      const pngBlob = await ensurePngBlob(blob);
-      const filename = formatPhotoFilename(read('title', 'scene'), useReal ? 'photoreal' : '3d');
-      triggerBlobDownload(URL.createObjectURL(pngBlob), filename, true);
-      showToast('Saved ' + filename);
+      await saveCurrentPhoto(args && args.variant);
     },
   },
 
   'studio.sharePhoto': {
     run: async ({args}) => {
-      const requested = String((args && args.variant) || '3d').toLowerCase();
-      const useReal = requested === 'photoreal' && Boolean(photoRealBlob);
-      const blob = useReal ? photoRealBlob : photo3dBlob;
-      if (!blob) {
-        showToast('No photo to share');
-        return;
-      }
-      const pngBlob = await ensurePngBlob(blob);
-      const filename = formatPhotoFilename(read('title', 'scene'), useReal ? 'photoreal' : '3d');
-      const canShare = Boolean(read('photoCanNativeShare', false));
-      if (canShare && typeof navigator.share === 'function' && typeof File === 'function') {
-        try {
-          const file = new File([pngBlob], filename, {type: 'image/png'});
-          await navigator.share({
-            files: [file],
-            title: String(read('title', 'Three-Live Studio') || 'Three-Live Studio'),
-          });
-          return;
-        } catch (err) {
-          if (err && err.name === 'AbortError') return;
-        }
-      }
-      try {
-        if (navigator.clipboard && typeof navigator.clipboard.write === 'function' && typeof ClipboardItem === 'function') {
-          await navigator.clipboard.write([new ClipboardItem({'image/png': pngBlob})]);
-          showToast('Copied PNG to clipboard');
-          return;
-        }
-      } catch {
-        // Fall through to download fallback.
-      }
-      triggerBlobDownload(URL.createObjectURL(pngBlob), filename, true);
-      showToast('Clipboard unavailable — saved ' + filename);
+      await shareCurrentPhoto(args && args.variant);
     },
   },
 
@@ -5589,21 +5732,119 @@ export default {
   },
 } satisfies HostFunctions;
 
-async function startPhotoCapture(orientationOverride) {
+function reframePhoto() {
+  ++photoCaptureGen;
+  ++photoRenderGen;
+  batch(() => {
+    write('photoRendering', false);
+    write('photoBusy', false);
+    write('photoOpen', false);
+    write('photoError', '');
+  });
+  syncPhotoStageLayout(0, 0);
+}
+
+function exitPhotoMode() {
+  ++frameAutoGen;
+  if (frameAutoAbort) {
+    try {
+      frameAutoAbort.abort();
+    } catch {
+      // Ignore.
+    }
+    frameAutoAbort = null;
+  }
+  ++photoCaptureGen;
+  ++photoRenderGen;
+  batch(() => {
+    write('photoMode', false);
+    write('photoOpen', false);
+    write('photoBusy', false);
+    write('photoRendering', false);
+    write('photoError', '');
+    write('frameOpen', false);
+    write('frameSaveOpen', false);
+    write('sunOpen', false);
+    write('frameAutoBusy', false);
+    write('frameAutoError', '');
+    write('frameAutoStatus', '');
+  });
+  if (!(read('drawerOpen', false) && String(read('activeTab', 'edit')) === 'edit')) {
+    clearSelection();
+  }
+}
+
+async function saveCurrentPhoto(variant) {
+  const requested = String(variant || '3d').toLowerCase();
+  const useReal = requested === 'photoreal' && Boolean(photoRealBlob);
+  const blob = useReal ? photoRealBlob : photo3dBlob;
+  if (!blob) {
+    showToast('No photo to save');
+    return;
+  }
+  const pngBlob = await ensurePngBlob(blob);
+  const filename = formatPhotoFilename(read('title', 'scene'), useReal ? 'photoreal' : '3d');
+  triggerBlobDownload(URL.createObjectURL(pngBlob), filename, true);
+  showToast('Saved ' + filename);
+}
+
+async function shareCurrentPhoto(variant) {
+  const requested = String(variant || '3d').toLowerCase();
+  const useReal = requested === 'photoreal' && Boolean(photoRealBlob);
+  const blob = useReal ? photoRealBlob : photo3dBlob;
+  if (!blob) {
+    showToast('No photo to share');
+    return;
+  }
+  const pngBlob = await ensurePngBlob(blob);
+  const filename = formatPhotoFilename(read('title', 'scene'), useReal ? 'photoreal' : '3d');
+  const canShare = Boolean(read('photoCanNativeShare', false));
+  if (canShare && typeof navigator.share === 'function' && typeof File === 'function') {
+    try {
+      const file = new File([pngBlob], filename, {type: 'image/png'});
+      await navigator.share({
+        files: [file],
+        title: String(read('title', 'Three-Live Studio') || 'Three-Live Studio'),
+      });
+      return;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+    }
+  }
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.write === 'function' && typeof ClipboardItem === 'function') {
+      await navigator.clipboard.write([new ClipboardItem({'image/png': pngBlob})]);
+      showToast('Copied PNG to clipboard');
+      return;
+    }
+  } catch {
+    // Fall through to download fallback.
+  }
+  triggerBlobDownload(URL.createObjectURL(pngBlob), filename, true);
+  showToast('Clipboard unavailable — saved ' + filename);
+}
+
+async function startPhotoCapture(orientationOverride, openOverlay = true) {
   if (!read('hasModel', false)) {
     showToast('Open a model before capturing a photo');
-    return;
+    return false;
   }
   updateBackendStatus();
   const orient = resolvePhotoCaptureOrientation(orientationOverride);
   const targetW = orient === 'portrait' ? 1440 : 1920;
   const targetH = orient === 'portrait' ? 1920 : 1440;
+  const targetAspect = orient === 'portrait' ? 3 / 4 : 4 / 3;
+  const vw =
+    typeof window !== 'undefined' && Number(window.innerWidth) > 0 ? Number(window.innerWidth) : 1280;
+  const vh =
+    typeof window !== 'undefined' && Number(window.innerHeight) > 0 ? Number(window.innerHeight) : 800;
+  const cropAfter = vw / vh < targetAspect - 0.01;
   const gen = ++photoCaptureGen;
   ++photoRenderGen;
   photoRealBlob = null;
   const initialLayout = computePhotoStageLayout(targetW, targetH, false);
   batch(() => {
-    write('photoOpen', true);
+    if (openOverlay) write('photoOpen', true);
     write('photoBusy', true);
     write('photoRendering', false);
     write('photoError', '');
@@ -5621,7 +5862,7 @@ async function startPhotoCapture(orientationOverride) {
   if (!tl) {
     write('photoBusy', false);
     showToast('3D viewer is still initializing');
-    return;
+    return false;
   }
   try {
     try {
@@ -5636,27 +5877,37 @@ async function startPhotoCapture(orientationOverride) {
     }
     let blob = null;
     if (typeof tl.toBlob === 'function') {
-      blob = await tl.toBlob({
-        mimeType: 'image/png',
-        width: targetW,
-        height: targetH,
-        maxDimension: 2048,
-        supersample: 2,
-      });
+      blob = await tl.toBlob(
+        cropAfter
+          ? {mimeType: 'image/png', scale: 2, maxDimension: 4096}
+          : {
+              mimeType: 'image/png',
+              width: targetW,
+              height: targetH,
+              maxDimension: 2048,
+              supersample: 2,
+            },
+      );
     } else {
       const canvas = tl.shadowRoot ? tl.shadowRoot.querySelector('canvas') : tl.querySelector('canvas');
       if (canvas && typeof canvas.toBlob === 'function') {
         blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
       }
     }
-    if (gen !== photoCaptureGen) return;
+    if (gen !== photoCaptureGen) return false;
     if (!blob) throw new Error('Viewer returned empty photo');
+    if (cropAfter) {
+      blob = await cropBlobToAspect(blob, targetAspect, 2048);
+      if (gen !== photoCaptureGen) return false;
+    }
     const cues = harvestVisibleSceneCues(tl);
     await applyCapturedPhotoBlob(blob, gen, cues.fovDeg, cues.names);
+    return gen === photoCaptureGen && Boolean(photo3dBlob);
   } catch (err) {
-    if (gen !== photoCaptureGen) return;
+    if (gen !== photoCaptureGen) return false;
     write('photoBusy', false);
     showToast('Photo capture failed: ' + (err && err.message ? err.message : String(err)));
+    return false;
   }
 }
 

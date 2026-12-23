@@ -492,6 +492,42 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
     assert.equal(toBlobCalls.length, 1);
     assert.equal(toBlobCalls[0].width, 768);
     assert.equal(toBlobCalls[0].height, 576);
+
+    // 12. Live Viewfinder Photo mode: enters without opening static overlay, computes matte,
+    //     toggles orientation without capturing, allows mesh selection, and exits cleanly.
+    globalThis.window.innerWidth = 1280;
+    globalThis.window.innerHeight = 800;
+    state.set('photoOpen', false);
+    state.set('photoOrientation', '');
+    state.set('drawerOpen', true);
+    state.set('activeTab', 'inspect');
+    state.set('layersOpen', true);
+    state.set('sunOpen', true);
+    hosts['studio.enterPhotoMode'].run({args: {}});
+    assert.equal(state.get('photoMode'), true);
+    assert.equal(state.get('photoOpen'), false);
+    assert.equal(state.get('drawerOpen'), true); // preserved so Exit restores it
+    assert.equal(state.get('layersOpen'), false);
+    assert.equal(state.get('sunOpen'), false);
+    assert.equal(state.get('photoOrientation'), 'landscape');
+    assert.equal(state.get('vfFrameW'), '1067px');
+    assert.equal(state.get('vfPadX'), '106px');
+
+    toBlobCalls.length = 0;
+    await hosts['studio.setPhotoOrientation'].run({args: {orientation: 'portrait'}});
+    assert.equal(toBlobCalls.length, 0);
+    assert.equal(state.get('vfFrameW'), '600px');
+    assert.equal(state.get('vfPadX'), '340px');
+
+    // Mesh clicks work inside Photo viewfinder even when drawer is on inspect tab.
+    hosts['studio.onMeshClick'].run({args: {mesh: 'pendant_light', nodeIndex: 4, hitX: 0, hitY: 2, hitZ: 0}});
+    assert.equal(state.get('selectedMeshes'), 'pendant_light');
+
+    // Exit clears photoMode and selection (since drawer is not on edit).
+    hosts['studio.exitPhotoMode'].run({args: {}});
+    assert.equal(state.get('photoMode'), false);
+    assert.equal(state.get('photoOpen'), false);
+    assert.equal(state.get('selectedMeshes'), '');
   } finally {
     for (const id of activeTimers) realClearTimeout(id);
     globalThis.setTimeout = realSetTimeout;
@@ -554,16 +590,22 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
   assert.match(indexSrc, /id="studio_frame_auto_error"/);
   assert.doesNotMatch(indexSrc, /studio_frame_auto_prompt|studio_frame_prompt_input/);
   assert.match(indexSrc, /id="studio_frame_error_settings_btn"[\s\S]{0,200}studio\.openAutoFrameAiSettings/);
-  // Auto-frame lives exclusively inside Photo Preview (not inside #studio_frame_popover).
+  // Auto-frame lives inside the Live Viewfinder bar (not inside #studio_frame_popover or normal #studio_dock).
   const framePopStart = indexSrc.indexOf('id="studio_frame_popover"');
-  const photoStart = indexSrc.indexOf('id="studio_photo_overlay"');
-  assert.ok(framePopStart > 0 && photoStart > framePopStart);
-  const framePopoverSrc = indexSrc.slice(framePopStart, photoStart);
-  const photoOverlaySrc = indexSrc.slice(photoStart);
+  const vfBarStart = indexSrc.indexOf('id="studio_viewfinder_bar"');
+  const dockStart = indexSrc.indexOf('id="studio_dock"');
+  const drawerStart = indexSrc.indexOf('id="studio_drawer"');
+  assert.ok(framePopStart > 0 && vfBarStart > framePopStart && dockStart > vfBarStart && drawerStart > dockStart);
+  const framePopoverSrc = indexSrc.slice(framePopStart, vfBarStart);
+  const vfBarSrc = indexSrc.slice(vfBarStart, dockStart);
+  const dockSrc = indexSrc.slice(dockStart, drawerStart);
   assert.doesNotMatch(framePopoverSrc, /studio_frame_auto_btn|studio\.autoFrameShot/);
-  assert.match(photoOverlaySrc, /id="studio_frame_auto_btn"[\s\S]{0,900}studio\.autoFrameShot/);
-  assert.match(photoOverlaySrc, /id="studio_frame_auto_status"/);
-  assert.match(photoOverlaySrc, /id="studio_frame_auto_error"/);
+  assert.doesNotMatch(dockSrc, /studio_frame_btn|studio_frame_auto_btn|studio\.autoFrameShot/);
+  assert.match(dockSrc, /id="studio_photo_btn"[\s\S]{0,200}studio\.enterPhotoMode/);
+  assert.match(vfBarSrc, /id="studio_frame_auto_btn"[\s\S]{0,400}studio\.autoFrameShot/);
+  assert.match(vfBarSrc, /id="studio_frame_btn"[\s\S]{0,400}Adjust ▾/);
+  assert.match(indexSrc, /id="studio_frame_auto_status"/);
+  assert.match(indexSrc, /id="studio_frame_auto_error"/);
   assert.match(indexSrc, /id="studio_backend_modal_notice"/);
   assert.match(indexSrc, /id="studio_backend_modal_done"/);
   assert.match(indexSrc, /id="studio_backend_modal_x"/);
@@ -592,7 +634,12 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
       'backendModalContext',
       'bridgeSetupOpen',
       'photoOrientation',
+      'photoMode',
       'aspectRatio',
+      'studio.enterPhotoMode',
+      'studio.exitPhotoMode',
+      'studio.reframePhoto',
+      'studio.shootPhoto',
       '/project/frame',
       '/project/scene-summary',
       'capture_request',
