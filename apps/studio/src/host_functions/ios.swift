@@ -324,10 +324,19 @@ private final class StudioHostRuntime: @unchecked Sendable {
       Task {
         let demos = self.loadDemoManifest()
         let json = self.serializeDemos(demos)
-        self.postState(box) { s in s.setState(key: "demoScenes", value: json) }
-      }
-      if savedMode != "offline" {
-        Task { await self.connectBridge(box, rawUrl: savedUrl, silent: true) }
+        if savedMode != "offline" {
+          let connectTask = Task { await self.connectBridge(box, rawUrl: savedUrl, silent: true) }
+          await withTaskGroup(of: Void.self) { group in
+            group.addTask { await connectTask.value }
+            group.addTask { try? await Task.sleep(nanoseconds: 600_000_000) }
+            await group.next()
+            group.cancelAll()
+          }
+        }
+        self.postState(box) { s in
+          s.setState(key: "demoScenes", value: json)
+          s.setState(key: "appReady", value: "true")
+        }
       }
       return nil
     }

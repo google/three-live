@@ -312,12 +312,23 @@ object AppHostFunctions {
         updateBackendStatus(it)
         syncPhotoStageLayout(it, 0, 0)
       }
+      val bridgeLatch = CountDownLatch(if (savedMode != "offline") 1 else 0)
+      if (savedMode != "offline") {
+        io.execute {
+          try {
+            connectBridge(store, savedUrl, silent = true)
+          } finally {
+            bridgeLatch.countDown()
+          }
+        }
+      }
       io.execute {
         val demos = loadDemoManifest()
-        postState(store) { it.setState("demoScenes", serializeDemos(demos)) }
-      }
-      if (savedMode != "offline") {
-        io.execute { connectBridge(store, savedUrl, silent = true) }
+        runCatching { bridgeLatch.await(600, TimeUnit.MILLISECONDS) }
+        postState(store) {
+          it.setState("demoScenes", serializeDemos(demos))
+          it.setState("appReady", "true")
+        }
       }
       null
     }

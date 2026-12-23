@@ -554,11 +554,99 @@ function sceneAssetUrl(rel) {
   return new URL('scenes/' + rel, u).href;
 }
 
+function isAllowedBridgeParam(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return false;
+  try {
+    const base = typeof window !== 'undefined' && window.location && window.location.href ? window.location.href : 'http://127.0.0.1/';
+    const origin = typeof window !== 'undefined' && window.location && window.location.origin ? window.location.origin : '';
+    const u = new URL(s, base);
+    if (u.protocol === 'https:') return true;
+    if (u.protocol === 'http:') return isLoopbackUrl(u.href) || (Boolean(origin) && origin !== 'null' && u.origin === origin);
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function resolveModelParamUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) throw new Error('Model URL is empty');
+  const base = typeof window !== 'undefined' && window.location && window.location.href ? window.location.href : 'http://127.0.0.1/';
+  const origin = typeof window !== 'undefined' && window.location && window.location.origin ? window.location.origin : '';
+  const u = new URL(s, base);
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') {
+    throw new Error('Model URL must use https://, http://localhost, or a same-origin path');
+  }
+  const sameOrigin = Boolean(origin) && origin !== 'null' && u.origin === origin;
+  if (u.protocol === 'http:' && !sameOrigin && !isLoopbackUrl(u.href)) {
+    throw new Error('Model URL must use https://, http://localhost, or a same-origin path');
+  }
+  const lowerPath = u.pathname.toLowerCase();
+  const seg = u.pathname.split('/').filter(Boolean).pop() || 'model.glb';
+  let name = seg;
+  try {
+    name = decodeURIComponent(seg);
+  } catch {
+    name = seg;
+  }
+  if (lowerPath.endsWith('.glb') || lowerPath.endsWith('.gltf')) {
+    return {url: u.href, kind: 'glb', name};
+  }
+  if (lowerPath.endsWith('.js') || lowerPath.endsWith('.mjs')) {
+    if (!sameOrigin) {
+      throw new Error('External .js URLs are not allowed; use .glb/.gltf or same-origin .js');
+    }
+    return {url: u.href, kind: 'js', name};
+  }
+  throw new Error('Unsupported model URL (expected .glb, .gltf, or same-origin .js)');
+}
+
+function parseStudioUrl() {
+  const searchRaw = String((typeof window !== 'undefined' && window.location && window.location.search) || '');
+  const hashRaw = String((typeof window !== 'undefined' && window.location && window.location.hash) || '').replace(/^#/, '');
+  const sp = new URLSearchParams(searchRaw);
+  const hp = new URLSearchParams(hashRaw);
+  const rawBridge = String(sp.get('bridge') || '').trim();
+  const bridge = rawBridge && isAllowedBridgeParam(rawBridge) ? rawBridge : '';
+  const invalidBridge = Boolean(rawBridge) && !bridge;
+  const demo = String(sp.get('demo') || hp.get('p') || '').trim();
+  const model = String(sp.get('model') || '').trim();
+  const sceneCode = hp.get('s') || '';
+  return {
+    bridge,
+    invalidBridge,
+    demo,
+    model,
+    sceneCode,
+    hasScene: Boolean(sceneCode || model || demo),
+  };
+}
+
+function updateStudioUrl(opts) {
+  if (typeof window === 'undefined' || !window.location || !window.location.href || typeof history === 'undefined') return;
+  try {
+    const u = new URL(window.location.href);
+    const o = opts || {};
+    if (o.clearScene || o.demo !== undefined || o.model !== undefined) {
+      u.searchParams.delete('demo');
+      u.searchParams.delete('model');
+      const hp = new URLSearchParams(String(u.hash || '').replace(/^#/, ''));
+      hp.delete('p');
+      hp.delete('s');
+      u.hash = hp.toString() ? '#' + hp.toString() : '';
+    }
+    if (o.demo) u.searchParams.set('demo', String(o.demo));
+    if (o.model) u.searchParams.set('model', String(o.model));
+    const next = u.pathname + (u.searchParams.toString() ? '?' + u.searchParams.toString() : '') + u.hash;
+    history.replaceState(null, '', next);
+  } catch {
+    // Ignore history errors in opaque/sandboxed origins.
+  }
+}
+
 function hasSceneHash() {
-  const raw = String((window.location && window.location.hash) || '').replace(/^#/, '');
-  if (!raw) return false;
-  const params = new URLSearchParams(raw);
-  return params.has('s') || params.has('p');
+  return parseStudioUrl().hasScene;
 }
 
 function fromBase64Url(text) {
@@ -1814,6 +1902,30 @@ async function cropBlobToAspect(blob, targetAspect, maxEdge) {
   return out || blob;
 }
 
+async function captureViewerBlob(tl, blobOpts) {
+  // Prefer synchronous toDataURL so <three-live> calls beginCapture -> readback
+  // -> restore within one JS tick (preventing the browser compositor from
+  // painting the temporary resized capture canvas while async toBlob encodes).
+  if (typeof tl.toDataURL === 'function') {
+    try {
+      const dataUrl = tl.toDataURL(blobOpts);
+      if (typeof dataUrl === 'string' && dataUrl.startsWith('data:') && dataUrl.length > 20) {
+        return base64ToBlob(dataUrl, (blobOpts && blobOpts.mimeType) || 'image/png');
+      }
+    } catch {
+      // Fall back to async toBlob if synchronous readback throws.
+    }
+  }
+  if (typeof tl.toBlob === 'function') {
+    return await tl.toBlob(blobOpts);
+  }
+  const canvas = tl.shadowRoot ? tl.shadowRoot.querySelector('canvas') : tl.querySelector('canvas');
+  if (canvas && typeof canvas.toBlob === 'function') {
+    return await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+  }
+  return null;
+}
+
 async function captureSilentViewportSnapshot(maxDimension, orientation) {
   const tl = viewportElement();
   if (!tl) throw new Error('3D viewport is not ready');
@@ -1837,15 +1949,7 @@ async function captureSilentViewportSnapshot(maxDimension, orientation) {
           maxDimension: cap,
         }
       : {mimeType: 'image/png', scale: 1, maxDimension: cropAfter ? Math.max(cap, 2048) : cap};
-  let blob = null;
-  if (typeof tl.toBlob === 'function') {
-    blob = await tl.toBlob(blobOpts);
-  } else {
-    const canvas = tl.shadowRoot ? tl.shadowRoot.querySelector('canvas') : tl.querySelector('canvas');
-    if (canvas && typeof canvas.toBlob === 'function') {
-      blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-    }
-  }
+  let blob = await captureViewerBlob(tl, blobOpts);
   if (blob && cropAfter) {
     blob = await cropBlobToAspect(blob, targetAspect, cap);
   }
@@ -2375,6 +2479,119 @@ async function loadDemoManifest() {
   }
 }
 
+function openStandaloneGlb(uri, name, sizeLabel) {
+  localOverrideSession = true;
+  cancelSafetyReveal();
+  lastViewerConfig = null;
+  resetViewState(false);
+  applyViewerAttrs(null, null, false);
+  clearCameraAttrs();
+  clearSelection();
+  activeDirectSource = '';
+  loadedDemoId = '';
+  frameAutoGen += 1;
+  if (frameAutoAbort) {
+    try {
+      frameAutoAbort.abort();
+    } catch {
+      // Ignore.
+    }
+    frameAutoAbort = null;
+  }
+  frameUndoPose = null;
+  sceneBookmarkNames = [];
+  savedBookmarks = [];
+  loadedDemoSource = '';
+  queuedReplayPatches = [];
+  activeBridgePendingPatches = [];
+  resetLocalVersions('patch', null, 'Initial model');
+  batch(() => {
+    write('frameOpen', false);
+    write('frameAutoBusy', false);
+    write('frameAutoStatus', '');
+    write('frameAutoError', '');
+    write('frameHasUndo', false);
+    write('cameraLensShift', 0);
+    write('hiddenMeshList', []);
+    write('hiddenMeshesStr', '');
+    write('savedBookmarkCount', 0);
+    write('inlineCode', '');
+    write('modelUrl', uri);
+    write('entryFile', '');
+    write('modelFile', name);
+    write('modelBytesLabel', sizeLabel || '');
+    write('title', name.replace(/\.(glb|gltf)$/i, ''));
+    write('subtitle', '');
+    write('activeDemoId', '');
+    write('hasModel', true);
+    write('files', []);
+    write('refFiles', []);
+    write('sourceFiles', []);
+    write('exportsList', []);
+    write('extraExportsList', []);
+    write('primaryGlbExportUrl', '');
+    write('primaryGlbSizeLabel', sizeLabel || '');
+    write('canShareLink', false);
+    write('isLoadingModel', true);
+    write('loadingLabel', 'Loading ' + name + '...');
+    write('defaultCameraOrbit', '');
+    write('defaultCameraTarget', '');
+    write('defaultFieldOfView', '');
+    write('pinnedCameraOrbit', '');
+    write('pinnedCameraTarget', '');
+    write('fieldOfView', '');
+    write('minCameraOrbit', '');
+    write('maxCameraOrbit', '');
+    write('navigation', 'orbit');
+    write('activeBookmark', '');
+    write('viewerBookmarkName', '');
+    write('explicitLayersFromBridge', false);
+    applyLayerState([], [], '', '');
+    write('hasChecks', false);
+    write('checksSummary', '');
+    write('checksItems', []);
+    write('hasSolar', false);
+    write('hasWalkable', false);
+    write('hasBookmarks', false);
+    write('bookmarkNames', []);
+  });
+  updateBackendStatus();
+}
+
+async function openModelFromUrl(rawUrl, updateUrl) {
+  let resolved;
+  try {
+    resolved = resolveModelParamUrl(rawUrl);
+  } catch (err) {
+    showToast((err && err.message) || 'Invalid model URL');
+    return false;
+  }
+  const gen = ++hashLoadGen;
+  if (resolved.kind === 'glb') {
+    openStandaloneGlb(resolved.url, resolved.name, '');
+    if (updateUrl) updateStudioUrl({model: String(rawUrl).trim()});
+    return true;
+  }
+  try {
+    const res = await fetch(resolved.url, {cache: 'no-store'});
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const code = await res.text();
+    if (gen !== hashLoadGen) return false;
+    openLocalScript(resolved.name, code, {
+      title: resolved.name.replace(/\.m?js$/i, ''),
+      summary: 'URL scene',
+      viewerConfig: DEMO_VIEWER_CONFIG,
+    });
+    if (updateUrl) updateStudioUrl({model: String(rawUrl).trim()});
+    return true;
+  } catch (err) {
+    if (gen === hashLoadGen) {
+      showToast('Failed to load ' + resolved.name + ': ' + (err && err.message ? err.message : String(err)));
+    }
+    return false;
+  }
+}
+
 async function loadDemoById(id, updateHash) {
   const preset = findDemo(id);
   if (!preset) {
@@ -2382,13 +2599,6 @@ async function loadDemoById(id, updateHash) {
     return false;
   }
   const gen = ++hashLoadGen;
-  if (updateHash && !isBridgeProjectActive()) {
-    try {
-      history.replaceState(null, '', '#p=' + encodeURIComponent(preset.id));
-    } catch {
-      // Ignore.
-    }
-  }
   try {
     const res = await fetch(sceneAssetUrl(preset.file), {cache: 'no-store'});
     if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -2401,6 +2611,7 @@ async function loadDemoById(id, updateHash) {
       summary: 'Demo: ' + preset.name,
       viewerConfig: DEMO_VIEWER_CONFIG,
     });
+    if (updateHash) updateStudioUrl({demo: preset.id});
     showToast('Loaded ' + preset.name);
     return true;
   } catch (err) {
@@ -2412,30 +2623,35 @@ async function loadDemoById(id, updateHash) {
 }
 
 async function openFromHash() {
-  const raw = String((window.location && window.location.hash) || '').replace(/^#/, '');
-  if (!raw) return;
-  const params = new URLSearchParams(raw);
-  if (params.has('s')) {
+  const parsed = parseStudioUrl();
+  if (!parsed.hasScene) return false;
+  if (parsed.sceneCode) {
     const gen = ++hashLoadGen;
     try {
-      const code = await decodeSceneParam(params.get('s'));
-      if (gen !== hashLoadGen) return;
+      const code = await decodeSceneParam(parsed.sceneCode);
+      if (gen !== hashLoadGen) return false;
       openLocalScript('shared.js', code, {
         title: 'Shared scene',
         summary: 'Shared link',
         viewerConfig: DEMO_VIEWER_CONFIG,
       });
       showToast('Loaded shared scene');
+      return true;
     } catch (err) {
       if (gen === hashLoadGen) {
         showToast('Could not open link: ' + (err && err.message ? err.message : String(err)));
       }
+      return false;
     }
-    return;
   }
-  if (params.has('p')) {
-    await loadDemoById(params.get('p'), false);
+  if (parsed.model) {
+    return await openModelFromUrl(parsed.model, false);
   }
+  if (parsed.demo) {
+    if (demoCatalog.length === 0) await loadDemoManifest();
+    return await loadDemoById(parsed.demo, false);
+  }
+  return false;
 }
 
 async function uploadOrOpenEntries(entries) {
@@ -2490,81 +2706,8 @@ async function uploadOrOpenEntries(entries) {
     const lower = name.toLowerCase();
     const uri = entry.file ? URL.createObjectURL(entry.file) : entry.uri;
     if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
-      cancelSafetyReveal();
-      lastViewerConfig = null;
-      resetViewState(false);
-      applyViewerAttrs(null, null, false);
-      clearCameraAttrs();
-      clearSelection();
-      activeDirectSource = '';
-      loadedDemoId = '';
-      frameAutoGen += 1;
-      if (frameAutoAbort) {
-        try {
-          frameAutoAbort.abort();
-        } catch {
-          // Ignore.
-        }
-        frameAutoAbort = null;
-      }
-      frameUndoPose = null;
-      sceneBookmarkNames = [];
-      savedBookmarks = [];
-      write('frameOpen', false);
-      write('frameAutoBusy', false);
-      write('frameAutoStatus', '');
-      write('frameAutoError', '');
-      write('frameHasUndo', false);
-      write('cameraLensShift', 0);
-      write('hiddenMeshList', []);
-      write('hiddenMeshesStr', '');
-      write('savedBookmarkCount', 0);
-      loadedDemoSource = '';
-      queuedReplayPatches = [];
-      activeBridgePendingPatches = [];
-      resetLocalVersions('patch', null, 'Initial model');
-      batch(() => {
-        const sizeLabel = entry.file && entry.file.size ? formatBytes(entry.file.size) : '';
-        write('inlineCode', '');
-        write('modelUrl', uri);
-        write('entryFile', '');
-        write('modelFile', name);
-        write('modelBytesLabel', sizeLabel);
-        write('title', name.replace(/\.(glb|gltf)$/i, ''));
-        write('subtitle', '');
-        write('activeDemoId', '');
-        write('hasModel', true);
-        write('files', []);
-        write('refFiles', []);
-        write('sourceFiles', []);
-        write('exportsList', []);
-        write('extraExportsList', []);
-        write('primaryGlbExportUrl', '');
-        write('primaryGlbSizeLabel', sizeLabel);
-        write('canShareLink', false);
-        write('isLoadingModel', true);
-        write('loadingLabel', 'Loading ' + name + '...');
-        write('defaultCameraOrbit', '');
-        write('defaultCameraTarget', '');
-        write('defaultFieldOfView', '');
-        write('pinnedCameraOrbit', '');
-        write('pinnedCameraTarget', '');
-        write('fieldOfView', '');
-        write('minCameraOrbit', '');
-        write('maxCameraOrbit', '');
-        write('navigation', 'orbit');
-        write('activeBookmark', '');
-        write('viewerBookmarkName', '');
-        write('explicitLayersFromBridge', false);
-        applyLayerState([], [], '', '');
-        write('hasChecks', false);
-        write('checksSummary', '');
-        write('checksItems', []);
-        write('hasSolar', false);
-        write('hasWalkable', false);
-        write('hasBookmarks', false);
-        write('bookmarkNames', []);
-      });
+      const sizeLabel = entry.file && entry.file.size ? formatBytes(entry.file.size) : '';
+      openStandaloneGlb(uri, name, sizeLabel);
       showToast('Opened ' + name + ' locally');
     } else if (lower.endsWith('.js')) {
       const text = entry.file ? await entry.file.text() : await (await fetch(uri)).text();
@@ -3565,16 +3708,66 @@ export default {
         }
       });
 
-      const initialHashScene = hasSceneHash();
-      // On hosted HTTPS origins (e.g. GitHub Pages) with no previously saved bridgeUrl,
-      // don't auto-probe loopback on first load (avoids unsolicited Local Network Access prompts).
-      if (savedMode !== 'offline' && (!crossOriginHost || Boolean(savedUrl))) {
-        void connectBridge(savedUrl, true, initialHashScene);
+      const initialUrl = parseStudioUrl();
+      if (initialUrl.invalidBridge) {
+        showToast('Ignored invalid bridge URL parameter');
       }
-      void loadDemoManifest().then(() => {
-        if (hasSceneHash()) void openFromHash();
-      });
+      const explicitBridge = Boolean(initialUrl.bridge);
+      // On hosted HTTPS origins (e.g. GitHub Pages) with no previously saved bridgeUrl
+      // and no explicit ?bridge= param, don't auto-probe loopback on first load
+      // (avoids unsolicited Local Network Access prompts).
+      const shouldConnectBridge =
+        explicitBridge || (savedMode !== 'offline' && (!crossOriginHost || Boolean(savedUrl)));
+      const targetBridgeUrl = explicitBridge ? initialUrl.bridge : savedUrl;
+      if (initialUrl.hasScene) {
+        batch(() => {
+          write('isLoadingModel', true);
+          write('loadingLabel', 'Loading scene...');
+        });
+      } else if (explicitBridge) {
+        batch(() => {
+          write('isLoadingModel', true);
+          write('loadingLabel', 'Connecting to bridge...');
+        });
+      }
+      const manifestPromise = loadDemoManifest();
+      const bridgePromise = shouldConnectBridge
+        ? connectBridge(targetBridgeUrl, !explicitBridge, initialUrl.hasScene)
+        : Promise.resolve(false);
+      let bridgeTimer = null;
+      const bridgeWait = shouldConnectBridge
+        ? Promise.race([
+            bridgePromise,
+            new Promise((resolve) => {
+              bridgeTimer = setTimeout(() => {
+                bridgeTimer = null;
+                resolve(false);
+              }, explicitBridge ? 1500 : 600);
+            }),
+          ]).finally(() => {
+            if (bridgeTimer !== null) {
+              clearTimeout(bridgeTimer);
+              bridgeTimer = null;
+            }
+          })
+        : Promise.resolve(false);
+      void (async () => {
+        try {
+          await Promise.all([manifestPromise, bridgeWait]);
+          if (initialUrl.hasScene) {
+            await openFromHash();
+          }
+          if (!read('hasModel', false)) {
+            write('isLoadingModel', false);
+          }
+        } finally {
+          write('appReady', true);
+        }
+      })();
       window.addEventListener('hashchange', () => {
+        void openFromHash();
+      });
+      window.addEventListener('popstate', () => {
         void openFromHash();
       });
       // Re-apply viewer config & disable autoplay as soon as <three-live> materializes.
@@ -5316,14 +5509,9 @@ export default {
           // Ignore if viewer not ready.
         }
       }
-      if (typeof window !== 'undefined' && window.location && window.location.hash) {
-        try {
-          history.replaceState(null, '', window.location.pathname + window.location.search);
-        } catch {
-          // Ignore.
-        }
-      }
+      updateStudioUrl({clearScene: true});
       batch(() => {
+        write('appReady', true);
         write('hasModel', false);
         write('isLoadingModel', false);
         write('modelUrl', '');
@@ -5386,6 +5574,7 @@ export default {
 
   'studio.reopenBridgeProject': {
     run: () => {
+      updateStudioUrl({clearScene: true});
       const url = String(read('bridgeUrl', ''));
       void connectBridge(url, false, false);
     },
@@ -5875,25 +6064,18 @@ async function startPhotoCapture(orientationOverride, openOverlay = true) {
     if (typeof requestAnimationFrame === 'function') {
       await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
     }
-    let blob = null;
-    if (typeof tl.toBlob === 'function') {
-      blob = await tl.toBlob(
-        cropAfter
-          ? {mimeType: 'image/png', scale: 2, maxDimension: 4096}
-          : {
-              mimeType: 'image/png',
-              width: targetW,
-              height: targetH,
-              maxDimension: 2048,
-              supersample: 2,
-            },
-      );
-    } else {
-      const canvas = tl.shadowRoot ? tl.shadowRoot.querySelector('canvas') : tl.querySelector('canvas');
-      if (canvas && typeof canvas.toBlob === 'function') {
-        blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-      }
-    }
+    let blob = await captureViewerBlob(
+      tl,
+      cropAfter
+        ? {mimeType: 'image/png', scale: 2, maxDimension: 4096}
+        : {
+            mimeType: 'image/png',
+            width: targetW,
+            height: targetH,
+            maxDimension: 2048,
+            supersample: 2,
+          },
+    );
     if (gen !== photoCaptureGen) return false;
     if (!blob) throw new Error('Viewer returned empty photo');
     if (cropAfter) {
