@@ -35,6 +35,59 @@ export const PHOTOREAL_GEOMETRY_LOCK =
 export const PHOTOREAL_TEXT_ONLY_REASON =
   'Connect a Gemini or OpenAI key (or configure bridge photoreal) to enhance this photo.';
 
+export const PHOTO_ORIENTATION_DIMENSIONS = Object.freeze({
+  landscape: Object.freeze({width: 1920, height: 1440, label: '4:3'}),
+  portrait: Object.freeze({width: 1440, height: 1920, label: '3:4'}),
+});
+
+/**
+ * Normalizes a requested photo orientation (`'landscape'` / `'portrait'` / `'4:3'` / `'3:4'`).
+ * When omitted or unrecognized, picks `'portrait'` on portrait viewports (`vh > vw`) and
+ * `'landscape'` otherwise.
+ */
+export function normalizePhotoOrientation(raw, viewportWidth = 1280, viewportHeight = 800) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'portrait' || s === '3:4') return 'portrait';
+  if (s === 'landscape' || s === '4:3') return 'landscape';
+  const vw = Number(viewportWidth) > 0 ? Number(viewportWidth) : 1280;
+  const vh = Number(viewportHeight) > 0 ? Number(viewportHeight) : 800;
+  return vh > vw ? 'portrait' : 'landscape';
+}
+
+/**
+ * Returns the canonical `4:3` (`1920×1440`) or `3:4` (`1440×1920`) capture dimensions
+ * for the requested orientation (or viewport-default orientation when omitted).
+ */
+export function getPhotoCaptureDimensions(orientation, viewportWidth = 1280, viewportHeight = 800) {
+  const norm = normalizePhotoOrientation(orientation, viewportWidth, viewportHeight);
+  const dim = PHOTO_ORIENTATION_DIMENSIONS[norm];
+  return {orientation: norm, width: dim.width, height: dim.height, label: dim.label};
+}
+
+/**
+ * Computes a centered, even-aligned crop rectangle inside `srcWidth × srcHeight`
+ * matching `targetAspect` without stretching (used by native Studio hosts when
+ * cropping viewport snapshots to `4:3` or `3:4`).
+ */
+export function computeCenterCropRect(srcWidth, srcHeight, targetAspect) {
+  const sw = Math.max(1, Math.floor(Number(srcWidth) || 0));
+  const sh = Math.max(1, Math.floor(Number(srcHeight) || 0));
+  const aspect = Number(targetAspect) > 0 ? Number(targetAspect) : sw / sh;
+  const srcAspect = sw / sh;
+  let cw = sw;
+  let ch = sh;
+  if (srcAspect > aspect) {
+    cw = Math.max(1, Math.min(sw, Math.round(sh * aspect)));
+  } else if (srcAspect < aspect) {
+    ch = Math.max(1, Math.min(sh, Math.round(sw / aspect)));
+  }
+  if (cw > 2 && cw % 2 === 1) cw -= 1;
+  if (ch > 2 && ch % 2 === 1) ch -= 1;
+  const x = Math.max(0, Math.floor((sw - cw) / 2));
+  const y = Math.max(0, Math.floor((sh - ch) / 2));
+  return {x, y, width: cw, height: ch};
+}
+
 /**
  * Computes exact aspect-ratio-preserving Photo Preview stage dimensions that
  * match the captured viewport (`photoWidth × photoHeight`) and fill the screen

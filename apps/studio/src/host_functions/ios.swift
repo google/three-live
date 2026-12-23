@@ -235,6 +235,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private var photoRealBytes: Data?
   private var photoCaptureGen = 0
   private var photoRenderGen = 0
+  private var pendingPhotoOrientation = "landscape"
   private var lastViewerMood = ""
   private var loadedDemoId = ""
   private var loadedDemoSource = ""
@@ -433,8 +434,13 @@ private final class StudioHostRuntime: @unchecked Sendable {
       defaults.set("direct", forKey: "backendMode")
       saveApiKey(apiKey)
       postState(box) { [self] s in
+        let wasAutoFrame = readStr(s, "backendModalContext", "") == "auto-frame"
+        let directReady = isDirectReady(s)
         s.setState(key: "directProvider", value: provider)
         s.setState(key: "backendMode", value: "direct")
+        s.setState(key: "backendModalTab", value: "")
+        s.setState(key: "backendModalNotice", value: "")
+        s.setState(key: "backendModalContext", value: "")
         s.setState(key: "photoError", value: "")
         updateBackendStatus(s)
         if readBool(s, "photoOpen", false) {
@@ -442,9 +448,17 @@ private final class StudioHostRuntime: @unchecked Sendable {
             s.setState(key: "backendModalOpen", value: "false")
           }
           syncPhotoStageLayoutOnMain(s, photoWidth: readInt(s, "photoWidth", 0), photoHeight: readInt(s, "photoHeight", 0))
+        } else if wasAutoFrame && directReady {
+          s.setState(key: "frameAutoError", value: "")
+          s.setState(key: "backendModalOpen", value: "false")
         }
+        showToast(
+          box,
+          (wasAutoFrame && directReady)
+            ? "Saved Direct API settings — ready for Auto-frame"
+            : "Saved Direct API settings locally"
+        )
       }
-      showToast(box, "Saved Direct API settings locally")
       return nil
     }
 
@@ -480,6 +494,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
         updateBackendStatus(s)
         if readBool(s, "photoOpen", false) {
           if readBool(s, "photoCanPhotoreal", false) {
+            s.setState(key: "backendModalTab", value: "")
+            s.setState(key: "backendModalNotice", value: "")
+            s.setState(key: "backendModalContext", value: "")
             s.setState(key: "backendModalOpen", value: "false")
           }
           syncPhotoStageLayoutOnMain(s, photoWidth: readInt(s, "photoWidth", 0), photoHeight: readInt(s, "photoHeight", 0))
@@ -1200,10 +1217,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       if !useBridge && !useDirect {
         postState(box) { [self] s in
           s.setState(key: "frameAutoError", value: "Connect a Direct API key or bridge --frame-cmd in AI Settings to use Auto-frame.")
-          s.setState(key: "photoSettingsOpen", value: "false")
-          s.setState(key: "backendModalTab", value: "direct")
-          s.setState(key: "backendModalOpen", value: "true")
-          updateBackendStatus(s)
+          openAutoFrameBackendModal(s)
         }
         return nil
       }
@@ -1913,29 +1927,32 @@ private final class StudioHostRuntime: @unchecked Sendable {
 
     reg.register("studio.capturePhoto") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
+      startPhotoCapture(StoreBox(rawStore), orientationOverride: nil)
+      return nil
+    }
+
+    reg.register("studio.setPhotoOrientation") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
-      guard readBool(rawStore, "hasModel", false) else {
-        showToast(box, "Open a model before capturing a photo")
-        return nil
-      }
-      lock.withLock {
-        photoCaptureGen += 1
-        photoRealBytes = nil
-      }
-      let nextRev = nextPhotoCaptureRev(rawStore)
+      let rawOverride = call.args["orientation"]
       postState(box) { [self] s in
-        updateBackendStatus(s)
-        syncPhotoStageLayoutOnMain(s, photoWidth: 0, photoHeight: 0)
-        s.setState(key: "photoOpen", value: "true")
-        s.setState(key: "photoBusy", value: "true")
-        s.setState(key: "photoRendering", value: "false")
-        s.setState(key: "photoError", value: "")
-        s.setState(key: "photoViewMode", value: "3d")
-        s.setState(key: "photoSplitPct", value: "50")
-        s.setState(key: "photoRealDataUrl", value: "")
-        s.setState(key: "photoCanNativeShare", value: "true")
-        s.setState(key: "photoCaptureOptions", value: "{\"scale\":2,\"maxDimension\":2048}")
-        s.setState(key: "photoCaptureRevision", value: String(nextRev))
+        let vp = currentViewportPointsOnMain()
+        let next = normalizePhotoOrientation(
+          rawOverride ?? readStr(s, "photoOrientation", ""),
+          viewportWidth: vp.width,
+          viewportHeight: vp.height
+        )
+        if readStr(s, "photoOrientation", "") == next &&
+          readBool(s, "photoOpen", false) &&
+          !readBool(s, "photoBusy", false)
+        {
+          return
+        }
+        if readBool(s, "photoOpen", false) && readBool(s, "hasModel", false) {
+          startPhotoCaptureOnMain(s, orientation: next)
+        } else {
+          s.setState(key: "photoOrientation", value: next)
+        }
       }
       return nil
     }
@@ -1976,7 +1993,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
         }
         return nil
       }
-      let gen = lock.withLock { photoCaptureGen }
+      let (gen, targetOrient) = lock.withLock { (photoCaptureGen, pendingPhotoOrientation) }
+      let targetAspect = targetOrient == "portrait" ? (3.0 / 4.0) : (4.0 / 3.0)
       let err = (call.args["error"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       if !err.isEmpty {
         postState(box) { s in s.setState(key: "photoBusy", value: "false") }
@@ -1994,10 +2012,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
         do {
           let fileUrl = URL(fileURLWithPath: filePath)
           let rawData = try Data(contentsOf: fileUrl)
-          let (width, height, previewPng, uploadPng) = try processCapturedImage(rawData)
+          let effectiveData = cropPngToAspect(rawData, targetAspect: targetAspect) ?? rawData
+          let (width, height, previewPng, uploadPng) = try processCapturedImage(effectiveData)
           guard lock.withLock({ photoCaptureGen }) == gen else { return }
           lock.withLock {
-            photo3dBytes = rawData
+            photo3dBytes = effectiveData
             photo3dUploadB64 = uploadPng.base64EncodedString()
           }
           let previewDataUrl = "data:image/png;base64,\(previewPng.base64EncodedString())"
@@ -2104,6 +2123,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
       // closing the captured photo or changing the Edit pane's `backendMode`.
       postState(box) { [self] s in
         s.setState(key: "backendModalTab", value: "")
+        s.setState(key: "backendModalNotice", value: "")
+        s.setState(key: "backendModalContext", value: "")
         s.setState(key: "photoSettingsOpen", value: "true")
         s.setState(key: "backendModalOpen", value: "true")
         updateBackendStatus(s)
@@ -2114,14 +2135,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
     reg.register("studio.openAutoFrameAiSettings") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
-      // Open the single AI Backend dialog on the Direct API tab without changing
-      // live or persisted `backendMode` (so dismissing preserves Bridge/Offline).
-      postState(box) { [self] s in
-        s.setState(key: "photoSettingsOpen", value: "false")
-        s.setState(key: "backendModalTab", value: "direct")
-        s.setState(key: "backendModalOpen", value: "true")
-        updateBackendStatus(s)
-      }
+      // Open the single AI Backend dialog without changing live or persisted
+      // `backendMode` (so dismissing preserves Bridge/Offline).
+      postState(box) { [self] s in openAutoFrameBackendModal(s) }
       return nil
     }
 
@@ -2196,6 +2212,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
         showToast(box, "Switch out of Offline mode in AI settings to render photoreal")
       }
       postState(box) { [self] s in
+        s.setState(key: "backendModalTab", value: "")
+        s.setState(key: "backendModalNotice", value: "")
+        s.setState(key: "backendModalContext", value: "")
         s.setState(key: "photoSettingsOpen", value: "true")
         s.setState(key: "backendModalOpen", value: "true")
         updateBackendStatus(s)
@@ -3327,6 +3346,16 @@ private final class StudioHostRuntime: @unchecked Sendable {
       store.setState(key: "backendStatusLabel", value: "Offline")
     }
     let cap = resolvePhotoCapability(store)
+    let (hasAgentCap, hasPhotorealCap, hasAutoFrameCap) = lock.withLock {
+      (
+        bridgeCapabilities.contains("coding-agent"),
+        bridgeCapabilities.contains("photoreal"),
+        bridgeCapabilities.contains("auto-frame")
+      )
+    }
+    store.setState(key: "bridgeHasAgent", value: (connected && (hasAgentCap || !agent.isEmpty || liveWatch)) ? "true" : "false")
+    store.setState(key: "bridgeHasPhotoreal", value: (connected && hasPhotorealCap) ? "true" : "false")
+    store.setState(key: "bridgeHasAutoFrame", value: (connected && hasAutoFrameCap) ? "true" : "false")
     store.setState(key: "photoCanPhotoreal", value: cap.canPhotoreal ? "true" : "false")
     store.setState(key: "photoAiState", value: cap.state)
     store.setState(key: "photoBackendLabel", value: cap.backendLabel)
@@ -3579,6 +3608,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "bridgeLiveWatch", value: liveWatch ? "true" : "false")
         if !preserveDirect { s.setState(key: "backendMode", value: "bridge") }
         s.setState(key: "bridgeError", value: "")
+        if caps.contains("auto-frame") && readStr(s, "backendModalContext", "") == "auto-frame" {
+          s.setState(key: "backendModalNotice", value: "")
+          s.setState(key: "backendModalContext", value: "")
+          s.setState(key: "frameAutoError", value: "")
+        }
         updateBackendStatus(s)
       }
       if !preserveDirect { defaults.set("bridge", forKey: "backendMode") }
@@ -5585,6 +5619,149 @@ private final class StudioHostRuntime: @unchecked Sendable {
     )
     let suffix = variant.lowercased() == "photoreal" ? "_photoreal" : ""
     return "\(slug)_\(stamp)\(suffix).png"
+  }
+
+  private func normalizePhotoOrientation(_ raw: String, viewportWidth: Double, viewportHeight: Double) -> String {
+    let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if s == "portrait" || s == "3:4" { return "portrait" }
+    if s == "landscape" || s == "4:3" { return "landscape" }
+    let vw = viewportWidth > 0 ? viewportWidth : 390.0
+    let vh = viewportHeight > 0 ? viewportHeight : 844.0
+    return vh > vw ? "portrait" : "landscape"
+  }
+
+  private func openAutoFrameBackendModal(_ store: StateStore) {
+    let connected = readBool(store, "bridgeConnected", false)
+    let bridgeActive = isBridgeProjectActive(store)
+    let tab = (connected && bridgeActive) ? "bridge" : "direct"
+    let notice: String
+    if connected && bridgeActive {
+      notice = "Auto-frame needs a vision backend. Restart your bridge with --frame-cmd, or switch to Direct API to add a key."
+    } else if connected {
+      notice = "Auto-frame uses Direct API on local or demo scenes. Add a key below, or reopen your bridge project."
+    } else {
+      notice = "Auto-frame needs a vision backend. Add a Direct API key below, or connect a bridge started with --frame-cmd."
+    }
+    store.setState(key: "photoSettingsOpen", value: "false")
+    store.setState(key: "bridgeSetupOpen", value: "false")
+    store.setState(key: "backendModalTab", value: tab)
+    store.setState(key: "backendModalNotice", value: notice)
+    store.setState(key: "backendModalContext", value: "auto-frame")
+    store.setState(key: "backendModalOpen", value: "true")
+    updateBackendStatus(store)
+  }
+
+  private func startPhotoCapture(_ box: StoreBox, orientationOverride: String?) {
+    postState(box) { [self] s in
+      guard readBool(s, "hasModel", false) else {
+        showToast(box, "Open a model before capturing a photo")
+        return
+      }
+      let vp = currentViewportPointsOnMain()
+      let orient = normalizePhotoOrientation(
+        orientationOverride ?? readStr(s, "photoOrientation", ""),
+        viewportWidth: vp.width,
+        viewportHeight: vp.height
+      )
+      startPhotoCaptureOnMain(s, orientation: orient)
+    }
+  }
+
+  private func startPhotoCaptureOnMain(_ s: StateStore, orientation orient: String) {
+    let targetW = orient == "portrait" ? 1440 : 1920
+    let targetH = orient == "portrait" ? 1920 : 1440
+    lock.withLock {
+      photoCaptureGen += 1
+      photoRenderGen += 1
+      pendingPhotoOrientation = orient
+      photoRealBytes = nil
+    }
+    let nextRev = nextPhotoCaptureRev(s)
+    updateBackendStatus(s)
+    syncPhotoStageLayoutOnMain(s, photoWidth: targetW, photoHeight: targetH)
+    s.setState(key: "photoOpen", value: "true")
+    s.setState(key: "photoBusy", value: "true")
+    s.setState(key: "photoRendering", value: "false")
+    s.setState(key: "photoError", value: "")
+    s.setState(key: "photoTweak", value: "")
+    s.setState(key: "photoViewMode", value: "3d")
+    s.setState(key: "photoSplitPct", value: "50")
+    s.setState(key: "photoRealDataUrl", value: "")
+    s.setState(key: "photoOrientation", value: orient)
+    s.setState(key: "photoWidth", value: String(targetW))
+    s.setState(key: "photoHeight", value: String(targetH))
+    s.setState(key: "photoCanNativeShare", value: "true")
+    s.setState(key: "photoCaptureOptions", value: "{\"scale\":2,\"maxDimension\":2048}")
+    s.setState(key: "photoCaptureRevision", value: String(nextRev))
+  }
+
+  private func computeCenterCropRect(srcWidth: Int, srcHeight: Int, targetAspect: Double) -> (x: Int, y: Int, width: Int, height: Int) {
+    let sw = max(1, srcWidth)
+    let sh = max(1, srcHeight)
+    let srcAspect = Double(sw) / Double(sh)
+    var cw = sw
+    var ch = sh
+    if srcAspect > targetAspect {
+      cw = max(1, min(sw, Int((Double(sh) * targetAspect).rounded())))
+    } else if srcAspect < targetAspect {
+      ch = max(1, min(sh, Int((Double(sw) / targetAspect).rounded())))
+    }
+    if cw > 2 && cw % 2 == 1 { cw -= 1 }
+    if ch > 2 && ch % 2 == 1 { ch -= 1 }
+    let x = max(0, (sw - cw) / 2)
+    let y = max(0, (sh - ch) / 2)
+    return (x, y, cw, ch)
+  }
+
+  private func cropPngToAspect(_ data: Data, targetAspect: Double) -> Data? {
+    guard targetAspect > 0 else { return nil }
+    #if canImport(UIKit)
+      guard let image = UIImage(data: data) else { return nil }
+      let sw = Int((image.size.width * image.scale).rounded())
+      let sh = Int((image.size.height * image.scale).rounded())
+      let rect = computeCenterCropRect(srcWidth: sw, srcHeight: sh, targetAspect: targetAspect)
+      if rect.width == sw && rect.height == sh { return nil }
+      let format = UIGraphicsImageRendererFormat()
+      format.scale = 1.0
+      format.opaque = false
+      let renderer = UIGraphicsImageRenderer(size: CGSize(width: rect.width, height: rect.height), format: format)
+      return renderer.pngData { _ in
+        image.draw(in: CGRect(x: -rect.x, y: -rect.y, width: sw, height: sh))
+      }
+    #elseif canImport(AppKit)
+      guard let image = NSImage(data: data),
+        let tiff = image.tiffRepresentation,
+        let rep = NSBitmapImageRep(data: tiff)
+      else { return nil }
+      let sw = rep.pixelsWide
+      let sh = rep.pixelsHigh
+      let rect = computeCenterCropRect(srcWidth: sw, srcHeight: sh, targetAspect: targetAspect)
+      if rect.width == sw && rect.height == sh { return nil }
+      guard let dstRep = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: rect.width,
+        pixelsHigh: rect.height,
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+      ), let ctx = NSGraphicsContext(bitmapImageRep: dstRep) else { return nil }
+      NSGraphicsContext.saveGraphicsState()
+      NSGraphicsContext.current = ctx
+      image.draw(
+        in: NSRect(x: -rect.x, y: -rect.y, width: sw, height: sh),
+        from: .zero,
+        operation: .copy,
+        fraction: 1.0
+      )
+      NSGraphicsContext.restoreGraphicsState()
+      return dstRep.representation(using: .png, properties: [:])
+    #else
+      return nil
+    #endif
   }
 
   private func processCapturedImage(

@@ -282,7 +282,12 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
     getCameraTarget() {
       return {x: 1, y: 1.5, z: -2};
     },
+    async toBlob(opts) {
+      toBlobCalls.push(opts);
+      return null;
+    },
   };
+  const toBlobCalls = [];
   const prevWin = globalThis.window;
   const prevDoc = globalThis.document;
   const prevLs = globalThis.localStorage;
@@ -393,6 +398,69 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
     hosts['studio.selectBookmark'].run({args: {name: 'Kitchen'}});
     assert.equal(navMode, 'orbit');
     assert.deepEqual(navCalls.slice(0, 2), ['nav:orbit', 'action:orbit']);
+
+    // 9. When connected to an active bridge without --frame-cmd, openAutoFrameAiSettings
+    //    stays on the Bridge tab, shows a context notice, collapses runner setup, and leaves backendMode intact.
+    state.set('backendMode', 'bridge');
+    state.set('bridgeConnected', true);
+    state.set('bridgeAgent', 'Agent');
+    state.set('activeDemoId', '');
+    state.set('bridgeSetupOpen', true);
+    state.set('backendModalOpen', false);
+    storage.clear();
+    hosts['studio.openAutoFrameAiSettings'].run({args: {}});
+    assert.equal(state.get('backendModalTab'), 'bridge');
+    assert.equal(state.get('backendMode'), 'bridge');
+    assert.equal(state.get('bridgeSetupOpen'), false);
+    assert.equal(state.get('backendModalContext'), 'auto-frame');
+    assert.match(String(state.get('backendModalNotice')), /--frame-cmd/);
+    assert.equal(state.get('bridgeHasAgent'), true);
+    assert.equal(state.get('bridgeHasAutoFrame'), false);
+    assert.equal(storage.has('studio.backendMode'), false);
+
+    // On a local demo while bridge is connected in the background, steer to Direct API with a clear notice.
+    state.set('activeDemoId', 'sample-demo');
+    hosts['studio.openAutoFrameAiSettings'].run({args: {}});
+    assert.equal(state.get('backendModalTab'), 'direct');
+    assert.match(String(state.get('backendModalNotice')), /local or demo/i);
+
+    // Saving Direct API settings from Auto-frame context clears the notice/error and closes the modal.
+    state.set('directProvider', 'gemini');
+    state.set('directApiKey', 'test-key');
+    state.set('directModel', 'gemini-2.5-flash');
+    state.set('frameAutoError', 'old error');
+    hosts['studio.saveDirectSettings'].run({args: {}});
+    assert.equal(state.get('backendModalNotice'), '');
+    assert.equal(state.get('backendModalContext'), '');
+    assert.equal(state.get('frameAutoError'), '');
+    assert.equal(state.get('backendModalOpen'), false);
+
+    // 10. Photo capture defaults to 4:3 on landscape viewports and switching to 3:4
+    //     clears prior Photoreal state and re-captures at 1440x1920.
+    globalThis.window.innerWidth = 1280;
+    globalThis.window.innerHeight = 800;
+    state.set('hasModel', true);
+    state.set('photoOrientation', '');
+    toBlobCalls.length = 0;
+    await hosts['studio.capturePhoto'].run({args: {}});
+    assert.equal(state.get('photoOrientation'), 'landscape');
+    assert.equal(toBlobCalls.length, 1);
+    assert.equal(toBlobCalls[0].width, 1920);
+    assert.equal(toBlobCalls[0].height, 1440);
+
+    state.set('photoRealDataUrl', 'data:image/png;base64,AAA');
+    state.set('photoError', 'stale error');
+    state.set('photoTweak', 'warmer light');
+    state.set('photoViewMode', 'split');
+    await hosts['studio.setPhotoOrientation'].run({args: {orientation: 'portrait'}});
+    assert.equal(state.get('photoOrientation'), 'portrait');
+    assert.equal(state.get('photoRealDataUrl'), '');
+    assert.equal(state.get('photoError'), '');
+    assert.equal(state.get('photoTweak'), '');
+    assert.equal(state.get('photoViewMode'), '3d');
+    assert.equal(toBlobCalls.length, 2);
+    assert.equal(toBlobCalls[1].width, 1440);
+    assert.equal(toBlobCalls[1].height, 1920);
   } finally {
     for (const id of activeTimers) realClearTimeout(id);
     globalThis.setTimeout = realSetTimeout;
@@ -454,6 +522,13 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
   assert.match(indexSrc, /id="studio_frame_auto_error"/);
   assert.doesNotMatch(indexSrc, /studio_frame_auto_prompt|studio_frame_prompt_input/);
   assert.match(indexSrc, /id="studio_frame_error_settings_btn"[\s\S]{0,200}studio\.openAutoFrameAiSettings/);
+  assert.match(indexSrc, /id="studio_backend_modal_notice"/);
+  assert.match(indexSrc, /id="studio_backend_modal_done"/);
+  assert.match(indexSrc, /id="studio_backend_modal_x"/);
+  assert.match(indexSrc, /id="studio_bridge_capabilities"/);
+  assert.match(indexSrc, /id="studio_bridge_setup_toggle"/);
+  assert.match(indexSrc, /AI CONNECTION/);
+  assert.doesNotMatch(indexSrc, /3D EDITING BACKEND \(EDIT PANE\)/);
   assert.match(indexSrc, /walkPoseJson:\s*e\.walkPoseJson/);
   for (const rel of [
     'src/host_functions/web.ts',
@@ -467,6 +542,14 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
       'studio.undoFrame',
       'studio.dismissFrameError',
       'studio.openAutoFrameAiSettings',
+      'studio.setPhotoOrientation',
+      'bridgeHasAgent',
+      'bridgeHasPhotoreal',
+      'bridgeHasAutoFrame',
+      'backendModalNotice',
+      'backendModalContext',
+      'bridgeSetupOpen',
+      'photoOrientation',
       '/project/frame',
       '/project/scene-summary',
       'capture_request',

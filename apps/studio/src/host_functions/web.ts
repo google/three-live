@@ -1183,6 +1183,43 @@ function getPhotoDirectConfig(providerOverride) {
   return {provider, apiKey, imageModel, usingDedicatedKey, allowDirectEndpoint};
 }
 
+function resolvePhotoCaptureOrientation(override) {
+  const raw = override !== undefined ? override : read('photoOrientation', '');
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'portrait' || s === '3:4') return 'portrait';
+  if (s === 'landscape' || s === '4:3') return 'landscape';
+  const vw =
+    typeof window !== 'undefined' && Number(window.innerWidth) > 0
+      ? Number(window.innerWidth)
+      : 1280;
+  const vh =
+    typeof window !== 'undefined' && Number(window.innerHeight) > 0
+      ? Number(window.innerHeight)
+      : 800;
+  return vh > vw ? 'portrait' : 'landscape';
+}
+
+function openAutoFrameBackendModal() {
+  const connected = Boolean(read('bridgeConnected', false));
+  const bridgeActive = isBridgeProjectActive();
+  const tab = connected && bridgeActive ? 'bridge' : 'direct';
+  const notice =
+    connected && bridgeActive
+      ? 'Auto-frame needs a vision backend. Restart your bridge with --frame-cmd, or switch to Direct API to add a key.'
+      : connected
+        ? 'Auto-frame uses Direct API on local or demo scenes. Add a key below, or reopen your bridge project.'
+        : 'Auto-frame needs a vision backend. Add a Direct API key below, or connect a bridge started with --frame-cmd.';
+  batch(() => {
+    write('photoSettingsOpen', false);
+    write('bridgeSetupOpen', false);
+    write('backendModalTab', tab);
+    write('backendModalNotice', notice);
+    write('backendModalContext', 'auto-frame');
+    write('backendModalOpen', true);
+  });
+  updateBackendStatus();
+}
+
 function computePhotoStageLayout(photoWidth, photoHeight, hasExtraRow) {
   const vw =
     typeof window !== 'undefined' && Number(window.innerWidth) > 0
@@ -1352,6 +1389,9 @@ function updateBackendStatus() {
     write('backendStatusLabel', 'Offline');
   }
   const photoCap = resolvePhotoCapability();
+  write('bridgeHasAgent', connected && (bridgeCapabilities.has('coding-agent') || Boolean(agent) || liveWatch));
+  write('bridgeHasPhotoreal', connected && bridgeCapabilities.has('photoreal'));
+  write('bridgeHasAutoFrame', connected && bridgeCapabilities.has('auto-frame'));
   write('photoCanPhotoreal', photoCap.canPhotoreal);
   write('photoAiState', photoCap.state);
   write('photoBackendLabel', photoCap.backendLabel);
@@ -2105,6 +2145,11 @@ async function connectBridge(rawUrl, silent, skipProject) {
       write('bridgeLiveWatch', liveWatch);
       if (!preserveDirect) write('backendMode', 'bridge');
       write('bridgeError', '');
+      if (bridgeCapabilities.has('auto-frame') && read('backendModalContext', '') === 'auto-frame') {
+        write('backendModalNotice', '');
+        write('backendModalContext', '');
+        write('frameAutoError', '');
+      }
     });
     if (!preserveDirect) savePref('backendMode', 'bridge');
     updateBackendStatus();
@@ -3626,13 +3671,27 @@ export default {
       savePref('directApiKey', read('directApiKey', ''));
       write('backendMode', 'direct');
       savePref('backendMode', 'direct');
+      const wasAutoFrame = read('backendModalContext', '') === 'auto-frame';
+      const directReady = isDirectConfigured(getDirectConfig());
+      batch(() => {
+        write('backendModalTab', '');
+        write('backendModalNotice', '');
+        write('backendModalContext', '');
+        write('photoError', '');
+      });
       updateBackendStatus();
-      write('photoError', '');
       if (read('photoOpen', false) && read('photoCanPhotoreal', false)) {
+        write('backendModalOpen', false);
+      } else if (wasAutoFrame && directReady) {
+        write('frameAutoError', '');
         write('backendModalOpen', false);
       }
       if (read('photoOpen', false)) syncPhotoStageLayout();
-      showToast('Saved Direct API settings locally');
+      showToast(
+        wasAutoFrame && directReady
+          ? 'Saved Direct API settings — ready for Auto-frame'
+          : 'Saved Direct API settings locally',
+      );
     },
   },
 
@@ -3664,7 +3723,12 @@ export default {
       updateBackendStatus();
       write('photoError', '');
       if (read('photoOpen', false) && read('photoCanPhotoreal', false)) {
-        write('backendModalOpen', false);
+        batch(() => {
+          write('backendModalTab', '');
+          write('backendModalNotice', '');
+          write('backendModalContext', '');
+          write('backendModalOpen', false);
+        });
       }
       if (read('photoOpen', false)) syncPhotoStageLayout();
       showToast(key ? 'Saved Photo Image AI settings locally' : 'Cleared dedicated Photo Image AI key');
@@ -4602,16 +4666,11 @@ export default {
       const directCfg = getDirectConfig();
       const useDirect = isDirectConfigured(directCfg);
       if (!useBridge && !useDirect) {
-        batch(() => {
-          write(
-            'frameAutoError',
-            'Connect a Direct API key or bridge --frame-cmd in AI Settings to use Auto-frame.',
-          );
-          write('photoSettingsOpen', false);
-          write('backendModalTab', 'direct');
-          write('backendModalOpen', true);
-        });
-        updateBackendStatus();
+        write(
+          'frameAutoError',
+          'Connect a Direct API key or bridge --frame-cmd in AI Settings to use Auto-frame.',
+        );
+        openAutoFrameBackendModal();
         return;
       }
       const gen = ++frameAutoGen;
@@ -5322,59 +5381,25 @@ export default {
 
   'studio.capturePhoto': {
     run: async () => {
-      if (!read('hasModel', false)) {
-        showToast('Open a model before capturing a photo');
+      await startPhotoCapture(undefined);
+    },
+  },
+
+  'studio.setPhotoOrientation': {
+    run: async ({args}) => {
+      const raw = args && args.orientation !== undefined ? String(args.orientation) : '';
+      const next = resolvePhotoCaptureOrientation(raw);
+      if (
+        String(read('photoOrientation', '')) === next &&
+        read('photoOpen', false) &&
+        !read('photoBusy', false)
+      ) {
         return;
       }
-      updateBackendStatus();
-      const gen = ++photoCaptureGen;
-      photoRealBlob = null;
-      const initialLayout = computePhotoStageLayout(0, 0, false);
-      batch(() => {
-        write('photoOpen', true);
-        write('photoBusy', true);
-        write('photoRendering', false);
-        write('photoError', '');
-        write('photoViewMode', '3d');
-        write('photoSplitPct', 50);
-        write('photoRealDataUrl', '');
-        write('photoStageW', initialLayout.widthPx);
-        write('photoStageH', initialLayout.heightPx);
-      });
-      const tl = viewportElement();
-      if (!tl) {
-        write('photoBusy', false);
-        showToast('3D viewer is still initializing');
-        return;
-      }
-      try {
-        try {
-          if (tl.viewer && typeof tl.viewer.flushDaylightIbl === 'function') {
-            tl.viewer.flushDaylightIbl();
-          }
-        } catch {
-          // Non-fatal if viewer has no solar IBL.
-        }
-        if (typeof requestAnimationFrame === 'function') {
-          await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
-        }
-        let blob = null;
-        if (typeof tl.toBlob === 'function') {
-          blob = await tl.toBlob({mimeType: 'image/png', scale: 2, supersample: 2});
-        } else {
-          const canvas = tl.shadowRoot ? tl.shadowRoot.querySelector('canvas') : tl.querySelector('canvas');
-          if (canvas && typeof canvas.toBlob === 'function') {
-            blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-          }
-        }
-        if (gen !== photoCaptureGen) return;
-        if (!blob) throw new Error('Viewer returned empty photo');
-        const cues = harvestVisibleSceneCues(tl);
-        await applyCapturedPhotoBlob(blob, gen, cues.fovDeg, cues.names);
-      } catch (err) {
-        if (gen !== photoCaptureGen) return;
-        write('photoBusy', false);
-        showToast('Photo capture failed: ' + (err && err.message ? err.message : String(err)));
+      if (read('photoOpen', false) && read('hasModel', false)) {
+        await startPhotoCapture(next);
+      } else {
+        write('photoOrientation', next);
       }
     },
   },
@@ -5482,6 +5507,8 @@ export default {
       // closing the captured photo or changing the Edit pane's `backendMode`.
       batch(() => {
         write('backendModalTab', '');
+        write('backendModalNotice', '');
+        write('backendModalContext', '');
         write('photoSettingsOpen', true);
         write('backendModalOpen', true);
       });
@@ -5491,14 +5518,9 @@ export default {
 
   'studio.openAutoFrameAiSettings': {
     run: () => {
-      // Open the single AI Backend dialog on the Direct API tab without changing
-      // live or persisted `backendMode` (so dismissing preserves Bridge/Offline).
-      batch(() => {
-        write('photoSettingsOpen', false);
-        write('backendModalTab', 'direct');
-        write('backendModalOpen', true);
-      });
-      updateBackendStatus();
+      // Open the single AI Backend dialog without changing live or persisted
+      // `backendMode` (so dismissing preserves Bridge/Offline).
+      openAutoFrameBackendModal();
     },
   },
 
@@ -5509,6 +5531,77 @@ export default {
     },
   },
 } satisfies HostFunctions;
+
+async function startPhotoCapture(orientationOverride) {
+  if (!read('hasModel', false)) {
+    showToast('Open a model before capturing a photo');
+    return;
+  }
+  updateBackendStatus();
+  const orient = resolvePhotoCaptureOrientation(orientationOverride);
+  const targetW = orient === 'portrait' ? 1440 : 1920;
+  const targetH = orient === 'portrait' ? 1920 : 1440;
+  const gen = ++photoCaptureGen;
+  ++photoRenderGen;
+  photoRealBlob = null;
+  const initialLayout = computePhotoStageLayout(targetW, targetH, false);
+  batch(() => {
+    write('photoOpen', true);
+    write('photoBusy', true);
+    write('photoRendering', false);
+    write('photoError', '');
+    write('photoTweak', '');
+    write('photoViewMode', '3d');
+    write('photoSplitPct', 50);
+    write('photoRealDataUrl', '');
+    write('photoOrientation', orient);
+    write('photoWidth', targetW);
+    write('photoHeight', targetH);
+    write('photoStageW', initialLayout.widthPx);
+    write('photoStageH', initialLayout.heightPx);
+  });
+  const tl = viewportElement();
+  if (!tl) {
+    write('photoBusy', false);
+    showToast('3D viewer is still initializing');
+    return;
+  }
+  try {
+    try {
+      if (tl.viewer && typeof tl.viewer.flushDaylightIbl === 'function') {
+        tl.viewer.flushDaylightIbl();
+      }
+    } catch {
+      // Non-fatal if viewer has no solar IBL.
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    }
+    let blob = null;
+    if (typeof tl.toBlob === 'function') {
+      blob = await tl.toBlob({
+        mimeType: 'image/png',
+        width: targetW,
+        height: targetH,
+        maxDimension: 2048,
+        supersample: 2,
+      });
+    } else {
+      const canvas = tl.shadowRoot ? tl.shadowRoot.querySelector('canvas') : tl.querySelector('canvas');
+      if (canvas && typeof canvas.toBlob === 'function') {
+        blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      }
+    }
+    if (gen !== photoCaptureGen) return;
+    if (!blob) throw new Error('Viewer returned empty photo');
+    const cues = harvestVisibleSceneCues(tl);
+    await applyCapturedPhotoBlob(blob, gen, cues.fovDeg, cues.names);
+  } catch (err) {
+    if (gen !== photoCaptureGen) return;
+    write('photoBusy', false);
+    showToast('Photo capture failed: ' + (err && err.message ? err.message : String(err)));
+  }
+}
 
 function formatPhotorealError(raw) {
   let detail = String(raw || '')
@@ -5553,6 +5646,9 @@ async function runPhotorealRender(args) {
       showToast('Switch out of Offline mode in AI settings to render photoreal');
     }
     batch(() => {
+      write('backendModalTab', '');
+      write('backendModalNotice', '');
+      write('backendModalContext', '');
       write('photoSettingsOpen', true);
       write('backendModalOpen', true);
     });
