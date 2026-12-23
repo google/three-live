@@ -34,6 +34,10 @@ import type {ProceduralViewCtx} from './procedural-view';
  * (lean `three-live-viewer`, tests) keeps them.
  */
 declare const THREE_LIVE_BUNDLED_HOSTS: boolean;
+const BUNDLED_HOSTS = typeof THREE_LIVE_BUNDLED_HOSTS !== 'undefined' && THREE_LIVE_BUNDLED_HOSTS;
+/** Build-time flag (`scripts/build.js`): `false` in WebGL2-only bundles. */
+declare const THREE_LIVE_WEBGPU: boolean;
+const HAS_WEBGPU = typeof THREE_LIVE_WEBGPU === 'undefined' || THREE_LIVE_WEBGPU;
 import {
   ACESFilmicToneMapping as _T_ACESFilmicToneMapping,
   AgXToneMapping as _T_AgXToneMapping,
@@ -179,11 +183,11 @@ import {GroundedSkybox} from 'three/examples/jsm/objects/GroundedSkybox.js';
 import {parseSurfaceString} from './hotspots';
 import {parseGLBDataWithLoader} from './gltf-structured';
 import type {AdaptiveExposureConfig} from './adaptive-exposure';
+import type {AdaptiveQualityController} from './adaptive-quality';
 import {
   ADAPTIVE_MAX_SAMPLE_MS,
   ADAPTIVE_SETTLE_DEBOUNCE_MS,
   ADAPTIVE_STEP_DOWN_MS,
-  AdaptiveQualityController,
   clampMaxActiveLocalLights,
   DEFAULT_QUALITY_PRESET,
   FULL_QUALITY_STATE,
@@ -200,7 +204,7 @@ import {
   type QualityPreset,
   type QualityPresetAoQuality,
   type QualityPresetConfig,
-} from './adaptive-quality';
+} from './adaptive-quality-core';
 import type {LocalLightPool} from './local-light-pool';
 import type {LocalShadowLightCandidate} from './lightmap-shadows';
 import {
@@ -212,7 +216,6 @@ import {
   type FogOptions,
 } from './constants';
 import type {MoodPreset, MoodPresetInput} from './daylight';
-import {parseExtraVec3} from './extra-model';
 import {
   decodeBufferAttributeToFloat32,
   decodeIndexAttribute,
@@ -264,18 +267,11 @@ import {
 import {CompressionLoaderManager} from './compression-loaders';
 import {StudioContactShadow} from './contact-shadow';
 import type {RendererBounds, WebSceneRenderer} from './renderer-adapter';
-import {
-  BoundedLruCache,
-  DEFAULT_ENV_CACHE_BYTES,
-  DEFAULT_ENV_CACHE_SIZE,
-  isLargeDataUri,
-  resolveCacheKey,
-} from './resource-lru-cache';
+import type {BoundedLruCache} from './resource-lru-cache';
 import {
   srgbImageToLinearHalfTexture,
   tryLoadEnvironmentTexture,
 } from './rgbe-env';
-import {resolveSectionPlane} from './section-plane';
 import {
   lockLightShadow,
   syncSceneStaticShadows,
@@ -430,7 +426,6 @@ export function computeDirectionalShadowNormalBias(
 }
 
 export {
-  AdaptiveQualityController,
   parseQualityPreset,
   resolveQualityPresetConfig,
   type AdaptiveAoMode,
@@ -565,7 +560,7 @@ export function applyTextureAnisotropyToRoot(root: any, requested: number, targe
     let isGpu = false;
     try {
       const b = cap.backend;
-      isGpu = Boolean(b?.isWebGPUBackend);
+      isGpu = HAS_WEBGPU && Boolean(b?.isWebGPUBackend);
       cap = (cap.getMaxAnisotropy ? cap : b?.capabilities?.getMaxAnisotropy ? b.capabilities : cap.capabilities)?.getMaxAnisotropy?.();
     } catch {
       cap = 0;
@@ -1292,16 +1287,18 @@ export class ThreeJsView implements WebSceneRenderer {
   private hasCustomEnv = false;
   private customSkyboxTexture: THREE.Texture | null = null;
   private customSkyboxKey: string | null = null;
-  private envPmremCache = new BoundedLruCache<THREE.WebGLRenderTarget>(
-    DEFAULT_ENV_CACHE_SIZE,
-    DEFAULT_ENV_CACHE_SIZE,
-    (rt) => { if (rt !== this.customEnvTarget) rt.dispose(); },
-  );
-  private skyboxTexCache = new BoundedLruCache<THREE.Texture>(
-    DEFAULT_ENV_CACHE_SIZE,
-    DEFAULT_ENV_CACHE_BYTES,
-    (tx) => { if (tx !== this.customSkyboxTexture && tx !== this.scene?.environment) tx.dispose(); },
-  );
+  private envPmremCache: BoundedLruCache<THREE.WebGLRenderTarget> | null =
+    getSharedRegistry().resourceCacheHost?.createLru(
+      4,
+      4,
+      (rt: THREE.WebGLRenderTarget) => { if (rt !== this.customEnvTarget) rt.dispose(); },
+    ) ?? null;
+  private skyboxTexCache: BoundedLruCache<THREE.Texture> | null =
+    getSharedRegistry().resourceCacheHost?.createLru(
+      4,
+      64 * 1024 * 1024,
+      (tx: THREE.Texture) => { if (tx !== this.customSkyboxTexture && tx !== this.scene?.environment) tx.dispose(); },
+    ) ?? null;
   private envLoadSeq = 0;
   private skyboxLoadSeq = 0;
   private backdropLoadSeq = 0;
@@ -1518,7 +1515,8 @@ export class ThreeJsView implements WebSceneRenderer {
   private deferredRenderDuringCompile = false;
   private prewarmedGeneration = 0;
   private frameErrorWarned = false;
-  private adaptiveQuality = new AdaptiveQualityController();
+  private adaptiveQuality: AdaptiveQualityController | null =
+    getSharedRegistry().adaptiveQualityHost?.create() ?? null;
   private qualityPreset: QualityPreset = DEFAULT_QUALITY_PRESET;
   private qualityPresetCfg: QualityPresetConfig = resolveQualityPresetConfig(DEFAULT_QUALITY_PRESET);
   private adaptiveSettleDebounceMs = ADAPTIVE_SETTLE_DEBOUNCE_MS;
@@ -1681,7 +1679,7 @@ export class ThreeJsView implements WebSceneRenderer {
     if (opts.quality !== undefined) {
       this.qualityPreset = parseQualityPreset(opts.quality);
       this.qualityPresetCfg = resolveQualityPresetConfig(this.qualityPreset);
-      this.adaptiveQuality.setEnabled(this.qualityPresetCfg.adaptive);
+      this.adaptiveQuality?.setEnabled(this.qualityPresetCfg.adaptive);
     }
     const fin = Number.isFinite;
     if (typeof opts.maxDpr === 'number' && fin(opts.maxDpr) && opts.maxDpr > 0) this.maxDprOverride = Math.max(0.25, Math.min(4, opts.maxDpr));
@@ -1779,10 +1777,12 @@ export class ThreeJsView implements WebSceneRenderer {
         : bf(canvas, true);
     this.renderer = backendHandle.renderer;
     this.backendType = backendHandle.backendType;
-    this.isWebGPURenderer = Boolean(
-      backendHandle.isWebGPURenderer ||
-        (this.renderer as {isWebGPURenderer?: boolean}).isWebGPURenderer,
-    );
+    this.isWebGPURenderer =
+      HAS_WEBGPU &&
+      Boolean(
+        backendHandle.isWebGPURenderer ||
+          (this.renderer as {isWebGPURenderer?: boolean}).isWebGPURenderer,
+      );
     const extractWebGLContext = (
       r: THREE.WebGLRenderer,
     ): WebGL2RenderingContext | null => {
@@ -1791,7 +1791,7 @@ export class ThreeJsView implements WebSceneRenderer {
       // `'webgpu'` and attempts `GPUCanvasContext.configure({device: undefined})`.
       // tslint:disable-next-line:no-any
       const anyR = r as any;
-      if (anyR?.backend?.isWebGPUBackend) return null;
+      if (HAS_WEBGPU && anyR?.backend?.isWebGPUBackend) return null;
       const ctx = anyR?.getContext?.();
       return ctx && typeof ctx.createShader === 'function'
         ? (ctx as WebGL2RenderingContext)
@@ -1876,7 +1876,7 @@ export class ThreeJsView implements WebSceneRenderer {
 
     this.scene = new THREE.Scene();
     const WebGPUClippingGroup =
-      this.isWebGPURenderer ? getSharedRegistry().webgpuClippingGroupCtor : undefined;
+      HAS_WEBGPU && this.isWebGPURenderer ? getSharedRegistry().webgpuClippingGroupCtor : undefined;
     if (typeof WebGPUClippingGroup === 'function') {
       const cg = new WebGPUClippingGroup();
       cg.enabled = false;
@@ -2020,7 +2020,7 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public getGLContext(): WebGL2RenderingContext | null {
-    if (this.isWebGPURenderer) return this.gl;
+    if (HAS_WEBGPU && this.isWebGPURenderer) return this.gl;
     return (this.renderer.getContext?.() as WebGL2RenderingContext | null) ?? this.gl;
   }
 
@@ -2629,7 +2629,7 @@ export class ThreeJsView implements WebSceneRenderer {
     const isLost = () =>
       this.contextLost ||
       this.gl?.isContextLost?.() === true ||
-      (this.isWebGPURenderer && r?._isDeviceLost === true);
+      (HAS_WEBGPU && this.isWebGPURenderer && r?._isDeviceLost === true);
     const done = (ready: boolean, flushDirect = false) => {
       try {
         if (ready && !this.destroyed && generation === this.glbLoadGeneration) {
@@ -2644,7 +2644,8 @@ export class ThreeJsView implements WebSceneRenderer {
       this.backendReady &&
       !isLost() &&
       typeof r?.compileAsync === 'function' &&
-      (!this.isWebGPURenderer ||
+      (!HAS_WEBGPU ||
+        !this.isWebGPURenderer ||
         (r.initialized !== false && r._initialized !== false));
     if (!canCompile) {
       done(!isLost());
@@ -2992,8 +2993,11 @@ export class ThreeJsView implements WebSceneRenderer {
         : this.renderTimeEmaMs;
   }
 
-  private aqCtrl(): AdaptiveQualityController {
-    return (this.adaptiveQuality ??= new AdaptiveQualityController());
+  private aqCtrl(): AdaptiveQualityController | null {
+    return (this.adaptiveQuality ??=
+      BUNDLED_HOSTS
+        ? getSharedRegistry().adaptiveQualityHost!.create()
+        : getSharedRegistry().adaptiveQualityHost?.create() ?? null);
   }
 
   private emitRenderScale(
@@ -3040,7 +3044,7 @@ export class ThreeJsView implements WebSceneRenderer {
       reasonOverride ??
       (settled
         ? 'idle-settle'
-        : !this.aqCtrl().enabled
+        : !this.aqCtrl()?.enabled
           ? 'disabled'
           : downgraded
             ? 'gpu-throttling'
@@ -3057,7 +3061,7 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   private applyTransmissionScale(scale: number): void {
-    if (this.isWebGPURenderer) return;
+    if (HAS_WEBGPU && this.isWebGPURenderer) return;
     const eff = this.inCapture
       ? 1.0
       : Math.min(this.qualityPresetCfg?.transmissionScale ?? 1.0, scale);
@@ -3133,6 +3137,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private settleAdaptiveQuality(): boolean {
     this.clearAdaptiveSettleTimer();
     const ctrl = this.aqCtrl();
+    if (!ctrl) return false;
     const prevDpr = this.dynamicDprScale ?? 1.0;
     if (!this.renderedAtReducedDpr && ctrl.tier === 0 && prevDpr >= 1) {
       return false;
@@ -3189,6 +3194,7 @@ export class ThreeJsView implements WebSceneRenderer {
   /** Enables or disables automatic adaptive quality degradation (disabling restores Tier 0). */
   public setAdaptiveQualityEnabled(enabled: boolean): void {
     const ctrl = this.aqCtrl();
+    if (!ctrl) return;
     const prevDpr = this.dynamicDprScale ?? 1.0;
     const prevMs = this.currentPacingFrameMs(ctrl.emaMs);
     const res = ctrl.setEnabled(enabled);
@@ -3212,7 +3218,7 @@ export class ThreeJsView implements WebSceneRenderer {
 
   /** Returns `true` when the adaptive quality ladder is enabled. */
   public isAdaptiveQualityEnabled(): boolean {
-    return this.adaptiveQuality?.enabled ?? true;
+    return this.adaptiveQuality?.enabled ?? false;
   }
 
   /** Returns the active declarative `quality` preset name. */
@@ -3242,10 +3248,10 @@ export class ThreeJsView implements WebSceneRenderer {
     this.syncLocalLightPool?.();
     const ctrl = this.aqCtrl();
     const prevDyn = this.dynamicDprScale ?? 1;
-    const prevMs = this.currentPacingFrameMs?.(ctrl.emaMs) ?? 0;
-    const res = cfg.adaptive
-      ? (ctrl.setEnabled(true), ctrl.resetToFull(false))
-      : ctrl.setEnabled(false);
+    const prevMs = BUNDLED_HOSTS || ctrl ? (this.currentPacingFrameMs?.(ctrl!.emaMs) ?? 0) : 0;
+    const res = BUNDLED_HOSTS || ctrl
+      ? (cfg.adaptive ? (ctrl!.setEnabled(true), ctrl!.resetToFull(false)) : ctrl!.setEnabled(false))
+      : {changed: false, dprChanged: false, previousTier: 0 as AdaptiveQualityTier, state: {...FULL_QUALITY_STATE}, emaMs: 0, settled: false};
     this.clearAdaptiveSettleTimer?.();
     this.dynamicDprScale = 1;
     this.renderTimeEmaMs = 0;
@@ -3295,7 +3301,7 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   private refreshWebGpuNodeFrame(pool: LocalLightPool | null | undefined): void {
-    if (!pool?.consumeDirty?.() || pool.usesPerRenderNodes) return;
+    if (!HAS_WEBGPU || !pool?.consumeDirty?.() || pool.usesPerRenderNodes) return;
     // tslint:disable-next-line:no-any Three.js WebGPURenderer internal node frame
     const r = this.renderer as any;
     if (!this.isWebGPURenderer && !r?.isWebGPURenderer) return;
@@ -3396,7 +3402,7 @@ export class ThreeJsView implements WebSceneRenderer {
     const hasBloom = this.isBloomLikelyActive();
     const hasAe = Boolean(reg.lightingRuntimeHost?.isAdaptiveExposureEnabled(this));
     const hasTx =
-      !this.isWebGPURenderer &&
+      (!HAS_WEBGPU || !this.isWebGPURenderer) &&
       this.hasTransmissiveMesh &&
       typeof (this.renderer as {transmissionResolutionScale?: number} | null)
         ?.transmissionResolutionScale === 'number';
@@ -3519,8 +3525,10 @@ export class ThreeJsView implements WebSceneRenderer {
       this.lastInteractiveMs = t;
       this.clearAdaptiveSettleTimer();
     }
+    const ctrl = this.aqCtrl();
+    if (!ctrl) return;
     const prevDpr = this.dynamicDprScale ?? 1.0;
-    const res = this.aqCtrl().recordFrame(
+    const res = ctrl.recordFrame(
       renderMs,
       interactive,
       this.getBaseDpr(),
@@ -4110,7 +4118,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.syncMeshesToThree(eyePos, Boolean(xrOverride));
       reg.sectionCapRenderer?.(
         this,
-        this.overrideSectionPlane ?? resolveSectionPlane(this),
+        this.activeSectionPlane(),
         undefined,
         // tslint:disable-next-line:no-any
         (m: any) => (m?.object3d ? !isEffectivelyVisible(m.object3d) : m?.visible === false),
@@ -4156,7 +4164,7 @@ export class ThreeJsView implements WebSceneRenderer {
         // calls so AnalyticLightNode (updateType = FRAME) and ShadowNode
         // (_cameraFrameId) refresh without waiting for the next rAF tick.
         let wgAdvanced = false;
-        if (!xrOverride && !prevInRender && (this.backendType === 'webgpu' || this.isWebGPURenderer)) {
+        if (HAS_WEBGPU && !xrOverride && !prevInRender && (this.backendType === 'webgpu' || this.isWebGPURenderer)) {
           // tslint:disable-next-line:no-any
           const rAny = this.renderer as any;
           wgNf = rAny._nodes?.nodeFrame ?? rAny.nodes?.nodeFrame ?? null;
@@ -4187,7 +4195,7 @@ export class ThreeJsView implements WebSceneRenderer {
             }
           }
         });
-        if (!this.isWebGPURenderer && anyNeeds && sm?.enabled) sm.needsUpdate = true;
+        if ((!HAS_WEBGPU || !this.isWebGPURenderer) && anyNeeds && sm?.enabled) sm.needsUpdate = true;
         lockLightShadow(this.studioKeyLight, false);
         // Snapshot `prevSmNeeds` BEFORE mirror passes: mirrors allow an
         // already-pending bake to run once so reflections see fresh shadows,
@@ -4259,7 +4267,7 @@ export class ThreeJsView implements WebSceneRenderer {
         }
         if (baked) {
           this.shBakes += baked;
-          if (this.isWebGPURenderer && sm?.needsUpdate) sm.needsUpdate = false;
+          if (HAS_WEBGPU && this.isWebGPURenderer && sm?.needsUpdate) sm.needsUpdate = false;
         } else if (prevSmNeeds && !sm?.needsUpdate && hasCaster) {
           this.shBakes++;
         }
@@ -6309,7 +6317,7 @@ export class ThreeJsView implements WebSceneRenderer {
     syncModelRoot(this.modelRoot, this.modelRootMatrix);
 
     this.applySectionPlaneFromElement();
-    const activeSection = this.overrideSectionPlane ?? resolveSectionPlane(this);
+    const activeSection = this.activeSectionPlane();
     const clipActive = Boolean(
       activeSection &&
         ('enabled' in activeSection
@@ -7086,7 +7094,7 @@ export class ThreeJsView implements WebSceneRenderer {
     const w = Math.max(1, Math.round(width)), h = Math.max(1, Math.round(height));
     const direct = dataTextureToCanvas(tex, w, h);
     if (direct) return direct;
-    if (this.isWebGPURenderer) {
+    if (HAS_WEBGPU && this.isWebGPURenderer) {
       return getSharedRegistry().webgpuNodeShaderProvider?.rasterizeTexture?.(
         this.renderer, tex, w, h, rgbaToCanvas,
       ) ?? null;
@@ -7923,9 +7931,10 @@ export class ThreeJsView implements WebSceneRenderer {
       }
 
       const root = res.scene ?? new _T_Group();
-      const offset = parseExtraVec3(spec.offset, 0);
-      const orientation = parseExtraVec3(spec.orientation, 0);
-      const scale = parseExtraVec3(spec.scale, 1, true);
+      const pv = getSharedRegistry().extraModelHost?.parseVec3;
+      const offset = BUNDLED_HOSTS || pv ? pv!(spec.offset, 0) : ([0, 0, 0] as [number, number, number]);
+      const orientation = BUNDLED_HOSTS || pv ? pv!(spec.orientation, 0) : ([0, 0, 0] as [number, number, number]);
+      const scale = BUNDLED_HOSTS || pv ? pv!(spec.scale, 1, true) : ([1, 1, 1] as [number, number, number]);
       const background = Boolean(spec.background);
       root.position.set(offset[0], offset[1], offset[2]);
       root.quaternion.setFromEuler(new _T_Euler(orientation[1], orientation[2], orientation[0], 'YXZ'));
@@ -8000,18 +8009,19 @@ export class ThreeJsView implements WebSceneRenderer {
     const model = this.getModels()[modelIndex];
     if (!model) return;
     const entry = vPr5(this).em[this.gltfRoot ? modelIndex - 1 : modelIndex];
-    if (offset != null) {
-      const o = parseExtraVec3(offset, 0);
+    const pv = getSharedRegistry().extraModelHost?.parseVec3;
+    if (offset != null && pv) {
+      const o = pv(offset, 0);
       model.position.set(o[0], o[1], o[2]);
       if (entry) entry.o = o;
     }
-    if (orientation != null) {
-      const r = parseExtraVec3(orientation, 0);
+    if (orientation != null && pv) {
+      const r = pv(orientation, 0);
       model.quaternion.setFromEuler(new _T_Euler(r[1], r[2], r[0], 'YXZ'));
       if (entry) entry.ro = r;
     }
-    if (scale != null) {
-      const s = parseExtraVec3(scale, 1, true);
+    if (scale != null && pv) {
+      const s = pv(scale, 1, true);
       model.scale.set(s[0], s[1], s[2]);
       if (entry) entry.s = s;
     }
@@ -8701,8 +8711,9 @@ export class ThreeJsView implements WebSceneRenderer {
       }
     }
     const canDisposeMap =
-      !this.isWebGPURenderer &&
-      !(this.renderer as unknown as {isWebGPURenderer?: boolean})?.isWebGPURenderer;
+      !HAS_WEBGPU ||
+      (!this.isWebGPURenderer &&
+        !(this.renderer as unknown as {isWebGPURenderer?: boolean})?.isWebGPURenderer);
     let changed = false;
     for (let i = 0; i < list.length; i++) {
       const l = list[i]!;
@@ -8958,7 +8969,7 @@ export class ThreeJsView implements WebSceneRenderer {
     shadow.mapSize.set(size, size);
     // WebGLRenderer only reallocates when `map` is null; WebGPURenderer's
     // ShadowNode resizes from `mapSize` each frame.
-    if (!(this.renderer as unknown as {isWebGPURenderer?: boolean})?.isWebGPURenderer) {
+    if (!HAS_WEBGPU || !(this.renderer as unknown as {isWebGPURenderer?: boolean})?.isWebGPURenderer) {
       disposeShdMap(shadow);
     }
     return true;
@@ -9120,7 +9131,7 @@ export class ThreeJsView implements WebSceneRenderer {
           sc.far = r * 6.0;
           sc.updateProjectionMatrix?.();
         }
-        if (!this.isWebGPURenderer) disposeShdMap(key.shadow);
+        if (!HAS_WEBGPU || !this.isWebGPURenderer) disposeShdMap(key.shadow);
       }
     }
     this.invalidateShadowMap();
@@ -9339,8 +9350,9 @@ export class ThreeJsView implements WebSceneRenderer {
   private envUrlKey(src: string | HTMLImageElement | ImageBitmap | null): string | null {
     if (typeof src !== 'string') return null;
     const t = src.trim();
-    return t && !isLargeDataUri(t)
-      ? resolveCacheKey(t, this.hasEnvCredentials() ? 'include' : 'same-origin')
+    const rc = getSharedRegistry().resourceCacheHost;
+    return rc && t && !rc.isLargeDataUri(t)
+      ? rc.resolveCacheKey(t, this.hasEnvCredentials() ? 'include' : 'same-origin')
       : null;
   }
 
@@ -9396,7 +9408,7 @@ export class ThreeJsView implements WebSceneRenderer {
     cacheKey?: string | null,
   ): void {
     if (this.pmremGenerator) {
-      const hit = cacheKey ? this.envPmremCache.get(cacheKey) : undefined;
+      const hit = cacheKey ? this.envPmremCache?.get(cacheKey) : undefined;
       if (hit) {
         if (disposeInput) tex.dispose();
         this.bindCustomEnvTarget(hit);
@@ -9409,7 +9421,7 @@ export class ThreeJsView implements WebSceneRenderer {
         if (disposeInput) tex.dispose();
       }
       this.bindCustomEnvTarget(rt);
-      if (cacheKey) this.envPmremCache.set(cacheKey, rt, 1);
+      if (cacheKey) this.envPmremCache?.set(cacheKey, rt, 1);
       return;
     }
     const prevCustom = this.customEnvTarget;
@@ -9476,7 +9488,7 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     const key = this.envUrlKey(src);
     if (key && this.pmremGenerator) {
-      const hit = this.envPmremCache.get(key);
+      const hit = this.envPmremCache?.get(key);
       if (hit) {
         this.bindCustomEnvTarget(hit);
         this.applyEffectiveExposure();
@@ -9490,14 +9502,14 @@ export class ThreeJsView implements WebSceneRenderer {
         return;
       }
     }
-    const envGen = this.envPmremCache.generation;
+    const envGen = this.envPmremCache?.generation ?? 0;
     const tex = await this.loadEquirectTexture(src);
     if (this.destroyed || seq !== this.envLoadSeq) {
       tex.dispose();
       return;
     }
     const cacheKey =
-      key && !tex.userData?.noStore && this.envPmremCache.generation === envGen ? key : null;
+      key && !tex.userData?.noStore && this.envPmremCache?.generation === envGen ? key : null;
     this.applyCustomEnvTexture(tex, true, cacheKey);
     this.applyEffectiveExposure();
     this.render();
@@ -9534,10 +9546,10 @@ export class ThreeJsView implements WebSceneRenderer {
     await this.backendReadyPromise;
     if (this.destroyed || seq !== this.skyboxLoadSeq) return;
     const key = this.envUrlKey(src);
-    const skyGen = this.skyboxTexCache.generation;
-    const envGen = this.envPmremCache.generation;
+    const skyGen = this.skyboxTexCache?.generation ?? 0;
+    const envGen = this.envPmremCache?.generation ?? 0;
     let noStore = false;
-    let tex = key ? this.skyboxTexCache.get(key) : undefined;
+    let tex = key ? this.skyboxTexCache?.get(key) : undefined;
     if (!tex) {
       tex = await this.loadEquirectTexture(src);
       if (this.destroyed || seq !== this.skyboxLoadSeq) {
@@ -9556,8 +9568,8 @@ export class ThreeJsView implements WebSceneRenderer {
         }
       }
     }
-    const skyKey = key && !noStore && this.skyboxTexCache.generation === skyGen ? key : null;
-    const envKey = key && !noStore && this.envPmremCache.generation === envGen ? key : null;
+    const skyKey = key && !noStore && this.skyboxTexCache?.generation === skyGen ? key : null;
+    const envKey = key && !noStore && this.envPmremCache?.generation === envGen ? key : null;
     const prevSky = this.customSkyboxTexture;
     this.customSkyboxTexture = tex;
     this.customSkyboxKey = skyKey;
@@ -9569,7 +9581,7 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     // Dispose uncached prevSky BEFORE inserting into skyboxTexCache so evicting prevSky never double-disposes.
     this.disposeUncachedSkybox(prevSky);
-    if (skyKey && !this.skyboxTexCache.hasValue(tex)) {
+    if (skyKey && this.skyboxTexCache && !this.skyboxTexCache.hasValue(tex)) {
       const img = tex.image as {data?: {byteLength?: number}; width?: number; height?: number} | null;
       const bytes = img?.data?.byteLength || (img?.width || 0) * (img?.height || 0) * 4 || 1;
       this.skyboxTexCache.set(skyKey, tex, bytes);
@@ -9842,8 +9854,15 @@ export class ThreeJsView implements WebSceneRenderer {
     }
   }
 
+  private activeSectionPlane() {
+    if (this.overrideSectionPlane) return this.overrideSectionPlane;
+    return BUNDLED_HOSTS
+      ? getSharedRegistry().resolveSectionPlane!(this)
+      : getSharedRegistry().resolveSectionPlane?.(this) ?? null;
+  }
+
   private applySectionPlaneFromElement(): void {
-    const active = this.overrideSectionPlane ?? resolveSectionPlane(this);
+    const active = this.activeSectionPlane();
     const enabled = Boolean(
       active &&
         ('enabled' in active ? (active as {enabled?: boolean}).enabled !== false : true),
@@ -9860,7 +9879,7 @@ export class ThreeJsView implements WebSceneRenderer {
         this.invalidateShadowMap();
       }
       this.clippingActive = false;
-      if (clippingRoot?.isClippingGroup) {
+      if (HAS_WEBGPU && clippingRoot?.isClippingGroup) {
         clippingRoot.enabled = false;
         clippingRoot.clippingPlanes = [];
       }
@@ -9901,7 +9920,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.invalidateShadowMap();
     }
     const planes = [this.clippingPlane];
-    if (clippingRoot?.isClippingGroup) {
+    if (HAS_WEBGPU && clippingRoot?.isClippingGroup) {
       clippingRoot.enabled = true;
       clippingRoot.clipShadows = true;
       clippingRoot.clippingPlanes = planes;

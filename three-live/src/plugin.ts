@@ -428,6 +428,38 @@ export interface SharedThreeLiveRegistry {
   envPayloadCache?: unknown;
   /** Callbacks clearing per-renderer GPU PMREM/skybox caches on live viewers. */
   envCacheClearers?: Set<() => void>;
+  /** Optional bounded LRU model & environment cache host (`installResourceCache`). */
+  // tslint:disable-next-line:no-any
+  resourceCacheHost?: {
+    createLru: <V>(maxEntries: number, maxBytes: number, onEvict?: (v: V, key: string) => void) => any;
+    fetchModelBuffer: (
+      url: string,
+      credentials: RequestCredentials,
+      signal?: AbortSignal,
+      onProgress?: (fraction: number) => void,
+      httpErrorMessage?: (status: number) => string,
+    ) => Promise<ArrayBuffer>;
+    clearModelCache: () => void;
+    setModelCacheSize: (value: number) => void;
+    isLargeDataUri: (s: string) => boolean;
+    resolveCacheKey: (url: string, credentials: string) => string;
+    isNoStoreResponse: (res: Response) => boolean;
+  };
+  /** Optional adaptive-quality ladder host (`installAdaptiveQuality`). */
+  // tslint:disable-next-line:no-any
+  adaptiveQualityHost?: {create: () => any};
+  /** Optional `<extra-model>` transform & GLB merge host (`installExtraModel`). */
+  // tslint:disable-next-line:no-any
+  extraModelHost?: {
+    parseVec3: (raw: string | null | undefined, def: number, allowScalar?: boolean) => [number, number, number];
+    mergeGLBModels: (entries: any[]) => any;
+  };
+  /** Optional `section-plane` resolver (`installSectionPlane`). */
+  // tslint:disable-next-line:no-any
+  resolveSectionPlane?: (viewerObj: unknown) => any;
+  /** Optional raw-image PNG materializer (`installRawImages`). */
+  // tslint:disable-next-line:no-any
+  materializeRawImages?: (glbData: any) => any;
   /** `<model-viewer>` `mapURLs()` callback applied to model resource URLs. */
   mapURL?: ((url: string) => string) | null;
   /**

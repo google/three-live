@@ -34,6 +34,7 @@ import {
   ADAPTIVE_MAX_FAST_STREAK,
   ADAPTIVE_SETTLE_DEBOUNCE_MS,
   AdaptiveQualityController,
+  installAdaptiveQuality,
   type QualityChangeDetail,
 } from '../src/adaptive-quality';
 import type {RenderScaleDetail} from '../src/glb-utils';
@@ -49,6 +50,8 @@ import {walkthroughPlugin} from '../src/plugins/walkthrough';
 import {ThreeJsView} from '../src/three-js-view';
 import {ThreeLiveElement} from '../src/three-live-element';
 import {createHeadlessFallbackRenderer} from '../src/three-renderer-backend';
+
+installAdaptiveQuality();
 
 let passed = 0;
 function check(cond: unknown, msg: string): void {

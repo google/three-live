@@ -30,14 +30,12 @@ import {
   RGBAFormat,
 } from 'three';
 import {getSharedRegistry} from './plugin';
-import {
-  BoundedLruCache,
-  DEFAULT_ENV_CACHE_BYTES,
-  DEFAULT_ENV_CACHE_SIZE,
-  isLargeDataUri,
-  isNoStoreResponse,
-  resolveCacheKey,
-} from './resource-lru-cache';
+import type {BoundedLruCache} from './resource-lru-cache';
+
+declare const THREE_LIVE_BUNDLED_HOSTS: boolean;
+const BUNDLED_HOSTS = typeof THREE_LIVE_BUNDLED_HOSTS !== 'undefined' && THREE_LIVE_BUNDLED_HOSTS;
+const DEFAULT_ENV_CACHE_SIZE = 4;
+const DEFAULT_ENV_CACHE_BYTES = 64 * 1024 * 1024;
 
 interface DecodedHdrPayload {
   d: Uint16Array;
@@ -50,12 +48,14 @@ interface EnvPayloadStore {
   inFlight: Map<string, Promise<DecodedHdrPayload | null>>;
 }
 
-function getEnvPayloadStore(): EnvPayloadStore {
+function getEnvPayloadStore(): EnvPayloadStore | null {
   const reg = getSharedRegistry();
+  const rc = reg.resourceCacheHost;
+  if (!BUNDLED_HOSTS && !rc) return null;
   let st = reg.envPayloadCache as EnvPayloadStore | undefined;
   if (!st) {
     st = {
-      cache: new BoundedLruCache<DecodedHdrPayload>(DEFAULT_ENV_CACHE_SIZE, DEFAULT_ENV_CACHE_BYTES),
+      cache: rc!.createLru<DecodedHdrPayload>(DEFAULT_ENV_CACHE_SIZE, DEFAULT_ENV_CACHE_BYTES),
       inFlight: new Map(),
     };
     reg.envPayloadCache = st;
@@ -701,23 +701,24 @@ async function loadEnvTexture(src: string, withCreds: boolean, ultraHdr: boolean
   if (!isData && !canFetch) return null;
   if (!isData && typeof fetch !== 'function') return null;
 
-  const cacheable = !isLargeDataUri(s);
-  const store = getEnvPayloadStore();
+  const rc = getSharedRegistry().resourceCacheHost;
+  const store = BUNDLED_HOSTS || rc ? getEnvPayloadStore() : null;
+  const cacheable = Boolean((BUNDLED_HOSTS || (rc && store)) && !rc!.isLargeDataUri(s));
   const key = cacheable
-    ? `${resolveCacheKey(s, withCreds ? 'include' : 'same-origin')}\0${ultraHdr ? 1 : 0}`
+    ? `${rc!.resolveCacheKey(s, withCreds ? 'include' : 'same-origin')}\0${ultraHdr ? 1 : 0}`
     : '';
   if (cacheable) {
-    const cached = store.cache.get(key);
+    const cached = store!.cache.get(key);
     if (cached) return makeHdrDataTexture(cached.d, cached.w, cached.h);
   }
 
-  let pending = cacheable ? store.inFlight.get(key) : undefined;
+  let pending = cacheable ? store!.inFlight.get(key) : undefined;
   if (!pending) {
-    const gen = store.cache.generation;
+    const gen = store?.cache.generation ?? 0;
     let settled = false;
     let tracked: Promise<DecodedHdrPayload | null> | undefined;
     const dropPending = () => {
-      if (cacheable && tracked && store.inFlight.get(key) === tracked) store.inFlight.delete(key);
+      if (cacheable && tracked && store!.inFlight.get(key) === tracked) store!.inFlight.delete(key);
     };
     pending = (async (): Promise<DecodedHdrPayload | null> => {
       try {
@@ -729,7 +730,7 @@ async function loadEnvTexture(src: string, withCreds: boolean, ultraHdr: boolean
           try {
             const res = withCreds ? await fetch(s, {credentials: 'include'}) : await fetch(s);
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            noStore = isNoStoreResponse(res);
+            noStore = Boolean(rc?.isNoStoreResponse(res));
             if (noStore) dropPending();
             buf = await res.arrayBuffer();
           } catch (e) {
@@ -745,8 +746,8 @@ async function loadEnvTexture(src: string, withCreds: boolean, ultraHdr: boolean
         if (!tex) return null;
         const img = tex.image as {data: Uint16Array; width: number; height: number};
         const payload: DecodedHdrPayload = {d: img.data, w: img.width, h: img.height, ...(noStore ? {ns: true} : {})};
-        if (cacheable && !noStore && store.cache.generation === gen) {
-          store.cache.set(key, payload, payload.d.byteLength);
+        if (cacheable && !noStore && store!.cache.generation === gen) {
+          store!.cache.set(key, payload, payload.d.byteLength);
         }
         return payload;
       } finally {
@@ -756,7 +757,7 @@ async function loadEnvTexture(src: string, withCreds: boolean, ultraHdr: boolean
     })();
     tracked = pending;
     if (cacheable && !settled) {
-      store.inFlight.set(key, tracked);
+      store!.inFlight.set(key, tracked);
       tracked.catch(() => {});
     }
   }

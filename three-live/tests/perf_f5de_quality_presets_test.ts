@@ -30,6 +30,7 @@ import * as THREE from 'three';
 import {
   clampMaxActiveLocalLights,
   DEFAULT_QUALITY_PRESET,
+  installAdaptiveQuality,
   parseMaxActiveLocalLights,
   parseQualityPreset,
   resolveQualityPresetConfig,
@@ -54,6 +55,7 @@ import {createHeadlessFallbackRenderer} from '../src/three-renderer-backend';
 // `max-active-local-lights` pooling ships with `three-live/lighting` (and the
 // full bundles); the lean viewer core reaches it through the registry host.
 installLocalLightPool();
+installAdaptiveQuality();
 
 let passed = 0;
 function check(cond: boolean, msg: string): void {

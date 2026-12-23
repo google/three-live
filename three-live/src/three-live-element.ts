@@ -36,7 +36,7 @@ import {
   parseMaxActiveLocalLights,
   parseQualityPreset,
   resolveQualityPresetConfig,
-} from './adaptive-quality';
+} from './adaptive-quality-core';
 import {parseSelectedMeshes, serializeSelectedMeshes} from './selected-meshes';
 export {parseMaxActiveLocalLights, parseQualityPreset, resolveQualityPresetConfig};
 export type {
@@ -52,12 +52,26 @@ export type {
   QualityPresetAoQuality,
   QualityPresetConfig,
 };
-import {
-  clearSharedModelCache,
-  DEFAULT_MODEL_CACHE_SIZE,
-  fetchCachedModelBuffer,
-  setSharedModelCacheSize,
-} from './resource-lru-cache';
+declare const THREE_LIVE_BUNDLED_HOSTS: boolean;
+const BUNDLED_HOSTS =
+  typeof THREE_LIVE_BUNDLED_HOSTS !== 'undefined' && THREE_LIVE_BUNDLED_HOSTS;
+const DEFAULT_MODEL_CACHE_SIZE = 5;
+async function fetchModelBuffer(
+  url: string,
+  credentials: RequestCredentials,
+  signal?: AbortSignal,
+  onProgress?: (fraction: number) => void,
+  httpErrorMessage?: (status: number) => string,
+): Promise<ArrayBuffer> {
+  const rc = getSharedRegistry().resourceCacheHost;
+  if (BUNDLED_HOSTS || rc) {
+    return rc!.fetchModelBuffer(url, credentials, signal, onProgress, httpErrorMessage);
+  }
+  if (signal?.aborted) throw signal.reason ?? Object.assign(new Error('Aborted'), {name: 'AbortError'});
+  const res = await fetch(url, {signal, credentials});
+  if (!res.ok) throw new Error(httpErrorMessage ? httpErrorMessage(res.status) : `HTTP ${res.status}`);
+  return res.arrayBuffer();
+}
 import {clearEnvironmentPayloadCache} from './rgbe-env';
 import {
   CAPABILITIES_ALL,
@@ -158,13 +172,10 @@ import {
   usesScroll,
   type CssNumber,
 } from './css-expr';
-import {
+import {eulerYXZToQuat} from './math';
+import type {
+  ExtraModelChangedDetail,
   ExtraModelElement,
-  defineExtraModel,
-  eulerYXZToQuat,
-  getElPr5,
-  mergeGLBModels,
-  type ExtraModelChangedDetail,
 } from './extra-model';
 import {
   findHotspotElements,
@@ -268,15 +279,11 @@ export function describeCameraOrientation(
   return `Viewing ${side}`;
 }
 
-export {
-  ExtraModelElement,
-  defineExtraModel,
-  type ExtraModelChangedDetail,
-};
 export type {
   EffectComposerInterface,
   ExternalRendererCamera,
   ExternalRendererFramingInfo,
+  ExtraModelChangedDetail,
   RendererInterface,
 };
 
@@ -878,8 +885,27 @@ export function getRegisteredPluginAttributes(): string[] {
   return Array.from(pluginObservedAttrs);
 }
 
+interface ElPr5State {
+  a: HTMLAnchorElement | null;
+  am: ((ev: Event) => void) | null;
+  ab: AbortController | null;
+  tk: number;
+  lp: boolean;
+  els: ExtraModelElement[];
+  srcs: string[];
+  cb: ((ev: Event) => void) | null;
+  ec: unknown;
+  er: unknown;
+}
+const elPr5Map = new WeakMap<object, ElPr5State>();
+const getElPr5 = (el: object): ElPr5State => {
+  let s = elPr5Map.get(el);
+  if (!s) elPr5Map.set(el, (s = {a: null, am: null, ab: null, tk: 0, lp: false, els: [], srcs: [], cb: null, ec: null, er: null}));
+  return s;
+};
+
 const getActiveExtras = (el: {querySelectorAll?: (s: string) => ArrayLike<unknown>}): ExtraModelElement[] =>
-  typeof el.querySelectorAll === 'function'
+  getSharedRegistry().extraModelHost && typeof el.querySelectorAll === 'function'
     ? (Array.from(el.querySelectorAll('extra-model')) as ExtraModelElement[]).filter((m) => Boolean(m.src))
     : [];
 
@@ -921,7 +947,7 @@ const fetchExtraSpecs = async (el: any, extraEls: ExtraModelElement[], signal: A
       if (!el.checkCapability('remote_content', 'extra-model', {url})) {
         throw new Error(`Capability 'remote_content' denied for "${sanitizeDiagnosticUrl(url)}".`);
       }
-      const buf = await fetchCachedModelBuffer(url, init.credentials ?? 'same-origin', signal);
+      const buf = await fetchModelBuffer(url, init.credentials ?? 'same-origin', signal);
       signal.throwIfAborted();
       const glb = isJsonGltfBuffer(buf)
         ? await resolveGltfJsonToGLBData(buf, rawSrc, init, (u) => el.checkCapability('remote_content', 'extra-model', {url: u}))
@@ -1045,7 +1071,11 @@ const buildExportGLB = async (el: any, maxTex?: number, includeBg = true): Promi
     list.push({glb: {...ex.glb, gltf: synced.gltf, bin: toBuf(synced.bin)}, offset: ex.offset, orientation: ex.orientation, scale: ex.scale});
   }
   if (!list.length) throw new Error(`No 3D model is loaded in <${PRIMARY_ELEMENT_TAG}>.`);
-  return mergeGLBModels(list);
+  const extraHost = getSharedRegistry().extraModelHost;
+  if (!BUNDLED_HOSTS && !extraHost) {
+    throw new Error('Merging <extra-model> requires installExtraModel() or three-live/full.');
+  }
+  return extraHost!.mergeGLBModels(list);
 };
 
 // `@google/model-viewer-effects` resolves the host WebGLRenderer by walking
@@ -1474,12 +1504,16 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   static set modelCacheSize(value: number) {
-    setSharedModelCacheSize(value);
+    const rc = getSharedRegistry().resourceCacheHost;
+    if (BUNDLED_HOSTS || rc) rc!.setModelCacheSize(value);
+    else if (typeof value === 'number' && value === value) {
+      getSharedRegistry().modelCacheSize = value <= 0 ? 0 : Math.floor(value);
+    }
   }
 
   /** Clears the shared page-wide fetched model byte LRU cache. */
   static clearModelCache(): void {
-    clearSharedModelCache();
+    getSharedRegistry().resourceCacheHost?.clearModelCache();
   }
 
   /** Clears the shared decoded HDR/UltraHDR payload cache and live viewers' GPU PMREM/skybox caches. */
@@ -4032,7 +4066,7 @@ export class ThreeLiveElement extends BaseElement {
           );
         }
         this.updateProgress(0);
-        resolvedModel = await fetchCachedModelBuffer(
+        resolvedModel = await fetchModelBuffer(
           url,
           fetchInit.credentials ?? 'same-origin',
           current.signal,

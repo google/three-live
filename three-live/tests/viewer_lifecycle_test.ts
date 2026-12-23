@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import * as THREE from 'three';
+import {installAdaptiveQuality} from '../src/adaptive-quality';
 import {installLightingRuntime} from '../src/lighting-runtime';
 import {getSharedRegistry, registerPlugin} from '../src/plugin';
 import {Model as SceneGraphModel} from '../src/scene-graph';
@@ -21,6 +22,7 @@ import {ThreeJsView} from '../src/three-js-view';
 import {ThreeLiveElement} from '../src/three-live-element';
 
 installLightingRuntime();
+installAdaptiveQuality();
 
 let passed = 0;
 let failed = 0;

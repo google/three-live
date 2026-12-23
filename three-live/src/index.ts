@@ -18,12 +18,16 @@
  * and custom element (ThreeLiveElement) without three-author.
  */
 
+import {AdaptiveQualityController, installAdaptiveQuality} from './adaptive-quality';
+import {defineExtraModel, ExtraModelElement, installExtraModel} from './extra-model';
 import {installWebGLScreenSpaceAO} from './gtao';
 import {installLightingRuntime} from './lighting-runtime';
 import {installPlanarMirrors} from './mirrors';
 import {installPostProcessing} from './postprocessing-plugin';
 import {getSharedRegistry} from './plugin';
 import {getWebRendererFactory} from './renderer-adapter';
+import {installResourceCache} from './resource-lru-cache';
+import {installSectionPlane} from './section-plane';
 import {installScriptHost} from './script-host';
 import {installFollowHost} from './view-xr-hosts';
 import {authorScriptRunner, THREE} from './three-author';
@@ -54,6 +58,10 @@ installWebGLScreenSpaceAO();
 // MOZ_lightmap + nearest-N local shadow lights.
 installLightmapShadows();
 installLocalLightPool();
+installResourceCache();
+installAdaptiveQuality();
+installExtraModel();
+installSectionPlane();
 // Hover raycast for `onMeshHover` plugins (e.g. a late `three-live/interactivity`).
 installMeshHover();
 installLightingRuntime();
@@ -92,11 +100,11 @@ installScriptHost();
 installFollowHost();
 ThreeLiveElement.registerScriptRunner(authorScriptRunner);
 
+export {AdaptiveQualityController, defineExtraModel, ExtraModelElement};
 export {
   CAPABILITIES_ALL,
   CAPABILITIES_NONE,
   CAPABILITIES_VIEWER,
-  ExtraModelElement,
   Image,
   Material,
   Model,
@@ -105,7 +113,6 @@ export {
   Texture,
   TextureInfo,
   checkHostCapability,
-  defineExtraModel,
   defineModelViewer,
   hasCapabilityInPolicy,
   isNetworkUrlPermitted,

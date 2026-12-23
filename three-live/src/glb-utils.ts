@@ -27,7 +27,7 @@ import {
   resolveKtx2TranscoderLocation,
 } from './decoder-locations';
 import {resolveNodeWorldMatrices} from './math';
-import {materializeRawImages, type RawImage} from './raw-image';
+import type {RawImage} from './raw-image';
 import {
   type AmbientOcclusionMode,
   type AmbientOcclusionQuality,
@@ -529,7 +529,9 @@ export function parseGLB(
  * so `THREE.GLTFLoader.parse()` can ingest `GLBData` directly.
  */
 export function packGLBDataToArrayBuffer(input: GLBData): ArrayBuffer {
-  const glbData = materializeRawImages(input);
+  const glbData = input.rawImages?.length
+    ? ((getSharedRegistry().materializeRawImages?.(input) ?? input) as GLBData)
+    : input;
   const jsonStr = JSON.stringify(glbData.gltf ?? {});
   const jsonBytes = new TextEncoder().encode(jsonStr);
   const jsonPad = (4 - (jsonBytes.byteLength % 4)) % 4;

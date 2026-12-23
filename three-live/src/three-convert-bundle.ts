@@ -21,8 +21,10 @@
  * exports static USDZ unless `three-live/animation` is loaded.)
  */
 
+import {installRawImages} from './raw-image';
 import {installUsdzAnimExt} from './usdz-anim-ext';
 
+installRawImages();
 installUsdzAnimExt();
 
 export * from './three-convert';

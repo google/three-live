@@ -10,6 +10,7 @@
  */
 
 import {registerPlugin} from './plugin';
+import {installSectionPlane} from './section-plane';
 import {
   resolveSectionOffset,
   SectionController,
@@ -22,6 +23,7 @@ export type {
   SectionState,
 } from './plugins/section';
 
+installSectionPlane();
 registerPlugin(sectionPlugin);
 
 export {resolveSectionOffset, SectionController, sectionPlugin};

@@ -18,6 +18,8 @@
  * shadow-map depth pass so all three clip against the exact same plane.
  */
 
+import {getSharedRegistry} from './plugin';
+
 /** World-space clipping plane: fragments with `dot(p, normal) > constant` are discarded. */
 export interface ResolvedSectionPlane {
   enabled: boolean;
@@ -165,4 +167,10 @@ export function resolveSectionCapColor(
       'section-cap-color',
     ),
   );
+}
+
+/** Installs `resolveSectionPlane` on the shared registry (idempotent). */
+export function installSectionPlane(): void {
+  const reg = getSharedRegistry();
+  if (!reg.resolveSectionPlane) reg.resolveSectionPlane = resolveSectionPlane;
 }
