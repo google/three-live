@@ -476,7 +476,24 @@ getSharedRegistry().makePngDeflater = makePngDeflater;
 // Authoring / compiler / headless USDZ export keeps the full animated writer.
 installUsdzAnimExt();
 
-export {generateUSDZ, glbToUSDZ, sceneToCanvas3D, sceneToGLB, sceneToUSDZ};
+const stripUsdzLimits = (o?: import('./three-convert').USDZOptions) =>
+  o != null ? {...o, limits: undefined} : o;
+const safeGenerateUSDZ = (
+  s: Parameters<typeof generateUSDZ>[0],
+  o?: Parameters<typeof generateUSDZ>[1],
+) => generateUSDZ(s, stripUsdzLimits(o));
+const safeGlbToUSDZ = (
+  s: Parameters<typeof glbToUSDZ>[0],
+  o?: Parameters<typeof glbToUSDZ>[1],
+) => glbToUSDZ(s, stripUsdzLimits(o));
+
+export {
+  safeGenerateUSDZ as generateUSDZ,
+  safeGlbToUSDZ as glbToUSDZ,
+  sceneToCanvas3D,
+  sceneToGLB,
+  sceneToUSDZ,
+};
 
 export class SceneQuotaValidator {
   public static validate(scene: RawThree.Scene): void {
@@ -1339,9 +1356,6 @@ class StrictEffectComposer extends SafeEffectComposer {
   }
 }
 
-const stripUsdzLimits = (o?: import('./three-convert').USDZOptions) =>
-  o != null ? {...o, limits: undefined} : o;
-
 const allThreeExports: Record<string, any> = {
   ...RawThree,
   MathUtils,
@@ -1395,14 +1409,8 @@ const allThreeExports: Record<string, any> = {
   exportSceneToCanvas3D,
   exportSceneToGLB,
   exportSceneToUSDZ,
-  generateUSDZ: (
-    s: Parameters<typeof generateUSDZ>[0],
-    o?: Parameters<typeof generateUSDZ>[1],
-  ) => generateUSDZ(s, stripUsdzLimits(o)),
-  glbToUSDZ: (
-    s: Parameters<typeof glbToUSDZ>[0],
-    o?: Parameters<typeof glbToUSDZ>[1],
-  ) => glbToUSDZ(s, stripUsdzLimits(o)),
+  generateUSDZ: safeGenerateUSDZ,
+  glbToUSDZ: safeGlbToUSDZ,
   sceneToCanvas3D,
   sceneToGLB,
   sceneToUSDZ,
