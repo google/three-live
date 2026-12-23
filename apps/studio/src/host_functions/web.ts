@@ -3585,6 +3585,7 @@ export default {
   'studio.setBackendMode': {
     run: ({args}) => {
       const mode = String((args && args.mode) || 'bridge');
+      write('backendModalTab', '');
       write('backendMode', mode);
       savePref('backendMode', mode);
       if (mode === 'offline') {
@@ -4419,6 +4420,31 @@ export default {
     },
   },
 
+  'studio.onBookmarkChange': {
+    run: ({args}) => {
+      const name = String((args && args.name) || '');
+      const rawShift = args && args.lensShift;
+      const hasShift =
+        rawShift !== undefined &&
+        rawShift !== null &&
+        rawShift !== '' &&
+        typeof rawShift !== 'boolean' &&
+        Number.isFinite(Number(rawShift));
+      const sh = hasShift ? Math.max(-0.35, Math.min(0.35, Number(rawShift))) : null;
+      batch(() => {
+        write('activeBookmark', name);
+        if (sh !== null) write('cameraLensShift', sh);
+      });
+      if (sh !== null) {
+        const tl = viewportElement();
+        if (tl) {
+          if (Math.abs(sh) > 1e-4) tl.setAttribute('camera-lens-shift', sh.toFixed(4));
+          else tl.removeAttribute('camera-lens-shift');
+        }
+      }
+    },
+  },
+
   'studio.selectBookmark': {
     run: ({args}) => {
       const name = String((args && args.name) || '').trim();
@@ -4582,7 +4608,7 @@ export default {
             'Connect a Direct API key or bridge --frame-cmd in AI Settings to use Auto-frame.',
           );
           write('photoSettingsOpen', false);
-          write('backendMode', 'direct');
+          write('backendModalTab', 'direct');
           write('backendModalOpen', true);
         });
         updateBackendStatus();
@@ -5455,6 +5481,7 @@ export default {
       // Reuse the single AI Backend dialog on top of Photo Preview without
       // closing the captured photo or changing the Edit pane's `backendMode`.
       batch(() => {
+        write('backendModalTab', '');
         write('photoSettingsOpen', true);
         write('backendModalOpen', true);
       });
@@ -5464,11 +5491,11 @@ export default {
 
   'studio.openAutoFrameAiSettings': {
     run: () => {
-      // Open the single AI Backend dialog on Direct API (without persisting
-      // `backendMode` so an existing Bridge Edit preference stays intact).
+      // Open the single AI Backend dialog on the Direct API tab without changing
+      // live or persisted `backendMode` (so dismissing preserves Bridge/Offline).
       batch(() => {
         write('photoSettingsOpen', false);
-        write('backendMode', 'direct');
+        write('backendModalTab', 'direct');
         write('backendModalOpen', true);
       });
       updateBackendStatus();

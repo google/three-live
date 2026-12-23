@@ -332,7 +332,7 @@ class CameraBookmarksTest {
         XRLiveRuntimeSession.CameraBookmark.normalized(
           name = "Shifted",
           position = doubleArrayOf(0.0, 0.0, 0.0),
-          fovDeg = 53.0,
+          fovDeg = 27.0,
           lensShift = 0.18,
         )!!,
         XRLiveRuntimeSession.CameraBookmark.normalized(
@@ -342,10 +342,10 @@ class CameraBookmarksTest {
       )
     )
     assertEquals(true, wt.goToBookmark("Shifted", instant = true))
-    assertEquals(53.0, wt.walkFov, 1e-6)
+    assertEquals(27.0, wt.walkFov, 1e-6)
     assertEquals(0.18, wt.lensShift, 1e-6)
     assertEquals(0.18, shifts.last(), 1e-6)
-    assertEquals(53.0, fovs.last()!!, 1e-6)
+    assertEquals(27.0, fovs.last()!!, 1e-6)
     assertEquals(true, wt.goToBookmark("Neutral", instant = true))
     assertEquals(0.0, wt.lensShift, 1e-6)
     assertEquals(0.0, shifts.last(), 1e-6)

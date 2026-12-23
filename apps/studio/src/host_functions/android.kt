@@ -377,6 +377,7 @@ object AppHostFunctions {
         if (base.isNotEmpty()) startProjectEvents(store, base)
       }
       postState(store) {
+        it.setState("backendModalTab", "")
         it.setState("backendMode", mode)
         updateBackendStatus(it)
       }
@@ -977,6 +978,19 @@ object AppHostFunctions {
       null
     }
 
+    HostFunctionRegistry.register("studio.onBookmarkChange") { call ->
+      val store = call.stateStore ?: return@register null
+      val name = call.args["name"] ?: ""
+      val rawShift = call.args["lensShift"]?.toDoubleOrNull()?.takeIf { it.isFinite() }
+      postState(store) { s ->
+        s.setState("activeBookmark", name)
+        if (rawShift != null) {
+          s.setState("cameraLensShift", rawShift.coerceIn(-0.35, 0.35).toString())
+        }
+      }
+      null
+    }
+
     HostFunctionRegistry.register("studio.selectBookmark") { call ->
       val store = call.stateStore ?: return@register null
       val name = (call.args["name"] ?: "").trim()
@@ -1020,9 +1034,12 @@ object AppHostFunctions {
         val rawShift = if (match.has("lensShift") && !match.isNull("lensShift")) match.optDouble("lensShift", Double.NaN) else Double.NaN
         val sh = if (rawShift.isFinite()) rawShift.coerceIn(-0.35, 0.35) else 0.0
         s.setState("cameraLensShift", sh.toString())
+        val isWalk = nav == "walkthrough" || nav == "fly"
         val act = JSONObject().put("jump", true)
-        if (orbit.isNotEmpty()) act.put("orbit", orbit)
-        if (target.isNotEmpty()) act.put("target", target)
+        if (!isWalk || !hasEyePos) {
+          if (orbit.isNotEmpty()) act.put("orbit", orbit)
+          if (target.isNotEmpty()) act.put("target", target)
+        }
         match.optJSONArray("eyePosition")?.let { act.put("eyePosition", it) }
         if (match.has("yawDeg")) act.put("yawDeg", match.optDouble("yawDeg"))
         if (match.has("pitchDeg")) act.put("pitchDeg", match.optDouble("pitchDeg"))
@@ -1117,7 +1134,7 @@ object AppHostFunctions {
         postState(store) { s ->
           s.setState("frameAutoError", "Connect a Direct API key or bridge --frame-cmd in AI Settings to use Auto-frame.")
           s.setState("photoSettingsOpen", "false")
-          s.setState("backendMode", "direct")
+          s.setState("backendModalTab", "direct")
           s.setState("backendModalOpen", "true")
           updateBackendStatus(s)
         }
@@ -1294,8 +1311,10 @@ object AppHostFunctions {
         val isWalk = prevNav == "walkthrough" || prevNav == "fly"
         if (orbit.isNotEmpty() || target.isNotEmpty() || (isWalk && eyeArr != null)) {
           val act = JSONObject().put("jump", true)
-          if (orbit.isNotEmpty()) act.put("orbit", orbit)
-          if (target.isNotEmpty()) act.put("target", target)
+          if (!isWalk || eyeArr == null) {
+            if (orbit.isNotEmpty()) act.put("orbit", orbit)
+            if (target.isNotEmpty()) act.put("target", target)
+          }
           if (isWalk) {
             if (eyeArr != null) act.put("eyePosition", JSONArray(eyeArr.toString()))
             if (prev.has("yawDeg") && !prev.isNull("yawDeg")) act.put("yawDeg", prev.optDouble("yawDeg"))
@@ -1970,6 +1989,7 @@ object AppHostFunctions {
       // Reuse the single AI Backend dialog on top of Photo Preview without
       // closing the captured photo or changing the Edit pane's `backendMode`.
       postState(store) { s ->
+        s.setState("backendModalTab", "")
         s.setState("photoSettingsOpen", "true")
         s.setState("backendModalOpen", "true")
         updateBackendStatus(s)
@@ -1979,11 +1999,11 @@ object AppHostFunctions {
 
     HostFunctionRegistry.register("studio.openAutoFrameAiSettings") { call ->
       val store = call.stateStore ?: return@register null
-      // Open the single AI Backend dialog on Direct API without overwriting
-      // the persisted Edit-pane `backendMode` preference.
+      // Open the single AI Backend dialog on the Direct API tab without changing
+      // live or persisted `backendMode` (so dismissing preserves Bridge/Offline).
       postState(store) { s ->
         s.setState("photoSettingsOpen", "false")
-        s.setState("backendMode", "direct")
+        s.setState("backendModalTab", "direct")
         s.setState("backendModalOpen", "true")
         updateBackendStatus(s)
       }
@@ -2424,9 +2444,12 @@ object AppHostFunctions {
       }
       if (cam.has("eyeHeight")) s.setState("frameEyeHeight", cam.optDouble("eyeHeight").toString())
       if (orbit.isNotEmpty() || target.isNotEmpty() || cam.has("eyePosition") || cam.has("eyeHeight") || cam.has("jump")) {
+        val isWalk = nav == "walkthrough" || nav == "fly"
         val act = JSONObject().put("jump", cam.optBoolean("jump", true))
-        if (orbit.isNotEmpty()) act.put("orbit", orbit)
-        if (target.isNotEmpty()) act.put("target", target)
+        if (!isWalk || !cam.has("eyePosition")) {
+          if (orbit.isNotEmpty()) act.put("orbit", orbit)
+          if (target.isNotEmpty()) act.put("target", target)
+        }
         cam.optJSONArray("eyePosition")?.let { act.put("eyePosition", it) }
         if (cam.has("yawDeg")) act.put("yawDeg", cam.optDouble("yawDeg"))
         if (cam.has("pitchDeg")) act.put("pitchDeg", cam.optDouble("pitchDeg"))

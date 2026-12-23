@@ -281,6 +281,7 @@ export default function StudioApp() {
   const [editLogsOpen, setEditLogsOpen] = useState(false);
   const [sheetDetent, setSheetDetent] = useState('half');
   const [backendModalOpen, setBackendModalOpen] = useState(false);
+  const [backendModalTab, setBackendModalTab] = useState('');
   const [checksExpanded, setChecksExpanded] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [toastMessage, setToastMessage] = useState('');
@@ -408,6 +409,11 @@ export default function StudioApp() {
   const lensShiftPct = Math.round(cameraLensShift * 100);
   const lensShiftPctLabel = (lensShiftPct > 0 ? '+' : '') + lensShiftPct + '%';
   const hiddenMeshCount = hiddenMeshList.length;
+  const activeBackendTab = backendModalTab || backendMode;
+  const closeBackendModal = () => {
+    setBackendModalTab('');
+    setBackendModalOpen(false);
+  };
 
   const selectDrawerTab = (tab) => {
     setActiveTab(tab);
@@ -450,7 +456,7 @@ export default function StudioApp() {
               alignItems: 'center',
               gap: '6px',
             }}
-            onClick={() => setBackendModalOpen(true)}>
+            onClick={() => { setBackendModalTab(''); setBackendModalOpen(true); }}>
             <span style={{color: backendDotColor, fontSize: '10px'}}>●</span>
             <span>{backendStatusLabel}</span>
           </Button>
@@ -1725,7 +1731,12 @@ export default function StudioApp() {
           })
         }
         onNavigationChange={(e) => setNavigation(e.mode)}
-        onBookmarkChange={(e) => setActiveBookmark(e.name)}
+        onBookmarkChange={(e) =>
+          Aether.host('studio.onBookmarkChange', {
+            name: e.name,
+            lensShift: e.lensShift,
+          })
+        }
         onEditResult={(e) =>
           Aether.host('studio.onEditResult', {
             revision: e.revision,
@@ -2174,7 +2185,7 @@ export default function StudioApp() {
                   alignItems: 'center',
                   gap: '6px',
                 }}
-                onClick={() => setBackendModalOpen(true)}>
+                onClick={() => { setBackendModalTab(''); setBackendModalOpen(true); }}>
                 <span style={{color: backendDotColor}}>●</span>
                 <span>{bridgeConnected ? backendStatusLabel : 'Connect AI →'}</span>
               </Button>
@@ -3357,7 +3368,7 @@ export default function StudioApp() {
 
       {/* AI Backend Modal */}
       {backendModalOpen && (
-        <Dialog open={backendModalOpen} onClose={() => setBackendModalOpen(false)}>
+        <Dialog open={backendModalOpen} onClose={closeBackendModal}>
           <VStack
             className="studio-glass studio-scroll"
             style={{
@@ -3374,7 +3385,7 @@ export default function StudioApp() {
               <Text style={{fontSize: '16px', fontWeight: '600'}}>
                 AI Backend
               </Text>
-              <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={() => setBackendModalOpen(false)}>
+              <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={closeBackendModal}>
                 ×
               </Button>
             </HStack>
@@ -3386,25 +3397,25 @@ export default function StudioApp() {
             <HStack style={{gap: '6px', flexWrap: 'wrap'}}>
               <Button
                 className="studio-btn"
-                style={backendMode === 'bridge' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                style={activeBackendTab === 'bridge' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
                 onClick={() => Aether.host('studio.setBackendMode', {mode: 'bridge'})}>
                 Local / Remote Bridge
               </Button>
               <Button
                 className="studio-btn"
-                style={backendMode === 'direct' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                style={activeBackendTab === 'direct' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
                 onClick={() => Aether.host('studio.setBackendMode', {mode: 'direct'})}>
                 Direct API
               </Button>
               <Button
                 className="studio-btn"
-                style={backendMode === 'offline' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                style={activeBackendTab === 'offline' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
                 onClick={() => Aether.host('studio.setBackendMode', {mode: 'offline'})}>
                 Offline
               </Button>
             </HStack>
 
-            {backendMode === 'bridge' && (
+            {activeBackendTab === 'bridge' && (
               <VStack style={{gap: '10px', width: '100%'}}>
                 <Text style={{fontSize: '12px', color: '#94a3b8'}}>
                   Connect to a local or remote Studio bridge (for example http://127.0.0.1:4310, or leave blank for same origin).
@@ -3543,7 +3554,7 @@ export default function StudioApp() {
               </VStack>
             )}
 
-            {backendMode === 'direct' && (
+            {activeBackendTab === 'direct' && (
               <VStack style={{gap: '8px', width: '100%'}}>
                 <Text style={{fontSize: '12px', color: '#94a3b8'}}>
                   Credentials stay in browser storage on this device and are never sent to a bridge. Edit any opened .js or .glb directly via your LLM API.
@@ -3632,7 +3643,7 @@ export default function StudioApp() {
               </VStack>
             )}
 
-            {backendMode === 'offline' && (
+            {activeBackendTab === 'offline' && (
               <Text style={{fontSize: '13px', color: '#94a3b8'}}>
                 Offline mode requires no server or API key. Drop any .glb or .js to inspect locally, click meshes to build a target list, and use Copy Prompt to paste exact node names, hit coordinates, and camera pose into any coding agent.
               </Text>

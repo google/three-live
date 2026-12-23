@@ -389,6 +389,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         if !base.isEmpty { startProjectEvents(box, base: base) }
       }
       postState(box) { [self] s in
+        s.setState(key: "backendModalTab", value: "")
         s.setState(key: "backendMode", value: mode)
         updateBackendStatus(s)
       }
@@ -1029,6 +1030,19 @@ private final class StudioHostRuntime: @unchecked Sendable {
       return nil
     }
 
+    reg.register("studio.onBookmarkChange") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let name = call.args["name"] ?? ""
+      let rawShift = Double(call.args["lensShift"] ?? "").flatMap { $0.isFinite ? $0 : nil }
+      postState(StoreBox(rawStore)) { s in
+        s.setState(key: "activeBookmark", value: name)
+        if let sh = rawShift {
+          s.setState(key: "cameraLensShift", value: String(max(-0.35, min(0.35, sh))))
+        }
+      }
+      return nil
+    }
+
     reg.register("studio.selectBookmark") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let name = (call.args["name"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1187,7 +1201,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         postState(box) { [self] s in
           s.setState(key: "frameAutoError", value: "Connect a Direct API key or bridge --frame-cmd in AI Settings to use Auto-frame.")
           s.setState(key: "photoSettingsOpen", value: "false")
-          s.setState(key: "backendMode", value: "direct")
+          s.setState(key: "backendModalTab", value: "direct")
           s.setState(key: "backendModalOpen", value: "true")
           updateBackendStatus(s)
         }
@@ -2089,6 +2103,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       // Reuse the single AI Backend dialog on top of Photo Preview without
       // closing the captured photo or changing the Edit pane's `backendMode`.
       postState(box) { [self] s in
+        s.setState(key: "backendModalTab", value: "")
         s.setState(key: "photoSettingsOpen", value: "true")
         s.setState(key: "backendModalOpen", value: "true")
         updateBackendStatus(s)
@@ -2099,11 +2114,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
     reg.register("studio.openAutoFrameAiSettings") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
-      // Open the single AI Backend dialog on Direct API without overwriting
-      // the persisted Edit-pane `backendMode` preference.
+      // Open the single AI Backend dialog on the Direct API tab without changing
+      // live or persisted `backendMode` (so dismissing preserves Bridge/Offline).
       postState(box) { [self] s in
         s.setState(key: "photoSettingsOpen", value: "false")
-        s.setState(key: "backendMode", value: "direct")
+        s.setState(key: "backendModalTab", value: "direct")
         s.setState(key: "backendModalOpen", value: "true")
         updateBackendStatus(s)
       }

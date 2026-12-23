@@ -2934,7 +2934,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.camera.aspect = w / h;
     this.rescaleFovForFraming(oldFramed, oldMax);
     this.camera.fov = this.fovDeg;
-    this.applyCameraLensShift();
+    this.applyCameraLensShift?.();
     this.camera.updateProjectionMatrix();
     if (
       !this.userAdjustedDistance &&
@@ -4985,7 +4985,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.bounds.radius * 100,
       fg?.isFog && fg.far ? fg.far * 1.25 : 0,
     );
-    this.applyCameraLensShift();
+    this.applyCameraLensShift?.();
     this.camera.updateProjectionMatrix();
     this.camera.updateMatrixWorld();
     if (this.cameraProjection === 'orthographic') {
@@ -6024,10 +6024,10 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   private applyCameraLensShift(): void {
-    const s = this.cameraLensShift;
+    const s = this.cameraLensShift || 0;
     const cam = this.camera;
     if (!cam) return;
-    if (Math.abs(s) <= 1e-4) {
+    if (!Number.isFinite(s) || Math.abs(s) <= 1e-4) {
       if (cam.view) cam.clearViewOffset?.();
       return;
     }
@@ -6038,9 +6038,10 @@ export class ThreeJsView implements WebSceneRenderer {
 
   public setCameraLensShift(shiftY: number): void {
     const next = Number.isFinite(shiftY) ? Math.max(-0.35, Math.min(0.35, shiftY)) : 0;
-    if (Math.abs(next - this.cameraLensShift) <= 1e-6) return;
+    const cur = Number.isFinite(this.cameraLensShift) ? this.cameraLensShift : 0;
+    if (Math.abs(next - cur) <= 1e-6) return;
     this.cameraLensShift = next;
-    this.applyCameraLensShift();
+    this.applyCameraLensShift?.();
     this.camera?.updateProjectionMatrix?.();
     if (this.camera?.projectionMatrix?.elements) {
       this.projMatrix?.set?.(this.camera.projectionMatrix.elements);
@@ -6049,7 +6050,7 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   public getCameraLensShift(): number {
-    return this.cameraLensShift;
+    return this.cameraLensShift || 0;
   }
 
   public setCameraFitFill(fill: number | null): void {
@@ -9648,7 +9649,7 @@ export class ThreeJsView implements WebSceneRenderer {
           this.lastCssHeight = prevH;
           cam.aspect = prevAspect;
           cam.fov = prevFov;
-          this.applyCameraLensShift();
+          this.applyCameraLensShift?.();
           cam.updateProjectionMatrix?.();
           if (prevProj) this.projMatrix?.set?.(prevProj);
         }
@@ -9697,7 +9698,7 @@ export class ThreeJsView implements WebSceneRenderer {
         pr5.ec?.setSize?.(outW, outH, false);
         pr5.er?.resize?.(outW, outH);
         cam.aspect = outW / outH;
-        this.applyCameraLensShift();
+        this.applyCameraLensShift?.();
         cam.updateProjectionMatrix?.();
         if (cam.projectionMatrix?.elements) this.projMatrix?.set?.(cam.projectionMatrix.elements);
         this.planarMirrors?.invalidate?.();
