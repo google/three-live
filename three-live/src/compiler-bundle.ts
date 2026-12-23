@@ -980,9 +980,7 @@ export function compileGlbToUSDZ(
     glbBytes instanceof Uint8Array ? glbBytes : new Uint8Array(glbBytes);
   return rawGlbToUSDZ(
     u8,
-    options && typeof options === 'object'
-      ? {...options, limits: undefined}
-      : options,
+    options != null ? {...options, limits: undefined} : options,
   );
 }
 

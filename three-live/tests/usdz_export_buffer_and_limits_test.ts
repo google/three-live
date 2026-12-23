@@ -13,8 +13,13 @@
  *    trusted `options.limits` overrides (including `maxTextures` and `maxVertices`).
  * 3. `ThreeLiveElement.prepareUSDZ` uses `UNBOUNDED_HOST_SCENE_LIMITS` for
  *    trusted models and preserves `currentModelLimits` for sandboxed models.
- * 4. `THREE.glbToUSDZ`, `THREE.generateUSDZ`, and `compileGlbToUSDZ` strip
- *    `options.limits` so callers cannot bypass `securityLimits`.
+ * 4. `THREE.glbToUSDZ` and `THREE.generateUSDZ` strip `options.limits` across
+ *    plain objects, prototype chains, function objects, and primitives.
+ * 5. `Model.exportToGltf` and `ThreeLiveElement.prepareUSDZ` retain deferred
+ *    procedural textures hydrated onto Three.js materials by
+ *    `ThreeJsView.kickDeferredProcedural()` after `Model` construction (without
+ *    manual `TextureInfo.setTexture()`), clear `extras.xr.material.deferred`,
+ *    and still honor explicit `setTexture(null)` removal.
  */
 
 import * as assert from 'assert';
@@ -24,10 +29,13 @@ import {
   UNBOUNDED_HOST_SCENE_LIMITS,
   type GLBData,
 } from '../src/glb-utils';
-import {getSharedRegistry} from '../src/plugin';
+import {getSharedRegistry, registerPlugin} from '../src/plugin';
+import {proceduralPlugin} from '../src/plugins/procedural';
+import {installProceduralView} from '../src/procedural-view';
 import {Model, Texture} from '../src/scene-graph';
 import {THREE} from '../src/three-author';
 import {createUSDZBlob, generateUSDZ, glbToUSDZ} from '../src/three-convert';
+import {ThreeJsView} from '../src/three-js-view';
 import {ThreeLiveElement} from '../src/three-live-element';
 
 // 1x1 transparent PNG.
@@ -207,12 +215,17 @@ async function main(): Promise<void> {
   await test('THREE.glbToUSDZ and THREE.generateUSDZ ignore options.limits', () => {
     const manyImages = makeTriGlb({imageCount: 20});
     const inherited = Object.create({limits: UNBOUNDED_HOST_SCENE_LIMITS});
+    const fnOpts = Object.assign(() => {}, {limits: UNBOUNDED_HOST_SCENE_LIMITS});
     assert.throws(
       () => THREE.glbToUSDZ(manyImages, {limits: UNBOUNDED_HOST_SCENE_LIMITS}),
       /MAX_TEXTURES/,
     );
     assert.throws(
       () => THREE.glbToUSDZ(manyImages, inherited),
+      /MAX_TEXTURES/,
+    );
+    assert.throws(
+      () => THREE.glbToUSDZ(manyImages, fnOpts),
       /MAX_TEXTURES/,
     );
     assert.throws(
@@ -223,6 +236,20 @@ async function main(): Promise<void> {
       () => THREE.generateUSDZ(manyImages, inherited),
       /MAX_TEXTURES/,
     );
+    assert.throws(
+      () => THREE.generateUSDZ(manyImages, fnOpts),
+      /MAX_TEXTURES/,
+    );
+    // Polluted primitive prototype cannot bypass limits either.
+    // tslint:disable-next-line:no-any
+    (Number.prototype as any).limits = UNBOUNDED_HOST_SCENE_LIMITS;
+    try {
+      assert.throws(() => THREE.glbToUSDZ(manyImages, 1), /MAX_TEXTURES/);
+      assert.throws(() => THREE.generateUSDZ(manyImages, 1), /MAX_TEXTURES/);
+    } finally {
+      // tslint:disable-next-line:no-any
+      delete (Number.prototype as any).limits;
+    }
   });
 
   await test('ThreeLiveElement.prepareUSDZ unlocks trusted loads and keeps currentModelLimits for sandboxed loads', async () => {
@@ -271,6 +298,198 @@ async function main(): Promise<void> {
       };
       await assert.rejects(() => el.prepareUSDZ(), /MAX_TEXTURES/);
     } finally {
+      reg.arProvider = prevAR;
+      URL.createObjectURL = prevCreate;
+    }
+  });
+
+  await test('exportToGltf and prepareUSDZ retain deferred procedural textures hydrated via kickDeferredProcedural', async () => {
+    registerPlugin(proceduralPlugin);
+    installProceduralView();
+
+    const pos = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+    const uv = new Float32Array([0, 0, 1, 0, 0, 1]);
+    const idx = new Uint32Array([0, 1, 2]);
+    const bin = new Uint8Array(pos.byteLength + uv.byteLength + idx.byteLength);
+    bin.set(new Uint8Array(pos.buffer), 0);
+    bin.set(new Uint8Array(uv.buffer), pos.byteLength);
+    bin.set(new Uint8Array(idx.buffer), pos.byteLength + uv.byteLength);
+    const origPrefix = Array.from(bin);
+
+    const deferredExtras = {
+      xr: {
+        material: {
+          preset: 'turf',
+          size: 16,
+          seed: 9,
+          deferred: true,
+          baseRoughness: 1,
+          slots: ['map', 'normalMap', 'roughnessMap', 'aoMap'],
+        },
+      },
+    };
+    const deferredGlb: GLBData = {
+      gltf: {
+        asset: {version: '2.0'},
+        scene: 0,
+        scenes: [{nodes: [0]}],
+        nodes: [{name: 'Lawn', mesh: 0}],
+        meshes: [
+          {
+            name: 'LawnMesh',
+            primitives: [{attributes: {POSITION: 0, TEXCOORD_0: 1}, indices: 2, material: 0}],
+          },
+        ],
+        materials: [
+          {
+            name: 'LawnMat',
+            pbrMetallicRoughness: {baseColorFactor: [0.2, 0.5, 0.2, 1], roughnessFactor: 0.9},
+            extras: JSON.parse(JSON.stringify(deferredExtras)),
+          },
+        ],
+        accessors: [
+          {bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [0, 0, 0], max: [1, 1, 0]},
+          {bufferView: 1, componentType: 5126, count: 3, type: 'VEC2'},
+          {bufferView: 2, componentType: 5125, count: 3, type: 'SCALAR'},
+        ],
+        bufferViews: [
+          {buffer: 0, byteOffset: 0, byteLength: pos.byteLength},
+          {buffer: 0, byteOffset: pos.byteLength, byteLength: uv.byteLength},
+          {buffer: 0, byteOffset: pos.byteLength + uv.byteLength, byteLength: idx.byteLength},
+        ],
+        buffers: [{byteLength: bin.byteLength}],
+      },
+      bin: bin.buffer.slice(0),
+    };
+
+    const threeMat = new RawThree.MeshStandardMaterial({name: 'LawnMat', roughness: 0.9});
+    threeMat.userData = JSON.parse(JSON.stringify(deferredExtras));
+    const threeMesh = new RawThree.Mesh(new RawThree.BoxGeometry(1, 1, 1), threeMat);
+    threeMesh.userData = {__tlGltfMesh: 0, __tlGltfPrim: 0};
+    const root = new RawThree.Group();
+    root.add(threeMesh);
+
+    // Build Model BEFORE hydration (matching ThreeJsView.loadGLBData calling
+    // rebuildSceneModel() before prewarmShaders invokes kickDeferredProcedural()).
+    const assoc = new Map<object, {materials?: number}>([[threeMat, {materials: 0}]]);
+    const model = new Model({
+      gltf: deferredGlb.gltf,
+      meshes: [threeMesh],
+      parser: {associations: assoc},
+      onUpdate: () => {},
+    });
+    assert.strictEqual(threeMat.map, null);
+    assert.strictEqual(model.materials[0].pbrMetallicRoughness.baseColorTexture.texture, null);
+
+    // Before hydration: deferred flag remains intact and no textures are added.
+    const before = await model.exportToGltf(deferredGlb.gltf, deferredGlb.bin);
+    assert.strictEqual(before.gltf.materials[0].extras?.xr?.material?.deferred, true);
+    assert.strictEqual(before.gltf.images, undefined);
+
+    // Hydrate via real ThreeJsView.kickDeferredProcedural() without TextureInfo.setTexture().
+    // tslint:disable-next-line:no-any
+    const fakeViewer: any = {
+      destroyed: false,
+      modelReady: true,
+      gltfRoot: root,
+      gltf: deferredGlb.gltf,
+      procHydrateDone: false,
+      deferredProceduralPromise: Promise.resolve(0),
+      createdTextures: new Set(),
+      renderer: {capabilities: {getMaxAnisotropy: () => 4}},
+      loadedModelPlugins: new WeakSet(),
+      requestRender: () => {},
+      // tslint:disable-next-line:no-any
+      kickDeferredProcedural: (ThreeJsView.prototype as any).kickDeferredProcedural,
+      // tslint:disable-next-line:no-any
+      procHydrate: (ThreeJsView.prototype as any).procHydrate,
+      hasPrimaryModel: () => true,
+      getExtraModelExportEntries: () => [],
+      getExtraModels: () => [],
+      getModel: () => model,
+    };
+    fakeViewer.kickDeferredProcedural();
+    const hydratedCount = await fakeViewer.deferredProceduralPromise;
+    assert.strictEqual(hydratedCount, 1);
+    assert.ok(threeMat.map instanceof RawThree.DataTexture, 'kickDeferredProcedural populated mat.map');
+    assert.ok(threeMat.roughnessMap instanceof RawThree.DataTexture, 'kickDeferredProcedural populated mat.roughnessMap');
+    assert.strictEqual(
+      model.materials[0].pbrMetallicRoughness.baseColorTexture.texture,
+      null,
+      'TextureInfo.texture stays null (reproducing post-load hydration ordering)',
+    );
+
+    // tslint:disable-next-line:no-any
+    const prevDoc = (globalThis as any).document;
+    const reg = getSharedRegistry();
+    const prevAR = reg.arProvider;
+    const prevCreate = URL.createObjectURL;
+    let capturedBlob: Blob | null = null;
+    // tslint:disable-next-line:no-any
+    (globalThis as any).document = {createElement: () => makeFakeCanvas()};
+    reg.arProvider = {...prevAR, createUSDZBlob};
+    // tslint:disable-next-line:no-any
+    (URL as any).createObjectURL = (b: Blob) => {
+      capturedBlob = b;
+      return 'blob:https://test.local/usdz-deferred';
+    };
+    try {
+      const exported = await model.exportToGltf(deferredGlb.gltf, deferredGlb.bin);
+      assert.deepStrictEqual(
+        Array.from(exported.bin.subarray(0, origPrefix.length)),
+        origPrefix,
+        'original ArrayBuffer geometry prefix preserved',
+      );
+      const outMat = exported.gltf.materials[0];
+      assert.strictEqual(typeof outMat.pbrMetallicRoughness?.baseColorTexture?.index, 'number', 'exports hydrated baseColorTexture');
+      assert.strictEqual(typeof outMat.pbrMetallicRoughness?.metallicRoughnessTexture?.index, 'number', 'exports hydrated metallicRoughnessTexture (roughnessMap-only)');
+      assert.strictEqual(typeof outMat.normalTexture?.index, 'number', 'exports hydrated normalTexture');
+      assert.strictEqual(typeof outMat.occlusionTexture?.index, 'number', 'exports hydrated occlusionTexture');
+      assert.ok(Array.isArray(exported.gltf.images) && exported.gltf.images.length >= 3, 'embeds hydrated PNG images');
+      assert.strictEqual(outMat.extras?.xr?.material?.deferred, undefined, 'clears extras.xr.material.deferred once hydrated textures are written');
+
+      // Verify prepareUSDZ() embeds the hydrated PNG maps in the USDZ archive.
+      // tslint:disable-next-line:no-any
+      const el: any = Object.create(ThreeLiveElement.prototype);
+      Object.assign(el, {
+        isModelLoaded: true,
+        isConnectedEl: true,
+        currentModel: deferredGlb,
+        currentModelLimits: undefined,
+        viewer: fakeViewer,
+        getAttr: () => null,
+        hasAttribute: () => false,
+        getAttribute: () => null,
+      });
+      const url = await el.prepareUSDZ();
+      assert.ok(url.startsWith('blob:') && capturedBlob !== null);
+      const usdzBytes = new Uint8Array(await (capturedBlob as Blob).arrayBuffer());
+      const dv = new DataView(usdzBytes.buffer, usdzBytes.byteOffset, usdzBytes.byteLength);
+      const entries = new Map<string, Uint8Array>();
+      for (let off = 0; off + 30 <= usdzBytes.byteLength && dv.getUint32(off, true) === 0x04034b50;) {
+        const compSize = dv.getUint32(off + 18, true);
+        const nameLen = dv.getUint16(off + 26, true);
+        const extraLen = dv.getUint16(off + 28, true);
+        const name = Buffer.from(usdzBytes.subarray(off + 30, off + 30 + nameLen)).toString('utf8');
+        const dataStart = off + 30 + nameLen + extraLen;
+        entries.set(name, usdzBytes.subarray(dataStart, dataStart + compSize));
+        off = dataStart + compSize;
+      }
+      assert.ok(entries.has('model.usda'), 'USDZ contains model.usda');
+      const pngNames = Array.from(entries.keys()).filter((n) => /^texture_\d+\.png$/.test(n));
+      assert.ok(pngNames.length >= 3, `USDZ embeds hydrated PNG textures (got ${pngNames.join(', ')})`);
+      for (const n of pngNames) {
+        const data = entries.get(n)!;
+        assert.deepStrictEqual(Array.from(data.subarray(0, 4)), [0x89, 0x50, 0x4e, 0x47], `${n} has PNG magic`);
+      }
+
+      // Explicit setTexture(null) still removes baseColorTexture on subsequent export.
+      model.materials[0].pbrMetallicRoughness.baseColorTexture.setTexture(null);
+      const cleared = await model.exportToGltf(deferredGlb.gltf, deferredGlb.bin);
+      assert.strictEqual(cleared.gltf.materials[0].pbrMetallicRoughness?.baseColorTexture, undefined);
+    } finally {
+      // tslint:disable-next-line:no-any
+      (globalThis as any).document = prevDoc;
       reg.arProvider = prevAR;
       URL.createObjectURL = prevCreate;
     }

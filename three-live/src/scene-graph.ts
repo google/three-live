@@ -99,6 +99,8 @@ const EDIT_SCALARS = [
   'iridescence', 'iridescenceIOR', 'anisotropy', 'anisotropyRotation',
 ] as const;
 const EDIT_COLORS = ['color', 'emissive', 'sheenColor', 'attenuationColor', 'specularColor'] as const;
+const TEX_VEC = ['offset', 'repeat', 'center'] as const;
+const TEX_NUM = ['rotation', 'wrapS', 'wrapT', 'minFilter', 'magFilter'] as const;
 
 /** Plain transform/sampler snapshot for a glTF texture (avoids pinning old bitmaps). */
 export interface TextureSlotEditState {
@@ -1146,14 +1148,10 @@ export class Model {
           imgName: tx ? tx.source.name : undefined,
         };
         if (tex) {
-          if (tex.offset) rec.offset = [tex.offset.x, tex.offset.y];
-          if (tex.repeat) rec.repeat = [tex.repeat.x, tex.repeat.y];
-          if (tex.center) rec.center = [tex.center.x, tex.center.y];
-          if (typeof tex.rotation === 'number') rec.rotation = tex.rotation;
-          if (typeof tex.wrapS === 'number') rec.wrapS = tex.wrapS;
-          if (typeof tex.wrapT === 'number') rec.wrapT = tex.wrapT;
-          if (typeof tex.minFilter === 'number') rec.minFilter = tex.minFilter;
-          if (typeof tex.magFilter === 'number') rec.magFilter = tex.magFilter;
+          // tslint:disable-next-line:no-any
+          const rx = rec as any, txr = tex as any;
+          for (const k of TEX_VEC) if (txr[k]) rx[k] = [txr[k].x, txr[k].y];
+          for (const k of TEX_NUM) if (typeof txr[k] === 'number') rx[k] = txr[k];
           rec.generateMipmaps = tex.generateMipmaps;
           rec.matrixAutoUpdate = tex.matrixAutoUpdate;
           if (tex.matrix?.elements) rec.matrix = Array.from(tex.matrix.elements);
@@ -1224,14 +1222,10 @@ export class Model {
           if (ti.texture?._t !== target) {
             ti._applyTex(this._w(target), true);
           }
-          if (t.offset) target.offset?.set(t.offset[0], t.offset[1]);
-          if (t.repeat) target.repeat?.set(t.repeat[0], t.repeat[1]);
-          if (t.center) target.center?.set(t.center[0], t.center[1]);
-          if (typeof t.rotation === 'number') target.rotation = t.rotation;
-          if (typeof t.wrapS === 'number') target.wrapS = t.wrapS as THREE.Wrapping;
-          if (typeof t.wrapT === 'number') target.wrapT = t.wrapT as THREE.Wrapping;
-          if (typeof t.minFilter === 'number') target.minFilter = t.minFilter as THREE.MinificationTextureFilter;
-          if (typeof t.magFilter === 'number') target.magFilter = t.magFilter as THREE.MagnificationTextureFilter;
+          // tslint:disable-next-line:no-any
+          const tg = target as any, ts = t as any;
+          for (const k of TEX_VEC) if (ts[k]) tg[k]?.set(ts[k][0], ts[k][1]);
+          for (const k of TEX_NUM) if (typeof ts[k] === 'number') tg[k] = ts[k];
           if (typeof t.generateMipmaps === 'boolean') target.generateMipmaps = t.generateMipmaps;
           if (typeof t.matrixAutoUpdate === 'boolean') target.matrixAutoUpdate = t.matrixAutoUpdate;
           if (target.matrixAutoUpdate) target.updateMatrix?.();
@@ -1433,75 +1427,80 @@ export class Model {
     let binLen = initBinLen;
     const newTexIdx = new Map<THREE.Texture, number>();
     const patchedSamplers = new Set<number>();
-    const addExt = (ext: string) => {
-      gltf.extensionsUsed = gltf.extensionsUsed || [];
-      if (!gltf.extensionsUsed.includes(ext)) gltf.extensionsUsed.push(ext);
-    };
+    const push = (k: 'bufferViews' | 'images' | 'samplers' | 'textures', v: unknown) =>
+      (gltf[k] || (gltf[k] = [])).push(v) - 1;
     // tslint:disable-next-line:no-any
     const setExt = (obj: any, key: string, val: unknown) => {
       if (val != null) {
         obj.extensions = {...(obj.extensions || {}), [key]: val};
-        addExt(key);
+        const eu = gltf.extensionsUsed || (gltf.extensionsUsed = []);
+        if (!eu.includes(key)) eu.push(key);
       } else if (obj.extensions?.[key]) {
         delete obj.extensions[key];
         if (!Object.keys(obj.extensions).length) delete obj.extensions;
       }
     };
     const wSamp = (s: Sampler) => ({minFilter: s.minFilter, magFilter: s.magFilter, wrapS: s.wrapS, wrapT: s.wrapT});
+    const hasCap = Number.isFinite(maxTex) && maxTex > 0;
 
     const resolveTex = async (tx: Texture): Promise<number | null> => {
       // tslint:disable-next-line:no-any
       const img = tx._t.image as any;
       const sw = Number(img?.videoWidth || img?.width || 256), sh = Number(img?.videoHeight || img?.height || 256);
-      const needsDownscale = Number.isFinite(maxTex) && maxTex > 0 && Math.max(sw, sh) > maxTex;
-      if (typeof tx._gi === 'number' && gltf.textures?.[tx._gi] && !needsDownscale) {
+      if (typeof tx._gi === 'number' && gltf.textures?.[tx._gi] && !(hasCap && Math.max(sw, sh) > maxTex)) {
         if (tx.sampler._d && !patchedSamplers.has(tx._gi)) {
           patchedSamplers.add(tx._gi);
           gltf.textures[tx._gi] = {
             ...gltf.textures[tx._gi],
-            sampler: (gltf.samplers = gltf.samplers || []).push(wSamp(tx.sampler)) - 1,
+            sampler: push('samplers', wSamp(tx.sampler)),
           };
         }
         return tx._gi;
       }
       const hit = newTexIdx.get(tx._t);
       if (hit !== undefined) return hit;
-      const sc = Number.isFinite(maxTex) && maxTex > 0 ? Math.min(1, maxTex / Math.max(sw, sh, 1)) : 1;
+      const sc = hasCap ? Math.min(1, maxTex / Math.max(sw, sh, 1)) : 1;
       const mime = tx._t.userData?.mimeType === 'image/jpeg' ? 'image/jpeg' : 'image/png';
       const c = await toCanvas(tx._t, sw * sc, sh * sc, this._r);
       const bytes = c ? await canvasBytes(c, mime) : null;
       if (!bytes?.byteLength) return null;
       const pad = (4 - (binLen % 4)) % 4;
       if (pad) { parts.push(new Uint8Array(pad)); binLen += pad; }
-      const byteOffset = binLen;
+      const bvIdx = push('bufferViews', {buffer: 0, byteOffset: binLen, byteLength: bytes.byteLength});
       parts.push(bytes);
       binLen += bytes.byteLength;
-      const bvIdx = (gltf.bufferViews = gltf.bufferViews || []).push({buffer: 0, byteOffset, byteLength: bytes.byteLength}) - 1;
-      const imgIdx = (gltf.images = gltf.images || []).push({bufferView: bvIdx, mimeType: mime, ...(tx.source.name ? {name: tx.source.name} : {})}) - 1;
-      const sIdx = (gltf.samplers = gltf.samplers || []).push(wSamp(tx.sampler)) - 1;
-      const tIdx = (gltf.textures = gltf.textures || []).push({source: imgIdx, sampler: sIdx, ...(tx.name ? {name: tx.name} : {})}) - 1;
+      const named = (name: string) => (name ? {name} : {});
+      const imgIdx = push('images', {bufferView: bvIdx, mimeType: mime, ...named(tx.source.name)});
+      const tIdx = push('textures', {source: imgIdx, sampler: push('samplers', wSamp(tx.sampler)), ...named(tx.name)});
       newTexIdx.set(tx._t, tIdx);
       return tIdx;
     };
 
+    // tslint:disable-next-line:no-any
+    let tm: any;
+    let wrote = false;
     const writeTex = async (
       // tslint:disable-next-line:no-any
-      parent: any, key: string, info: TextureInfo | undefined, scale?: number,
+      parent: any, slot: string, info: TextureInfo | undefined, scale?: number,
     ): Promise<boolean> => {
       if (!parent || !info) return false;
-      const tx = info.texture;
+      const key = `${slot}Texture`;
+      let tx = info.texture;
+      if (!tx && tm) {
+        for (const p of SLOT_PROPS[slot]) if (tm[p]) { tx = this._w(tm[p]); break; }
+      }
       if (!tx) { if (info._d) delete parent[key]; return false; }
       const idx = await resolveTex(tx);
       if (idx === null) return false;
-      const slot = parent[key] && typeof parent[key] === 'object' ? {...parent[key], index: idx} : {index: idx};
+      const out = parent[key] && typeof parent[key] === 'object' ? {...parent[key], index: idx} : {index: idx};
       if (scale !== undefined) {
-        if (scale !== 1) slot.scale = scale;
-        else delete slot.scale;
+        if (scale !== 1) out.scale = scale;
+        else delete out.scale;
       }
       const s = tx.sampler, {u: ou, v: ov} = s.offset, {u: su, v: sv} = s.scale, rot = s.rotation;
-      setExt(slot, 'KHR_texture_transform', rot || ou || ov || su !== 1 || sv !== 1 ? {offset: [ou, ov], rotation: rot, scale: [su, sv]} : null);
-      parent[key] = slot;
-      return true;
+      setExt(out, 'KHR_texture_transform', rot || ou || ov || su !== 1 || sv !== 1 ? {offset: [ou, ov], rotation: rot, scale: [su, sv]} : null);
+      parent[key] = out;
+      return (wrote = true);
     };
 
     const origMats = Array.isArray(gltf.materials) ? gltf.materials : [];
@@ -1509,23 +1508,25 @@ export class Model {
     for (let i = 0; i < this.materials.length; i++) {
       const mat = this.materials[i];
       if (mat.isLoaded === false) await mat.ensureLoaded();
+      tm = mat._p;
+      wrote = false;
       const matIdx = typeof mat.index === 'number' ? mat.index : i;
       const baseMat = origMats[matIdx] ?? (mat._si != null ? origMats[mat._si] : null);
       const o = baseMat ? JSON.parse(JSON.stringify(baseMat)) : {};
       if (mat.name) o.name = mat.name;
       const pbr = mat.pbrMetallicRoughness;
-      if (pbr) {
-        o.pbrMetallicRoughness = {
-          ...(o.pbrMetallicRoughness || {}),
-          baseColorFactor: pbr.baseColorFactor,
-          metallicFactor: pbr.metallicFactor,
-          roughnessFactor: pbr.roughnessFactor,
-        };
-      }
-      await writeTex(o.pbrMetallicRoughness, 'baseColorTexture', pbr?.baseColorTexture);
-      await writeTex(o.pbrMetallicRoughness, 'metallicRoughnessTexture', pbr?.metallicRoughnessTexture);
+      const pm = pbr
+        ? (o.pbrMetallicRoughness = {
+            ...(o.pbrMetallicRoughness || {}),
+            baseColorFactor: pbr.baseColorFactor,
+            metallicFactor: pbr.metallicFactor,
+            roughnessFactor: pbr.roughnessFactor,
+          })
+        : o.pbrMetallicRoughness;
+      await writeTex(pm, 'baseColor', pbr?.baseColorTexture);
+      await writeTex(pm, 'metallicRoughness', pbr?.metallicRoughnessTexture);
       if (mat._xt) {
-        for (const [slot, e] of MAT_TEX) if (e < 0) await writeTex(o, `${slot}Texture`, mat._xt[slot]);
+        for (const [slot, e] of MAT_TEX) if (e < 0) await writeTex(o, slot, mat._xt[slot]);
         const ef = mat.emissiveFactor;
         if (rgbDiff(ef, 0)) o.emissiveFactor = ef;
         else if (mat._ed & 1) delete o.emissiveFactor;
@@ -1540,7 +1541,7 @@ export class Model {
             if (e !== ei) continue;
             const ti = mat._xt[slot];
             if (ti?._d) dirty = true;
-            if (await writeTex(ex, `${slot}Texture`, ti, slot === 'clearcoatNormal' ? mat.clearcoatNormalScale : undefined)) active = true;
+            if (await writeTex(ex, slot, ti, slot === 'clearcoatNormal' ? mat.clearcoatNormalScale : undefined)) active = true;
           }
           for (const [prop, def, mode, e] of SCALARS) {
             if (e !== ei || mode === 6) continue;
@@ -1572,6 +1573,7 @@ export class Model {
         const ds = mat.getDoubleSided();
         if (ds || o.doubleSided !== undefined) o.doubleSided = ds;
       }
+      if (wrote) delete o.extras?.xr?.material?.deferred;
       outMats[matIdx] = o;
     }
     if (outMats.length) gltf.materials = outMats;

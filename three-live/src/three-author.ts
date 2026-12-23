@@ -1340,7 +1340,7 @@ class StrictEffectComposer extends SafeEffectComposer {
 }
 
 const stripUsdzLimits = (o?: import('./three-convert').USDZOptions) =>
-  o && typeof o === 'object' ? {...o, limits: undefined} : o;
+  o != null ? {...o, limits: undefined} : o;
 
 const allThreeExports: Record<string, any> = {
   ...RawThree,
