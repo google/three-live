@@ -33,6 +33,7 @@ export const EYE_HEIGHT_PRESETS = Object.freeze([
 ]);
 
 export const FRAME_MAX_FOV_DEG = 100;
+export const MAX_LENS_SHIFT = 0.35;
 export const MAX_SAVED_BOOKMARKS = 64;
 export const AUTO_FRAME_MAX_STEPS = 4;
 
@@ -110,6 +111,63 @@ export function levelOrbitString(orbitStr, fallbackThetaDeg = 0, fallbackRadius 
   return `${theta.toFixed(2)}deg 90deg ${radius}`;
 }
 
+/** Parses a distance token in meters (rejects `auto`, `%`, `cm`, `mm`). */
+export function parseMeters(tok) {
+  const s = String(tok || '').trim().toLowerCase();
+  if (!s || s === 'auto' || s.endsWith('%')) return null;
+  if (s.endsWith('cm') || s.endsWith('mm')) return null;
+  const num = s.endsWith('m') ? s.slice(0, -1) : s;
+  if (!num) return null;
+  const v = Number(num);
+  return Number.isFinite(v) ? v : null;
+}
+
+/** Parses a `<three-live>` `camera-target` string (`x y z` meters). */
+export function parseTargetMeters(raw) {
+  const parts = String(raw || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length < 3) return null;
+  const x = parseMeters(parts[0]);
+  const y = parseMeters(parts[1]);
+  const z = parseMeters(parts[2]);
+  if (x === null || y === null || z === null) return null;
+  return {x, y, z};
+}
+
+/**
+ * Converts a camera pitch angle (`pitchDeg`, positive = looking up) into a
+ * vertical architectural lens shift in `[-MAX_LENS_SHIFT, MAX_LENS_SHIFT]` so
+ * leveling the camera to `0deg` preserves vertical framing (2-point perspective).
+ * Folds any `existingShift` smoothly and returns `absorbedDeltaDeg` (the angular
+ * shift actually added, needed in orbit mode to offset the target without
+ * losing the subject when clamped).
+ */
+export function tiltToLensShift(pitchDeg, fovDeg = 30, existingShift = 0) {
+  const rawS0 = Number(existingShift);
+  const s0 = Number.isFinite(rawS0)
+    ? Math.max(-MAX_LENS_SHIFT, Math.min(MAX_LENS_SHIFT, rawS0))
+    : 0;
+  const rawPitch = Number(pitchDeg);
+  if (!Number.isFinite(rawPitch)) return {shift: s0 === 0 ? 0 : s0, absorbedDeltaDeg: 0};
+  const pitch = Math.max(-85, Math.min(85, rawPitch));
+  if (Math.abs(pitch) <= 0.75) return {shift: s0 === 0 ? 0 : s0, absorbedDeltaDeg: 0};
+  const rawFov = Number(fovDeg);
+  const fov = Number.isFinite(rawFov) && rawFov > 0 ? Math.max(12, Math.min(110, rawFov)) : 30;
+  const denom = 2 * Math.tan((fov * Math.PI) / 360);
+  const basePitchRad = Math.atan(s0 * denom);
+  const totalPitchDeg = Math.max(-85, Math.min(85, pitch + (basePitchRad * 180) / Math.PI));
+  const rawShift = Math.tan((totalPitchDeg * Math.PI) / 180) / denom;
+  let shift = Math.max(-MAX_LENS_SHIFT, Math.min(MAX_LENS_SHIFT, rawShift));
+  if (Math.abs(shift) <= 1e-4) shift = 0;
+  shift = Number(shift.toFixed(4));
+  if (shift === 0) shift = 0;
+  const newPitchRad = Math.atan(shift * denom);
+  const absorbedDeltaDeg = ((newPitchRad - basePitchRad) * 180) / Math.PI;
+  return {shift, absorbedDeltaDeg};
+}
+
 /** Formats a world-space point as `<three-live>` `camera-target` meters. */
 export function formatTargetMeters(x, y, z) {
   const fx = Number.isFinite(Number(x)) ? Number(x) : 0;
@@ -172,7 +230,7 @@ export function sanitizeSavedBookmark(raw) {
     out.fovDeg = Math.max(12, Math.min(110, Number(Number(raw.fovDeg).toFixed(2))));
   }
   if (raw.lensShift !== undefined && Number.isFinite(Number(raw.lensShift))) {
-    out.lensShift = Math.max(-0.35, Math.min(0.35, Number(Number(raw.lensShift).toFixed(4))));
+    out.lensShift = Math.max(-MAX_LENS_SHIFT, Math.min(MAX_LENS_SHIFT, Number(Number(raw.lensShift).toFixed(4))));
   }
   return out;
 }

@@ -420,8 +420,6 @@ export default function StudioApp() {
   const popoverBottom = showBookmarkStrip ? '112px' : '68px';
   const frameStatusLabel =
     (frameIsLevel ? 'Level' : 'Tilted') + (frameLensMm > 0 ? ' · ' + frameLensMm + 'mm' : '');
-  const lensShiftPct = Math.round(cameraLensShift * 100);
-  const lensShiftPctLabel = (lensShiftPct > 0 ? '+' : '') + lensShiftPct + '%';
   const hiddenMeshCount = hiddenMeshList.length;
   const activeBackendTab = backendModalTab || backendMode;
   const openBackendModal = () => {
@@ -2665,32 +2663,6 @@ export default function StudioApp() {
                     Square up
                   </Button>
                 </HStack>
-              )}
-            </HStack>
-
-            <HStack style={{gap: '8px', alignItems: 'center', width: '100%'}}>
-              <Text style={{fontSize: '11px', color: '#94a3b8'}}>Shift</Text>
-              <Box style={{flex: 1, minWidth: '80px'}}>
-                <Slider
-                  min={-0.35}
-                  max={0.35}
-                  step={0.01}
-                  value={cameraLensShift}
-                  aria-label="Vertical lens shift"
-                  onChange={(e) => Aether.host('studio.setLensShift', {shift: Number(e.target.value)})}
-                />
-              </Box>
-              <Text className="studio-tabular" style={{fontSize: '11px', color: '#cbd5e1', minWidth: '34px', textAlign: 'right'}}>
-                {lensShiftPctLabel}
-              </Text>
-              {lensShiftPct !== 0 && (
-                <Button
-                  id="studio_frame_shift_reset_btn"
-                  className="studio-btn"
-                  style={CHIP_BTN_BASE}
-                  onClick={() => Aether.host('studio.setLensShift', {shift: 0})}>
-                  0%
-                </Button>
               )}
             </HStack>
 

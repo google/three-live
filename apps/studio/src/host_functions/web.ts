@@ -472,6 +472,7 @@ function resetCameraToDefault() {
     write('cameraResetKey', Number(read('cameraResetKey', 0)) + 1);
   });
   const tl = viewportElement();
+  syncWebLensShiftAttr(tl, 0);
   if (tl && typeof tl.resetTurntableRotation === 'function') {
     try {
       tl.resetTurntableRotation(0);
@@ -1609,6 +1610,70 @@ function frameLevelOrbit(raw) {
   return theta.toFixed(2) + 'deg 90deg ' + radius;
 }
 
+function frameParseMeters(tok) {
+  const s = String(tok || '').trim().toLowerCase();
+  if (!s || s === 'auto' || s.endsWith('%') || s.endsWith('cm') || s.endsWith('mm')) return null;
+  const num = s.endsWith('m') ? s.slice(0, -1) : s;
+  if (!num) return null;
+  const v = Number(num);
+  return Number.isFinite(v) ? v : null;
+}
+
+function frameParseTargetMeters(raw) {
+  const parts = String(raw || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length < 3) return null;
+  const x = frameParseMeters(parts[0]);
+  const y = frameParseMeters(parts[1]);
+  const z = frameParseMeters(parts[2]);
+  if (x === null || y === null || z === null) return null;
+  return {x, y, z};
+}
+
+function frameTiltToLensShift(pitchDeg, fovDeg, existingShift) {
+  const maxShift = 0.35;
+  const rawS0 = Number(existingShift);
+  const s0 = Number.isFinite(rawS0) ? Math.max(-maxShift, Math.min(maxShift, rawS0)) : 0;
+  const rawPitch = Number(pitchDeg);
+  if (!Number.isFinite(rawPitch)) return {shift: s0 === 0 ? 0 : s0, absorbedDeltaDeg: 0};
+  const pitch = Math.max(-85, Math.min(85, rawPitch));
+  if (Math.abs(pitch) <= 0.75) return {shift: s0 === 0 ? 0 : s0, absorbedDeltaDeg: 0};
+  const rawFov = Number(fovDeg);
+  const fov = Number.isFinite(rawFov) && rawFov > 0 ? Math.max(12, Math.min(110, rawFov)) : 30;
+  const denom = 2 * Math.tan((fov * Math.PI) / 360);
+  const basePitchRad = Math.atan(s0 * denom);
+  const totalPitchDeg = Math.max(-85, Math.min(85, pitch + (basePitchRad * 180) / Math.PI));
+  const rawShift = Math.tan((totalPitchDeg * Math.PI) / 180) / denom;
+  let shift = Math.max(-maxShift, Math.min(maxShift, rawShift));
+  if (Math.abs(shift) <= 1e-4) shift = 0;
+  shift = Number(shift.toFixed(4));
+  if (shift === 0) shift = 0;
+  const newPitchRad = Math.atan(shift * denom);
+  const absorbedDeltaDeg = ((newPitchRad - basePitchRad) * 180) / Math.PI;
+  return {shift, absorbedDeltaDeg};
+}
+
+function syncWebLensShiftAttr(tl, shift) {
+  if (!tl) return;
+  const s = Number.isFinite(Number(shift)) ? Number(shift) : 0;
+  if (Math.abs(s) > 1e-4) tl.setAttribute('camera-lens-shift', s.toFixed(4));
+  else tl.removeAttribute('camera-lens-shift');
+}
+
+function readLiveVfovDeg(tl, isWalk) {
+  try {
+    const raw = tl && typeof tl.getFieldOfView === 'function' ? Number(tl.getFieldOfView()) : NaN;
+    if (Number.isFinite(raw) && raw >= 12 && raw <= 110) return raw;
+  } catch {
+    // Fall back to stored FOV state.
+  }
+  if (isWalk) {
+    const wf = Number(read('walkFov', 70));
+    return Number.isFinite(wf) && wf >= 12 && wf <= 110 ? wf : 70;
+  }
+  const f = frameParseAngleDeg(String(read('fieldOfView', '')));
+  return f !== null && f >= 12 && f <= 110 ? f : 30;
+}
+
 function frameTargetMeters(x, y, z) {
   const fx = Number.isFinite(Number(x)) ? Number(x) : 0;
   const fy = Number.isFinite(Number(y)) ? Number(y) : 0;
@@ -1826,8 +1891,12 @@ function applyCameraRelayPayload(raw) {
     }
     if (cam.fovDeg !== undefined) tl.setAttribute('max-field-of-view', '100deg');
   }
+  const resetsShift = Boolean(
+    cam.orbit || cam.target || cam.eyePosition || cam.pitchDeg !== undefined || cam.navigation,
+  );
   batch(() => {
     write('viewerBookmarkName', '');
+    if (resetsShift) write('cameraLensShift', 0);
     if (cam.navigation) write('navigation', cam.navigation);
     if (cam.orbit) {
       write('pinnedCameraOrbit', cam.orbit);
@@ -1847,6 +1916,7 @@ function applyCameraRelayPayload(raw) {
     }
     if (cam.eyeHeight !== undefined) write('frameEyeHeight', cam.eyeHeight);
   });
+  if (resetsShift) syncWebLensShiftAttr(tl, 0);
   if (tl && cam.fovDeg !== undefined && nav !== 'walkthrough' && nav !== 'fly') {
     tl.setAttribute('field-of-view', cam.fovDeg + 'deg');
   }
@@ -4669,14 +4739,67 @@ export default {
   'studio.levelCamera': {
     run: () => {
       const nav = String(read('navigation', 'orbit'));
+      const tl = viewportElement();
+      if (tl) tl.removeAttribute('data-bookmark-name');
+      const existingShift = Number(read('cameraLensShift', 0)) || 0;
       if (nav === 'walkthrough' || nav === 'fly') {
-        write('viewerBookmarkName', '');
-        emitCameraAction({level: true});
-        write('frameIsLevel', true);
+        const pose = captureWalkthroughPose(tl, Number(read('frameEyeHeight', 1.65)));
+        const hasPitch = Boolean(pose && Number.isFinite(pose.pitchDeg));
+        const nextShift = hasPitch
+          ? frameTiltToLensShift(pose.pitchDeg, readLiveVfovDeg(tl, true), existingShift).shift
+          : existingShift;
+        batch(() => {
+          write('viewerBookmarkName', '');
+          if (hasPitch) write('cameraLensShift', nextShift);
+          write('frameIsLevel', true);
+        });
+        if (hasPitch) syncWebLensShiftAttr(tl, nextShift);
+        emitCameraAction({level: true, jump: true});
         return;
       }
       const live = captureLiveCamera();
       const curOrbit = live.orbit || String(read('lastCameraOrbit', '') || read('pinnedCameraOrbit', ''));
+      const curTarget = live.target || String(read('pinnedCameraTarget', ''));
+      const parsedOrbit = frameParseOrbit(curOrbit);
+      if (parsedOrbit && Math.abs(parsedOrbit.phiDeg - 90) > 0.75) {
+        const parsedTarget = frameParseTargetMeters(curTarget);
+        const radiusM = frameParseMeters(parsedOrbit.radiusStr);
+        if (parsedTarget && radiusM !== null && radiusM > 0.001) {
+          const fov = readLiveVfovDeg(tl, false);
+          const {shift, absorbedDeltaDeg} = frameTiltToLensShift(
+            parsedOrbit.phiDeg - 90,
+            fov,
+            existingShift,
+          );
+          const dRad = (absorbedDeltaDeg * Math.PI) / 180;
+          const nextRadius = Math.max(0.01, radiusM * Math.cos(dRad));
+          const nextTargetY = parsedTarget.y - radiusM * Math.sin(dRad);
+          const nextOrbit = parsedOrbit.thetaDeg.toFixed(2) + 'deg 90deg ' + nextRadius.toFixed(4) + 'm';
+          const nextTarget = frameTargetMeters(parsedTarget.x, nextTargetY, parsedTarget.z);
+          batch(() => {
+            write('viewerBookmarkName', '');
+            write('cameraLensShift', shift);
+            write('pinnedCameraOrbit', nextOrbit);
+            write('lastCameraOrbit', nextOrbit);
+            write('pinnedCameraTarget', nextTarget);
+            write('frameIsLevel', true);
+          });
+          syncWebLensShiftAttr(tl, shift);
+          emitCameraAction({level: true, orbit: nextOrbit, target: nextTarget, jump: true});
+          return;
+        }
+        const leveled = frameLevelOrbit(curOrbit);
+        batch(() => {
+          write('viewerBookmarkName', '');
+          write('cameraLensShift', 0);
+          write('pinnedCameraOrbit', leveled);
+          write('lastCameraOrbit', leveled);
+          write('frameIsLevel', true);
+        });
+        syncWebLensShiftAttr(tl, 0);
+        emitCameraAction({level: true, orbit: leveled});
+        return;
+      }
       const leveled = frameLevelOrbit(curOrbit);
       batch(() => {
         write('viewerBookmarkName', '');
@@ -4738,10 +4861,12 @@ export default {
       const orbit = read('frameIsLevel', false) ? frameLevelOrbit(curOrbit) : curOrbit;
       batch(() => {
         write('viewerBookmarkName', '');
+        write('cameraLensShift', 0);
         write('navigation', 'orbit');
         write('pinnedCameraTarget', target);
         if (orbit) write('pinnedCameraOrbit', orbit);
       });
+      syncWebLensShiftAttr(viewportElement(), 0);
       emitCameraAction({target, orbit: orbit || undefined});
       showToast('Centered on ' + (sel.mesh || 'selection'));
     },
@@ -4760,12 +4885,14 @@ export default {
       const nextOrbit = squared || frameLevelOrbit(curOrbit);
       batch(() => {
         write('viewerBookmarkName', '');
+        write('cameraLensShift', 0);
         write('navigation', 'orbit');
         write('pinnedCameraTarget', target);
         write('pinnedCameraOrbit', nextOrbit);
         write('lastCameraOrbit', nextOrbit);
         write('frameIsLevel', true);
       });
+      syncWebLensShiftAttr(viewportElement(), 0);
       emitCameraAction({target, orbit: nextOrbit, level: true});
       showToast(
         squared
@@ -5220,23 +5347,6 @@ export default {
     run: () => {
       write('frameAutoError', '');
       if (read('photoOpen', false)) syncPhotoStageLayout();
-    },
-  },
-
-  'studio.setLensShift': {
-    run: ({args}) => {
-      const raw = Number(args && args.shift);
-      const next = Number.isFinite(raw) ? Math.max(-0.35, Math.min(0.35, Number(raw.toFixed(3)))) : 0;
-      batch(() => {
-        write('viewerBookmarkName', '');
-        write('cameraLensShift', next);
-      });
-      const tl = viewportElement();
-      if (tl) {
-        tl.removeAttribute('data-bookmark-name');
-        if (Math.abs(next) > 1e-4) tl.setAttribute('camera-lens-shift', next.toFixed(4));
-        else tl.removeAttribute('camera-lens-shift');
-      }
     },
   },
 

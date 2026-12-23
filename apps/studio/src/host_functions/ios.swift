@@ -953,12 +953,39 @@ private final class StudioHostRuntime: @unchecked Sendable {
         let nav = readStr(s, "navigation", "orbit")
         s.setState(key: "viewerBookmarkName", value: "")
         if nav == "walkthrough" || nav == "fly" {
-          emitCameraAction(s, ["level": true])
+          emitCameraAction(s, ["level": true, "jump": true])
           s.setState(key: "frameIsLevel", value: "true")
           return
         }
         let cur = readStr(s, "lastCameraOrbit", "")
         let curOrbit = cur.isEmpty ? readStr(s, "pinnedCameraOrbit", "") : cur
+        let curTarget = readStr(s, "pinnedCameraTarget", "")
+        if let po = frameParseOrbit(curOrbit), abs(po.phi - 90.0) > 0.75 {
+          if let pt = frameParseTargetMeters(curTarget), let radiusM = frameParseMeters(po.radius), radiusM > 0.001 {
+            let fov = frameParseAngleDeg(readStr(s, "fieldOfView", "")).map { max(12.0, min(110.0, $0)) } ?? 30.0
+            let existingShift = readDouble(s, "cameraLensShift", 0.0)
+            let res = frameTiltToLensShift(pitchDeg: po.phi - 90.0, fovDeg: fov, existingShift: existingShift)
+            let dRad = res.absorbedDeltaDeg * Double.pi / 180.0
+            let nextRadius = max(0.01, radiusM * cos(dRad))
+            let nextTargetY = pt.y - radiusM * sin(dRad)
+            let nextOrbit = String(format: "%.2fdeg 90deg %.4fm", locale: posixLocale, po.theta, nextRadius)
+            let nextTarget = String(format: "%.4fm %.4fm %.4fm", locale: posixLocale, pt.x, nextTargetY, pt.z)
+            s.setState(key: "cameraLensShift", value: String(res.shift))
+            s.setState(key: "pinnedCameraOrbit", value: nextOrbit)
+            s.setState(key: "lastCameraOrbit", value: nextOrbit)
+            s.setState(key: "pinnedCameraTarget", value: nextTarget)
+            s.setState(key: "frameIsLevel", value: "true")
+            emitCameraAction(s, ["level": true, "orbit": nextOrbit, "target": nextTarget, "jump": true])
+            return
+          }
+          let leveled = frameLevelOrbit(curOrbit)
+          s.setState(key: "cameraLensShift", value: "0")
+          s.setState(key: "pinnedCameraOrbit", value: leveled)
+          s.setState(key: "lastCameraOrbit", value: leveled)
+          s.setState(key: "frameIsLevel", value: "true")
+          emitCameraAction(s, ["level": true, "orbit": leveled])
+          return
+        }
         let leveled = frameLevelOrbit(curOrbit)
         s.setState(key: "pinnedCameraOrbit", value: leveled)
         s.setState(key: "lastCameraOrbit", value: leveled)
@@ -1016,6 +1043,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         let curOrbit = cur.isEmpty ? readStr(s, "pinnedCameraOrbit", "") : cur
         let orbit = readBool(s, "frameIsLevel", false) ? frameLevelOrbit(curOrbit) : curOrbit
         s.setState(key: "viewerBookmarkName", value: "")
+        s.setState(key: "cameraLensShift", value: "0")
         s.setState(key: "navigation", value: "orbit")
         s.setState(key: "pinnedCameraTarget", value: target)
         if !orbit.isEmpty { s.setState(key: "pinnedCameraOrbit", value: orbit) }
@@ -1050,6 +1078,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         : frameLevelOrbit(curOrbit)
       postState(box) { [self] s in
         s.setState(key: "viewerBookmarkName", value: "")
+        s.setState(key: "cameraLensShift", value: "0")
         s.setState(key: "navigation", value: "orbit")
         s.setState(key: "pinnedCameraTarget", value: target)
         s.setState(key: "pinnedCameraOrbit", value: nextOrbit)
@@ -1513,17 +1542,6 @@ private final class StudioHostRuntime: @unchecked Sendable {
         if readBool(s, "photoOpen", false) {
           syncPhotoStageLayoutOnMain(s, photoWidth: readInt(s, "photoWidth", 0), photoHeight: readInt(s, "photoHeight", 0))
         }
-      }
-      return nil
-    }
-
-    reg.register("studio.setLensShift") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let raw = (Double(call.args["shift"] ?? "")).flatMap { $0.isFinite ? $0 : nil } ?? 0.0
-      let next = (max(-0.35, min(0.35, raw)) * 1000.0).rounded() / 1000.0
-      postState(StoreBox(rawStore)) { s in
-        s.setState(key: "viewerBookmarkName", value: "")
-        s.setState(key: "cameraLensShift", value: String(next))
       }
       return nil
     }
@@ -2816,6 +2834,44 @@ private final class StudioHostRuntime: @unchecked Sendable {
     return String(format: "%.2fdeg 90deg %@", locale: posixLocale, theta, radius)
   }
 
+  private func frameParseMeters(_ tok: String) -> Double? {
+    let s = tok.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if s.isEmpty || s == "auto" || s.hasSuffix("%") || s.hasSuffix("cm") || s.hasSuffix("mm") { return nil }
+    let num = s.hasSuffix("m") ? String(s.dropLast(1)) : s
+    guard !num.isEmpty, let v = Double(num), v.isFinite else { return nil }
+    return v
+  }
+
+  private func frameParseTargetMeters(_ raw: String) -> (x: Double, y: Double, z: Double)? {
+    let parts = raw.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+    guard parts.count >= 3,
+      let x = frameParseMeters(parts[0]),
+      let y = frameParseMeters(parts[1]),
+      let z = frameParseMeters(parts[2])
+    else { return nil }
+    return (x, y, z)
+  }
+
+  private func frameTiltToLensShift(pitchDeg: Double, fovDeg: Double, existingShift: Double = 0.0) -> (shift: Double, absorbedDeltaDeg: Double) {
+    let maxShift = 0.35
+    let s0 = existingShift.isFinite ? max(-maxShift, min(maxShift, existingShift)) : 0.0
+    guard pitchDeg.isFinite else { return (s0 == 0.0 ? 0.0 : s0, 0.0) }
+    let pitch = max(-85.0, min(85.0, pitchDeg))
+    if abs(pitch) <= 0.75 { return (s0 == 0.0 ? 0.0 : s0, 0.0) }
+    let fov = (fovDeg.isFinite && fovDeg > 0.0) ? max(12.0, min(110.0, fovDeg)) : 30.0
+    let denom = 2.0 * tan(fov * Double.pi / 360.0)
+    let basePitchRad = atan(s0 * denom)
+    let totalPitchDeg = max(-85.0, min(85.0, pitch + basePitchRad * 180.0 / Double.pi))
+    let rawShift = tan(totalPitchDeg * Double.pi / 180.0) / denom
+    var shift = max(-maxShift, min(maxShift, rawShift))
+    if abs(shift) <= 1e-4 { shift = 0.0 }
+    shift = (shift * 10000.0).rounded() / 10000.0
+    if shift == 0.0 { shift = 0.0 }
+    let newPitchRad = atan(shift * denom)
+    let absorbedDeltaDeg = (newPitchRad - basePitchRad) * 180.0 / Double.pi
+    return (shift, absorbedDeltaDeg)
+  }
+
   private func emitCameraAction(_ s: StateStore, _ payload: [String: Any]) {
     let rev = lock.withLock { () -> Int in
       cameraActionRev += 1
@@ -2968,10 +3024,13 @@ private final class StudioHostRuntime: @unchecked Sendable {
       let cam = sanitizeCameraRelayObj(raw)
       if cam.isEmpty { return }
       s.setState(key: "viewerBookmarkName", value: "")
-      let nav = (cam["navigation"] as? String) ?? readStr(s, "navigation", "orbit")
-      if cam["navigation"] != nil { s.setState(key: "navigation", value: nav) }
       let orbit = (cam["orbit"] as? String) ?? ""
       let target = (cam["target"] as? String) ?? ""
+      let resetsShift =
+        !orbit.isEmpty || !target.isEmpty || cam["eyePosition"] != nil || cam["pitchDeg"] != nil || cam["navigation"] != nil
+      if resetsShift { s.setState(key: "cameraLensShift", value: "0") }
+      let nav = (cam["navigation"] as? String) ?? readStr(s, "navigation", "orbit")
+      if cam["navigation"] != nil { s.setState(key: "navigation", value: nav) }
       if !orbit.isEmpty {
         s.setState(key: "pinnedCameraOrbit", value: orbit)
         s.setState(key: "lastCameraOrbit", value: orbit)

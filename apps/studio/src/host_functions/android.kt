@@ -899,11 +899,45 @@ object AppHostFunctions {
         val nav = readStr(s, "navigation", "orbit")
         s.setState("viewerBookmarkName", "")
         if (nav == "walkthrough" || nav == "fly") {
-          emitCameraAction(s, JSONObject().put("level", true))
+          emitCameraAction(s, JSONObject().put("level", true).put("jump", true))
           s.setState("frameIsLevel", "true")
           return@postState
         }
         val curOrbit = readStr(s, "lastCameraOrbit", "").ifEmpty { readStr(s, "pinnedCameraOrbit", "") }
+        val curTarget = readStr(s, "pinnedCameraTarget", "")
+        val parsedOrbit = frameParseOrbit(curOrbit)
+        if (parsedOrbit != null && abs(parsedOrbit.second - 90.0) > 0.75) {
+          val parsedTarget = frameParseTargetMeters(curTarget)
+          val radiusM = frameParseMeters(parsedOrbit.third)
+          if (parsedTarget != null && radiusM != null && radiusM > 0.001) {
+            val fov = frameParseAngleDeg(readStr(s, "fieldOfView", ""))?.coerceIn(12.0, 110.0) ?: 30.0
+            val existingShift = readDouble(s, "cameraLensShift", 0.0)
+            val (shift, absorbedDeltaDeg) = frameTiltToLensShift(parsedOrbit.second - 90.0, fov, existingShift)
+            val dRad = absorbedDeltaDeg * PI / 180.0
+            val nextRadius = max(0.01, radiusM * cos(dRad))
+            val nextTargetY = parsedTarget.second - radiusM * sin(dRad)
+            val nextOrbit = String.format(Locale.US, "%.2fdeg 90deg %.4fm", parsedOrbit.first, nextRadius)
+            val nextTarget =
+              String.format(Locale.US, "%.4fm %.4fm %.4fm", parsedTarget.first, nextTargetY, parsedTarget.third)
+            s.setState("cameraLensShift", shift.toString())
+            s.setState("pinnedCameraOrbit", nextOrbit)
+            s.setState("lastCameraOrbit", nextOrbit)
+            s.setState("pinnedCameraTarget", nextTarget)
+            s.setState("frameIsLevel", "true")
+            emitCameraAction(
+              s,
+              JSONObject().put("level", true).put("orbit", nextOrbit).put("target", nextTarget).put("jump", true),
+            )
+            return@postState
+          }
+          val leveled = frameLevelOrbit(curOrbit)
+          s.setState("cameraLensShift", "0")
+          s.setState("pinnedCameraOrbit", leveled)
+          s.setState("lastCameraOrbit", leveled)
+          s.setState("frameIsLevel", "true")
+          emitCameraAction(s, JSONObject().put("level", true).put("orbit", leveled))
+          return@postState
+        }
         val leveled = frameLevelOrbit(curOrbit)
         s.setState("pinnedCameraOrbit", leveled)
         s.setState("lastCameraOrbit", leveled)
@@ -961,6 +995,7 @@ object AppHostFunctions {
         val curOrbit = readStr(s, "lastCameraOrbit", "").ifEmpty { readStr(s, "pinnedCameraOrbit", "") }
         val orbit = if (readBool(s, "frameIsLevel", false)) frameLevelOrbit(curOrbit) else curOrbit
         s.setState("viewerBookmarkName", "")
+        s.setState("cameraLensShift", "0")
         s.setState("navigation", "orbit")
         s.setState("pinnedCameraTarget", target)
         if (orbit.isNotEmpty()) s.setState("pinnedCameraOrbit", orbit)
@@ -996,6 +1031,7 @@ object AppHostFunctions {
         else frameLevelOrbit(curOrbit)
       postState(store) { s ->
         s.setState("viewerBookmarkName", "")
+        s.setState("cameraLensShift", "0")
         s.setState("navigation", "orbit")
         s.setState("pinnedCameraTarget", target)
         s.setState("pinnedCameraOrbit", nextOrbit)
@@ -1415,17 +1451,6 @@ object AppHostFunctions {
         if (readBool(s, "photoOpen", false)) {
           syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
         }
-      }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.setLensShift") { call ->
-      val store = call.stateStore ?: return@register null
-      val raw = call.args["shift"]?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
-      val next = (raw.coerceIn(-0.35, 0.35) * 1000.0).roundToInt() / 1000.0
-      postState(store) { s ->
-        s.setState("viewerBookmarkName", "")
-        s.setState("cameraLensShift", next.toString())
       }
       null
     }
@@ -2481,6 +2506,42 @@ object AppHostFunctions {
     return String.format(Locale.US, "%.2fdeg 90deg %s", theta, radius)
   }
 
+  private fun frameParseMeters(tok: String): Double? {
+    val s = tok.trim().lowercase(Locale.US)
+    if (s.isEmpty() || s == "auto" || s.endsWith("%") || s.endsWith("cm") || s.endsWith("mm")) return null
+    val num = if (s.endsWith("m")) s.dropLast(1) else s
+    return if (num.isEmpty()) null else num.toDoubleOrNull()?.takeIf { it.isFinite() }
+  }
+
+  private fun frameParseTargetMeters(raw: String): Triple<Double, Double, Double>? {
+    val parts = raw.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (parts.size < 3) return null
+    val x = frameParseMeters(parts[0]) ?: return null
+    val y = frameParseMeters(parts[1]) ?: return null
+    val z = frameParseMeters(parts[2]) ?: return null
+    return Triple(x, y, z)
+  }
+
+  private fun frameTiltToLensShift(pitchDeg: Double, fovDeg: Double, existingShift: Double = 0.0): Pair<Double, Double> {
+    val maxShift = 0.35
+    val s0 = if (existingShift.isFinite()) existingShift.coerceIn(-maxShift, maxShift) else 0.0
+    if (!pitchDeg.isFinite()) return Pair(if (s0 == 0.0) 0.0 else s0, 0.0)
+    val pitch = pitchDeg.coerceIn(-85.0, 85.0)
+    if (abs(pitch) <= 0.75) return Pair(if (s0 == 0.0) 0.0 else s0, 0.0)
+    val fov = if (fovDeg.isFinite() && fovDeg > 0.0) fovDeg.coerceIn(12.0, 110.0) else 30.0
+    val denom = 2.0 * tan(fov * PI / 360.0)
+    val basePitchRad = atan(s0 * denom)
+    val totalPitchDeg = (pitch + basePitchRad * 180.0 / PI).coerceIn(-85.0, 85.0)
+    val rawShift = tan(totalPitchDeg * PI / 180.0) / denom
+    var shift = rawShift.coerceIn(-maxShift, maxShift)
+    if (abs(shift) <= 1e-4) shift = 0.0
+    shift = (shift * 10000.0).roundToInt() / 10000.0
+    if (shift == 0.0) shift = 0.0
+    val newPitchRad = atan(shift * denom)
+    val absorbedDeltaDeg = (newPitchRad - basePitchRad) * 180.0 / PI
+    return Pair(shift, absorbedDeltaDeg)
+  }
+
   private fun emitCameraAction(store: StateStore, payload: JSONObject) {
     payload.put("rev", cameraActionRev.incrementAndGet())
     store.setState("cameraAction", payload.toString())
@@ -2624,10 +2685,13 @@ object AppHostFunctions {
     if (cam.length() == 0) return
     postState(store) { s ->
       s.setState("viewerBookmarkName", "")
-      val nav = cam.optString("navigation", "").ifEmpty { readStr(s, "navigation", "orbit") }
-      if (cam.has("navigation")) s.setState("navigation", nav)
       val orbit = cam.optString("orbit", "")
       val target = cam.optString("target", "")
+      val resetsShift =
+        orbit.isNotEmpty() || target.isNotEmpty() || cam.has("eyePosition") || cam.has("pitchDeg") || cam.has("navigation")
+      if (resetsShift) s.setState("cameraLensShift", "0")
+      val nav = cam.optString("navigation", "").ifEmpty { readStr(s, "navigation", "orbit") }
+      if (cam.has("navigation")) s.setState("navigation", nav)
       if (orbit.isNotEmpty()) {
         s.setState("pinnedCameraOrbit", orbit)
         s.setState("lastCameraOrbit", orbit)
