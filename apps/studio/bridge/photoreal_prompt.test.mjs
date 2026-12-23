@@ -463,6 +463,10 @@ test('Photo Preview UX omits prompt-copy/context clutter and maintains Web, Andr
   assert.match(photoOverlaySrc, /objectFit:\s*'cover'/);
   assert.match(photoOverlaySrc, /id="studio_photo_reframe_btn"/);
   assert.match(indexSrc, /id="studio_viewfinder_matte"/);
+  assert.doesNotMatch(indexSrc, /bottom:\s*vfPadY/);
+  assert.match(indexSrc, /width:\s*vfPadX,\s*height:\s*vfFrameH/);
+  const globalCss = fs.readFileSync(path.join(studioRoot, 'src', 'styles', 'global.css'), 'utf8');
+  assert.match(globalCss, /\.studio-viewfinder-matte\s*\{[^}]*height:\s*100vh/s);
   assert.match(indexSrc, /id="studio_viewfinder_top"/);
   assert.match(indexSrc, /id="studio_viewfinder_bar"/);
   assert.match(indexSrc, /id="studio_viewfinder_exit_btn"/);

@@ -172,6 +172,7 @@ export default function StudioApp() {
   const [modelUrl, setModelUrl] = useState('');
   const [inlineCode, setInlineCode] = useState('');
   const [hasModel, setHasModel] = useState(false);
+  const [appReady, setAppReady] = useState(false);
   const [demoScenes, setDemoScenes] = useState([]);
   const [activeDemoId, setActiveDemoId] = useState('');
   const [entryFile, setEntryFile] = useState('');
@@ -415,7 +416,7 @@ export default function StudioApp() {
   const effectivePhotoOrientation = photoOrientation === 'portrait' ? 'portrait' : 'landscape';
   const frameHasSelection = selections.length > 0;
   const frameTargetLabel = selections.length > 0 ? selections[selections.length - 1].mesh : '';
-  const showBookmarkStrip = bookmarkNames.length > 0 && (isWalking || savedBookmarkCount > 0 || photoMode);
+  const showBookmarkStrip = !photoMode && bookmarkNames.length > 0 && (isWalking || savedBookmarkCount > 0);
   const popoverBottom = showBookmarkStrip ? '112px' : '68px';
   const frameStatusLabel =
     (frameIsLevel ? 'Level' : 'Tilted') + (frameLensMm > 0 ? ' · ' + frameLensMm + 'mm' : '');
@@ -1796,14 +1797,16 @@ export default function StudioApp() {
         }
       />
 
-      {/* Loading curtain hiding progressive texture/shader hydration flicker */}
-      {isLoadingModel && (
+      {/* Boot / loading curtain hiding initial zero-state layout shift & shader hydration flicker */}
+      {(!appReady || isLoadingModel) && (
         <Box id="studio_loading_curtain" className="studio-loading-curtain">
-          <Box className="studio-pill" style={{padding: '10px 18px'}}>
-            <Text style={{fontSize: '13px', fontWeight: '500', color: '#e2e8f0'}}>
-              {loadingLabel}
-            </Text>
-          </Box>
+          {isLoadingModel && (
+            <Box className="studio-pill" style={{padding: '10px 18px'}}>
+              <Text style={{fontSize: '13px', fontWeight: '500', color: '#e2e8f0'}}>
+                {loadingLabel}
+              </Text>
+            </Box>
+          )}
         </Box>
       )}
 
@@ -1813,25 +1816,25 @@ export default function StudioApp() {
           {vfPadY !== '0px' && (
             <Box
               className="studio-viewfinder-bar"
-              style={{top: '0px', left: '0px', right: '0px', height: vfPadY}}
+              style={{top: '0px', left: '0px', width: '100%', height: vfPadY}}
             />
           )}
           {vfPadY !== '0px' && (
             <Box
               className="studio-viewfinder-bar"
-              style={{bottom: '0px', left: '0px', right: '0px', height: vfPadY}}
+              style={{bottom: '0px', left: '0px', width: '100%', height: vfPadY}}
             />
           )}
           {vfPadX !== '0px' && (
             <Box
               className="studio-viewfinder-bar"
-              style={{top: vfPadY, bottom: vfPadY, left: '0px', width: vfPadX}}
+              style={{top: vfPadY, left: '0px', width: vfPadX, height: vfFrameH}}
             />
           )}
           {vfPadX !== '0px' && (
             <Box
               className="studio-viewfinder-bar"
-              style={{top: vfPadY, bottom: vfPadY, right: '0px', width: vfPadX}}
+              style={{top: vfPadY, right: '0px', width: vfPadX, height: vfFrameH}}
             />
           )}
           <Box
@@ -1845,7 +1848,7 @@ export default function StudioApp() {
       {/* Floating HUD Overlay */}
       <Box className="studio-overlay-layer">
         {/* Top-Left: Layers Chip & Popover (auto-hidden when scene has no layers or in Photo viewfinder) */}
-        {!photoMode && showLayers && (
+        {appReady && !photoMode && showLayers && (
           <VStack
             id="studio_layers_hud"
             className="studio-interactive"
@@ -2124,7 +2127,7 @@ export default function StudioApp() {
         )}
 
         {/* Top-Center: Interactive Project Title Pill (shortcut to Project tab; hidden in zero state or Photo viewfinder) */}
-        {!photoMode && hasModel && (
+        {appReady && !photoMode && hasModel && (
           <Button
             id="studio_title_pill"
             aria-label="Open project details"
@@ -2180,7 +2183,7 @@ export default function StudioApp() {
         )}
 
         {/* Empty State Welcome Card & Visual Demo Gallery (3x2 grid on desktop, horizontal carousel on narrow) */}
-        {!hasModel && (
+        {appReady && !hasModel && (
           <VStack
             id="studio_zero_state"
             className="studio-glass studio-interactive studio-scroll studio-zero-state"
@@ -2902,7 +2905,7 @@ export default function StudioApp() {
         )}
 
         {/* Bottom-Center Dock (normal 3D mode) */}
-        {!photoMode && (
+        {appReady && !photoMode && (
         <HStack
           id="studio_dock"
           className={
@@ -3041,12 +3044,12 @@ export default function StudioApp() {
       </Box>
 
       {/* Collapsible Edit Surface: Right drawer on desktop/tablet, bottom sheet on phone (hidden in Photo viewfinder) */}
-      {!photoMode && drawerOpen && isWide && (
+      {appReady && !photoMode && drawerOpen && isWide && (
         <Box id="studio_drawer" className="studio-drawer studio-glass">
           {renderDrawer(false)}
         </Box>
       )}
-      {!photoMode && drawerOpen && !isWide && (
+      {appReady && !photoMode && drawerOpen && !isWide && (
         <Box
           id="studio_sheet"
           className="studio-sheet studio-glass"
