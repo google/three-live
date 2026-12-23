@@ -44,6 +44,9 @@ let loadedDemoSource = '';
 let hashLoadGen = 0;
 let safetyTimer = null;
 let cameraActionRev = 0;
+let lastCameraTarget = '';
+let sceneDefaultTarget = '';
+let lastWalkPitchDeg = NaN;
 let savedBookmarks = [];
 let sceneBookmarkNames = [];
 let frameAutoGen = 0;
@@ -456,6 +459,8 @@ function resetCameraToDefault() {
   const defOrbit = String(read('defaultCameraOrbit', ''));
   const defTarget = String(read('defaultCameraTarget', ''));
   const defFov = String(read('defaultFieldOfView', ''));
+  lastCameraTarget = defTarget || sceneDefaultTarget;
+  lastWalkPitchDeg = NaN;
   clearSelection();
   batch(() => {
     write('navigation', 'orbit');
@@ -1903,7 +1908,12 @@ function applyCameraRelayPayload(raw) {
       write('lastCameraOrbit', cam.orbit);
       write('frameIsLevel', frameIsLevelOrbit(cam.orbit));
     }
-    if (cam.target) write('pinnedCameraTarget', cam.target);
+    if (cam.target) {
+      write('pinnedCameraTarget', cam.target);
+      lastCameraTarget = cam.target;
+    }
+    if (cam.pitchDeg !== undefined) lastWalkPitchDeg = cam.pitchDeg;
+    else if (resetsShift) lastWalkPitchDeg = NaN;
     if (cam.fovDeg !== undefined) {
       write('maxFieldOfView', '100deg');
       if (nav === 'walkthrough' || nav === 'fly') write('walkFov', Math.round(cam.fovDeg));
@@ -2336,6 +2346,10 @@ function applyProject(project, base, preserveView) {
       applyLayerState([], [], '', '');
     }
     if (!preserveView) {
+      const bt = (projCam && projCam.target) || '';
+      sceneDefaultTarget = bt;
+      lastCameraTarget = bt;
+      lastWalkPitchDeg = NaN;
       write('defaultCameraOrbit', (projCam && projCam.orbit) || '');
       write('defaultCameraTarget', (projCam && projCam.target) || '');
       write('defaultFieldOfView', (projCam && projCam.fieldOfView) || '');
@@ -2493,6 +2507,9 @@ function openLocalScript(name, text, opts) {
     write('canShareLink', true);
     write('isLoadingModel', true);
     write('loadingLabel', 'Loading ' + (o.title || name) + '...');
+    lastCameraTarget = '';
+    sceneDefaultTarget = '';
+    lastWalkPitchDeg = NaN;
     write('defaultCameraOrbit', '');
     write('defaultCameraTarget', '');
     write('defaultFieldOfView', '');
@@ -2604,6 +2621,9 @@ function openStandaloneGlb(uri, name, sizeLabel) {
     write('canShareLink', false);
     write('isLoadingModel', true);
     write('loadingLabel', 'Loading ' + name + '...');
+    lastCameraTarget = '';
+    sceneDefaultTarget = '';
+    lastWalkPitchDeg = NaN;
     write('defaultCameraOrbit', '');
     write('defaultCameraTarget', '');
     write('defaultFieldOfView', '');
@@ -4498,6 +4518,15 @@ export default {
       const existingHidden = Array.isArray(read('hiddenLayerList', [])) ? read('hiddenLayerList', []) : [];
       const existingSolo = String(read('soloLayer', ''));
       const existingFilter = String(read('layerFilter', ''));
+      const rawSceneTarget = String(ev.cameraTarget || '').trim();
+      const resolvedSceneTarget = frameParseTargetMeters(rawSceneTarget)
+        ? rawSceneTarget
+        : captureLiveCamera().target;
+      if (frameParseTargetMeters(resolvedSceneTarget)) {
+        sceneDefaultTarget = resolvedSceneTarget;
+        lastCameraTarget = resolvedSceneTarget;
+      }
+      lastWalkPitchDeg = NaN;
       batch(() => {
         write('meshCount', Number(ev.meshCount) || Number(read('meshCount', 0)));
         write('triCount', Number(ev.triCount) || Number(read('triCount', 0)));
@@ -4726,13 +4755,42 @@ export default {
   },
   'studio.onCameraChange': {
     run: ({args}) => {
+      const nav = String(read('navigation', 'orbit'));
       const orbit = String((args && args.orbit) || '');
+      const target = String((args && args.target) || '').trim();
       const phi = args && typeof args.phi === 'number' && Number.isFinite(args.phi) ? args.phi : null;
+      const rawPitch = args && args.pitchDeg;
+      const pitchDeg =
+        rawPitch !== undefined && rawPitch !== null && rawPitch !== '' && typeof rawPitch !== 'boolean'
+          ? Number(rawPitch)
+          : NaN;
+      if ((nav === 'walkthrough' || nav === 'fly') && Number.isFinite(pitchDeg)) {
+        lastWalkPitchDeg = pitchDeg;
+        write('frameIsLevel', Math.abs(pitchDeg) <= 0.75);
+        return;
+      }
+      if (frameParseTargetMeters(target)) lastCameraTarget = target;
       batch(() => {
         if (orbit) write('lastCameraOrbit', orbit);
-        const leveled = phi !== null ? Math.abs(phi - 90) <= 0.75 : frameIsLevelOrbit(orbit);
+        const leveled =
+          phi !== null ? Math.abs(phi - 90) <= 0.75 : orbit ? frameIsLevelOrbit(orbit) : Boolean(read('frameIsLevel', false));
         write('frameIsLevel', leveled);
       });
+    },
+  },
+
+  'studio.setNavigation': {
+    run: ({args}) => {
+      const raw = String((args && args.mode) || 'orbit');
+      const mode = raw === 'walkthrough' || raw === 'fly' ? raw : 'orbit';
+      const defFov = String(read('defaultFieldOfView', ''));
+      lastWalkPitchDeg = NaN;
+      batch(() => {
+        write('navigation', mode);
+        write('cameraLensShift', 0);
+        if (mode === 'orbit') write('fieldOfView', defFov);
+      });
+      syncWebLensShiftAttr(viewportElement(), 0);
     },
   },
 
@@ -4744,10 +4802,17 @@ export default {
       const existingShift = Number(read('cameraLensShift', 0)) || 0;
       if (nav === 'walkthrough' || nav === 'fly') {
         const pose = captureWalkthroughPose(tl, Number(read('frameEyeHeight', 1.65)));
-        const hasPitch = Boolean(pose && Number.isFinite(pose.pitchDeg));
+        const pitchVal =
+          pose && Number.isFinite(pose.pitchDeg)
+            ? pose.pitchDeg
+            : Number.isFinite(lastWalkPitchDeg)
+              ? lastWalkPitchDeg
+              : NaN;
+        const hasPitch = Number.isFinite(pitchVal);
         const nextShift = hasPitch
-          ? frameTiltToLensShift(pose.pitchDeg, readLiveVfovDeg(tl, true), existingShift).shift
+          ? frameTiltToLensShift(pitchVal, readLiveVfovDeg(tl, true), existingShift).shift
           : existingShift;
+        if (hasPitch) lastWalkPitchDeg = 0;
         batch(() => {
           write('viewerBookmarkName', '');
           if (hasPitch) write('cameraLensShift', nextShift);
@@ -4759,7 +4824,7 @@ export default {
       }
       const live = captureLiveCamera();
       const curOrbit = live.orbit || String(read('lastCameraOrbit', '') || read('pinnedCameraOrbit', ''));
-      const curTarget = live.target || String(read('pinnedCameraTarget', ''));
+      const curTarget = live.target || lastCameraTarget || String(read('pinnedCameraTarget', ''));
       const parsedOrbit = frameParseOrbit(curOrbit);
       if (parsedOrbit && Math.abs(parsedOrbit.phiDeg - 90) > 0.75) {
         const parsedTarget = frameParseTargetMeters(curTarget);
@@ -4784,6 +4849,7 @@ export default {
             write('pinnedCameraTarget', nextTarget);
             write('frameIsLevel', true);
           });
+          lastCameraTarget = nextTarget;
           syncWebLensShiftAttr(tl, shift);
           emitCameraAction({level: true, orbit: nextOrbit, target: nextTarget, jump: true});
           return;
@@ -4866,6 +4932,8 @@ export default {
         write('pinnedCameraTarget', target);
         if (orbit) write('pinnedCameraOrbit', orbit);
       });
+      lastCameraTarget = target;
+      lastWalkPitchDeg = NaN;
       syncWebLensShiftAttr(viewportElement(), 0);
       emitCameraAction({target, orbit: orbit || undefined});
       showToast('Centered on ' + (sel.mesh || 'selection'));
@@ -4892,6 +4960,8 @@ export default {
         write('lastCameraOrbit', nextOrbit);
         write('frameIsLevel', true);
       });
+      lastCameraTarget = target;
+      lastWalkPitchDeg = NaN;
       syncWebLensShiftAttr(viewportElement(), 0);
       emitCameraAction({target, orbit: nextOrbit, level: true});
       showToast(
@@ -4934,6 +5004,7 @@ export default {
       const match = savedBookmarks.find((b) => b && b.name.toLowerCase() === name.toLowerCase());
       const tl = viewportElement();
       if (!match) {
+        lastWalkPitchDeg = NaN;
         if (tl) tl.removeAttribute('camera-lens-shift');
         batch(() => {
           write('activeBookmark', name);
@@ -4955,7 +5026,12 @@ export default {
         write('viewerBookmarkName', '');
         write('navigation', nav);
         if (match.orbit) write('pinnedCameraOrbit', match.orbit);
-        if (match.target) write('pinnedCameraTarget', match.target);
+        if (match.target) {
+          write('pinnedCameraTarget', match.target);
+          lastCameraTarget = match.target;
+        }
+        lastWalkPitchDeg =
+          typeof match.pitchDeg === 'number' && Number.isFinite(match.pitchDeg) ? match.pitchDeg : NaN;
         if (match.fovDeg) {
           write('maxFieldOfView', '100deg');
           if (nav === 'walkthrough' || nav === 'fly') write('walkFov', Math.round(match.fovDeg));
@@ -5306,6 +5382,9 @@ export default {
         write('pinnedCameraOrbit', prev.orbit || '');
         write('lastCameraOrbit', prev.orbit || '');
         write('pinnedCameraTarget', prev.target || '');
+        lastCameraTarget = prev.target || String(read('defaultCameraTarget', '')) || sceneDefaultTarget;
+        lastWalkPitchDeg =
+          typeof prev.pitchDeg === 'number' && Number.isFinite(prev.pitchDeg) ? prev.pitchDeg : NaN;
         write('fieldOfView', prev.fieldOfView || '');
         write('maxFieldOfView', prev.maxFieldOfView || '');
         write('walkFov', prev.walkFov || 70);
@@ -5642,6 +5721,9 @@ export default {
         write('frameSaveOpen', false);
         write('photoMode', false);
         write('photoOpen', false);
+        lastCameraTarget = '';
+        sceneDefaultTarget = '';
+        lastWalkPitchDeg = NaN;
         write('defaultCameraOrbit', '');
         write('defaultCameraTarget', '');
         write('defaultFieldOfView', '');

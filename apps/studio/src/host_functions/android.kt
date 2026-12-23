@@ -253,6 +253,9 @@ object AppHostFunctions {
   private val frameAutoGen = AtomicInteger(0)
   private val frameUndoPose = AtomicReference<JSONObject?>(null)
   private val lastWalkPose = AtomicReference<JSONObject?>(null)
+  @Volatile private var lastCameraTarget: String = ""
+  @Volatile private var sceneDefaultTarget: String = ""
+  @Volatile private var lastWalkPitchDeg: Double = Double.NaN
   private val silentCaptureLock = Any()
   private val pendingSilentCaptures = mutableMapOf<Int, Triple<CountDownLatch, AtomicReference<Result<JSONObject>>, Double?>>()
   private val savedBookmarksLock = Any()
@@ -656,11 +659,17 @@ object AppHostFunctions {
       val store = call.stateStore ?: return@register null
       val layers = parseStringArray(call.args["layerNamesJson"]).filterNot { it.startsWith("Batch_") }
       val bookmarks = parseStringArray(call.args["bookmarkNamesJson"])
+      val rawSceneTarget = (call.args["cameraTarget"] ?: "").trim()
       val solarJson = call.args["solarMetaJson"]
       val solar =
         if (!solarJson.isNullOrBlank() && solarJson != "{}") runCatching { JSONObject(solarJson) }.getOrNull()
         else null
       postState(store) { s ->
+        if (frameParseTargetMeters(rawSceneTarget) != null) {
+          sceneDefaultTarget = rawSceneTarget
+          lastCameraTarget = rawSceneTarget
+        }
+        lastWalkPitchDeg = Double.NaN
         val useBridgeLayers = readBool(s, "explicitLayersFromBridge", false)
         val effectiveLayers =
           if (useBridgeLayers) parseStringArray(readStr(s, "layerNames", "[]")) else layers
@@ -884,11 +893,36 @@ object AppHostFunctions {
     HostFunctionRegistry.register("studio.onCameraChange") { call ->
       val store = call.stateStore ?: return@register null
       val orbit = call.args["orbit"] ?: ""
+      val target = (call.args["target"] ?: "").trim()
       val phi = call.args["phi"]?.toDoubleOrNull()?.takeIf { it.isFinite() }
+      val pitchDeg = call.args["pitchDeg"]?.toDoubleOrNull()?.takeIf { it.isFinite() }
       postState(store) { s ->
+        val nav = readStr(s, "navigation", "orbit")
+        if ((nav == "walkthrough" || nav == "fly") && pitchDeg != null) {
+          lastWalkPitchDeg = pitchDeg
+          s.setState("frameIsLevel", (abs(pitchDeg) <= 0.75).toString())
+          return@postState
+        }
+        if (frameParseTargetMeters(target) != null) lastCameraTarget = target
         if (orbit.isNotEmpty()) s.setState("lastCameraOrbit", orbit)
-        val leveled = if (phi != null) abs(phi - 90.0) <= 0.75 else frameIsLevelOrbit(orbit)
+        val leveled =
+          if (phi != null) abs(phi - 90.0) <= 0.75
+          else if (orbit.isNotEmpty()) frameIsLevelOrbit(orbit)
+          else readBool(s, "frameIsLevel", false)
         s.setState("frameIsLevel", leveled.toString())
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.setNavigation") { call ->
+      val store = call.stateStore ?: return@register null
+      val raw = call.args["mode"] ?: "orbit"
+      val mode = if (raw == "walkthrough" || raw == "fly") raw else "orbit"
+      postState(store) { s ->
+        lastWalkPitchDeg = Double.NaN
+        s.setState("navigation", mode)
+        s.setState("cameraLensShift", "0")
+        if (mode == "orbit") s.setState("fieldOfView", readStr(s, "defaultFieldOfView", ""))
       }
       null
     }
@@ -899,12 +933,20 @@ object AppHostFunctions {
         val nav = readStr(s, "navigation", "orbit")
         s.setState("viewerBookmarkName", "")
         if (nav == "walkthrough" || nav == "fly") {
+          val pitch = lastWalkPitchDeg
+          if (pitch.isFinite()) {
+            val fov = readDouble(s, "walkFov", 70.0).takeIf { it in 12.0..110.0 } ?: 70.0
+            val existingShift = readDouble(s, "cameraLensShift", 0.0)
+            val (shift, _) = frameTiltToLensShift(pitch, fov, existingShift)
+            s.setState("cameraLensShift", shift.toString())
+            lastWalkPitchDeg = 0.0
+          }
           emitCameraAction(s, JSONObject().put("level", true).put("jump", true))
           s.setState("frameIsLevel", "true")
           return@postState
         }
         val curOrbit = readStr(s, "lastCameraOrbit", "").ifEmpty { readStr(s, "pinnedCameraOrbit", "") }
-        val curTarget = readStr(s, "pinnedCameraTarget", "")
+        val curTarget = lastCameraTarget.ifEmpty { readStr(s, "pinnedCameraTarget", "") }
         val parsedOrbit = frameParseOrbit(curOrbit)
         if (parsedOrbit != null && abs(parsedOrbit.second - 90.0) > 0.75) {
           val parsedTarget = frameParseTargetMeters(curTarget)
@@ -923,6 +965,7 @@ object AppHostFunctions {
             s.setState("pinnedCameraOrbit", nextOrbit)
             s.setState("lastCameraOrbit", nextOrbit)
             s.setState("pinnedCameraTarget", nextTarget)
+            lastCameraTarget = nextTarget
             s.setState("frameIsLevel", "true")
             emitCameraAction(
               s,
@@ -998,6 +1041,8 @@ object AppHostFunctions {
         s.setState("cameraLensShift", "0")
         s.setState("navigation", "orbit")
         s.setState("pinnedCameraTarget", target)
+        lastCameraTarget = target
+        lastWalkPitchDeg = Double.NaN
         if (orbit.isNotEmpty()) s.setState("pinnedCameraOrbit", orbit)
         val act = JSONObject().put("target", target)
         if (orbit.isNotEmpty()) act.put("orbit", orbit)
@@ -1034,6 +1079,8 @@ object AppHostFunctions {
         s.setState("cameraLensShift", "0")
         s.setState("navigation", "orbit")
         s.setState("pinnedCameraTarget", target)
+        lastCameraTarget = target
+        lastWalkPitchDeg = Double.NaN
         s.setState("pinnedCameraOrbit", nextOrbit)
         s.setState("lastCameraOrbit", nextOrbit)
         s.setState("frameIsLevel", "true")
@@ -1069,6 +1116,7 @@ object AppHostFunctions {
       postState(store) { s ->
         s.setState("activeBookmark", name)
         if (match == null) {
+          lastWalkPitchDeg = Double.NaN
           s.setState("viewerBookmarkName", name)
           s.setState("cameraLensShift", "0")
           return@postState
@@ -1086,7 +1134,13 @@ object AppHostFunctions {
           s.setState("pinnedCameraOrbit", orbit)
           s.setState("frameIsLevel", frameIsLevelOrbit(orbit).toString())
         }
-        if (target.isNotEmpty()) s.setState("pinnedCameraTarget", target)
+        if (target.isNotEmpty()) {
+          s.setState("pinnedCameraTarget", target)
+          lastCameraTarget = target
+        }
+        lastWalkPitchDeg =
+          if (match.has("pitchDeg") && !match.isNull("pitchDeg")) match.optDouble("pitchDeg", Double.NaN)
+          else Double.NaN
         if (match.has("fovDeg")) {
           val fov = match.optDouble("fovDeg", Double.NaN)
           if (fov.isFinite()) {
@@ -1406,6 +1460,10 @@ object AppHostFunctions {
         s.setState("pinnedCameraOrbit", orbit)
         s.setState("lastCameraOrbit", orbit)
         s.setState("pinnedCameraTarget", target)
+        lastCameraTarget = target.ifEmpty { readStr(s, "defaultCameraTarget", "") }.ifEmpty { sceneDefaultTarget }
+        lastWalkPitchDeg =
+          if (prev.has("pitchDeg") && !prev.isNull("pitchDeg")) prev.optDouble("pitchDeg", Double.NaN)
+          else Double.NaN
         s.setState("fieldOfView", prev.optString("fieldOfView", ""))
         s.setState("maxFieldOfView", prev.optString("maxFieldOfView", ""))
         s.setState("walkFov", prev.optInt("walkFov", 70).toString())
@@ -1511,6 +1569,8 @@ object AppHostFunctions {
         s.setState("navigation", "orbit")
         s.setState("pinnedCameraOrbit", defOrbit)
         s.setState("pinnedCameraTarget", defTarget)
+        lastCameraTarget = defTarget.ifEmpty { sceneDefaultTarget }
+        lastWalkPitchDeg = Double.NaN
         s.setState("fieldOfView", defFov)
         s.setState("maxFieldOfView", "")
         s.setState("viewerBookmarkName", "")
@@ -1690,6 +1750,8 @@ object AppHostFunctions {
         s.setState("navigation", "orbit")
         s.setState("pinnedCameraOrbit", defOrbit)
         s.setState("pinnedCameraTarget", defTarget)
+        lastCameraTarget = defTarget.ifEmpty { sceneDefaultTarget }
+        lastWalkPitchDeg = Double.NaN
         s.setState("fieldOfView", defFov)
         s.setState("maxFieldOfView", "")
         s.setState("viewerBookmarkName", "")
@@ -2697,7 +2759,12 @@ object AppHostFunctions {
         s.setState("lastCameraOrbit", orbit)
         s.setState("frameIsLevel", frameIsLevelOrbit(orbit).toString())
       }
-      if (target.isNotEmpty()) s.setState("pinnedCameraTarget", target)
+      if (target.isNotEmpty()) {
+        s.setState("pinnedCameraTarget", target)
+        lastCameraTarget = target
+      }
+      if (cam.has("pitchDeg")) lastWalkPitchDeg = cam.optDouble("pitchDeg", Double.NaN)
+      else if (resetsShift) lastWalkPitchDeg = Double.NaN
       if (cam.has("fovDeg")) {
         val fov = cam.optDouble("fovDeg")
         s.setState("maxFieldOfView", "100deg")
@@ -3728,6 +3795,9 @@ object AppHostFunctions {
         val fov = cam?.optString("fieldOfView", "") ?: ""
         s.setState("defaultCameraOrbit", orbit)
         s.setState("defaultCameraTarget", target)
+        sceneDefaultTarget = target
+        lastCameraTarget = target
+        lastWalkPitchDeg = Double.NaN
         s.setState("defaultFieldOfView", fov)
         s.setState("fieldOfView", fov)
         s.setState("minCameraOrbit", cam?.optString("minOrbit", "") ?: "")
@@ -4950,6 +5020,9 @@ object AppHostFunctions {
   }
 
   private fun clearCameraState(s: StateStore) {
+    lastCameraTarget = ""
+    sceneDefaultTarget = ""
+    lastWalkPitchDeg = Double.NaN
     s.setState("defaultCameraOrbit", "")
     s.setState("defaultCameraTarget", "")
     s.setState("defaultFieldOfView", "")

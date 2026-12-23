@@ -1735,6 +1735,7 @@ export default function StudioApp() {
             layerNamesJson: e.layerNamesJson,
             meshCount: e.meshCount,
             triCount: e.triCount,
+            cameraTarget: e.cameraTarget,
           })
         }
         onMeshClick={(e) =>
@@ -1753,6 +1754,8 @@ export default function StudioApp() {
           Aether.host('studio.onCameraChange', {
             orbit: e.orbit,
             phi: e.phi,
+            target: e.target,
+            pitchDeg: e.pitchDeg,
           })
         }
         onNavigationChange={(e) => setNavigation(e.mode)}
@@ -2908,17 +2911,14 @@ export default function StudioApp() {
               <Button
                 className="studio-btn"
                 style={!isWalking ? DOCK_SEG_ACTIVE : DOCK_SEG_BASE}
-                onClick={() => {
-                  setNavigation('orbit');
-                  setFieldOfView(defaultFieldOfView);
-                }}>
+                onClick={() => Aether.host('studio.setNavigation', {mode: 'orbit'})}>
                 Orbit
               </Button>
               <Button
                 className="studio-btn"
                 style={isWalking ? DOCK_SEG_ACTIVE : DOCK_SEG_BASE}
                 onClick={() => {
-                  setNavigation('walkthrough');
+                  Aether.host('studio.setNavigation', {mode: 'walkthrough'});
                   if (!activeBookmark && bookmarkNames.length > 0) {
                     Aether.host('studio.selectBookmark', {name: bookmarkNames[0]});
                   }
@@ -2930,10 +2930,7 @@ export default function StudioApp() {
             <Button
               className="studio-btn"
               style={PILL_BTN_ACTIVE}
-              onClick={() => {
-                setNavigation('orbit');
-                setFieldOfView(defaultFieldOfView);
-              }}>
+              onClick={() => Aether.host('studio.setNavigation', {mode: 'orbit'})}>
               Orbit
             </Button>
           )}
