@@ -24,6 +24,7 @@ import {
   PHOTOREAL_TEXT_ONLY_REASON,
   appendPhotoPromptTweak,
   buildPhotorealScenePrompt,
+  computeCenterCropRect,
   computePhotoStageSize,
   computeSolarPosition,
   dedupeSceneCues,
@@ -33,6 +34,8 @@ import {
   formatSolarDateHuman,
   formatSolarLightingCue,
   formatTime12h,
+  getPhotoCaptureDimensions,
+  normalizePhotoOrientation,
   humanizeSceneCue,
   resolvePhotorealCapability,
 } from '../src/photoreal_prompt.mjs';
@@ -457,6 +460,10 @@ test('Photo Preview UX omits prompt-copy/context clutter and maintains Web, Andr
   // triggering AE1067 (`maxWidth: none`) on native.
   assert.doesNotMatch(photoOverlaySrc, /<Image\b[^>]*\bobjectFit=/);
   assert.match(photoOverlaySrc, /objectFit:\s*'cover'/);
+  assert.match(photoOverlaySrc, /id="studio_photo_orientation_toggle"/);
+  assert.match(photoOverlaySrc, /id="studio_photo_orient_landscape"/);
+  assert.match(photoOverlaySrc, /id="studio_photo_orient_portrait"/);
+  assert.match(photoOverlaySrc, /studio\.setPhotoOrientation/);
 
   for (const [name, src] of [
     ['web.ts', webSrc],
@@ -466,6 +473,7 @@ test('Photo Preview UX omits prompt-copy/context clutter and maintains Web, Andr
     assert.match(src, /studio\.savePhotoAiSettings/, `${name} must register studio.savePhotoAiSettings`);
     assert.match(src, /studio\.selectPhotoProvider/, `${name} must register studio.selectPhotoProvider`);
     assert.match(src, /studio\.openPhotoAiSettings/, `${name} must register studio.openPhotoAiSettings`);
+    assert.match(src, /studio\.setPhotoOrientation/, `${name} must register studio.setPhotoOrientation`);
     assert.match(src, /studio\.dismissPhotoError/, `${name} must register studio.dismissPhotoError`);
     assert.match(src, /formatPhotorealError/, `${name} must implement formatPhotorealError`);
     assert.match(src, /photoError/, `${name} must populate and clear photoError`);
@@ -492,6 +500,56 @@ test('Photo Preview UX omits prompt-copy/context clutter and maintains Web, Andr
     'web.ts must write data:image/png;base64,... (not blob: URL) to photo3dDataUrl',
   );
   assert.match(webSrc, /'data:image\/png;base64,'\s*\+\s*uploadB64/);
+  assert.match(webSrc, /width:\s*targetW,\s*\n\s*height:\s*targetH/);
+  assert.match(androidSrc, /cropBitmapToAspect/);
+  assert.match(iosSrc, /cropPngToAspect/);
+});
+
+test('normalizePhotoOrientation, getPhotoCaptureDimensions, and computeCenterCropRect handle 4:3 and 3:4 cleanly', () => {
+  assert.equal(normalizePhotoOrientation('', 1280, 800), 'landscape');
+  assert.equal(normalizePhotoOrientation('', 390, 844), 'portrait');
+  assert.equal(normalizePhotoOrientation('', 800, 800), 'landscape');
+  assert.equal(normalizePhotoOrientation('3:4', 1280, 800), 'portrait');
+  assert.equal(normalizePhotoOrientation('4:3', 390, 844), 'landscape');
+  assert.deepEqual(getPhotoCaptureDimensions('landscape'), {
+    orientation: 'landscape',
+    width: 1920,
+    height: 1440,
+    label: '4:3',
+  });
+  assert.deepEqual(getPhotoCaptureDimensions('portrait'), {
+    orientation: 'portrait',
+    width: 1440,
+    height: 1920,
+    label: '3:4',
+  });
+
+  // Portrait phone (1080x2048) center-cropped to 3:4 and 4:3
+  assert.deepEqual(computeCenterCropRect(1080, 2048, 3 / 4), {x: 0, y: 304, width: 1080, height: 1440});
+  assert.deepEqual(computeCenterCropRect(1080, 2048, 4 / 3), {x: 0, y: 619, width: 1080, height: 810});
+  // Landscape 16:9 (1920x1080) center-cropped to 4:3 and 3:4
+  assert.deepEqual(computeCenterCropRect(1920, 1080, 4 / 3), {x: 240, y: 0, width: 1440, height: 1080});
+  assert.deepEqual(computeCenterCropRect(1920, 1080, 3 / 4), {x: 555, y: 0, width: 810, height: 1080});
+
+  // Portrait 3:4 stage fits inside desktop lightbox and mobile screens without overflow
+  const deskP = computePhotoStageSize({
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    photoWidth: 1440,
+    photoHeight: 1920,
+  });
+  assert.ok(deskP.height <= Math.floor(800 * 0.92 - 128));
+  assert.ok(Math.abs(deskP.width / deskP.height - 3 / 4) < 0.02);
+
+  const mobP = computePhotoStageSize({
+    viewportWidth: 390,
+    viewportHeight: 844,
+    photoWidth: 1440,
+    photoHeight: 1920,
+    hasTweakBar: true,
+  });
+  assert.ok(mobP.width <= 366 && mobP.height <= 844 - 184);
+  assert.ok(Math.abs(mobP.width / mobP.height - 3 / 4) < 0.02);
 });
 
 test('formatPhotorealError produces concise actionable hints and strips repeated wrapper prefixes', () => {

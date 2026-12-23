@@ -282,6 +282,9 @@ export default function StudioApp() {
   const [sheetDetent, setSheetDetent] = useState('half');
   const [backendModalOpen, setBackendModalOpen] = useState(false);
   const [backendModalTab, setBackendModalTab] = useState('');
+  const [backendModalNotice, setBackendModalNotice] = useState('');
+  const [backendModalContext, setBackendModalContext] = useState('');
+  const [bridgeSetupOpen, setBridgeSetupOpen] = useState(false);
   const [checksExpanded, setChecksExpanded] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [toastMessage, setToastMessage] = useState('');
@@ -290,6 +293,9 @@ export default function StudioApp() {
   const [backendMode, setBackendMode] = useState('bridge');
   const [bridgeUrl, setBridgeUrl] = useState('');
   const [bridgeConnected, setBridgeConnected] = useState(false);
+  const [bridgeHasAgent, setBridgeHasAgent] = useState(false);
+  const [bridgeHasPhotoreal, setBridgeHasPhotoreal] = useState(false);
+  const [bridgeHasAutoFrame, setBridgeHasAutoFrame] = useState(false);
   const [bridgeAgent, setBridgeAgent] = useState('');
   const [bridgeRunner, setBridgeRunner] = useState('none');
   const [bridgeLiveWatch, setBridgeLiveWatch] = useState(false);
@@ -318,6 +324,7 @@ export default function StudioApp() {
   const [photoRendering, setPhotoRendering] = useState(false);
   const [photoError, setPhotoError] = useState('');
   const [photoViewMode, setPhotoViewMode] = useState('3d');
+  const [photoOrientation, setPhotoOrientation] = useState('');
   const [photoSplitPct, setPhotoSplitPct] = useState(50);
   const [photo3dDataUrl, setPhoto3dDataUrl] = useState('');
   const [photoRealDataUrl, setPhotoRealDataUrl] = useState('');
@@ -400,6 +407,7 @@ export default function StudioApp() {
       ? 'Save Photoreal'
       : 'Save 3D';
   const effectivePhotoProviderUi = photoProvider || (directProvider === 'openai' ? 'openai' : 'gemini');
+  const effectivePhotoOrientation = photoOrientation === 'portrait' ? 'portrait' : 'landscape';
   const frameHasSelection = selections.length > 0;
   const frameTargetLabel = selections.length > 0 ? selections[selections.length - 1].mesh : '';
   const showBookmarkStrip = bookmarkNames.length > 0 && (isWalking || savedBookmarkCount > 0);
@@ -410,8 +418,18 @@ export default function StudioApp() {
   const lensShiftPctLabel = (lensShiftPct > 0 ? '+' : '') + lensShiftPct + '%';
   const hiddenMeshCount = hiddenMeshList.length;
   const activeBackendTab = backendModalTab || backendMode;
+  const openBackendModal = () => {
+    setBackendModalTab('');
+    setBackendModalNotice('');
+    setBackendModalContext('');
+    setBridgeSetupOpen(false);
+    setBackendModalOpen(true);
+  };
   const closeBackendModal = () => {
     setBackendModalTab('');
+    setBackendModalNotice('');
+    setBackendModalContext('');
+    setBridgeSetupOpen(false);
     setBackendModalOpen(false);
   };
 
@@ -456,7 +474,7 @@ export default function StudioApp() {
               alignItems: 'center',
               gap: '6px',
             }}
-            onClick={() => { setBackendModalTab(''); setBackendModalOpen(true); }}>
+            onClick={openBackendModal}>
             <span style={{color: backendDotColor, fontSize: '10px'}}>●</span>
             <span>{backendStatusLabel}</span>
           </Button>
@@ -2185,7 +2203,7 @@ export default function StudioApp() {
                   alignItems: 'center',
                   gap: '6px',
                 }}
-                onClick={() => { setBackendModalTab(''); setBackendModalOpen(true); }}>
+                onClick={openBackendModal}>
                 <span style={{color: backendDotColor}}>●</span>
                 <span>{bridgeConnected ? backendStatusLabel : 'Connect AI →'}</span>
               </Button>
@@ -2923,6 +2941,34 @@ export default function StudioApp() {
                     </Button>
                   </HStack>
                 )}
+                <HStack
+                  id="studio_photo_orientation_toggle"
+                  style={{
+                    gap: '2px',
+                    padding: '2px',
+                    borderRadius: '999px',
+                    backgroundColor: 'rgba(255, 255, 255, 0.06)',
+                    border: '1px solid rgba(255, 255, 255, 0.12)',
+                  }}>
+                  <Button
+                    id="studio_photo_orient_landscape"
+                    className="studio-btn"
+                    disabled={photoBusy || photoRendering}
+                    aria-label="Landscape 4:3"
+                    style={effectivePhotoOrientation === 'landscape' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                    onClick={() => Aether.host('studio.setPhotoOrientation', {orientation: 'landscape'})}>
+                    4:3
+                  </Button>
+                  <Button
+                    id="studio_photo_orient_portrait"
+                    className="studio-btn"
+                    disabled={photoBusy || photoRendering}
+                    aria-label="Portrait 3:4"
+                    style={effectivePhotoOrientation === 'portrait' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                    onClick={() => Aether.host('studio.setPhotoOrientation', {orientation: 'portrait'})}>
+                    3:4
+                  </Button>
+                </HStack>
                 {photoDimsLabel && (
                   <Text
                     className="studio-photo-desktop-meta"
@@ -3370,28 +3416,68 @@ export default function StudioApp() {
       {backendModalOpen && (
         <Dialog open={backendModalOpen} onClose={closeBackendModal}>
           <VStack
-            className="studio-glass studio-scroll"
+            className="studio-glass"
             style={{
               width: '440px',
               maxWidth: '92vw',
               maxHeight: '88vh',
               borderRadius: '16px',
-              padding: '18px',
-              gap: '14px',
               color: '#f1f5f9',
               boxSizing: 'border-box',
+              overflow: 'hidden',
             }}>
-            <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
+            <HStack
+              style={{
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                width: '100%',
+                padding: '16px 18px 12px',
+                borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+                boxSizing: 'border-box',
+                flexShrink: 0,
+              }}>
               <Text style={{fontSize: '16px', fontWeight: '600'}}>
                 AI Backend
               </Text>
-              <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={closeBackendModal}>
+              <Button
+                id="studio_backend_modal_x"
+                className="studio-btn"
+                aria-label="Close AI settings"
+                style={CHIP_BTN_BASE}
+                onClick={closeBackendModal}>
                 ×
               </Button>
             </HStack>
 
+            <VStack
+              className="studio-scroll"
+              style={{
+                flex: 1,
+                minHeight: 0,
+                width: '100%',
+                padding: '14px 18px',
+                gap: '14px',
+                boxSizing: 'border-box',
+              }}>
+            {backendModalNotice && (
+              <Box
+                id="studio_backend_modal_notice"
+                style={{
+                  width: '100%',
+                  padding: '10px 12px',
+                  borderRadius: '10px',
+                  backgroundColor: 'rgba(245, 158, 11, 0.14)',
+                  border: '1px solid rgba(245, 158, 11, 0.35)',
+                  boxSizing: 'border-box',
+                }}>
+                <Text style={{fontSize: '12px', color: '#fde68a'}}>
+                  {backendModalNotice}
+                </Text>
+              </Box>
+            )}
+
             <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8'}}>
-              3D EDITING BACKEND (EDIT PANE)
+              AI CONNECTION
             </Text>
 
             <HStack style={{gap: '6px', flexWrap: 'wrap'}}>
@@ -3444,14 +3530,71 @@ export default function StudioApp() {
                       fontWeight: '600',
                     }}
                     onClick={() => Aether.host('studio.connect', {url: bridgeUrl})}>
-                    Connect
+                    {bridgeConnected ? 'Reconnect' : 'Connect'}
                   </Button>
                 </HStack>
+                {bridgeConnected && (
+                  <HStack id="studio_bridge_capabilities" style={{gap: '6px', flexWrap: 'wrap', width: '100%'}}>
+                    <Box
+                      style={{
+                        padding: '2px 8px',
+                        borderRadius: '999px',
+                        backgroundColor: bridgeHasAgent ? 'rgba(34, 197, 94, 0.14)' : 'rgba(255, 255, 255, 0.05)',
+                        border: bridgeHasAgent ? '1px solid rgba(34, 197, 94, 0.35)' : '1px solid rgba(255, 255, 255, 0.12)',
+                      }}>
+                      <Text style={{fontSize: '11px', fontWeight: '600', color: bridgeHasAgent ? '#86efac' : '#94a3b8'}}>
+                        {bridgeHasAgent ? 'Edit ✓' : 'Edit —'}
+                      </Text>
+                    </Box>
+                    <Box
+                      style={{
+                        padding: '2px 8px',
+                        borderRadius: '999px',
+                        backgroundColor: bridgeHasPhotoreal ? 'rgba(34, 197, 94, 0.14)' : 'rgba(255, 255, 255, 0.05)',
+                        border: bridgeHasPhotoreal ? '1px solid rgba(34, 197, 94, 0.35)' : '1px solid rgba(255, 255, 255, 0.12)',
+                      }}>
+                      <Text style={{fontSize: '11px', fontWeight: '600', color: bridgeHasPhotoreal ? '#86efac' : '#94a3b8'}}>
+                        {bridgeHasPhotoreal ? 'Photoreal ✓' : 'Photoreal —'}
+                      </Text>
+                    </Box>
+                    <Box
+                      style={{
+                        padding: '2px 8px',
+                        borderRadius: '999px',
+                        backgroundColor: bridgeHasAutoFrame ? 'rgba(34, 197, 94, 0.14)' : 'rgba(255, 255, 255, 0.05)',
+                        border: bridgeHasAutoFrame ? '1px solid rgba(34, 197, 94, 0.35)' : '1px solid rgba(255, 255, 255, 0.12)',
+                      }}>
+                      <Text style={{fontSize: '11px', fontWeight: '600', color: bridgeHasAutoFrame ? '#86efac' : '#94a3b8'}}>
+                        {bridgeHasAutoFrame ? 'Auto-frame ✓' : 'Auto-frame —'}
+                      </Text>
+                    </Box>
+                  </HStack>
+                )}
                 {bridgeError && (
                   <Text style={{fontSize: '12px', color: '#fca5a5'}}>
                     {bridgeError}
                   </Text>
                 )}
+                {bridgeConnected && (
+                  <Button
+                    id="studio_bridge_setup_toggle"
+                    className="studio-btn"
+                    style={{
+                      backgroundColor: 'transparent',
+                      border: 'none',
+                      padding: '2px 0',
+                      width: '100%',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                    }}
+                    onClick={() => setBridgeSetupOpen((prev) => !prev)}>
+                    <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8'}}>
+                      {bridgeSetupOpen ? 'Hide runner setup ▾' : 'Setup / change runner ▸'}
+                    </Text>
+                  </Button>
+                )}
+                {(!bridgeConnected || bridgeSetupOpen) && (
                 <VStack style={{gap: '6px', width: '100%'}}>
                   <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8'}}>
                     CODING AGENT RUNNER
@@ -3551,6 +3694,7 @@ export default function StudioApp() {
                     </Text>
                   )}
                 </VStack>
+                )}
               </VStack>
             )}
 
@@ -3731,6 +3875,34 @@ export default function StudioApp() {
                 </VStack>
               )}
             </VStack>
+            </VStack>
+
+            <HStack
+              style={{
+                justifyContent: 'flex-end',
+                alignItems: 'center',
+                width: '100%',
+                padding: '12px 18px 16px',
+                borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+                boxSizing: 'border-box',
+                flexShrink: 0,
+              }}>
+              <Button
+                id="studio_backend_modal_done"
+                className="studio-btn"
+                style={{
+                  backgroundColor: 'rgba(255, 255, 255, 0.12)',
+                  color: '#f8fafc',
+                  border: '1px solid rgba(255, 255, 255, 0.2)',
+                  borderRadius: '10px',
+                  padding: '7px 16px',
+                  fontSize: '13px',
+                  fontWeight: '600',
+                }}
+                onClick={closeBackendModal}>
+                Done
+              </Button>
+            </HStack>
           </VStack>
         </Dialog>
       )}

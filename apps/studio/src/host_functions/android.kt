@@ -264,6 +264,7 @@ object AppHostFunctions {
   private val photoRealBytes = AtomicReference<ByteArray?>(null)
   private val photoCaptureGen = AtomicInteger(0)
   private val photoRenderGen = AtomicInteger(0)
+  private val pendingPhotoOrientation = AtomicReference<String>("landscape")
   @Volatile private var lastViewerMood = ""
   @Volatile private var loadedDemoId = ""
   @Volatile private var loadedDemoSource = ""
@@ -420,8 +421,13 @@ object AppHostFunctions {
         .putString("backendMode", "direct")
         .apply()
       postState(store) {
+        val wasAutoFrame = readStr(it, "backendModalContext", "") == "auto-frame"
+        val directReady = isDirectReady(it)
         it.setState("directProvider", provider)
         it.setState("backendMode", "direct")
+        it.setState("backendModalTab", "")
+        it.setState("backendModalNotice", "")
+        it.setState("backendModalContext", "")
         it.setState("photoError", "")
         updateBackendStatus(it)
         if (readBool(it, "photoOpen", false)) {
@@ -429,9 +435,16 @@ object AppHostFunctions {
             it.setState("backendModalOpen", "false")
           }
           syncPhotoStageLayout(it, readInt(it, "photoWidth", 0), readInt(it, "photoHeight", 0))
+        } else if (wasAutoFrame && directReady) {
+          it.setState("frameAutoError", "")
+          it.setState("backendModalOpen", "false")
         }
+        showToast(
+          it,
+          if (wasAutoFrame && directReady) "Saved Direct API settings — ready for Auto-frame"
+          else "Saved Direct API settings locally",
+        )
       }
-      showToast(store, "Saved Direct API settings locally")
       null
     }
 
@@ -467,6 +480,9 @@ object AppHostFunctions {
         updateBackendStatus(it)
         if (readBool(it, "photoOpen", false)) {
           if (readBool(it, "photoCanPhotoreal", false)) {
+            it.setState("backendModalTab", "")
+            it.setState("backendModalNotice", "")
+            it.setState("backendModalContext", "")
             it.setState("backendModalOpen", "false")
           }
           syncPhotoStageLayout(it, readInt(it, "photoWidth", 0), readInt(it, "photoHeight", 0))
@@ -1133,10 +1149,7 @@ object AppHostFunctions {
       if (!useBridge && !useDirect) {
         postState(store) { s ->
           s.setState("frameAutoError", "Connect a Direct API key or bridge --frame-cmd in AI Settings to use Auto-frame.")
-          s.setState("photoSettingsOpen", "false")
-          s.setState("backendModalTab", "direct")
-          s.setState("backendModalOpen", "true")
-          updateBackendStatus(s)
+          openAutoFrameBackendModal(s)
         }
         return@register null
       }
@@ -1779,26 +1792,23 @@ object AppHostFunctions {
 
     HostFunctionRegistry.register("studio.capturePhoto") { call ->
       val store = call.stateStore ?: return@register null
-      if (!readBool(store, "hasModel", false)) {
-        showToast(store, "Open a model before capturing a photo")
+      startPhotoCapture(store, null)
+      null
+    }
+
+    HostFunctionRegistry.register("studio.setPhotoOrientation") { call ->
+      val store = call.stateStore ?: return@register null
+      val next = resolvePhotoOrientation(store, call.args["orientation"])
+      if (readStr(store, "photoOrientation", "") == next &&
+        readBool(store, "photoOpen", false) &&
+        !readBool(store, "photoBusy", false)
+      ) {
         return@register null
       }
-      photoCaptureGen.incrementAndGet()
-      photoRealBytes.set(null)
-      val nextRev = nextPhotoCaptureRev(store)
-      postState(store) { s ->
-        updateBackendStatus(s)
-        syncPhotoStageLayout(s, 0, 0)
-        s.setState("photoOpen", "true")
-        s.setState("photoBusy", "true")
-        s.setState("photoRendering", "false")
-        s.setState("photoError", "")
-        s.setState("photoViewMode", "3d")
-        s.setState("photoSplitPct", "50")
-        s.setState("photoRealDataUrl", "")
-        s.setState("photoCanNativeShare", "true")
-        s.setState("photoCaptureOptions", "{\"scale\":2,\"maxDimension\":2048}")
-        s.setState("photoCaptureRevision", nextRev.toString())
+      if (readBool(store, "photoOpen", false) && readBool(store, "hasModel", false)) {
+        startPhotoCapture(store, next)
+      } else {
+        postState(store) { it.setState("photoOrientation", next) }
       }
       null
     }
@@ -1842,6 +1852,8 @@ object AppHostFunctions {
         return@register null
       }
       val gen = photoCaptureGen.get()
+      val targetOrient = pendingPhotoOrientation.get()
+      val targetAspect = if (targetOrient == "portrait") 3.0 / 4.0 else 4.0 / 3.0
       val err = call.args["error"]?.trim().orEmpty()
       if (err.isNotEmpty()) {
         postState(store) { it.setState("photoBusy", "false") }
@@ -1860,15 +1872,16 @@ object AppHostFunctions {
             val file = File(filePath)
             if (!file.exists()) error("Captured photo file missing")
             val rawBytes = file.readBytes()
-            val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+            val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
               ?: error("Could not decode captured PNG")
+            val (bmp, fullBytes) = cropBitmapToAspect(decoded, rawBytes, targetAspect)
             val width = bmp.width
             val height = bmp.height
             val previewBytes = encodeScaledPng(bmp, 1024)
             val uploadBytes = encodeScaledPng(bmp, 1600)
             bmp.recycle()
             if (gen != photoCaptureGen.get()) return@execute
-            photo3dBytes.set(rawBytes)
+            photo3dBytes.set(fullBytes)
             photo3dUploadB64.set(Base64.encodeToString(uploadBytes, Base64.NO_WRAP))
             val previewDataUrl = "data:image/png;base64," + Base64.encodeToString(previewBytes, Base64.NO_WRAP)
             val nav = readStr(store, "navigation", "orbit")
@@ -1990,6 +2003,8 @@ object AppHostFunctions {
       // closing the captured photo or changing the Edit pane's `backendMode`.
       postState(store) { s ->
         s.setState("backendModalTab", "")
+        s.setState("backendModalNotice", "")
+        s.setState("backendModalContext", "")
         s.setState("photoSettingsOpen", "true")
         s.setState("backendModalOpen", "true")
         updateBackendStatus(s)
@@ -1999,14 +2014,9 @@ object AppHostFunctions {
 
     HostFunctionRegistry.register("studio.openAutoFrameAiSettings") { call ->
       val store = call.stateStore ?: return@register null
-      // Open the single AI Backend dialog on the Direct API tab without changing
-      // live or persisted `backendMode` (so dismissing preserves Bridge/Offline).
-      postState(store) { s ->
-        s.setState("photoSettingsOpen", "false")
-        s.setState("backendModalTab", "direct")
-        s.setState("backendModalOpen", "true")
-        updateBackendStatus(s)
-      }
+      // Open the single AI Backend dialog without changing live or persisted
+      // `backendMode` (so dismissing preserves Bridge/Offline).
+      postState(store) { s -> openAutoFrameBackendModal(s) }
       null
     }
 
@@ -2068,6 +2078,9 @@ object AppHostFunctions {
         showToast(store, "Switch out of Offline mode in AI settings to render photoreal")
       }
       postState(store) { s ->
+        s.setState("backendModalTab", "")
+        s.setState("backendModalNotice", "")
+        s.setState("backendModalContext", "")
         s.setState("photoSettingsOpen", "true")
         s.setState("backendModalOpen", "true")
         updateBackendStatus(s)
@@ -3014,6 +3027,12 @@ object AppHostFunctions {
       }
     }
     val cap = resolvePhotoCapability(store)
+    val hasAgent = connected && (bridgeCapabilities.contains("coding-agent") || agent.isNotEmpty() || liveWatch)
+    val hasPhotoreal = connected && bridgeCapabilities.contains("photoreal")
+    val hasAutoFrame = connected && bridgeCapabilities.contains("auto-frame")
+    store.setState("bridgeHasAgent", if (hasAgent) "true" else "false")
+    store.setState("bridgeHasPhotoreal", if (hasPhotoreal) "true" else "false")
+    store.setState("bridgeHasAutoFrame", if (hasAutoFrame) "true" else "false")
     store.setState("photoCanPhotoreal", if (cap.canPhotoreal) "true" else "false")
     store.setState("photoAiState", cap.state)
     store.setState("photoBackendLabel", cap.backendLabel)
@@ -3246,6 +3265,11 @@ object AppHostFunctions {
           s.setState("bridgeLiveWatch", if (liveWatch) "true" else "false")
           if (!preserveDirect) s.setState("backendMode", "bridge")
           s.setState("bridgeError", "")
+          if (caps.contains("auto-frame") && readStr(s, "backendModalContext", "") == "auto-frame") {
+            s.setState("backendModalNotice", "")
+            s.setState("backendModalContext", "")
+            s.setState("frameAutoError", "")
+          }
           updateBackendStatus(s)
         }
         if (!preserveDirect) prefs.edit().putString("backendMode", "bridge").apply()
@@ -4952,6 +4976,94 @@ object AppHostFunctions {
       )
     val suffix = if (variant.equals("photoreal", ignoreCase = true)) "_photoreal" else ""
     return "${slug}_${stamp}${suffix}.png"
+  }
+
+  private fun resolvePhotoOrientation(store: StateStore, override: String?): String {
+    val raw = (override ?: readStr(store, "photoOrientation", "")).trim().lowercase(Locale.US)
+    if (raw == "portrait" || raw == "3:4") return "portrait"
+    if (raw == "landscape" || raw == "4:3") return "landscape"
+    val dm = appContext.resources.displayMetrics
+    val vw = if (dm.widthPixels > 0) dm.widthPixels else 390
+    val vh = if (dm.heightPixels > 0) dm.heightPixels else 844
+    return if (vh > vw) "portrait" else "landscape"
+  }
+
+  private fun openAutoFrameBackendModal(store: StateStore) {
+    val connected = readBool(store, "bridgeConnected", false)
+    val bridgeActive = isBridgeProjectActive(store)
+    val tab = if (connected && bridgeActive) "bridge" else "direct"
+    val notice =
+      when {
+        connected && bridgeActive ->
+          "Auto-frame needs a vision backend. Restart your bridge with --frame-cmd, or switch to Direct API to add a key."
+        connected ->
+          "Auto-frame uses Direct API on local or demo scenes. Add a key below, or reopen your bridge project."
+        else ->
+          "Auto-frame needs a vision backend. Add a Direct API key below, or connect a bridge started with --frame-cmd."
+      }
+    store.setState("photoSettingsOpen", "false")
+    store.setState("bridgeSetupOpen", "false")
+    store.setState("backendModalTab", tab)
+    store.setState("backendModalNotice", notice)
+    store.setState("backendModalContext", "auto-frame")
+    store.setState("backendModalOpen", "true")
+    updateBackendStatus(store)
+  }
+
+  private fun startPhotoCapture(store: StateStore, orientationOverride: String?) {
+    if (!readBool(store, "hasModel", false)) {
+      showToast(store, "Open a model before capturing a photo")
+      return
+    }
+    val orient = resolvePhotoOrientation(store, orientationOverride)
+    val targetW = if (orient == "portrait") 1440 else 1920
+    val targetH = if (orient == "portrait") 1920 else 1440
+    photoCaptureGen.incrementAndGet()
+    photoRenderGen.incrementAndGet()
+    pendingPhotoOrientation.set(orient)
+    photoRealBytes.set(null)
+    val nextRev = nextPhotoCaptureRev(store)
+    postState(store) { s ->
+      updateBackendStatus(s)
+      syncPhotoStageLayout(s, targetW, targetH)
+      s.setState("photoOpen", "true")
+      s.setState("photoBusy", "true")
+      s.setState("photoRendering", "false")
+      s.setState("photoError", "")
+      s.setState("photoTweak", "")
+      s.setState("photoViewMode", "3d")
+      s.setState("photoSplitPct", "50")
+      s.setState("photoRealDataUrl", "")
+      s.setState("photoOrientation", orient)
+      s.setState("photoWidth", targetW.toString())
+      s.setState("photoHeight", targetH.toString())
+      s.setState("photoCanNativeShare", "true")
+      s.setState("photoCaptureOptions", "{\"scale\":2,\"maxDimension\":2048}")
+      s.setState("photoCaptureRevision", nextRev.toString())
+    }
+  }
+
+  private fun cropBitmapToAspect(src: Bitmap, rawBytes: ByteArray, targetAspect: Double): Pair<Bitmap, ByteArray> {
+    val sw = max(1, src.width)
+    val sh = max(1, src.height)
+    val srcAspect = sw.toDouble() / sh.toDouble()
+    var cw = sw
+    var ch = sh
+    if (srcAspect > targetAspect) {
+      cw = max(1, min(sw, (sh * targetAspect).roundToInt()))
+    } else if (srcAspect < targetAspect) {
+      ch = max(1, min(sh, (sw / targetAspect).roundToInt()))
+    }
+    if (cw > 2 && cw % 2 == 1) cw -= 1
+    if (ch > 2 && ch % 2 == 1) ch -= 1
+    if (cw == sw && ch == sh) return src to rawBytes
+    val x = max(0, (sw - cw) / 2)
+    val y = max(0, (sh - ch) / 2)
+    val cropped = Bitmap.createBitmap(src, x, y, cw, ch)
+    if (cropped !== src) src.recycle()
+    val out = ByteArrayOutputStream()
+    cropped.compress(Bitmap.CompressFormat.PNG, 100, out)
+    return cropped to out.toByteArray()
   }
 
   private fun encodeScaledPng(bmp: Bitmap, maxEdge: Int): ByteArray {
