@@ -24,7 +24,7 @@
 import {mat4Create} from '../math';
 import {getSharedRegistry, type ThreeLivePlugin} from '../plugin';
 import {buildSectionCaps, type SectionCapSource} from '../section-cap';
-import {resolveSectionCapColor, resolveSectionCapMode} from '../section-plane';
+import {installSectionPlane, resolveSectionCapColor, resolveSectionCapMode} from '../section-plane';
 
 // tslint:disable:no-any Viewer internals (GL objects, glTF JSON, mesh records).
 
@@ -286,5 +286,6 @@ export const sectionCapsPlugin: ThreeLivePlugin = {
   name: 'section-caps',
   onRegister(): void {
     getSharedRegistry().sectionCapRenderer = renderSectionCaps;
+    installSectionPlane();
   },
 };

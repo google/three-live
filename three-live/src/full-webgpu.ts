@@ -22,6 +22,7 @@
  * `three-author`, `studio`, `cad`, `procedural`, `animation`, `ai`, and `tsl`.
  */
 
+import {defineExtraModel, ExtraModelElement} from './extra-model';
 import {installMeshHover} from './mesh-hover';
 import {getSharedRegistry} from './plugin';
 import {registerWebRendererFactory} from './renderer-adapter';
@@ -66,11 +67,11 @@ export * from './procedural';
 export * from './studio';
 export * from './three-author';
 export * from './tsl';
+export {defineExtraModel, ExtraModelElement};
 export {
   CAPABILITIES_ALL,
   CAPABILITIES_NONE,
   CAPABILITIES_VIEWER,
-  ExtraModelElement,
   Image,
   Material,
   Model,
@@ -79,7 +80,6 @@ export {
   Texture,
   TextureInfo,
   checkHostCapability,
-  defineExtraModel,
   defineModelViewer,
   hasCapabilityInPolicy,
   isNetworkUrlPermitted,

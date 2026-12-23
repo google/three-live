@@ -23,19 +23,28 @@
  * `three-live/procedural` plugins.)
  */
 
+import {AdaptiveQualityController, installAdaptiveQuality} from './adaptive-quality';
+import {installExtraModel} from './extra-model';
 import {installAnimationPointer} from './khr-animation-pointer';
 import {installLightmapShadows} from './lightmap-shadows';
 import {installLocalLightPool} from './local-light-pool';
 import {installMeshHover} from './mesh-hover';
 import {installProceduralView} from './procedural-view';
+import {installResourceCache} from './resource-lru-cache';
+import {installSectionPlane} from './section-plane';
 
 installAnimationPointer();
 installLightmapShadows();
 installLocalLightPool();
 installMeshHover();
 installProceduralView();
+installResourceCache();
+installAdaptiveQuality();
+installExtraModel();
+installSectionPlane();
 
 export * from './three-js-view';
+export {AdaptiveQualityController};
 export {
   applyLightMapMoodToMaterials,
   createMozLightmapGltfPlugin,

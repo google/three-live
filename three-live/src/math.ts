@@ -585,3 +585,20 @@ export function resolveNodeWorldMatrices(
 
   return nodeWorldMatrices;
 }
+
+/** Converts `[roll, pitch, yaw]` radians (`YXZ` Euler order) to `[x, y, z, w]` quaternion. */
+export function eulerYXZToQuat(
+  r: number,
+  p: number,
+  y: number,
+): [number, number, number, number] {
+  const c1 = Math.cos(p / 2), s1 = Math.sin(p / 2);
+  const c2 = Math.cos(y / 2), s2 = Math.sin(y / 2);
+  const c3 = Math.cos(r / 2), s3 = Math.sin(r / 2);
+  return [
+    s1 * c2 * c3 + c1 * s2 * s3,
+    c1 * s2 * c3 - s1 * c2 * s3,
+    c1 * c2 * s3 - s1 * s2 * c3,
+    c1 * c2 * c3 + s1 * s2 * s3,
+  ];
+}

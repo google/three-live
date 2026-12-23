@@ -59,11 +59,13 @@ import {MicroViewer, ThreeView} from '../src/three-js-view';
 import {createARReticleGpu} from '../src/three-xr';
 import {installLightingRuntime} from '../src/lighting-runtime';
 import {installPostProcessing} from '../src/postprocessing-plugin';
+import {installSectionPlane} from '../src/section-plane';
 import {installFollowHost} from '../src/view-xr-hosts';
 
 installFollowHost();
 installLightingRuntime();
 installPostProcessing();
+installSectionPlane();
 import {
   parseBloomTrait,
   parseIKTrait,

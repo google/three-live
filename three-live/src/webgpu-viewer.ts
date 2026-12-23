@@ -31,6 +31,8 @@ import {
   type QuickLookOptions,
   type SceneViewerOptions,
 } from './ar-handoff';
+import {installAdaptiveQuality} from './adaptive-quality';
+import {installExtraModel} from './extra-model';
 import {parseHotspotVector, updateHotspotsForElement} from './hotspots';
 import {installLightingRuntime} from './lighting-runtime';
 import {
@@ -52,6 +54,8 @@ import {
   registerWebRendererFactory,
   type WebRendererFactory,
 } from './renderer-adapter';
+import {installResourceCache} from './resource-lru-cache';
+import {installSectionPlane} from './section-plane';
 import {installLightmapShadows} from './lightmap-shadows';
 import {installLocalLightPool} from './local-light-pool';
 import {glbToUSDZ} from './three-convert';
@@ -240,6 +244,10 @@ export function registerWebGPURenderer(): void {
   installWebGPUScreenSpaceAO();
   installLightmapShadows();
   installLocalLightPool();
+  installResourceCache();
+  installAdaptiveQuality();
+  installExtraModel();
+  installSectionPlane();
   installLightingRuntime();
   installUsdzAnimExt();
   installAnimationPointer();

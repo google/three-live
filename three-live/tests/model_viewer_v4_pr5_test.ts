@@ -28,6 +28,7 @@ import {
   ExtraModelElement,
   defineExtraModel,
   eulerYXZToQuat,
+  installExtraModel,
   mergeGLBModels,
   parseExtraVec3,
 } from '../src/extra-model';
@@ -47,6 +48,8 @@ import {
   getRegisteredPluginAttributes,
 } from '../src/three-live-element';
 import {xrEnginePlugin} from '../src/xr/xr-plugin';
+
+installExtraModel();
 
 let passed = 0;
 let failed = 0;

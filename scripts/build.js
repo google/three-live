@@ -340,23 +340,7 @@ function buildTarget(options) {
     fs.mkdirSync(outDir, { recursive: true });
   }
 
-  const keepsThreeExternal =
-    Array.isArray(options.external) && options.external.includes('three');
-  options.define = {
-    ...DEFAULT_DEFINES,
-    // Viewer bundles that keep `three` external import the default
-    // KTX2Loader lazily instead of bundling it.
-    'THREE_LIVE_LAZY_KTX2': keepsThreeExternal ? 'true' : 'false',
-    // Bundles that install the KHR_animation_pointer / MOZ_lightmap hosts at
-    // init compile out ThreeJsView's late plugin re-hydration paths.
-    'THREE_LIVE_BUNDLED_HOSTS':
-        /[\\/]src[\\/](?:index|full|full-webgpu|webgpu-viewer|three-view-entry)\.ts$/.test(
-            String((options.entryPoints || [])[0] || '')) ? 'true' : 'false',
-    ...(options.format !== 'esm'
-      ? {'import.meta.url': '"https://three-live.local/"'}
-      : {}),
-    ...(options.define || {}),
-  };
+  const entryPath = options.entryPoints && options.entryPoints[0] ? String(options.entryPoints[0]) : '';
   const threePkgDir = path.join(ROOT_DIR, 'node_modules/three');
   const threeHeadlessPath = path.join(THREE_LIVE_DIR, 'src/three-headless.ts');
   const threeFullPath = path.join(THREE_LIVE_DIR, 'src/three-full.ts');
@@ -369,13 +353,33 @@ function buildTarget(options) {
     ? path.resolve(process.env.THREE_SRC_DIR)
     : path.join(threePkgDir, 'src');
   const threeExamplesDir = path.join(threePkgDir, 'examples');
-  const entryPath = options.entryPoints && options.entryPoints[0] ? String(options.entryPoints[0]) : '';
   const isHeadlessOnly =
     /compiler-bundle\.ts$|three-author\.ts$|three-convert\.ts$|three-convert-bundle\.ts$|three-headless\.ts$|three-sandbox-wrappers\.ts$|three-diagnostics\.ts$|three_headless_compat_test\.ts$|\/kit-/.test(entryPath);
   const isWebGPUEntry =
     /(?:webgpu-viewer|full-webgpu)\.ts$|three_webgpu_.*_test\.ts$/.test(entryPath) &&
     !process.env.THREE_SRC_DIR &&
     fs.existsSync(threeWebgpuEntry);
+  const keepsThreeExternal =
+    Array.isArray(options.external) && options.external.includes('three');
+  options.define = {
+    ...DEFAULT_DEFINES,
+    // Viewer bundles that keep `three` external import the default
+    // KTX2Loader lazily instead of bundling it.
+    'THREE_LIVE_LAZY_KTX2': keepsThreeExternal ? 'true' : 'false',
+    // Bundles that install the KHR_animation_pointer / MOZ_lightmap hosts at
+    // init compile out ThreeJsView's late plugin re-hydration paths.
+    'THREE_LIVE_BUNDLED_HOSTS':
+        /[\\/]src[\\/](?:index|full|full-webgpu|webgpu-viewer|three-view-entry)\.ts$/.test(
+            entryPath) ? 'true' : 'false',
+    // Compile out WebGPU-only branches in WebGL2-only bundles (keep enabled in
+    // WebGPU entries and unit tests that mock `isWebGPURenderer`).
+    'THREE_LIVE_WEBGPU':
+        isWebGPUEntry || /_test\.ts$/.test(entryPath) ? 'true' : 'false',
+    ...(options.format !== 'esm'
+      ? {'import.meta.url': '"https://three-live.local/"'}
+      : {}),
+    ...(options.define || {}),
+  };
   const useOfficialWebModule =
     !isHeadlessOnly && !isWebGPUEntry && !process.env.THREE_SRC_DIR && fs.existsSync(threeModuleEntry);
   const externalizesThree =
@@ -1735,7 +1739,6 @@ async function buildThreeLive() {
         '  background: boolean;',
         '  model?: Model;',
         '}',
-        'export declare function defineExtraModel(): void;',
         'export interface EffectComposerInterface {',
         '  setRenderer?(renderer: unknown): void;',
         '  setMainScene?(scene: unknown): void;',
@@ -3062,19 +3065,20 @@ function reportSizes() {
   console.log('Asset                                      Raw Size     Gzip Size     Budget');
   console.log('------------------------------------------------------------------------------');
   const files = [
-    // Ratcheted after Viewer Slim Tier 2 (+0.7 KB PR #374 solar/compileAsync;
-    // +2.3 KB PR B model byte LRU + two-layer PMREM/skybox LRU; +0.01 KB for
-    // `selected-meshes` single-name/JSON-array parser; +0.2 KB for DataTexture
-    // CPU rasterizer + WebGPU rasterizeTexture hook + sectionCapRenderer hook —
-    // 284.2 KB gz, still under the <model-viewer> 284.3 KB gz ceiling). Raising
-    // it needs an explicit "viewer budget" note in the PR;
-    // `node scripts/viewer-size-report.mjs` shows per-module bytes.
-    {name: 'three-live-viewer.min.js', budgetKb: '285', noMangleBudgetKb: '287', noTerserBudgetKb: '294'},
-    // Viewer Slim Tier 1: the plugin-host seam (registry hooks for the animated
-    // USD writer, KHR_animation_pointer, and MOZ_lightmap) costs ~0.4–0.5 KB gz
-    // in bundles that ship every plugin, in exchange for −12 KB gz in
-    // three-live-viewer.min.js; it fits in the existing webgpu / full headroom.
-    {name: 'three-live-webgpu.min.js', budgetKb: '449', noMangleBudgetKb: '451', noTerserBudgetKb: '462'},
+    // Ratcheted to actual + ~1 KB after Viewer Slim Tier 3 (278.9 KB gz; moved
+    // resource-lru-cache, adaptive-quality, extra-model, section-plane, and
+    // raw-image behind shared-registry hosts while keeping glbToUSDZ, and
+    // compiled out WebGPU-only branches in WebGL2 bundles via THREE_LIVE_WEBGPU).
+    // Strictly below the <model-viewer> 284.3 KB gz ceiling (enforced below
+    // without integer rounding). Raising it needs an explicit "viewer budget"
+    // note in the PR; `node scripts/viewer-size-report.mjs` shows per-module bytes.
+    {name: 'three-live-viewer.min.js', budgetKb: '280', noMangleBudgetKb: '282', noTerserBudgetKb: '289'},
+    // Viewer Slim Tier 1 & Tier 3: the plugin-host seam (registry hooks for the
+    // animated USD writer, KHR_animation_pointer, MOZ_lightmap, resource LRU,
+    // adaptive quality, <extra-model>, section-plane, and raw-image) costs
+    // ~0.4–0.7 KB gz in bundles that ship every host, in exchange for −12 KB
+    // (Tier 1) and −5.7 KB (Tier 3) gz in three-live-viewer.min.js.
+    {name: 'three-live-webgpu.min.js', budgetKb: '450', noMangleBudgetKb: '452', noTerserBudgetKb: '463'},
     {name: 'three-live.min.js', budgetKb: '500', noMangleBudgetKb: '504', noTerserBudgetKb: '515'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
@@ -3110,7 +3114,9 @@ function reportSizes() {
     {name: 'three-live-explode.min.js', budgetKb: '12'},
     {name: 'three-live-measure.min.js', budgetKb: '16'},
     {name: 'three-live-tsl.min.js', budgetKb: '40'},
-    {name: 'three-live-full.min.js', budgetKb: '650', noMangleBudgetKb: '653', noTerserBudgetKb: '672'},
+    // Viewer Slim Tier 3: +0.35 KB gz for the 5 shared-registry host wrappers
+    // (main had 0.13 KB headroom at 649.87 KB gz).
+    {name: 'three-live-full.min.js', budgetKb: '651', noMangleBudgetKb: '654', noTerserBudgetKb: '673'},
     {name: 'three-live-full-webgpu.min.js', budgetKb: '766', noMangleBudgetKb: '771', noTerserBudgetKb: '791'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '405'},
     {name: 'three-live-xr.min.js', budgetKb: '46', noTerserBudgetKb: '48'},
@@ -3151,6 +3157,20 @@ function reportSizes() {
     if (overBudget) {
       failures.push(
           `${label} is ${gzKbValue.toFixed(1)} KB gz (budget ${budgetLabel})`);
+    }
+    if (f.name === 'three-live-viewer.min.js' &&
+        postMinify.terserApplied && postMinify.privatesMangled) {
+      const MODEL_VIEWER_CEILING_KB = 284.3;
+      if (parseFloat(f.budgetKb) > MODEL_VIEWER_CEILING_KB) {
+        failures.push(
+            `${label} configured budget (${f.budgetKb} KB) exceeds the ` +
+            `<model-viewer> ceiling (${MODEL_VIEWER_CEILING_KB} KB gz)`);
+      }
+      if (gzKbValue >= MODEL_VIEWER_CEILING_KB) {
+        failures.push(
+            `${label} is ${gzKbValue.toFixed(2)} KB gz (must stay < ` +
+            `<model-viewer> ceiling ${MODEL_VIEWER_CEILING_KB} KB gz)`);
+      }
     }
   }
   console.log('==============================================================================\n');
@@ -3208,6 +3228,11 @@ function reportSizes() {
         ['herringbone', 'procedural preset table (three-live-procedural)'],
         ['subwayTile', 'procedural preset table (three-live-procedural)'],
         ['brushedMetal', 'procedural preset table (three-live-procedural)'],
+        ['modelByteCache', 'model/env LRU cache host (resource-lru-cache)'],
+        ['AdaptiveQualityController', 'adaptive quality controller (adaptive-quality)'],
+        ['ExtraModelElement', '<extra-model> custom element (extra-model)'],
+        ['defineExtraModel', '<extra-model> registration (extra-model)'],
+        ['data:image/png;base64,', 'raw-image PNG encoder (raw-image)'],
       ]) {
         if (vText.includes(sentinel)) {
           failures.push(`dist/three-live-viewer.min.js unexpectedly bundles ${label} (${sentinel})`);
@@ -3235,6 +3260,11 @@ function reportSizes() {
         ['herringbone', 'procedural preset table (three-live-procedural)'],
         ['subwayTile', 'procedural preset table (three-live-procedural)'],
         ['brushedMetal', 'procedural preset table (three-live-procedural)'],
+        ['modelByteCache', 'model/env LRU cache host (resource-lru-cache)'],
+        ['AdaptiveQualityController', 'adaptive quality controller (adaptive-quality)'],
+        ['ExtraModelElement', '<extra-model> custom element (extra-model)'],
+        ['defineExtraModel', '<extra-model> registration (extra-model)'],
+        ['data:image/png;base64,', 'raw-image PNG encoder (raw-image)'],
       ]) {
         if (bText.includes(sentinel)) {
           failures.push(`three-live-viewer.bundler.mjs unexpectedly bundles ${label} (${sentinel})`);

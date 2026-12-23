@@ -106,6 +106,7 @@ function measure() {
     SECURITY_3D_MAX_CONCURRENT_TASKS: '32',
     THREE_LIVE_DEFAULT_DECODER_LOCATIONS: 'true',
     THREE_LIVE_LAZY_KTX2: 'false',
+    THREE_LIVE_WEBGPU: 'false',
   };
   try {
     const res = esbuild.buildSync({

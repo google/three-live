@@ -28,6 +28,7 @@ import {
   DEFAULT_MODEL_CACHE_SIZE,
   fetchCachedModelBuffer,
   getModelByteCacheStore,
+  installResourceCache,
   resolveCacheKey,
 } from '../src/resource-lru-cache';
 import {
@@ -37,6 +38,8 @@ import {
 import {ThreeJsView} from '../src/three-js-view';
 import {ThreeLiveElement} from '../src/three-live-element';
 import {createHeadlessFallbackRenderer} from '../src/three-renderer-backend';
+
+installResourceCache();
 
 let passed = 0;
 let failed = 0;

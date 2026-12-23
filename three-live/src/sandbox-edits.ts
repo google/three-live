@@ -14,7 +14,8 @@
  */
 
 import {type GLBData, toGLBData} from './glb-utils';
-import {materializeRawImages} from './raw-image';
+import {installRawImages, materializeRawImages} from './raw-image';
+installRawImages();
 import {
   autoCompactSceneDocument,
   editTargets,

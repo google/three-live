@@ -19,8 +19,12 @@
 
 import {evaluateCssTerms} from './css-expr';
 import type {GLBData} from './glb-utils';
-import {materializeRawImages} from './raw-image';
+import {eulerYXZToQuat} from './math';
+import {getSharedRegistry} from './plugin';
+import {installRawImages, materializeRawImages} from './raw-image';
 import type {Model} from './scene-graph';
+
+export {eulerYXZToQuat};
 
 export interface ExtraModelChangedDetail {
   srcChanged: boolean;
@@ -54,22 +58,6 @@ export function parseExtraVec3(
         Number.isFinite(t[2].n) ? t[2].n : def,
       ]
     : [def, def, def];
-}
-
-export function eulerYXZToQuat(
-  r: number,
-  p: number,
-  y: number,
-): [number, number, number, number] {
-  const c1 = Math.cos(p / 2), s1 = Math.sin(p / 2);
-  const c2 = Math.cos(y / 2), s2 = Math.sin(y / 2);
-  const c3 = Math.cos(r / 2), s3 = Math.sin(r / 2);
-  return [
-    s1 * c2 * c3 + c1 * s2 * s3,
-    c1 * s2 * c3 - s1 * c2 * s3,
-    c1 * c2 * s3 - s1 * s2 * c3,
-    c1 * c2 * c3 + s1 * s2 * s3,
-  ];
 }
 
 const ATTRS = ['src', 'offset', 'orientation', 'scale', 'animation-name', 'background'];
@@ -137,7 +125,16 @@ export function defineExtraModel(): void {
     customElements.define('extra-model', ExtraModelElement);
   }
 }
-defineExtraModel();
+
+/** Installs `<extra-model>` element registration and multi-model GLB helpers (idempotent). */
+export function installExtraModel(): void {
+  const reg = getSharedRegistry();
+  if (!reg.extraModelHost) {
+    reg.extraModelHost = {parseVec3: parseExtraVec3, mergeGLBModels};
+  }
+  installRawImages();
+  defineExtraModel();
+}
 
 function decodeDataUriBytes(uri: string): Uint8Array | null {
   const m = /^data:[^,]*?(;base64)?,(.*)$/is.exec(uri);
@@ -308,28 +305,4 @@ export function mergeGLBModels(
   for (let o = 0, i = 0; i < binParts.length; o += binParts[i++].byteLength) bin.set(binParts[i], o);
   if (binLen) out.buffers = [{byteLength: binLen}];
   return {gltf: out, bin: bin.buffer.slice(bin.byteOffset, bin.byteOffset + bin.byteLength)};
-}
-
-/** Module-scoped WeakMap state for ThreeLiveElement PR 5 (mangled cleanly by esbuild). */
-export interface ElPr5State {
-  a: HTMLAnchorElement | null;
-  am: ((ev: Event) => void) | null;
-  ab: AbortController | null;
-  tk: number;
-  lp: boolean;
-  els: ExtraModelElement[];
-  srcs: string[];
-  cb: ((ev: Event) => void) | null;
-  ec: unknown;
-  er: unknown;
-}
-
-const elPr5Map = new WeakMap<object, ElPr5State>();
-export function getElPr5(el: object): ElPr5State {
-  let s = elPr5Map.get(el);
-  if (!s) {
-    s = {a: null, am: null, ab: null, tk: 0, lp: false, els: [], srcs: [], cb: null, ec: null, er: null};
-    elPr5Map.set(el, s);
-  }
-  return s;
 }

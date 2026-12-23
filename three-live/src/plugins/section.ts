@@ -16,6 +16,7 @@
  */
 
 import {type ThreeLivePlugin} from '../plugin';
+import {installSectionPlane} from '../section-plane';
 
 // tslint:disable:no-any Viewer/DOM interop types.
 
@@ -357,6 +358,7 @@ function controllerForViewer(viewer: any): SectionController | null {
 export const sectionPlugin: ThreeLivePlugin = {
   name: 'three-live-section',
   onRegister(): void {
+    installSectionPlane();
     if (typeof document === 'undefined') return;
     document
       .querySelectorAll?.('three-live, xr-live')

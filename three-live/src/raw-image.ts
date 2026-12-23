@@ -16,6 +16,8 @@
  * strictly valid glTF document is needed (GLB export, scene edits).
  */
 
+import {getSharedRegistry} from './plugin';
+
 /** Decoded RGBA8 pixels for one glTF image (rows top to bottom). */
 export interface RawImage {
   readonly width: number;
@@ -231,4 +233,10 @@ export function materializeRawImages<T extends RawImageCarrier>(glbData: T): T {
   });
   const {rawImages: _drop, ...rest} = glbData;
   return {...rest, gltf: {...glbData.gltf, images: nextImages}} as T;
+}
+
+/** Installs `materializeRawImages` on the shared registry (idempotent). */
+export function installRawImages(): void {
+  const reg = getSharedRegistry();
+  if (!reg.materializeRawImages) reg.materializeRawImages = materializeRawImages;
 }

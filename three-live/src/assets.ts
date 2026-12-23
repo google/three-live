@@ -48,6 +48,7 @@ import {
   type AssetElementHook,
   type ThreeLivePlugin,
 } from './plugin';
+import {installRawImages} from './raw-image';
 
 const resolvedAssetModels = new WeakSet<object>();
 
@@ -221,6 +222,7 @@ export const assetsPlugin: ThreeLivePlugin = {
 (getSharedRegistry() as Record<string, unknown>)['__tlAssetsInstalled'] = true;
 getSharedRegistry().assetResolveGlb = resolveAssetsInGlb;
 getSharedRegistry().assetHook = assetElementHook;
+installRawImages();
 registerPlugin(assetsPlugin);
 
 export {

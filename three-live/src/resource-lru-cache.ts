@@ -333,3 +333,20 @@ export async function fetchCachedModelBuffer(
   });
   return !active.st && active.w === 1 ? (bytes.buffer as ArrayBuffer) : bytes.slice().buffer;
 }
+
+/** Installs the bounded LRU model & environment cache host on the shared registry (idempotent). */
+export function installResourceCache(): void {
+  const reg = getSharedRegistry();
+  if (!reg.resourceCacheHost) {
+    reg.resourceCacheHost = {
+      createLru: <V>(maxEntries: number, maxBytes: number, onEvict?: (v: V, key: string) => void) =>
+        new BoundedLruCache<V>(maxEntries, maxBytes, onEvict),
+      fetchModelBuffer: fetchCachedModelBuffer,
+      clearModelCache: clearSharedModelCache,
+      setModelCacheSize: setSharedModelCacheSize,
+      isLargeDataUri,
+      resolveCacheKey,
+      isNoStoreResponse,
+    };
+  }
+}
