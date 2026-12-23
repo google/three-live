@@ -116,6 +116,7 @@ import {
   packGLBDataToArrayBuffer,
   registerDecoder,
   toGLBData,
+  UNBOUNDED_HOST_SCENE_LIMITS,
   type CameraDetail,
   type DecoderType,
   type GLBData,
@@ -1017,14 +1018,8 @@ const buildExportGLB = async (el: any, maxTex?: number, includeBg = true): Promi
       ? el.viewer.hasPrimaryModel()
       : (Boolean(el.src) || !extras.length)
   );
-  const toBuf = (b: Uint8Array | ArrayBuffer | undefined): ArrayBuffer => {
-    if (b instanceof Uint8Array) {
-      const c = new Uint8Array(b.byteLength);
-      c.set(b);
-      return c.buffer;
-    }
-    return b ?? new ArrayBuffer(0);
-  };
+  const toBuf = (b: Uint8Array | ArrayBuffer | undefined): ArrayBuffer =>
+    b instanceof Uint8Array ? (b.slice().buffer as ArrayBuffer) : (b ?? new ArrayBuffer(0));
   const list: Array<{glb: GLBData; offset?: [number, number, number]; orientation?: [number, number, number]; scale?: [number, number, number]}> = [];
   if (hasPrimary && el.currentModel) {
     const raw = el.currentModel;
@@ -1034,12 +1029,13 @@ const buildExportGLB = async (el: any, maxTex?: number, includeBg = true): Promi
         ? (raw as GLBData)
         : (() => { throw new Error('Current model cannot be exported as glTF/GLB.'); })();
     const synced = await el.model.exportToGltf(glbData.gltf, glbData.bin, maxTex);
-    const t = el.modelTransform();
+    const syncedGlb = {...glbData, gltf: synced.gltf, bin: toBuf(synced.bin)};
     if (!extras.length) {
-      return {...glbData, gltf: el.withModelTransform({...glbData, gltf: synced.gltf}).gltf, bin: toBuf(synced.bin)};
+      return {...syncedGlb, gltf: el.withModelTransform(syncedGlb).gltf};
     }
+    const t = el.modelTransform();
     list.push({
-      glb: {...glbData, gltf: synced.gltf, bin: toBuf(synced.bin)},
+      glb: syncedGlb,
       orientation: t?.o as [number, number, number] | undefined,
       scale: t?.s as [number, number, number] | undefined,
     });
@@ -3363,7 +3359,8 @@ export class ThreeLiveElement extends BaseElement {
     const merged = await buildExportGLB(this, cap, false);
     const blob = createUsdz(merged, {
       includeAnchoringProperties: this.arPlacement !== 'wall',
-      ...(cap !== undefined ? {maxTextureSize: cap} : {}),
+      maxTextureSize: cap,
+      limits: this.currentModelLimits ?? UNBOUNDED_HOST_SCENE_LIMITS,
     });
     return URL.createObjectURL(blob!);
   }

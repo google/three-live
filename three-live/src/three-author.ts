@@ -1339,6 +1339,9 @@ class StrictEffectComposer extends SafeEffectComposer {
   }
 }
 
+const stripUsdzLimits = (o?: import('./three-convert').USDZOptions) =>
+  o != null ? {...o, limits: undefined} : o;
+
 const allThreeExports: Record<string, any> = {
   ...RawThree,
   MathUtils,
@@ -1392,8 +1395,14 @@ const allThreeExports: Record<string, any> = {
   exportSceneToCanvas3D,
   exportSceneToGLB,
   exportSceneToUSDZ,
-  generateUSDZ,
-  glbToUSDZ,
+  generateUSDZ: (
+    s: Parameters<typeof generateUSDZ>[0],
+    o?: Parameters<typeof generateUSDZ>[1],
+  ) => generateUSDZ(s, stripUsdzLimits(o)),
+  glbToUSDZ: (
+    s: Parameters<typeof glbToUSDZ>[0],
+    o?: Parameters<typeof glbToUSDZ>[1],
+  ) => glbToUSDZ(s, stripUsdzLimits(o)),
   sceneToCanvas3D,
   sceneToGLB,
   sceneToUSDZ,
