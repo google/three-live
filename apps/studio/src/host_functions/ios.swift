@@ -872,6 +872,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
           applySolarMeta(s, solar: solar, preserveUserTime: hadSolar)
         } else if !hadSolar {
           s.setState(key: "hasSolar", value: "false")
+          s.setState(key: "timeOfDayExpr", value: "")
+          let curMood = readStr(s, "viewMood", "").trimmingCharacters(in: .whitespacesAndNewlines)
+          if isNumericMood(curMood) {
+            s.setState(key: "viewMood", value: self.lock.withLock { self.lastViewerMood })
+          }
         }
         s.setState(key: "isLoadingModel", value: "false")
         let started = self.lock.withLock { () -> Double in
@@ -1066,9 +1071,21 @@ private final class StudioHostRuntime: @unchecked Sendable {
         let raw = Double(call.args["hour"] ?? ""), raw.isFinite
       else { return nil }
       let h = max(0.0, min(24.0, raw))
+      let mood = normalizeSolarMood(call.args["mood"])
       postState(StoreBox(rawStore)) { [self] s in
+        let prevMood = readStr(s, "viewMood", "").trimmingCharacters(in: .whitespacesAndNewlines)
         s.setState(key: "timeOfDay", value: String(h))
         s.setState(key: "timeOfDayLabel", value: formatHour(h))
+        if !mood.isEmpty {
+          s.setState(key: "timeOfDayExpr", value: mood)
+          s.setState(key: "viewMood", value: mood)
+        } else {
+          let hourStr = String(h)
+          s.setState(key: "timeOfDayExpr", value: hourStr)
+          if !prevMood.isEmpty {
+            s.setState(key: "viewMood", value: hourStr)
+          }
+        }
       }
       return nil
     }
@@ -2105,6 +2122,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "hiddenMeshList", value: "[]")
         s.setState(key: "hiddenMeshesStr", value: "")
         s.setState(key: "hasSolar", value: "false")
+        s.setState(key: "timeOfDayExpr", value: "")
+        s.setState(key: "viewMood", value: "")
         s.setState(key: "hasWalkable", value: "false")
         s.setState(key: "hasBookmarks", value: "false")
         s.setState(key: "bookmarkNames", value: "[]")
@@ -2514,7 +2533,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
           }
           let namesForPrompt =
             !visibleNames.isEmpty ? visibleNames : parseStringArray(box.store.getState(key: "layerNames"))
-          let mood = lock.withLock { lastViewerMood }
+          let curViewMood = readStr(box.store, "viewMood", "").trimmingCharacters(in: .whitespacesAndNewlines)
+          let mood = (!curViewMood.isEmpty && !isNumericMood(curViewMood)) ? curViewMood : lock.withLock { lastViewerMood }
           let scenePrompt = buildPhotorealScenePrompt(
             title: readStr(box.store, "title", ""),
             subtitle: readStr(box.store, "subtitle", ""),
@@ -4529,7 +4549,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
     store.setState(key: "solarTz", value: String(tz))
     store.setState(key: "northYaw", value: String(north))
     store.setState(key: "solarDate", value: dateStr)
+    let prevExpr = preserveUserTime
+      ? readStr(store, "timeOfDayExpr", "").trimmingCharacters(in: .whitespacesAndNewlines)
+      : ""
     store.setState(key: "timeOfDay", value: String(tod))
+    store.setState(key: "timeOfDayExpr", value: prevExpr.isEmpty ? String(tod) : prevExpr)
     store.setState(key: "timeOfDayLabel", value: formatHour(tod))
     store.setState(key: "sunriseHour", value: String(sr))
     store.setState(key: "sunsetHour", value: String(ss))
@@ -4834,14 +4858,18 @@ private final class StudioHostRuntime: @unchecked Sendable {
       let prevUrl = readStr(s, "modelUrl", "")
       let title = jsonString(project["title"], "Three-Live Studio")
       let undoDepth = lock.withLock { localPatchUndoDepth }
-      let viewerMood = jsonString((project["viewer"] as? [String: Any])?["mood"])
+      let viewerMood = jsonString((project["viewer"] as? [String: Any])?["mood"]).trimmingCharacters(in: .whitespacesAndNewlines)
       lock.withLock {
         localOverrideSession = false
         lastViewerMood = viewerMood
         loadedDemoId = ""
         loadedDemoSource = ""
       }
-      if !preserveView { resetViewState(s) }
+      if !preserveView {
+        resetViewState(s)
+        s.setState(key: "viewMood", value: viewerMood)
+        s.setState(key: "timeOfDayExpr", value: "")
+      }
       let viewerCfg = project["viewer"] as? [String: Any]
       if !preserveView || viewerCfg != nil {
         applyViewerAmbientOcclusion(s, viewer: viewerCfg)
@@ -6631,6 +6659,36 @@ private final class StudioHostRuntime: @unchecked Sendable {
     return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
+  private func normalizeSolarMood(_ raw: String?) -> String {
+    let s = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if s.isEmpty || s == "off" || s == "none" || s == "false" || isNumericMood(s) { return "" }
+    guard s.count <= 32, let first = s.first, first >= "a", first <= "z" else { return "" }
+    return s.allSatisfy { ($0 >= "a" && $0 <= "z") || ($0 >= "0" && $0 <= "9") || $0 == "_" || $0 == "-" } ? s : ""
+  }
+
+  private func isNumericMood(_ raw: String?) -> Bool {
+    let s = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !s.isEmpty else { return false }
+    var idx = s.startIndex
+    if s[idx] == "-" { idx = s.index(after: idx) }
+    guard idx < s.endIndex else { return false }
+    var sawDot = false
+    var sawDigitBefore = false
+    var sawDigitAfter = false
+    while idx < s.endIndex {
+      let ch = s[idx]
+      if ch >= "0" && ch <= "9" {
+        if sawDot { sawDigitAfter = true } else { sawDigitBefore = true }
+      } else if ch == "." && !sawDot {
+        sawDot = true
+      } else {
+        return false
+      }
+      idx = s.index(after: idx)
+    }
+    return sawDigitBefore && (!sawDot || sawDigitAfter)
+  }
+
   private func applyViewerAmbientOcclusion(_ s: StateStore, viewer: [String: Any]?) {
     let rawMode = jsonString(viewer?["ambientOcclusion"]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     let mode = (rawMode == "gtao" || rawMode == "bake" || rawMode == "auto" || rawMode == "off") ? rawMode : "off"
@@ -6851,6 +6909,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "checksSummary", value: "")
       s.setState(key: "checksItems", value: "[]")
       s.setState(key: "hasSolar", value: "false")
+      s.setState(key: "timeOfDayExpr", value: "")
+      s.setState(key: "viewMood", value: "")
       s.setState(key: "hasWalkable", value: "false")
       s.setState(key: "hasBookmarks", value: "false")
       s.setState(key: "bookmarkNames", value: "[]")
@@ -7683,7 +7743,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "viewBloomLabel", value: String(format: "%.2f", locale: posixLocale, bloom))
       }
       let mood = jsonString(viewer["mood"]).trimmingCharacters(in: .whitespacesAndNewlines)
-      if !mood.isEmpty { lock.withLock { lastViewerMood = mood } }
+      if !mood.isEmpty {
+        lock.withLock { lastViewerMood = mood }
+        s.setState(key: "viewMood", value: mood)
+      }
       applyViewerAmbientOcclusion(s, viewer: viewer)
       if let solar = viewer["solar"] as? [String: Double] {
         if let lat = solar["latitude"] { s.setState(key: "solarLatitude", value: String(lat)) }
@@ -7712,6 +7775,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
     postState(box) { [self] s in
       resetViewState(s)
       clearCameraState(s)
+      s.setState(key: "viewMood", value: "")
+      s.setState(key: "timeOfDayExpr", value: "")
       applySidecarState(s, sidecar: sidecar)
       s.setState(key: "modelUrl", value: "")
       s.setState(key: "inlineCode", value: same ? "" : text)
@@ -7777,6 +7842,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
     postState(box) { [self] s in
       resetViewState(s)
       clearCameraState(s)
+      s.setState(key: "viewMood", value: "")
+      s.setState(key: "timeOfDayExpr", value: "")
       applySidecarState(s, sidecar: sidecar)
       s.setState(key: "inlineCode", value: "")
       s.setState(key: "modelUrl", value: uriStr)

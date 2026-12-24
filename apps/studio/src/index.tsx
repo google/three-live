@@ -256,7 +256,9 @@ export default function StudioApp() {
   const [solarTz, setSolarTz] = useState(0);
   const [northYaw, setNorthYaw] = useState(0);
   const [timeOfDay, setTimeOfDay] = useState(12.0);
+  const [timeOfDayExpr, setTimeOfDayExpr] = useState('12');
   const [timeOfDayLabel, setTimeOfDayLabel] = useState('12:00');
+  const [viewMood, setViewMood] = useState('');
   const [sunriseHour, setSunriseHour] = useState(6.0);
   const [sunsetHour, setSunsetHour] = useState(20.0);
   const [sunriseLabel, setSunriseLabel] = useState('06:00');
@@ -1832,7 +1834,8 @@ export default function StudioApp() {
         layersUi="false"
         bookmarksUi={false}
         proceduralTextures="defer"
-        timeOfDay={hasSolar ? String(timeOfDay) : ''}
+        timeOfDay={hasSolar ? (timeOfDayExpr || String(timeOfDay)) : ''}
+        mood={viewMood}
         solarDate={hasSolar ? solarDate : ''}
         solarTz={solarTz}
         editPayload={editPayload}
@@ -2905,12 +2908,12 @@ export default function StudioApp() {
             </VStack>
 
             <HStack style={{gap: '4px', flexWrap: 'wrap', alignItems: 'center'}}>
-              <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={() => Aether.host('studio.setTimeOfDay', {hour: 5.5})}>Dawn</Button>
-              <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={() => Aether.host('studio.setTimeOfDay', {hour: sunriseHour})}>Sunrise</Button>
-              <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={() => Aether.host('studio.setTimeOfDay', {hour: 12.5})}>Noon</Button>
-              <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={() => Aether.host('studio.setTimeOfDay', {hour: sunsetHour})}>Sunset</Button>
-              <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={() => Aether.host('studio.setTimeOfDay', {hour: 20.5})}>Dusk</Button>
-              <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={() => Aether.host('studio.setTimeOfDay', {hour: 23.0})}>Night</Button>
+              <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={() => Aether.host('studio.setTimeOfDay', {hour: 5.5, mood: 'dawn'})}>Dawn</Button>
+              <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={() => Aether.host('studio.setTimeOfDay', {hour: sunriseHour, mood: 'sunrise'})}>Sunrise</Button>
+              <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={() => Aether.host('studio.setTimeOfDay', {hour: 12.5, mood: 'noon'})}>Noon</Button>
+              <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={() => Aether.host('studio.setTimeOfDay', {hour: sunsetHour, mood: 'sunset'})}>Sunset</Button>
+              <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={() => Aether.host('studio.setTimeOfDay', {hour: 20.5, mood: 'dusk'})}>Dusk</Button>
+              <Button className="studio-btn" style={CHIP_BTN_BASE} onClick={() => Aether.host('studio.setTimeOfDay', {hour: 23.0, mood: 'night'})}>Night</Button>
             </HStack>
 
             <HStack style={{gap: '4px', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', width: '100%'}}>

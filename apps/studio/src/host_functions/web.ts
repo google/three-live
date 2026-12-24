@@ -22,11 +22,12 @@ const STORAGE_PREFIX = 'threeLiveStudio.';
 const DEFAULT_TIME_OF_DAY = 12.0;
 const DEFAULT_VIEW_EXPOSURE = 1.0;
 const DEFAULT_VIEW_TONE_MAPPING = 'neutral';
+const DEFAULT_SHADOW_INTENSITY = 0.82;
 const DEMO_VIEWER_CONFIG = {
   exposure: 1.15,
   toneMapping: 'aces',
   bloom: 0,
-  shadowIntensity: 0.82,
+  shadowIntensity: DEFAULT_SHADOW_INTENSITY,
 };
 const MAX_LINK_SCRIPT_BYTES = 128 * 1024;
 const MAX_LINK_PAYLOAD_CHARS = 64 * 1024;
@@ -42,6 +43,7 @@ let dragDepth = 0;
 let lastViewerConfig = null;
 let defaultRendererAttr = null;
 let userTouchedView = false;
+let userTouchedMood = false;
 let demoCatalog = [];
 let loadedDemoId = '';
 let loadedDemoSource = '';
@@ -303,6 +305,23 @@ function normalizeViewerAmbientOcclusion(cfg, includeHeavy) {
   return {mode, intensity, radius, quality};
 }
 
+function normalizeSolarMood(raw) {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (!s || s === 'off' || s === 'none' || s === 'false' || /^-?\d+(\.\d+)?$/.test(s)) return '';
+  return /^[a-z][a-z0-9_-]{0,31}$/.test(s) ? s : '';
+}
+
+function isNumericMood(raw) {
+  const s = String(raw ?? '').trim();
+  return Boolean(s) && /^-?\d+(\.\d+)?$/.test(s);
+}
+
+function activeNamedMood(fallback) {
+  const cur = String(read('viewMood', '') || '').trim();
+  if (cur && !isNumericMood(cur)) return cur;
+  return String(fallback || '').trim();
+}
+
 function applyViewerAttrs(viewer, el, includeHeavy) {
   const target = el || viewportElement();
   if (!target) return;
@@ -348,6 +367,10 @@ function applyViewerAttrs(viewer, el, includeHeavy) {
     }
   }
   for (const [key, attr] of Object.entries(VIEWER_ATTR_MAP)) {
+    // Keep `mood` in VIEWER_ATTR_MAP for sidecar allowlisting, but drive the
+    // `<ThreeLive mood={viewMood}>` binding through state so `onSceneLoaded`
+    // does not strip an active solar mood preset.
+    if (key === 'mood') continue;
     if (!cfg || (!includeHeavy && DEFERRED_QUALITY_KEYS.has(key))) {
       removeAttrIfPresent(target, attr);
       continue;
@@ -361,6 +384,23 @@ function applyViewerAttrs(viewer, el, includeHeavy) {
     } else {
       setAttrIfChanged(target, attr, val);
     }
+  }
+  if (includeHeavy) {
+    // Match Android/iOS (`shadowMapsMode = "auto"`) and DEMO_VIEWER_CONFIG:
+    // Web defaults `shadowIntensity` to 0 (disabling shadow maps completely),
+    // which lets directional sunlight pass through walls on standalone GLBs
+    // and scripts unless a scene explicitly opts out with `shadowIntensity: 0`
+    // or `shadowMaps: "off"`.
+    const sm = cfg && typeof cfg.shadowMaps === 'string' ? cfg.shadowMaps.trim().toLowerCase() : '';
+    const si = cfg ? cfg.shadowIntensity : undefined;
+    const hasExplicitSi = si !== undefined && si !== null && si !== '';
+    if (sm !== 'off' && !hasExplicitSi) {
+      setAttrIfChanged(target, 'shadow-intensity', DEFAULT_SHADOW_INTENSITY);
+    }
+  }
+  if (!userTouchedMood) {
+    const nextMood = cfg && typeof cfg.mood === 'string' ? cfg.mood.trim() : '';
+    write('viewMood', nextMood);
   }
   const s = cfg && cfg.solar && typeof cfg.solar === 'object' ? cfg.solar : null;
   const solarEntries = [
@@ -1840,7 +1880,9 @@ function applySolarMeta(solar, preserveUserTime) {
   write('solarTz', tz);
   write('northYaw', north);
   write('solarDate', dateStr);
+  const prevExpr = preserveUserTime ? String(read('timeOfDayExpr', '') || '').trim() : '';
   write('timeOfDay', tod);
+  write('timeOfDayExpr', prevExpr || String(tod));
   write('timeOfDayLabel', formatHour(tod));
   write('sunriseHour', sun.sunrise);
   write('sunsetHour', sun.sunset);
@@ -2521,6 +2563,9 @@ function applyProject(project, base, preserveView) {
   const projViewer = project.viewer && typeof project.viewer === 'object' ? project.viewer : null;
   lastViewerConfig = projViewer;
   if (!preserveView) {
+    userTouchedMood = false;
+    write('viewMood', '');
+    write('timeOfDayExpr', '');
     resetViewState(false);
   }
   loadedDemoId = '';
@@ -2758,6 +2803,9 @@ function openLocalScript(name, text, opts) {
   cancelDirectMediaBuild(true);
   cancelSafetyReveal();
   lastViewerConfig = scViewer || o.viewerConfig || null;
+  userTouchedMood = false;
+  write('viewMood', '');
+  write('timeOfDayExpr', '');
   resetViewState(false);
   applyViewerAttrs(lastViewerConfig, null, false);
   clearCameraAttrs();
@@ -2877,6 +2925,9 @@ function openStandaloneGlb(uri, name, sizeLabel, opts) {
   localOverrideSession = true;
   cancelSafetyReveal();
   lastViewerConfig = scViewer;
+  userTouchedMood = false;
+  write('viewMood', '');
+  write('timeOfDayExpr', '');
   resetViewState(false);
   applyViewerAttrs(lastViewerConfig, null, false);
   clearCameraAttrs();
@@ -4145,6 +4196,9 @@ async function prepareViewportForDirectMedia(tl, label, scriptNameOverride) {
   cancelSafetyReveal();
   localOverrideSession = true;
   lastViewerConfig = null;
+  userTouchedMood = false;
+  write('viewMood', '');
+  write('timeOfDayExpr', '');
   loadedDemoId = '';
   loadedDemoSource = '';
   queuedReplayPatches = [];
@@ -5738,6 +5792,15 @@ export default {
           applySolarMeta(solar, hadSolar);
         } else {
           write('hasSolar', false);
+          write('timeOfDayExpr', '');
+          const curMood = String(read('viewMood', '') || '').trim();
+          if (isNumericMood(curMood) || !userTouchedMood) {
+            const baseMood =
+              lastViewerConfig && typeof lastViewerConfig.mood === 'string'
+                ? lastViewerConfig.mood.trim()
+                : '';
+            write('viewMood', baseMood);
+          }
         }
       });
       completePendingCompile(elapsedLabel);
@@ -5922,9 +5985,23 @@ export default {
       const raw = Number(args && args.hour);
       if (!Number.isFinite(raw)) return;
       const h = Math.max(0, Math.min(24, raw));
+      const mood = normalizeSolarMood(args && args.mood);
+      const prevMood = String(read('viewMood', '') || '').trim();
+      userTouchedMood = true;
       batch(() => {
         write('timeOfDay', h);
         write('timeOfDayLabel', formatHour(h));
+        if (mood) {
+          write('timeOfDayExpr', mood);
+          write('viewMood', mood);
+        } else {
+          const hourStr = String(h);
+          write('timeOfDayExpr', hourStr);
+          // When scrubbing away from a named mood (e.g. `dusk`), write the
+          // numeric hour instead of `""` so `setMood(null)` does not wipe
+          // `timeOfDay` back to null on Web/Android/iOS.
+          if (prevMood) write('viewMood', hourStr);
+        }
       });
     },
   },
@@ -6878,6 +6955,9 @@ export default {
       write('hiddenMeshList', []);
       write('hiddenMeshesStr', '');
       write('savedBookmarkCount', 0);
+      write('viewMood', '');
+      write('timeOfDayExpr', '');
+      userTouchedMood = false;
       loadedDemoSource = '';
       localPatchUndoDepth = 0;
       localVersions = [];
@@ -8389,6 +8469,9 @@ function restoreSceneSnapshot(snap) {
     ? snap.activeBridgePendingPatches.slice()
     : [];
   lastViewerConfig = snap.lastViewerConfig || null;
+  userTouchedMood = false;
+  write('viewMood', '');
+  write('timeOfDayExpr', snap.hasSolar ? String(snap.timeOfDay ?? DEFAULT_TIME_OF_DAY) : '');
   lastCameraTarget = snap.lastCameraTarget || '';
   sceneDefaultTarget = snap.sceneDefaultTarget || '';
   lastWalkPitchDeg = snap.lastWalkPitchDeg;
@@ -9440,7 +9523,7 @@ async function applyCapturedPhotoBlob(blob, gen, fovDegOverride, visibleNames) {
     solarLatitude: Number(read('solarLatitude', 37.8)),
     solarLongitude: Number(read('solarLongitude', -122.25)),
     solarTz: Number(read('solarTz', localTzOffsetHours())),
-    mood: (lastViewerConfig && lastViewerConfig.mood) || '',
+    mood: activeNamedMood(lastViewerConfig && lastViewerConfig.mood),
     visibleNames,
   });
   const previewDataUrl = 'data:image/png;base64,' + uploadB64;

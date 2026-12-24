@@ -796,6 +796,9 @@ object AppHostFunctions {
           applySolarMeta(s, solar, preserveUserTime = hadSolar)
         } else if (!hadSolar) {
           s.setState("hasSolar", "false")
+          s.setState("timeOfDayExpr", "")
+          val curMood = readStr(s, "viewMood", "").trim()
+          if (isNumericMood(curMood)) s.setState("viewMood", lastViewerMood)
         }
         s.setState("isLoadingModel", "false")
         val started = scriptCompileStartedAt.getAndSet(0L)
@@ -976,9 +979,19 @@ object AppHostFunctions {
       val store = call.stateStore ?: return@register null
       val raw = call.args["hour"]?.toDoubleOrNull() ?: return@register null
       val h = max(0.0, min(24.0, raw))
+      val mood = normalizeSolarMood(call.args["mood"])
       postState(store) {
+        val prevMood = readStr(it, "viewMood", "").trim()
         it.setState("timeOfDay", h.toString())
         it.setState("timeOfDayLabel", formatHour(h))
+        if (mood.isNotEmpty()) {
+          it.setState("timeOfDayExpr", mood)
+          it.setState("viewMood", mood)
+        } else {
+          val hourStr = h.toString()
+          it.setState("timeOfDayExpr", hourStr)
+          if (prevMood.isNotEmpty()) it.setState("viewMood", hourStr)
+        }
       }
       null
     }
@@ -1946,6 +1959,8 @@ object AppHostFunctions {
         s.setState("hiddenMeshList", "[]")
         s.setState("hiddenMeshesStr", "")
         s.setState("hasSolar", "false")
+        s.setState("timeOfDayExpr", "")
+        s.setState("viewMood", "")
         s.setState("hasWalkable", "false")
         s.setState("hasBookmarks", "false")
         s.setState("bookmarkNames", "[]")
@@ -2324,7 +2339,7 @@ object AppHostFunctions {
                 solarLatitude = readDouble(store, "solarLatitude", 37.8),
                 solarLongitude = readDouble(store, "solarLongitude", -122.25),
                 solarTz = readDouble(store, "solarTz", localTzOffsetHours()),
-                mood = lastViewerMood,
+                mood = readStr(store, "viewMood", "").trim().takeIf { it.isNotEmpty() && !isNumericMood(it) } ?: lastViewerMood,
                 visibleNames = namesForPrompt,
               )
             postState(store) { s ->
@@ -4033,7 +4048,9 @@ object AppHostFunctions {
     store.setState("solarTz", tz.toString())
     store.setState("northYaw", north.toString())
     store.setState("solarDate", dateStr)
+    val prevExpr = if (preserveUserTime) readStr(store, "timeOfDayExpr", "").trim() else ""
     store.setState("timeOfDay", tod.toString())
+    store.setState("timeOfDayExpr", prevExpr.ifEmpty { tod.toString() })
     store.setState("timeOfDayLabel", formatHour(tod))
     store.setState("sunriseHour", sr.toString())
     store.setState("sunsetHour", ss.toString())
@@ -4154,7 +4171,7 @@ object AppHostFunctions {
   }
 
   private fun applyProject(store: StateStore, project: JSONObject, base: String, preserveView: Boolean) {
-    lastViewerMood = project.optJSONObject("viewer")?.optString("mood", "") ?: ""
+    lastViewerMood = project.optJSONObject("viewer")?.optString("mood", "")?.trim() ?: ""
     val files = JSONArray()
     val refFiles = JSONArray()
     val sourceFiles = JSONArray()
@@ -4236,6 +4253,10 @@ object AppHostFunctions {
       loadedDemoSource = ""
       if (!preserveView) resetViewState(s)
       val viewerCfg = project.optJSONObject("viewer")
+      if (!preserveView) {
+        s.setState("viewMood", lastViewerMood)
+        s.setState("timeOfDayExpr", "")
+      }
       if (!preserveView || viewerCfg != null) {
         applyViewerAmbientOcclusion(s, viewerCfg)
       }
@@ -5816,6 +5837,17 @@ object AppHostFunctions {
     return lines.joinToString("\n").trim()
   }
 
+  private fun normalizeSolarMood(raw: String?): String {
+    val s = raw?.trim()?.lowercase(Locale.US) ?: ""
+    if (s.isEmpty() || s == "off" || s == "none" || s == "false" || isNumericMood(s)) return ""
+    return if (Regex("^[a-z][a-z0-9_-]{0,31}$").matches(s)) s else ""
+  }
+
+  private fun isNumericMood(raw: String?): Boolean {
+    val s = raw?.trim() ?: ""
+    return s.isNotEmpty() && Regex("^-?\\d+(\\.\\d+)?$").matches(s)
+  }
+
   private fun applyViewerAmbientOcclusion(s: StateStore, viewer: JSONObject?) {
     val rawMode = viewer?.optString("ambientOcclusion", "")?.trim()?.lowercase(Locale.US) ?: ""
     val mode =
@@ -6042,6 +6074,8 @@ object AppHostFunctions {
       s.setState("checksSummary", "")
       s.setState("checksItems", "[]")
       s.setState("hasSolar", "false")
+      s.setState("timeOfDayExpr", "")
+      s.setState("viewMood", "")
       s.setState("hasWalkable", "false")
       s.setState("hasBookmarks", "false")
       s.setState("bookmarkNames", "[]")
@@ -6509,7 +6543,10 @@ object AppHostFunctions {
         }
       }
       val mood = viewer.optString("mood", "").trim()
-      if (mood.isNotEmpty()) lastViewerMood = mood
+      if (mood.isNotEmpty()) {
+        lastViewerMood = mood
+        s.setState("viewMood", mood)
+      }
       applyViewerAmbientOcclusion(s, viewer)
       val solar = viewer.optJSONObject("solar")
       if (solar != null) {
@@ -6537,6 +6574,8 @@ object AppHostFunctions {
     postState(store) { s ->
       resetViewState(s)
       clearCameraState(s)
+      s.setState("viewMood", "")
+      s.setState("timeOfDayExpr", "")
       applySidecarState(s, sidecar)
       s.setState("modelUrl", "")
       s.setState("inlineCode", if (same) "" else text)
@@ -6591,6 +6630,8 @@ object AppHostFunctions {
     postState(store) { s ->
       resetViewState(s)
       clearCameraState(s)
+      s.setState("viewMood", "")
+      s.setState("timeOfDayExpr", "")
       applySidecarState(s, sidecar)
       s.setState("inlineCode", "")
       s.setState("modelUrl", uriStr)
