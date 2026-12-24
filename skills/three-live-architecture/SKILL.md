@@ -29,7 +29,7 @@ Turn 2D architectural drawings (floor plans, elevations, sections, images, or PD
 2. **Build parametric graybox with native kits:**
    - Walls & openings: `THREE.Architecture.buildWallNetwork` / `WallNetworkGeometry` (auto-mitered L/T corners; keep `userData.openings`).
    - Slabs, roofs, stairs: `SlabGeometry`, `RoofGeometry`, `StaircaseGeometry`, and `codeStairSpec` for code-compliant rise/run.
-   - Doors & windows: `createDoorGroup` / `createWindowGroup` with `resolveDoorOrientation(wallStart, wallEnd, { hingeToward, swingToward, slideToward })`.
+   - Doors & windows: `createDoorGroup` / `createWindowGroup` with `resolveDoorOrientation(wallStart, wallEnd, { hingeToward, swingToward, slideToward })` and `checkPocketCavity(...)` (mixed opaque/transparent glazing is split onto a shadow-free `*_glass` child automatically).
    - Recessed ceiling coves & trays: `createCeilingGroup` / `createRecessedCove` (recess upward into the plenum with `plenumTopY` / `shelfLift >= 0`).
    - Verify the graybox structure before styling: run `three-live-cli validate` and (when Node 18+ is available) `node skills/three-live-architecture/scripts/core/audit_glb.mjs --glb <out.glb> --auto --out /tmp/cd_audit` (or `--manifest cd_manifest.json` for all 13 checks).
 3. **Map finishes, fixtures & curated views:** Assign semantic material names using zero-knob `THREE.ProceduralTexture` presets (matching finishes actually called out on the drawings; neutral defaults where unspecified). Add only fixtures visible on the drawings, clean layers (`Floor 1`, `Floor 2`, `Roof`, `Interiors`, `Furnishings`, `Lighting`, `Site & Ground`), `userData.walkable = true` on walkable floors/decks, and curated bookmarks.
@@ -41,14 +41,14 @@ Turn 2D architectural drawings (floor plans, elevations, sections, images, or PD
 
 1. **Derive `northYawDeg` from the North arrow:** `three-live` maps True North (`az = 0°`) to `(sin(northYawDeg), -cos(northYawDeg))` (`-Z = 0°`, `+X = 90°`, `+Z = 180°`, `-X = 270°`). Compute `((worldFrontAngleDeg - surveyFrontAzimuthDeg) % 360 + 360) % 360` and verify against the sheet's drawn arrow instead of assuming `0°`.
 2. **Close dimension chains:** Every full-width E–W, N–S, and vertical datum stack must sum to the overall dimension within `≤ 6.4 mm` (`0.25"`). Use `CDHelpers.assertClosedChain` when checking modular constants.
-3. **Never hardcode raw wall-relative `slideSide` or `swingDirection`:** Reversing `wall.start → wall.end` silently flips doors. Always derive orientation in world space via `THREE.Architecture.resolveDoorOrientation(...)`, and verify pocket-door cavity length, thickness, and clearance against adjacent openings with `CDHelpers.checkPocketCavity`.
+3. **Never hardcode raw wall-relative `slideSide` or `swingDirection`:** Reversing `wall.start → wall.end` silently flips doors. Always derive orientation in world space via `THREE.Architecture.resolveDoorOrientation(...)`, and verify pocket-door cavity length, thickness, and clearance against adjacent openings with `THREE.Architecture.checkPocketCavity(...)`.
 4. **Cut recessed coves upward into the plenum:** Never hang a dropped box below `yClg` for a recessed cove. Use `THREE.Architecture.createCeilingGroup` with `coves` / `plenumTopY` so cutouts recess strictly upward (`yClg .. yClg + depth`).
 5. **Zero hallucinated ceiling fixtures:** Place only fixtures shown on the RCP / drawings (never invent recessed-can grids). If night readability needs invisible fill, add a geometry-free `PointLight` tagged `userData.xr.auditFill = true`. Set `noUnlistedCeilingFixtures: true` in `cd_manifest.json` and gate lists with `CDHelpers.placeVerifiedFixtures`.
 6. **Watertight joins:** Seat partitions cleanly into subfloors and ceiling undersides (`2–5 mm` embed via `CDHelpers.seatWallVertically`, zero hairline air gaps), extend floor slabs to at least exterior wall centerlines, and wrap stairwell slab cutouts with full-height fascia.
 7. **Generic semantic names + `layerRoles`:** Name major meshes and materials by architectural role (`Ext_Cladding`, `Floor_Living`, `Cabinet_Primary`, `Window_W1`, `D1_Entry`, `Ext_Deck`) so `audit_glb.mjs`, click-to-edit selection, and DCC material swaps work reliably. Keep project-specific finish codes or fixture regexes inside `cd_manifest.json`'s `layerRoles`, never in shared tooling.
 8. **Match finishes to drawings — never invent brands:** Check exterior, interior, and site categories against the drawing finish schedule and callouts. Use specified finishes where given and clean neutral architectural defaults where unspecified.
 9. **No improvised off-parcel buildings; tag wide context `boundsIgnore`:** Do not invent neighboring house boxes from parcel outlines unless requested/dimensioned. Set `userData.boundsIgnore = true` and `userData.xr = { ...xr, boundsIgnore: true }` on wide terrain skirts, streets, and distant trees so camera bounds and the directional sun shadow frustum stay locked on the building.
-10. **Transparent glazing must never cast opaque shadows:** Set `castShadow = false` (and `receiveShadow = false`) on glass meshes. When a multi-material mesh (e.g., `createWindowGroup` or full-lite `createDoorGroup`) mixes opaque frames and transparent glass in one `THREE.Mesh`, split transparent groups onto a sibling `*_Glass` mesh inside the same pivot parent before export so frames cast crisp shadows while sunlight streams indoors.
+10. **Transparent glazing must never cast opaque shadows:** `createWindowGroup` and `createDoorGroup` split transparent glazing onto a dedicated `*_glass` child (`castShadow = false, receiveShadow = false`) automatically so frames cast shadows while sunlight passes indoors across Web, iOS, and Android. For custom/raw `WindowGeometry`, `DoorGeometry`, or manual glass meshes, set `castShadow = false` (and keep glass on its own mesh rather than mixed with opaque frame groups).
 
 ---
 
@@ -86,7 +86,7 @@ Turn 2D architectural drawings (floor plans, elevations, sections, images, or PD
 | File | Purpose | Dependencies |
 |---|---|---|
 | `scripts/core/audit_glb.mjs` | 13-check GLB architectural auditor + pure-SVG plan/RCP/furniture/site/section cutter (`--auto` or `--manifest`; reads `studio.json`, viewer HTML, or GLB `extras.xr.solar` for `SITE_SOLAR`). | Node 18+ (+ optional `meshopt_decoder.mjs`) |
-| `scripts/core/cd_helpers.js` | Slim Node+Boa helpers not yet native in `THREE.Architecture`: `assertClosedChain`, `checkPocketCavity`, `seatWallVertically`, `placeVerifiedFixtures`. | Pure JS (zero deps) |
+| `scripts/core/cd_helpers.js` | Slim Node+Boa helpers (`assertClosedChain`, `seatWallVertically`, `placeVerifiedFixtures`, plus a fallback `checkPocketCavity` that delegates to `THREE.Architecture.checkPocketCavity`). | Pure JS (zero deps) |
 
 Quick audit command (zero desktop browsers or PDF tools):
 

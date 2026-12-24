@@ -80,12 +80,24 @@ fn test_arch_pr3_full_lite_oxo_poly_slab_and_ceiling_cove_boa_parity() {
         pushDoor.rotation.y = -Math.PI / 2;
         scene.add(pushDoor);
 
-        // 2b. Full-lite pocket door using resolved world orientation
+        // 2b. Full-lite pocket door using resolved world orientation + native cavity check
         const pocketOrient = THREE.Architecture.resolveDoorOrientation(
             [0, 0],
             [0, 6],
             { slideToward: [0, -1] }
         );
+        const pocketCheck = THREE.Architecture.checkPocketCavity({
+            name: 'BathPocket',
+            wallStart: [0, 0],
+            wallEnd: [0, 6],
+            slideToward: '-Z',
+            openingDistFromStart: 2.55,
+            openingWidth: 0.9,
+            wallThickness: 0.14,
+        });
+        if (!pocketCheck.ok || pocketCheck.slideSide !== pocketOrient.slideSide) {
+            throw new Error('checkPocketCavity mismatch: ' + JSON.stringify(pocketCheck));
+        }
         const pocketDoor = THREE.Architecture.createDoorGroup(
             {
                 name: 'BathPocket',
@@ -241,6 +253,24 @@ fn test_arch_pr3_full_lite_oxo_poly_slab_and_ceiling_cove_boa_parity() {
         no_light_led["extras"]["xr"]["lighting"].is_null(),
         "lighting: false must omit extras.xr.lighting on LCeiling_cove2_led"
     );
+
+    // Verify full-lite door leaves split transparent glazing into shadow-free `*_glass` child nodes
+    for glass_name in ["PatioOXO_leaf0_mesh_glass", "BathPocket_leaf0_mesh_glass"] {
+        let g_node = nodes
+            .iter()
+            .find(|n| n["name"].as_str() == Some(glass_name))
+            .unwrap_or_else(|| panic!("expected split glass child node {glass_name}"));
+        assert_eq!(
+            g_node["extras"]["shadow"]["cast"].as_bool(),
+            Some(false),
+            "{glass_name} castShadow"
+        );
+        assert_eq!(
+            g_node["extras"]["shadow"]["receive"].as_bool(),
+            Some(false),
+            "{glass_name} receiveShadow"
+        );
+    }
 
     // Verify validate_glb_bytes returns 0 errors, 0 TL210, 0 TL211
     let (validated_sg, glb_diags) = validate_glb_bytes(&glb);

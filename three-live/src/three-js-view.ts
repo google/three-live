@@ -1064,19 +1064,21 @@ const isGlassMesh = (m: THREE.Mesh): boolean => {
   );
 };
 
-// Per-mesh shadow bits: 1=authored false, 2=background, 4=cutaway suppressed,
-// 8=unauthored glass, 16=authored own true.
+// Per-mesh shadow bits: 1=authored cast false, 2=background, 4=cutaway suppressed,
+// 8=unauthored glass, 16=authored own cast true, 32=authored receive false.
 const meshShd = new WeakMap<THREE.Mesh, number>();
 
-const readCast = (ex: unknown): boolean | undefined => {
+const readShd = (ex: unknown, k1: string, k2: string): boolean | undefined => {
   for (const s of [ex, own(ex, 'xr')]) {
-    const v = own(own(s, 'shadow'), 'cast');
+    const v = own(own(s, 'shadow'), k1);
     if (typeof v === 'boolean') return v;
-    const w = own(s, 'castShadow');
+    const w = own(s, k2);
     if (typeof w === 'boolean') return w;
   }
   return undefined;
 };
+const readCast = (ex: unknown): boolean | undefined => readShd(ex, 'cast', 'castShadow');
+const readRecv = (ex: unknown): boolean | undefined => readShd(ex, 'receive', 'receiveShadow');
 
 const applyMeshCast = (m: THREE.Mesh, enabled: boolean, f: number): boolean => {
   meshShd.set(m, f);
@@ -1090,7 +1092,8 @@ const getMeshShd = (m: THREE.Mesh, ex?: unknown): number => {
   let f = meshShd.get(m);
   if (f !== undefined) return f;
   const oc = readCast(m.userData) ?? readCast(ex);
-  return (oc === false ? 1 : 0) | (oc === true ? 16 : isGlassMesh(m) ? 8 : 0);
+  const orv = readRecv(m.userData) ?? readRecv(ex);
+  return (oc === false ? 1 : 0) | (oc === true ? 16 : isGlassMesh(m) ? 8 : 0) | (orv === false ? 32 : 0);
 };
 
 const setupMeshShadow = (
@@ -1115,6 +1118,7 @@ const setupMeshShadow = (
     a?.meshes ?? (a?.nodes == null ? pa?.meshes : undefined) ?? gn?.mesh;
   const gm = typeof mi === 'number' ? gltf?.meshes?.[mi] : null;
   const oc = readCast(gn?.extras) ?? readCast(m.userData) ?? readCast(gm?.extras);
+  const orv = readRecv(gn?.extras) ?? readRecv(m.userData) ?? readRecv(gm?.extras);
   let ac: boolean | undefined;
   for (
     let cur = m.parent, d = 0;
@@ -1129,9 +1133,10 @@ const setupMeshShadow = (
     enabled,
     (oc === false || (oc === undefined && ac === false) ? 1 : 0) |
       (bg ? 2 : 0) |
-      (oc === true ? 16 : isGlassMesh(m) ? 8 : 0),
+      (oc === true ? 16 : isGlassMesh(m) ? 8 : 0) |
+      (orv === false ? 32 : 0),
   );
-  m.receiveShadow = enabled;
+  m.receiveShadow = enabled && orv !== false;
   const ud = m.userData;
   ud.__tlMeshIndex = meshIdx;
   ud.__tlModelIndex = modelIdx;
@@ -9165,7 +9170,7 @@ export class ThreeJsView implements WebSceneRenderer {
     );
 
     const syncRecv = (o: THREE.Mesh) => {
-      o.receiveShadow = enabled;
+      o.receiveShadow = enabled && !(getMeshShd(o) & 32);
       if (shaderDirty) {
         for (const mat of materialsOf(o)) if (mat) mat.needsUpdate = true;
       }

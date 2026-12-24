@@ -1090,7 +1090,7 @@ Walls, slabs, staircases, roofs, doors, windows, railings, columns, archways, el
 | `createRecessedLinearChannel` | Helper | `RecessedLinearChannelOptions` | keys: `length`, `width`, `depth`, `flange`, `lensInset` |
 <!-- mdformat on -->
 
-- **Utilities:** `codeStairSpec`, `resolveDoorOrientation`, `materials`, `buildWallNetwork`
+- **Utilities:** `codeStairSpec`, `resolveDoorOrientation`, `checkPocketCavity`, `materials`, `buildWallNetwork`
 
 <details><summary><strong>Exported Option Union Types (14)</strong></summary>
 

@@ -14,6 +14,7 @@
 
 import {
   architectureKitPlugin,
+  checkPocketCavity,
   installArchitectureKit,
   MAX_ARCH_OPENINGS,
   resolveDoorOrientation,
@@ -760,6 +761,119 @@ console.log('\n--- 3. resolveDoorOrientation ---');
   // Error handling
   assertThrows(() => Arch.resolveDoorOrientation([1, 2], [1, 2], {}), 'resolveDoorOrientation throws on degenerate wall');
   assertThrows(() => Arch.resolveDoorOrientation([NaN, 0], [1, 0], {}), 'resolveDoorOrientation throws on non-finite input');
+
+  // 3b. checkPocketCavity (module export & worker-safe Arch parity)
+  for (const [label, fn] of [['module', checkPocketCavity], ['Arch', Arch.checkPocketCavity]] as const) {
+    const ok = fn({
+      name: 'D_Bath',
+      wallStart: [0.8, 0.2],
+      wallEnd: [4.3, 0.2],
+      slideToward: '+X',
+      openingDistFromStart: 1.325,
+      openingWidth: 0.85,
+      wallThickness: 0.14,
+    });
+    assert(ok.ok && ok.slideSide === 'right', `${label} checkPocketCavity +X passes`);
+    const rev = fn({
+      wallStart: [4.3, 1.0, 0.2],
+      wallEnd: [0.8, 1.0, 0.2],
+      slideToward: [1, 0, 0],
+      openingDistFromStart: 1.325,
+      openingWidth: 0.85,
+      wallThickness: 0.14,
+    });
+    assert(rev.ok && rev.slideSide === 'left', `${label} checkPocketCavity 3D reversed wall resolves left`);
+    const soft = fn({
+      wallStart: [0, 0],
+      wallEnd: [1.5, 0],
+      slideToward: '+X',
+      openingDistFromStart: 0.5,
+      openingWidth: 0.85,
+      strict: false,
+    });
+    assert(!soft.ok && soft.issues.length === 1, `${label} checkPocketCavity non-strict reports shortfall`);
+    assertThrows(() => fn({
+      wallStart: [0, 0], wallEnd: [1.5, 0], slideToward: '+X', openingDistFromStart: 0.5, openingWidth: 0.85,
+    }), `${label} checkPocketCavity throws on shortfall`);
+    assertThrows(() => fn({
+      wallStart: [0, 0], wallEnd: [4, 0], slideToward: '+X', openingDistFromStart: 1.0, openingWidth: 0.8,
+      otherOpenings: [{start: 2.0, width: 0.8}],
+    }), `${label} checkPocketCavity throws on overlap`);
+    assertThrows(() => fn({
+      wallStart: [0, 0], wallEnd: [4, 0], slideToward: '+X', openingDistFromStart: 1.0, openingWidth: 0.8,
+      wallThickness: 0.08,
+    }), `${label} checkPocketCavity throws on thin wall`);
+    assertThrows(() => fn({
+      wallStart: [0, 0], wallEnd: [4, 0], slideToward: '+Z', openingDistFromStart: 1.0, openingWidth: 0.8,
+    }), `${label} checkPocketCavity throws on perpendicular slideToward`);
+    assertThrows(() => fn({
+      wallStart: [0, NaN], wallEnd: [4, 0], slideToward: '+X', openingDistFromStart: 1.0, openingWidth: 0.8,
+    }), `${label} checkPocketCavity throws on NaN wallStart`);
+    for (const protoKey of ['constructor', '__proto__', 'toString']) {
+      let caught: unknown = null;
+      try {
+        fn({wallStart: [0, 0], wallEnd: [4, 0], slideToward: protoKey, openingDistFromStart: 1.0, openingWidth: 0.8});
+      } catch (e) { caught = e; }
+      assert(caught instanceof RangeError, `${label} checkPocketCavity rejects '${protoKey}' with RangeError (not TypeError)`);
+    }
+    assertThrows(() => fn({
+      wallStart: [0, 0], wallEnd: [4, 0], slideToward: '+X', openingDistFromStart: 1.0, openingWidth: 0.8,
+      otherOpenings: {start: 2.0, width: 0.8} as unknown as [],
+    }), `${label} checkPocketCavity rejects non-array otherOpenings`);
+    const huge = fn({
+      wallStart: [0, 0], wallEnd: [1e200, 0], slideToward: [1e200, 0],
+      openingDistFromStart: 1e199, openingWidth: 1e199,
+    });
+    assert(huge.ok && huge.slideSide === 'right', `${label} checkPocketCavity handles large finite coords without dot overflow`);
+    const edge = fn({
+      wallStart: [0, 0], wallEnd: [4, 0], slideToward: '-X',
+      openingDistFromStart: -5e-7, openingWidth: 0.8, strict: false,
+    });
+    assert(edge.availM === 0 && !Object.is(edge.availM, -0), `${label} checkPocketCavity clamps tiny negative availM to +0`);
+  }
+
+  // 3c. Native glazing shadow-free split in createWindowGroup & createDoorGroup
+  const rawPicGeo = new Arch.WindowGeometry({style: 'picture', width: 1.6, height: 1.4});
+  const rawPicVerts = rawPicGeo.attributes.position.count;
+  const rawPicIdx = rawPicGeo.index.count;
+  const frameMat = new MeshStandardMaterial({color: 0x22262b, name: 'Frame'});
+  const glassMat = new MeshStandardMaterial({color: 0xcfe4f0, transparent: true, opacity: 0.25, name: 'Glass'});
+  const picWin = Arch.createWindowGroup({name: 'PicSplit', style: 'picture', width: 1.6, height: 1.4}, [frameMat, glassMat]);
+  assert(picWin.children.length === 1, 'fixed window keeps 1 direct child (_frame)');
+  const picFrame = picWin.children[0];
+  assert(picFrame.name === 'PicSplit_frame' && Array.isArray(picFrame.material), 'frame preserves material array');
+  const picGlass = picFrame.children.find((c: {name: string}) => c.name === 'PicSplit_frame_glass');
+  assert(
+    Boolean(picGlass) &&
+      picGlass.castShadow === false &&
+      picGlass.receiveShadow === false &&
+      picGlass._castShdSet === true &&
+      picGlass._recvShdSet === true,
+    'fixed window splits shadow-free _glass child with explicit shadow flags',
+  );
+  assert(!Array.isArray(picGlass.material) && picGlass.material === glassMat, 'compacted 1-slot glass child unwraps material');
+  const glassIdxCount = picGlass.geometry.index.count;
+  const frameIdxCount = picFrame.geometry.index.count;
+  assert(glassIdxCount > 0 && frameIdxCount > 0 && glassIdxCount + frameIdxCount === rawPicIdx, 'compacted split partitions frame and glass indices cleanly');
+  assert(
+    picGlass.geometry.attributes.position.count < rawPicVerts &&
+      picFrame.geometry.attributes.position.count < rawPicVerts &&
+      picGlass.geometry.attributes.position.count + picFrame.geometry.attributes.position.count <= rawPicVerts,
+    'compacted split does not duplicate vertex buffers',
+  );
+  const nullOpacityMat = new MeshStandardMaterial({color: 0x888888, name: 'NullOp'});
+  (nullOpacityMat as unknown as {opacity: unknown}).opacity = null;
+  const nullOpWin = Arch.createWindowGroup({name: 'NullOp', style: 'picture', width: 1.0, height: 1.0}, [frameMat, nullOpacityMat]);
+  assert(nullOpWin.children[0].children.length === 0, 'opacity: null is not misclassified as glass');
+
+  const flDoor = Arch.createDoorGroup({name: 'FLSplit', style: 'full-lite', operation: 'swing', width: 0.9, height: 2.1}, [frameMat, glassMat]);
+  const flLeafMesh = flDoor.children.find((c: {name: string}) => c.name === 'FLSplit_leaf0')?.children?.[0];
+  const flGlass = flLeafMesh?.children?.find((c: {name: string}) => c.name === 'FLSplit_leaf0_mesh_glass');
+  assert(Boolean(flGlass) && flGlass.castShadow === false && flGlass.receiveShadow === false, 'full-lite door leaf splits shadow-free _glass child');
+
+  const flushDoor = Arch.createDoorGroup({name: 'FlushNoGlass', style: 'flush', operation: 'swing', width: 0.9, height: 2.1}, [frameMat, glassMat]);
+  const flushLeafMesh = flushDoor.children.find((c: {name: string}) => c.name === 'FlushNoGlass_leaf0')?.children?.[0];
+  assert(flushLeafMesh && flushLeafMesh.children.length === 0, 'opaque flush door does not spawn empty _glass child');
 }
 
 // ---------------------------------------------------------------------------

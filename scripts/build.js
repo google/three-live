@@ -3083,13 +3083,13 @@ function reportSizes() {
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
     {name: 'three-live-kit-mechanical.min.js', budgetKb: '20'},
-    {name: 'three-live-kit-architecture.min.js', budgetKb: '66'},
+    {name: 'three-live-kit-architecture.min.js', budgetKb: '69'},
     {name: 'three-live-kit-industrial.min.js', budgetKb: '18'},
     {name: 'three-live-kit-science.min.js', budgetKb: '38'},
     {name: 'three-live-kit-interior.min.js', budgetKb: '59'},
     {name: 'three-live-kit-landscape.min.js', budgetKb: '35'},
     {name: 'three-live-kit-furniture.min.js', budgetKb: '30'},
-    {name: 'three-live-kits.min.js', budgetKb: '259'},
+    {name: 'three-live-kits.min.js', budgetKb: '263'},
     {name: 'three-live-procedural.min.js', budgetKb: '40'},
     {name: 'three-live-animation.min.js', budgetKb: '17'},
     {name: 'three-live-ai.min.js', budgetKb: '35'},
@@ -3117,7 +3117,8 @@ function reportSizes() {
     // Viewer Slim Tier 3: +0.35 KB gz for the 5 shared-registry host wrappers
     // (main had 0.13 KB headroom at 649.87 KB gz).
     {name: 'three-live-full.min.js', budgetKb: '651', noMangleBudgetKb: '654', noTerserBudgetKb: '673'},
-    {name: 'three-live-full-webgpu.min.js', budgetKb: '766', noMangleBudgetKb: '771', noTerserBudgetKb: '791'},
+    // +0.1 KB gz for honoring `extras.shadow.receive === false` on Web (main had 0.1 KB headroom).
+    {name: 'three-live-full-webgpu.min.js', budgetKb: '767', noMangleBudgetKb: '772', noTerserBudgetKb: '792'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '405'},
     {name: 'three-live-xr.min.js', budgetKb: '46', noTerserBudgetKb: '48'},
     {name: 'three-live-xr-sensors.min.js', budgetKb: '10'},

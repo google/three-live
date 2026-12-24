@@ -22,7 +22,10 @@
 use crate::glb::read_glb;
 use crate::glb_validate::validate_glb_bytes;
 use crate::gym::{GymObserveOptions, GymSession, GymStepOutput};
-use crate::reference::{compare_scene_to_reference, decode_reference_image, load_reference_bytes};
+use crate::reference::{
+    compare_scene_to_reference, compare_scene_to_reference_filtered, decode_reference_image,
+    load_reference_bytes,
+};
 use crate::render::{
     encode_gif_frames, encode_png_rgba, encode_png_rgba_compressed, node_matches_layers,
     render_scene_rgba, render_scene_rgba_filtered, render_viewport_rgba,
@@ -104,7 +107,7 @@ const AUTHORING_GUIDE_MARKDOWN: &str = r#"# Three-Live Authoring Guide for AI Co
 - **Target Parity**: The exact same Three.js script compiles on-device to native **Android (Google Filament & Jetpack XR SceneCore)**, **iOS & visionOS (Apple RealityKit & Quick Look `.usdz`)**, **headless CLI/MCP (`three-live-cli`)**, and **Web (`<three-live>` / `<xr-live>`)**.
 - **Allowed Three.js Primitives**:
   - Geometries: `BoxGeometry`, `SphereGeometry`, `CylinderGeometry`, `ConeGeometry`, `PlaneGeometry`, `TorusGeometry`, `TorusKnotGeometry`, `CapsuleGeometry`, `CircleGeometry`, `RingGeometry`, `IcosahedronGeometry`, `OctahedronGeometry`, `TetrahedronGeometry`, `DodecahedronGeometry`, `LatheGeometry`, `TubeGeometry`, `ExtrudeGeometry`, `ShapeGeometry`, `TextGeometry`, `BufferGeometry`.
-  - CAD, Curves, CSG & Domain Kits: `THREE.Shape`, `THREE.Path` (`add`, `splineThru`), `LineCurve`, `QuadraticBezierCurve`, `CubicBezierCurve`, `SplineCurve`, `EllipseCurve`, `ArcCurve`, `CurvePath`, `CatmullRomCurve3`, `THREE.CSG.union(a, b)`, `THREE.CSG.subtract(a, b)`, `THREE.CSG.intersect(a, b)`, plus 7 parametric domain kits: `THREE.Mechanical` (`SpurGearGeometry`, `BevelGearGeometry`, `InternalRingGearGeometry`, `RackGeometry`, `PulleyGeometry`, `BoltGeometry`, `NutGeometry`, `WasherGeometry`, `ShaftGeometry`, `ShaftCouplerGeometry`, `BearingGeometry`, `PillowBlockGeometry`, `HelicalSpringGeometry`, `FlangePlateGeometry`, `ProfileExtrusionGeometry`, `metricFastener("M8x25")`, `gearMeshDistance(g1, g2)`), `THREE.Architecture` (`WallGeometry`, `WallNetworkGeometry`, `buildWallNetwork`, `SlabGeometry`, `createCeilingGroup` (coves & stepped/beveled `tray` ceilings), `StaircaseGeometry`, `RoofGeometry`, `DoorGeometry`, `createDoorGroup`, `resolveDoorOrientation`, `WindowGeometry`, `createWindowGroup`, `createElevatorGroup`, `RailingGeometry`, `WallHandrailGeometry`, `createWallHandrailGroup`, `createRecessedCove`, `createRecessedLinearChannel`, `ColumnGeometry`, `ArchwayGeometry`, `codeStairSpec`), `THREE.Industrial` (`PipeRunGeometry`, `PipeFittingGeometry`, `ValveGeometry`, `CentrifugalPumpGeometry`, `PalletRackGeometry`, `ConveyorGeometry`, `IndustrialLadderGeometry`, `CatwalkPlatformGeometry`, `SafetyBarrierGeometry`, `StorageTankGeometry`, `nominalPipeSpec`), `THREE.Science` (`MoleculeGeometry`, `RibbonGeometry`, `CrystalLatticeGeometry`, `AtomicOrbitalGeometry`, `OpticalElementGeometry`, `SurfacePlotGeometry`, `ParametricSurfaceGeometry`, `VectorFieldGeometry`, `IsoSurfaceGeometry`, `StreamlineGeometry`, `Axes3DGeometry`, `DoubleHelixGeometry`, `DashedLineGeometry`, `AngleArcGeometry`, `sampleColormap`, `colormapTexture`, `applyVertexColormap`, `ribbonColorMap`, `elementSpec`), `THREE.Interior` (`CabinetGeometry`, `createCabinetGroup`, `CabinetRunGeometry`, `VanityGeometry`, `ShowerEnclosureGeometry`, `TubGeometry`, `ToiletGeometry`, `SinkGeometry`, `FaucetGeometry`, `FinishZoneGeometry`, `standardClearances`), `THREE.Landscape` (`TreeGeometry`, `createTree`, `PlantGeometry`, `createPlantPatch`, `TerrainGeometry`, `RetainingWallGeometry`, `PathGeometry`, `FenceGeometry`), and `THREE.Furniture` (`SofaGeometry`, `LoungeChairGeometry`, `BedGeometry`, `NightstandGeometry`, `TableGeometry`, `ChairGeometry`, `DeskGeometry`, `StoolGeometry`, `CredenzaGeometry`, `RugGeometry`, `LampGeometry`, `PlanterGeometry`, `createDiningSet`, `createPlanter`, `createLampGroup`, `createCredenzaGroup`, `createNightstandGroup`, `materials`, `createMaterial`, `FINISH_PRESETS`).
+  - CAD, Curves, CSG & Domain Kits: `THREE.Shape`, `THREE.Path` (`add`, `splineThru`), `LineCurve`, `QuadraticBezierCurve`, `CubicBezierCurve`, `SplineCurve`, `EllipseCurve`, `ArcCurve`, `CurvePath`, `CatmullRomCurve3`, `THREE.CSG.union(a, b)`, `THREE.CSG.subtract(a, b)`, `THREE.CSG.intersect(a, b)`, plus 7 parametric domain kits: `THREE.Mechanical` (`SpurGearGeometry`, `BevelGearGeometry`, `InternalRingGearGeometry`, `RackGeometry`, `PulleyGeometry`, `BoltGeometry`, `NutGeometry`, `WasherGeometry`, `ShaftGeometry`, `ShaftCouplerGeometry`, `BearingGeometry`, `PillowBlockGeometry`, `HelicalSpringGeometry`, `FlangePlateGeometry`, `ProfileExtrusionGeometry`, `metricFastener("M8x25")`, `gearMeshDistance(g1, g2)`), `THREE.Architecture` (`WallGeometry`, `WallNetworkGeometry`, `buildWallNetwork`, `SlabGeometry`, `createCeilingGroup` (coves & stepped/beveled `tray` ceilings), `StaircaseGeometry`, `RoofGeometry`, `DoorGeometry`, `createDoorGroup`, `resolveDoorOrientation`, `checkPocketCavity`, `WindowGeometry`, `createWindowGroup`, `createElevatorGroup`, `RailingGeometry`, `WallHandrailGeometry`, `createWallHandrailGroup`, `createRecessedCove`, `createRecessedLinearChannel`, `ColumnGeometry`, `ArchwayGeometry`, `codeStairSpec`), `THREE.Industrial` (`PipeRunGeometry`, `PipeFittingGeometry`, `ValveGeometry`, `CentrifugalPumpGeometry`, `PalletRackGeometry`, `ConveyorGeometry`, `IndustrialLadderGeometry`, `CatwalkPlatformGeometry`, `SafetyBarrierGeometry`, `StorageTankGeometry`, `nominalPipeSpec`), `THREE.Science` (`MoleculeGeometry`, `RibbonGeometry`, `CrystalLatticeGeometry`, `AtomicOrbitalGeometry`, `OpticalElementGeometry`, `SurfacePlotGeometry`, `ParametricSurfaceGeometry`, `VectorFieldGeometry`, `IsoSurfaceGeometry`, `StreamlineGeometry`, `Axes3DGeometry`, `DoubleHelixGeometry`, `DashedLineGeometry`, `AngleArcGeometry`, `sampleColormap`, `colormapTexture`, `applyVertexColormap`, `ribbonColorMap`, `elementSpec`), `THREE.Interior` (`CabinetGeometry`, `createCabinetGroup`, `CabinetRunGeometry`, `VanityGeometry`, `ShowerEnclosureGeometry`, `TubGeometry`, `ToiletGeometry`, `SinkGeometry`, `FaucetGeometry`, `FinishZoneGeometry`, `standardClearances`), `THREE.Landscape` (`TreeGeometry`, `createTree`, `PlantGeometry`, `createPlantPatch`, `TerrainGeometry`, `RetainingWallGeometry`, `PathGeometry`, `FenceGeometry`), and `THREE.Furniture` (`SofaGeometry`, `LoungeChairGeometry`, `BedGeometry`, `NightstandGeometry`, `TableGeometry`, `ChairGeometry`, `DeskGeometry`, `StoolGeometry`, `CredenzaGeometry`, `RugGeometry`, `LampGeometry`, `PlanterGeometry`, `createDiningSet`, `createPlanter`, `createLampGroup`, `createCredenzaGroup`, `createNightstandGroup`, `materials`, `createMaterial`, `FINISH_PRESETS`).
   - Materials: `MeshStandardMaterial`, `MeshPhysicalMaterial` (`map`, `normalMap`, `normalScale`, `roughnessMap`, `metalnessMap`, `emissiveMap`, `aoMap`, `aoMapIntensity`, `bumpMap`, `bumpScale`, `clearcoat`, `transmission`, `ior`, `thickness`, `sheen`, `iridescence`, `anisotropy`), `MeshStandardNodeMaterial` / `MeshPhysicalNodeMaterial` with loop-free `THREE.TSL` (`colorNode`, `opacityNode`, `emissiveNode`, `roughnessNode`, `metalnessNode`, `normalScaleNode`, `bumpNode`, `positionNode`, `TSL.uv`, `TSL.time`, `TSL.positionLocal`, `TSL.positionWorld`, `TSL.normalLocal`, `TSL.normalWorld`, `TSL.viewDirection`, `TSL.fresnel`, `TSL.simplexNoise2D`, `TSL.simplexNoise3D`, `TSL.voronoi2D`, `TSL.checker`, `TSL.triplanar`, `TSL.hueShift`, `TSL.bumpFromHeight`, `TSL.remap`, `TSL.uniform(val, name)`; max 128 nodes, max 16 uniforms, no `TSL.Loop`), `MeshBasicMaterial`, `MeshLambertMaterial`, `MeshPhongMaterial`, `SpriteMaterial`.
   - Scene, Helpers & Instancing: `Group`, `Object3D`, `Mesh`, `InstancedMesh`, `Sprite`, `GridHelper`, `AxesHelper`, `ArrowHelper`, `BoxHelper`, `Box3Helper`, `LOD`, `Box3`, `Sphere`, `ImprovedNoise`, `SimplexNoise`, `MathUtils.seededRandom`, `DirectionalLight`, `PointLight`, `SpotLight`, `AmbientLight`, `HemisphereLight`, `DataTexture`, `CanvasTexture` (`document.createElement("canvas").getContext("2d")`), and seamless PBR presets `ProceduralTexture.wood|marble|brick|concrete|brushedMetal|rust|leather|fabric|carbonFiber|checkerboard|grid|clapboard|shiplap|stucco|shingle|subwayTile|stackedTile|herringbone|hexTile|terrazzo|bark|asphalt|soil|turf({ color, color2, scale, seed, roughness, normalStrength, aoStrength, size, repeat })` (spread into `MeshStandardMaterial`, with packed `orm.R` cavity AO → `aoMap` on 17 relief/outdoor presets, or declaratively `mesh.userData.xr = { material: "wood" }`).
 - **Spatial Traits (`mesh.userData.xr`)**:
@@ -468,7 +471,7 @@ pub fn handle_mcp_request(req: &Value) -> Option<Value> {
                             },
                             {
                                 "name": "view",
-                                "description": "How the reference was captured: camera (perspective photo, default), front, right, or top (orthographic blueprint / elevation).",
+                                "description": "How the reference was captured: camera (perspective photo, default), front, back, right, left, or top (orthographic blueprint / elevation).",
                                 "required": false
                             }
                         ]
@@ -524,7 +527,7 @@ pub fn handle_mcp_request(req: &Value) -> Option<Value> {
                 }
                 let notes = args.get("description").and_then(Value::as_str).unwrap_or("");
                 let view = match args.get("view").and_then(Value::as_str).unwrap_or("camera") {
-                    v @ ("front" | "right" | "top" | "camera") => v,
+                    v @ ("front" | "back" | "right" | "left" | "top" | "camera") => v,
                     _ => "camera",
                 };
                 let reference_arg = if reference.len() > 512 {
@@ -609,8 +612,27 @@ fn mcp_tool_definitions() -> Value {
 }
 
 fn mcp_tool_definitions_base() -> Value {
-    json!([
-        {
+    let section_box_schema = json!({
+        "type": "object",
+        "description": "Optional 6-plane world-space clip box `{ min: [x, y, z], max: [x, y, z] }` in meters (retains geometry with `min[i] <= pos[i] <= max[i]`; intersects with any `clip*`/`clipMin*` planes).",
+        "properties": {
+            "min": {
+                "type": "array",
+                "items": {"type": "number"},
+                "minItems": 3,
+                "maxItems": 3
+            },
+            "max": {
+                "type": "array",
+                "items": {"type": "number"},
+                "minItems": 3,
+                "maxItems": 3
+            }
+        },
+        "required": ["min", "max"],
+        "additionalProperties": false
+    });
+    let validate_tool = json!({
             "name": "three_live_validate",
             "description": "Validate a Three.js script (.js), HTML document (<three-live>/<xr-live>), or .glb binary and run the 3D spatial, camera frustum, grounding, AABB collision, lighting, and 3D/XR accessibility linter (TL100-TL606).",
             "inputSchema": {
@@ -654,8 +676,8 @@ fn mcp_tool_definitions_base() -> Value {
                 "idempotentHint": true,
                 "openWorldHint": false
             }
-        },
-        {
+    });
+    let render_tool = json!({
             "name": "three_live_render",
             "description": "Render a Three.js script, HTML document, or .glb headlessly (zero GPU required) into a 4-up orthographic/camera contact sheet PNG (CAMERA, FRONT +Z, TOP +Y FRUSTUM, ISO 45 deg), single viewport PNG, or temporal filmstrip / 360-degree turntable GIF. Returns the base64 image directly to vision-capable agents along with spatial diagnostics. Pass `reference` (a photo, product shot, mockup, sketch, or blueprint as a PNG/JPEG path or data URI) to get a REFERENCE | RENDER | OVERLAY | SILHOUETTE DIFF comparison sheet rendered at the reference's aspect ratio, plus silhouette IoU, aspect-ratio error, and guidance for matching its proportions.",
             "inputSchema": {
@@ -671,9 +693,9 @@ fn mcp_tool_definitions_base() -> Value {
                     },
                     "view": {
                         "type": "string",
-                        "enum": ["quad", "camera", "front", "top", "right", "iso"],
+                        "enum": ["quad", "camera", "front", "back", "top", "right", "left", "iso"],
                         "default": "quad",
-                        "description": "Viewport mode: `quad` (default 4-up contact sheet) or single view (`camera`, `front`, `top`, `right`, `iso`). With `reference`, defaults to `camera` (use `front` / `right` / `top` for orthographic blueprints)."
+                        "description": "Viewport mode: `quad` (default 4-up contact sheet) or single view (`camera`, `front`, `back`, `top`, `right`, `left`, `iso`). With `reference`, defaults to `camera` (use `front` / `back` / `right` / `left` / `top` for orthographic blueprints)."
                     },
                     "reference": {
                         "type": "string",
@@ -727,16 +749,29 @@ fn mcp_tool_definitions_base() -> Value {
                     },
                     "clipX": {
                         "type": "number",
-                        "description": "Optional world-space X section plane in meters (clips geometry with X > clipX)."
+                        "description": "Optional world-space max X section plane in meters (clips geometry with X > clipX)."
+                    },
+                    "clipMinX": {
+                        "type": "number",
+                        "description": "Optional world-space min X section plane in meters (clips geometry with X < clipMinX)."
                     },
                     "clipY": {
                         "type": "number",
-                        "description": "Optional world-space Y section plane in meters (e.g. `view: \"top\", clipY: 1.2` for a floor-plan cut)."
+                        "description": "Optional world-space max Y section plane in meters (e.g. `view: \"top\", clipY: 1.2` for a floor-plan cut)."
+                    },
+                    "clipMinY": {
+                        "type": "number",
+                        "description": "Optional world-space min Y section plane in meters (clips geometry with Y < clipMinY)."
                     },
                     "clipZ": {
                         "type": "number",
-                        "description": "Optional world-space Z section plane in meters (clips geometry with Z > clipZ)."
+                        "description": "Optional world-space max Z section plane in meters (clips geometry with Z > clipZ)."
                     },
+                    "clipMinZ": {
+                        "type": "number",
+                        "description": "Optional world-space min Z section plane in meters (clips geometry with Z < clipMinZ)."
+                    },
+                    "sectionBox": section_box_schema,
                     "layers": {
                         "description": "Optional named groups/layers to render (array of strings or comma-separated string, e.g. `[\"Floor 1\", \"Kitchen\"]`).",
                         "oneOf": [
@@ -752,7 +787,10 @@ fn mcp_tool_definitions_base() -> Value {
                 "idempotentHint": true,
                 "openWorldHint": false
             }
-        },
+    });
+    json!([
+        validate_tool,
+        render_tool,
         {
             "name": "three_live_convert",
             "description": "Compile a Three.js script, HTML document, or .glb into a binary glTF 2.0 (.glb) or Apple 64-byte-aligned Universal Scene Description (.usdz) asset for Android (Filament / Jetpack XR SceneCore), iOS/visionOS (RealityKit / Quick Look), and Web.",
@@ -912,7 +950,7 @@ fn mcp_tool_definitions_base() -> Value {
                     },
                     "view": {
                         "type": "string",
-                        "enum": ["camera", "front", "top", "right", "iso"],
+                        "enum": ["camera", "front", "back", "top", "right", "left", "iso"],
                         "default": "camera",
                         "description": "Viewport for `includeFrame`."
                     },
@@ -976,7 +1014,7 @@ fn mcp_tool_definitions_base() -> Value {
                     "includeFrame": { "type": "boolean", "default": false, "description": "Also return a rendered PNG of the new state." },
                     "view": {
                         "type": "string",
-                        "enum": ["camera", "front", "top", "right", "iso"],
+                        "enum": ["camera", "front", "back", "top", "right", "left", "iso"],
                         "default": "camera"
                     },
                     "width": { "type": "integer", "minimum": 64, "maximum": 1024 },
@@ -1925,14 +1963,83 @@ fn parse_render_view_mode(view_str: Option<&str>) -> RenderViewMode {
     match view_str.unwrap_or("quad").to_ascii_lowercase().as_str() {
         "camera" => RenderViewMode::Camera,
         "front" => RenderViewMode::Front,
+        "back" => RenderViewMode::Back,
         "top" => RenderViewMode::Top,
         "right" => RenderViewMode::Right,
+        "left" => RenderViewMode::Left,
         "iso" => RenderViewMode::Iso,
         _ => RenderViewMode::Quad,
     }
 }
 
+fn parse_render_slice_filter(args: &Value) -> Result<RenderSliceFilter, String> {
+    let read_opt_f32 = |key: &str| -> Result<Option<f32>, String> {
+        match args.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v
+                .as_f64()
+                .filter(|n| n.is_finite() && (*n as f32).is_finite())
+                .map(|n| Some(n as f32))
+                .ok_or_else(|| format!("`{key}` must be a finite number")),
+        }
+    };
+    let mut filter = RenderSliceFilter {
+        clip_min_x: read_opt_f32("clipMinX")?,
+        clip_x: read_opt_f32("clipX")?,
+        clip_min_y: read_opt_f32("clipMinY")?,
+        clip_y: read_opt_f32("clipY")?,
+        clip_min_z: read_opt_f32("clipMinZ")?,
+        clip_z: read_opt_f32("clipZ")?,
+        layers: match args.get("layers") {
+            Some(Value::String(s)) => {
+                s.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()
+            }
+            Some(Value::Array(arr)) => arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty())
+                .collect(),
+            _ => Vec::new(),
+        },
+    };
+    if let Some(sb) = args.get("sectionBox").filter(|v| !v.is_null()) {
+        let obj = sb.as_object().ok_or_else(|| {
+            "`sectionBox` must be an object `{ min: [x,y,z], max: [x,y,z] }`".to_string()
+        })?;
+        for k in obj.keys() {
+            if k != "min" && k != "max" {
+                return Err(format!("`sectionBox` contains unexpected property `{k}` (expected only `min` and `max`)"));
+            }
+        }
+        let read_vec3 = |field: &str| -> Result<[f32; 3], String> {
+            let arr =
+                obj.get(field).and_then(Value::as_array).filter(|a| a.len() == 3).ok_or_else(
+                    || format!("`sectionBox.{field}` must be an array of 3 finite numbers"),
+                )?;
+            let mut out = [0.0f32; 3];
+            for (i, item) in arr.iter().enumerate() {
+                let n = item
+                    .as_f64()
+                    .filter(|v| v.is_finite() && (*v as f32).is_finite())
+                    .ok_or_else(|| format!("`sectionBox.{field}[{i}]` must be a finite number"))?;
+                out[i] = n as f32;
+            }
+            Ok(out)
+        };
+        let min = read_vec3("min")?;
+        let max = read_vec3("max")?;
+        filter.intersect_box(min, max)?;
+    }
+    filter.validate()?;
+    Ok(filter)
+}
+
 fn call_tool_render(args: &Value) -> Value {
+    let slice_filter = match parse_render_slice_filter(args) {
+        Ok(f) => f,
+        Err(e) => return tool_error_result(e),
+    };
     let src = match load_source_from_args(args, "inline.js") {
         Ok(s) => s,
         Err(e) => return tool_error_result(e),
@@ -1953,7 +2060,6 @@ fn call_tool_render(args: &Value) -> Value {
             serde_json::to_string_pretty(&validation).unwrap_or_else(|_| "{}".to_string());
         return tool_error_result(format!("Scene failed to compile for rendering:\n{}", diag_json));
     };
-
     if let Some(reference_spec) = args.get("reference").filter(|v| !v.is_null()) {
         return call_tool_render_reference(
             &scene,
@@ -1961,6 +2067,7 @@ fn call_tool_render(args: &Value) -> Value {
             asset_report.as_ref(),
             reference_spec,
             args,
+            &slice_filter,
         );
     }
 
@@ -1984,23 +2091,6 @@ fn call_tool_render(args: &Value) -> Value {
     let duration = args.get("duration").and_then(Value::as_f64).unwrap_or(2.0).clamp(0.1, 60.0);
     let trigger_select = args.get("triggerSelect").and_then(Value::as_str).map(str::to_string);
     let out_path_opt = args.get("outputPath").and_then(Value::as_str).map(str::to_string);
-    let slice_filter = RenderSliceFilter {
-        clip_x: args.get("clipX").and_then(Value::as_f64).map(|v| v as f32),
-        clip_y: args.get("clipY").and_then(Value::as_f64).map(|v| v as f32),
-        clip_z: args.get("clipZ").and_then(Value::as_f64).map(|v| v as f32),
-        layers: match args.get("layers") {
-            Some(Value::String(s)) => {
-                s.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()
-            }
-            Some(Value::Array(arr)) => arr
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|p| p.trim().to_string())
-                .filter(|p| !p.is_empty())
-                .collect(),
-            _ => Vec::new(),
-        },
-    };
 
     let is_gif = out_path_opt
         .as_deref()
@@ -2186,6 +2276,7 @@ fn call_tool_render_reference(
     asset_report: Option<&crate::asset_resolver::AssetResolveReport>,
     reference_spec: &Value,
     args: &Value,
+    slice_filter: &RenderSliceFilter,
 ) -> Value {
     let Some(spec) = reference_spec.as_str() else {
         return tool_error_result(
@@ -2221,7 +2312,7 @@ fn call_tool_render_reference(
         args.get("height").and_then(Value::as_u64).map(|v| v.min(4096) as u32).unwrap_or(512);
     let grid = args.get("grid").and_then(Value::as_bool).unwrap_or(false);
     let annotations = args.get("annotations").and_then(Value::as_bool).unwrap_or(false);
-    let cmp = compare_scene_to_reference(
+    let cmp = compare_scene_to_reference_filtered(
         scene,
         &reference,
         reference_size,
@@ -2229,6 +2320,7 @@ fn call_tool_render_reference(
         panel_h,
         grid,
         annotations,
+        slice_filter,
     );
     let png = match encode_png_rgba_compressed(cmp.width, cmp.height, &cmp.rgba) {
         Ok(b) => b,
@@ -3666,5 +3758,56 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn test_mcp_render_back_left_and_section_box_validation() {
+        let code = r#"
+            const b = new THREE.Mesh(
+                new THREE.BoxGeometry(2, 2, 2),
+                new THREE.MeshStandardMaterial({ color: 0x38bdf8 })
+            );
+            b.position.set(0, 1, 0);
+            scene.add(b);
+        "#;
+        for view in ["back", "left"] {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 91,
+                "method": "tools/call",
+                "params": {
+                    "name": "three_live_render",
+                    "arguments": {
+                        "code": code,
+                        "view": view,
+                        "width": 64,
+                        "height": 64,
+                        "sectionBox": { "min": [-0.5, 0.0, -0.5], "max": [0.5, 1.5, 0.5] }
+                    }
+                }
+            });
+            let resp = handle_mcp_request(&req).unwrap();
+            assert_eq!(resp["result"]["isError"], false, "view={view} should succeed: {resp}");
+        }
+        for bad_args in [
+            json!({ "code": code, "sectionBox": { "min": [1, 0, 0], "max": [1, 2, 2] } }),
+            json!({ "code": code, "sectionBox": { "min": [2, 0, 0], "max": [1, 2, 2] } }),
+            json!({ "code": code, "sectionBox": { "min": [0, 0], "max": [1, 2, 2] } }),
+            json!({ "code": code, "clipMinX": 2.0, "clipX": 1.0 }),
+            json!({ "code": code, "clipMinX": "nope" }),
+            json!({ "code": code, "sectionBox": [0, 0, 0, 1, 1, 1] }),
+            json!({ "code": code, "sectionBox": { "min": [0, 0, 0], "max": [1, 1, 1], "maxX": 5 } }),
+            json!({ "code": code, "clipMinX": 1.0e308 }),
+            json!({ "code": code, "clipMinX": 2.0, "sectionBox": { "min": [-1, -1, -1], "max": [1, 1, 1] } }),
+        ] {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 92,
+                "method": "tools/call",
+                "params": { "name": "three_live_render", "arguments": bad_args }
+            });
+            let resp = handle_mcp_request(&req).unwrap();
+            assert_eq!(resp["result"]["isError"], true, "expected error for {bad_args}: {resp}");
+        }
     }
 }

@@ -21,7 +21,8 @@
 //! proportions in a few turns.
 
 use crate::render::{
-    decode_base64_str, draw_label_badge, render_viewport_rgba_with_mask, RenderViewMode,
+    decode_base64_str, draw_label_badge, render_viewport_rgba_with_mask_filtered,
+    RenderSliceFilter, RenderViewMode,
 };
 use crate::scene::SceneGraph;
 use serde::Serialize;
@@ -492,11 +493,37 @@ pub fn compare_scene_to_reference(
     show_grid: bool,
     show_annotations: bool,
 ) -> ReferenceComparison {
+    compare_scene_to_reference_filtered(
+        scene,
+        reference,
+        reference_size,
+        view,
+        panel_height,
+        show_grid,
+        show_annotations,
+        &RenderSliceFilter::default(),
+    )
+}
+
+/// Like [`compare_scene_to_reference`], applying an explicit [`RenderSliceFilter`].
+#[allow(clippy::too_many_arguments)]
+pub fn compare_scene_to_reference_filtered(
+    scene: &SceneGraph,
+    reference: &ReferenceImage,
+    reference_size: [u32; 2],
+    view: RenderViewMode,
+    panel_height: u32,
+    show_grid: bool,
+    show_annotations: bool,
+    filter: &RenderSliceFilter,
+) -> ReferenceComparison {
     let view = if view == RenderViewMode::Quad { RenderViewMode::Camera } else { view };
     let view_name = match view {
         RenderViewMode::Front => "front",
+        RenderViewMode::Back => "back",
         RenderViewMode::Top => "top",
         RenderViewMode::Right => "right",
+        RenderViewMode::Left => "left",
         RenderViewMode::Iso => "iso",
         _ => "camera",
     };
@@ -514,8 +541,16 @@ pub fn compare_scene_to_reference(
     let pw = pw_for(ph);
     let (pwu, phu) = (pw as usize, ph as usize);
 
-    let (render_rgba, render_mask) =
-        render_viewport_rgba_with_mask(scene, pw, ph, view, show_grid, show_annotations, None);
+    let (render_rgba, render_mask) = render_viewport_rgba_with_mask_filtered(
+        scene,
+        pw,
+        ph,
+        view,
+        show_grid,
+        show_annotations,
+        None,
+        filter,
+    );
     let ref_panel = fit_reference_into_panel(reference, pw, ph);
     // Flatten any reference transparency onto the studio background color for display.
     let mut ref_disp = ref_panel.clone();
@@ -637,7 +672,7 @@ pub fn compare_scene_to_reference(
     }
     if view == RenderViewMode::Camera && seg.uniform && !line_art {
         guidance.push(
-            "For orthographic blueprints or elevation drawings, use view: front, right, or top \
+            "For orthographic blueprints or elevation drawings, use view: front, back, right, left, or top \
              for a distortion-free comparison."
                 .to_string(),
         );

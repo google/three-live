@@ -4251,7 +4251,7 @@
     {
       "id": "runtime:cli-flags",
       "category": "runtime",
-      "name": "CLI flags (--clip-x/y/z, --layers, render/validate/sim)",
+      "name": "CLI flags (--clip-x/y/z, --clip-min-x/y/z, --section-box, --layers, render/validate/sim)",
       "platforms": {
         "web": {
           "status": "supported",
