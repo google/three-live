@@ -41,6 +41,7 @@ import java.io.File
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Calendar
@@ -56,6 +57,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.Deflater
+import java.util.zip.Inflater
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.acos
@@ -131,6 +133,7 @@ object AppHostFunctions {
     val name: String,
     val description: String,
     val aliases: List<String>,
+    val featured: Boolean = true,
   )
 
   private val defaultDemoScenes =
@@ -139,7 +142,7 @@ object AppHostFunctions {
       DemoScene("spheres", "living_room.js", "thumb-spheres.jpg", "Interior · Light", "Living Room", "Minimalist sunlit living room with walnut sofa, coffee table, and fluted ceramic & brass lamp", listOf("living_room", "living-room")),
       DemoScene("cad", "cad_gears.js", "thumb-cad.jpg", "CAD · CSG", "CAD Gears", "CNC-machined planetary gearbox with CSG billet carrier, 16-tooth involute gears, and instanced bolts", listOf("cad_gears", "cad-gears")),
       DemoScene("tsl", "holo_tsl.js", "thumb-tsl.jpg", "Shaders · TSL", "Holo TSL", "Loop-free TSL node materials with procedural Voronoi alloy core and animated Fresnel energy shield", listOf("holo_tsl", "holo-tsl")),
-      DemoScene("instanced", "instanced_lattice.js", "thumb-instanced.jpg", "GPU Instancing", "Instanced Lattice", "125-instance hardware GPU crystal lattice around a glowing core", listOf("instanced_lattice", "instanced-lattice")),
+      DemoScene("instanced", "instanced_lattice.js", "thumb-instanced.jpg", "GPU Instancing", "Instanced Lattice", "125-instance hardware GPU crystal lattice around a glowing core", listOf("instanced_lattice", "instanced-lattice"), featured = false),
       DemoScene("pagoda", "pagoda.js", "thumb-pagoda.jpg", "Architecture", "Pagoda", "Traditional five-story timber Japanese pagoda (3.2m tall) with upturned eaves and bronze sorin spire", emptyList()),
     )
 
@@ -226,6 +229,59 @@ object AppHostFunctions {
     val latch = CountDownLatch(1)
     @Volatile var receipt: Map<String, String> = emptyMap()
   }
+
+  private data class QueuedCreateEntry(
+    val id: String,
+    val name: String,
+    val uri: String,
+    val picked: PickedFile,
+    val isPdf: Boolean = false,
+    var isEntry: Boolean = false,
+  )
+
+  private data class SceneSnapshot(
+    val hasModel: Boolean,
+    val modelUrl: String,
+    val inlineCode: String,
+    val entryFile: String,
+    val modelFile: String,
+    val modelBytesLabel: String,
+    val title: String,
+    val subtitle: String,
+    val activeDemoId: String,
+    val canShareLink: Boolean,
+    val compileMsLabel: String,
+    val loadedDemoId: String,
+    val loadedDemoSource: String,
+    val localOverride: Boolean,
+    val savedLocalVersions: List<LocalVersion>,
+    val savedLocalNextVersion: Int,
+    val savedLocalPatchUndoDepth: Int,
+    val savedActiveLocalBaseCode: String?,
+    val savedActiveLocalPatchJsons: List<String>,
+    val savedQueuedReplayPatches: List<JSONObject>,
+    val savedActiveBridgePendingPatches: List<String>,
+    val stateStrings: Map<String, String>,
+  )
+
+  private data class PendingCompile(
+    val kind: String,
+    val prev: SceneSnapshot,
+    val name: String,
+    val pushHistory: Boolean,
+    val nextCode: String = "",
+    val timeoutTask: Runnable? = null,
+  )
+
+  private val createLock = Any()
+  private val createOpenEntries = mutableListOf<QueuedCreateEntry>()
+  private val createMediaEntries = mutableListOf<QueuedCreateEntry>()
+  private val createEntrySeq = AtomicInteger(1)
+  private val scriptCompileStartedAt = AtomicLong(0L)
+  private val pendingCompile = AtomicReference<PendingCompile?>(null)
+  @Volatile private var pendingDirectImageName: String = ""
+  @Volatile private var pendingDirectImageBytes: ByteArray? = null
+  @Volatile private var pendingDirectImageMime: String = "image/png"
 
   private val io = Executors.newCachedThreadPool()
   private val mainHandler = Handler(Looper.getMainLooper())
@@ -329,8 +385,9 @@ object AppHostFunctions {
         val demos = loadDemoManifest()
         runCatching { bridgeLatch.await(600, TimeUnit.MILLISECONDS) }
         postState(store) {
-          it.setState("demoScenes", serializeDemos(demos))
+          it.setState("demoScenes", serializeDemos(demos.filter { d -> d.featured }))
           it.setState("appReady", "true")
+          syncCreateMediaCapability(it)
         }
       }
       null
@@ -437,6 +494,7 @@ object AppHostFunctions {
         .apply()
       postState(store) {
         val wasAutoFrame = readStr(it, "backendModalContext", "") == "auto-frame"
+        val wasCreateMedia = readStr(it, "backendModalContext", "") == "create-media"
         val directReady = isDirectReady(it)
         it.setState("directProvider", provider)
         it.setState("backendMode", "direct")
@@ -453,8 +511,8 @@ object AppHostFunctions {
             it.setState("frameAutoError", "")
           }
           syncPhotoStageLayout(it, readInt(it, "photoWidth", 0), readInt(it, "photoHeight", 0))
-        } else if (wasAutoFrame && directReady) {
-          it.setState("frameAutoError", "")
+        } else if ((wasAutoFrame || wasCreateMedia) && directReady) {
+          if (wasAutoFrame) it.setState("frameAutoError", "")
           it.setState("backendModalOpen", "false")
         }
         showToast(
@@ -525,6 +583,8 @@ object AppHostFunctions {
 
     HostFunctionRegistry.register("studio.clearPendingImage") { call ->
       val store = call.stateStore ?: return@register null
+      pendingDirectImageName = ""
+      pendingDirectImageBytes = null
       postState(store) { it.setState("directPendingImage", "") }
       null
     }
@@ -534,13 +594,13 @@ object AppHostFunctions {
       val mode = call.args["mode"] ?: "all"
       val mimes =
         when (mode) {
-          "model" -> listOf("model/gltf-binary", "model/gltf+json", "application/octet-stream")
+          "model" -> listOf("model/gltf-binary", "model/gltf+json", "text/javascript", "application/javascript", "application/octet-stream", "image/*")
           "source" -> listOf("text/javascript", "application/javascript", "text/plain")
           "reference" -> listOf("application/pdf", "image/*")
           else -> listOf("*/*")
         }
       mainHandler.post {
-        DeviceHardware.showFilePicker(FilePickerOptions(mimes, multiple = mode != "model")) { files
+        DeviceHardware.showFilePicker(FilePickerOptions(mimes, multiple = true)) { files
           ->
           if (files == null) {
             showToast(store, "File picker unavailable")
@@ -696,6 +756,14 @@ object AppHostFunctions {
           s.setState("hasSolar", "false")
         }
         s.setState("isLoadingModel", "false")
+        val started = scriptCompileStartedAt.getAndSet(0L)
+        val elapsedLabel =
+          if (started > 0L && (readStr(s, "inlineCode", "").isNotEmpty() || pendingCompile.get()?.kind != "url")) {
+            val ms = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+            if (ms >= 1000L) String.format(Locale.US, "%.1f s", ms / 1000.0) else "$ms ms"
+          } else ""
+        if (elapsedLabel.isNotEmpty()) s.setState("compileMsLabel", elapsedLabel)
+        completePendingCompileOnMain(s, elapsedLabel)
       }
       val toReplay = synchronized(queuedReplayPatches) {
         if (queuedReplayPatches.isEmpty()) emptyList()
@@ -1795,6 +1863,8 @@ object AppHostFunctions {
       lastViewerMood = ""
       loadedDemoId = ""
       loadedDemoSource = ""
+      clearPendingCompile()
+      scriptCompileStartedAt.set(0L)
       applySelection(store, JSONArray())
       postState(store) { s ->
         resetViewState(s)
@@ -1803,6 +1873,10 @@ object AppHostFunctions {
         s.setState("isLoadingModel", "false")
         s.setState("modelUrl", "")
         s.setState("inlineCode", "")
+        s.setState("compileMsLabel", "")
+        s.setState("scriptModalOpen", "false")
+        s.setState("scriptModalError", "")
+        s.setState("scriptModalDiskChanged", "false")
         s.setState("activeDemoId", "")
         s.setState("title", "Three-Live Studio")
         s.setState("subtitle", "")
@@ -1863,6 +1937,10 @@ object AppHostFunctions {
       val format = (call.args["format"] ?: "glb").trim().lowercase(Locale.US)
       if (!readBool(store, "hasModel", false)) {
         showToast(store, "Open a model before exporting")
+        return@register null
+      }
+      if (format == "js") {
+        io.execute { exportCurrentScript(store, readStr(store, "entryFile", "")) }
         return@register null
       }
       if (isBridgeProjectActive(store)) {
@@ -2299,6 +2377,284 @@ object AppHostFunctions {
           syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
         }
       }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.openCreateDialog") { call ->
+      val store = call.stateStore ?: return@register null
+      val intent = if (call.args["intent"] == "replace") "replace" else "create"
+      val rawTab = call.args["tab"] ?: "open"
+      val tab = if (rawTab == "paste" || rawTab == "media") rawTab else "open"
+      synchronized(createLock) {
+        createOpenEntries.clear()
+        createMediaEntries.clear()
+      }
+      postState(store) { s ->
+        s.setState("createModalIntent", intent)
+        s.setState("createTab", tab)
+        s.setState("createQueuedFiles", "[]")
+        s.setState("createOpenNotice", "")
+        s.setState("createUrl", "")
+        s.setState("createUrlBusy", "false")
+        s.setState("createError", "")
+        s.setState("createPasteBusy", "false")
+        s.setState("createMediaFiles", "[]")
+        s.setState("createMediaPrompt", "")
+        s.setState("createMediaBusy", "false")
+        s.setState("historyOpen", "false")
+        s.setState("layersOpen", "false")
+        s.setState("sunOpen", "false")
+        s.setState("createModalOpen", "true")
+        syncCreateMediaCapability(s)
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.closeCreateDialog") { call ->
+      val store = call.stateStore ?: return@register null
+      closeCreateDialog(store)
+      null
+    }
+
+    HostFunctionRegistry.register("studio.pickCreateFiles") { call ->
+      val store = call.stateStore ?: return@register null
+      val kind = call.args["kind"] ?: "open"
+      val mimes =
+        if (kind == "media") listOf("image/*", "application/pdf")
+        else listOf("model/gltf-binary", "model/gltf+json", "text/javascript", "application/javascript", "application/octet-stream", "image/*", "*/*")
+      mainHandler.post {
+        DeviceHardware.showFilePicker(FilePickerOptions(mimes, multiple = true)) { files ->
+          if (files == null) {
+            showToast(store, "File picker unavailable")
+            return@showFilePicker
+          }
+          if (files.isEmpty()) return@showFilePicker
+          postState(store) { it.setState("createError", "") }
+          if (kind == "media") {
+            queueCreateMediaFiles(store, files)
+          } else {
+            io.execute { handleCreateOpenPicked(store, files) }
+          }
+        }
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.removeCreateFile") { call ->
+      val store = call.stateStore ?: return@register null
+      val kind = call.args["kind"] ?: "open"
+      val id = call.args["id"] ?: return@register null
+      synchronized(createLock) {
+        if (kind == "media") createMediaEntries.removeAll { it.id == id }
+        else createOpenEntries.removeAll { it.id == id }
+      }
+      if (kind == "media") syncCreateMediaUi(store) else syncCreateOpenUi(store)
+      null
+    }
+
+    HostFunctionRegistry.register("studio.submitCreateFiles") { call ->
+      val store = call.stateStore ?: return@register null
+      val snapshot = synchronized(createLock) { createOpenEntries.toList() }
+      if (snapshot.isEmpty()) return@register null
+      val hasEntry = snapshot.any {
+        val l = it.name.lowercase(Locale.US)
+        l.endsWith(".glb") || l.endsWith(".gltf") || l.endsWith(".js") || l.endsWith(".mjs")
+      }
+      if (!hasEntry) {
+        postState(store) { it.setState("createError", "Add a .glb, .gltf, or .js file as the scene entry.") }
+        return@register null
+      }
+      val entryName = snapshot.firstOrNull { it.isEntry }?.name ?: ""
+      io.execute {
+        val picked = snapshot.map { it.picked }
+        val ok = handlePickedFiles(store, picked, entryName = entryName, forceLocal = !isCreateOpenUsingBridge(store))
+        if (ok) {
+          synchronized(createLock) { createOpenEntries.clear() }
+          postState(store) { s ->
+            s.setState("createQueuedFiles", "[]")
+            s.setState("createOpenNotice", "")
+            s.setState("createModalOpen", "false")
+          }
+        }
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.openFromUrl") { call ->
+      val store = call.stateStore ?: return@register null
+      val raw = (call.args["url"] ?: readStr(store, "createUrl", "")).trim()
+      if (raw.isEmpty()) {
+        postState(store) { it.setState("createError", "Enter a .glb, .gltf, or .js URL") }
+        return@register null
+      }
+      postState(store) { s ->
+        s.setState("createUrl", raw)
+        s.setState("createUrlBusy", "true")
+        s.setState("createError", "")
+      }
+      io.execute { openSceneFromUrl(store, raw) }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.loadStarterScript") { call ->
+      val store = call.stateStore ?: return@register null
+      io.execute {
+        val list = synchronized(demoCatalog) { demoCatalog.toList() }.ifEmpty { loadDemoManifest() }
+        val preset = list.firstOrNull { it.id == "espresso" } ?: list.firstOrNull { it.featured } ?: list.firstOrNull()
+        if (preset == null) {
+          postState(store) { it.setState("createError", "No example scenes are available") }
+          return@execute
+        }
+        val code = readDemoSource(preset)
+        if (code == null) {
+          postState(store) { it.setState("createError", "Could not load ${preset.file}") }
+          return@execute
+        }
+        postState(store) { s ->
+          s.setState("createPasteFilename", preset.file)
+          s.setState("createPasteCode", code)
+          s.setState("createError", "")
+        }
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.compilePastedScript") { call ->
+      val store = call.stateStore ?: return@register null
+      val code = call.args["code"]?.takeIf { it.isNotEmpty() } ?: readStr(store, "createPasteCode", "")
+      if (code.isBlank()) {
+        postState(store) { it.setState("createError", "Paste a Three.js script first") }
+        return@register null
+      }
+      val rawName = (call.args["filename"] ?: readStr(store, "createPasteFilename", "scene.js")).trim().ifEmpty { "scene.js" }
+      val filename = if (rawName.lowercase(Locale.US).endsWith(".js") || rawName.lowercase(Locale.US).endsWith(".mjs")) rawName else "$rawName.js"
+      postState(store) { s ->
+        s.setState("createPasteFilename", filename)
+        s.setState("createPasteCode", code)
+        s.setState("createPasteBusy", "true")
+        s.setState("createError", "")
+      }
+      io.execute { compilePastedScript(store, filename, code) }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.openCreateAiSettings") { call ->
+      val store = call.stateStore ?: return@register null
+      val mode = call.args["mode"] ?: ""
+      postState(store) { s ->
+        s.setState("photoSettingsOpen", "false")
+        s.setState("bridgeSetupOpen", if (mode == "bridge") "true" else "false")
+        s.setState("backendModalTab", if (mode == "bridge") "bridge" else "")
+        s.setState("backendModalContext", "create-media")
+        s.setState(
+          "backendModalNotice",
+          "Connect a local Bridge + AI runner (with MCP tools) for multi-image and PDF builds, or configure a Direct API key for a 1-image draft.",
+        )
+        s.setState("backendModalOpen", "true")
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.submitCreateFromMedia") { call ->
+      val store = call.stateStore ?: return@register null
+      val prompt = (call.args["prompt"] ?: readStr(store, "createMediaPrompt", "")).trim()
+      io.execute { submitCreateFromMedia(store, prompt) }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.openScriptModal") { call ->
+      val store = call.stateStore ?: return@register null
+      val requested = (call.args["path"] ?: readStr(store, "entryFile", "")).trim()
+      val bridgeActive = isBridgeProjectActive(store)
+      val bridgeScript = bridgeActive && requested.isNotEmpty()
+      postState(store) { s ->
+        s.setState("scriptModalPath", requested.ifEmpty { "scene.js" })
+        s.setState("scriptModalIsBridge", bridgeScript.toString())
+        s.setState("scriptModalDiskChanged", "false")
+        s.setState("scriptModalError", "")
+        s.setState("scriptModalBusy", "false")
+        s.setState("scriptModalOpen", "true")
+        if (bridgeActive && requested.isNotEmpty()) {
+          s.setState("scriptModalLoading", "true")
+        } else {
+          val code = readStr(s, "inlineCode", "")
+          s.setState("scriptModalCode", code)
+          s.setState("scriptModalOriginal", code)
+          s.setState("scriptModalLoading", "false")
+        }
+      }
+      if (bridgeActive && requested.isNotEmpty()) {
+        io.execute { fetchBridgeScriptIntoModal(store, requested, reload = false) }
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.closeScriptModal") { call ->
+      val store = call.stateStore ?: return@register null
+      closeScriptModal(store)
+      null
+    }
+
+    HostFunctionRegistry.register("studio.copyScript") { call ->
+      val store = call.stateStore ?: return@register null
+      val code = call.args["code"] ?: readStr(store, "scriptModalCode", "")
+      copyToClipboard(store, code, "Copied script")
+      null
+    }
+
+    HostFunctionRegistry.register("studio.downloadScript") { call ->
+      val store = call.stateStore ?: return@register null
+      val code = call.args["code"] ?: readStr(store, "scriptModalCode", "")
+      val rawName = (call.args["filename"] ?: readStr(store, "scriptModalPath", "scene.js")).substringAfterLast('/').ifBlank { "scene.js" }
+      io.execute { shareTextScript(store, code, rawName) }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.revertScript") { call ->
+      val store = call.stateStore ?: return@register null
+      postState(store) { s ->
+        s.setState("scriptModalCode", readStr(s, "scriptModalOriginal", ""))
+        s.setState("scriptModalError", "")
+        s.setState("scriptModalDiskChanged", "false")
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.reloadScriptFromDisk") { call ->
+      val store = call.stateStore ?: return@register null
+      val target = readStr(store, "scriptModalPath", "").ifEmpty { readStr(store, "entryFile", "") }
+      if (!isBridgeProjectActive(store) || target.isEmpty()) return@register null
+      postState(store) { s ->
+        s.setState("scriptModalLoading", "true")
+        s.setState("scriptModalError", "")
+      }
+      io.execute { fetchBridgeScriptIntoModal(store, target, reload = true) }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.recompileScript") { call ->
+      val store = call.stateStore ?: return@register null
+      val code = call.args["code"]?.takeIf { it.isNotEmpty() } ?: readStr(store, "scriptModalCode", "")
+      val target = (call.args["path"] ?: readStr(store, "scriptModalPath", "")).trim().ifEmpty {
+        readStr(store, "entryFile", "").ifEmpty { "scene.js" }
+      }
+      if (code.isBlank()) {
+        postState(store) { it.setState("scriptModalError", "Script is empty") }
+        return@register null
+      }
+      postState(store) { s ->
+        s.setState("scriptModalCode", code)
+        s.setState("scriptModalBusy", "true")
+        s.setState("scriptModalError", "")
+      }
+      io.execute { recompileScript(store, target, code) }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.onSceneError") { call ->
+      val store = call.stateStore ?: return@register null
+      val msg = (call.args["message"] ?: "Failed to load scene").trim()
+      handleSceneCompileError(store, msg)
       null
     }
   }
@@ -3068,6 +3424,9 @@ object AppHostFunctions {
               val curUrl = readStr(store, "modelUrl", "")
               if (nextVer.isNotEmpty() && nextVer == curVer && nextUrl == curUrl) continue
               applyProject(store, proj, base, preserveView = true)
+              if (readBool(store, "scriptModalOpen", false) && readBool(store, "scriptModalIsBridge", false)) {
+                io.execute { notifyScriptModalDiskChange(store, base) }
+              }
               if (curUrl.isNotEmpty() && nextUrl == curUrl) {
                 applyGlbOnlyLiveUpdate(store, ev, proj)
               }
@@ -3376,6 +3735,7 @@ object AppHostFunctions {
     if (readBool(store, "photoOpen", false)) {
       syncPhotoStageLayout(store, readInt(store, "photoWidth", 0), readInt(store, "photoHeight", 0))
     }
+    syncCreateMediaCapability(store)
   }
 
   private fun applySelection(store: StateStore, selections: JSONArray) {
@@ -3606,14 +3966,22 @@ object AppHostFunctions {
             s.setState("backendModalContext", "")
             s.setState("frameAutoError", "")
           }
+          val hasRunner = caps.contains("coding-agent") || agent.isNotEmpty()
+          if (hasRunner && readStr(s, "backendModalContext", "") == "create-media") {
+            s.setState("backendModalNotice", "")
+            s.setState("backendModalContext", "")
+            s.setState("backendModalOpen", "false")
+          }
           updateBackendStatus(s)
         }
         if (!preserveDirect) prefs.edit().putString("backendMode", "bridge").apply()
         startProjectEvents(store, base)
         syncBridgeContext(store, readJsonArray(store, "selections"))
-        val (pCode, pText) = httpRequest("GET", apiUrl(base, "/project"))
-        if (pCode in 200..299) {
-          applyProject(store, JSONObject(pText), base, preserveView = false)
+        if (!readBool(store, "createModalOpen", false)) {
+          val (pCode, pText) = httpRequest("GET", apiUrl(base, "/project"))
+          if (pCode in 200..299) {
+            applyProject(store, JSONObject(pText), base, preserveView = false)
+          }
         }
         if (!silent) {
           val label = agent.ifEmpty { if (liveWatch) "Studio Live Watch" else "Studio bridge" }
@@ -3729,6 +4097,8 @@ object AppHostFunctions {
       s.setState("entryFile", project.optString("entryFile", ""))
       s.setState("modelFile", project.optString("modelFile", ""))
       s.setState("modelBytesLabel", formatBytes(project.optLong("modelBytes", 0L)))
+      s.setState("compileMsLabel", "")
+      scriptCompileStartedAt.set(0L)
       project.optInt("meshCount", 0).takeIf { it > 0 }?.let { s.setState("meshCount", it.toString()) }
       project.optInt("triCount", 0).takeIf { it > 0 }?.let { s.setState("triCount", it.toString()) }
       s.setState("files", files.toString())
@@ -3975,149 +4345,163 @@ object AppHostFunctions {
     }
   }
 
-  private fun handlePickedFiles(store: StateStore, files: List<PickedFile>) {
-    val connected = isBridgeProjectActive(store)
+  private fun handlePickedFiles(
+    store: StateStore,
+    files: List<PickedFile>,
+    entryName: String = "",
+    forceBridge: Boolean = false,
+    forceLocal: Boolean = false,
+    forceKind: String? = null,
+    skipRebuild: Boolean = false,
+    skipApplyProject: Boolean = false,
+  ): Boolean {
+    if (files.isEmpty()) return false
+    val connected =
+      if (forceLocal) false
+      else if (forceBridge) readBool(store, "bridgeConnected", false)
+      else isBridgeProjectActive(store)
     val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
+    fun isJs(n: String) = n.lowercase(Locale.US).let { it.endsWith(".js") || it.endsWith(".mjs") }
+    fun isModel(n: String) = n.lowercase(Locale.US).let { it.endsWith(".glb") || it.endsWith(".gltf") }
+    fun isMedia(n: String) = n.lowercase(Locale.US).let {
+      it.endsWith(".png") || it.endsWith(".jpg") || it.endsWith(".jpeg") || it.endsWith(".webp") || it.endsWith(".gif") || it.endsWith(".pdf")
+    }
     if (connected) {
+      val models = files.filter { isModel(it.name) }
+      val scripts = files.filter { isJs(it.name) }
+      val hasModelInBatch = models.isNotEmpty()
+      val primaryJs =
+        if (entryName.isNotEmpty()) scripts.firstOrNull { it.name == entryName } ?: pickPrimaryJsName(store, scripts)
+        else pickPrimaryJsName(store, scripts)
+      val primaryModel = models.lastOrNull()
+      val primary = primaryModel ?: primaryJs
+      val ordered = if (primary != null) files.filter { it !== primary } + primary else files
       var lastProject: JSONObject? = null
-      for (f in files) {
+      for ((idx, f) in ordered.withIndex()) {
         val name = f.name.ifEmpty { "upload.bin" }
-        val lower = name.lowercase(Locale.US)
-        val kind = when {
-          lower.endsWith(".glb") || lower.endsWith(".gltf") -> "model"
-          lower.endsWith(".js") || lower.endsWith(".mjs") -> "source"
-          else -> "reference"
-        }
+        val kind =
+          forceKind
+            ?: when {
+              isModel(name) -> "model"
+              isJs(name) -> "source"
+              hasModelInBatch -> "asset"
+              else -> "reference"
+            }
+        val isPrimary = f === primary
+        val isLast = idx == ordered.lastIndex
         showToast(store, "Uploading $name...")
         val bytes = runCatching { readUriBytes(f.uri) }.getOrElse {
-          showToast(store, "Read failed: ${it.message}")
-          return
+          val msg = "Read failed: ${it.message}"
+          showToast(store, msg)
+          postState(store) { s -> if (readBool(s, "createModalOpen", false)) s.setState("createError", msg) }
+          return false
         }
-        val url = apiUrl(base, "/project/files" + if (kind == "source") "?rebuild=1" else "")
-        val (code, text) = httpRequest(
-          "POST",
-          url,
-          mapOf("Content-Type" to "application/octet-stream", "X-File-Name" to name, "X-File-Kind" to kind),
-          bytes,
-        )
+        val shouldRebuild = !skipRebuild && isLast && isJs(name) && isPrimary
+        val headers =
+          mutableMapOf(
+            "Content-Type" to "application/octet-stream",
+            "X-File-Name" to name,
+            "X-File-Kind" to kind,
+            "X-File-Activate" to if (isPrimary || (primary == null && (isModel(name) || isJs(name)))) "1" else "0",
+          )
+        if (isLast && ordered.size > 1) {
+          headers["X-File-Summary"] = ("Uploaded " + ordered.joinToString(", ") { it.name }).take(72)
+        }
+        val url = apiUrl(base, "/project/files" + if (shouldRebuild) "?rebuild=1" else "")
+        val (code, text) = httpRequest("POST", url, headers, bytes)
         if (code !in 200..299) {
-          showToast(store, "Upload failed: HTTP $code")
-          return
+          val errMsg = runCatching { JSONObject(text).optString("error") }.getOrNull()?.takeIf { it.isNotBlank() } ?: "HTTP $code"
+          showToast(store, "Upload failed: $errMsg")
+          postState(store) { s -> if (readBool(s, "createModalOpen", false)) s.setState("createError", errMsg) }
+          return false
         }
         lastProject = runCatching { JSONObject(text).optJSONObject("project") }.getOrNull() ?: lastProject
       }
-      if (lastProject != null) {
+      if (lastProject != null && !skipApplyProject) {
         applyProject(store, lastProject, base, preserveView = false)
         showToast(store, "Uploaded ${files.joinToString(", ") { it.name }}")
       }
-      return
+      return true
     }
-    localOverrideSession.set(true)
-    for (f in files) {
-      val name = f.name.ifEmpty { "scene" }
-      val lower = name.lowercase(Locale.US)
-      val bytes = runCatching { readUriBytes(f.uri) }.getOrElse {
+
+    val models = files.filter { isModel(it.name) }
+    val scripts = files.filter { isJs(it.name) }
+    if (models.isNotEmpty()) {
+      val primaryModel = models.last()
+      if (primaryModel.name.lowercase(Locale.US).endsWith(".gltf")) {
+        val msg = "Offline .gltf files aren't supported on Android yet — export as .glb or connect a local Bridge."
+        showToast(store, msg)
+        postState(store) { s -> if (readBool(s, "createModalOpen", false)) s.setState("createError", msg) }
+        return false
+      }
+      val staged = runCatching {
+        val stageDir = File(appContext.cacheDir, "studio_models/${System.currentTimeMillis()}").apply { mkdirs() }
+        var primaryOut: File? = null
+        var primaryName = "model.glb"
+        var totalBytes = 0L
+        for (f in files) {
+          val name = f.name.ifEmpty { "asset.bin" }.substringAfterLast('/').substringAfterLast('\\')
+          val bytes = readUriBytes(f.uri)
+          val rawSafe = name.replace(Regex("[^A-Za-z0-9._ -]"), "_").trim()
+          val safeName = if (rawSafe.isEmpty() || rawSafe == "." || rawSafe == "..") "asset.bin" else rawSafe
+          val out = File(stageDir, safeName)
+          out.writeBytes(bytes)
+          totalBytes += bytes.size.toLong()
+          if (f === primaryModel) {
+            primaryOut = out
+            primaryName = name
+          }
+        }
+        Triple(primaryOut ?: error("Missing model file"), primaryName, totalBytes)
+      }.getOrElse {
+        val msg = "Could not open model: ${it.message}"
+        showToast(store, msg)
+        postState(store) { s -> if (readBool(s, "createModalOpen", false)) s.setState("createError", msg) }
+        return false
+      }
+      val (outFile, primaryName, totalBytes) = staged
+      localOverrideSession.set(true)
+      openLocalModelFile(store, Uri.fromFile(outFile).toString(), primaryName, formatBytes(totalBytes), silentLoading = false)
+      showToast(
+        store,
+        if (files.size > 1) "Opened $primaryName with ${files.size - 1} linked asset(s)" else "Opened $primaryName locally",
+      )
+      return true
+    }
+
+    if (scripts.isNotEmpty()) {
+      localOverrideSession.set(true)
+      val primary =
+        (if (entryName.isNotEmpty()) scripts.firstOrNull { it.name == entryName } else null)
+          ?: pickPrimaryJsName(store, scripts)
+          ?: scripts.first()
+      val name = primary.name.ifEmpty { "scene.js" }
+      val bytes = runCatching { readUriBytes(primary.uri) }.getOrElse {
         showToast(store, "Could not read $name: ${it.message}")
-        continue
+        return false
       }
-      if (lower.endsWith(".js") || lower.endsWith(".mjs")) {
-        val text = String(bytes, StandardCharsets.UTF_8)
-        loadedDemoId = ""
-        loadedDemoSource = ""
-        resetLocalVersions(store, "code", text, "Initial script")
-        applySelection(store, JSONArray())
-        postState(store) { s ->
-          resetViewState(s)
-          clearCameraState(s)
-          s.setState("modelUrl", "")
-          s.setState("inlineCode", text)
-          s.setState("entryFile", name)
-          s.setState("modelFile", "")
-          s.setState("modelBytesLabel", "")
-          s.setState("title", name.replace(Regex("\\.m?js$", RegexOption.IGNORE_CASE), ""))
-          s.setState("subtitle", "")
-          s.setState("activeDemoId", "")
-          s.setState("hasModel", "true")
-          s.setState("files", "[]")
-          s.setState("refFiles", "[]")
-          s.setState("sourceFiles", "[]")
-          s.setState("exportsList", "[]")
-          s.setState("extraExportsList", "[]")
-          s.setState("primaryGlbExportUrl", "")
-          s.setState("primaryGlbSizeLabel", "")
-          s.setState("canShareLink", "true")
-          s.setState("explicitLayersFromBridge", "false")
-          applyLayerState(s, emptyList(), emptyList(), "", "")
-          s.setState("hasChecks", "false")
-          s.setState("checksSummary", "")
-          s.setState("checksItems", "[]")
-          s.setState("hasSolar", "false")
-          s.setState("hasWalkable", "false")
-          s.setState("hasBookmarks", "false")
-          s.setState("bookmarkNames", "[]")
-          s.setState("navigation", "orbit")
-          s.setState("activeBookmark", "")
-          s.setState("viewerBookmarkName", "")
-          s.setState("cameraLensShift", "0")
-          s.setState("hiddenMeshList", "[]")
-          s.setState("hiddenMeshesStr", "")
-          s.setState("isLoadingModel", "true")
-          s.setState("loadingLabel", "Compiling $name...")
-        }
-        showToast(store, "Loaded $name locally")
-      } else if (lower.endsWith(".glb") || lower.endsWith(".gltf")) {
-        val dir = File(appContext.cacheDir, "studio_models").apply { mkdirs() }
-        val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
-        val out = File(dir, "${System.currentTimeMillis()}_$safeName")
-        out.writeBytes(bytes)
-        loadedDemoId = ""
-        loadedDemoSource = ""
-        resetLocalVersions(store, "patch", null, "Initial model")
-        applySelection(store, JSONArray())
-        val sizeLabel = formatBytes(bytes.size.toLong())
-        postState(store) { s ->
-          resetViewState(s)
-          clearCameraState(s)
-          s.setState("inlineCode", "")
-          s.setState("modelUrl", Uri.fromFile(out).toString())
-          s.setState("entryFile", "")
-          s.setState("modelFile", name)
-          s.setState("modelBytesLabel", sizeLabel)
-          s.setState("title", name.replace(Regex("\\.gl(b|tf)$", RegexOption.IGNORE_CASE), ""))
-          s.setState("subtitle", "")
-          s.setState("activeDemoId", "")
-          s.setState("hasModel", "true")
-          s.setState("files", "[]")
-          s.setState("refFiles", "[]")
-          s.setState("sourceFiles", "[]")
-          s.setState("exportsList", "[]")
-          s.setState("extraExportsList", "[]")
-          s.setState("primaryGlbExportUrl", "")
-          s.setState("primaryGlbSizeLabel", sizeLabel)
-          s.setState("canShareLink", "false")
-          s.setState("explicitLayersFromBridge", "false")
-          applyLayerState(s, emptyList(), emptyList(), "", "")
-          s.setState("hasChecks", "false")
-          s.setState("checksSummary", "")
-          s.setState("checksItems", "[]")
-          s.setState("hasSolar", "false")
-          s.setState("hasWalkable", "false")
-          s.setState("hasBookmarks", "false")
-          s.setState("bookmarkNames", "[]")
-          s.setState("navigation", "orbit")
-          s.setState("activeBookmark", "")
-          s.setState("viewerBookmarkName", "")
-          s.setState("cameraLensShift", "0")
-          s.setState("hiddenMeshList", "[]")
-          s.setState("hiddenMeshesStr", "")
-          s.setState("isLoadingModel", "true")
-          s.setState("loadingLabel", "Loading $name...")
-        }
-        showToast(store, "Opened $name locally")
-      } else {
-        showToast(store, "Connect a bridge to use reference files like $name")
-      }
+      val text = String(bytes, StandardCharsets.UTF_8)
+      openLocalScriptFile(store, name, text, "Initial script", silentLoading = false)
+      showToast(
+        store,
+        if (scripts.size > 1) "Loaded $name (multi-file .js imports require a local bridge)" else "Loaded $name locally",
+      )
+      return true
     }
+
+    val media = files.filter { isMedia(it.name) }
+    if (media.isNotEmpty()) {
+      queueCreateMediaFiles(store, media)
+      postState(store) { s ->
+        s.setState("createModalIntent", if (readBool(s, "hasModel", false)) "replace" else "create")
+        s.setState("createTab", "media")
+        s.setState("createError", "")
+        s.setState("createModalOpen", "true")
+      }
+      return true
+    }
+    showToast(store, "Unsupported file: ${files.first().name}")
+    return false
   }
 
   private fun syncLocalVersionsUi(store: StateStore, activeId: String) {
@@ -4365,6 +4749,32 @@ object AppHostFunctions {
       s.setState("editLogs", "[]")
     }
     runCatching {
+        val imgBytes = pendingDirectImageBytes
+        val imgName = pendingDirectImageName
+        if (imgBytes != null && imgName.isNotEmpty()) {
+          setEditStep(store, "Generating 3D scene from $imgName...", "running")
+          val imgSys =
+            "You create a complete standalone Three.js scene script for Three-Live matching the reference image. " +
+              "Reply with ONLY a single ```js code block. Use only pre-defined globals THREE, scene, and camera. " +
+              "No imports, renderer, loaders, DOM, network, or timers. Meters (+Y up)."
+          val b64 = Base64.encodeToString(imgBytes, Base64.NO_WRAP)
+          val reply = callDirectVisionLlm(store, imgSys, prompt, b64, pendingDirectImageMime)
+          val generated = extractJsBlock(reply)
+          if (generated.isBlank()) error("Model returned empty script")
+          pendingDirectImageBytes = null
+          pendingDirectImageName = ""
+          val scriptName = imgName.substringBeforeLast('.', imgName) + ".js"
+          localOverrideSession.set(true)
+          openLocalScriptFile(store, scriptName, generated, "From $imgName", silentLoading = false)
+          setEditStep(store, "Generated from image", "done")
+          postState(store) { s ->
+            s.setState("directPendingImage", "")
+            s.setState("isEditing", "false")
+            s.setState("promptText", "")
+          }
+          showToast(store, "Generated 3D scene from $imgName")
+          return
+        }
         var source = readStr(store, "inlineCode", "")
         val connected = isBridgeProjectActive(store)
         val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
@@ -4501,6 +4911,9 @@ object AppHostFunctions {
               val proj = JSONObject(upText).optJSONObject("project")
               if (proj != null) {
                 applyProject(store, proj, base, preserveView = true)
+                if (readBool(store, "scriptModalOpen", false) && readBool(store, "scriptModalIsBridge", false)) {
+                  io.execute { notifyScriptModalDiskChange(store, base) }
+                }
                 syncedToBridge = true
               }
             }
@@ -4975,6 +5388,7 @@ object AppHostFunctions {
                   o.optString("name", id),
                   o.optString("description", ""),
                   aliases,
+                  featured = o.optBoolean("featured", true),
                 )
               )
             }
@@ -5033,27 +5447,19 @@ object AppHostFunctions {
     s.setState("maxCameraOrbit", "")
   }
 
-  private fun loadDemoById(store: StateStore, id: String) {
+  private fun loadDemoById(store: StateStore, id: String): Boolean {
     val list = synchronized(demoCatalog) { demoCatalog.toList() }.ifEmpty { loadDemoManifest() }
     val preset = list.firstOrNull { it.id == id || id in it.aliases }
     if (preset == null) {
       showToast(store, "Unknown demo \"$id\"")
-      return
+      return false
     }
-    val code =
-      runCatching {
-          appContext.assets.open("scenes/${preset.file}").bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
-        }
-        .getOrNull()
-        ?: runCatching {
-          val (status, body) = httpRequest("GET", PUBLIC_SCENES_BASE_URL + URLEncoder.encode(preset.file, "UTF-8"))
-          if (status in 200..299) body else null
-        }
-        .getOrNull()
+    val code = readDemoSource(preset)
     if (code == null) {
       showToast(store, "Failed to load ${preset.name}")
-      return
+      return false
     }
+    scriptCompileStartedAt.set(System.currentTimeMillis())
     synchronized(queuedReplayPatches) { queuedReplayPatches.clear() }
     synchronized(activeBridgePendingPatches) { activeBridgePendingPatches.clear() }
     lastViewerMood = ""
@@ -5107,6 +5513,7 @@ object AppHostFunctions {
       mainHandler.postDelayed({ store.setState("inlineCode", code) }, 16L)
     }
     showToast(store, "Loaded ${preset.name}")
+    return true
   }
 
   private fun formatTime12h(hour: Double): String {
@@ -5362,6 +5769,837 @@ object AppHostFunctions {
         }
         .onFailure { e -> showToast(store, "Save failed: ${e.message ?: e}") }
     }
+  }
+
+  private fun readDemoSource(preset: DemoScene): String? =
+    runCatching {
+        appContext.assets.open("scenes/${preset.file}").bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+      }
+      .getOrNull()
+      ?: runCatching {
+        val (status, body) = httpRequest("GET", PUBLIC_SCENES_BASE_URL + URLEncoder.encode(preset.file, "UTF-8"))
+        if (status in 200..299) body else null
+      }
+      .getOrNull()
+
+  private fun pickPrimaryJsName(store: StateStore, items: List<PickedFile>): PickedFile? {
+    if (items.isEmpty()) return null
+    val cur = readStr(store, "entryFile", "").substringAfterLast('/').lowercase(Locale.US)
+    if (cur.isNotEmpty()) items.firstOrNull { it.name.lowercase(Locale.US) == cur }?.let { return it }
+    for (pref in listOf("scene.js", "index.js", "main.js", "scene.mjs", "index.mjs")) {
+      items.firstOrNull { it.name.lowercase(Locale.US) == pref }?.let { return it }
+    }
+    return items.first()
+  }
+
+  private fun openLocalScriptFile(store: StateStore, name: String, text: String, summary: String, silentLoading: Boolean) {
+    loadedDemoId = ""
+    loadedDemoSource = ""
+    scriptCompileStartedAt.set(System.currentTimeMillis())
+    resetLocalVersions(store, "code", text, summary)
+    applySelection(store, JSONArray())
+    val same = readStr(store, "inlineCode", "") == text
+    postState(store) { s ->
+      resetViewState(s)
+      clearCameraState(s)
+      s.setState("modelUrl", "")
+      s.setState("inlineCode", if (same) "" else text)
+      s.setState("entryFile", name)
+      s.setState("modelFile", "")
+      s.setState("modelBytesLabel", "")
+      s.setState("compileMsLabel", "")
+      s.setState("title", name.replace(Regex("\\.m?js$", RegexOption.IGNORE_CASE), ""))
+      s.setState("subtitle", "")
+      s.setState("activeDemoId", "")
+      s.setState("hasModel", "true")
+      s.setState("files", "[]")
+      s.setState("refFiles", "[]")
+      s.setState("sourceFiles", "[]")
+      s.setState("exportsList", "[]")
+      s.setState("extraExportsList", "[]")
+      s.setState("primaryGlbExportUrl", "")
+      s.setState("primaryGlbSizeLabel", "")
+      s.setState("canShareLink", "true")
+      s.setState("explicitLayersFromBridge", "false")
+      applyLayerState(s, emptyList(), emptyList(), "", "")
+      s.setState("hasChecks", "false")
+      s.setState("checksSummary", "")
+      s.setState("checksItems", "[]")
+      s.setState("hasSolar", "false")
+      s.setState("hasWalkable", "false")
+      s.setState("hasBookmarks", "false")
+      s.setState("bookmarkNames", "[]")
+      s.setState("navigation", "orbit")
+      s.setState("activeBookmark", "")
+      s.setState("viewerBookmarkName", "")
+      s.setState("cameraLensShift", "0")
+      s.setState("hiddenMeshList", "[]")
+      s.setState("hiddenMeshesStr", "")
+      if (!silentLoading) {
+        s.setState("isLoadingModel", "true")
+        s.setState("loadingLabel", "Compiling $name...")
+      }
+    }
+    if (same) {
+      mainHandler.postDelayed({ postState(store) { it.setState("inlineCode", text) } }, 16L)
+    }
+  }
+
+  private fun openLocalModelFile(store: StateStore, uriStr: String, name: String, sizeLabel: String, silentLoading: Boolean) {
+    scriptCompileStartedAt.set(0L)
+    loadedDemoId = ""
+    loadedDemoSource = ""
+    resetLocalVersions(store, "patch", null, "Initial model")
+    applySelection(store, JSONArray())
+    postState(store) { s ->
+      resetViewState(s)
+      clearCameraState(s)
+      s.setState("inlineCode", "")
+      s.setState("modelUrl", uriStr)
+      s.setState("entryFile", "")
+      s.setState("modelFile", name)
+      s.setState("modelBytesLabel", sizeLabel)
+      s.setState("compileMsLabel", "")
+      s.setState("title", name.replace(Regex("\\.gl(b|tf)$", RegexOption.IGNORE_CASE), ""))
+      s.setState("subtitle", "")
+      s.setState("activeDemoId", "")
+      s.setState("hasModel", "true")
+      s.setState("files", "[]")
+      s.setState("refFiles", "[]")
+      s.setState("sourceFiles", "[]")
+      s.setState("exportsList", "[]")
+      s.setState("extraExportsList", "[]")
+      s.setState("primaryGlbExportUrl", "")
+      s.setState("primaryGlbSizeLabel", sizeLabel)
+      s.setState("canShareLink", "false")
+      s.setState("explicitLayersFromBridge", "false")
+      applyLayerState(s, emptyList(), emptyList(), "", "")
+      s.setState("hasChecks", "false")
+      s.setState("checksSummary", "")
+      s.setState("checksItems", "[]")
+      s.setState("hasSolar", "false")
+      s.setState("hasWalkable", "false")
+      s.setState("hasBookmarks", "false")
+      s.setState("bookmarkNames", "[]")
+      s.setState("navigation", "orbit")
+      s.setState("activeBookmark", "")
+      s.setState("viewerBookmarkName", "")
+      s.setState("cameraLensShift", "0")
+      s.setState("hiddenMeshList", "[]")
+      s.setState("hiddenMeshesStr", "")
+      if (!silentLoading) {
+        s.setState("isLoadingModel", "true")
+        s.setState("loadingLabel", "Loading $name...")
+      }
+    }
+  }
+
+  private fun isCreateOpenUsingBridge(store: StateStore): Boolean =
+    isBridgeProjectActive(store) &&
+      (readBool(store, "hasModel", false) || readStr(store, "reopenBridgeTitle", "").trim().isEmpty())
+
+  private fun handleCreateOpenPicked(store: StateStore, files: List<PickedFile>) {
+    val wasEmpty = synchronized(createLock) { createOpenEntries.isEmpty() }
+    if (wasEmpty && files.size == 1) {
+      val lower = files[0].name.lowercase(Locale.US)
+      if (lower.endsWith(".glb") || lower.endsWith(".js") || lower.endsWith(".mjs")) {
+        if (handlePickedFiles(store, files, forceLocal = !isCreateOpenUsingBridge(store))) {
+          postState(store) { it.setState("createModalOpen", "false") }
+        }
+        return
+      }
+    }
+    synchronized(createLock) {
+      for (f in files) {
+        val name = f.name.ifEmpty { "file" }
+        val idx = createOpenEntries.indexOfFirst { it.name.equals(name, ignoreCase = true) }
+        val rec = QueuedCreateEntry("co_${createEntrySeq.getAndIncrement()}", name, f.uri, f)
+        if (idx >= 0) createOpenEntries[idx] = rec else createOpenEntries.add(rec)
+      }
+    }
+    syncCreateOpenUi(store)
+  }
+
+  private fun syncCreateOpenUi(store: StateStore) {
+    val snapshot = synchronized(createLock) { createOpenEntries.toList() }
+    val models = snapshot.filter { it.name.lowercase(Locale.US).let { l -> l.endsWith(".glb") || l.endsWith(".gltf") } }
+    val scripts = snapshot.filter { it.name.lowercase(Locale.US).let { l -> l.endsWith(".js") || l.endsWith(".mjs") } }
+    val primaryName = models.lastOrNull()?.name ?: pickPrimaryJsName(store, scripts.map { it.picked })?.name
+    val arr = JSONArray()
+    synchronized(createLock) {
+      for (e in createOpenEntries) {
+        e.isEntry = primaryName != null && e.name == primaryName && createOpenEntries.size > 1
+        arr.put(JSONObject().put("id", e.id).put("name", e.name).put("sizeLabel", "").put("isEntry", e.isEntry))
+      }
+    }
+    val notice =
+      when {
+        scripts.size > 1 && !isCreateOpenUsingBridge(store) ->
+          "Single .js compiles locally; multi-file .js imports require a connected local Bridge."
+        models.isEmpty() && scripts.isEmpty() && snapshot.isNotEmpty() ->
+          "Add a .glb, .gltf, or .js file as the scene entry."
+        else -> ""
+      }
+    postState(store) { s ->
+      s.setState("createQueuedFiles", arr.toString())
+      s.setState("createOpenNotice", notice)
+    }
+  }
+
+  private fun queueCreateMediaFiles(store: StateStore, files: List<PickedFile>) {
+    synchronized(createLock) {
+      for (f in files) {
+        val name = f.name.ifEmpty { "file" }
+        val isPdf = name.lowercase(Locale.US).endsWith(".pdf")
+        val idx = createMediaEntries.indexOfFirst { it.name.equals(name, ignoreCase = true) }
+        val rec = QueuedCreateEntry("cm_${createEntrySeq.getAndIncrement()}", name, f.uri, f, isPdf = isPdf)
+        if (idx >= 0) createMediaEntries[idx] = rec else createMediaEntries.add(rec)
+      }
+    }
+    syncCreateMediaUi(store)
+  }
+
+  private fun syncCreateMediaUi(store: StateStore) {
+    val arr = JSONArray()
+    synchronized(createLock) {
+      for (e in createMediaEntries) {
+        arr.put(JSONObject().put("id", e.id).put("name", e.name).put("sizeLabel", "").put("isPdf", e.isPdf))
+      }
+    }
+    postState(store) { s ->
+      s.setState("createMediaFiles", arr.toString())
+      syncCreateMediaCapability(s)
+    }
+  }
+
+  private fun syncCreateMediaCapability(store: StateStore) {
+    val connected = readBool(store, "bridgeConnected", false)
+    val agent = readStr(store, "bridgeAgent", "")
+    val bridgeHasRunner = connected && (bridgeCapabilities.contains("coding-agent") || agent.isNotEmpty())
+    val mode = readStr(store, "backendMode", "bridge")
+    val directReady = mode == "direct" && isDirectReady(store)
+    val (count, hasPdf) = synchronized(createLock) { createMediaEntries.size to createMediaEntries.any { it.isPdf } }
+    val mediaMode: String
+    val hint: String
+    val btnLabel: String
+    val canSubmit: Boolean
+    if (bridgeHasRunner) {
+      mediaMode = "bridge"
+      hint = ""
+      btnLabel = "Build 3D Scene"
+      canSubmit = count > 0
+    } else if (directReady) {
+      btnLabel = "Generate Draft"
+      if (count == 1 && !hasPdf) {
+        mediaMode = "direct-ok"
+        hint = "Uses Direct API for a quick 1-image draft. For PDFs or multi-image MCP reconstruction, connect a local Bridge."
+        canSubmit = true
+      } else if (count > 0) {
+        mediaMode = "direct-single-only"
+        hint = "Multi-image and PDF reconstruction requires the local Bridge + MCP tools. Keep 1 image for a Direct API draft, or connect a Bridge."
+        canSubmit = false
+      } else {
+        mediaMode = "direct-ok"
+        hint = "Direct API supports a quick 1-image draft. PDFs and multi-image reconstruction require the local Bridge + MCP tools."
+        canSubmit = false
+      }
+    } else {
+      mediaMode = "offline"
+      hint = "Connect a local Bridge + AI runner (with MCP tools) for multi-image and PDF reconstruction, or configure a Direct API key for a 1-image draft."
+      btnLabel = "Build 3D Scene"
+      canSubmit = false
+    }
+    store.setState("createMediaMode", mediaMode)
+    store.setState("createMediaHint", hint)
+    store.setState("createMediaBtnLabel", btnLabel)
+    store.setState("createMediaCanSubmit", canSubmit.toString())
+  }
+
+  private val snapshotStateKeys =
+    listOf(
+      "versions", "historyItems", "activeVersionId", "activeVersionLabel", "canUndo",
+      "files", "refFiles", "sourceFiles", "exportsList", "extraExportsList",
+      "primaryGlbExportUrl", "primaryGlbSizeLabel", "explicitLayersFromBridge",
+      "layerNames", "hiddenLayerList", "hiddenLayersStr", "soloLayer", "layerFilter",
+      "visibleLayerCount", "hiddenLayerCount", "layerRows", "layersOpen",
+      "hasChecks", "checksSummary", "checksItems", "hasSolar", "hasWalkable",
+      "hasBookmarks", "bookmarkNames", "navigation", "activeBookmark", "viewerBookmarkName",
+      "cameraLensShift", "hiddenMeshList", "hiddenMeshesStr", "meshCount", "triCount",
+    )
+
+  private fun captureSceneSnapshot(store: StateStore): SceneSnapshot {
+    val savedVers = synchronized(localVersions) { localVersions.toList() }
+    val savedPatches = synchronized(activeLocalPatchJsons) { activeLocalPatchJsons.toList() }
+    val savedQueued = synchronized(queuedReplayPatches) { queuedReplayPatches.toList() }
+    val savedBridgePatches = synchronized(activeBridgePendingPatches) { activeBridgePendingPatches.toList() }
+    val savedState = snapshotStateKeys.associateWith { readStr(store, it, "") }
+    return SceneSnapshot(
+      hasModel = readBool(store, "hasModel", false),
+      modelUrl = readStr(store, "modelUrl", ""),
+      inlineCode = readStr(store, "inlineCode", ""),
+      entryFile = readStr(store, "entryFile", ""),
+      modelFile = readStr(store, "modelFile", ""),
+      modelBytesLabel = readStr(store, "modelBytesLabel", "0 B"),
+      title = readStr(store, "title", "Three-Live Studio"),
+      subtitle = readStr(store, "subtitle", ""),
+      activeDemoId = readStr(store, "activeDemoId", ""),
+      canShareLink = readBool(store, "canShareLink", false),
+      compileMsLabel = readStr(store, "compileMsLabel", ""),
+      loadedDemoId = loadedDemoId,
+      loadedDemoSource = loadedDemoSource,
+      localOverride = localOverrideSession.get(),
+      savedLocalVersions = savedVers,
+      savedLocalNextVersion = localNextVersion.get(),
+      savedLocalPatchUndoDepth = localPatchUndoDepth.get(),
+      savedActiveLocalBaseCode = activeLocalBaseCode,
+      savedActiveLocalPatchJsons = savedPatches,
+      savedQueuedReplayPatches = savedQueued,
+      savedActiveBridgePendingPatches = savedBridgePatches,
+      stateStrings = savedState,
+    )
+  }
+
+  private fun restoreSceneSnapshot(s: StateStore, snap: SceneSnapshot) {
+    loadedDemoId = snap.loadedDemoId
+    loadedDemoSource = snap.loadedDemoSource
+    localOverrideSession.set(snap.localOverride)
+    synchronized(localVersions) {
+      localVersions.clear()
+      localVersions.addAll(snap.savedLocalVersions)
+    }
+    localNextVersion.set(snap.savedLocalNextVersion)
+    localPatchUndoDepth.set(snap.savedLocalPatchUndoDepth)
+    activeLocalBaseCode = snap.savedActiveLocalBaseCode
+    synchronized(activeLocalPatchJsons) {
+      activeLocalPatchJsons.clear()
+      activeLocalPatchJsons.addAll(snap.savedActiveLocalPatchJsons)
+    }
+    synchronized(queuedReplayPatches) {
+      queuedReplayPatches.clear()
+      queuedReplayPatches.addAll(snap.savedQueuedReplayPatches)
+    }
+    synchronized(activeBridgePendingPatches) {
+      activeBridgePendingPatches.clear()
+      activeBridgePendingPatches.addAll(snap.savedActiveBridgePendingPatches)
+    }
+    for ((k, v) in snap.stateStrings) {
+      s.setState(k, v)
+    }
+    s.setState("hasModel", snap.hasModel.toString())
+    s.setState("modelUrl", snap.modelUrl)
+    s.setState("inlineCode", snap.inlineCode)
+    s.setState("entryFile", snap.entryFile)
+    s.setState("modelFile", snap.modelFile)
+    s.setState("modelBytesLabel", snap.modelBytesLabel)
+    s.setState("title", snap.title)
+    s.setState("subtitle", snap.subtitle)
+    s.setState("activeDemoId", snap.activeDemoId)
+    s.setState("canShareLink", snap.canShareLink.toString())
+    s.setState("compileMsLabel", snap.compileMsLabel)
+    s.setState("isLoadingModel", "false")
+  }
+
+  private fun clearPendingCompile(): PendingCompile? {
+    val prev = pendingCompile.getAndSet(null)
+    prev?.timeoutTask?.let { mainHandler.removeCallbacks(it) }
+    return prev
+  }
+
+  private fun beginPendingCompile(store: StateStore, kind: String, prev: SceneSnapshot, name: String, pushHistory: Boolean, nextCode: String = "") {
+    clearPendingCompile()
+    val timeout = Runnable { handleSceneCompileError(store, "Timed out while loading $name") }
+    pendingCompile.set(PendingCompile(kind, prev, name, pushHistory, nextCode, timeout))
+    mainHandler.postDelayed(timeout, 20_000L)
+  }
+
+  private fun completePendingCompileOnMain(s: StateStore, elapsedLabel: String) {
+    val pc = clearPendingCompile() ?: return
+    if (pc.kind == "paste" || pc.kind == "url") {
+      s.setState("createPasteBusy", "false")
+      s.setState("createUrlBusy", "false")
+      s.setState("createError", "")
+      s.setState("createModalOpen", "false")
+      s.setState("isLoadingModel", "false")
+      val msg =
+        if (pc.kind == "paste") "Compiled ${pc.name}" + if (elapsedLabel.isNotEmpty()) " in $elapsedLabel" else ""
+        else "Opened ${pc.name}"
+      showToast(s, msg)
+    } else if (pc.kind == "script") {
+      if (pc.pushHistory && pc.nextCode.isNotEmpty()) {
+        val baseName = pc.name.substringAfterLast('/')
+        pushLocalVersion(s, "code", pc.nextCode, "Edited $baseName")
+      }
+      s.setState("scriptModalOriginal", pc.nextCode.ifEmpty { readStr(s, "scriptModalCode", "") })
+      s.setState("scriptModalDiskChanged", "false")
+      s.setState("scriptModalBusy", "false")
+      s.setState("scriptModalError", "")
+      s.setState("scriptModalOpen", "false")
+      s.setState("isLoadingModel", "false")
+      showToast(s, "Recompiled ${pc.name.substringAfterLast('/')}" + if (elapsedLabel.isNotEmpty()) " in $elapsedLabel" else "")
+    }
+  }
+
+  private fun handleSceneCompileError(store: StateStore, message: String) {
+    val msg = message.ifBlank { "Scene error" }
+    scriptCompileStartedAt.set(0L)
+    val pc = clearPendingCompile()
+    postState(store) { s ->
+      if (pc != null) {
+        restoreSceneSnapshot(s, pc.prev)
+        if (pc.kind == "paste" || pc.kind == "url") {
+          s.setState("createPasteBusy", "false")
+          s.setState("createUrlBusy", "false")
+          s.setState("createError", msg)
+          s.setState("createModalOpen", "true")
+        } else if (pc.kind == "script") {
+          s.setState("scriptModalBusy", "false")
+          s.setState("scriptModalError", msg)
+          s.setState("scriptModalOpen", "true")
+        }
+        return@postState
+      }
+      s.setState("isLoadingModel", "false")
+      when {
+        readBool(s, "scriptModalOpen", false) -> s.setState("scriptModalError", msg)
+        readBool(s, "createModalOpen", false) -> s.setState("createError", msg)
+        else -> showToast(s, "Scene error: $msg")
+      }
+    }
+  }
+
+  private fun closeCreateDialog(store: StateStore) {
+    val cur = pendingCompile.get()
+    val restore = if (cur != null && (cur.kind == "paste" || cur.kind == "url")) clearPendingCompile()?.prev else null
+    postState(store) { s ->
+      if (restore != null) restoreSceneSnapshot(s, restore)
+      s.setState("createModalOpen", "false")
+      s.setState("createUrlBusy", "false")
+      s.setState("createPasteBusy", "false")
+      s.setState("createMediaBusy", "false")
+      s.setState("createError", "")
+    }
+  }
+
+  private fun closeScriptModal(store: StateStore) {
+    val cur = pendingCompile.get()
+    val restore = if (cur != null && cur.kind == "script") clearPendingCompile()?.prev else null
+    postState(store) { s ->
+      if (restore != null) restoreSceneSnapshot(s, restore)
+      s.setState("scriptModalOpen", "false")
+      s.setState("scriptModalBusy", "false")
+      s.setState("scriptModalError", "")
+      s.setState("scriptModalDiskChanged", "false")
+    }
+  }
+
+  private fun inflateRaw(input: ByteArray, maxBytes: Int = MAX_LINK_SCRIPT_BYTES): ByteArray {
+    val inflater = Inflater(true)
+    return try {
+      inflater.setInput(input)
+      val out = ByteArrayOutputStream()
+      val buf = ByteArray(4096)
+      while (!inflater.finished()) {
+        val n = inflater.inflate(buf)
+        if (n == 0) {
+          if (inflater.needsInput() || inflater.needsDictionary()) {
+            error("Truncated or invalid shared scene link")
+          }
+        } else {
+          if (out.size() + n > maxBytes) {
+            error("Shared scene link exceeds size limit")
+          }
+          out.write(buf, 0, n)
+        }
+      }
+      out.toByteArray()
+    } finally {
+      inflater.end()
+    }
+  }
+
+  private fun openSceneFromUrl(store: StateStore, raw: String) {
+    runCatching {
+        val hashIdx = raw.indexOf('#')
+        if (hashIdx >= 0) {
+          val frag = raw.substring(hashIdx + 1)
+          for (part in frag.split('&')) {
+            val eq = part.indexOf('=')
+            if (eq <= 0) continue
+            val k = part.substring(0, eq)
+            val v = URLDecoder.decode(part.substring(eq + 1), "UTF-8")
+            if (k == "s" && v.isNotEmpty()) {
+              if (v.length > MAX_LINK_PAYLOAD_CHARS) error("Shared scene link is too large")
+              val decodedBytes =
+                if (v.startsWith("z:")) inflateRaw(Base64.decode(v.substring(2), Base64.URL_SAFE), MAX_LINK_SCRIPT_BYTES)
+                else if (v.startsWith("b:")) {
+                  val b = Base64.decode(v.substring(2), Base64.URL_SAFE)
+                  if (b.size > MAX_LINK_SCRIPT_BYTES) error("Shared scene link exceeds size limit")
+                  b
+                }
+                else error("Unsupported scene link encoding")
+              val code = String(decodedBytes, StandardCharsets.UTF_8)
+              val prevSnap = captureSceneSnapshot(store)
+              localOverrideSession.set(true)
+              beginPendingCompile(store, "url", prevSnap, "shared.js", false)
+              openLocalScriptFile(store, "shared.js", code, "Shared link", silentLoading = true)
+              return
+            }
+            if (k == "p" && v.isNotEmpty()) {
+              val ok = loadDemoById(store, v)
+              postState(store) { s ->
+                s.setState("createUrlBusy", "false")
+                if (ok) {
+                  s.setState("createModalOpen", "false")
+                } else {
+                  s.setState("createError", "Unknown demo \"$v\"")
+                }
+              }
+              return
+            }
+          }
+        }
+        val uri = Uri.parse(raw)
+        val scheme = (uri.scheme ?: "").lowercase(Locale.US)
+        if (scheme != "https" && !(scheme == "http" && isLoopbackUrl(raw))) {
+          error("URL must use https:// or http://localhost")
+        }
+        val path = uri.path ?: ""
+        val lower = path.lowercase(Locale.US)
+        val name = path.substringAfterLast('/').ifBlank { "model.glb" }
+        when {
+          lower.endsWith(".gltf") -> {
+            error("Direct .gltf URLs aren't supported on Android yet — use .glb or connect a local Bridge.")
+          }
+          lower.endsWith(".glb") -> {
+            val prevSnap = captureSceneSnapshot(store)
+            localOverrideSession.set(true)
+            beginPendingCompile(store, "url", prevSnap, name, false)
+            openLocalModelFile(store, raw, name, "", silentLoading = true)
+          }
+          lower.endsWith(".js") || lower.endsWith(".mjs") -> {
+            val (code, body) = httpRequest("GET", raw)
+            if (code !in 200..299) error("HTTP $code")
+            val prevSnap = captureSceneSnapshot(store)
+            localOverrideSession.set(true)
+            beginPendingCompile(store, "url", prevSnap, name, false)
+            openLocalScriptFile(store, name, body, "URL scene", silentLoading = true)
+          }
+          else -> error("Unsupported URL (expected .glb or .js)")
+        }
+      }
+      .onFailure { err ->
+        clearPendingCompile()
+        postState(store) { s ->
+          s.setState("createUrlBusy", "false")
+          s.setState("createError", err.message ?: err.toString())
+        }
+      }
+  }
+
+  private fun compilePastedScript(store: StateStore, filename: String, code: String) {
+    if (isBridgeProjectActive(store) && readStr(store, "createModalIntent", "create") == "replace") {
+      val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
+      val body = JSONObject().put("path", filename).put("content", code).put("rebuild", true).put("summary", "Pasted $filename")
+      runCatching {
+          val (status, text) = httpRequest("POST", apiUrl(base, "/project/files"), mapOf("Content-Type" to "application/json"), body.toString().toByteArray(StandardCharsets.UTF_8))
+          val json = runCatching { JSONObject(text) }.getOrNull()
+          if (status !in 200..299) error(json?.optString("error")?.takeIf { it.isNotBlank() } ?: "HTTP $status")
+          json?.optJSONObject("project")?.let { applyProject(store, it, base, preserveView = false) }
+          postState(store) { s ->
+            s.setState("createPasteBusy", "false")
+            s.setState("createModalOpen", "false")
+          }
+          showToast(store, "Saved & compiled $filename")
+        }
+        .onFailure { err ->
+          postState(store) { s ->
+            s.setState("createPasteBusy", "false")
+            s.setState("createError", err.message ?: err.toString())
+          }
+        }
+      return
+    }
+    val prevSnap = captureSceneSnapshot(store)
+    localOverrideSession.set(true)
+    beginPendingCompile(store, "paste", prevSnap, filename, false)
+    openLocalScriptFile(store, filename, code, "Pasted script", silentLoading = true)
+  }
+
+  private fun submitCreateFromMedia(store: StateStore, userPrompt: String) {
+    val items = synchronized(createLock) { createMediaEntries.toList() }
+    if (items.isEmpty()) return
+    val connected = readBool(store, "bridgeConnected", false)
+    val agent = readStr(store, "bridgeAgent", "")
+    val bridgeHasRunner = connected && (bridgeCapabilities.contains("coding-agent") || agent.isNotEmpty())
+    val backendMode = readStr(store, "backendMode", "bridge")
+    val directReady = backendMode == "direct" && isDirectReady(store)
+    val hasPdf = items.any { it.isPdf }
+    val mode =
+      when {
+        bridgeHasRunner -> "bridge"
+        directReady && items.size == 1 && !hasPdf -> "direct-ok"
+        else -> "offline"
+      }
+    if (mode == "offline") return
+    postState(store) { s ->
+      syncCreateMediaCapability(s)
+      s.setState("createMediaBusy", "true")
+      s.setState("createError", "")
+    }
+    runCatching {
+        if (mode == "bridge") {
+          val picked = items.map { it.picked }
+          val ok = handlePickedFiles(store, picked, forceBridge = true, forceKind = "reference", skipRebuild = true, skipApplyProject = true)
+          if (!ok) error("Failed to upload reference files")
+          val names = items.joinToString(", ") { "references/${it.name}" }
+          val fullPrompt =
+            "Construct a 3D Three-Live scene from the uploaded reference file(s): $names. " +
+              "Use the available MCP/validation tools to inspect and verify geometry and proportions." +
+              if (userPrompt.isNotEmpty()) "\n\nUser instructions: $userPrompt" else ""
+          synchronized(createLock) { createMediaEntries.clear() }
+          localOverrideSession.set(false)
+          loadedDemoId = ""
+          loadedDemoSource = ""
+          postState(store) { s ->
+            s.setState("activeDemoId", "")
+            s.setState("createMediaFiles", "[]")
+            s.setState("createMediaPrompt", "")
+            s.setState("createMediaBusy", "false")
+            s.setState("createModalOpen", "false")
+            s.setState("drawerOpen", "true")
+            s.setState("activeTab", "edit")
+          }
+          runBridgeEdit(store, fullPrompt, JSONArray(), "full")
+          return
+        }
+        if (mode == "direct-ok" && items.size == 1 && !items[0].isPdf) {
+          val first = items[0]
+          val bytes = readUriBytes(first.uri)
+          val lower = first.name.lowercase(Locale.US)
+          pendingDirectImageName = first.name
+          pendingDirectImageBytes = bytes
+          pendingDirectImageMime =
+            when {
+              lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
+              lower.endsWith(".webp") -> "image/webp"
+              lower.endsWith(".gif") -> "image/gif"
+              else -> "image/png"
+            }
+          synchronized(createLock) { createMediaEntries.clear() }
+          postState(store) { s ->
+            s.setState("directPendingImage", first.name)
+            s.setState("createMediaFiles", "[]")
+            s.setState("createMediaPrompt", "")
+            s.setState("createMediaBusy", "false")
+            s.setState("createModalOpen", "false")
+            s.setState("drawerOpen", "true")
+            s.setState("activeTab", "edit")
+          }
+          runDirectEdit(store, userPrompt.ifEmpty { "Build a detailed 3D scene matching this reference image." }, JSONArray(), "full")
+          return
+        }
+        error("Connect a local Bridge or select a single image with Direct API.")
+      }
+      .onFailure { err ->
+        postState(store) { s ->
+          s.setState("createMediaBusy", "false")
+          s.setState("createError", err.message ?: err.toString())
+        }
+      }
+  }
+
+  private fun callDirectVisionLlm(store: StateStore, systemPrompt: String, userPrompt: String, imageBase64: String, mimeType: String): String {
+    val provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
+    val def = providerDefaults[provider] ?: providerDefaults.getValue("gemini")
+    val endpoint = readStr(store, "directEndpoint", "").trim().ifEmpty { def.endpoint }
+    val model = readStr(store, "directModel", "").trim().ifEmpty { def.model }
+    val key = readStr(store, "directApiKey", "").trim()
+    if (!isAllowedDirectEndpoint(endpoint)) error("Endpoint must be https:// or http://localhost")
+    if (provider == "anthropic") {
+      val headers = mutableMapOf("Content-Type" to "application/json", "anthropic-version" to "2023-06-01")
+      if (key.isNotEmpty()) headers["x-api-key"] = key
+      val content = JSONArray()
+        .put(JSONObject().put("type", "image").put("source", JSONObject().put("type", "base64").put("media_type", mimeType).put("data", imageBase64)))
+        .put(JSONObject().put("type", "text").put("text", userPrompt))
+      val body = JSONObject()
+        .put("model", model.ifEmpty { "claude-sonnet-4-20250514" })
+        .put("max_tokens", 8192)
+        .put("system", systemPrompt)
+        .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
+      val (code, text) = httpRequest("POST", endpoint, headers, body.toString().toByteArray(StandardCharsets.UTF_8))
+      if (code !in 200..299) error("Anthropic HTTP $code: ${text.take(240)}")
+      val arr = JSONObject(text).optJSONArray("content") ?: JSONArray()
+      return buildString {
+        for (i in 0 until arr.length()) {
+          val b = arr.optJSONObject(i) ?: continue
+          if (b.optString("type") == "text") append(b.optString("text"))
+        }
+      }
+    }
+    val headers = mutableMapOf("Content-Type" to "application/json")
+    if (key.isNotEmpty()) headers["Authorization"] = "Bearer $key"
+    val content = JSONArray()
+      .put(JSONObject().put("type", "text").put("text", userPrompt))
+      .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:$mimeType;base64,$imageBase64")))
+    val body = JSONObject()
+      .put("temperature", 0.2)
+      .put("stream", false)
+      .put(
+        "messages",
+        JSONArray()
+          .put(JSONObject().put("role", "system").put("content", systemPrompt))
+          .put(JSONObject().put("role", "user").put("content", content)),
+      )
+    if (model.isNotEmpty()) body.put("model", model)
+    val (code, text) = httpRequest("POST", endpoint, headers, body.toString().toByteArray(StandardCharsets.UTF_8))
+    if (code !in 200..299) error("LLM HTTP $code: ${text.take(240)}")
+    val choices = JSONObject(text).optJSONArray("choices")
+    return choices?.optJSONObject(0)?.optJSONObject("message")?.optString("content", "") ?: ""
+  }
+
+  private fun fetchBridgeScriptIntoModal(store: StateStore, relPath: String, reload: Boolean) {
+    val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
+    val enc = relPath.replace("\\", "/").split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+    runCatching {
+        val (status, text) = httpRequest("GET", apiUrl(base, "/files/$enc"))
+        if (status !in 200..299) error("HTTP $status")
+        postState(store) { s ->
+          s.setState("scriptModalCode", text)
+          s.setState("scriptModalOriginal", text)
+          s.setState("scriptModalDiskChanged", "false")
+          s.setState("scriptModalLoading", "false")
+        }
+      }
+      .onFailure { err ->
+        postState(store) { s ->
+          if (!reload) {
+            s.setState("scriptModalCode", "")
+            s.setState("scriptModalOriginal", "")
+          }
+          s.setState("scriptModalLoading", "false")
+          s.setState("scriptModalError", (if (reload) "Reload failed: " else "Failed to load $relPath: ") + (err.message ?: err))
+        }
+      }
+  }
+
+  private fun notifyScriptModalDiskChange(store: StateStore, base: String) {
+    val target = readStr(store, "scriptModalPath", "").ifEmpty { readStr(store, "entryFile", "") }
+    if (target.isEmpty()) return
+    val enc = target.replace("\\", "/").split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+    val (status, text) = runCatching { httpRequest("GET", apiUrl(base, "/files/$enc")) }.getOrNull() ?: return
+    if (status !in 200..299) return
+    postState(store) { s ->
+      if (!readBool(s, "scriptModalOpen", false)) return@postState
+      val orig = readStr(s, "scriptModalOriginal", "")
+      val cur = readStr(s, "scriptModalCode", "")
+      if (text == orig) return@postState
+      if (cur == orig) {
+        s.setState("scriptModalCode", text)
+        s.setState("scriptModalOriginal", text)
+        s.setState("scriptModalDiskChanged", "false")
+      } else {
+        s.setState("scriptModalDiskChanged", "true")
+      }
+    }
+  }
+
+  private fun recompileScript(store: StateStore, target: String, code: String) {
+    val baseName = target.substringAfterLast('/')
+    if (isBridgeProjectActive(store)) {
+      val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
+      val entry = readStr(store, "entryFile", "").trim()
+      val isEntry =
+        if (entry.isNotEmpty()) entry.replace("\\", "/") == target.replace("\\", "/")
+        else readStr(store, "modelFile", "").trim().isEmpty()
+      val body = JSONObject().put("path", target).put("content", code).put("activate", isEntry).put("rebuild", true).put("summary", "Edited $baseName")
+      runCatching {
+          val (status, text) = httpRequest("POST", apiUrl(base, "/project/files"), mapOf("Content-Type" to "application/json"), body.toString().toByteArray(StandardCharsets.UTF_8))
+          val json = runCatching { JSONObject(text) }.getOrNull()
+          if (status !in 200..299) error(json?.optString("error")?.takeIf { it.isNotBlank() } ?: "HTTP $status")
+          json?.optJSONObject("project")?.let { applyProject(store, it, base, preserveView = true) }
+          postState(store) { s ->
+            s.setState("scriptModalOriginal", code)
+            s.setState("scriptModalDiskChanged", "false")
+            s.setState("scriptModalBusy", "false")
+            s.setState("scriptModalOpen", "false")
+          }
+          showToast(store, "Saved & recompiled $baseName")
+        }
+        .onFailure { err ->
+          postState(store) { s ->
+            s.setState("scriptModalBusy", "false")
+            s.setState("scriptModalError", err.message ?: err.toString())
+          }
+        }
+      return
+    }
+    val prev = captureSceneSnapshot(store)
+    beginPendingCompile(store, "script", prev, target, true, code)
+    scriptCompileStartedAt.set(System.currentTimeMillis())
+    val same = readStr(store, "inlineCode", "") == code
+    postState(store) { s ->
+      s.setState("modelUrl", "")
+      s.setState("inlineCode", if (same) "" else code)
+      s.setState("entryFile", target)
+      s.setState("modelFile", "")
+      s.setState("canShareLink", "true")
+    }
+    if (same) {
+      mainHandler.postDelayed({ postState(store) { it.setState("inlineCode", code) } }, 16L)
+    }
+  }
+
+  private fun exportCurrentScript(store: StateStore, entry: String) {
+    var code = readStr(store, "inlineCode", "")
+    if (code.isBlank() && isBridgeProjectActive(store) && entry.isNotBlank()) {
+      val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
+      val enc = entry.replace("\\", "/").split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+      val (status, text) = runCatching { httpRequest("GET", apiUrl(base, "/files/$enc")) }.getOrNull() ?: (0 to "")
+      if (status in 200..299) code = text
+    }
+    if (code.isBlank()) {
+      showToast(store, "No scene script available")
+      return
+    }
+    shareTextScript(store, code, entry.substringAfterLast('/').ifBlank { "scene.js" })
+  }
+
+  private fun shareTextScript(store: StateStore, code: String, filename: String) {
+    runCatching {
+        val shareDir = File(appContext.cacheDir, "studio_scripts").apply { mkdirs() }
+        val shareFile = File(shareDir, filename)
+        shareFile.writeBytes(code.toByteArray(StandardCharsets.UTF_8))
+        val shareUri =
+          runCatching {
+              val fpClass = Class.forName("androidx.core.content.FileProvider")
+              val getUri =
+                fpClass.getMethod("getUriForFile", Context::class.java, String::class.java, File::class.java)
+              getUri.invoke(null, appContext, "${appContext.packageName}.fileprovider", shareFile) as? Uri
+            }
+            .getOrNull()
+        mainHandler.post {
+          val send =
+            if (shareUri != null) {
+              Intent(Intent.ACTION_SEND).apply {
+                type = "text/javascript"
+                putExtra(Intent.EXTRA_STREAM, shareUri)
+                putExtra(Intent.EXTRA_SUBJECT, filename)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+              }
+            } else {
+              Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, filename)
+                putExtra(Intent.EXTRA_TEXT, code)
+              }
+            }
+          val chooser = Intent.createChooser(send, "Export $filename").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+          }
+          appContext.startActivity(chooser)
+        }
+      }
+      .onFailure { copyToClipboard(store, code, "Copied $filename to clipboard") }
   }
 
   private fun performSharePhoto(store: StateStore, useReal: Boolean, bytes: ByteArray) {

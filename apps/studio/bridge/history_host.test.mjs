@@ -1586,3 +1586,244 @@ test('Closed Bridge + active Demo isolates Edit, Direct Edit, Restore, Undo, Con
     h.cleanup();
   }
 });
+
+test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scene Script modal & 3-platform parity', async () => {
+  // 1. manifest.json has 5 featured demos (instanced marked featured: false) -> +1 Create tile = neat 3x2 grid
+  const scenesDir = path.resolve(STUDIO_ROOT, '..', '..', 'examples', 'scenes');
+  const manifest = JSON.parse(fs.readFileSync(path.join(scenesDir, 'manifest.json'), 'utf8'));
+  const featured = manifest.filter((d) => d.featured !== false);
+  assert.equal(featured.length, 5, 'expected 5 featured demos alongside 1 Create tile');
+  assert.equal(manifest.find((d) => d.id === 'instanced')?.featured, false, 'instanced demo should be featured: false');
+
+  // 2. index.tsx structure: single Close project button (not in Edit), unified SCENE card, Create tile, both modals, onError
+  const indexSrc = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'index.tsx'), 'utf8');
+  const closeMatches = indexSrc.match(/id="studio_close_project_btn"/g) || [];
+  assert.equal(closeMatches.length, 1, 'Close project button must appear once (Project tab only, removed from Edit)');
+  const editBlock = indexSrc.slice(indexSrc.indexOf('{/* Edit Tab'), indexSrc.indexOf('{/* Inspect Tab'));
+  assert.ok(!editBlock.includes('studio.closeProject'), 'Edit tab must not render Close project');
+  for (const id of [
+    'studio_create_tile',
+    'studio_scene_card',
+    'studio_replace_scene_btn',
+    'studio_view_js_btn',
+    'studio_create_modal',
+    'studio_create_tab_open',
+    'studio_create_tab_paste',
+    'studio_create_tab_media',
+    'studio_script_modal',
+    'onError={(e)',
+  ]) {
+    assert.ok(indexSrc.includes(id), `index.tsx missing ${id}`);
+  }
+  for (const retired of ['>ACTIVE MODEL<', 'SCENE SOURCE', 'Load .js', 'Open Files']) {
+    assert.ok(!indexSrc.includes(retired), `index.tsx should retire "${retired}"`);
+  }
+
+  // 3. Web host flows: 5 featured demos, instanced deep-link still works, Paste JS compile/error rollback,
+  //    explicit external .js URL, Direct API 1-image vs multi-image/PDF media gating, Scene Script recompile/rollback
+  const createdBlobs = [];
+  const revokedBlobs = [];
+  const origCreateObjUrl = URL.createObjectURL;
+  const origRevokeObjUrl = URL.revokeObjectURL;
+  URL.createObjectURL = (blob) => {
+    const id = `blob:mock/${createdBlobs.length}`;
+    createdBlobs.push({id, blob});
+    return id;
+  };
+  URL.revokeObjectURL = (u) => {
+    revokedBlobs.push(String(u));
+  };
+
+  const winListeners = [];
+  const h = await createWebHostHarness({
+    fetchWrapper: async (url) => {
+      const u = String(url);
+      if (u.endsWith('/scenes/manifest.json')) {
+        return {ok: true, status: 200, json: async () => manifest};
+      }
+      if (u.endsWith('/scenes/espresso.js')) {
+        return {ok: true, status: 200, text: async () => '// espresso example\nscene;'};
+      }
+      if (u.endsWith('/scenes/instanced_lattice.js')) {
+        return {ok: true, status: 200, text: async () => '// instanced\nscene;'};
+      }
+      if (u === 'https://cdn.example.com/remote_scene.js') {
+        return {ok: true, status: 200, text: async () => '// remote js\nscene;'};
+      }
+      return {ok: false, status: 404, json: async () => ({}), text: async () => ''};
+    },
+  });
+  const origWinAdd = globalThis.window.addEventListener;
+  globalThis.window.addEventListener = (type, fn) => {
+    winListeners.push({type, fn});
+    if (origWinAdd) origWinAdd.call(globalThis.window, type, fn);
+  };
+  h.state.set('backendMode', 'offline');
+  try {
+    await h.hosts['studio.init'].run({});
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal((h.state.get('demoScenes') || []).length, 5, 'zero state demoScenes should exclude unfeatured instanced');
+
+    // Deep-linking/loading instanced by id still works
+    await h.hosts['studio.loadDemo'].run({args: {id: 'instanced'}});
+    assert.equal(h.state.get('activeDemoId'), 'instanced');
+    h.hosts['studio.closeProject'].run({});
+
+    // Paste JS: load starter (zero-state example), compile success, and compile error rollback
+    h.hosts['studio.openCreateDialog'].run({args: {intent: 'create', tab: 'paste'}});
+    assert.equal(h.state.get('createModalOpen'), true);
+    await h.hosts['studio.loadStarterScript'].run({});
+    assert.equal(h.state.get('createPasteFilename'), 'espresso.js');
+    assert.ok(String(h.state.get('createPasteCode')).includes('espresso example'));
+
+    await h.hosts['studio.compilePastedScript'].run({args: {code: '// ok v1', filename: 'my_box'}});
+    assert.equal(h.state.get('entryFile'), 'my_box.js');
+    assert.equal(h.state.get('createPasteBusy'), true);
+    h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 1, triCount: 12}});
+    assert.equal(h.state.get('createModalOpen'), false);
+    assert.equal(h.state.get('createPasteBusy'), false);
+    assert.ok(String(h.state.get('compileMsLabel')).length > 0, 'compileMsLabel should populate on scene load');
+
+    // Replace with broken JS -> onSceneError restores previous scene (including versions) and keeps modal open
+    h.state.set('files', [{path: 'my_box.js', name: 'my_box.js', kind: 'source'}]);
+    h.hosts['studio.openCreateDialog'].run({args: {intent: 'replace', tab: 'paste'}});
+    await h.hosts['studio.compilePastedScript'].run({args: {code: 'BAD(', filename: 'broken.js'}});
+    h.hosts['studio.onSceneError'].run({args: {message: 'SyntaxError: bad', stage: 'script'}});
+    assert.equal(h.state.get('createModalOpen'), true);
+    assert.equal(h.state.get('createError'), 'SyntaxError: bad');
+    assert.equal(h.state.get('entryFile'), 'my_box.js', 'failed replace paste must restore previous entryFile');
+    assert.equal(h.state.get('inlineCode'), '// ok v1', 'failed replace paste must restore previous inlineCode');
+    assert.equal(h.state.get('files').length, 1, 'failed replace paste must restore files');
+    assert.equal(h.state.get('versions').length, 1, 'failed replace paste must restore versions');
+    h.hosts['studio.closeCreateDialog'].run({});
+
+    // Scene Script modal: open, recompile failure rolls back inlineCode, success pushes local History v2
+    await h.hosts['studio.openScriptModal'].run({args: {path: 'my_box.js'}});
+    assert.equal(h.state.get('scriptModalOpen'), true);
+    assert.equal(h.state.get('scriptModalCode'), '// ok v1');
+    await h.hosts['studio.recompileScript'].run({args: {code: 'oops()', path: 'my_box.js'}});
+    h.hosts['studio.onSceneError'].run({args: {message: 'ReferenceError: oops', stage: 'script'}});
+    assert.equal(h.state.get('scriptModalOpen'), true);
+    assert.equal(h.state.get('scriptModalError'), 'ReferenceError: oops');
+    assert.equal(h.state.get('inlineCode'), '// ok v1');
+    assert.equal(h.state.get('versions').length, 1, 'failed recompile must not add History version');
+
+    await h.hosts['studio.recompileScript'].run({args: {code: '// ok v2', path: 'my_box.js'}});
+    h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 2, triCount: 24}});
+    assert.equal(h.state.get('scriptModalOpen'), false);
+    assert.equal(h.state.get('versions').length, 2, 'successful recompile should push History v2');
+    assert.equal(h.state.get('activeVersionId'), 'v2');
+
+    // Explicit external .js URL works via Create -> Open
+    h.hosts['studio.openCreateDialog'].run({args: {intent: 'replace', tab: 'open'}});
+    await h.hosts['studio.openFromUrl'].run({args: {url: 'https://cdn.example.com/remote_scene.js'}});
+    h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 1, triCount: 4}});
+    assert.equal(h.state.get('entryFile'), 'remote_scene.js');
+    assert.equal(h.state.get('createModalOpen'), false);
+
+    // Offline .gltf + .bin multiselect rewrites buffer URI to local blob URL
+    const gltfFile = new File([JSON.stringify({asset: {version: '2.0'}, buffers: [{uri: 'mesh.bin'}]})], 'box.gltf');
+    const binFile = new File([new Uint8Array([1, 2, 3])], 'mesh.bin');
+    h.state.set('createModalOpen', true);
+    h.state.set('createTab', 'open');
+    const dropHandler = winListeners.find((l) => l.type === 'drop')?.fn;
+    assert.ok(dropHandler, 'studio.init must attach drop listener');
+    dropHandler({preventDefault() {}, dataTransfer: {files: [gltfFile, binFile]}});
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal((h.state.get('createQueuedFiles') || []).length, 2);
+    await h.hosts['studio.submitCreateFiles'].run({});
+    assert.equal(h.state.get('modelFile'), 'box.gltf');
+    const rewrittenGltfBlob = createdBlobs.find((b) => b.blob && b.blob.type === 'model/gltf+json');
+    assert.ok(rewrittenGltfBlob, 'expected rewritten model/gltf+json blob');
+    const rewrittenJson = JSON.parse(await rewrittenGltfBlob.blob.text());
+    assert.ok(String(rewrittenJson.buffers[0].uri).startsWith('blob:mock/'), 'buffer URI should rewrite to blob URL');
+
+    // Failed Replace URL over local .gltf does NOT revoke active blob URLs; succeeding revokes them
+    const activeGltfUrl = h.state.get('modelUrl');
+    const revokedBefore = revokedBlobs.length;
+    h.hosts['studio.openCreateDialog'].run({args: {intent: 'replace', tab: 'paste'}});
+    await h.hosts['studio.compilePastedScript'].run({args: {code: 'ERR(', filename: 'err.js'}});
+    assert.equal(revokedBlobs.length, revokedBefore, 'blob URLs must stay alive while replacement compile is pending');
+    h.hosts['studio.onSceneError'].run({args: {message: 'boom', stage: 'script'}});
+    assert.equal(h.state.get('modelUrl'), activeGltfUrl);
+    assert.ok(!revokedBlobs.includes(activeGltfUrl), 'active blob URL must remain unrevoked after rollback');
+
+    // Identical .glb URL closes cleanly without hanging on pendingCompile
+    h.state.set('modelUrl', 'https://cdn.example.com/same.glb');
+    h.hosts['studio.openCreateDialog'].run({args: {intent: 'replace', tab: 'open'}});
+    await h.hosts['studio.openFromUrl'].run({args: {url: 'https://cdn.example.com/same.glb'}});
+    assert.equal(h.state.get('createUrlBusy'), false);
+    assert.equal(h.state.get('createModalOpen'), false);
+
+    // Mode 3 media gating: offline -> blocked; Direct API 1 image -> allowed; Direct API 2 images or PDF -> blocked; Bridge -> allowed
+    h.hosts['studio.closeProject'].run({});
+    const img1 = new File([new Uint8Array([0x89, 0x50])], 'a.png', {type: 'image/png'});
+    const img2 = new File([new Uint8Array([0x89, 0x50])], 'b.png', {type: 'image/png'});
+    const pdf1 = new File([new Uint8Array([0x25, 0x50])], 'plan.pdf', {type: 'application/pdf'});
+    dropHandler({preventDefault() {}, dataTransfer: {files: [img1]}});
+    assert.equal(h.state.get('createModalOpen'), true, 'dropping image on zero state opens Create modal');
+    assert.equal(h.state.get('createTab'), 'media');
+    assert.equal(h.state.get('createMediaCanSubmit'), false, 'offline cannot submit media');
+
+    h.state.set('backendMode', 'direct');
+    h.state.set('directProvider', 'gemini');
+    h.state.set('directApiKey', 'test-key');
+    h.hosts['studio.saveDirectSettings'].run({});
+    assert.equal(h.state.get('createMediaMode'), 'direct-ok');
+    assert.equal(h.state.get('createMediaCanSubmit'), true, 'Direct API allows 1 image');
+
+    dropHandler({preventDefault() {}, dataTransfer: {files: [img2]}});
+    assert.equal(h.state.get('createMediaMode'), 'direct-single-only');
+    assert.equal(h.state.get('createMediaCanSubmit'), false, 'Direct API blocks >1 image');
+
+    const queuedMedia = h.state.get('createMediaFiles');
+    h.hosts['studio.removeCreateFile'].run({args: {kind: 'media', id: queuedMedia[1].id}});
+    assert.equal(h.state.get('createMediaCanSubmit'), true);
+
+    h.hosts['studio.removeCreateFile'].run({args: {kind: 'media', id: queuedMedia[0].id}});
+    dropHandler({preventDefault() {}, dataTransfer: {files: [pdf1]}});
+    assert.equal(h.state.get('createMediaMode'), 'direct-single-only');
+    assert.equal(h.state.get('createMediaCanSubmit'), false, 'Direct API blocks PDF');
+
+    // 4. 3-platform host-function parity
+    const requiredHosts = [
+      'studio.openCreateDialog',
+      'studio.closeCreateDialog',
+      'studio.pickCreateFiles',
+      'studio.removeCreateFile',
+      'studio.submitCreateFiles',
+      'studio.openFromUrl',
+      'studio.loadStarterScript',
+      'studio.compilePastedScript',
+      'studio.openCreateAiSettings',
+      'studio.submitCreateFromMedia',
+      'studio.openScriptModal',
+      'studio.closeScriptModal',
+      'studio.copyScript',
+      'studio.downloadScript',
+      'studio.revertScript',
+      'studio.reloadScriptFromDisk',
+      'studio.recompileScript',
+      'studio.onSceneError',
+    ];
+    for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
+      const src = fs.readFileSync(hostPath, 'utf8');
+      for (const fn of requiredHosts) {
+        assert.ok(src.includes(fn), `${path.basename(hostPath)} missing ${fn}`);
+      }
+      assert.ok(src.includes('featured'), `${path.basename(hostPath)} must filter featured demos`);
+    }
+    const ktSrc = fs.readFileSync(ANDROID_HOST_PATH, 'utf8');
+    const swiftSrc = fs.readFileSync(IOS_HOST_PATH, 'utf8');
+    assert.ok(ktSrc.includes('if (files == null)'), 'android.kt must guard nullable showFilePicker files');
+    const ktShareBlock = ktSrc.slice(ktSrc.indexOf('private fun shareTextScript('), ktSrc.indexOf('private fun performSharePhoto('));
+    assert.ok(!ktShareBlock.includes('resolveShareablePhotoUri'), 'android.kt shareTextScript must not save .js via photo gallery fallback');
+    assert.ok(swiftSrc.includes('private func isBridgeProjectActive(_ store: StateStore)'), 'ios.swift isBridgeProjectActive must take StateStore');
+    assert.ok(swiftSrc.includes('presentFileShareSheet'), 'ios.swift must share scripts via presentFileShareSheet instead of photo-only helper');
+    assert.ok(swiftSrc.includes('maxLinkScriptBytes') && ktSrc.includes('MAX_LINK_SCRIPT_BYTES'), 'native #s= decode must enforce size caps');
+  } finally {
+    URL.createObjectURL = origCreateObjUrl;
+    URL.revokeObjectURL = origRevokeObjUrl;
+    h.cleanup();
+  }
+});

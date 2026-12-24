@@ -74,6 +74,14 @@ let photoRealBlob = null;
 let photoCaptureGen = 0;
 let photoRenderGen = 0;
 let bridgePhotorealLabel = '';
+let createOpenEntries = [];
+let createMediaEntries = [];
+let createEntrySeq = 1;
+let activeSceneBlobUrls = [];
+let scriptCompileStartedAt = 0;
+let pendingCompile = null;
+let pendingCompileTimer = null;
+let scriptModalReqGen = 0;
 
 const DEFAULT_IMAGE_MODELS = {
   gemini: 'gemini-2.5-flash-image',
@@ -575,7 +583,8 @@ function isAllowedBridgeParam(raw) {
   }
 }
 
-function resolveModelParamUrl(raw) {
+function resolveModelParamUrl(raw, opts) {
+  const allowExternalJs = Boolean(opts && opts.allowExternalJs);
   const s = String(raw || '').trim();
   if (!s) throw new Error('Model URL is empty');
   const base = typeof window !== 'undefined' && window.location && window.location.href ? window.location.href : 'http://127.0.0.1/';
@@ -600,12 +609,12 @@ function resolveModelParamUrl(raw) {
     return {url: u.href, kind: 'glb', name};
   }
   if (lowerPath.endsWith('.js') || lowerPath.endsWith('.mjs')) {
-    if (!sameOrigin) {
+    if (!sameOrigin && !allowExternalJs) {
       throw new Error('External .js URLs are not allowed; use .glb/.gltf or same-origin .js');
     }
     return {url: u.href, kind: 'js', name};
   }
-  throw new Error('Unsupported model URL (expected .glb, .gltf, or same-origin .js)');
+  throw new Error('Unsupported model URL (expected .glb, .gltf, or .js)');
 }
 
 function parseStudioUrl() {
@@ -1158,7 +1167,7 @@ function openProjectEvents(base) {
         const ev = JSON.parse(m.data);
         if (!ev || typeof ev !== 'object') return;
         if (ev.type === 'project_updated' && ev.project) {
-          if (read('isEditing', false) || isRestoringVersion) return;
+          if (read('isEditing', false) || isRestoringVersion || pendingCompile) return;
           if (!read('hasModel', false) || !isBridgeProjectActive()) return;
           const nextVer = String(ev.versionId || ev.project.activeVersionId || '');
           const curVer = String(read('activeVersionId', ''));
@@ -1166,6 +1175,7 @@ function openProjectEvents(base) {
           const curUrl = String(read('modelUrl', ''));
           if (nextVer && nextVer === curVer && nextUrl === curUrl) return;
           applyProject(ev.project, base, true);
+          notifyScriptModalDiskChange(base);
           if (curUrl && nextUrl === curUrl) {
             void applyGlbOnlyLiveUpdate(ev);
           }
@@ -1516,6 +1526,7 @@ function updateBackendStatus() {
   if (read('photoOpen', false)) {
     syncPhotoStageLayout();
   }
+  syncCreateMediaCapability();
 }
 
 function localIsoDate() {
@@ -2278,6 +2289,8 @@ function applyProject(project, base, preserveView) {
     write('entryFile', project.entryFile || '');
     write('modelFile', project.modelFile || '');
     write('modelBytesLabel', formatBytes(project.modelBytes || 0));
+    write('compileMsLabel', '');
+    scriptCompileStartedAt = 0;
     if (typeof project.meshCount === 'number' && project.meshCount > 0) {
       write('meshCount', project.meshCount);
     }
@@ -2421,12 +2434,18 @@ async function connectBridge(rawUrl, silent, skipProject) {
         write('backendModalContext', '');
         write('frameAutoError', '');
       }
+      const hasRunner = bridgeCapabilities.has('coding-agent') || Boolean(health.agent);
+      if (hasRunner && read('backendModalContext', '') === 'create-media') {
+        write('backendModalNotice', '');
+        write('backendModalContext', '');
+        write('backendModalOpen', false);
+      }
     });
     if (!preserveDirect) savePref('backendMode', 'bridge');
     updateBackendStatus();
     openProjectEvents(base);
     scheduleBridgeContextSync();
-    if (!skipProject) {
+    if (!skipProject && !read('createModalOpen', false)) {
       const pRes = await fetch(apiUrl(base, '/project'), {cache: 'no-store'});
       if (pRes.ok) {
         const project = await pRes.json();
@@ -2481,17 +2500,22 @@ function openLocalScript(name, text, opts) {
   if (preTl && preTl.hasAttribute('src')) {
     preTl.removeAttribute('src');
   }
+  const silentLoading = Boolean(o.silentLoading);
+  const preserveHistory = Boolean(o.preserveHistory);
+  if (!o.keepBlobUrls) revokeSceneBlobUrls();
+  scriptCompileStartedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
   queuedReplayPatches = [];
   activeBridgePendingPatches = [];
   activeDirectSource = text;
   loadedDemoId = demoId;
   loadedDemoSource = demoId ? text : '';
-  resetLocalVersions('code', text, summary);
+  if (!preserveHistory) resetLocalVersions('code', text, summary);
   batch(() => {
     write('modelUrl', '');
     write('inlineCode', text);
     write('entryFile', name);
     write('modelFile', '');
+    write('compileMsLabel', '');
     write('title', title);
     write('subtitle', o.subtitle || '');
     write('activeDemoId', demoId);
@@ -2505,8 +2529,10 @@ function openLocalScript(name, text, opts) {
     write('primaryGlbExportUrl', '');
     write('primaryGlbSizeLabel', '');
     write('canShareLink', true);
-    write('isLoadingModel', true);
-    write('loadingLabel', 'Loading ' + (o.title || name) + '...');
+    if (!silentLoading) {
+      write('isLoadingModel', true);
+      write('loadingLabel', 'Loading ' + (o.title || name) + '...');
+    }
     lastCameraTarget = '';
     sceneDefaultTarget = '';
     lastWalkPitchDeg = NaN;
@@ -2538,7 +2564,7 @@ function openLocalScript(name, text, opts) {
   if (tl && prevInline === text && typeof tl.executeScript === 'function') {
     tl.removeAttribute('src');
     tl.setAttribute('allow-client-scripts', '');
-    void tl.executeScript(text);
+    Promise.resolve(tl.executeScript(text)).catch(() => {});
   }
 }
 
@@ -2559,14 +2585,18 @@ async function loadDemoManifest() {
         name: String(p.name || p.id),
         description: String(p.description || ''),
         aliases: Array.isArray(p.aliases) ? p.aliases.map(String) : [],
+        featured: p.featured !== false,
       }));
-    write('demoScenes', demoCatalog);
+    write('demoScenes', demoCatalog.filter((p) => p.featured));
   } catch {
     // Demos are optional when served without a scenes/ directory.
   }
 }
 
-function openStandaloneGlb(uri, name, sizeLabel) {
+function openStandaloneGlb(uri, name, sizeLabel, opts) {
+  const o = opts || {};
+  if (!o.keepBlobUrls) revokeSceneBlobUrls();
+  scriptCompileStartedAt = 0;
   localOverrideSession = true;
   cancelSafetyReveal();
   lastViewerConfig = null;
@@ -2619,8 +2649,11 @@ function openStandaloneGlb(uri, name, sizeLabel) {
     write('primaryGlbExportUrl', '');
     write('primaryGlbSizeLabel', sizeLabel || '');
     write('canShareLink', false);
-    write('isLoadingModel', true);
-    write('loadingLabel', 'Loading ' + name + '...');
+    write('compileMsLabel', '');
+    if (!o.silentLoading) {
+      write('isLoadingModel', true);
+      write('loadingLabel', 'Loading ' + name + '...');
+    }
     lastCameraTarget = '';
     sceneDefaultTarget = '';
     lastWalkPitchDeg = NaN;
@@ -2648,18 +2681,54 @@ function openStandaloneGlb(uri, name, sizeLabel) {
   updateBackendStatus();
 }
 
-async function openModelFromUrl(rawUrl, updateUrl) {
+async function openModelFromUrl(rawUrl, updateUrl, opts) {
+  const o = opts || {};
   let resolved;
   try {
-    resolved = resolveModelParamUrl(rawUrl);
+    resolved = resolveModelParamUrl(rawUrl, {allowExternalJs: Boolean(o.allowExternalJs)});
   } catch (err) {
-    showToast((err && err.message) || 'Invalid model URL');
+    const msg = (err && err.message) || 'Invalid model URL';
+    if (!o.silentToast) showToast(msg);
+    if (o.throwOnError) throw new Error(msg);
     return false;
   }
   const gen = ++hashLoadGen;
+  const pageOrigin = typeof window !== 'undefined' && window.location && window.location.origin ? window.location.origin : '';
+  let isSameOrigin = false;
+  try {
+    isSameOrigin = Boolean(pageOrigin) && pageOrigin !== 'null' && new URL(resolved.url).origin === pageOrigin;
+  } catch {
+    isSameOrigin = false;
+  }
+  const shouldUpdateUrl = Boolean(updateUrl) && (resolved.kind === 'glb' || isSameOrigin);
   if (resolved.kind === 'glb') {
-    openStandaloneGlb(resolved.url, resolved.name, '');
-    if (updateUrl) updateStudioUrl({model: String(rawUrl).trim()});
+    const prevUrl = String(read('modelUrl', ''));
+    if (o.trackPending && prevUrl && resolved.url === prevUrl) {
+      if (shouldUpdateUrl) updateStudioUrl({model: String(rawUrl).trim()});
+      batch(() => {
+        write('createUrlBusy', false);
+        write('createError', '');
+        write('createModalOpen', false);
+      });
+      showToast(resolved.name + ' is already open');
+      return true;
+    }
+    const prevSnap = o.trackPending ? captureSceneSnapshot() : null;
+    if (o.trackPending) {
+      beginPendingCompile(
+        'url',
+        prevSnap,
+        resolved.name,
+        false,
+        '',
+        shouldUpdateUrl ? {model: String(rawUrl).trim()} : null,
+      );
+    }
+    openStandaloneGlb(resolved.url, resolved.name, '', {
+      silentLoading: Boolean(o.silentLoading),
+      keepBlobUrls: Boolean(o.trackPending),
+    });
+    if (shouldUpdateUrl && !o.trackPending) updateStudioUrl({model: String(rawUrl).trim()});
     return true;
   }
   try {
@@ -2667,17 +2736,34 @@ async function openModelFromUrl(rawUrl, updateUrl) {
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const code = await res.text();
     if (gen !== hashLoadGen) return false;
+    const prevSnap = o.trackPending ? captureSceneSnapshot() : null;
+    if (o.trackPending) {
+      beginPendingCompile(
+        'url',
+        prevSnap,
+        resolved.name,
+        false,
+        '',
+        shouldUpdateUrl ? {model: String(rawUrl).trim()} : null,
+      );
+    }
+    localOverrideSession = true;
     openLocalScript(resolved.name, code, {
       title: resolved.name.replace(/\.m?js$/i, ''),
       summary: 'URL scene',
       viewerConfig: DEMO_VIEWER_CONFIG,
+      silentLoading: Boolean(o.silentLoading),
+      keepBlobUrls: Boolean(o.trackPending),
     });
-    if (updateUrl) updateStudioUrl({model: String(rawUrl).trim()});
+    if (shouldUpdateUrl && !o.trackPending) updateStudioUrl({model: String(rawUrl).trim()});
     return true;
   } catch (err) {
-    if (gen === hashLoadGen) {
-      showToast('Failed to load ' + resolved.name + ': ' + (err && err.message ? err.message : String(err)));
-    }
+    const rawMsg = err && err.message ? err.message : String(err);
+    const msg = /failed to fetch|networkerror|load failed/i.test(rawMsg)
+      ? 'Could not fetch ' + resolved.name + ' (network error or CORS blocked)'
+      : 'Failed to load ' + resolved.name + ': ' + rawMsg;
+    if (gen === hashLoadGen && !o.silentToast) showToast(msg);
+    if (o.throwOnError) throw new Error(msg);
     return false;
   }
 }
@@ -2744,30 +2830,69 @@ async function openFromHash() {
   return false;
 }
 
-async function uploadOrOpenEntries(entries) {
-  if (!entries || entries.length === 0) return;
-  const connected = isBridgeProjectActive();
+async function uploadOrOpenEntries(entries, opts) {
+  if (!entries || entries.length === 0) return false;
+  const o = opts || {};
+  const connected = o.forceLocal
+    ? false
+    : o.forceBridge
+      ? Boolean(read('bridgeConnected', false))
+      : isBridgeProjectActive();
   const base = normalizeBaseUrl(read('bridgeUrl', ''));
 
+  const isJsName = (n) => /\.(m?js)$/i.test(String(n || ''));
+  const isModelName = (n) => /\.(glb|gltf)$/i.test(String(n || ''));
+  const isGltfName = (n) => /\.gltf$/i.test(String(n || ''));
+  const isImageName = (n) => /\.(png|jpe?g|webp|gif)$/i.test(String(n || ''));
+  const isPdfName = (n) => /\.pdf$/i.test(String(n || ''));
+
   if (connected) {
+    const modelItems = entries.filter((e) => isModelName(e.name));
+    const jsItems = entries.filter((e) => isJsName(e.name));
+    const hasModelInBatch = modelItems.length > 0;
+    const primaryJs =
+      o.entryName
+        ? jsItems.find((e) => e.name === o.entryName) || pickPrimaryJsEntry(jsItems)
+        : pickPrimaryJsEntry(jsItems);
+    const primaryModel = modelItems[modelItems.length - 1] || null;
+    const primary = primaryModel || primaryJs || null;
+    // Upload supporting/linked files first so the bridge triggers a single
+    // rebuild/snapshot once the primary entry or model lands last.
+    const ordered = primary ? entries.filter((e) => e !== primary).concat([primary]) : entries.slice();
     let lastProject = null;
-    for (const entry of entries) {
+    for (let i = 0; i < ordered.length; i++) {
+      const entry = ordered[i];
       const name = String(entry.name || 'file');
-      const lower = name.toLowerCase();
-      const isJs = lower.endsWith('.js') || lower.endsWith('.mjs');
-      const isModel = lower.endsWith('.glb') || lower.endsWith('.gltf');
+      const isJs = isJsName(name);
+      const isModel = isModelName(name);
+      const isPrimary = entry === primary;
+      const isLast = i === ordered.length - 1;
+      const kind = o.forceKind
+        ? String(o.forceKind)
+        : isModel
+          ? 'model'
+          : isJs
+            ? 'source'
+            : hasModelInBatch
+              ? 'asset'
+              : 'reference';
       const blob = entry.file ? entry.file : await (await fetch(entry.uri)).blob();
       showToast('Uploading ' + name + '...');
-      const url = apiUrl(base, '/project/files' + (isJs ? '?rebuild=1' : ''));
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          'X-File-Name': name,
-          'X-File-Kind': isModel ? 'model' : isJs ? 'source' : 'reference',
-        },
-        body: blob,
-      });
+      const shouldRebuild = !o.skipRebuild && isLast && isJs && isPrimary;
+      const safeHeaderName = name.replace(/[^\x20-\x7e]/g, '_') || 'upload.bin';
+      const headers = {
+        'Content-Type': 'application/octet-stream',
+        'X-File-Name': safeHeaderName,
+        'X-File-Kind': kind,
+        'X-File-Activate': isPrimary || (!primary && (isModel || isJs)) ? '1' : '0',
+      };
+      if (isLast && ordered.length > 1) {
+        headers['X-File-Summary'] = ('Uploaded ' + ordered.map((e) => e.name).join(', '))
+          .replace(/[^\x20-\x7e]/g, ' ')
+          .slice(0, 72);
+      }
+      const url = apiUrl(base, '/project/files' + (shouldRebuild ? '?rebuild=1' : ''));
+      const res = await fetch(url, {method: 'POST', headers, body: blob});
       if (!res.ok) {
         let msg = 'HTTP ' + res.status;
         try {
@@ -2777,56 +2902,147 @@ async function uploadOrOpenEntries(entries) {
           // Ignore.
         }
         showToast('Upload failed: ' + msg);
-        return;
+        if (o.throwOnError) throw new Error(msg);
+        return false;
       }
       const data = await res.json();
       if (data && data.project) lastProject = data.project;
     }
-    if (lastProject) {
+    if (lastProject && !o.skipApplyProject) {
       applyProject(lastProject, base, false);
       showToast('Uploaded ' + entries.map((e) => e.name).join(', '));
     }
-    return;
+    return true;
   }
 
   // Offline local open
-  localOverrideSession = true;
-  for (const entry of entries) {
-    const name = String(entry.name || 'file');
-    const lower = name.toLowerCase();
+  const modelItems = entries.filter((e) => isModelName(e.name));
+  const jsItems = entries.filter((e) => isJsName(e.name));
+
+  // If a .gltf was dropped/picked alongside linked .bin / texture assets,
+  // rewrite its relative URIs to local blob URLs before opening.
+  const gltfEntry = modelItems.find((e) => isGltfName(e.name));
+  if (gltfEntry && entries.length > 1) {
+    localOverrideSession = true;
+    revokeSceneBlobUrls();
+    const assetMap = new Map();
+    let totalBytes = (gltfEntry.file && gltfEntry.file.size) || 0;
+    for (const entry of entries) {
+      if (entry === gltfEntry) continue;
+      const nm = String(entry.name || '');
+      const bUrl = entry.file ? URL.createObjectURL(entry.file) : entry.uri;
+      if (typeof bUrl === 'string' && bUrl.startsWith('blob:')) activeSceneBlobUrls.push(bUrl);
+      if (entry.file && entry.file.size) totalBytes += entry.file.size;
+      const baseName = nm.split(/[\\/]/).pop() || nm;
+      assetMap.set(nm.toLowerCase(), bUrl);
+      assetMap.set(baseName.toLowerCase(), bUrl);
+    }
+    const rawText = gltfEntry.file
+      ? await gltfEntry.file.text()
+      : await (await fetch(gltfEntry.uri)).text();
+    let finalUri = '';
+    try {
+      const json = JSON.parse(rawText);
+      const rewriteUri = (item) => {
+        if (!item || typeof item.uri !== 'string' || !item.uri) return;
+        const u = item.uri.trim();
+        if (/^(data:|https?:|blob:)/i.test(u)) return;
+        let decoded = u;
+        try {
+          decoded = decodeURIComponent(u);
+        } catch {
+          // Keep raw.
+        }
+        const stripped = decoded.split(/[?#]/)[0].replace(/\\/g, '/').replace(/^\.\//, '');
+        const baseName = stripped.split(/[\\/]/).pop() || stripped;
+        const mapped = assetMap.get(stripped.toLowerCase()) || assetMap.get(baseName.toLowerCase());
+        if (mapped) item.uri = mapped;
+      };
+      if (Array.isArray(json.buffers)) json.buffers.forEach(rewriteUri);
+      if (Array.isArray(json.images)) json.images.forEach(rewriteUri);
+      const blob = new Blob([JSON.stringify(json)], {type: 'model/gltf+json'});
+      finalUri = URL.createObjectURL(blob);
+      activeSceneBlobUrls.push(finalUri);
+    } catch {
+      finalUri = gltfEntry.file ? URL.createObjectURL(gltfEntry.file) : gltfEntry.uri;
+      if (typeof finalUri === 'string' && finalUri.startsWith('blob:')) activeSceneBlobUrls.push(finalUri);
+    }
+    openStandaloneGlb(finalUri, String(gltfEntry.name), totalBytes > 0 ? formatBytes(totalBytes) : '', {
+      keepBlobUrls: true,
+    });
+    showToast('Opened ' + gltfEntry.name + ' with ' + (entries.length - 1) + ' linked asset(s)');
+    return true;
+  }
+
+  if (modelItems.length > 0) {
+    localOverrideSession = true;
+    const entry = modelItems[modelItems.length - 1];
+    const name = String(entry.name || 'model.glb');
     const uri = entry.file ? URL.createObjectURL(entry.file) : entry.uri;
-    if (lower.endsWith('.glb') || lower.endsWith('.gltf')) {
-      const sizeLabel = entry.file && entry.file.size ? formatBytes(entry.file.size) : '';
-      openStandaloneGlb(uri, name, sizeLabel);
-      showToast('Opened ' + name + ' locally');
-    } else if (lower.endsWith('.js')) {
-      const text = entry.file ? await entry.file.text() : await (await fetch(uri)).text();
-      openLocalScript(name, text, {summary: 'Initial script'});
+    revokeSceneBlobUrls();
+    if (typeof uri === 'string' && uri.startsWith('blob:')) activeSceneBlobUrls.push(uri);
+    const sizeLabel = entry.file && entry.file.size ? formatBytes(entry.file.size) : '';
+    openStandaloneGlb(uri, name, sizeLabel, {keepBlobUrls: true});
+    showToast('Opened ' + name + ' locally');
+    return true;
+  }
+
+  if (jsItems.length > 0) {
+    localOverrideSession = true;
+    const entry =
+      (o.entryName && jsItems.find((e) => e.name === o.entryName)) || pickPrimaryJsEntry(jsItems) || jsItems[0];
+    const name = String(entry.name || 'scene.js');
+    const text = entry.file ? await entry.file.text() : await (await fetch(entry.uri)).text();
+    openLocalScript(name, text, {summary: 'Initial script'});
+    if (jsItems.length > 1) {
+      showToast('Loaded ' + name + ' (multi-file .js imports require a local bridge)');
+    } else {
       showToast('Loaded ' + name + ' in local sandbox');
-    } else if (/\.(png|jpe?g|webp|gif)$/i.test(lower)) {
-      const dataUrl = entry.file
-        ? await new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result || ''));
-            reader.onerror = () => reject(new Error('Failed to read image'));
-            reader.readAsDataURL(entry.file);
-          })
-        : uri;
-      pendingImage = {name, dataUrl};
+    }
+    return true;
+  }
+
+  // Only images / PDFs offline: route into Create -> Images / PDF when appropriate.
+  const mediaItems = entries.filter((e) => isImageName(e.name) || isPdfName(e.name));
+  if (mediaItems.length > 0) {
+    if (!read('hasModel', false) || read('createModalOpen', false) || o.preferCreateMedia) {
+      queueCreateMediaEntries(mediaItems);
       batch(() => {
-        write('directPendingImage', name);
+        write('createModalIntent', read('hasModel', false) ? 'replace' : 'create');
+        write('createTab', 'media');
+        write('createError', '');
+        write('createModalOpen', true);
+      });
+      return true;
+    }
+    const firstImg = mediaItems.find((e) => isImageName(e.name));
+    if (firstImg && mediaItems.length === 1) {
+      const dataUrl = firstImg.file ? await readFileAsDataUrl(firstImg.file) : firstImg.uri;
+      pendingImage = {name: firstImg.name, dataUrl};
+      batch(() => {
+        write('directPendingImage', firstImg.name);
         write('drawerOpen', true);
         write('activeTab', 'edit');
       });
-      if (String(read('backendMode', 'bridge')) === 'direct') {
-        showToast('Attached ' + name + ' — describe the 3D scene and press Send');
-      } else {
-        showToast('Attached ' + name + ' (switch AI Backend to Direct API or connect a bridge)');
-      }
-    } else {
-      showToast('Connect a local bridge to use reference files like ' + name);
+      showToast(
+        String(read('backendMode', 'bridge')) === 'direct'
+          ? 'Attached ' + firstImg.name + ' — describe the 3D scene and press Send'
+          : 'Attached ' + firstImg.name + ' (switch AI Backend to Direct API or connect a bridge)',
+      );
+      return true;
     }
+    queueCreateMediaEntries(mediaItems);
+    batch(() => {
+      write('createModalIntent', 'replace');
+      write('createTab', 'media');
+      write('createError', '');
+      write('createModalOpen', true);
+    });
+    return true;
   }
+
+  showToast('Unsupported file: ' + String(entries[0].name || 'file'));
+  return false;
 }
 
 function buildCopyPromptText() {
@@ -3331,12 +3547,47 @@ async function runDirectEdit(prompt, selections, speedMode) {
       }
       const imgName = pendingImage.name;
       pendingImage = null;
+      localOverrideSession = true;
+      revokeSceneBlobUrls();
+      if (typeof tl.removeAttribute === 'function' && tl.hasAttribute && tl.hasAttribute('src')) {
+        tl.removeAttribute('src');
+      }
       activeDirectSource = result.code;
+      loadedDemoId = '';
+      loadedDemoSource = '';
+      queuedReplayPatches = [];
+      activeBridgePendingPatches = [];
+      sceneBookmarkNames = [];
+      savedBookmarks = [];
       resetLocalVersions('code', result.code, 'From ' + imgName);
+      const scriptName = imgName.replace(/\.[^.]+$/, '') + '.js';
       batch(() => {
         write('directPendingImage', '');
+        write('modelUrl', '');
+        write('inlineCode', '');
         write('title', imgName.replace(/\.[^.]+$/, ''));
-        write('modelFile', imgName.replace(/\.[^.]+$/, '') + '.js');
+        write('subtitle', '');
+        write('activeDemoId', '');
+        write('entryFile', scriptName);
+        write('modelFile', '');
+        write('modelBytesLabel', '');
+        write('compileMsLabel', '');
+        write('files', []);
+        write('refFiles', []);
+        write('sourceFiles', []);
+        write('exportsList', []);
+        write('extraExportsList', []);
+        write('primaryGlbExportUrl', '');
+        write('primaryGlbSizeLabel', '');
+        write('explicitLayersFromBridge', false);
+        applyLayerState([], [], '', '');
+        write('hasChecks', false);
+        write('checksSummary', '');
+        write('checksItems', []);
+        write('hasBookmarks', false);
+        write('bookmarkNames', []);
+        write('savedBookmarkCount', 0);
+        write('canShareLink', true);
         write('hasModel', true);
         write('isEditing', false);
         write('promptText', '');
@@ -3615,7 +3866,27 @@ export default {
         write('isDraggingFile', false);
         const list = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
         if (list.length > 0) {
-          void uploadOrOpenEntries(list.map((file) => ({name: file.name, file})));
+          const mapped = list.map((file) => ({name: file.name, file}));
+          const onlyMedia = mapped.every((it) => /\.(png|jpe?g|webp|gif|pdf)$/i.test(it.name));
+          if (read('createModalOpen', false)) {
+            const tab = String(read('createTab', 'open'));
+            if (tab === 'media' || onlyMedia) {
+              queueCreateMediaEntries(mapped.filter((it) => /\.(png|jpe?g|webp|gif|pdf)$/i.test(it.name)));
+              write('createTab', 'media');
+            } else {
+              void handleCreateOpenPicked(mapped);
+            }
+          } else if (!read('hasModel', false) && onlyMedia) {
+            queueCreateMediaEntries(mapped);
+            batch(() => {
+              write('createModalIntent', 'create');
+              write('createTab', 'media');
+              write('createError', '');
+              write('createModalOpen', true);
+            });
+          } else {
+            void uploadOrOpenEntries(mapped);
+          }
         }
       });
 
@@ -3721,6 +3992,60 @@ export default {
           if (typeof fn === 'function') fn('studio.sendEdit', {});
           return;
         }
+        if (
+          e.key === 'Enter' &&
+          !e.shiftKey &&
+          targetEl &&
+          targetEl.id === 'studio_create_url_input' &&
+          read('createModalOpen', false) &&
+          !read('createUrlBusy', false)
+        ) {
+          e.preventDefault();
+          const val = String(targetEl.value !== undefined ? targetEl.value : read('createUrl', ''));
+          write('createUrl', val);
+          const fn = aether() && aether().host;
+          if (typeof fn === 'function') fn('studio.openFromUrl', {url: val});
+          return;
+        }
+        if (
+          (e.metaKey || e.ctrlKey) &&
+          (e.key === 'Enter' || (e.key && e.key.toLowerCase() === 's')) &&
+          targetEl &&
+          targetEl.id === 'studio_create_paste_input' &&
+          read('createModalOpen', false) &&
+          !read('createPasteBusy', false)
+        ) {
+          e.preventDefault();
+          const val = String(targetEl.value !== undefined ? targetEl.value : read('createPasteCode', ''));
+          write('createPasteCode', val);
+          const fn = aether() && aether().host;
+          if (typeof fn === 'function') {
+            fn('studio.compilePastedScript', {code: val, filename: String(read('createPasteFilename', 'scene.js'))});
+          }
+          return;
+        }
+        if (
+          (e.metaKey || e.ctrlKey) &&
+          (e.key === 'Enter' || (e.key && e.key.toLowerCase() === 's')) &&
+          targetEl &&
+          targetEl.id === 'studio_script_modal_input' &&
+          read('scriptModalOpen', false) &&
+          !read('scriptModalBusy', false)
+        ) {
+          e.preventDefault();
+          const val = String(targetEl.value !== undefined ? targetEl.value : read('scriptModalCode', ''));
+          write('scriptModalCode', val);
+          if (val !== String(read('scriptModalOriginal', '')) || read('scriptModalError', '')) {
+            const fn = aether() && aether().host;
+            if (typeof fn === 'function') {
+              fn('studio.recompileScript', {
+                code: val,
+                path: String(read('scriptModalPath', '') || read('entryFile', 'scene.js')),
+              });
+            }
+          }
+          return;
+        }
         const tag = targetEl && targetEl.tagName ? String(targetEl.tagName).toLowerCase() : '';
         const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || Boolean(e.target && e.target.isContentEditable);
         if ((e.metaKey || e.ctrlKey) && e.key && e.key.toLowerCase() === 'k') {
@@ -3778,6 +4103,10 @@ export default {
               write('backendModalContext', '');
               write('backendModalOpen', false);
             });
+          } else if (read('scriptModalOpen', false)) {
+            closeScriptModal();
+          } else if (read('createModalOpen', false)) {
+            closeCreateDialog();
           } else if (read('photoOpen', false)) {
             if (read('photoMode', false)) reframePhoto();
             else write('photoOpen', false);
@@ -4049,6 +4378,7 @@ export default {
       write('backendMode', 'direct');
       savePref('backendMode', 'direct');
       const wasAutoFrame = read('backendModalContext', '') === 'auto-frame';
+      const wasCreateMedia = read('backendModalContext', '') === 'create-media';
       const directReady = isDirectConfigured(getDirectConfig());
       batch(() => {
         write('backendModalTab', '');
@@ -4059,7 +4389,8 @@ export default {
       updateBackendStatus();
       if (
         ((read('photoOpen', false) || read('photoMode', false)) && read('photoCanPhotoreal', false)) ||
-        (wasAutoFrame && directReady)
+        (wasAutoFrame && directReady) ||
+        (wasCreateMedia && directReady)
       ) {
         write('backendModalOpen', false);
       }
@@ -4158,19 +4489,19 @@ export default {
       const mode = String((args && args.mode) || 'all');
       const mimeTypes =
         mode === 'model'
-          ? ['.glb', '.gltf', 'model/gltf-binary']
+          ? ['.glb', '.gltf', '.js', '.mjs', '.bin', 'model/gltf-binary', 'model/gltf+json', 'text/javascript', 'image/*']
           : mode === 'source'
             ? ['.js', '.mjs', 'application/javascript', 'text/javascript']
             : mode === 'reference'
               ? ['.pdf', 'application/pdf', 'image/*']
-              : ['.glb', '.gltf', '.js', '.pdf', 'image/*', 'model/gltf-binary', 'application/pdf'];
+              : ['.glb', '.gltf', '.js', '.mjs', '.bin', '.pdf', 'image/*', 'model/gltf-binary', 'application/pdf'];
       const picker = aether() && aether().device && aether().device.showFilePicker;
       if (typeof picker !== 'function') {
         showToast('File picker unavailable');
         return;
       }
       try {
-        const res = await picker({mimeTypes, multiple: mode !== 'model'});
+        const res = await picker({mimeTypes, multiple: true});
         if (res && res.status === 'picked' && Array.isArray(res.files) && res.files.length > 0) {
           await uploadOrOpenEntries(res.files);
         }
@@ -4203,101 +4534,7 @@ export default {
         );
         return;
       }
-      const base = normalizeBaseUrl(read('bridgeUrl', ''));
-      const first = selections[0] || null;
-      const cam = captureLiveCamera();
-      const payload = {
-        prompt,
-        selection: selections.map((s) => ({
-          mesh: s.mesh,
-          nodeIndex: s.nodeIndex,
-          hitX: s.hitX,
-          hitY: s.hitY,
-          hitZ: s.hitZ,
-        })),
-        hitPoint: first ? {x: first.hitX, y: first.hitY, z: first.hitZ} : null,
-        camera: {
-          orbit: cam.orbit || String(read('lastCameraOrbit', '')),
-          target: cam.target || '',
-          navigation: String(read('navigation', 'orbit')),
-          bookmark: String(read('activeBookmark', '')),
-        },
-        mode: speedMode === 'fast' ? 'patch' : speedMode,
-      };
-
-      if (activeUnsub) {
-        activeUnsub();
-        activeUnsub = null;
-      }
-      activeBridgePatchWait = null;
-      batch(() => {
-        write('isEditing', true);
-        write('editError', '');
-        write('editSteps', [{id: '0', message: 'Starting edit...', status: 'running'}]);
-        write('editLogs', []);
-      });
-
-      try {
-        const res = await fetch(apiUrl(base, '/edit'), {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify(payload),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error((data && data.error) || 'HTTP ' + res.status);
-        }
-        const streamEndpoint = apiUrl(base, data.streamUrl);
-        let lastSeq = 0;
-        const onDelta = (delta) => {
-          if (!delta || typeof delta.__studioSseEvent !== 'string') return;
-          try {
-            const ev = JSON.parse(delta.__studioSseEvent);
-            if (ev && typeof ev.seq === 'number') {
-              if (ev.seq <= lastSeq) return;
-              lastSeq = ev.seq;
-            }
-            handleSseEvent(ev, base);
-          } catch {
-            // Ignore malformed SSE payload.
-          }
-        };
-        const subFn = aether() && aether().subscribe;
-        if (typeof subFn === 'function') {
-          activeUnsub = subFn('studio-' + data.editId, {
-            endpoint: streamEndpoint,
-            onStateDelta: onDelta,
-            onError: (err) => {
-              if (read('isEditing', false)) {
-                handleSseEvent({type: 'error', seq: lastSeq + 1, message: 'Stream disconnected: ' + (err && err.message ? err.message : 'network error')}, base);
-              }
-            },
-          });
-        } else {
-          const es = new EventSource(streamEndpoint);
-          es.onmessage = (m) => {
-            try {
-              const ev = JSON.parse(m.data);
-              if (ev && ev.dynamic_state) onDelta(ev.dynamic_state);
-              else handleSseEvent(ev, base);
-            } catch {
-              // Ignore.
-            }
-          };
-          es.onerror = () => {
-            if (read('isEditing', false)) {
-              handleSseEvent({type: 'error', seq: lastSeq + 1, message: 'SSE connection lost'}, base);
-            }
-          };
-          activeUnsub = () => es.close();
-        }
-      } catch (err) {
-        batch(() => {
-          write('isEditing', false);
-          write('editError', err && err.message ? err.message : String(err));
-          write('editSteps', [{id: 'err', message: 'Failed to start edit', status: 'error'}]);
-        });
-      }
+      await startBridgeEdit(prompt, selections, speedMode === 'fast' ? 'patch' : speedMode);
     },
   },
 
@@ -4527,7 +4764,14 @@ export default {
         lastCameraTarget = resolvedSceneTarget;
       }
       lastWalkPitchDeg = NaN;
+      let elapsedLabel = '';
+      if (scriptCompileStartedAt > 0 && (read('inlineCode', '') || (pendingCompile && pendingCompile.kind !== 'url'))) {
+        const ms = Math.max(1, Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - scriptCompileStartedAt));
+        elapsedLabel = ms >= 1000 ? (ms / 1000).toFixed(1) + ' s' : ms + ' ms';
+        scriptCompileStartedAt = 0;
+      }
       batch(() => {
+        if (elapsedLabel) write('compileMsLabel', elapsedLabel);
         write('meshCount', Number(ev.meshCount) || Number(read('meshCount', 0)));
         write('triCount', Number(ev.triCount) || Number(read('triCount', 0)));
         write('hasWalkable', Boolean(ev.hasWalkable));
@@ -4548,6 +4792,7 @@ export default {
           write('hasSolar', false);
         }
       });
+      completePendingCompile(elapsedLabel);
       if (queuedReplayPatches.length > 0 && !isReplayingPatches) {
         const batchPatches = queuedReplayPatches.splice(0, queuedReplayPatches.length);
         isReplayingPatches = true;
@@ -5688,6 +5933,9 @@ export default {
       clearSelection();
       clearCameraAttrs();
       resetViewState(false);
+      revokeSceneBlobUrls();
+      clearPendingCompile();
+      scriptCompileStartedAt = 0;
       const tl = viewportElement();
       if (tl) {
         if (tl.hasAttribute('src')) tl.removeAttribute('src');
@@ -5711,6 +5959,10 @@ export default {
         write('entryFile', '');
         write('modelFile', '');
         write('modelBytesLabel', '0 B');
+        write('compileMsLabel', '');
+        write('scriptModalOpen', false);
+        write('scriptModalError', '');
+        write('scriptModalDiskChanged', false);
         write('meshCount', 0);
         write('triCount', 0);
         write('drawerOpen', false);
@@ -5781,6 +6033,17 @@ export default {
       }
       const primaryUrl = String(read('primaryGlbExportUrl', '')).trim();
       const slug = slugifyFilename(read('title', '') || read('modelFile', '') || read('entryFile', ''), 'scene');
+      if (format === 'js') {
+        const code = await resolveCurrentSource();
+        if (!code || !code.trim()) {
+          showToast('No scene script available to download');
+          return;
+        }
+        const rawEntry = String(read('entryFile', '')).trim();
+        const fn = (rawEntry ? rawEntry.split('/').pop() : '') || slug + '.js';
+        downloadTextScript(code, fn);
+        return;
+      }
       if (format === 'glb' && primaryUrl) {
         const fn = String(read('modelFile', '')).trim() || slug + '.glb';
         triggerBlobDownload(primaryUrl, fn, false);
@@ -6111,7 +6374,1239 @@ export default {
       if (read('photoOpen', false)) syncPhotoStageLayout();
     },
   },
+
+  'studio.openCreateDialog': {
+    run: ({args}) => {
+      const intent = String((args && args.intent) || (read('hasModel', false) ? 'replace' : 'create'));
+      const tab = String((args && args.tab) || 'open');
+      createOpenEntries = [];
+      createMediaEntries = [];
+      batch(() => {
+        write('createModalIntent', intent === 'replace' ? 'replace' : 'create');
+        write('createTab', tab === 'paste' || tab === 'media' ? tab : 'open');
+        write('createQueuedFiles', []);
+        write('createOpenNotice', '');
+        write('createUrl', '');
+        write('createUrlBusy', false);
+        write('createError', '');
+        write('createPasteBusy', false);
+        write('createMediaFiles', []);
+        write('createMediaPrompt', '');
+        write('createMediaBusy', false);
+        write('historyOpen', false);
+        write('layersOpen', false);
+        write('sunOpen', false);
+        write('createModalOpen', true);
+      });
+      syncCreateMediaCapability();
+    },
+  },
+
+  'studio.closeCreateDialog': {
+    run: () => {
+      closeCreateDialog();
+    },
+  },
+
+  'studio.pickCreateFiles': {
+    run: async ({args}) => {
+      const kind = String((args && args.kind) || 'open');
+      const picker = aether() && aether().device && aether().device.showFilePicker;
+      if (typeof picker !== 'function') {
+        showToast('File picker unavailable');
+        return;
+      }
+      const mimeTypes =
+        kind === 'media'
+          ? ['.png', '.jpg', '.jpeg', '.webp', '.pdf', 'image/*', 'application/pdf']
+          : [
+              '.glb',
+              '.gltf',
+              '.js',
+              '.mjs',
+              '.bin',
+              '.png',
+              '.jpg',
+              '.jpeg',
+              '.webp',
+              '.ktx2',
+              '.hdr',
+              '.exr',
+              '.svg',
+              'model/gltf-binary',
+              'model/gltf+json',
+              'text/javascript',
+              'application/javascript',
+              'image/*',
+            ];
+      try {
+        const res = await picker({mimeTypes, multiple: true});
+        if (!res || res.status !== 'picked' || !Array.isArray(res.files) || res.files.length === 0) return;
+        write('createError', '');
+        if (kind === 'media') {
+          queueCreateMediaEntries(res.files);
+        } else {
+          await handleCreateOpenPicked(res.files);
+        }
+      } catch (err) {
+        write('createError', 'File picker error: ' + (err && err.message ? err.message : String(err)));
+      }
+    },
+  },
+
+  'studio.removeCreateFile': {
+    run: ({args}) => {
+      const kind = String((args && args.kind) || 'open');
+      const id = String((args && args.id) || '');
+      if (!id) return;
+      if (kind === 'media') {
+        const removed = createMediaEntries.find((e) => e.id === id);
+        if (removed && !removed.file && typeof removed.uri === 'string' && removed.uri.startsWith('blob:')) {
+          try {
+            URL.revokeObjectURL(removed.uri);
+          } catch {
+            // Ignore.
+          }
+        }
+        createMediaEntries = createMediaEntries.filter((e) => e.id !== id);
+        syncCreateMediaUi();
+      } else {
+        const removed = createOpenEntries.find((e) => e.id === id);
+        if (removed && !removed.file && typeof removed.uri === 'string' && removed.uri.startsWith('blob:')) {
+          try {
+            URL.revokeObjectURL(removed.uri);
+          } catch {
+            // Ignore.
+          }
+        }
+        createOpenEntries = createOpenEntries.filter((e) => e.id !== id);
+        syncCreateOpenUi();
+      }
+    },
+  },
+
+  'studio.submitCreateFiles': {
+    run: async () => {
+      if (createOpenEntries.length === 0) return;
+      const entries = createOpenEntries.slice();
+      if (!entries.some((e) => /\.(glb|gltf|m?js)$/i.test(String(e.name || '')))) {
+        write('createError', 'Add a .glb, .gltf, or .js file as the scene entry.');
+        return;
+      }
+      const entryItem = entries.find((e) => e.isEntry);
+      write('createError', '');
+      try {
+        const ok = await uploadOrOpenEntries(entries, {
+          entryName: entryItem ? entryItem.name : '',
+          forceLocal: !isCreateOpenUsingBridge(),
+          throwOnError: true,
+        });
+        if (ok) {
+          createOpenEntries = [];
+          batch(() => {
+            write('createQueuedFiles', []);
+            write('createOpenNotice', '');
+            write('createModalOpen', false);
+          });
+        }
+      } catch (err) {
+        write('createError', (err && err.message) || String(err));
+      }
+    },
+  },
+
+  'studio.openFromUrl': {
+    run: async ({args}) => {
+      if (read('createUrlBusy', false) || read('createPasteBusy', false)) return;
+      const inputEl = typeof document !== 'undefined' ? document.getElementById('studio_create_url_input') : null;
+      const raw = String(
+        (args && args.url) || (inputEl && typeof inputEl.value === 'string' ? inputEl.value : read('createUrl', '')),
+      ).trim();
+      if (!raw) {
+        write('createError', 'Enter a .glb, .gltf, or .js URL');
+        return;
+      }
+      const gen = ++hashLoadGen;
+      batch(() => {
+        write('createUrl', raw);
+        write('createUrlBusy', true);
+        write('createError', '');
+      });
+      try {
+        // Support pasting Studio #s=z: / #s=b: / #p= share URLs directly
+        // (unless the URL path itself points directly to a model/script file).
+        const hashIdx = raw.indexOf('#');
+        const beforeHash = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
+        const beforeHashPath = beforeHash.split('?')[0];
+        if (hashIdx >= 0 && !/\.(glb|gltf|m?js)$/i.test(beforeHashPath)) {
+          const hp = new URLSearchParams(raw.slice(hashIdx + 1));
+          const sParam = hp.get('s');
+          if (sParam) {
+            const code = await decodeSceneParam(sParam);
+            if (gen !== hashLoadGen) return;
+            const prevSnap = captureSceneSnapshot();
+            beginPendingCompile('url', prevSnap, 'shared.js', false);
+            localOverrideSession = true;
+            openLocalScript('shared.js', code, {
+              title: 'Shared scene',
+              summary: 'Shared link',
+              viewerConfig: DEMO_VIEWER_CONFIG,
+              silentLoading: true,
+              keepBlobUrls: true,
+            });
+            return;
+          }
+          const pParam = hp.get('p');
+          if (pParam) {
+            if (demoCatalog.length === 0) await loadDemoManifest();
+            if (gen !== hashLoadGen) return;
+            if (!findDemo(pParam)) {
+              batch(() => {
+                write('createUrlBusy', false);
+                write('createError', 'Unknown demo "' + pParam + '"');
+              });
+              return;
+            }
+            const ok = await loadDemoById(pParam, true);
+            write('createUrlBusy', false);
+            if (ok) write('createModalOpen', false);
+            else write('createError', 'Failed to load demo "' + pParam + '"');
+            return;
+          }
+        }
+        await openModelFromUrl(raw, true, {
+          allowExternalJs: true,
+          silentToast: true,
+          throwOnError: true,
+          silentLoading: true,
+          trackPending: true,
+        });
+      } catch (err) {
+        clearPendingCompile();
+        batch(() => {
+          write('createUrlBusy', false);
+          write('createError', (err && err.message) || String(err));
+        });
+      }
+    },
+  },
+
+  'studio.loadStarterScript': {
+    run: async () => {
+      write('createError', '');
+      try {
+        if (demoCatalog.length === 0) await loadDemoManifest();
+        const preset = findDemo('espresso') || demoCatalog.find((d) => d.featured) || demoCatalog[0];
+        if (!preset) {
+          throw new Error('No example scenes are available');
+        }
+        const res = await fetch(sceneAssetUrl(preset.file), {cache: 'no-store'});
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const code = await res.text();
+        batch(() => {
+          write('createPasteFilename', preset.file);
+          write('createPasteCode', code);
+          write('createError', '');
+        });
+      } catch (err) {
+        write('createError', 'Could not load example: ' + ((err && err.message) || String(err)));
+      }
+    },
+  },
+
+  'studio.compilePastedScript': {
+    run: async ({args}) => {
+      if (read('createPasteBusy', false) || read('createUrlBusy', false)) return;
+      const ta = typeof document !== 'undefined' ? document.getElementById('studio_create_paste_input') : null;
+      const code = String(
+        (args && typeof args.code === 'string' ? args.code : '') ||
+          (ta && typeof ta.value === 'string' ? ta.value : read('createPasteCode', '')),
+      );
+      if (!code.trim()) {
+        write('createError', 'Paste a Three.js script first');
+        return;
+      }
+      hashLoadGen += 1;
+      const rawName = String((args && args.filename) || read('createPasteFilename', 'scene.js')).trim() || 'scene.js';
+      const filename = /\.m?js$/i.test(rawName) ? rawName : rawName + '.js';
+      batch(() => {
+        write('createPasteFilename', filename);
+        write('createPasteCode', code);
+        write('createPasteBusy', true);
+        write('createError', '');
+      });
+      if (isBridgeProjectActive() && read('createModalIntent', 'create') === 'replace') {
+        const base = normalizeBaseUrl(read('bridgeUrl', ''));
+        try {
+          const res = await fetch(apiUrl(base, '/project/files'), {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+              path: filename,
+              content: code,
+              rebuild: true,
+              summary: 'Pasted ' + filename,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error((data && data.error) || 'HTTP ' + res.status);
+          if (data && data.project) applyProject(data.project, base, false);
+          batch(() => {
+            write('createPasteBusy', false);
+            write('createModalOpen', false);
+          });
+          showToast('Saved & compiled ' + filename);
+        } catch (err) {
+          batch(() => {
+            write('createPasteBusy', false);
+            write('createError', (err && err.message) || String(err));
+          });
+        }
+        return;
+      }
+      const prevSnap = captureSceneSnapshot();
+      localOverrideSession = true;
+      beginPendingCompile('paste', prevSnap, filename, false);
+      openLocalScript(filename, code, {
+        title: filename.replace(/\.m?js$/i, ''),
+        summary: 'Pasted script',
+        viewerConfig: DEMO_VIEWER_CONFIG,
+        silentLoading: true,
+        keepBlobUrls: true,
+      });
+    },
+  },
+
+  'studio.openCreateAiSettings': {
+    run: ({args}) => {
+      const mode = String((args && args.mode) || '');
+      batch(() => {
+        write('photoSettingsOpen', false);
+        write('bridgeSetupOpen', mode === 'bridge');
+        write('backendModalTab', mode === 'bridge' ? 'bridge' : '');
+        write('backendModalContext', 'create-media');
+        write(
+          'backendModalNotice',
+          'Connect a local Bridge + AI runner (with MCP tools) for multi-image and PDF builds, or configure a Direct API key for a 1-image draft.',
+        );
+        write('backendModalOpen', true);
+      });
+    },
+  },
+
+  'studio.submitCreateFromMedia': {
+    run: async ({args}) => {
+      syncCreateMediaCapability();
+      if (!read('createMediaCanSubmit', false) || createMediaEntries.length === 0) return;
+      const mode = String(read('createMediaMode', 'offline'));
+      const userPrompt = String((args && args.prompt) || read('createMediaPrompt', '')).trim();
+      const items = createMediaEntries.slice();
+      batch(() => {
+        write('createMediaBusy', true);
+        write('createError', '');
+      });
+      try {
+        if (mode === 'bridge') {
+          const ok = await uploadOrOpenEntries(items, {
+            forceBridge: true,
+            forceKind: 'reference',
+            skipRebuild: true,
+            skipApplyProject: true,
+            throwOnError: true,
+          });
+          if (!ok) throw new Error('Failed to upload reference files');
+          const names = items.map((e) => 'references/' + e.name).join(', ');
+          const fullPrompt =
+            'Construct a 3D Three-Live scene from the uploaded reference file(s): ' +
+            names +
+            '. Use the available MCP/validation tools to inspect and verify geometry and proportions.' +
+            (userPrompt ? '\n\nUser instructions: ' + userPrompt : '');
+          createMediaEntries = [];
+          localOverrideSession = false;
+          loadedDemoId = '';
+          loadedDemoSource = '';
+          batch(() => {
+            write('activeDemoId', '');
+            write('createMediaFiles', []);
+            write('createMediaPrompt', '');
+            write('createMediaBusy', false);
+            write('createModalOpen', false);
+            write('drawerOpen', true);
+            write('activeTab', 'edit');
+          });
+          await startBridgeEdit(fullPrompt, [], 'full');
+          return;
+        }
+        if (mode === 'direct-ok' && items.length === 1 && !items[0].isPdf) {
+          const first = items[0];
+          const dataUrl = first.file ? await readFileAsDataUrl(first.file) : first.uri;
+          pendingImage = {name: first.name, dataUrl};
+          createMediaEntries = [];
+          batch(() => {
+            write('directPendingImage', first.name);
+            write('createMediaFiles', []);
+            write('createMediaPrompt', '');
+            write('createMediaBusy', false);
+            write('createModalOpen', false);
+            write('drawerOpen', true);
+            write('activeTab', 'edit');
+          });
+          await runDirectEdit(
+            userPrompt || 'Build a detailed 3D scene matching this reference image.',
+            [],
+            'full',
+          );
+          return;
+        }
+        throw new Error('Connect a local Bridge or select a single image with Direct API.');
+      } catch (err) {
+        batch(() => {
+          write('createMediaBusy', false);
+          write('createError', (err && err.message) || String(err));
+        });
+      }
+    },
+  },
+
+  'studio.openScriptModal': {
+    run: async ({args}) => {
+      const reqGen = ++scriptModalReqGen;
+      const requested = String((args && args.path) || read('entryFile', '')).trim();
+      const bridgeActive = isBridgeProjectActive();
+      batch(() => {
+        write('scriptModalPath', requested || 'scene.js');
+        write('scriptModalIsBridge', Boolean(bridgeActive && requested));
+        write('scriptModalDiskChanged', false);
+        write('scriptModalError', '');
+        write('scriptModalBusy', false);
+        write('scriptModalOpen', true);
+      });
+      if (bridgeActive && requested) {
+        write('scriptModalLoading', true);
+        try {
+          const base = normalizeBaseUrl(read('bridgeUrl', ''));
+          const rel = requested.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
+          const res = await fetch(apiUrl(base, '/files/' + rel), {cache: 'no-store'});
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const text = await res.text();
+          if (
+            reqGen !== scriptModalReqGen ||
+            !read('scriptModalOpen', false) ||
+            String(read('scriptModalPath', '')).trim() !== requested
+          ) {
+            return;
+          }
+          batch(() => {
+            write('scriptModalCode', text);
+            write('scriptModalOriginal', text);
+            write('scriptModalLoading', false);
+          });
+        } catch (err) {
+          if (reqGen !== scriptModalReqGen || !read('scriptModalOpen', false)) return;
+          batch(() => {
+            write('scriptModalCode', '');
+            write('scriptModalOriginal', '');
+            write('scriptModalLoading', false);
+            write('scriptModalError', 'Failed to load ' + requested + ': ' + ((err && err.message) || String(err)));
+          });
+        }
+        return;
+      }
+      const code = String(activeDirectSource || read('inlineCode', ''));
+      batch(() => {
+        write('scriptModalIsBridge', false);
+        write('scriptModalCode', code);
+        write('scriptModalOriginal', code);
+        write('scriptModalLoading', false);
+      });
+    },
+  },
+
+  'studio.closeScriptModal': {
+    run: () => {
+      closeScriptModal();
+    },
+  },
+
+  'studio.copyScript': {
+    run: async ({args}) => {
+      const code = String((args && typeof args.code === 'string' ? args.code : '') || read('scriptModalCode', ''));
+      try {
+        await writeClipboardText(code);
+        showToast('Copied script');
+      } catch {
+        showToast('Could not copy script');
+      }
+    },
+  },
+
+  'studio.downloadScript': {
+    run: ({args}) => {
+      const code = String((args && typeof args.code === 'string' ? args.code : '') || read('scriptModalCode', ''));
+      const rawName = String((args && args.filename) || read('scriptModalPath', '') || read('entryFile', 'scene.js'));
+      const fn = (rawName.split('/').pop() || 'scene.js').trim();
+      downloadTextScript(code, fn);
+    },
+  },
+
+  'studio.revertScript': {
+    run: () => {
+      batch(() => {
+        write('scriptModalCode', String(read('scriptModalOriginal', '')));
+        write('scriptModalError', '');
+        write('scriptModalDiskChanged', false);
+      });
+    },
+  },
+
+  'studio.reloadScriptFromDisk': {
+    run: async () => {
+      const target = String(read('scriptModalPath', '') || read('entryFile', '')).trim();
+      if (!isBridgeProjectActive() || !target) return;
+      const reqGen = ++scriptModalReqGen;
+      write('scriptModalLoading', true);
+      write('scriptModalError', '');
+      try {
+        const base = normalizeBaseUrl(read('bridgeUrl', ''));
+        const rel = target.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
+        const res = await fetch(apiUrl(base, '/files/' + rel), {cache: 'no-store'});
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const text = await res.text();
+        if (
+          reqGen !== scriptModalReqGen ||
+          !read('scriptModalOpen', false) ||
+          String(read('scriptModalPath', '')).trim() !== target
+        ) {
+          return;
+        }
+        batch(() => {
+          write('scriptModalCode', text);
+          write('scriptModalOriginal', text);
+          write('scriptModalDiskChanged', false);
+          write('scriptModalLoading', false);
+        });
+      } catch (err) {
+        if (reqGen !== scriptModalReqGen || !read('scriptModalOpen', false)) return;
+        batch(() => {
+          write('scriptModalLoading', false);
+          write('scriptModalError', 'Reload failed: ' + ((err && err.message) || String(err)));
+        });
+      }
+    },
+  },
+
+  'studio.recompileScript': {
+    run: async ({args}) => {
+      const ta = typeof document !== 'undefined' ? document.getElementById('studio_script_modal_input') : null;
+      const code = String(
+        (args && typeof args.code === 'string' ? args.code : '') ||
+          (ta && typeof ta.value === 'string' ? ta.value : read('scriptModalCode', '')),
+      );
+      const target = String((args && args.path) || read('scriptModalPath', '') || read('entryFile', 'scene.js')).trim() || 'scene.js';
+      if (!code.trim()) {
+        write('scriptModalError', 'Script is empty');
+        return;
+      }
+      batch(() => {
+        write('scriptModalCode', code);
+        write('scriptModalBusy', true);
+        write('scriptModalError', '');
+      });
+      if (isBridgeProjectActive()) {
+        const base = normalizeBaseUrl(read('bridgeUrl', ''));
+        const baseName = target.split('/').pop() || target;
+        const entry = String(read('entryFile', '')).trim();
+        const isEntry = entry
+          ? entry.replace(/\\/g, '/') === target.replace(/\\/g, '/')
+          : !String(read('modelFile', '')).trim();
+        try {
+          const res = await fetch(apiUrl(base, '/project/files'), {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+              path: target,
+              content: code,
+              activate: isEntry,
+              rebuild: true,
+              summary: 'Edited ' + baseName,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error((data && data.error) || 'HTTP ' + res.status);
+          if (data && data.project) applyProject(data.project, base, true);
+          batch(() => {
+            write('scriptModalOriginal', code);
+            write('scriptModalDiskChanged', false);
+            write('scriptModalBusy', false);
+            write('scriptModalOpen', false);
+          });
+          showToast('Saved & recompiled ' + baseName);
+        } catch (err) {
+          batch(() => {
+            write('scriptModalBusy', false);
+            write('scriptModalError', (err && err.message) || String(err));
+          });
+        }
+        return;
+      }
+      const prev = captureSceneSnapshot();
+      beginPendingCompile('script', prev, target, true, code);
+      activeDirectSource = code;
+      queuedReplayPatches = [];
+      activeBridgePendingPatches = [];
+      const tl = document.querySelector('three-live');
+      const prevInline = String(read('inlineCode', ''));
+      scriptCompileStartedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (tl && tl.hasAttribute('src')) tl.removeAttribute('src');
+      batch(() => {
+        write('modelUrl', '');
+        write('inlineCode', code);
+        write('entryFile', target);
+        write('modelFile', '');
+        write('canShareLink', true);
+      });
+      if (tl && prevInline === code && typeof tl.executeScript === 'function') {
+        tl.setAttribute('allow-client-scripts', '');
+        Promise.resolve(tl.executeScript(code)).catch(() => {});
+      }
+    },
+  },
+
+  'studio.onSceneError': {
+    run: ({args}) => {
+      const msg = String((args && args.message) || 'Failed to load scene').trim();
+      handleSceneCompileError(msg);
+    },
+  },
 } satisfies HostFunctions;
+
+function revokeSceneBlobUrls() {
+  for (const u of activeSceneBlobUrls) {
+    try {
+      URL.revokeObjectURL(u);
+    } catch {
+      // Ignore.
+    }
+  }
+  activeSceneBlobUrls = [];
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to read ' + (file && file.name ? file.name : 'file')));
+    reader.readAsDataURL(file);
+  });
+}
+
+function pickPrimaryJsEntry(items) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  const preferred = ['scene.js', 'index.js', 'main.js', 'scene.mjs', 'index.mjs'];
+  const curEntry = String(read('entryFile', '')).trim().toLowerCase().split('/').pop();
+  if (curEntry) {
+    const hit = items.find((e) => String(e.name || '').toLowerCase() === curEntry);
+    if (hit) return hit;
+  }
+  for (const p of preferred) {
+    const hit = items.find((e) => String(e.name || '').toLowerCase() === p);
+    if (hit) return hit;
+  }
+  return items[0];
+}
+
+function isCreateOpenUsingBridge() {
+  return (
+    isBridgeProjectActive() &&
+    (Boolean(read('hasModel', false)) || !String(read('reopenBridgeTitle', '')).trim())
+  );
+}
+
+function syncCreateOpenUi() {
+  const models = createOpenEntries.filter((e) => /\.(glb|gltf)$/i.test(e.name));
+  const scripts = createOpenEntries.filter((e) => /\.m?js$/i.test(e.name));
+  const primary = models[models.length - 1] || pickPrimaryJsEntry(scripts) || null;
+  createOpenEntries.forEach((e) => {
+    e.isEntry = Boolean(primary && e === primary && createOpenEntries.length > 1);
+  });
+  let notice = '';
+  if (scripts.length > 1 && !isCreateOpenUsingBridge()) {
+    notice = 'Single .js compiles locally; multi-file .js imports require a connected local Bridge.';
+  } else if (models.length === 0 && scripts.length === 0 && createOpenEntries.length > 0) {
+    notice = 'Add a .glb, .gltf, or .js file as the scene entry.';
+  }
+  batch(() => {
+    write(
+      'createQueuedFiles',
+      createOpenEntries.map((e) => ({
+        id: e.id,
+        name: e.name,
+        sizeLabel: e.sizeLabel || '',
+        isEntry: Boolean(e.isEntry),
+      })),
+    );
+    write('createOpenNotice', notice);
+  });
+}
+
+async function handleCreateOpenPicked(rawFiles) {
+  const incoming = Array.isArray(rawFiles) ? rawFiles : [];
+  if (incoming.length === 0) return;
+  if (
+    createOpenEntries.length === 0 &&
+    incoming.length === 1 &&
+    /\.(glb|m?js)$/i.test(String(incoming[0].name || ''))
+  ) {
+    try {
+      const ok = await uploadOrOpenEntries(incoming, {
+        forceLocal: !isCreateOpenUsingBridge(),
+        throwOnError: true,
+      });
+      if (ok) write('createModalOpen', false);
+    } catch (err) {
+      write('createError', (err && err.message) || String(err));
+    }
+    return;
+  }
+  for (const f of incoming) {
+    const name = String(f.name || 'file');
+    const sizeLabel = f.file && f.file.size ? formatBytes(f.file.size) : '';
+    const idx = createOpenEntries.findIndex((e) => e.name.toLowerCase() === name.toLowerCase());
+    const rec = {id: 'co_' + createEntrySeq++, name, file: f.file, uri: f.uri, sizeLabel, isEntry: false};
+    if (idx >= 0) createOpenEntries[idx] = rec;
+    else createOpenEntries.push(rec);
+  }
+  syncCreateOpenUi();
+}
+
+function queueCreateMediaEntries(rawFiles) {
+  for (const f of Array.isArray(rawFiles) ? rawFiles : []) {
+    const name = String(f.name || 'file');
+    const isPdf = /\.pdf$/i.test(name);
+    const sizeLabel = f.file && f.file.size ? formatBytes(f.file.size) : '';
+    const idx = createMediaEntries.findIndex((e) => e.name.toLowerCase() === name.toLowerCase());
+    const rec = {id: 'cm_' + createEntrySeq++, name, file: f.file, uri: f.uri, sizeLabel, isPdf};
+    if (idx >= 0) createMediaEntries[idx] = rec;
+    else createMediaEntries.push(rec);
+  }
+  syncCreateMediaUi();
+}
+
+function syncCreateMediaUi() {
+  write(
+    'createMediaFiles',
+    createMediaEntries.map((e) => ({id: e.id, name: e.name, sizeLabel: e.sizeLabel || '', isPdf: e.isPdf})),
+  );
+  syncCreateMediaCapability();
+}
+
+function syncCreateMediaCapability() {
+  const connected = Boolean(read('bridgeConnected', false));
+  const agent = String(read('bridgeAgent', ''));
+  const bridgeHasRunner = connected && (bridgeCapabilities.has('coding-agent') || Boolean(agent));
+  const mode = String(read('backendMode', 'bridge'));
+  const directReady = mode === 'direct' && isDirectConfigured(getDirectConfig());
+  const count = createMediaEntries.length;
+  const hasPdf = createMediaEntries.some((e) => e.isPdf);
+  let mediaMode = 'offline';
+  let hint =
+    'Connect a local Bridge + AI runner (with MCP tools) for multi-image and PDF reconstruction, or configure a Direct API key for a 1-image draft.';
+  let btnLabel = 'Build 3D Scene';
+  let canSubmit = false;
+  if (bridgeHasRunner) {
+    mediaMode = 'bridge';
+    hint = '';
+    btnLabel = 'Build 3D Scene';
+    canSubmit = count > 0;
+  } else if (directReady) {
+    btnLabel = 'Generate Draft';
+    if (count === 1 && !hasPdf) {
+      mediaMode = 'direct-ok';
+      hint = 'Uses Direct API for a quick 1-image draft. For PDFs or multi-image MCP reconstruction, connect a local Bridge.';
+      canSubmit = true;
+    } else if (count > 0) {
+      mediaMode = 'direct-single-only';
+      hint = 'Multi-image and PDF reconstruction requires the local Bridge + MCP tools. Keep 1 image for a Direct API draft, or connect a Bridge.';
+      canSubmit = false;
+    } else {
+      mediaMode = 'direct-ok';
+      hint = 'Direct API supports a quick 1-image draft. PDFs and multi-image reconstruction require the local Bridge + MCP tools.';
+      canSubmit = false;
+    }
+  }
+  batch(() => {
+    write('createMediaMode', mediaMode);
+    write('createMediaHint', hint);
+    write('createMediaBtnLabel', btnLabel);
+    write('createMediaCanSubmit', canSubmit);
+  });
+}
+
+function downloadTextScript(code, filename) {
+  const blob = new Blob([String(code || '')], {type: 'text/javascript;charset=utf-8'});
+  triggerBlobDownload(URL.createObjectURL(blob), filename || 'scene.js', true);
+  showToast('Downloaded ' + (filename || 'scene.js'));
+}
+
+function captureSceneSnapshot() {
+  const cloneArr = (v) => (Array.isArray(v) ? v.slice() : []);
+  return {
+    hasModel: Boolean(read('hasModel', false)),
+    modelUrl: String(read('modelUrl', '')),
+    inlineCode: String(read('inlineCode', '')),
+    activeDirectSource,
+    entryFile: String(read('entryFile', '')),
+    modelFile: String(read('modelFile', '')),
+    modelBytesLabel: String(read('modelBytesLabel', '0 B')),
+    title: String(read('title', 'Three-Live Studio')),
+    subtitle: String(read('subtitle', '')),
+    activeDemoId: String(read('activeDemoId', '')),
+    canShareLink: Boolean(read('canShareLink', false)),
+    compileMsLabel: String(read('compileMsLabel', '')),
+    loadedDemoId,
+    loadedDemoSource,
+    localOverrideSession,
+    blobUrls: activeSceneBlobUrls.slice(),
+    localVersions: localVersions.map((v) => ({...v, patches: cloneArr(v.patches)})),
+    localNextVersionId,
+    localPatchUndoDepth,
+    activeLocalBaseCode,
+    activeLocalPatches: activeLocalPatches.slice(),
+    queuedReplayPatches: queuedReplayPatches.slice(),
+    activeBridgePendingPatches: activeBridgePendingPatches.slice(),
+    lastViewerConfig,
+    lastCameraTarget,
+    sceneDefaultTarget,
+    lastWalkPitchDeg,
+    sceneBookmarkNames: sceneBookmarkNames.slice(),
+    savedBookmarks: savedBookmarks.slice(),
+    versions: cloneArr(read('versions', [])),
+    historyItems: cloneArr(read('historyItems', [])),
+    activeVersionId: String(read('activeVersionId', '')),
+    activeVersionLabel: String(read('activeVersionLabel', '')),
+    canUndo: Boolean(read('canUndo', false)),
+    files: cloneArr(read('files', [])),
+    refFiles: cloneArr(read('refFiles', [])),
+    sourceFiles: cloneArr(read('sourceFiles', [])),
+    exportsList: cloneArr(read('exportsList', [])),
+    extraExportsList: cloneArr(read('extraExportsList', [])),
+    primaryGlbExportUrl: String(read('primaryGlbExportUrl', '')),
+    primaryGlbSizeLabel: String(read('primaryGlbSizeLabel', '')),
+    hasChecks: Boolean(read('hasChecks', false)),
+    checksSummary: String(read('checksSummary', '')),
+    checksItems: cloneArr(read('checksItems', [])),
+    hasSolar: Boolean(read('hasSolar', false)),
+    hasWalkable: Boolean(read('hasWalkable', false)),
+    hasBookmarks: Boolean(read('hasBookmarks', false)),
+    bookmarkNames: cloneArr(read('bookmarkNames', [])),
+    savedBookmarkCount: Number(read('savedBookmarkCount', 0)) || 0,
+    explicitLayersFromBridge: Boolean(read('explicitLayersFromBridge', false)),
+    layerNames: cloneArr(read('layerNames', [])),
+    hiddenLayerList: cloneArr(read('hiddenLayerList', [])),
+    soloLayer: String(read('soloLayer', '')),
+    layerFilter: String(read('layerFilter', '')),
+    defaultCameraOrbit: String(read('defaultCameraOrbit', '')),
+    defaultCameraTarget: String(read('defaultCameraTarget', '')),
+    defaultFieldOfView: String(read('defaultFieldOfView', '')),
+    pinnedCameraOrbit: String(read('pinnedCameraOrbit', '')),
+    pinnedCameraTarget: String(read('pinnedCameraTarget', '')),
+    fieldOfView: String(read('fieldOfView', '')),
+    minCameraOrbit: String(read('minCameraOrbit', '')),
+    maxCameraOrbit: String(read('maxCameraOrbit', '')),
+    navigation: String(read('navigation', 'orbit')),
+    activeBookmark: String(read('activeBookmark', '')),
+    viewerBookmarkName: String(read('viewerBookmarkName', '')),
+    cameraLensShift: Number(read('cameraLensShift', 0)) || 0,
+    hiddenMeshList: cloneArr(read('hiddenMeshList', [])),
+    hiddenMeshesStr: String(read('hiddenMeshesStr', '')),
+    meshCount: Number(read('meshCount', 0)) || 0,
+    triCount: Number(read('triCount', 0)) || 0,
+  };
+}
+
+function restoreSceneSnapshot(snap) {
+  if (!snap) return;
+  const keepSet = new Set(Array.isArray(snap.blobUrls) ? snap.blobUrls : []);
+  for (const u of activeSceneBlobUrls) {
+    if (!keepSet.has(u)) {
+      try {
+        URL.revokeObjectURL(u);
+      } catch {
+        // Ignore.
+      }
+    }
+  }
+  activeSceneBlobUrls = Array.isArray(snap.blobUrls) ? snap.blobUrls.slice() : [];
+  activeDirectSource = snap.activeDirectSource;
+  loadedDemoId = snap.loadedDemoId;
+  loadedDemoSource = snap.loadedDemoSource;
+  localOverrideSession = snap.localOverrideSession;
+  localVersions = Array.isArray(snap.localVersions)
+    ? snap.localVersions.map((v) => ({...v, patches: Array.isArray(v.patches) ? v.patches.slice() : []}))
+    : [];
+  localNextVersionId = snap.localNextVersionId || 1;
+  localPatchUndoDepth = snap.localPatchUndoDepth || 0;
+  activeLocalBaseCode = snap.activeLocalBaseCode ?? null;
+  activeLocalPatches = Array.isArray(snap.activeLocalPatches) ? snap.activeLocalPatches.slice() : [];
+  queuedReplayPatches = Array.isArray(snap.queuedReplayPatches) ? snap.queuedReplayPatches.slice() : [];
+  activeBridgePendingPatches = Array.isArray(snap.activeBridgePendingPatches)
+    ? snap.activeBridgePendingPatches.slice()
+    : [];
+  lastViewerConfig = snap.lastViewerConfig || null;
+  lastCameraTarget = snap.lastCameraTarget || '';
+  sceneDefaultTarget = snap.sceneDefaultTarget || '';
+  lastWalkPitchDeg = snap.lastWalkPitchDeg;
+  sceneBookmarkNames = Array.isArray(snap.sceneBookmarkNames) ? snap.sceneBookmarkNames.slice() : [];
+  savedBookmarks = Array.isArray(snap.savedBookmarks) ? snap.savedBookmarks.slice() : [];
+  applyViewerAttrs(lastViewerConfig, null, false);
+  const tl = viewportElement();
+  if (tl) {
+    if (!snap.modelUrl && tl.hasAttribute('src')) tl.removeAttribute('src');
+    if (!snap.inlineCode && tl.hasAttribute('code')) tl.removeAttribute('code');
+  }
+  batch(() => {
+    write('hasModel', snap.hasModel);
+    write('modelUrl', snap.modelUrl);
+    write('inlineCode', snap.inlineCode);
+    write('entryFile', snap.entryFile);
+    write('modelFile', snap.modelFile);
+    write('modelBytesLabel', snap.modelBytesLabel);
+    write('title', snap.title);
+    write('subtitle', snap.subtitle);
+    write('activeDemoId', snap.activeDemoId);
+    write('canShareLink', snap.canShareLink);
+    write('compileMsLabel', snap.compileMsLabel);
+    write('versions', snap.versions || []);
+    write('historyItems', snap.historyItems || []);
+    write('activeVersionId', snap.activeVersionId || '');
+    write('activeVersionLabel', snap.activeVersionLabel || '');
+    write('canUndo', Boolean(snap.canUndo));
+    write('files', snap.files || []);
+    write('refFiles', snap.refFiles || []);
+    write('sourceFiles', snap.sourceFiles || []);
+    write('exportsList', snap.exportsList || []);
+    write('extraExportsList', snap.extraExportsList || []);
+    write('primaryGlbExportUrl', snap.primaryGlbExportUrl || '');
+    write('primaryGlbSizeLabel', snap.primaryGlbSizeLabel || '');
+    write('hasChecks', Boolean(snap.hasChecks));
+    write('checksSummary', snap.checksSummary || '');
+    write('checksItems', snap.checksItems || []);
+    write('hasSolar', Boolean(snap.hasSolar));
+    write('hasWalkable', Boolean(snap.hasWalkable));
+    write('hasBookmarks', Boolean(snap.hasBookmarks));
+    write('bookmarkNames', snap.bookmarkNames || []);
+    write('savedBookmarkCount', snap.savedBookmarkCount || 0);
+    write('explicitLayersFromBridge', Boolean(snap.explicitLayersFromBridge));
+    applyLayerState(snap.layerNames || [], snap.hiddenLayerList || [], snap.soloLayer || '', snap.layerFilter || '');
+    write('defaultCameraOrbit', snap.defaultCameraOrbit || '');
+    write('defaultCameraTarget', snap.defaultCameraTarget || '');
+    write('defaultFieldOfView', snap.defaultFieldOfView || '');
+    write('pinnedCameraOrbit', snap.pinnedCameraOrbit || '');
+    write('pinnedCameraTarget', snap.pinnedCameraTarget || '');
+    write('fieldOfView', snap.fieldOfView || '');
+    write('minCameraOrbit', snap.minCameraOrbit || '');
+    write('maxCameraOrbit', snap.maxCameraOrbit || '');
+    write('navigation', snap.navigation || 'orbit');
+    write('activeBookmark', snap.activeBookmark || '');
+    write('viewerBookmarkName', snap.viewerBookmarkName || '');
+    write('cameraLensShift', snap.cameraLensShift || 0);
+    write('hiddenMeshList', snap.hiddenMeshList || []);
+    write('hiddenMeshesStr', snap.hiddenMeshesStr || '');
+    write('meshCount', snap.meshCount || 0);
+    write('triCount', snap.triCount || 0);
+    write('isLoadingModel', false);
+  });
+  if (tl && !snap.modelUrl && snap.activeDirectSource && snap.activeDirectSource !== snap.inlineCode) {
+    if (typeof tl.setAttribute === 'function') tl.setAttribute('allow-client-scripts', '');
+    if (typeof tl.executeScript === 'function') {
+      Promise.resolve(tl.executeScript(snap.activeDirectSource)).catch(() => {});
+    }
+  }
+}
+
+function clearPendingCompile() {
+  pendingCompile = null;
+  if (pendingCompileTimer) {
+    clearTimeout(pendingCompileTimer);
+    pendingCompileTimer = null;
+  }
+}
+
+function beginPendingCompile(kind, prev, name, pushHistory, nextCode, pendingUrlUpdate) {
+  clearPendingCompile();
+  pendingCompile = {
+    kind,
+    prev,
+    name,
+    pushHistory: Boolean(pushHistory),
+    nextCode: nextCode || '',
+    pendingUrlUpdate: pendingUrlUpdate || null,
+    prevBlobUrls: activeSceneBlobUrls.slice(),
+  };
+  pendingCompileTimer = setTimeout(() => {
+    if (!pendingCompile) return;
+    handleSceneCompileError('Timed out while loading ' + (name || 'scene'));
+  }, 20000);
+}
+
+function dismissViewportToast() {
+  const tl = viewportElement();
+  const root = tl && (tl.shadowRoot || tl);
+  if (!root || typeof root.querySelector !== 'function') return;
+  const toast = root.querySelector('[part="toast"], .three-live-toast');
+  if (toast && typeof toast.remove === 'function') toast.remove();
+}
+
+function completePendingCompile(elapsedLabel) {
+  const pc = pendingCompile;
+  if (!pc) return;
+  clearPendingCompile();
+  cancelSafetyReveal();
+  dismissViewportToast();
+  if (pc.kind !== 'script' && Array.isArray(pc.prevBlobUrls) && pc.prevBlobUrls.length > 0) {
+    const curModelUrl = String(read('modelUrl', ''));
+    const revoked = new Set();
+    for (const u of pc.prevBlobUrls) {
+      if (!u || u === curModelUrl) continue;
+      revoked.add(u);
+      try {
+        URL.revokeObjectURL(u);
+      } catch {
+        // Ignore.
+      }
+    }
+    if (revoked.size > 0) {
+      activeSceneBlobUrls = activeSceneBlobUrls.filter((u) => !revoked.has(u));
+    }
+  }
+  if (pc.pendingUrlUpdate) {
+    updateStudioUrl(pc.pendingUrlUpdate);
+  }
+  if (pc.kind === 'paste' || pc.kind === 'url') {
+    batch(() => {
+      write('createPasteBusy', false);
+      write('createUrlBusy', false);
+      write('createError', '');
+      write('createModalOpen', false);
+      write('isLoadingModel', false);
+    });
+    showToast(
+      pc.kind === 'paste'
+        ? 'Compiled ' + pc.name + (elapsedLabel ? ' in ' + elapsedLabel : '')
+        : 'Opened ' + pc.name,
+    );
+  } else if (pc.kind === 'script') {
+    if (pc.pushHistory && pc.nextCode) {
+      pushLocalVersion('code', pc.nextCode, 'Edited ' + (pc.name.split('/').pop() || pc.name));
+    }
+    batch(() => {
+      write('scriptModalOriginal', pc.nextCode || String(read('scriptModalCode', '')));
+      write('scriptModalDiskChanged', false);
+      write('scriptModalBusy', false);
+      write('scriptModalError', '');
+      write('scriptModalOpen', false);
+      write('isLoadingModel', false);
+    });
+    showToast('Recompiled ' + (pc.name.split('/').pop() || pc.name) + (elapsedLabel ? ' in ' + elapsedLabel : ''));
+  }
+}
+
+function handleSceneCompileError(message) {
+  const msg = String(message || 'Scene error').trim();
+  cancelSafetyReveal();
+  scriptCompileStartedAt = 0;
+  const pc = pendingCompile;
+  if (pc) {
+    clearPendingCompile();
+    restoreSceneSnapshot(pc.prev);
+    dismissViewportToast();
+    if (pc.kind === 'paste' || pc.kind === 'url') {
+      batch(() => {
+        write('createPasteBusy', false);
+        write('createUrlBusy', false);
+        write('createError', msg);
+        write('createModalOpen', true);
+      });
+    } else if (pc.kind === 'script') {
+      batch(() => {
+        write('scriptModalBusy', false);
+        write('scriptModalError', msg);
+        write('scriptModalOpen', true);
+      });
+    }
+    return;
+  }
+  write('isLoadingModel', false);
+  if (read('scriptModalOpen', false)) {
+    write('scriptModalError', msg);
+  } else if (read('createModalOpen', false)) {
+    write('createError', msg);
+  } else {
+    showToast('Scene error: ' + msg);
+  }
+}
+
+function closeCreateDialog() {
+  hashLoadGen += 1;
+  if (pendingCompile && (pendingCompile.kind === 'paste' || pendingCompile.kind === 'url')) {
+    const prev = pendingCompile.prev;
+    clearPendingCompile();
+    restoreSceneSnapshot(prev);
+  }
+  batch(() => {
+    write('createModalOpen', false);
+    write('createUrlBusy', false);
+    write('createPasteBusy', false);
+    write('createMediaBusy', false);
+    write('createError', '');
+  });
+}
+
+function closeScriptModal() {
+  scriptModalReqGen += 1;
+  if (pendingCompile && pendingCompile.kind === 'script') {
+    const prev = pendingCompile.prev;
+    clearPendingCompile();
+    restoreSceneSnapshot(prev);
+  }
+  batch(() => {
+    write('scriptModalOpen', false);
+    write('scriptModalBusy', false);
+    write('scriptModalError', '');
+    write('scriptModalDiskChanged', false);
+  });
+}
+
+function notifyScriptModalDiskChange(base) {
+  if (!read('scriptModalOpen', false) || !read('scriptModalIsBridge', false)) return;
+  const target = String(read('scriptModalPath', '') || read('entryFile', '')).trim();
+  if (!target) return;
+  const reqGen = scriptModalReqGen;
+  const rel = target.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
+  void fetch(apiUrl(base, '/files/' + rel), {cache: 'no-store'})
+    .then((r) => (r.ok ? r.text() : null))
+    .then((text) => {
+      if (
+        text === null ||
+        reqGen !== scriptModalReqGen ||
+        !read('scriptModalOpen', false) ||
+        String(read('scriptModalPath', '')).trim() !== target
+      ) {
+        return;
+      }
+      const orig = String(read('scriptModalOriginal', ''));
+      const cur = String(read('scriptModalCode', ''));
+      if (text === orig) return;
+      if (cur === orig) {
+        batch(() => {
+          write('scriptModalCode', text);
+          write('scriptModalOriginal', text);
+          write('scriptModalDiskChanged', false);
+        });
+      } else {
+        write('scriptModalDiskChanged', true);
+      }
+    })
+    .catch(() => {});
+}
+
+async function startBridgeEdit(prompt, selections, mode) {
+  const base = normalizeBaseUrl(read('bridgeUrl', ''));
+  const first = selections[0] || null;
+  const cam = captureLiveCamera();
+  const payload = {
+    prompt,
+    selection: selections.map((s) => ({
+      mesh: s.mesh,
+      nodeIndex: s.nodeIndex,
+      hitX: s.hitX,
+      hitY: s.hitY,
+      hitZ: s.hitZ,
+    })),
+    hitPoint: first ? {x: first.hitX, y: first.hitY, z: first.hitZ} : null,
+    camera: {
+      orbit: cam.orbit || String(read('lastCameraOrbit', '')),
+      target: cam.target || '',
+      navigation: String(read('navigation', 'orbit')),
+      bookmark: String(read('activeBookmark', '')),
+    },
+    mode: mode || 'auto',
+  };
+
+  if (activeUnsub) {
+    activeUnsub();
+    activeUnsub = null;
+  }
+  activeBridgePatchWait = null;
+  batch(() => {
+    write('isEditing', true);
+    write('editError', '');
+    write('editSteps', [{id: '0', message: 'Starting edit...', status: 'running'}]);
+    write('editLogs', []);
+  });
+
+  try {
+    const res = await fetch(apiUrl(base, '/edit'), {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error((data && data.error) || 'HTTP ' + res.status);
+    }
+    const streamEndpoint = apiUrl(base, data.streamUrl);
+    let lastSeq = 0;
+    const onDelta = (delta) => {
+      if (!delta || typeof delta.__studioSseEvent !== 'string') return;
+      try {
+        const ev = JSON.parse(delta.__studioSseEvent);
+        if (ev && typeof ev.seq === 'number') {
+          if (ev.seq <= lastSeq) return;
+          lastSeq = ev.seq;
+        }
+        handleSseEvent(ev, base);
+      } catch {
+        // Ignore malformed SSE payload.
+      }
+    };
+    const subFn = aether() && aether().subscribe;
+    if (typeof subFn === 'function') {
+      activeUnsub = subFn('studio-' + data.editId, {
+        endpoint: streamEndpoint,
+        onStateDelta: onDelta,
+        onError: (err) => {
+          if (read('isEditing', false)) {
+            handleSseEvent({type: 'error', seq: lastSeq + 1, message: 'Stream disconnected: ' + (err && err.message ? err.message : 'network error')}, base);
+          }
+        },
+      });
+    } else {
+      const es = new EventSource(streamEndpoint);
+      es.onmessage = (m) => {
+        try {
+          const ev = JSON.parse(m.data);
+          if (ev && ev.dynamic_state) onDelta(ev.dynamic_state);
+          else handleSseEvent(ev, base);
+        } catch {
+          // Ignore.
+        }
+      };
+      es.onerror = () => {
+        if (read('isEditing', false)) {
+          handleSseEvent({type: 'error', seq: lastSeq + 1, message: 'SSE connection lost'}, base);
+        }
+      };
+      activeUnsub = () => es.close();
+    }
+  } catch (err) {
+    batch(() => {
+      write('isEditing', false);
+      write('editError', err && err.message ? err.message : String(err));
+      write('editSteps', [{id: 'err', message: 'Failed to start edit', status: 'error'}]);
+    });
+  }
+}
 
 function reframePhoto() {
   ++photoCaptureGen;
