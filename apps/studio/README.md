@@ -215,6 +215,36 @@ AETHERUX_DIR=/path/to/aetherux bash apps/studio/build.sh \
   with default empty `--base-path`).
 - **Self-hosted:** serve `apps/studio/dist/` from any static HTTPS server.
 
+### Standalone URL sidecar (`<stem>.studio.json` and `?config=`)
+
+When opening a standalone `http:`/`https:` model without a live bridge (via
+`?model=./house.glb` or **Open from URL**), Studio automatically probes a
+per-model sidecar by stripping query/hash and replacing the final `.glb`,
+`.gltf`, `.js`, or `.mjs` extension (case-insensitive) with `.studio.json`
+(for example `./house.glb` → `./house.studio.json`,
+`/scenes/villa.glb?v=2` → `/scenes/villa.studio.json`,
+`My%20House.GLB` → `My%20House.studio.json`). `blob:` and `data:` URLs are never
+probed, and Studio does **not** fall back to `<dir>/studio.json` (which remains
+the bridge project default in `bridge/server.mjs`).
+
+On the web, pass an explicit `?config=./studio.json` query parameter (validated
+with the same `https:` / loopback / same-origin policy as `?model=`, requiring
+`.json`) to point directly at a shared config or an existing bridge
+`studio.json`. Missing or invalid auto-probed sidecars fail silently; an
+explicit `?config=` that fails to load shows a brief non-fatal toast.
+
+Because sidecars can come from untrusted static URLs (or a copied bridge
+`studio.json`), fetches are capped at **64 KB** and **1500 ms**
+(`cache: 'no-store'`, `credentials: 'same-origin'`), and parsed JSON is strictly
+allowlisted to display-safe fields — dropping all bridge-only keys (`buildCmd`,
+`checkCmd`, `photorealCmd`, `photorealEndpoint`, `photorealApiKey`, `frameCmd`,
+`corsOrigin`, `entry`, `exports`, `assetDir`, `watch`) and prototype keys
+(`__proto__`, `constructor`, `prototype`):
+
+- `title` (≤ 120 chars), `subtitle` (≤ 200 chars)
+- `camera`: `{ orbit, target, fieldOfView, minOrbit, maxOrbit }` (non-empty strings; also populates `defaultCamera*` so **Reset** returns to the sidecar pose)
+- `viewer`: `VIEWER_ATTR_MAP` keys (`shadowMaps`, `shadowIntensity`, `shadowSoftness`, `shadowMapSize`, `ambientOcclusion*`, `screenSpaceContactShadow*`, `bloomThreshold`, `bloomRadius`, `daylightLamps`, `sky`, `skyClouds`, `iblNeutrality`, `fog`, `mood`, `quality`, `maxActiveLocalLights`, `maxLocalShadowLights`, `autoOpenDoors`, `dragLook`, `hoverRing`, `collision`, `collisionMaxMeshTris`, `interactDistance`, `minFieldOfView`, `maxFieldOfView`), plus `renderer` (`webgl2` | `webgpu` | `auto`), `autoplay` (boolean), `exposure` (finite number), `toneMapping` (string), `bloom` (finite number), and `solar` (`{ latitude, longitude, northYawDeg }` finite numbers).
+
 ## Tests
 
 ```bash

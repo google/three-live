@@ -620,6 +620,7 @@ function hashWatchSources(rootDir, maxDepth = 5) {
           ent.name.endsWith('~') ||
           ent.name.endsWith('.tmp') ||
           ent.name === 'studio.json' ||
+          ent.name.toLowerCase().endsWith('.studio.json') ||
           ent.name === 'package-lock.json'
         ) {
           continue;
@@ -3277,6 +3278,7 @@ export function createBridgeServer(rawOptions = {}) {
       base.endsWith('~') ||
       base.endsWith('.tmp') ||
       base === 'studio.json' ||
+      base.toLowerCase().endsWith('.studio.json') ||
       base === 'package-lock.json'
     ) {
       return true;

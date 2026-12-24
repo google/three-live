@@ -30,6 +30,10 @@ const DEMO_VIEWER_CONFIG = {
 };
 const MAX_LINK_SCRIPT_BYTES = 128 * 1024;
 const MAX_LINK_PAYLOAD_CHARS = 64 * 1024;
+const SIDECAR_MAX_BYTES = 64 * 1024;
+const SIDECAR_TIMEOUT_MS = 1500;
+const SIDECAR_MAX_TITLE_LEN = 120;
+const SIDECAR_MAX_SUBTITLE_LEN = 200;
 const PUBLIC_STUDIO_URL = 'https://google.github.io/three-live/studio/';
 let initialized = false;
 let activeUnsub = null;
@@ -648,6 +652,232 @@ function resolveModelParamUrl(raw, opts) {
   throw new Error('Unsupported model URL (expected .glb, .gltf, or .js)');
 }
 
+function resolveConfigParamUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) throw new Error('Config URL is empty');
+  const base = typeof window !== 'undefined' && window.location && window.location.href ? window.location.href : 'http://127.0.0.1/';
+  const origin = typeof window !== 'undefined' && window.location && window.location.origin ? window.location.origin : '';
+  const u = new URL(s, base);
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') {
+    throw new Error('Config URL must use https://, http://localhost, or a same-origin path');
+  }
+  const sameOrigin = Boolean(origin) && origin !== 'null' && u.origin === origin;
+  if (u.protocol === 'http:' && !sameOrigin && !isLoopbackUrl(u.href)) {
+    throw new Error('Config URL must use https://, http://localhost, or a same-origin path');
+  }
+  if (!u.pathname.toLowerCase().endsWith('.json')) {
+    throw new Error('Unsupported config URL (expected .json)');
+  }
+  return u.href;
+}
+
+const SIDECAR_CAMERA_KEYS = ['orbit', 'target', 'fieldOfView', 'minOrbit', 'maxOrbit'];
+const SIDECAR_SOLAR_KEYS = ['latitude', 'longitude', 'northYawDeg'];
+const SIDECAR_RENDERER_VALUES = new Set(['webgl2', 'webgpu', 'auto']);
+const SIDECAR_FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function sidecarHasOwn(obj, key) {
+  return Boolean(obj) && !SIDECAR_FORBIDDEN_KEYS.has(key) && Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function sidecarIsPlainObject(val) {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+  const proto = Object.getPrototypeOf(val);
+  return proto === Object.prototype || proto === null;
+}
+
+function deriveSidecarUrl(modelUrl) {
+  const raw = String(modelUrl || '').trim();
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    if (!/[^/]+\.(glb|gltf|m?js)$/i.test(u.pathname)) return null;
+    u.search = '';
+    u.hash = '';
+    u.pathname = u.pathname.replace(/\.(glb|gltf|m?js)$/i, '.studio.json');
+    return u.href;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeSidecarConfig(raw) {
+  if (!sidecarIsPlainObject(raw)) return null;
+  const out = {};
+  if (sidecarHasOwn(raw, 'title') && typeof raw.title === 'string') {
+    const t = raw.title.trim().slice(0, SIDECAR_MAX_TITLE_LEN);
+    if (t) out.title = t;
+  }
+  if (sidecarHasOwn(raw, 'subtitle') && typeof raw.subtitle === 'string') {
+    const s = raw.subtitle.trim().slice(0, SIDECAR_MAX_SUBTITLE_LEN);
+    if (s) out.subtitle = s;
+  }
+  if (sidecarHasOwn(raw, 'camera') && sidecarIsPlainObject(raw.camera)) {
+    const cam = {};
+    let camCount = 0;
+    for (const key of SIDECAR_CAMERA_KEYS) {
+      if (!sidecarHasOwn(raw.camera, key)) continue;
+      const v = raw.camera[key];
+      if (typeof v === 'string') {
+        const trimmed = v.trim();
+        if (trimmed) {
+          cam[key] = trimmed;
+          camCount++;
+        }
+      }
+    }
+    if (camCount > 0) out.camera = cam;
+  }
+  if (sidecarHasOwn(raw, 'viewer') && sidecarIsPlainObject(raw.viewer)) {
+    const rv = raw.viewer;
+    const viewer = {};
+    let vCount = 0;
+    for (const key of Object.keys(VIEWER_ATTR_MAP)) {
+      if (!sidecarHasOwn(rv, key)) continue;
+      const v = rv[key];
+      if (typeof v === 'string') {
+        const trimmed = v.trim();
+        if (trimmed) {
+          viewer[key] = trimmed;
+          vCount++;
+        }
+      } else if (typeof v === 'number' && Number.isFinite(v)) {
+        viewer[key] = v;
+        vCount++;
+      } else if (typeof v === 'boolean') {
+        viewer[key] = v;
+        vCount++;
+      }
+    }
+    if (sidecarHasOwn(rv, 'renderer') && typeof rv.renderer === 'string') {
+      const r = rv.renderer.trim().toLowerCase();
+      if (SIDECAR_RENDERER_VALUES.has(r)) {
+        viewer.renderer = r;
+        vCount++;
+      }
+    }
+    if (sidecarHasOwn(rv, 'autoplay') && typeof rv.autoplay === 'boolean') {
+      viewer.autoplay = rv.autoplay;
+      vCount++;
+    }
+    if (sidecarHasOwn(rv, 'exposure') && typeof rv.exposure === 'number' && Number.isFinite(rv.exposure)) {
+      viewer.exposure = rv.exposure;
+      vCount++;
+    }
+    if (sidecarHasOwn(rv, 'toneMapping') && typeof rv.toneMapping === 'string') {
+      const tm = rv.toneMapping.trim();
+      if (tm) {
+        viewer.toneMapping = tm;
+        vCount++;
+      }
+    }
+    if (sidecarHasOwn(rv, 'bloom') && typeof rv.bloom === 'number' && Number.isFinite(rv.bloom)) {
+      viewer.bloom = rv.bloom;
+      vCount++;
+    }
+    if (sidecarHasOwn(rv, 'solar') && sidecarIsPlainObject(rv.solar)) {
+      const solar = {};
+      let sCount = 0;
+      for (const sk of SIDECAR_SOLAR_KEYS) {
+        if (!sidecarHasOwn(rv.solar, sk)) continue;
+        const sv = rv.solar[sk];
+        if (typeof sv === 'number' && Number.isFinite(sv)) {
+          solar[sk] = sv;
+          sCount++;
+        }
+      }
+      if (sCount > 0) {
+        viewer.solar = solar;
+        vCount++;
+      }
+    }
+    if (vCount > 0) out.viewer = viewer;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+async function fetchModelSidecarConfig(sidecarUrl) {
+  if (!sidecarUrl) return {ok: false, config: null};
+  let timer = null;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  try {
+    if (controller) {
+      timer = setTimeout(() => {
+        try {
+          controller.abort();
+        } catch {
+          // Ignore.
+        }
+      }, SIDECAR_TIMEOUT_MS);
+    }
+    const fetchOpts = {cache: 'no-store', credentials: 'same-origin'};
+    if (controller) fetchOpts.signal = controller.signal;
+    const res = await fetch(sidecarUrl, fetchOpts);
+    if (!res || !res.ok) return {ok: false, config: null};
+    const clRaw = res.headers && typeof res.headers.get === 'function' ? res.headers.get('content-length') : null;
+    if (clRaw !== null && clRaw !== '') {
+      const cl = Number(clRaw);
+      if (Number.isFinite(cl) && cl > SIDECAR_MAX_BYTES) return {ok: false, config: null};
+    }
+    let text = '';
+    if (res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      const chunks = [];
+      let total = 0;
+      try {
+        while (true) {
+          const step = await reader.read();
+          if (!step || step.done) break;
+          const chunk = step.value instanceof Uint8Array ? step.value : new Uint8Array(step.value);
+          total += chunk.byteLength;
+          if (total > SIDECAR_MAX_BYTES) {
+            try {
+              await reader.cancel();
+            } catch {
+              // Ignore.
+            }
+            if (controller) {
+              try {
+                controller.abort();
+              } catch {
+                // Ignore.
+              }
+            }
+            return {ok: false, config: null};
+          }
+          chunks.push(chunk);
+        }
+      } finally {
+        try {
+          reader.releaseLock();
+        } catch {
+          // Ignore.
+        }
+      }
+      const merged = new Uint8Array(total);
+      let off = 0;
+      for (const c of chunks) {
+        merged.set(c, off);
+        off += c.byteLength;
+      }
+      text = new TextDecoder('utf-8').decode(merged);
+    } else {
+      text = await res.text();
+      if (new TextEncoder().encode(text).byteLength > SIDECAR_MAX_BYTES) {
+        return {ok: false, config: null};
+      }
+    }
+    const parsed = JSON.parse(text);
+    if (!sidecarIsPlainObject(parsed)) return {ok: false, config: null};
+    return {ok: true, config: sanitizeSidecarConfig(parsed)};
+  } catch {
+    return {ok: false, config: null};
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
 function parseStudioUrl() {
   const searchRaw = String((typeof window !== 'undefined' && window.location && window.location.search) || '');
   const hashRaw = String((typeof window !== 'undefined' && window.location && window.location.hash) || '').replace(/^#/, '');
@@ -658,12 +888,14 @@ function parseStudioUrl() {
   const invalidBridge = Boolean(rawBridge) && !bridge;
   const demo = String(sp.get('demo') || hp.get('p') || '').trim();
   const model = String(sp.get('model') || '').trim();
+  const config = String(sp.get('config') || '').trim();
   const sceneCode = hp.get('s') || '';
   return {
     bridge,
     invalidBridge,
     demo,
     model,
+    config,
     sceneCode,
     hasScene: Boolean(sceneCode || model || demo),
   };
@@ -677,6 +909,7 @@ function updateStudioUrl(opts) {
     if (o.clearScene || o.demo !== undefined || o.model !== undefined) {
       u.searchParams.delete('demo');
       u.searchParams.delete('model');
+      u.searchParams.delete('config');
       const hp = new URLSearchParams(String(u.hash || '').replace(/^#/, ''));
       hp.delete('p');
       hp.delete('s');
@@ -684,6 +917,7 @@ function updateStudioUrl(opts) {
     }
     if (o.demo) u.searchParams.set('demo', String(o.demo));
     if (o.model) u.searchParams.set('model', String(o.model));
+    if (o.config) u.searchParams.set('config', String(o.config));
     const next = u.pathname + (u.searchParams.toString() ? '?' + u.searchParams.toString() : '') + u.hash;
     history.replaceState(null, '', next);
   } catch {
@@ -2514,16 +2748,20 @@ async function connectBridge(rawUrl, silent, skipProject) {
 
 function openLocalScript(name, text, opts) {
   const o = opts || {};
-  const title = o.title || name.replace(/\.m?js$/i, '');
+  const sidecar = o.sidecar && typeof o.sidecar === 'object' ? o.sidecar : null;
+  const scCam = sidecar && sidecar.camera && typeof sidecar.camera === 'object' ? sidecar.camera : null;
+  const scViewer = sidecar && sidecar.viewer && typeof sidecar.viewer === 'object' ? sidecar.viewer : null;
+  const title = o.title || (sidecar && sidecar.title) || name.replace(/\.m?js$/i, '');
   const demoId = o.demoId || '';
   const summary = o.summary || 'Initial script';
   const prevInline = String(read('inlineCode', ''));
   cancelDirectMediaBuild(true);
   cancelSafetyReveal();
-  lastViewerConfig = o.viewerConfig || null;
+  lastViewerConfig = scViewer || o.viewerConfig || null;
   resetViewState(false);
   applyViewerAttrs(lastViewerConfig, null, false);
   clearCameraAttrs();
+  if (scCam) applyCameraAttrs(scCam);
   clearSelection();
   // Remove any active GLB `src` BEFORE Aether updates `code` + `scenesrc` in
   // the same batch; otherwise `scenesrc=""` can remove `src` after `code`
@@ -2549,7 +2787,7 @@ function openLocalScript(name, text, opts) {
     write('modelFile', '');
     write('compileMsLabel', '');
     write('title', title);
-    write('subtitle', o.subtitle || '');
+    write('subtitle', (sidecar && sidecar.subtitle) || o.subtitle || '');
     write('activeDemoId', demoId);
     write('hasModel', true);
     write('modelBytesLabel', '');
@@ -2563,19 +2801,22 @@ function openLocalScript(name, text, opts) {
     write('canShareLink', true);
     if (!silentLoading) {
       write('isLoadingModel', true);
-      write('loadingLabel', 'Loading ' + (o.title || name) + '...');
+      write('loadingLabel', 'Loading ' + (title || name) + '...');
     }
-    lastCameraTarget = '';
-    sceneDefaultTarget = '';
+    const bt = (scCam && scCam.target) || '';
+    const bo = (scCam && scCam.orbit) || '';
+    const bf = (scCam && scCam.fieldOfView) || '';
+    lastCameraTarget = bt;
+    sceneDefaultTarget = bt;
     lastWalkPitchDeg = NaN;
-    write('defaultCameraOrbit', '');
-    write('defaultCameraTarget', '');
-    write('defaultFieldOfView', '');
-    write('pinnedCameraOrbit', '');
-    write('pinnedCameraTarget', '');
-    write('fieldOfView', '');
-    write('minCameraOrbit', '');
-    write('maxCameraOrbit', '');
+    write('defaultCameraOrbit', bo);
+    write('defaultCameraTarget', bt);
+    write('defaultFieldOfView', bf);
+    write('pinnedCameraOrbit', bo);
+    write('pinnedCameraTarget', bt);
+    write('fieldOfView', bf);
+    write('minCameraOrbit', (scCam && scCam.minOrbit) || '');
+    write('maxCameraOrbit', (scCam && scCam.maxOrbit) || '');
     write('navigation', 'orbit');
     write('activeBookmark', '');
     write('viewerBookmarkName', '');
@@ -2627,15 +2868,19 @@ async function loadDemoManifest() {
 
 function openStandaloneGlb(uri, name, sizeLabel, opts) {
   const o = opts || {};
+  const sidecar = o.sidecar && typeof o.sidecar === 'object' ? o.sidecar : null;
+  const scCam = sidecar && sidecar.camera && typeof sidecar.camera === 'object' ? sidecar.camera : null;
+  const scViewer = sidecar && sidecar.viewer && typeof sidecar.viewer === 'object' ? sidecar.viewer : (o.viewerConfig || null);
   cancelDirectMediaBuild(true);
   if (!o.keepBlobUrls) revokeSceneBlobUrls();
   scriptCompileStartedAt = 0;
   localOverrideSession = true;
   cancelSafetyReveal();
-  lastViewerConfig = null;
+  lastViewerConfig = scViewer;
   resetViewState(false);
-  applyViewerAttrs(null, null, false);
+  applyViewerAttrs(lastViewerConfig, null, false);
   clearCameraAttrs();
+  if (scCam) applyCameraAttrs(scCam);
   clearSelection();
   activeDirectSource = '';
   loadedDemoId = '';
@@ -2670,8 +2915,8 @@ function openStandaloneGlb(uri, name, sizeLabel, opts) {
     write('entryFile', '');
     write('modelFile', name);
     write('modelBytesLabel', sizeLabel || '');
-    write('title', name.replace(/\.(glb|gltf)$/i, ''));
-    write('subtitle', '');
+    write('title', (sidecar && sidecar.title) || name.replace(/\.(glb|gltf)$/i, ''));
+    write('subtitle', (sidecar && sidecar.subtitle) || '');
     write('activeDemoId', '');
     write('hasModel', true);
     write('files', []);
@@ -2685,19 +2930,22 @@ function openStandaloneGlb(uri, name, sizeLabel, opts) {
     write('compileMsLabel', '');
     if (!o.silentLoading) {
       write('isLoadingModel', true);
-      write('loadingLabel', 'Loading ' + name + '...');
+      write('loadingLabel', 'Loading ' + ((sidecar && sidecar.title) || name) + '...');
     }
-    lastCameraTarget = '';
-    sceneDefaultTarget = '';
+    const bt = (scCam && scCam.target) || '';
+    const bo = (scCam && scCam.orbit) || '';
+    const bf = (scCam && scCam.fieldOfView) || '';
+    lastCameraTarget = bt;
+    sceneDefaultTarget = bt;
     lastWalkPitchDeg = NaN;
-    write('defaultCameraOrbit', '');
-    write('defaultCameraTarget', '');
-    write('defaultFieldOfView', '');
-    write('pinnedCameraOrbit', '');
-    write('pinnedCameraTarget', '');
-    write('fieldOfView', '');
-    write('minCameraOrbit', '');
-    write('maxCameraOrbit', '');
+    write('defaultCameraOrbit', bo);
+    write('defaultCameraTarget', bt);
+    write('defaultFieldOfView', bf);
+    write('pinnedCameraOrbit', bo);
+    write('pinnedCameraTarget', bt);
+    write('fieldOfView', bf);
+    write('minCameraOrbit', (scCam && scCam.minOrbit) || '');
+    write('maxCameraOrbit', (scCam && scCam.maxOrbit) || '');
     write('navigation', 'orbit');
     write('activeBookmark', '');
     write('viewerBookmarkName', '');
@@ -2734,10 +2982,36 @@ async function openModelFromUrl(rawUrl, updateUrl, opts) {
     isSameOrigin = false;
   }
   const shouldUpdateUrl = Boolean(updateUrl) && (resolved.kind === 'glb' || isSameOrigin);
+  const rawConfig = String(o.config || '').trim();
+  const urlUpdatePayload = shouldUpdateUrl
+    ? (rawConfig ? {model: String(rawUrl).trim(), config: rawConfig} : {model: String(rawUrl).trim()})
+    : null;
+  const loadSidecar = async () => {
+    if (rawConfig) {
+      let resolvedCfg;
+      try {
+        resolvedCfg = resolveConfigParamUrl(rawConfig);
+      } catch (err) {
+        if (gen === hashLoadGen && !o.silentToast) {
+          showToast('Ignored config URL: ' + ((err && err.message) || 'invalid'));
+        }
+        return null;
+      }
+      const r = await fetchModelSidecarConfig(resolvedCfg);
+      if (!r.ok && gen === hashLoadGen && !o.silentToast) {
+        showToast('Could not load config ' + rawConfig);
+      }
+      return r.config;
+    }
+    const autoUrl = deriveSidecarUrl(resolved.url);
+    if (!autoUrl) return null;
+    const r = await fetchModelSidecarConfig(autoUrl);
+    return r.config;
+  };
   if (resolved.kind === 'glb') {
     const prevUrl = String(read('modelUrl', ''));
     if (o.trackPending && prevUrl && resolved.url === prevUrl) {
-      if (shouldUpdateUrl) updateStudioUrl({model: String(rawUrl).trim()});
+      if (urlUpdatePayload) updateStudioUrl(urlUpdatePayload);
       batch(() => {
         write('createUrlBusy', false);
         write('createError', '');
@@ -2746,6 +3020,8 @@ async function openModelFromUrl(rawUrl, updateUrl, opts) {
       showToast(resolved.name + ' is already open');
       return true;
     }
+    const sidecar = await loadSidecar();
+    if (gen !== hashLoadGen) return false;
     const prevSnap = o.trackPending ? captureSceneSnapshot() : null;
     if (o.trackPending) {
       beginPendingCompile(
@@ -2754,18 +3030,22 @@ async function openModelFromUrl(rawUrl, updateUrl, opts) {
         resolved.name,
         false,
         '',
-        shouldUpdateUrl ? {model: String(rawUrl).trim()} : null,
+        urlUpdatePayload,
       );
     }
     openStandaloneGlb(resolved.url, resolved.name, '', {
       silentLoading: Boolean(o.silentLoading),
       keepBlobUrls: Boolean(o.trackPending),
+      sidecar,
     });
-    if (shouldUpdateUrl && !o.trackPending) updateStudioUrl({model: String(rawUrl).trim()});
+    if (urlUpdatePayload && !o.trackPending) updateStudioUrl(urlUpdatePayload);
     return true;
   }
   try {
-    const res = await fetch(resolved.url, {cache: 'no-store'});
+    const [res, sidecar] = await Promise.all([
+      fetch(resolved.url, {cache: 'no-store'}),
+      loadSidecar(),
+    ]);
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const code = await res.text();
     if (gen !== hashLoadGen) return false;
@@ -2777,18 +3057,19 @@ async function openModelFromUrl(rawUrl, updateUrl, opts) {
         resolved.name,
         false,
         '',
-        shouldUpdateUrl ? {model: String(rawUrl).trim()} : null,
+        urlUpdatePayload,
       );
     }
     localOverrideSession = true;
     openLocalScript(resolved.name, code, {
-      title: resolved.name.replace(/\.m?js$/i, ''),
+      title: (sidecar && sidecar.title) || resolved.name.replace(/\.m?js$/i, ''),
       summary: 'URL scene',
-      viewerConfig: DEMO_VIEWER_CONFIG,
+      viewerConfig: (sidecar && sidecar.viewer) || DEMO_VIEWER_CONFIG,
+      sidecar,
       silentLoading: Boolean(o.silentLoading),
       keepBlobUrls: Boolean(o.trackPending),
     });
-    if (shouldUpdateUrl && !o.trackPending) updateStudioUrl({model: String(rawUrl).trim()});
+    if (urlUpdatePayload && !o.trackPending) updateStudioUrl(urlUpdatePayload);
     return true;
   } catch (err) {
     const rawMsg = err && err.message ? err.message : String(err);
@@ -2855,7 +3136,7 @@ async function openFromHash() {
     }
   }
   if (parsed.model) {
-    return await openModelFromUrl(parsed.model, false);
+    return await openModelFromUrl(parsed.model, false, {config: parsed.config});
   }
   if (parsed.demo) {
     if (demoCatalog.length === 0) await loadDemoManifest();

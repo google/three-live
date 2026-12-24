@@ -230,6 +230,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private var submitCreateMediaInFlight = false
   private var sampleAduReqGen = 0
   private var directMediaJobGen = 0
+  private var urlLoadGen = 0
   private var cachedArchSkillText: String?
 
   private let defaultDemoScenes: [DemoScene] = [
@@ -7516,21 +7517,202 @@ private final class StudioHostRuntime: @unchecked Sendable {
     return names[0]
   }
 
+  private func deriveSidecarUrl(_ modelUrl: String) -> String? {
+    let trimmed = modelUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, var comps = URLComponents(string: trimmed) else { return nil }
+    let scheme = comps.scheme?.lowercased() ?? ""
+    guard scheme == "http" || scheme == "https" else { return nil }
+    let p = comps.percentEncodedPath
+    let lower = p.lowercased()
+    let suffixes = [".gltf", ".glb", ".mjs", ".js"]
+    guard let matched = suffixes.first(where: { lower.hasSuffix($0) }) else { return nil }
+    let stemEnd = p.index(p.endIndex, offsetBy: -matched.count)
+    let stem = String(p[..<stemEnd])
+    let lastSeg = stem.split(separator: "/", omittingEmptySubsequences: false).last.map(String.init) ?? ""
+    guard !lastSeg.isEmpty else { return nil }
+    comps.percentEncodedPath = stem + ".studio.json"
+    comps.percentEncodedQuery = nil
+    comps.percentEncodedFragment = nil
+    return comps.string
+  }
+
+  private func sidecarFiniteNumber(_ any: Any?) -> Double? {
+    guard let n = any as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+    let d = n.doubleValue
+    return d.isFinite ? d : nil
+  }
+
+  private func sanitizeSidecarConfig(_ raw: [String: Any]?) -> [String: Any]? {
+    guard let raw else { return nil }
+    let forbidden: Set<String> = ["__proto__", "constructor", "prototype"]
+    var out: [String: Any] = [:]
+    if let t = (raw["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty {
+      out["title"] = String(t.prefix(120))
+    }
+    if let s = (raw["subtitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+      out["subtitle"] = String(s.prefix(200))
+    }
+    if let rawCam = raw["camera"] as? [String: Any] {
+      var cam: [String: String] = [:]
+      for k in ["orbit", "target", "fieldOfView", "minOrbit", "maxOrbit"] where !forbidden.contains(k) {
+        if let v = (rawCam[k] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
+          cam[k] = v
+        }
+      }
+      if !cam.isEmpty { out["camera"] = cam }
+    }
+    if let rawViewer = raw["viewer"] as? [String: Any] {
+      var viewer: [String: Any] = [:]
+      let allowedAttrKeys = [
+        "shadowMaps", "shadowIntensity", "shadowSoftness", "shadowMapSize",
+        "ambientOcclusion", "ambientOcclusionIntensity", "ambientOcclusionRadius", "ambientOcclusionQuality",
+        "screenSpaceContactShadows", "screenSpaceContactShadowDistance", "screenSpaceContactShadowIntensity",
+        "bloomThreshold", "bloomRadius", "daylightLamps", "sky", "skyClouds", "iblNeutrality",
+        "fog", "mood", "quality", "maxActiveLocalLights", "maxLocalShadowLights",
+        "autoOpenDoors", "dragLook", "hoverRing", "collision", "collisionMaxMeshTris",
+        "interactDistance", "minFieldOfView", "maxFieldOfView",
+      ]
+      for k in allowedAttrKeys where !forbidden.contains(k) {
+        guard let v = rawViewer[k] else { continue }
+        if let str = v as? String {
+          let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+          if !trimmed.isEmpty { viewer[k] = trimmed }
+        } else if let n = v as? NSNumber {
+          if CFGetTypeID(n) == CFBooleanGetTypeID() {
+            viewer[k] = n.boolValue
+          } else if n.doubleValue.isFinite {
+            viewer[k] = n.doubleValue
+          }
+        }
+      }
+      if let r = (rawViewer["renderer"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+         r == "webgl2" || r == "webgpu" || r == "auto" {
+        viewer["renderer"] = r
+      }
+      if let n = rawViewer["autoplay"] as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() {
+        viewer["autoplay"] = n.boolValue
+      }
+      if let exp = sidecarFiniteNumber(rawViewer["exposure"]) {
+        viewer["exposure"] = exp
+      }
+      if let tm = (rawViewer["toneMapping"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !tm.isEmpty {
+        viewer["toneMapping"] = tm
+      }
+      if let bloom = sidecarFiniteNumber(rawViewer["bloom"]) {
+        viewer["bloom"] = bloom
+      }
+      if let rawSolar = rawViewer["solar"] as? [String: Any] {
+        var solar: [String: Double] = [:]
+        for sk in ["latitude", "longitude", "northYawDeg"] where !forbidden.contains(sk) {
+          if let sv = sidecarFiniteNumber(rawSolar[sk]) {
+            solar[sk] = sv
+          }
+        }
+        if !solar.isEmpty { viewer["solar"] = solar }
+      }
+      if !viewer.isEmpty { out["viewer"] = viewer }
+    }
+    return out.isEmpty ? nil : out
+  }
+
+  private func fetchModelSidecarConfig(_ modelUrl: String) async -> [String: Any]? {
+    guard let sidecarUrlStr = deriveSidecarUrl(modelUrl),
+          let url = URL(string: sidecarUrlStr),
+          let scheme = url.scheme?.lowercased(),
+          scheme == "https" || (scheme == "http" && isLoopbackUrl(sidecarUrlStr))
+    else { return nil }
+    let maxBytes = 64 * 1024
+    var req = URLRequest(url: url)
+    req.httpMethod = "GET"
+    req.timeoutInterval = 1.5
+    req.cachePolicy = .reloadIgnoringLocalCacheData
+    req.httpShouldHandleCookies = false
+    do {
+      let (data, response) = try await httpSession.data(for: req)
+      guard let http = response as? HTTPURLResponse,
+            (200..<300).contains(http.statusCode),
+            http.expectedContentLength <= Int64(maxBytes),
+            data.count <= maxBytes
+      else { return nil }
+      let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+      return sanitizeSidecarConfig(obj)
+    } catch {
+      return nil
+    }
+  }
+
+  private func applySidecarState(_ s: StateStore, sidecar: [String: Any]?) {
+    guard let sidecar else { return }
+    if let cam = sidecar["camera"] as? [String: String] {
+      let orbit = cam["orbit"] ?? ""
+      let target = cam["target"] ?? ""
+      let fov = cam["fieldOfView"] ?? ""
+      let minOrbit = cam["minOrbit"] ?? ""
+      let maxOrbit = cam["maxOrbit"] ?? ""
+      if !orbit.isEmpty {
+        s.setState(key: "defaultCameraOrbit", value: orbit)
+        s.setState(key: "pinnedCameraOrbit", value: orbit)
+      }
+      if !target.isEmpty {
+        lock.withLock {
+          sceneDefaultTarget = target
+          lastCameraTarget = target
+          lastWalkPitchDeg = .nan
+        }
+        s.setState(key: "defaultCameraTarget", value: target)
+        s.setState(key: "pinnedCameraTarget", value: target)
+      }
+      if !fov.isEmpty {
+        s.setState(key: "defaultFieldOfView", value: fov)
+        s.setState(key: "fieldOfView", value: fov)
+      }
+      if !minOrbit.isEmpty { s.setState(key: "minCameraOrbit", value: minOrbit) }
+      if !maxOrbit.isEmpty { s.setState(key: "maxCameraOrbit", value: maxOrbit) }
+    }
+    if let viewer = sidecar["viewer"] as? [String: Any] {
+      if let exp = sidecarFiniteNumber(viewer["exposure"]) {
+        s.setState(key: "viewExposure", value: String(exp))
+        s.setState(key: "viewExposureLabel", value: String(format: "%.2f", locale: posixLocale, exp))
+      }
+      let tm = jsonString(viewer["toneMapping"]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      if tm == "neutral" || tm == "aces" || tm == "agx" || tm == "reinhard" {
+        s.setState(key: "viewToneMapping", value: tm)
+      }
+      if let bloom = sidecarFiniteNumber(viewer["bloom"]), bloom >= 0 {
+        s.setState(key: "viewBloom", value: String(bloom))
+        s.setState(key: "viewBloomLabel", value: String(format: "%.2f", locale: posixLocale, bloom))
+      }
+      let mood = jsonString(viewer["mood"]).trimmingCharacters(in: .whitespacesAndNewlines)
+      if !mood.isEmpty { lock.withLock { lastViewerMood = mood } }
+      applyViewerAmbientOcclusion(s, viewer: viewer)
+      if let solar = viewer["solar"] as? [String: Double] {
+        if let lat = solar["latitude"] { s.setState(key: "solarLatitude", value: String(lat)) }
+        if let lon = solar["longitude"] { s.setState(key: "solarLongitude", value: String(lon)) }
+        if let yaw = solar["northYawDeg"] { s.setState(key: "northYaw", value: String(yaw)) }
+      }
+    }
+  }
+
   private func openLocalScriptFile(
-    _ box: StoreBox, name: String, text: String, summary: String, silentLoading: Bool
+    _ box: StoreBox, name: String, text: String, summary: String, silentLoading: Bool,
+    sidecar: [String: Any]? = nil
   ) {
     lock.withLock {
       loadedDemoId = ""
       loadedDemoSource = ""
+      lastViewerMood = ""
       scriptCompileStartedAt = Date().timeIntervalSince1970
     }
     resetLocalVersions(box, kind: "code", code: text, summary: summary)
     applySelection(box, selections: [])
-    let title = stripExtension(name, suffixes: [".mjs", ".js"])
+    let title = (sidecar?["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+      ?? stripExtension(name, suffixes: [".mjs", ".js"])
+    let subtitle = (sidecar?["subtitle"] as? String) ?? ""
     let same = readStr(box.store, "inlineCode", "") == text
     postState(box) { [self] s in
       resetViewState(s)
       clearCameraState(s)
+      applySidecarState(s, sidecar: sidecar)
       s.setState(key: "modelUrl", value: "")
       s.setState(key: "inlineCode", value: same ? "" : text)
       s.setState(key: "entryFile", value: name)
@@ -7538,7 +7720,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "modelBytesLabel", value: "")
       s.setState(key: "compileMsLabel", value: "")
       s.setState(key: "title", value: title)
-      s.setState(key: "subtitle", value: "")
+      s.setState(key: "subtitle", value: subtitle)
       s.setState(key: "activeDemoId", value: "")
       s.setState(key: "hasModel", value: "true")
       s.setState(key: "files", value: "[]")
@@ -7578,19 +7760,24 @@ private final class StudioHostRuntime: @unchecked Sendable {
   }
 
   private func openLocalModelFile(
-    _ box: StoreBox, uriStr: String, name: String, sizeLabel: String, silentLoading: Bool
+    _ box: StoreBox, uriStr: String, name: String, sizeLabel: String, silentLoading: Bool,
+    sidecar: [String: Any]? = nil
   ) {
     lock.withLock {
       loadedDemoId = ""
       loadedDemoSource = ""
+      lastViewerMood = ""
       scriptCompileStartedAt = 0
     }
     resetLocalVersions(box, kind: "patch", code: nil, summary: "Initial model")
     applySelection(box, selections: [])
-    let title = stripExtension(name, suffixes: [".gltf", ".glb"])
+    let title = (sidecar?["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+      ?? stripExtension(name, suffixes: [".gltf", ".glb"])
+    let subtitle = (sidecar?["subtitle"] as? String) ?? ""
     postState(box) { [self] s in
       resetViewState(s)
       clearCameraState(s)
+      applySidecarState(s, sidecar: sidecar)
       s.setState(key: "inlineCode", value: "")
       s.setState(key: "modelUrl", value: uriStr)
       s.setState(key: "entryFile", value: "")
@@ -7598,7 +7785,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "modelBytesLabel", value: sizeLabel)
       s.setState(key: "compileMsLabel", value: "")
       s.setState(key: "title", value: title)
-      s.setState(key: "subtitle", value: "")
+      s.setState(key: "subtitle", value: subtitle)
       s.setState(key: "activeDemoId", value: "")
       s.setState(key: "hasModel", value: "true")
       s.setState(key: "files", value: "[]")
@@ -8047,6 +8234,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
   }
 
   private func openSceneFromUrl(_ box: StoreBox, raw: String) async {
+    let gen = lock.withLock { () -> Int in
+      urlLoadGen += 1
+      return urlLoadGen
+    }
     do {
       if let hashIdx = raw.firstIndex(of: "#") {
         let frag = String(raw[raw.index(after: hashIdx)...])
@@ -8103,17 +8294,21 @@ private final class StudioHostRuntime: @unchecked Sendable {
       if lower.hasSuffix(".gltf") {
         throw StudioError("Direct .gltf URLs aren't supported on iOS yet — use .glb or connect a local Bridge.")
       } else if lower.hasSuffix(".glb") {
+        let sidecar = await fetchModelSidecarConfig(raw)
+        guard gen == lock.withLock({ urlLoadGen }) else { return }
         let prevSnap = captureSceneSnapshot(box.store)
         lock.withLock { localOverrideSession = true }
         beginPendingCompile(box, kind: "url", prev: prevSnap, name: name, pushHistory: false)
-        openLocalModelFile(box, uriStr: raw, name: name, sizeLabel: "", silentLoading: true)
+        openLocalModelFile(box, uriStr: raw, name: name, sizeLabel: "", silentLoading: true, sidecar: sidecar)
       } else if lower.hasSuffix(".js") || lower.hasSuffix(".mjs") {
         let (code, body) = try await httpRequest(method: "GET", urlStr: raw)
         guard (200..<300).contains(code) else { throw StudioError("HTTP \(code)") }
+        let sidecar = await fetchModelSidecarConfig(raw)
+        guard gen == lock.withLock({ urlLoadGen }) else { return }
         let prevSnap = captureSceneSnapshot(box.store)
         lock.withLock { localOverrideSession = true }
         beginPendingCompile(box, kind: "url", prev: prevSnap, name: name, pushHistory: false)
-        openLocalScriptFile(box, name: name, text: body, summary: "URL scene", silentLoading: true)
+        openLocalScriptFile(box, name: name, text: body, summary: "URL scene", silentLoading: true, sidecar: sidecar)
       } else {
         throw StudioError("Unsupported URL (expected .glb, .gltf, or .js)")
       }
