@@ -37,8 +37,10 @@ use three_live_compiler::{
 enum CliViewMode {
     Camera,
     Front,
+    Back,
     Top,
     Right,
+    Left,
     Iso,
     Quad,
 }
@@ -48,8 +50,10 @@ impl From<CliViewMode> for RenderViewMode {
         match v {
             CliViewMode::Camera => RenderViewMode::Camera,
             CliViewMode::Front => RenderViewMode::Front,
+            CliViewMode::Back => RenderViewMode::Back,
             CliViewMode::Top => RenderViewMode::Top,
             CliViewMode::Right => RenderViewMode::Right,
+            CliViewMode::Left => RenderViewMode::Left,
             CliViewMode::Iso => RenderViewMode::Iso,
             CliViewMode::Quad => RenderViewMode::Quad,
         }
@@ -558,7 +562,7 @@ enum Commands {
         #[arg(short, long)]
         output: Option<PathBuf>,
 
-        /// Viewport layout (camera, front, top, right, iso, or quad)
+        /// Viewport layout (camera, front, back, top, right, left, iso, or quad)
         #[arg(long, value_enum, default_value_t = CliViewMode::Quad)]
         view: CliViewMode,
 
@@ -609,13 +613,29 @@ enum Commands {
         #[arg(long, allow_hyphen_values = true)]
         clip_x: Option<f32>,
 
+        /// Clip world geometry with X < meters
+        #[arg(long, allow_hyphen_values = true)]
+        clip_min_x: Option<f32>,
+
         /// Clip world geometry with Y > meters (e.g., `--view top --clip-y 1.2` for a plan cut)
         #[arg(long, allow_hyphen_values = true)]
         clip_y: Option<f32>,
 
+        /// Clip world geometry with Y < meters
+        #[arg(long, allow_hyphen_values = true)]
+        clip_min_y: Option<f32>,
+
         /// Clip world geometry with Z > meters (architectural/CAD cutaway)
         #[arg(long, allow_hyphen_values = true)]
         clip_z: Option<f32>,
+
+        /// Clip world geometry with Z < meters
+        #[arg(long, allow_hyphen_values = true)]
+        clip_min_z: Option<f32>,
+
+        /// 6-plane world-space clip box `minX,minY,minZ,maxX,maxY,maxZ` in meters
+        #[arg(long, allow_hyphen_values = true)]
+        section_box: Option<String>,
 
         /// Comma-separated named groups/layers to render (e.g., `"Floor 1,Kitchen"`)
         #[arg(long)]
@@ -2255,8 +2275,12 @@ fn run(command: Commands) {
             trigger_select,
             reference,
             clip_x,
+            clip_min_x,
             clip_y,
+            clip_min_y,
             clip_z,
+            clip_min_z,
+            section_box,
             layers,
             explode,
             explode_mode,
@@ -2270,9 +2294,12 @@ fn run(command: Commands) {
             let quality_cfg = three_live_compiler::resolve_quality_preset_config(quality_preset);
             let lamps_mode = three_live_compiler::DaylightLampsMode::parse(&daylight_lamps);
             let asset_dir = three_live_compiler::active_asset_dir();
-            let slice_filter = RenderSliceFilter {
+            let mut slice_filter = RenderSliceFilter {
+                clip_min_x,
                 clip_x,
+                clip_min_y,
                 clip_y,
+                clip_min_z,
                 clip_z,
                 layers: layers
                     .as_deref()
@@ -2284,6 +2311,33 @@ fn run(command: Commands) {
                     })
                     .unwrap_or_default(),
             };
+            if let Some(ref sb) = section_box {
+                let vals: Result<Vec<f32>, _> =
+                    sb.split(',').map(|p| p.trim().parse::<f32>()).collect();
+                let Ok(vals) = vals else {
+                    eprintln!(
+                        "Error: --section-box must be 6 comma-separated numbers: minX,minY,minZ,maxX,maxY,maxZ"
+                    );
+                    std::process::exit(1);
+                };
+                if vals.len() != 6 {
+                    eprintln!(
+                        "Error: --section-box must have exactly 6 values (minX,minY,minZ,maxX,maxY,maxZ), got {}",
+                        vals.len()
+                    );
+                    std::process::exit(1);
+                }
+                if let Err(e) = slice_filter
+                    .intersect_box([vals[0], vals[1], vals[2]], [vals[3], vals[4], vals[5]])
+                {
+                    eprintln!("Error: {e}");
+                    std::process::exit(1);
+                }
+            }
+            if let Err(e) = slice_filter.validate() {
+                eprintln!("Error: {e}");
+                std::process::exit(1);
+            }
             let input_bytes = match fs::read(&input) {
                 Ok(b) => b,
                 Err(e) => {
@@ -2378,7 +2432,7 @@ fn run(command: Commands) {
                 if scale.is_some() {
                     eprintln!("Warning: --scale is ignored in --reference comparison mode; use --height instead.");
                 }
-                let cmp = three_live_compiler::compare_scene_to_reference(
+                let cmp = three_live_compiler::compare_scene_to_reference_filtered(
                     &ref_scene,
                     &reference_img,
                     reference_size,
@@ -2386,6 +2440,7 @@ fn run(command: Commands) {
                     height.unwrap_or(512),
                     grid,
                     annotations,
+                    &slice_filter,
                 );
                 let out_path = output.unwrap_or_else(|| input.with_extension("reference.png"));
                 if !out_path

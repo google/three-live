@@ -27,8 +27,10 @@ use crate::usdz::calculate_crc32;
 pub enum RenderViewMode {
     Camera,
     Front,
+    Back,
     Top,
     Right,
+    Left,
     Iso,
     Quad,
 }
@@ -186,19 +188,110 @@ pub fn resolve_capture_dimensions(
     (to_even(w), to_even(h))
 }
 
-/// Optional world-space section clip planes (`x <= clip_x`, `y <= clip_y`, `z <= clip_z`)
-/// and named layer/group filter applied during headless rendering (`--clip-x/y/z`, `--layers`).
+/// Optional world-space section clip planes (`clip_min_a <= a <= clip_a`)
+/// and named layer/group filter applied during headless rendering
+/// (`--clip-x/y/z`, `--clip-min-x/y/z`, `--section-box`, `--layers`).
 #[derive(Debug, Clone, Default)]
 pub struct RenderSliceFilter {
+    pub clip_min_x: Option<f32>,
     pub clip_x: Option<f32>,
+    pub clip_min_y: Option<f32>,
     pub clip_y: Option<f32>,
+    pub clip_min_z: Option<f32>,
     pub clip_z: Option<f32>,
     pub layers: Vec<String>,
 }
 
 impl RenderSliceFilter {
     pub fn has_clips(&self) -> bool {
-        self.clip_x.is_some() || self.clip_y.is_some() || self.clip_z.is_some()
+        self.clip_min_x.is_some()
+            || self.clip_x.is_some()
+            || self.clip_min_y.is_some()
+            || self.clip_y.is_some()
+            || self.clip_min_z.is_some()
+            || self.clip_z.is_some()
+    }
+
+    /// Validates that every clip bound is finite and every min/max pair is strictly ordered (`min < max`).
+    pub fn validate(&self) -> Result<(), String> {
+        for (axis, lo, hi) in [
+            ("X", self.clip_min_x, self.clip_x),
+            ("Y", self.clip_min_y, self.clip_y),
+            ("Z", self.clip_min_z, self.clip_z),
+        ] {
+            if let Some(v) = lo {
+                if !v.is_finite() {
+                    return Err(format!("Invalid clip_min_{}: must be a finite number", axis));
+                }
+            }
+            if let Some(v) = hi {
+                if !v.is_finite() {
+                    return Err(format!("Invalid clip_{}: must be a finite number", axis));
+                }
+            }
+            if let (Some(a), Some(b)) = (lo, hi) {
+                if a >= b {
+                    return Err(format!(
+                        "Invalid {axis} clip bounds: min ({a}) must be strictly less than max ({b})"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Tightens (intersects) this filter's 6 clip bounds with an axis-aligned `[min, max]` box.
+    /// Leaves `self` unchanged if `self` or the intersected bounds are invalid.
+    pub fn intersect_box(&mut self, min: [f32; 3], max: [f32; 3]) -> Result<(), String> {
+        self.validate()?;
+        let mut next = self.clone();
+        let clamp_axis = |axis: &str,
+                          lo: &mut Option<f32>,
+                          hi: &mut Option<f32>,
+                          a: f32,
+                          b: f32|
+         -> Result<(), String> {
+            if !a.is_finite() || !b.is_finite() {
+                return Err(format!("Invalid sectionBox {axis} bounds: must be finite numbers"));
+            }
+            if a >= b {
+                return Err(format!(
+                    "Invalid sectionBox {axis} bounds: min ({a}) must be strictly less than max ({b})"
+                ));
+            }
+            *lo = Some(lo.map_or(a, |prev| prev.max(a)));
+            *hi = Some(hi.map_or(b, |prev| prev.min(b)));
+            Ok(())
+        };
+        clamp_axis("X", &mut next.clip_min_x, &mut next.clip_x, min[0], max[0])?;
+        clamp_axis("Y", &mut next.clip_min_y, &mut next.clip_y, min[1], max[1])?;
+        clamp_axis("Z", &mut next.clip_min_z, &mut next.clip_z, min[2], max[2])?;
+        next.validate()?;
+        *self = next;
+        Ok(())
+    }
+
+    /// Returns `true` if `aabb` overlaps the active 6-plane clip volume.
+    pub fn intersects_aabb(&self, aabb: &WorldAABB) -> bool {
+        if self.clip_min_x.is_some_and(|lo| aabb.max[0] < lo) {
+            return false;
+        }
+        if self.clip_x.is_some_and(|hi| aabb.min[0] > hi) {
+            return false;
+        }
+        if self.clip_min_y.is_some_and(|lo| aabb.max[1] < lo) {
+            return false;
+        }
+        if self.clip_y.is_some_and(|hi| aabb.min[1] > hi) {
+            return false;
+        }
+        if self.clip_min_z.is_some_and(|lo| aabb.max[2] < lo) {
+            return false;
+        }
+        if self.clip_z.is_some_and(|hi| aabb.min[2] > hi) {
+            return false;
+        }
+        true
     }
 }
 
@@ -946,14 +1039,22 @@ impl ClipVertex {
     }
 }
 
-/// Clips a triangle against a world-space plane `world_pos[axis] <= limit`.
+/// Clips a triangle against a world-space plane (`world_pos[axis] <= limit` when `keep_le`,
+/// or `world_pos[axis] >= limit` when `!keep_le`).
 fn clip_triangle_world_plane(
     tri: [ClipVertex; 3],
     axis: usize,
     limit: f32,
+    keep_le: bool,
     out: &mut Vec<[ClipVertex; 3]>,
 ) {
-    let dist = |v: &ClipVertex| limit - v.world_pos[axis];
+    let dist = |v: &ClipVertex| {
+        if keep_le {
+            limit - v.world_pos[axis]
+        } else {
+            v.world_pos[axis] - limit
+        }
+    };
     let mut inside = Vec::with_capacity(4);
     let mut prev = tri[2];
     let mut prev_d = dist(&prev);
@@ -1191,8 +1292,14 @@ fn compute_view_camera(
         WorldAABB { min: [-1.0, 0.0, -1.0], max: [1.0, 1.5, 1.0] }
     };
     // Include y = 0.0 in elevation views so the ground floor reference is always framed
-    if mode == RenderViewMode::Front || mode == RenderViewMode::Right || mode == RenderViewMode::Iso
-    {
+    if matches!(
+        mode,
+        RenderViewMode::Front
+            | RenderViewMode::Back
+            | RenderViewMode::Right
+            | RenderViewMode::Left
+            | RenderViewMode::Iso
+    ) {
         bounds.include_point([bounds.center()[0], 0.0, bounds.center()[2]]);
     }
     let center = bounds.center();
@@ -1204,6 +1311,12 @@ fn compute_view_camera(
     match mode {
         RenderViewMode::Front => {
             let eye = [center[0], center[1], center[2] + dist];
+            let view = mat4_look_at(eye, center, [0.0, 1.0, 0.0]);
+            let proj = mat4_ortho(-half * aspect, half * aspect, -half, half, 0.05, dist * 4.0);
+            (view, proj, eye, true)
+        }
+        RenderViewMode::Back => {
+            let eye = [center[0], center[1], center[2] - dist];
             let view = mat4_look_at(eye, center, [0.0, 1.0, 0.0]);
             let proj = mat4_ortho(-half * aspect, half * aspect, -half, half, 0.05, dist * 4.0);
             (view, proj, eye, true)
@@ -1229,6 +1342,12 @@ fn compute_view_camera(
         }
         RenderViewMode::Right => {
             let eye = [center[0] + dist, center[1], center[2]];
+            let view = mat4_look_at(eye, center, [0.0, 1.0, 0.0]);
+            let proj = mat4_ortho(-half * aspect, half * aspect, -half, half, 0.05, dist * 4.0);
+            (view, proj, eye, true)
+        }
+        RenderViewMode::Left => {
+            let eye = [center[0] - dist, center[1], center[2]];
             let view = mat4_look_at(eye, center, [0.0, 1.0, 0.0]);
             let proj = mat4_ortho(-half * aspect, half * aspect, -half, half, 0.05, dist * 4.0);
             (view, proj, eye, true)
@@ -1326,7 +1445,10 @@ pub fn render_viewport_rgba(
     .0
 }
 
-/// Renders a single viewport with an explicit [`RenderSliceFilter`] (`--clip-x/y/z`, `--layers`).
+/// Renders a single viewport with an explicit [`RenderSliceFilter`]
+/// (`--clip-x/y/z`, `--clip-min-x/y/z`, `--section-box`, `--layers`).
+/// Camera framing stays locked to the unclipped layer bounds for consistent
+/// cut-to-cut alignment, while AABB annotations skip fully clipped-away nodes.
 #[allow(clippy::too_many_arguments)]
 pub fn render_viewport_rgba_filtered(
     scene: &SceneGraph,
@@ -1410,6 +1532,33 @@ pub fn render_viewport_rgba_with_mask(
     (rgba, mask.unwrap_or_default())
 }
 
+/// Like [`render_viewport_rgba_with_mask`], applying an explicit [`RenderSliceFilter`].
+#[allow(clippy::too_many_arguments)]
+pub fn render_viewport_rgba_with_mask_filtered(
+    scene: &SceneGraph,
+    width: u32,
+    height: u32,
+    mode: RenderViewMode,
+    show_grid: bool,
+    show_annotations: bool,
+    header_label: Option<&str>,
+    filter: &RenderSliceFilter,
+) -> (Vec<u8>, Vec<u8>) {
+    let (rgba, mask) = render_viewport_impl(
+        scene,
+        width,
+        height,
+        mode,
+        show_grid,
+        show_annotations,
+        header_label,
+        true,
+        0.0,
+        if filter.has_clips() || !filter.layers.is_empty() { Some(filter) } else { None },
+    );
+    (rgba, mask.unwrap_or_default())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_viewport_impl(
     scene: &SceneGraph,
@@ -1479,7 +1628,10 @@ fn render_viewport_impl(
             5
         };
         draw_ground_grid(&mut ss_buf, &vp, span);
-    } else if mode == RenderViewMode::Front || mode == RenderViewMode::Right {
+    } else if matches!(
+        mode,
+        RenderViewMode::Front | RenderViewMode::Back | RenderViewMode::Right | RenderViewMode::Left
+    ) {
         // Draw y = 0.0m reference floor line
         let span = if scene_aabb.is_valid() { scene_aabb.diagonal().max(4.0) } else { 4.0 };
         ss_buf.draw_line_3d(
@@ -1568,9 +1720,23 @@ fn render_viewport_impl(
     let mut clipped_tris = Vec::with_capacity(4);
     let mut world_clip_a = Vec::with_capacity(4);
     let mut world_clip_b = Vec::with_capacity(4);
-    let clip_planes: [(usize, Option<f32>); 3] = match filter {
-        Some(f) => [(0, f.clip_x), (1, f.clip_y), (2, f.clip_z)],
-        None => [(0, None), (1, None), (2, None)],
+    let clip_planes: [(usize, Option<f32>, bool); 6] = match filter {
+        Some(f) => [
+            (0, f.clip_x, true),
+            (0, f.clip_min_x, false),
+            (1, f.clip_y, true),
+            (1, f.clip_min_y, false),
+            (2, f.clip_z, true),
+            (2, f.clip_min_z, false),
+        ],
+        None => [
+            (0, None, true),
+            (0, None, false),
+            (1, None, true),
+            (1, None, false),
+            (2, None, true),
+            (2, None, false),
+        ],
     };
 
     let node_count = if !scene.nodes.is_empty() { scene.nodes.len() } else { scene.meshes.len() };
@@ -1996,11 +2162,17 @@ fn render_viewport_impl(
                 if filter.is_some_and(RenderSliceFilter::has_clips) {
                     world_clip_a.clear();
                     world_clip_a.push([v0, v1, v2]);
-                    for &(axis, lim_opt) in &clip_planes {
+                    for &(axis, lim_opt, keep_le) in &clip_planes {
                         if let Some(limit) = lim_opt {
                             world_clip_b.clear();
                             for &tri in &world_clip_a {
-                                clip_triangle_world_plane(tri, axis, limit, &mut world_clip_b);
+                                clip_triangle_world_plane(
+                                    tri,
+                                    axis,
+                                    limit,
+                                    keep_le,
+                                    &mut world_clip_b,
+                                );
                             }
                             std::mem::swap(&mut world_clip_a, &mut world_clip_b);
                             if world_clip_a.is_empty() {
@@ -2535,6 +2707,9 @@ fn render_viewport_impl(
                 .is_none_or(|f| f.layers.is_empty() || node_matches_layers(scene, idx, &f.layers));
             if effective_vis.get(idx).copied().unwrap_or(true) && layer_ok {
                 if let Some(aabb) = aabb_opt {
+                    if filter.is_some_and(|f| !f.intersects_aabb(aabb)) {
+                        continue;
+                    }
                     let diag = aabb.diagonal();
                     if diag > 1e-4 && diag.is_finite() {
                         ranked_aabbs.push((idx, aabb, diag));
@@ -2918,8 +3093,10 @@ pub fn render_scene_rgba_filtered(
         let default_hdr = match opts.view {
             RenderViewMode::Camera => "CAMERA",
             RenderViewMode::Front => "FRONT +Z",
+            RenderViewMode::Back => "BACK -Z",
             RenderViewMode::Top => "TOP +Y",
             RenderViewMode::Right => "RIGHT +X",
+            RenderViewMode::Left => "LEFT -X",
             RenderViewMode::Iso => "ISO 45 DEG",
             RenderViewMode::Quad => "QUAD",
         };
@@ -3564,6 +3741,172 @@ mod slice_filter_tests {
             0,
             "clip_z=-0.6 should clip away box spanning z in [-0.5, 0.5]"
         );
+
+        let filter_min_y = RenderSliceFilter { clip_min_y: Some(1.05), ..Default::default() };
+        let cut_min_y = render_viewport_rgba_filtered(
+            &scene,
+            128,
+            128,
+            RenderViewMode::Front,
+            false,
+            false,
+            None,
+            0.0,
+            &filter_min_y,
+        );
+        assert_eq!(count_dominant_channel(&cut_min_y, 0), 0, "clip_min_y=1.05 drops lower red box");
+        assert!(
+            count_dominant_channel(&cut_min_y, 2) > 100,
+            "clip_min_y=1.05 keeps upper blue box"
+        );
+
+        let mut box_filter = RenderSliceFilter::default();
+        box_filter.intersect_box([-0.6, 0.0, -0.6], [0.6, 0.95, 0.6]).unwrap();
+        let cut_box = render_viewport_rgba_filtered(
+            &scene,
+            128,
+            128,
+            RenderViewMode::Front,
+            false,
+            false,
+            None,
+            0.0,
+            &box_filter,
+        );
+        assert!(count_dominant_channel(&cut_box, 0) > 100, "sectionBox keeps lower red box");
+        assert_eq!(count_dominant_channel(&cut_box, 2), 0, "sectionBox clips upper blue box");
+    }
+
+    #[test]
+    fn test_back_and_left_views_and_clip_box_validation() {
+        // Place red box at +Z (front) and blue box at -Z (back), plus larger occlusion so back/front differ.
+        let mut scene = SceneGraph::default();
+        scene.materials.push(Material3D {
+            name: "red".to_string(),
+            base_color: [0.95, 0.1, 0.1, 1.0],
+            ..Default::default()
+        });
+        scene.materials.push(Material3D {
+            name: "blue".to_string(),
+            base_color: [0.1, 0.2, 0.95, 1.0],
+            ..Default::default()
+        });
+        scene.meshes.push(make_unit_box_mesh("FrontRed", 0));
+        scene.meshes.push(make_unit_box_mesh("BackBlue", 1));
+        scene.nodes.push(SceneNode {
+            name: "front_red".to_string(),
+            mesh: Some(0),
+            translation: [0.0, 0.0, 1.0],
+            ..Default::default()
+        });
+        scene.nodes.push(SceneNode {
+            name: "back_blue".to_string(),
+            mesh: Some(1),
+            translation: [0.0, 0.0, -1.0],
+            ..Default::default()
+        });
+        let front =
+            render_viewport_rgba(&scene, 128, 128, RenderViewMode::Front, false, false, None);
+        let back = render_viewport_rgba(&scene, 128, 128, RenderViewMode::Back, false, false, None);
+        assert!(count_dominant_channel(&front, 0) > count_dominant_channel(&front, 2));
+        assert!(count_dominant_channel(&back, 2) > count_dominant_channel(&back, 0));
+
+        // Left (-X) vs Right (+X)
+        scene.nodes[0].translation = [1.0, 0.0, 0.0];
+        scene.nodes[1].translation = [-1.0, 0.0, 0.0];
+        let right =
+            render_viewport_rgba(&scene, 128, 128, RenderViewMode::Right, false, false, None);
+        let left = render_viewport_rgba(&scene, 128, 128, RenderViewMode::Left, false, false, None);
+        assert!(count_dominant_channel(&right, 0) > count_dominant_channel(&right, 2));
+        assert!(count_dominant_channel(&left, 2) > count_dominant_channel(&left, 0));
+
+        // Horizontal handedness: Back looks toward +Z so right is -X; Left looks toward +X so right is +Z.
+        let count_half = |rgba: &[u8], w: usize, h: usize, ch: usize, right_half: bool| -> usize {
+            let mut n = 0usize;
+            for y in 0..h {
+                let xs = if right_half { w / 2..w } else { 0..w / 2 };
+                for x in xs {
+                    let i = (y * w + x) * 4;
+                    let c = rgba[i + ch] as i32;
+                    let o1 = rgba[i + (ch + 1) % 3] as i32;
+                    let o2 = rgba[i + (ch + 2) % 3] as i32;
+                    if c > o1 + 40 && c > o2 + 40 {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        let back_lr =
+            render_viewport_rgba(&scene, 128, 128, RenderViewMode::Back, false, false, None);
+        assert!(
+            count_half(&back_lr, 128, 128, 0, false) > count_half(&back_lr, 128, 128, 0, true),
+            "Back view puts +X red on screen left"
+        );
+        assert!(
+            count_half(&back_lr, 128, 128, 2, true) > count_half(&back_lr, 128, 128, 2, false),
+            "Back view puts -X blue on screen right"
+        );
+        scene.nodes[0].translation = [0.0, 0.0, 1.0];
+        scene.nodes[1].translation = [0.0, 0.0, -1.0];
+        let left_lr =
+            render_viewport_rgba(&scene, 128, 128, RenderViewMode::Left, false, false, None);
+        assert!(
+            count_half(&left_lr, 128, 128, 0, true) > count_half(&left_lr, 128, 128, 0, false),
+            "Left view puts +Z red on screen right"
+        );
+        assert!(
+            count_half(&left_lr, 128, 128, 2, false) > count_half(&left_lr, 128, 128, 2, true),
+            "Left view puts -Z blue on screen left"
+        );
+
+        // Standalone clip_min_x and clip_min_z
+        let f_min_z = RenderSliceFilter { clip_min_z: Some(0.0), ..Default::default() };
+        let cut_min_z = render_viewport_rgba_filtered(
+            &scene,
+            128,
+            128,
+            RenderViewMode::Left,
+            false,
+            false,
+            None,
+            0.0,
+            &f_min_z,
+        );
+        assert_eq!(count_dominant_channel(&cut_min_z, 2), 0, "clip_min_z=0 drops -Z blue box");
+        assert!(count_dominant_channel(&cut_min_z, 0) > 50, "clip_min_z=0 keeps +Z red box");
+        scene.nodes[0].translation = [1.0, 0.0, 0.0];
+        scene.nodes[1].translation = [-1.0, 0.0, 0.0];
+        let f_min_x = RenderSliceFilter { clip_min_x: Some(0.0), ..Default::default() };
+        let cut_min_x = render_viewport_rgba_filtered(
+            &scene,
+            128,
+            128,
+            RenderViewMode::Front,
+            false,
+            false,
+            None,
+            0.0,
+            &f_min_x,
+        );
+        assert_eq!(count_dominant_channel(&cut_min_x, 2), 0, "clip_min_x=0 drops -X blue box");
+        assert!(count_dominant_channel(&cut_min_x, 0) > 50, "clip_min_x=0 keeps +X red box");
+
+        // Validation rejects inverted, equal, non-finite bounds, and pre-existing NaN without partial mutation
+        let mut f = RenderSliceFilter::default();
+        assert!(f.intersect_box([1.0, 0.0, 0.0], [1.0, 2.0, 2.0]).is_err());
+        assert!(f.intersect_box([2.0, 0.0, 0.0], [1.0, 2.0, 2.0]).is_err());
+        assert!(f.intersect_box([f32::NAN, 0.0, 0.0], [1.0, 2.0, 2.0]).is_err());
+        assert!(f.intersect_box([0.0, 5.0, 0.0], [1.0, 2.0, 2.0]).is_err());
+        assert!(
+            f.clip_min_x.is_none() && f.clip_x.is_none(),
+            "intersect_box must not partially mutate on error"
+        );
+        let mut with_nan = RenderSliceFilter { clip_min_x: Some(f32::NAN), ..Default::default() };
+        assert!(with_nan.intersect_box([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]).is_err());
+        let bad =
+            RenderSliceFilter { clip_min_y: Some(3.0), clip_y: Some(2.0), ..Default::default() };
+        assert!(bad.validate().is_err());
     }
 
     #[test]

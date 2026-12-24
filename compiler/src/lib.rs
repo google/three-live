@@ -140,9 +140,9 @@ mod boa_api {
     pub use crate::mcp::*;
     pub use crate::mesh_batch::{batch_static_glb, BatchStaticMode, BatchStaticStats};
     pub use crate::reference::{
-        compare_scene_to_reference, decode_reference_image, encode_rgba_png_data_url,
-        format_reference_metrics_note, load_reference_bytes, ReferenceComparison, ReferenceImage,
-        ReferenceMetrics,
+        compare_scene_to_reference, compare_scene_to_reference_filtered, decode_reference_image,
+        encode_rgba_png_data_url, format_reference_metrics_note, load_reference_bytes,
+        ReferenceComparison, ReferenceImage, ReferenceMetrics,
     };
     pub use crate::render::*;
     pub use crate::scene::{

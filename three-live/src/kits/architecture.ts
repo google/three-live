@@ -17,6 +17,7 @@
  * - `RoofGeometry` (gable, hip, shed, mansard, gambrel, and flat-parapet roofs with overhangs & vaulted shells)
  * - `DoorGeometry` (swing, patio multi-slide OX/XO/OXO/OXXO, exposed-rail barn, split-jamb pocket, bifold, closet bypass & sectional garage doors across 11 panel/lite styles incl. full-lite, trimless flush jamb returns, return grilles, two-finish frames + hardware)
  * - `resolveDoorOrientation` (world-axis helper mapping wall start/end & direction intent to local `hinge`/`swingDirection`/`slideSide`)
+ * - `checkPocketCavity` (validates solid host-wall length, thickness, and clearance from adjacent openings for a pocket door)
  * - `WindowGeometry` (fixed, picture, single-hung, double-hung, OX/XO/XOX/OXXO slider, casement, awning, hopper, mullion-grid, arched, round & butt-glazed corner-90 windows)
  * - `RailingGeometry` (IBC code-spaced baluster, turned/round spindle, horizontal-bar, panel, frameless/clamped glass, cable, and mitered pony-wall guardrails along level or sloped polyline paths)
  * - `WallHandrailGeometry` / `createWallHandrailGroup` (wall-mounted round/square stair & corridor handrails with brackets, ADA 90° returns & optional `userData.xr.lighting` underside LED strip)
@@ -1043,6 +1044,125 @@ export function resolveDoorOrientation(
   };
 }
 
+/** Adjacent opening descriptor for {@link checkPocketCavity}. */
+export interface PocketCavityOtherOpening {
+  /** Clear opening start distance from `wallStart` along `wallStart → wallEnd` (meters). */
+  start: number;
+  /** Clear opening width in meters. */
+  width: number;
+  /** Optional label used in diagnostic messages. */
+  name?: string;
+}
+
+/** Options for {@link checkPocketCavity}. */
+export interface PocketCavityOptions {
+  /** Optional door label used in diagnostic messages. */
+  name?: string;
+  /** Wall segment start `[x, z]` or `[x, y, z]` in meters. */
+  wallStart: WorldXZPointOrVec;
+  /** Wall segment end `[x, z]` or `[x, y, z]` in meters. */
+  wallEnd: WorldXZPointOrVec;
+  /** World-space direction into which the pocket door retracts (`'+X'`, `'-X'`, `'+Z'`, `'-Z'`, `'east'`/`'west'`/`'north'`/`'south'`, or XZ vector). */
+  slideToward: string | WorldXZDirection;
+  /** Clear opening near-edge distance from `wallStart` along `wallStart → wallEnd` (meters). */
+  openingDistFromStart: number;
+  /** Clear opening width in meters. */
+  openingWidth: number;
+  /** Required solid pocket length divided by `openingWidth` (default `0.98`). */
+  pocketFraction?: number;
+  /** Optional sibling openings on the same host wall to check against pocket overlap. */
+  otherOpenings?: readonly PocketCavityOtherOpening[];
+  /** Optional host-wall thickness in meters (checked against `minWallThickness`). */
+  wallThickness?: number;
+  /** Minimum host-wall thickness in meters for a pocket cavity (default `0.105`). */
+  minWallThickness?: number;
+  /** Throw a `RangeError` when cavity checks fail (default `true`). */
+  strict?: boolean;
+}
+
+/** Result returned by {@link checkPocketCavity}. */
+export interface PocketCavityResult {
+  ok: boolean;
+  slideSide: 'left' | 'right';
+  availM: number;
+  needM: number;
+  issues: string[];
+}
+
+/**
+ * Validates that a pocket door has sufficient solid host-wall length, thickness,
+ * and clearance from adjacent openings on the chosen world-space `slideToward` side.
+ */
+export function checkPocketCavity(opts: PocketCavityOptions): PocketCavityResult {
+  if (!opts || typeof opts !== 'object') throw new RangeError('checkPocketCavity: requires an options object');
+  const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+  const tag = typeof opts.name === 'string' && opts.name.trim() ? opts.name.trim() : 'pocket_door';
+  const fail = (m: string): never => { throw new RangeError(`checkPocketCavity (${tag}): ${m}`); };
+  const xz = (v: unknown, f: string): [number, number] => {
+    if (!Array.isArray(v) || (v.length !== 2 && v.length !== 3)) fail(`invalid ${f}`);
+    const x = v[0];
+    const z = v.length === 3 ? v[2] : v[1];
+    if (!num(x) || !num(z)) fail(`Non-finite ${f}`);
+    return [x, z];
+  };
+  const [sx, sz] = xz(opts.wallStart, 'wallStart');
+  const [ex, ez] = xz(opts.wallEnd, 'wallEnd');
+  const dx = ex - sx;
+  const dz = ez - sz;
+  const wl = Math.hypot(dx, dz);
+  if (!num(wl) || wl < 1e-6) fail('degenerate wall');
+  const dirs: Record<string, [number, number]> = {
+    '+x': [1, 0], e: [1, 0], east: [1, 0], '-x': [-1, 0], w: [-1, 0], west: [-1, 0],
+    '+z': [0, 1], s: [0, 1], south: [0, 1], '-z': [0, -1], n: [0, -1], north: [0, -1],
+  };
+  const dk = typeof opts.slideToward === 'string' ? opts.slideToward.trim().toLowerCase() : '';
+  const [wx, wz] = typeof opts.slideToward === 'string'
+    ? (Object.prototype.hasOwnProperty.call(dirs, dk) ? dirs[dk] : fail(`unknown slideToward '${opts.slideToward}'`))
+    : xz(opts.slideToward, 'slideToward');
+  const dl = Math.hypot(wx, wz);
+  if (!num(dl) || dl < 1e-6) fail('zero slideToward');
+  const dot = (wx / dl) * (dx / wl) + (wz / dl) * (dz / wl);
+  if (!num(dot) || Math.abs(dot) < 0.9) fail(`slideToward not aligned (dot=${dot.toFixed(2)})`);
+  const o0 = opts.openingDistFromStart;
+  const ow = opts.openingWidth;
+  if (!num(o0) || !num(ow) || ow <= 0 || o0 < -1e-6 || o0 + ow > wl + 1e-6) {
+    fail(`opening outside wall [0, ${wl.toFixed(3)}]`);
+  }
+  const frac = opts.pocketFraction === undefined ? 0.98 : opts.pocketFraction;
+  if (!num(frac) || frac <= 0) fail('invalid pocketFraction');
+  const need = ow * frac;
+  const o1 = o0 + ow;
+  const p0 = dot > 0 ? o1 : o0 - need;
+  const p1 = dot > 0 ? o1 + need : o0;
+  const avail = Math.max(0, dot > 0 ? wl - o1 : o0) || 0;
+  const issues: string[] = [];
+  if (avail + 0.01 < need) {
+    issues.push(`needs ${(need * 1000).toFixed(0)}mm solid wall, only ${(avail * 1000).toFixed(0)}mm available`);
+  }
+  if (opts.otherOpenings !== undefined) {
+    if (!Array.isArray(opts.otherOpenings)) fail('otherOpenings must be an array');
+    for (let i = 0; i < opts.otherOpenings.length; i++) {
+      const ot = opts.otherOpenings[i];
+      const a0 = ot && typeof ot === 'object' ? ot.start : NaN;
+      const aw = ot && typeof ot === 'object' ? ot.width : NaN;
+      if (!num(a0) || !num(aw) || aw <= 0) fail(`invalid otherOpenings[${i}]`);
+      if (Math.min(p1, a0 + aw) - Math.max(p0, a0) > 0.005) {
+        issues.push(`pocket [${p0.toFixed(2)}..${p1.toFixed(2)}] overlaps '${ot.name || i}' [${a0.toFixed(2)}..${(a0 + aw).toFixed(2)}]`);
+      }
+    }
+  }
+  const minT = opts.minWallThickness === undefined ? 0.105 : opts.minWallThickness;
+  if (!num(minT) || minT < 0) fail('invalid minWallThickness');
+  if (opts.wallThickness !== undefined) {
+    if (!num(opts.wallThickness) || opts.wallThickness <= 0) fail('invalid wallThickness');
+    if (opts.wallThickness < minT) {
+      issues.push(`wallThickness ${(opts.wallThickness * 1000).toFixed(0)}mm < ${(minT * 1000).toFixed(0)}mm minimum`);
+    }
+  }
+  if (issues.length && opts.strict !== false) fail(`cavity error: ${issues.join('; ')}`);
+  return {ok: !issues.length, slideSide: dot > 0 ? 'right' : 'left', availM: avail, needM: need, issues};
+}
+
 /**
  * Self-contained installer attaching `THREE.Architecture` onto a `THREE`
  * namespace and plugin registry.
@@ -1095,11 +1215,252 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     }
     return [Group, Mesh];
   };
+  /** Self-contained worker-safe `checkPocketCavity` (kept near module export for gzip sharing). */
+  function checkPocketCavity(opts: PocketCavityOptions): PocketCavityResult {
+    if (!opts || typeof opts !== 'object') throw new RangeError('checkPocketCavity: requires an options object');
+    const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+    const tag = typeof opts.name === 'string' && opts.name.trim() ? opts.name.trim() : 'pocket_door';
+    const fail = (m: string): never => { throw new RangeError(`checkPocketCavity (${tag}): ${m}`); };
+    const xz = (v: unknown, f: string): [number, number] => {
+      if (!Array.isArray(v) || (v.length !== 2 && v.length !== 3)) fail(`invalid ${f}`);
+      const x = v[0];
+      const z = v.length === 3 ? v[2] : v[1];
+      if (!num(x) || !num(z)) fail(`Non-finite ${f}`);
+      return [x, z];
+    };
+    const [sx, sz] = xz(opts.wallStart, 'wallStart');
+    const [ex, ez] = xz(opts.wallEnd, 'wallEnd');
+    const dx = ex - sx;
+    const dz = ez - sz;
+    const wl = Math.hypot(dx, dz);
+    if (!num(wl) || wl < 1e-6) fail('degenerate wall');
+    const dirs: Record<string, [number, number]> = {
+      '+x': [1, 0], e: [1, 0], east: [1, 0], '-x': [-1, 0], w: [-1, 0], west: [-1, 0],
+      '+z': [0, 1], s: [0, 1], south: [0, 1], '-z': [0, -1], n: [0, -1], north: [0, -1],
+    };
+    const dk = typeof opts.slideToward === 'string' ? opts.slideToward.trim().toLowerCase() : '';
+    const [wx, wz] = typeof opts.slideToward === 'string'
+      ? (Object.prototype.hasOwnProperty.call(dirs, dk) ? dirs[dk] : fail(`unknown slideToward '${opts.slideToward}'`))
+      : xz(opts.slideToward, 'slideToward');
+    const dl = Math.hypot(wx, wz);
+    if (!num(dl) || dl < 1e-6) fail('zero slideToward');
+    const dot = (wx / dl) * (dx / wl) + (wz / dl) * (dz / wl);
+    if (!num(dot) || Math.abs(dot) < 0.9) fail(`slideToward not aligned (dot=${dot.toFixed(2)})`);
+    const o0 = opts.openingDistFromStart;
+    const ow = opts.openingWidth;
+    if (!num(o0) || !num(ow) || ow <= 0 || o0 < -1e-6 || o0 + ow > wl + 1e-6) {
+      fail(`opening outside wall [0, ${wl.toFixed(3)}]`);
+    }
+    const frac = opts.pocketFraction === undefined ? 0.98 : opts.pocketFraction;
+    if (!num(frac) || frac <= 0) fail('invalid pocketFraction');
+    const need = ow * frac;
+    const o1 = o0 + ow;
+    const p0 = dot > 0 ? o1 : o0 - need;
+    const p1 = dot > 0 ? o1 + need : o0;
+    const avail = Math.max(0, dot > 0 ? wl - o1 : o0) || 0;
+    const issues: string[] = [];
+    if (avail + 0.01 < need) {
+      issues.push(`needs ${(need * 1000).toFixed(0)}mm solid wall, only ${(avail * 1000).toFixed(0)}mm available`);
+    }
+    if (opts.otherOpenings !== undefined) {
+      if (!Array.isArray(opts.otherOpenings)) fail('otherOpenings must be an array');
+      for (let i = 0; i < opts.otherOpenings.length; i++) {
+        const ot = opts.otherOpenings[i];
+        const a0 = ot && typeof ot === 'object' ? ot.start : NaN;
+        const aw = ot && typeof ot === 'object' ? ot.width : NaN;
+        if (!num(a0) || !num(aw) || aw <= 0) fail(`invalid otherOpenings[${i}]`);
+        if (Math.min(p1, a0 + aw) - Math.max(p0, a0) > 0.005) {
+          issues.push(`pocket [${p0.toFixed(2)}..${p1.toFixed(2)}] overlaps '${ot.name || i}' [${a0.toFixed(2)}..${(a0 + aw).toFixed(2)}]`);
+        }
+      }
+    }
+    const minT = opts.minWallThickness === undefined ? 0.105 : opts.minWallThickness;
+    if (!num(minT) || minT < 0) fail('invalid minWallThickness');
+    if (opts.wallThickness !== undefined) {
+      if (!num(opts.wallThickness) || opts.wallThickness <= 0) fail('invalid wallThickness');
+      if (opts.wallThickness < minT) {
+        issues.push(`wallThickness ${(opts.wallThickness * 1000).toFixed(0)}mm < ${(minT * 1000).toFixed(0)}mm minimum`);
+      }
+    }
+    if (issues.length && opts.strict !== false) fail(`cavity error: ${issues.join('; ')}`);
+    return {ok: !issues.length, slideSide: dot > 0 ? 'right' : 'left', availM: avail, needM: need, issues};
+  }
   // tslint:disable-next-line:no-any
-  const mkMesh = (Mesh: any, geo: unknown, nm: string, x: number, y: number, z: number, mat: unknown): any => {
+  const isGlassMat = (mt: any): boolean =>
+    Boolean(
+      mt && typeof mt === 'object' && (
+        mt.transparent === true ||
+        (typeof mt.opacity === 'number' && mt.opacity < 0.99) ||
+        (typeof mt.transmission === 'number' && mt.transmission > 0.01)
+      ),
+    );
+  // tslint:disable-next-line:no-any
+  const noShd = (o: any): void => {
+    // Assign twice for sandbox setters and mark explicit flags for plain `THREE.Mesh` exports.
+    o.castShadow = o.receiveShadow = false;
+    o.castShadow = o.receiveShadow = false;
+    o._castShdSet = o._recvShdSet = true;
+  };
+  // tslint:disable-next-line:no-any
+  const mkMesh = (Mesh: any, geo: any, nm: string, x: number, y: number, z: number, mat: any, splitGlass = false): any => {
     const m = new Mesh(geo, mat);
     m.name = nm;
     m.position.set(x, y, z);
+    if (!splitGlass || !mat || !geo) return m;
+    if (!Array.isArray(mat)) {
+      if (isGlassMat(mat)) noShd(m);
+      return m;
+    }
+    const groups = Array.isArray(geo.groups) ? geo.groups : [];
+    if (!groups.length) {
+      if (isGlassMat(mat[0])) noShd(m);
+      return m;
+    }
+    const opaque: Array<{start: number; count: number; materialIndex: number}> = [];
+    const glass: Array<{start: number; count: number; materialIndex: number}> = [];
+    for (const grp of groups) {
+      if (!grp || grp.count <= 0) continue;
+      const mi = grp.materialIndex ?? 0;
+      (isGlassMat(mat[mi]) ? glass : opaque).push({start: grp.start, count: grp.count, materialIndex: mi});
+    }
+    if (!glass.length) return m;
+    if (!opaque.length) {
+      noShd(m);
+      return m;
+    }
+    if (typeof m.add === 'function' && typeof geo.clearGroups === 'function') {
+      let gGeo = new BufferGeometry();
+      // tslint:disable-next-line:no-any
+      const gMats: any[] = [];
+      const gRemapped = glass.map((grp) => {
+        const gm = mat[grp.materialIndex];
+        let idx = gMats.indexOf(gm);
+        if (idx < 0) idx = gMats.push(gm) - 1;
+        return {start: grp.start, count: grp.count, materialIndex: idx};
+      });
+      const attrs = geo.attributes && typeof geo.attributes === 'object' ? geo.attributes : null;
+      const aKeys = attrs ? Object.keys(attrs) : [];
+      // tslint:disable-next-line:no-any
+      const srcAttrs = aKeys.map((k) => attrs[k]);
+      const vCount = (attrs && attrs.position && attrs.position.count | 0) || 0;
+      const srcIdx = geo.index && geo.index.array ? geo.index.array : null;
+      const canCompact =
+        vCount > 0 &&
+        typeof BufferAttribute === 'function' &&
+        typeof geo.setAttribute === 'function' &&
+        typeof gGeo.setAttribute === 'function' &&
+        (!srcIdx || typeof gGeo.setIndex === 'function') &&
+        srcAttrs.every((a) => a && a.array && !a.isInterleavedBufferAttribute && a.itemSize > 0);
+      let compacted = false;
+      if (canCompact) {
+        const lim = srcIdx ? srcIdx.length : vCount;
+        // tslint:disable-next-line:no-any
+        const pack = (dst: any, list: Array<{start: number; count: number; materialIndex: number}>): boolean => {
+          let total = 0;
+          for (const g of list) {
+            const s = Math.max(0, g.start | 0);
+            total += Math.max(0, Math.min(lim - s, g.count | 0));
+          }
+          if (total <= 0) return false;
+          if (srcIdx) {
+            const map = new Int32Array(vCount).fill(-1);
+            const order: number[] = [];
+            const rawIdx = new Uint32Array(total);
+            let off = 0;
+            const outGrps: Array<[number, number, number]> = [];
+            for (const g of list) {
+              const s = Math.max(0, g.start | 0);
+              const c = Math.max(0, Math.min(lim - s, g.count | 0));
+              if (c <= 0) continue;
+              outGrps.push([off, c, g.materialIndex]);
+              for (let j = 0; j < c; j++) {
+                const vi = srcIdx[s + j];
+                if (vi < 0 || vi >= vCount) return false;
+                let ni = map[vi];
+                if (ni < 0) {
+                  ni = order.length;
+                  map[vi] = ni;
+                  order.push(vi);
+                }
+                rawIdx[off++] = ni;
+              }
+            }
+            const nv = order.length;
+            for (let ai = 0; ai < aKeys.length; ai++) {
+              const a = srcAttrs[ai];
+              const isz = a.itemSize | 0;
+              const Ctor = a.array.constructor || Float32Array;
+              const out = new Ctor(nv * isz);
+              for (let ni = 0; ni < nv; ni++) {
+                const srcOff = order[ni] * isz;
+                const dstOff = ni * isz;
+                for (let t = 0; t < isz; t++) out[dstOff + t] = a.array[srcOff + t];
+              }
+              dst.setAttribute(aKeys[ai], new BufferAttribute(out, isz, Boolean(a.normalized)));
+            }
+            const idxArr = nv > 65535 ? rawIdx : new Uint16Array(rawIdx);
+            dst.setIndex(new BufferAttribute(idxArr, 1));
+            dst.clearGroups();
+            for (const [o, c, mi] of outGrps) dst.addGroup(o, c, mi);
+          } else {
+            for (let ai = 0; ai < aKeys.length; ai++) {
+              const a = srcAttrs[ai];
+              const isz = a.itemSize | 0;
+              const Ctor = a.array.constructor || Float32Array;
+              const out = new Ctor(total * isz);
+              let off = 0;
+              for (const g of list) {
+                const s = Math.max(0, g.start | 0);
+                const c = Math.max(0, Math.min(lim - s, g.count | 0));
+                if (c > 0) {
+                  out.set(a.array.subarray(s * isz, (s + c) * isz), off * isz);
+                  off += c;
+                }
+              }
+              dst.setAttribute(aKeys[ai], new BufferAttribute(out, isz, Boolean(a.normalized)));
+            }
+            dst.clearGroups();
+            let off = 0;
+            for (const g of list) {
+              const s = Math.max(0, g.start | 0);
+              const c = Math.max(0, Math.min(lim - s, g.count | 0));
+              if (c > 0) {
+                dst.addGroup(off, c, g.materialIndex);
+                off += c;
+              }
+            }
+          }
+          dst.boundingBox = dst.boundingSphere = null;
+          if (typeof dst.computeBoundingBox === 'function') dst.computeBoundingBox();
+          return true;
+        };
+        const oGeo = new BufferGeometry();
+        if (pack(gGeo, gRemapped) && pack(oGeo, opaque)) {
+          for (const k of aKeys) geo.setAttribute(k, oGeo.attributes[k]);
+          if (srcIdx && typeof geo.setIndex === 'function') geo.setIndex(oGeo.index);
+          geo.clearGroups();
+          for (const grp of oGeo.groups || []) geo.addGroup(grp.start, grp.count, grp.materialIndex);
+          geo.boundingBox = oGeo.boundingBox ?? null;
+          geo.boundingSphere = oGeo.boundingSphere ?? null;
+          compacted = true;
+        }
+      }
+      if (!compacted) {
+        gGeo = new BufferGeometry();
+        if (attrs && typeof gGeo.setAttribute === 'function') {
+          for (const k of aKeys) gGeo.setAttribute(k, attrs[k]);
+        }
+        if (geo.index && typeof gGeo.setIndex === 'function') gGeo.setIndex(geo.index);
+        for (const grp of gRemapped) gGeo.addGroup(grp.start, grp.count, grp.materialIndex);
+        geo.clearGroups();
+        for (const grp of opaque) geo.addGroup(grp.start, grp.count, grp.materialIndex);
+      }
+      // Unwrap 1-slot glass material once compacted; keep array in uncompacted fallback so groups apply.
+      const gMesh = new Mesh(gGeo, compacted && gMats.length === 1 ? gMats[0] : gMats);
+      gMesh.name = `${nm}_glass`;
+      noShd(gMesh);
+      m.add(gMesh);
+    }
     return m;
   };
   const toGroupedGeo = (parts: RawBufs[], label: string, meta: Record<string, unknown>) => {
@@ -9331,7 +9692,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
       return out;
     };
     const base: DoorOptions = {...opts, part: 'all', leafIndex: undefined};
-    const mk = (geo: unknown, nm: string, x: number, y: number, z: number, mat: unknown) => mkMesh(Mesh, geo, nm, x, y, z, mat);
+    const mk = (geo: unknown, nm: string, x: number, y: number, z: number, mat: unknown) => mkMesh(Mesh, geo, nm, x, y, z, mat, true);
     const frameGeo = new DoorGeometry({...base, part: 'frame', splitFrame: splitF});
     const frameMats = resolveDoorMats(frameGeo, frameMaterials, splitF);
     // Per-leaf initial fraction (bypass doors pose only panel 0).
@@ -10231,7 +10592,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     const sashMats = pad4(sashMaterials, splitS);
 
     const toGeo = toGroupedGeo;
-    const mk = (geo: unknown, nm: string, x: number, y: number, z: number, mat: unknown) => mkMesh(Mesh, geo, nm, x, y, z, mat);
+    const mk = (geo: unknown, nm: string, x: number, y: number, z: number, mat: unknown) => mkMesh(Mesh, geo, nm, x, y, z, mat, true);
     const quatAxis = (
       axis: readonly [number, number, number],
       degs: number,
@@ -10937,6 +11298,7 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     MAX_ARCH_WALLS: MAX_WALLS,
     codeStairSpec,
     resolveDoorOrientation,
+    checkPocketCavity,
     materials: archMaterials,
     createDoorGroup,
     createWindowGroup,

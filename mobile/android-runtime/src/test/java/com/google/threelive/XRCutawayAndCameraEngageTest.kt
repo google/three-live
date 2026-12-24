@@ -119,6 +119,29 @@ class XRCutawayAndCameraEngageTest {
     assertFalse(s.isCutAway(0))
   }
 
+  @Test
+  fun splitGlassChildSuppressesShadowUnderOpaqueCasterParent() {
+    val json =
+      """{"asset":{"version":"2.0"},
+        "materials":[
+          {"name":"Frame","pbrMetallicRoughness":{"baseColorFactor":[0.15,0.15,0.18,1]}},
+          {"name":"Glass","alphaMode":"BLEND","pbrMetallicRoughness":{"baseColorFactor":[0.8,0.9,0.95,0.25]}}
+        ],
+        "meshes":[
+          {"primitives":[{"material":0}]},
+          {"primitives":[{"material":1}]}
+        ],
+        "nodes":[
+          {"name":"Win_frame","mesh":0,"children":[1],"extras":{"shadow":{"cast":true,"receive":true}}},
+          {"name":"Win_frame_glass","mesh":1,"extras":{"shadow":{"cast":false,"receive":false}}}
+        ]}"""
+    val idx = GltfSceneIndex(json)
+    assertTrue("opaque parent frame casts shadows", idx.nodeCastShadow[0])
+    assertFalse("split glass child never casts shadows", idx.nodeCastShadow[1])
+    assertFalse("split glass child never receives shadows", idx.nodeReceiveShadow[1])
+    assertTrue("split glass child carries explicit shadow flag", idx.nodeHasExplicitShadow[1])
+  }
+
   private fun characterWorld(characterXr: String, configure: XRSimWorld.() -> Unit = {}): XRSimWorld {
     val json =
       """{"asset":{"version":"2.0"},"nodes":[

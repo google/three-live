@@ -2787,9 +2787,14 @@ for (const [name, fn] of [
   const cladWin = Arch.createWindowGroup({style: 'double-hung', name: 'CladWin'}, {extFrame: new MeshStandardMaterial(), intFrame: new MeshStandardMaterial()});
   const cwMeshes: Json[] = [];
   cladWin.traverse((nd: Json) => nd.isMesh && cwMeshes.push(nd));
+  const cwOpaque = cwMeshes.filter((m: Json) => !/_glass$/.test(m.name || ''));
+  const cwGlass = cwMeshes.filter((m: Json) => /_glass$/.test(m.name || ''));
   assert(
-    cwMeshes.length === 3 && cwMeshes.every((m: Json) => m.material.length === 4 && groupMats(m.geometry).includes(3)),
-    'createWindowGroup {extFrame, intFrame} splits frame and sash finishes',
+    cwOpaque.length === 3 &&
+      cwOpaque.every((m: Json) => m.material.length === 4 && groupMats(m.geometry).includes(3)) &&
+      cwGlass.length === 2 &&
+      cwGlass.every((m: Json) => m.castShadow === false && m.receiveShadow === false),
+    'createWindowGroup {extFrame, intFrame} splits frame and sash finishes (with shadow-free glass children)',
   );
 
   // 6. Round and corner-90 windows.

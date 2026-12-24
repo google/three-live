@@ -35,6 +35,9 @@ node skills/three-live-architecture/scripts/core/audit_glb.mjs \
   --out ~/.cache/<proj>/cd_audit/
 
 # 3. Render 1:1 clipped orthographic elevations (exterior, interiors, sections)
+#    Tip: for fast zero-GPU elevation/section checks (including `back`/`left` and 6-plane
+#    `--section-box minX,minY,minZ,maxX,maxY,maxZ`), you can also run `three-live-cli render`
+#    or the `three_live_render` MCP tool (`view: "back"|"left"`, `sectionBox: { min, max }`).
 python3 skills/three-live-architecture/scripts/desktop/render_ortho_elevations.py \
   --html ~/.cache/<proj>/preview/index.html \
   --manifest docs/cd_manifest.json \

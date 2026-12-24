@@ -17,10 +17,12 @@
 //
 // Use native THREE.Architecture primitives for everything already built in:
 //   - Door orientation:  THREE.Architecture.resolveDoorOrientation(...)
+//   - Pocket cavity:     THREE.Architecture.checkPocketCavity(...) (delegated below when loaded)
 //   - Recessed coves:    THREE.Architecture.createCeilingGroup(...) / createRecessedCove(...)
 //   - Stair rise/run:    THREE.Architecture.codeStairSpec(...)
 //
-// This file holds only the four compile-time checks not yet native in the kit.
+// `checkPocketCavity` delegates to `THREE.Architecture.checkPocketCavity` inside a `three-live`
+// compiler realm and keeps a pure-JS fallback for standalone Node scripts.
 
 const CDHelpers = (() => {
   const DIRS = {
@@ -47,7 +49,8 @@ const CDHelpers = (() => {
   function normDir2(d, label) {
     let v;
     if (typeof d === 'string') {
-      v = DIRS[d.trim().toLowerCase()];
+      const k = d.trim().toLowerCase();
+      v = Object.prototype.hasOwnProperty.call(DIRS, k) ? DIRS[k] : undefined;
       if (!v) throw new Error(`[CDHelpers] Invalid direction for ${label}: ${JSON.stringify(d)}`);
     } else {
       v = readXZ(d, label);
@@ -96,10 +99,18 @@ const CDHelpers = (() => {
    * Accepts 2D `[x, z]` or 3D `[x, y, z]` `wallStart`/`wallEnd` (matching `resolveDoorOrientation`).
    */
   function checkPocketCavity(opts) {
+    if (
+      typeof THREE !== 'undefined' &&
+      THREE &&
+      THREE.Architecture &&
+      typeof THREE.Architecture.checkPocketCavity === 'function'
+    ) {
+      return THREE.Architecture.checkPocketCavity(opts);
+    }
     if (!opts || typeof opts !== 'object') {
       throw new Error('[CDHelpers] checkPocketCavity requires an options object');
     }
-    const label = typeof opts.name === 'string' && opts.name.trim() ? opts.name : 'pocket_door';
+    const label = typeof opts.name === 'string' && opts.name.trim() ? opts.name.trim() : 'pocket_door';
     const ws = readXZ(opts.wallStart, `${label}.wallStart`);
     const we = readXZ(opts.wallEnd, `${label}.wallEnd`);
     const dx = we[0] - ws[0];
@@ -126,12 +137,15 @@ const CDHelpers = (() => {
     const o1 = o0 + ow;
     const p0 = dot > 0 ? o1 : o0 - need;
     const p1 = dot > 0 ? o1 + need : o0;
-    const avail = dot > 0 ? wallLen - o1 : o0;
+    const avail = Math.max(0, dot > 0 ? wallLen - o1 : o0) || 0;
     const issues = [];
     if (avail + 0.01 < need) {
       issues.push(`needs ${(need * 1000).toFixed(0)}mm of solid wall, only ${(avail * 1000).toFixed(0)}mm available`);
     }
-    if (Array.isArray(opts.otherOpenings)) {
+    if (opts.otherOpenings !== undefined) {
+      if (!Array.isArray(opts.otherOpenings)) {
+        throw new Error(`[CDHelpers] Pocket door '${label}': otherOpenings must be an array`);
+      }
       for (let i = 0; i < opts.otherOpenings.length; i++) {
         const other = opts.otherOpenings[i];
         const a0 = other && typeof other === 'object' ? other.start : NaN;

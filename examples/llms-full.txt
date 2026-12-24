@@ -3058,7 +3058,7 @@ Walls, slabs, staircases, roofs, doors, windows, railings, columns, archways, el
 | `createRecessedCove` | Helper | `RecessedCoveOptions` | `profile`: 'slot' \| 'shelf' \| 'recessed-led' |
 | `createRecessedLinearChannel` | Helper | `RecessedLinearChannelOptions` | keys: `length`, `width`, `depth`, `flange`, `lensInset` |
 
-- **Utilities:** `codeStairSpec`, `resolveDoorOrientation`, `materials`, `buildWallNetwork`
+- **Utilities:** `codeStairSpec`, `resolveDoorOrientation`, `checkPocketCavity`, `materials`, `buildWallNetwork`
 
 <details><summary><strong>Exported Option Union Types (14)</strong></summary>
 

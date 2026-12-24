@@ -513,4 +513,36 @@ final class ArchitectureDoorsWindowsRailingsTests: XCTestCase {
     XCTAssertEqual(maxZ, 4.12, accuracy: 1e-4)
     XCTAssertGreaterThan(totalVerts, 800, "gable oculus + wrapCorner + sloped retaining unique verts")
   }
+
+  func testCheckPocketCavityAndSplitGlassShadowFreeParity() async throws {
+    let script = """
+      const chk = THREE.Architecture.checkPocketCavity({
+        name: 'IosPocket',
+        wallStart: [0, 0],
+        wallEnd: [4, 0],
+        slideToward: '+X',
+        openingDistFromStart: 1.0,
+        openingWidth: 0.85,
+        wallThickness: 0.14,
+      });
+      if (!chk.ok || chk.slideSide !== 'right') { throw new Error('checkPocketCavity failed'); }
+      const frameMat = new THREE.MeshStandardMaterial({ color: 0x22262b });
+      const glassMat = new THREE.MeshStandardMaterial({ color: 0xcfe4f0, transparent: true, opacity: 0.25 });
+      const win = THREE.Architecture.createWindowGroup(
+        { name: 'IosWin', style: 'picture', width: 1.6, height: 1.4 },
+        [frameMat, glassMat]
+      );
+      win.castShadow = true;
+      scene.add(win);
+      """
+    let glb = try await ThreeCompiler.compile(script)
+    let session = try XCTUnwrap(XRLiveRuntimeSession(glbData: glb))
+    let frameIdx = try XCTUnwrap(session.nodeIndex(named: "IosWin_frame"))
+    let glassIdx = try XCTUnwrap(session.nodeIndex(named: "IosWin_frame_glass"))
+    XCTAssertFalse(session.isGlassNode(at: frameIdx), "opaque frame should not be classified as glass")
+    XCTAssertTrue(session.castsShadow(at: frameIdx), "opaque frame should still cast shadows")
+    XCTAssertTrue(session.isGlassNode(at: glassIdx), "split glass child must be pure glass")
+    XCTAssertFalse(session.castsShadow(at: glassIdx), "split glass child must not cast shadows even under castShadow=true parent")
+    XCTAssertFalse(session.receivesShadow(at: glassIdx), "split glass child must not receive shadows")
+  }
 }

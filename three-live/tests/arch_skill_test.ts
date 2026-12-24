@@ -399,6 +399,35 @@ assert(ok3d.ok && ok3d.slideSide === 'right', 'checkPocketCavity supports 3D [x,
 assertThrows(() => CDHelpers.assertClosedChain('nanTol', [1], 999, NaN), /tolMeters/, 'assertClosedChain NaN tol');
 assertThrows(() => CDHelpers.assertClosedChain('boolSeg', [{m: true}], 1), /invalid/, 'assertClosedChain boolean seg');
 assertThrows(() => CDHelpers.checkPocketCavity({
+  name: 'proto', wallStart: [0, 0], wallEnd: [4, 0],
+  slideToward: 'constructor', openingDistFromStart: 1, openingWidth: 0.8,
+}), /Invalid direction/, 'standalone checkPocketCavity rejects prototype key constructor');
+assertThrows(() => CDHelpers.checkPocketCavity({
+  name: 'badOther', wallStart: [0, 0], wallEnd: [4, 0],
+  slideToward: '+X', openingDistFromStart: 1, openingWidth: 0.8, otherOpenings: {start: 2, width: 0.5},
+}), /array/, 'standalone checkPocketCavity rejects non-array otherOpenings');
+// Verify delegated branch matches native THREE.Architecture.checkPocketCavity error contracts.
+let delegatedCalls = 0;
+const prevThree = (globalThis as Record<string, unknown>).THREE;
+(globalThis as Record<string, unknown>).THREE = {
+  Architecture: {
+    checkPocketCavity: (o: unknown) => {
+      delegatedCalls++;
+      return {ok: Boolean(o), slideSide: 'right', availM: 1, needM: 0.5, issues: []};
+    },
+  },
+};
+try {
+  const delRes = CDHelpers.checkPocketCavity({
+    name: 'del', wallStart: [0, 0], wallEnd: [4, 0],
+    slideToward: '+X', openingDistFromStart: 1, openingWidth: 0.8,
+  });
+  assert(delegatedCalls === 1 && delRes.ok, 'CDHelpers.checkPocketCavity delegates to THREE.Architecture when loaded');
+} finally {
+  if (prevThree === undefined) delete (globalThis as Record<string, unknown>).THREE;
+  else (globalThis as Record<string, unknown>).THREE = prevThree;
+}
+assertThrows(() => CDHelpers.checkPocketCavity({
   name: 'nanThk', wallStart: [0, 0], wallEnd: [4, 0],
   slideToward: '+X', openingDistFromStart: 1, openingWidth: 0.8, wallThickness: NaN,
 }), /invalid wallThickness/, 'checkPocketCavity NaN thickness');
