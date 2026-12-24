@@ -95,11 +95,11 @@ const MIME = {
   '.mjs': 'application/javascript; charset=utf-8',
 };
 
-function buildExpandedMochaHtml() {
+function buildMochaPageHtml(scriptTags, bodyScript) {
   return `<!DOCTYPE html><html><head><style>
     body { margin: 0; background: #fff; }
     model-viewer { width: 400px; height: 400px; display: block; }
-  </style><script src="/three-live-viewer.min.js"></script></head><body>
+  </style>${scriptTags}</head><body>
   <div id="host"></div>
   <script>
   (async () => {
@@ -138,6 +138,13 @@ function buildExpandedMochaHtml() {
       host.appendChild(el);
       return el;
     }
+${bodyScript}
+  })();
+  </script></body></html>`;
+}
+
+function buildExpandedMochaHtml() {
+  return buildMochaPageHtml('<script src="/three-live-viewer.min.js"></script>', `
 
     // === A. loading-spec ===
     await spec('loading-spec', 'Astronaut.glb loads, sets loaded & modelIsVisible, finite getDimensions()', async (host) => {
@@ -1703,7 +1710,138 @@ function buildExpandedMochaHtml() {
     });
 
 
-    // === PR 5: <extra-model> (ALL 9 upstream extra-model-spec.ts scenarios + background/schema) ===
+    // === PR 5: AR Extras (prepareUSDZ, ar-scale="fixed", src hash, quick-look-button-tapped) ===
+    await spec('ar-spec', 'prepareUSDZ placement preserves transforms, anchoring & viewer state for cube.gltf and offcenter-cube.gltf', async (host) => {
+      const readUsda = async (url) => {
+        try {
+          const buf = new Uint8Array(await (await fetch(url)).arrayBuffer());
+          const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+          let pos = 0;
+          while (pos + 30 <= buf.byteLength && dv.getUint32(pos, true) === 0x04034b50) {
+            const csize = dv.getUint32(pos + 18, true);
+            const nlen = dv.getUint16(pos + 26, true);
+            const elen = dv.getUint16(pos + 28, true);
+            const name = new TextDecoder().decode(buf.subarray(pos + 30, pos + 30 + nlen));
+            const start = pos + 30 + nlen + elen;
+            if (name === 'model.usda') return new TextDecoder().decode(buf.subarray(start, start + csize));
+            pos = start + csize;
+          }
+          return '';
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      };
+      const xforms = (usda) => usda.split('\\n').filter((l) => l.includes('xformOp:'));
+      for (const src of ['/assets/models/cube.gltf', '/assets/models/offcenter-cube.gltf']) {
+        host.innerHTML = '';
+        const el = mount(host, {src, orientation: '15deg 25deg 35deg'});
+        await waitLoad(el);
+        const m = el.viewer.getModels()[0];
+        const pos0 = m.position.clone(), q0 = m.quaternion.clone(), s0 = m.scale.clone();
+
+        const floorUsda = await readUsda(await el.prepareUSDZ());
+        assert(floorUsda.includes('preliminary:anchoring:type = "plane"'), 'floor anchoring type');
+        assert(floorUsda.includes('preliminary:planeAnchoring:alignment = "horizontal"'), 'floor alignment');
+        assert(xforms(floorUsda).length > 0, 'floor has xformOps');
+
+        el.arPlacement = 'wall';
+        el.resetTurntableRotation(0.7);
+        const wallUsda = await readUsda(await el.prepareUSDZ());
+        assert(!wallUsda.includes('preliminary:anchoring:type'), 'wall omits anchoring type');
+        assert(!wallUsda.includes('preliminary:planeAnchoring:alignment'), 'wall omits alignment');
+        assert(JSON.stringify(xforms(wallUsda)) === JSON.stringify(xforms(floorUsda)), 'wall xforms === floor xforms');
+
+        el.resetTurntableRotation(1.3);
+        const rotUsda = await readUsda(await el.prepareUSDZ());
+        assert(JSON.stringify(xforms(rotUsda)) === JSON.stringify(xforms(wallUsda)), 'rotated xforms === wall xforms');
+        assert(Math.abs(el.turntableRotation - 1.3) < 1e-4, 'turntableRotation preserved');
+        assert(m.position.equals(pos0) && m.quaternion.equals(q0) && m.scale.equals(s0), 'model TRS untouched');
+      }
+    });
+
+    await spec('ar-spec', 'prepareUSDZ returns clean blob URL and respects ar-usdz-max-texture-size', async (host) => {
+      const el = mount(host, {
+        src: '/assets/models/cube.gltf#custom=path-to-banner.html',
+        'ar-scale': 'fixed',
+        'ar-usdz-max-texture-size': '256',
+      });
+      await waitLoad(el);
+      assert(el.arUsdzMaxTextureSize === '256', 'arUsdzMaxTextureSize="256"');
+      el.removeAttribute('ar-usdz-max-texture-size');
+      assert(el.arUsdzMaxTextureSize === 'auto', 'default arUsdzMaxTextureSize="auto"');
+      el.setAttribute('ar-usdz-max-texture-size', '256');
+      const u = new URL(await el.prepareUSDZ());
+      try {
+        assert(u.protocol === 'blob:', 'blob protocol');
+        assert(u.hash === '', 'prepareUSDZ returns clean blob URL without #hash, got ' + u.hash);
+      } finally {
+        URL.revokeObjectURL(u.href);
+      }
+    });
+
+    await spec('ar-spec', 'quick-look-button-tapped fires on _apple_ar_quicklook_button_tapped anchor message', async (host) => {
+      const el = mount(host, {src: '/assets/models/cube.gltf', ar: ''});
+      await waitLoad(el);
+      let tapped = 0;
+      el.addEventListener('quick-look-button-tapped', () => tapped++);
+      const anchor = el.getOrCreateARAnchor();
+      anchor.dispatchEvent(new MessageEvent('message', {data: '_apple_ar_quicklook_button_tapped'}));
+      assert(tapped === 1, 'quick-look-button-tapped count=' + tapped);
+    });
+
+    // === PR 5: Effects Composer & External Renderer Hooks ===
+    await spec('model-viewer-base', 'registerEffectComposer / unregisterEffectComposer intercepts render & resize', async (host) => {
+      const el = mount(host, {src: '/assets/models/cube.gltf'});
+      await waitLoad(el);
+      let beforeCalls = 0, renderCalls = 0, sized = false, gotScene = false, gotCam = false, gotRen = false;
+      el.registerEffectComposer({
+        setRenderer(r) { gotRen = Boolean(r); },
+        setMainScene(s) { gotScene = Boolean(s); },
+        setMainCamera(c) { gotCam = Boolean(c); },
+        setSize(w, h) { sized = w > 0 && h > 0; },
+        beforeRender() { beforeCalls++; },
+        render() { renderCalls++; },
+      });
+      el.viewer.render();
+      assert(gotRen && gotScene && gotCam && sized, 'composer initialized with renderer/scene/camera/size');
+      assert(beforeCalls >= 1 && renderCalls >= 1, 'composer beforeRender & render invoked');
+      const prev = renderCalls;
+      el.unregisterEffectComposer();
+      el.viewer.render();
+      assert(renderCalls === prev, 'unregisterEffectComposer stopped delegating');
+    });
+
+    await spec('model-viewer-base', 'registerRenderer / unregisterRenderer loads framing, renders camera matrices & disposes', async (host) => {
+      const el = mount(host, {});
+      let loaded = false, rendered = 0, disposed = false, validMats = false;
+      el.registerRenderer({
+        async load(progress) {
+          progress(0.5);
+          loaded = true;
+          return {framedRadius: 2.5, fieldOfViewAspect: 1.2};
+        },
+        render(cam) {
+          rendered++;
+          validMats = cam.viewMatrix.length === 16 && cam.projectionMatrix.length === 16;
+        },
+        resize() {},
+        dispose() { disposed = true; },
+      });
+      await sleep(150);
+      assert(loaded && rendered >= 1 && validMats, 'external renderer loaded and rendered with camera matrices');
+      el.unregisterRenderer();
+      assert(disposed === true, 'unregisterRenderer invoked dispose()');
+    });
+
+    await fetch('/report', {method: 'POST', body: JSON.stringify({results})});
+  `);
+}
+
+function buildExtraModelMochaHtml() {
+  return buildMochaPageHtml(
+    '<script src="/three-live-viewer.min.js"></script><script src="/three-live-extra-model.min.js"></script>',
+    `
+    // === PR 5: <extra-model> (isolated page with opt-in three-live/extra-model plugin) ===
     await spec('extra-model-spec', '1. appends extra-model and loads multiple mesh components', async (host) => {
       const el = document.createElement('model-viewer');
       el.setAttribute('loading', 'eager');
@@ -1870,145 +2008,23 @@ function buildExpandedMochaHtml() {
       assert(d.x < 5, 'background model excluded from getDimensions().x, got ' + d.x);
     });
 
-    // === PR 5: AR Extras (prepareUSDZ, ar-scale="fixed", src hash, quick-look-button-tapped) ===
-    await spec('ar-spec', 'prepareUSDZ placement preserves transforms, anchoring & viewer state for cube.gltf and offcenter-cube.gltf', async (host) => {
-      const readUsda = async (url) => {
-        try {
-          const buf = new Uint8Array(await (await fetch(url)).arrayBuffer());
-          const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-          let pos = 0;
-          while (pos + 30 <= buf.byteLength && dv.getUint32(pos, true) === 0x04034b50) {
-            const csize = dv.getUint32(pos + 18, true);
-            const nlen = dv.getUint16(pos + 26, true);
-            const elen = dv.getUint16(pos + 28, true);
-            const name = new TextDecoder().decode(buf.subarray(pos + 30, pos + 30 + nlen));
-            const start = pos + 30 + nlen + elen;
-            if (name === 'model.usda') return new TextDecoder().decode(buf.subarray(start, start + csize));
-            pos = start + csize;
-          }
-          return '';
-        } finally {
-          URL.revokeObjectURL(url);
-        }
-      };
-      const xforms = (usda) => usda.split('\\n').filter((l) => l.includes('xformOp:'));
-      for (const src of ['/assets/models/cube.gltf', '/assets/models/offcenter-cube.gltf']) {
-        host.innerHTML = '';
-        const el = mount(host, {src, orientation: '15deg 25deg 35deg'});
-        await waitLoad(el);
-        const m = el.viewer.getModels()[0];
-        const pos0 = m.position.clone(), q0 = m.quaternion.clone(), s0 = m.scale.clone();
-
-        const floorUsda = await readUsda(await el.prepareUSDZ());
-        assert(floorUsda.includes('preliminary:anchoring:type = "plane"'), 'floor anchoring type');
-        assert(floorUsda.includes('preliminary:planeAnchoring:alignment = "horizontal"'), 'floor alignment');
-        assert(xforms(floorUsda).length > 0, 'floor has xformOps');
-
-        el.arPlacement = 'wall';
-        el.resetTurntableRotation(0.7);
-        const wallUsda = await readUsda(await el.prepareUSDZ());
-        assert(!wallUsda.includes('preliminary:anchoring:type'), 'wall omits anchoring type');
-        assert(!wallUsda.includes('preliminary:planeAnchoring:alignment'), 'wall omits alignment');
-        assert(JSON.stringify(xforms(wallUsda)) === JSON.stringify(xforms(floorUsda)), 'wall xforms === floor xforms');
-
-        el.resetTurntableRotation(1.3);
-        const rotUsda = await readUsda(await el.prepareUSDZ());
-        assert(JSON.stringify(xforms(rotUsda)) === JSON.stringify(xforms(wallUsda)), 'rotated xforms === wall xforms');
-        assert(Math.abs(el.turntableRotation - 1.3) < 1e-4, 'turntableRotation preserved');
-        assert(m.position.equals(pos0) && m.quaternion.equals(q0) && m.scale.equals(s0), 'model TRS untouched');
-      }
-    });
-
-    await spec('ar-spec', 'prepareUSDZ returns clean blob URL and respects ar-usdz-max-texture-size', async (host) => {
-      const el = mount(host, {
-        src: '/assets/models/cube.gltf#custom=path-to-banner.html',
-        'ar-scale': 'fixed',
-        'ar-usdz-max-texture-size': '256',
-      });
-      await waitLoad(el);
-      assert(el.arUsdzMaxTextureSize === '256', 'arUsdzMaxTextureSize="256"');
-      el.removeAttribute('ar-usdz-max-texture-size');
-      assert(el.arUsdzMaxTextureSize === 'auto', 'default arUsdzMaxTextureSize="auto"');
-      el.setAttribute('ar-usdz-max-texture-size', '256');
-      const u = new URL(await el.prepareUSDZ());
-      try {
-        assert(u.protocol === 'blob:', 'blob protocol');
-        assert(u.hash === '', 'prepareUSDZ returns clean blob URL without #hash, got ' + u.hash);
-      } finally {
-        URL.revokeObjectURL(u.href);
-      }
-    });
-
-    await spec('ar-spec', 'quick-look-button-tapped fires on _apple_ar_quicklook_button_tapped anchor message', async (host) => {
-      const el = mount(host, {src: '/assets/models/cube.gltf', ar: ''});
-      await waitLoad(el);
-      let tapped = 0;
-      el.addEventListener('quick-look-button-tapped', () => tapped++);
-      const anchor = el.getOrCreateARAnchor();
-      anchor.dispatchEvent(new MessageEvent('message', {data: '_apple_ar_quicklook_button_tapped'}));
-      assert(tapped === 1, 'quick-look-button-tapped count=' + tapped);
-    });
-
-    // === PR 5: Effects Composer & External Renderer Hooks ===
-    await spec('model-viewer-base', 'registerEffectComposer / unregisterEffectComposer intercepts render & resize', async (host) => {
-      const el = mount(host, {src: '/assets/models/cube.gltf'});
-      await waitLoad(el);
-      let beforeCalls = 0, renderCalls = 0, sized = false, gotScene = false, gotCam = false, gotRen = false;
-      el.registerEffectComposer({
-        setRenderer(r) { gotRen = Boolean(r); },
-        setMainScene(s) { gotScene = Boolean(s); },
-        setMainCamera(c) { gotCam = Boolean(c); },
-        setSize(w, h) { sized = w > 0 && h > 0; },
-        beforeRender() { beforeCalls++; },
-        render() { renderCalls++; },
-      });
-      el.viewer.render();
-      assert(gotRen && gotScene && gotCam && sized, 'composer initialized with renderer/scene/camera/size');
-      assert(beforeCalls >= 1 && renderCalls >= 1, 'composer beforeRender & render invoked');
-      const prev = renderCalls;
-      el.unregisterEffectComposer();
-      el.viewer.render();
-      assert(renderCalls === prev, 'unregisterEffectComposer stopped delegating');
-    });
-
-    await spec('model-viewer-base', 'registerRenderer / unregisterRenderer loads framing, renders camera matrices & disposes', async (host) => {
-      const el = mount(host, {});
-      let loaded = false, rendered = 0, disposed = false, validMats = false;
-      el.registerRenderer({
-        async load(progress) {
-          progress(0.5);
-          loaded = true;
-          return {framedRadius: 2.5, fieldOfViewAspect: 1.2};
-        },
-        render(cam) {
-          rendered++;
-          validMats = cam.viewMatrix.length === 16 && cam.projectionMatrix.length === 16;
-        },
-        resize() {},
-        dispose() { disposed = true; },
-      });
-      await sleep(150);
-      assert(loaded && rendered >= 1 && validMats, 'external renderer loaded and rendered with camera matrices');
-      el.unregisterRenderer();
-      assert(disposed === true, 'unregisterRenderer invoked dispose()');
-    });
-
     await fetch('/report', {method: 'POST', body: JSON.stringify({results})});
-  })();
-  </script></body></html>`;
+  `,
+  );
 }
 
 const gstaticHits = {draco: 0, basis: 0};
-let cdpReady = false;
 
 async function main() {
   const viewerBundle = path.join(WT, 'three-live/dist/three-live-viewer.min.js');
+  const extraModelBundle = path.join(WT, 'three-live/dist/three-live-extra-model.min.js');
   const sharedAssets = UPSTREAM ? path.join(UPSTREAM, 'packages/shared-assets') : '';
   if (DRY_RUN) {
     console.log(JSON.stringify({
       script: 'test-model-viewer-mocha-e2e.mjs',
       repo: WT,
       viewerBundleExists: fs.existsSync(viewerBundle),
+      extraModelBundleExists: fs.existsSync(extraModelBundle),
       upstreamDir: UPSTREAM || '(required: --upstream-dir or MV_UPSTREAM_DIR)',
       chromeBin: CHROME_BIN,
       timeoutMs: TIMEOUT_MS,
@@ -2018,28 +2034,38 @@ async function main() {
   if (!fs.existsSync(viewerBundle)) {
     throw new Error(`Missing viewer bundle at ${viewerBundle}. Run "npm run build" first.`);
   }
+  if (!fs.existsSync(extraModelBundle)) {
+    throw new Error(`Missing extra-model plugin bundle at ${extraModelBundle}. Run "npm run build" first.`);
+  }
   if (!UPSTREAM || !fs.existsSync(sharedAssets)) {
     throw new Error('Missing --upstream-dir (or MV_UPSTREAM_DIR) containing packages/shared-assets.');
   }
-  let resolveReport;
-  const reportPromise = new Promise((r) => (resolveReport = r));
+  let resolveReport = null;
+  let cdpReady = false;
   const server = http.createServer((req, res) => {
-    const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
+    const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    const urlPath = decodeURIComponent(reqUrl.pathname);
     if (process.env.MOCHA_DEBUG) console.log('REQ', urlPath);
     res.setHeader('Access-Control-Allow-Origin', '*');
     if (urlPath === '/report' && req.method === 'POST') {
       const chunks = [];
       req.on('data', (c) => chunks.push(c));
       req.on('end', () => {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
         res.writeHead(200);
         res.end('ok');
-        resolveReport(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        if (resolveReport) {
+          const fn = resolveReport;
+          resolveReport = null;
+          fn(parsed);
+        }
       });
       return;
     }
     if (urlPath === '/wait') {
+      const target = reqUrl.searchParams.get('target') || '/';
       res.writeHead(200, {'Content-Type': 'text/html'});
-      res.end('<script>(async()=>{while(!(await (await fetch("/ready")).json()))await new Promise(r=>setTimeout(r,100));location.href="/";})()</script>');
+      res.end(`<script>(async()=>{while(!(await (await fetch("/ready")).json()))await new Promise(r=>setTimeout(r,100));location.href=${JSON.stringify(target)};})()</script>`);
       return;
     }
     if (urlPath === '/ready') {
@@ -2167,9 +2193,16 @@ async function main() {
       res.end(buildExpandedMochaHtml());
       return;
     }
+    if (urlPath === '/extra-model') {
+      res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
+      res.end(buildExtraModelMochaHtml());
+      return;
+    }
     let fp = null;
     if (urlPath === '/three-live-viewer.min.js') {
-      fp = path.join(WT, 'three-live/dist/three-live-viewer.min.js');
+      fp = viewerBundle;
+    } else if (urlPath === '/three-live-extra-model.min.js') {
+      fp = extraModelBundle;
     } else if (urlPath.startsWith('/assets/')) {
       fp = safeJoin(sharedAssets, urlPath.slice('/assets/'.length));
     } else if (urlPath.startsWith('/draco/')) {
@@ -2187,70 +2220,84 @@ async function main() {
 
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const {port} = server.address();
-  const proc = spawn(CHROME_BIN, [
-    '--headless=new', '--no-sandbox', '--disable-dev-shm-usage',
-    '--disable-gpu-sandbox', '--enable-webgl', '--ignore-gpu-blocklist',
-    '--use-gl=angle', '--use-angle=swiftshader-webgl', '--enable-unsafe-swiftshader',
-    '--window-size=600,600', '--remote-debugging-port=0',
-    `http://127.0.0.1:${port}/wait`,
-  ], {stdio: ['ignore', 'ignore', 'pipe']});
-  // Mirror the upstream default CDN decoder URLs from local copies via the
-  // DevTools Fetch domain, so the "no statics" specs never hit the internet.
-  const wsUrl = await new Promise((resolve, reject) => {
-    let buf = '';
-    proc.stderr.on('data', (d) => {
-      buf += d;
-      const m = buf.match(/DevTools listening on (ws:\S+)/);
-      if (m) resolve(m[1]);
-    });
-    setTimeout(() => reject(new Error('no DevTools URL')), 15000);
-  });
-  const devPort = new URL(wsUrl).port;
-  const targets = await (await fetch(`http://127.0.0.1:${devPort}/json/list`)).json();
-  const page = targets.find((t) => t.type === 'page' && t.url.includes('/wait')) || targets.find((t) => t.type === 'page');
-  const ws = new WebSocket(page.webSocketDebuggerUrl);
-  await new Promise((r) => ws.addEventListener('open', r, {once: true}));
-  let msgId = 0;
-  const send = (method, params = {}) => ws.send(JSON.stringify({id: ++msgId, method, params}));
-  ws.addEventListener('message', (ev) => {
-    const msg = JSON.parse(ev.data);
-    if (msg.id && msg.error) console.log('CDP error', JSON.stringify(msg).slice(0, 200));
-    if (msg.method !== 'Fetch.requestPaused') return;
-    const {requestId, request} = msg.params;
-    const u = new URL(request.url);
-    let local = null;
-    let kind = null;
-    if (u.pathname.startsWith('/draco/versioned/decoders/1.5.6/')) {
-      local = path.join(WT, 'node_modules/three/examples/jsm/libs/draco/gltf', path.basename(u.pathname));
-      kind = 'draco';
-    } else if (u.pathname.startsWith('/basis-universal/versioned/1.50.0-three-r183/')) {
-      local = path.join(WT, 'node_modules/three/examples/jsm/libs/basis', path.basename(u.pathname));
-      kind = 'basis';
-    }
-    if (local && fs.existsSync(local)) {
-      gstaticHits[kind]++;
-      send('Fetch.fulfillRequest', {
-        requestId, responseCode: 200,
-        responseHeaders: [
-          {name: 'Content-Type', value: MIME[path.extname(local)] || 'application/octet-stream'},
-          {name: 'Access-Control-Allow-Origin', value: '*'},
-        ],
-        body: fs.readFileSync(local).toString('base64'),
+
+  async function runSession(targetPath) {
+    cdpReady = false;
+    const reportPromise = new Promise((r) => (resolveReport = r));
+    const proc = spawn(CHROME_BIN, [
+      '--headless=new', '--no-sandbox', '--disable-dev-shm-usage',
+      '--disable-gpu-sandbox', '--enable-webgl', '--ignore-gpu-blocklist',
+      '--use-gl=angle', '--use-angle=swiftshader-webgl', '--enable-unsafe-swiftshader',
+      '--window-size=600,600', '--remote-debugging-port=0',
+      `http://127.0.0.1:${port}/wait?target=${encodeURIComponent(targetPath)}`,
+    ], {stdio: ['ignore', 'ignore', 'pipe']});
+    // Mirror the upstream default CDN decoder URLs from local copies via the
+    // DevTools Fetch domain, so the "no statics" specs never hit the internet.
+    const wsUrl = await new Promise((resolve, reject) => {
+      let buf = '';
+      proc.stderr.on('data', (d) => {
+        buf += d;
+        const m = buf.match(/DevTools listening on (ws:\S+)/);
+        if (m) resolve(m[1]);
       });
-    } else {
-      send('Fetch.failRequest', {requestId, errorReason: 'BlockedByClient'});
+      setTimeout(() => reject(new Error('no DevTools URL')), 15000);
+    });
+    const devPort = new URL(wsUrl).port;
+    const targets = await (await fetch(`http://127.0.0.1:${devPort}/json/list`)).json();
+    const page = targets.find((t) => t.type === 'page' && t.url.includes('/wait')) || targets.find((t) => t.type === 'page');
+    const ws = new WebSocket(page.webSocketDebuggerUrl);
+    await new Promise((r) => ws.addEventListener('open', r, {once: true}));
+    let msgId = 0;
+    const send = (method, params = {}) => ws.send(JSON.stringify({id: ++msgId, method, params}));
+    ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.id && msg.error) console.log('CDP error', JSON.stringify(msg).slice(0, 200));
+      if (msg.method !== 'Fetch.requestPaused') return;
+      const {requestId, request} = msg.params;
+      const u = new URL(request.url);
+      let local = null;
+      let kind = null;
+      if (u.pathname.startsWith('/draco/versioned/decoders/1.5.6/')) {
+        local = path.join(WT, 'node_modules/three/examples/jsm/libs/draco/gltf', path.basename(u.pathname));
+        kind = 'draco';
+      } else if (u.pathname.startsWith('/basis-universal/versioned/1.50.0-three-r183/')) {
+        local = path.join(WT, 'node_modules/three/examples/jsm/libs/basis', path.basename(u.pathname));
+        kind = 'basis';
+      }
+      if (local && fs.existsSync(local)) {
+        gstaticHits[kind]++;
+        send('Fetch.fulfillRequest', {
+          requestId, responseCode: 200,
+          responseHeaders: [
+            {name: 'Content-Type', value: MIME[path.extname(local)] || 'application/octet-stream'},
+            {name: 'Access-Control-Allow-Origin', value: '*'},
+          ],
+          body: fs.readFileSync(local).toString('base64'),
+        });
+      } else {
+        send('Fetch.failRequest', {requestId, errorReason: 'BlockedByClient'});
+      }
+    });
+    send('Fetch.enable', {patterns: [{urlPattern: 'https://www.gstatic.com/*'}]});
+    await new Promise((r) => setTimeout(r, 200));
+    cdpReady = true;
+    try {
+      const data = await Promise.race([
+        reportPromise,
+        new Promise((_, rej) => setTimeout(() => rej(new Error(`timeout (${targetPath})`)), TIMEOUT_MS)),
+      ]);
+      return Array.isArray(data.results) ? data.results : [];
+    } finally {
+      try { ws.close(); } catch {}
+      proc.kill('SIGKILL');
     }
-  });
-  send('Fetch.enable', {patterns: [{urlPattern: 'https://www.gstatic.com/*'}]});
-  await new Promise((r) => setTimeout(r, 200));
-  cdpReady = true;
+  }
 
   let ok = false;
   try {
-    const data = await Promise.race([
-      reportPromise,
-      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), TIMEOUT_MS)),
-    ]);
+    const extraResults = await runSession('/extra-model');
+    const baseResults = await runSession('/');
+    const data = {results: [...baseResults, ...extraResults]};
     let pass = 0;
     for (const r of data.results) {
       if (r.pass) {
@@ -2267,8 +2314,6 @@ async function main() {
     }
     ok = data.results.length > 0 && pass === data.results.length;
   } finally {
-    try { ws.close(); } catch {}
-    proc.kill('SIGKILL');
     server.close();
   }
   process.exit(ok ? 0 : 1);

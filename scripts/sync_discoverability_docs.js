@@ -205,6 +205,7 @@ const SIDECAR_PLUGIN_DESCRIPTIONS = {
   'three-live-mirrors.min.js': 'Off-axis real-time planar reflections (`userData.xr.planarMirror`; opt-in for `three-live-viewer`).',
   'three-live-postprocessing.min.js': 'Dual-Kawase HDR bloom and inverted-hull silhouette outlines (opt-in for `three-live-viewer`).',
   'three-live-interactivity.min.js': 'Khronos `KHR_interactivity` behavior-graph VM and pointer hover host (opt-in for `three-live-viewer` / `three-live`).',
+  'three-live-extra-model.min.js': '`<extra-model>` multi-model composition and GLB merger (opt-in for `three-live-viewer`; bundled in `three-live`, `three-live/full`, `three-live/webgpu`, and `three-live/view`).',
   'three-live-animation.min.js': '`KHR_animation_pointer` playback, GPU skinning/morphs, and animated/skinned USDZ export (opt-in for `three-live-viewer`).',
   'three-live-procedural.min.js': '`THREE.ProceduralTexture` PBR presets and viewer-side deferred procedural hydration (`--procedural-textures=defer`).',
   'three-live-meshopt.min.js': 'Offline `EXT_meshopt_compression` decoder (`--compress=meshopt`).',

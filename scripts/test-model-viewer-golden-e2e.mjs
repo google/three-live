@@ -88,6 +88,7 @@ const TIMEOUT_MS = Number(argVal('--timeout', 'PARITY_TIMEOUT_MS', '420000'));
 const CHROME_BIN = findChrome(argVal('--chrome', 'CHROME_BIN'));
 
 const VIEWER_BUNDLE = path.join(REPO, 'three-live/dist/three-live-viewer.min.js');
+const EXTRA_MODEL_BUNDLE = path.join(REPO, 'three-live/dist/three-live-extra-model.min.js');
 const SHARED_MODELS_DIR = UPSTREAM ? path.join(UPSTREAM, 'packages/shared-assets/models') : '';
 const SHARED_ENVS_DIR = UPSTREAM ? path.join(UPSTREAM, 'packages/shared-assets/environments') : '';
 const DRACO_DIR = path.join(REPO, 'node_modules/three/examples/jsm/libs/draco/gltf');
@@ -392,6 +393,8 @@ async function runPage(html, timeoutMs) {
     let fp = null;
     if (urlPath === '/three-live-viewer.min.js') {
       fp = VIEWER_BUNDLE;
+    } else if (urlPath === '/three-live-extra-model.min.js') {
+      fp = EXTRA_MODEL_BUNDLE;
     } else if (urlPath === '/official-model-viewer.min.js') {
       fp = path.join(OFFICIAL_MV_DIR, 'model-viewer.min.js');
     } else if (urlPath.startsWith('/shared-models/')) {
@@ -451,6 +454,7 @@ async function main() {
       script: 'test-model-viewer-golden-e2e.mjs',
       repo: REPO,
       viewerBundleExists: fs.existsSync(VIEWER_BUNDLE),
+      extraModelBundleExists: fs.existsSync(EXTRA_MODEL_BUNDLE),
       upstreamDir: UPSTREAM || '(required: --upstream-dir or MV_UPSTREAM_DIR)',
       officialMvDir: OFFICIAL_MV_DIR || '(required: --official-mv-dir or OFFICIAL_MV_DIR)',
       khronosDir: KHRONOS_DIR || '(optional)',
@@ -464,6 +468,9 @@ async function main() {
   if (!fs.existsSync(VIEWER_BUNDLE)) {
     throw new Error(`Missing viewer bundle at ${VIEWER_BUNDLE}. Run "npm run build" first.`);
   }
+  if (!fs.existsSync(EXTRA_MODEL_BUNDLE)) {
+    throw new Error(`Missing extra-model plugin bundle at ${EXTRA_MODEL_BUNDLE}. Run "npm run build" first.`);
+  }
   if (!UPSTREAM || !fs.existsSync(SHARED_MODELS_DIR)) {
     throw new Error('Missing --upstream-dir (or MV_UPSTREAM_DIR) containing packages/shared-assets/models.');
   }
@@ -475,16 +482,31 @@ async function main() {
   console.log(`Running A/B Render-Fidelity Sweep across ${models.length} scenes...`);
 
   // Interleave chunks so heavy async env/skybox, shadow, and transmission scenes balance evenly.
+  // Run <extra-model> scenes on an isolated page with the opt-in extra-model plugin so the
+  // shared three-live-viewer.min.js pages stay lean and uncontaminated.
+  const baseModels = models.filter((m) => !(m.extras && m.extras.length));
+  const extraModels = models.filter((m) => m.extras && m.extras.length);
+  const tlC1 = baseModels.filter((_, i) => i % 2 === 0);
+  const tlC2 = baseModels.filter((_, i) => i % 2 === 1);
   const c1 = models.filter((_, i) => i % 2 === 0);
   const c2 = models.filter((_, i) => i % 2 === 1);
 
-  const [tl1, tl2, mv1, mv2] = await Promise.all([
-    runPage(buildHtml('<script src="/three-live-viewer.min.js"></script>', c1), TIMEOUT_MS),
-    runPage(buildHtml('<script src="/three-live-viewer.min.js"></script>', c2), TIMEOUT_MS),
+  const [tl1, tl2, tlExtra, mv1, mv2] = await Promise.all([
+    runPage(buildHtml('<script src="/three-live-viewer.min.js"></script>', tlC1), TIMEOUT_MS),
+    runPage(buildHtml('<script src="/three-live-viewer.min.js"></script>', tlC2), TIMEOUT_MS),
+    extraModels.length
+      ? runPage(
+          buildHtml(
+            '<script src="/three-live-viewer.min.js"></script><script src="/three-live-extra-model.min.js"></script>',
+            extraModels,
+          ),
+          TIMEOUT_MS,
+        )
+      : Promise.resolve({}),
     runPage(buildHtml('<script type="module" src="/official-model-viewer.min.js"></script>', c1), TIMEOUT_MS),
     runPage(buildHtml('<script type="module" src="/official-model-viewer.min.js"></script>', c2), TIMEOUT_MS),
   ]);
-  const tlAll = {...tl1, ...tl2};
+  const tlAll = {...tl1, ...tl2, ...tlExtra};
   const mvAll = {...mv1, ...mv2};
 
   const diffPixels = (pxA, pxB) => {
@@ -568,6 +590,7 @@ async function main() {
   checkMutation('live emissive mutation changes pixels', 'pr4b/Astronaut emissive', 1.0);
   checkMutation('live baseColor mutation changes pixels', 'pr4b/Astronaut baseColor', 1.0);
   checkMutation('live transmission+volume mutation changes pixels (cube)', 'pbr/cube transmission+volume', 1.0);
+  checkDiff('extra-model renders second cube vs single cube.gltf', 'pr5/cube+extra-model', 'cube.gltf', 'min', 0.5);
 
   const ok = rows.filter((r) => typeof r.mae === 'number');
   const avgMae = +(ok.reduce((s, r) => s + r.mae, 0) / Math.max(1, ok.length)).toFixed(2);

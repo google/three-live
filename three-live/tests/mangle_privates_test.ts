@@ -480,6 +480,7 @@ async function main(): Promise<void> {
       'dist/three-live-postprocessing.min.js',
       'dist/three-live-mirrors.min.js',
       'dist/three-live-interactivity.min.js',
+      'dist/three-live-extra-model.min.js',
       'dist/three-live-studio.min.js',
       'dist/three-live-xr.min.js',
       'dist/three-live-sim.min.js',
