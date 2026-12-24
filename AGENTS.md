@@ -19,6 +19,7 @@ limitations under the License.
 This file provides high-signal context, architectural invariants, and authoring rules for AI coding assistants working in or building with the `three-live` repository.
 
 - **Building 3D / XR scenes or apps?** Read [`skills/three-live-authoring/SKILL.md`](skills/three-live-authoring/SKILL.md) and [`docs/llm-guide.md`](docs/llm-guide.md).
+- **Building dimension-accurate buildings from 2D architectural PDFs / CAD drawings?** Read [`skills/three-live-architecture/SKILL.md`](skills/three-live-architecture/SKILL.md).
 - **Adding or modifying engine features / plugins?** Read [`skills/three-live-plugin-dev/SKILL.md`](skills/three-live-plugin-dev/SKILL.md).
 
 ---

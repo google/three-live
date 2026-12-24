@@ -1,0 +1,403 @@
+{
+  "$comment": "Project-agnostic CD-to-3D verification manifest template. Copy to docs/cd_manifest.json and fill every value from vector-extracted construction drawing PDFs. All example coordinates and bearings below are purely synthetic round numbers for a 12 m x 8 m two-story sample residence. Linear coordinates are in world meters (convert from feet/inches when generating this file). Right-handed Y-up: +X=East, -X=West, -Z=North, +Z=South, Y=0=F1 FFE (or declare your own basis in `datum`).",
+  "project": {
+    "name": "Example Residence",
+    "revision": "CD Rev 1 (YYYY-MM-DD)",
+    "sourcePdfs": [
+      { "id": "cd", "path": "/path/to/construction_drawings.pdf", "note": "Authoritative permit/CD set" }
+    ]
+  },
+  "datum": {
+    "units": "meters",
+    "axes": { "east": "+X", "north": "-Z", "up": "+Y" },
+    "northYawDeg": 0.0,
+    "originNote": "X=0 at building E-W center, Z=0 at N-S center, Y=0 at Level 1 FFE"
+  },
+  "siteSolar": {
+    "latitudeDeg": 37.77,
+    "longitudeDeg": -122.42,
+    "northYawDeg": 0.0,
+    "frontBearing": "S 00°00'00\" E",
+    "worldFrontAxis": "+Z",
+    "studioConfigPath": "studio.json",
+    "northYawTolDeg": 2.0,
+    "requireCutawayOff": false,
+    "sheetRef": "A1.0 / A1.1"
+  },
+  "tolerances": {
+    "dimChainM": 0.0064,
+    "wallOffsetM": 0.013,
+    "wallMinCoverage": 0.70,
+    "pocketWallCoverage": 0.75,
+    "doorDirMinDot": 0.95,
+    "coveDropTolM": 0.002,
+    "fixtureMatchM": 0.18,
+    "stairRiserTolM": 0.004,
+    "stairTreadTolM": 0.006,
+    "stairDeltaFfeTolM": 0.008,
+    "stairMinHeadroomM": 2.032,
+    "wallFloorGapM": 0.003,
+    "wallCeilingGapM": 0.003,
+    "floorWallGapM": 0.004,
+    "wallCornerGapMinM": 0.003,
+    "wallCornerGapMaxM": 0.100,
+    "bfsCellM": 0.05,
+    "minSealedVoidAreaM2": 0.40,
+    "furnitureCellM": 0.06,
+    "furnitureCenterTolM": 0.55,
+    "furnitureMinFillFrac": 0.20,
+    "unlistedFurnitureAreaM2": 0.50,
+    "siteSpotGradeTolM": 0.25,
+    "siteTerraceTolM": 0.12,
+    "siteRetWallMinCov": 0.75,
+    "siteRetWallSoilTolM": 0.30,
+    "siteFenceMinCov": 0.75,
+    "siteTreeMatchM": 0.75,
+    "siteTreeRemoveClearM": 1.20,
+    "siteHardscapeMinFill": 0.55,
+    "siteExcludeMaxFill": 0.08
+  },
+  "layerRoles": {
+    "$comment": "Override any optional *Regex field here when a drawing set uses project-specific finish names, RCP fixture tag prefixes, or cabinet/millwork tags.",
+    "structural": ["Floor 1", "Floor 2", "Roof", "Interiors"],
+    "fixtures": ["Lighting"],
+    "furniture": ["Furnishings"],
+    "site": ["Site & Ground"],
+    "ignoreForWallCut": ["Interiors", "Furnishings", "Lighting", "Site & Ground", "Neighborhood"],
+    "ignoreForGaps": ["Interiors", "Furnishings", "Lighting", "Site & Ground", "Neighborhood"],
+    "fixtureNameRegex": "^(L\\d+_|Sconce_|Pendant_|Recessed_|Downlight_|Can_|Track_|StepLight_|PathLight_|Chandelier_|SurfaceMount_|LinearPendant_|FlushMount_)",
+    "ceilingFixtureNameRegex": "^(Recessed_|Downlight_|Can_|Pendant_|Chandelier_|SurfaceMount_|LinearPendant_|FlushMount_|CeilingLight_)",
+    "exteriorFixtureNameRegex": "^(PathLight_|Uplight_|Bollard_|StepLight_|LandscapeLight_|WallPack_|FloodLight_|ExteriorLight_)",
+    "coveNameRegex": "(Cove|Valance|LightSlot|CurtainPocket)",
+    "stairNameRegex": "(Stair|Tread|Riser|Landing|Flight)"
+  },
+  "levels": [
+    {
+      "id": "F1",
+      "name": "Floor 1",
+      "ffeY": 0.0,
+      "ceilingY": 3.0,
+      "plenumTopY": 3.4,
+      "planCutY": 1.2,
+      "rcpBandMinY": 2.3,
+      "rcpBandMaxY": 3.35,
+      "boundsXZ": [-7.0, 7.0, -5.0, 5.0],
+      "planSheetId": "A1.1",
+      "rcpSheetId": "A1.3",
+      "entrySeedsXZ": [[5.5, 0.0]],
+      "noUnlistedCeilingFixtures": true,
+      "allowedDroppedZones": [
+        { "name": "Bath 1 Vanity Drop", "x0": -3.0, "x1": -1.5, "z0": -3.5, "z1": -2.0, "soffitY": 2.4, "sheetRef": "A1.3" }
+      ]
+    },
+    {
+      "id": "F2",
+      "name": "Floor 2",
+      "ffeY": 3.4,
+      "ceilingY": 6.4,
+      "plenumTopY": 6.8,
+      "planCutY": 4.6,
+      "rcpBandMinY": 5.7,
+      "rcpBandMaxY": 6.75,
+      "boundsXZ": [-7.0, 7.0, -5.0, 5.0],
+      "planSheetId": "A1.2",
+      "rcpSheetId": "A1.4",
+      "entrySeedsXZ": [[1.5, -1.5]],
+      "noUnlistedCeilingFixtures": true,
+      "allowedDroppedZones": []
+    }
+  ],
+  "sheets": [
+    {
+      "id": "A1.1",
+      "title": "First Floor Plan",
+      "kind": "plan",
+      "pdfId": "cd",
+      "page": 5,
+      "image": "/path/to/cache/sheets/A1.1.png",
+      "modelFile": "plan_F1.svg",
+      "modelBounds": [-7.0, 7.0, -5.0, 5.0],
+      "registration": {
+        "$comment": "2 longest-diagonal control points: sheet pixel [px, py] <-> world [u, v] (in plan: u=X, v=Z; in elevation/section: u=horiz, v=Y). Add optional flipV if image Y goes down while world Y goes up.",
+        "p0": { "label": "NW ext corner", "px": [400, 300], "world": [-6.0, -4.0] },
+        "p1": { "label": "SE ext corner", "px": [2800, 1900], "world": [6.0, 4.0] }
+      }
+    }
+  ],
+  "dimensionChains": [
+    {
+      "name": "F1 North Band E-W",
+      "level": "F1",
+      "axis": "X",
+      "expectedM": 12.0,
+      "sheetRef": "A1.1",
+      "segments": [
+        { "label": "W ext wall", "m": 0.2 },
+        { "label": "Bed 1 clear", "m": 3.8 },
+        { "label": "Interior partition", "m": 0.15 },
+        { "label": "Hall & East room", "m": 7.65 },
+        { "label": "E ext wall", "m": 0.2 }
+      ]
+    }
+  ],
+  "rooms": [
+    { "id": "F1_Living", "name": "Living Room", "level": "F1", "seedXZ": [-3.5, 1.5], "mustBeReachable": true, "sheetRef": "A1.1" },
+    { "id": "F1_Bed1", "name": "Bedroom 1", "level": "F1", "seedXZ": [-4.0, -2.5], "mustBeReachable": true, "sheetRef": "A1.1" },
+    { "id": "F1_Utility", "name": "Utility Closet", "level": "F1", "seedXZ": [-0.5, -3.0], "mustBeReachable": true, "sheetRef": "A1.1" }
+  ],
+  "walls": [
+    {
+      "id": "f1_bed1_south",
+      "level": "F1",
+      "start": [-5.8, -1.0],
+      "end": [1.0, -1.0],
+      "thickness": 0.15,
+      "yBot": 0.0,
+      "yTop": 3.0,
+      "fullHeight": true,
+      "exterior": false,
+      "sheetRef": "A1.1",
+      "openings": [
+        { "doorId": "D1_Bed1_Entry", "centerXZ": [-1.5, -1.0], "width": 0.9, "height": 2.4 }
+      ]
+    }
+  ],
+  "doors": [
+    {
+      "id": "D1_Bed1_Entry",
+      "scheduleTag": "D1",
+      "level": "F1",
+      "nodeName": "D1_Bed1_Entry",
+      "operation": "pocket",
+      "centerXZ": [-1.5, -1.0],
+      "wallNormal": [0, 1],
+      "width": 0.9,
+      "height": 2.4,
+      "slideToward": "+X",
+      "pocketHostWallId": "f1_bed1_south",
+      "sheetRef": "A1.1",
+      "note": "Dashed pocket extends East (+X) along partition"
+    },
+    {
+      "id": "D2_Utility",
+      "scheduleTag": "D2",
+      "level": "F1",
+      "nodeName": "D2_Utility",
+      "operation": "swing",
+      "centerXZ": [3.5, 0.0],
+      "wallNormal": [0, -1],
+      "width": 0.9,
+      "height": 2.4,
+      "swingToward": "+Z",
+      "sheetRef": "A1.1"
+    }
+  ],
+  "ceilingCoves": [
+    {
+      "id": "Cove_F1_West",
+      "level": "F1",
+      "polarity": "recessed",
+      "hostCeilingY": 3.0,
+      "pocketTopY": 3.2,
+      "rectXZ": [-5.8, -5.6, -3.5, 3.5],
+      "windowSide": "-X",
+      "sheetRef": "A1.3",
+      "detailRef": "A5.1",
+      "note": "0.2 m wide x 0.2 m upward recess into ceiling plenum; zero projection below ceiling plane"
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "Pendant_Dining",
+      "tag": "L1",
+      "level": "F1",
+      "mount": "ceiling",
+      "kind": "pendant",
+      "pos": [0.0, 2.1, 1.0],
+      "nodeNameHint": "Pendant_Dining",
+      "sheetRef": "A1.3"
+    }
+  ],
+  "stairs": [
+    {
+      "id": "Main_Stair",
+      "fromLevel": "F1",
+      "toLevel": "F2",
+      "startY": 0.0,
+      "endY": 3.4,
+      "totalRisers": 18,
+      "riserH": 0.1889,
+      "treadD": 0.26,
+      "width": 1.0,
+      "underside": "sloped",
+      "detailRef": "A5.2",
+      "flights": [
+        {
+          "name": "Lower",
+          "startXZ": [1.5, -0.5],
+          "dirXZ": [0, -1],
+          "risers": 9,
+          "startY": 0.0,
+          "endY": 1.7,
+          "width": 1.0,
+          "handrailWorldSide": "-X"
+        }
+      ],
+      "landings": [
+        { "name": "Mid", "rectXZ": [1.0, 3.0, -3.8, -2.8], "topY": 1.7 }
+      ]
+    }
+  ],
+  "sections": [
+    {
+      "id": "SEC_MainStair_Long",
+      "title": "Main Stair Longitudinal Section",
+      "axis": "X",
+      "coord": 1.5,
+      "slabHalfThickness": 0.4,
+      "lookDir": "+X",
+      "uRange": [-4.5, 0.5],
+      "vRange": [-0.2, 6.8],
+      "widthPx": 1200,
+      "heightPx": 900,
+      "sheetRef": "A5.2",
+      "sheetId": null
+    },
+    {
+      "id": "DET_Cove_F1_West",
+      "title": "1:10 Light Cove Cross-Section (A5.1)",
+      "axis": "Z",
+      "coord": 0.0,
+      "slabHalfThickness": 0.05,
+      "lookDir": "-Z",
+      "uRange": [-6.2, -5.0],
+      "vRange": [2.5, 3.5],
+      "datumY": [3.0, 3.2, 3.4],
+      "widthPx": 960,
+      "heightPx": 840,
+      "sheetRef": "A5.1",
+      "sheetId": null
+    }
+  ],
+  "interiorElevations": [
+    {
+      "id": "A4.1_Kitchen_South",
+      "title": "Kitchen South Wall (1/A4.1)",
+      "level": "F1",
+      "lookDir": "+Z",
+      "cameraPlane": 1.0,
+      "clipFar": 4.2,
+      "uRange": [-2.5, 2.5],
+      "vRange": [-0.05, 3.1],
+      "hideLayers": ["Furnishings"],
+      "hideNodeSubstrings": ["Island"],
+      "widthPx": 1400,
+      "heightPx": 900,
+      "sheetRef": "1/A4.1",
+      "sheetId": null
+    }
+  ],
+  "furniture": [
+    {
+      "id": "Liv_Sofa",
+      "room": "Living Room",
+      "level": "F1",
+      "kind": "sofa",
+      "centerXZ": [-3.5, 0.0],
+      "sizeXZ": [2.2, 0.9],
+      "sheetRef": "A1.1",
+      "note": "Backed against north partition facing south (+Z)"
+    }
+  ],
+  "siteGrading": {
+    "$comment": "Optional full-lot grading & topography contract checked by Check 12 (SITE_GRADING) and rendered to site_plan.svg (with Marching-Squares contours) for Gate 4 overlays over Site Plan / Landscape Plan / Site Sections.",
+    "boundsXZ": [-16.0, 16.0, -9.0, 9.0],
+    "surveyDatumOffsetM": 100.0,
+    "displayUnits": "m",
+    "contourIntervalM": 0.5,
+    "indexEvery": 4,
+    "checkFoundationAndFloorClearance": true,
+    "propertyLineXZ": [[-14.0, -8.0], [14.0, -8.0], [14.0, 8.0], [-14.0, 8.0]],
+    "spotElevations": [
+      { "id": "Spot_SW", "x": -10.0, "z": 6.0, "expectedY": -1.0, "tolM": 0.25, "surface": "terrain", "sheetRef": "A1.0" }
+    ],
+    "terraces": [
+      {
+        "id": "Rear_Terrace",
+        "polygonXZ": [[-12.0, -4.0], [-8.0, -4.0], [-8.0, 0.0], [-12.0, 0.0]],
+        "expectedY": -0.6,
+        "tolM": 0.12,
+        "maxRangeM": 0.25,
+        "surface": "terrain",
+        "sheetRef": "A1.0"
+      }
+    ],
+    "retainingWalls": [
+      {
+        "id": "RetWall_Rear",
+        "pathXZ": [[-12.0, -6.0], [-12.0, 2.0]],
+        "topY": -0.6,
+        "retainedSide": "+X",
+        "minDropM": 0.45,
+        "requireRailing": false,
+        "sheetRef": "A1.0"
+      }
+    ],
+    "exteriorStairs": [
+      {
+        "id": "Deck_Stairs",
+        "startXZ": [-7.5, 1.0],
+        "dirXZ": [0, -1],
+        "width": 1.8,
+        "runLength": 1.0,
+        "startY": 0.0,
+        "endY": -0.6,
+        "risers": 4,
+        "sheetRef": "A1.0"
+      }
+    ]
+  },
+  "siteLandscape": {
+    "$comment": "Optional landscaping, hardscape, deck cutout, fence, gate, tree-survey, and exterior lighting contract checked by Check 13 (SITE_LANDSCAPE).",
+    "hardscapes": [
+      {
+        "id": "Rear_Deck",
+        "kind": "deck",
+        "expectedRole": "deck",
+        "polygonXZ": [[-9.0, 1.0], [-6.0, 1.0], [-6.0, 5.0], [-9.0, 5.0]],
+        "expectedY": 0.0,
+        "tolY": 0.12,
+        "sheetRef": "A1.0"
+      }
+    ],
+    "excludedZones": [
+      {
+        "id": "Deck_Tree_Cutout",
+        "polygonXZ": [[-8.5, 4.0], [-7.5, 4.0], [-7.5, 5.0], [-8.5, 5.0]],
+        "forbidRoles": ["deck"],
+        "sheetRef": "A1.0",
+        "note": "Deck cuts out cleanly around preserved specimen tree"
+      },
+      {
+        "id": "Rear_NoFence",
+        "polygonXZ": [[-14.0, 7.5], [-9.0, 7.5], [-9.0, 8.2], [-14.0, 8.2]],
+        "forbidRoles": ["fence"],
+        "sheetRef": "A1.0",
+        "note": "Explicit NO FENCE zone west of rear gate"
+      }
+    ],
+    "fences": [
+      { "id": "Fence_South", "pathXZ": [[6.0, 8.0], [-8.0, 8.0]], "heightM": 1.8, "sheetRef": "A1.0" }
+    ],
+    "gates": [
+      { "id": "Gate_Rear", "centerXZ": [-8.0, 6.5], "expectedRoles": ["gate", "railing"], "sheetRef": "A1.0" }
+    ],
+    "trees": [
+      { "id": "Tree_Preserved_1", "x": -8.0, "z": 4.5, "status": "preserve", "diameterIn": 16, "sheetRef": "A1.0" },
+      { "id": "Tree_Removed_1", "x": -10.5, "z": 3.0, "status": "remove", "sheetRef": "A1.0" }
+    ],
+    "siteLights": [
+      { "id": "PathLight_1", "tag": "E1", "x": -8.0, "z": 3.5, "sheetRef": "A1.0" }
+    ]
+  }
+}

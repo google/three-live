@@ -1,0 +1,109 @@
+{
+  "$comment": "Synthetic architectural eval fixture: Open Loft Mezzanine (9.0 m x 8.0 m centerline, 2 levels with straight stair). Adapted from benchmark plan archetype.",
+  "project": { "name": "Open Loft Mezzanine", "revision": "Eval Fixture Rev 1", "sourcePdfs": [] },
+  "datum": { "units": "meters", "axes": { "east": "+X", "north": "-Z", "up": "+Y" }, "northYawDeg": 0.0 },
+  "roof": { "style": "mansard", "pitchDeg": 30, "overhangM": 0.35 },
+  "levels": [
+    {
+      "id": "F1",
+      "name": "Loft Floor",
+      "ffeY": 0.0,
+      "ceilingY": 2.8,
+      "plenumTopY": 3.06,
+      "planCutY": 1.2,
+      "rcpBandMinY": 2.2,
+      "rcpBandMaxY": 3.0,
+      "boundsXZ": [-5.5, 5.5, -5.0, 5.0],
+      "entrySeedsXZ": [[0.0, 2.5]],
+      "noUnlistedCeilingFixtures": true,
+      "allowedDroppedZones": []
+    },
+    {
+      "id": "F2",
+      "name": "Mezzanine",
+      "ffeY": 3.06,
+      "ceilingY": 5.66,
+      "plenumTopY": 5.96,
+      "planCutY": 4.26,
+      "rcpBandMinY": 5.0,
+      "rcpBandMaxY": 5.9,
+      "boundsXZ": [-5.5, 5.5, -5.0, 5.0],
+      "entrySeedsXZ": [[0.0, -2.0]],
+      "noUnlistedCeilingFixtures": true,
+      "allowedDroppedZones": []
+    }
+  ],
+  "dimensionChains": [
+    {
+      "name": "E-W Outer-to-Outer",
+      "level": "F1",
+      "axis": "X",
+      "expectedM": 9.20,
+      "segments": [
+        { "label": "W ext", "m": 0.20 },
+        { "label": "Loft clear", "m": 8.80 },
+        { "label": "E ext", "m": 0.20 }
+      ]
+    },
+    {
+      "name": "N-S Outer-to-Outer",
+      "level": "F1",
+      "axis": "Z",
+      "expectedM": 8.20,
+      "segments": [
+        { "label": "N ext", "m": 0.20 },
+        { "label": "Loft clear", "m": 7.80 },
+        { "label": "S ext", "m": 0.20 }
+      ]
+    },
+    {
+      "name": "Vertical Datum Stack",
+      "level": "F1",
+      "axis": "Y",
+      "expectedM": 5.66,
+      "segments": [
+        { "label": "F1 clear", "m": 2.80 },
+        { "label": "F2 floor assembly", "m": 0.26 },
+        { "label": "F2 clear", "m": 2.60 }
+      ]
+    }
+  ],
+  "rooms": [
+    { "id": "F1_Loft", "name": "Loft Floor", "level": "F1", "seedXZ": [0.0, 2.0], "mustBeReachable": true },
+    { "id": "F2_Mezzanine", "name": "Mezzanine Sleep", "level": "F2", "seedXZ": [0.0, -2.0], "mustBeReachable": true }
+  ],
+  "walls": [
+    { "id": "f1-n", "level": "F1", "start": [-4.5, -4.0], "end": [4.5, -4.0], "thickness": 0.20, "yBot": 0.0, "yTop": 2.8, "fullHeight": true, "exterior": true, "openings": [] },
+    { "id": "f1-s", "level": "F1", "start": [-4.5, 4.0], "end": [4.5, 4.0], "thickness": 0.20, "yBot": 0.0, "yTop": 2.8, "fullHeight": true, "exterior": true, "openings": [{ "doorId": "D1_Entry", "centerXZ": [0.0, 4.0], "width": 1.0, "height": 2.15 }] },
+    { "id": "f1-w", "level": "F1", "start": [-4.5, -4.0], "end": [-4.5, 4.0], "thickness": 0.20, "yBot": 0.0, "yTop": 2.8, "fullHeight": true, "exterior": true, "openings": [] },
+    { "id": "f1-e", "level": "F1", "start": [4.5, -4.0], "end": [4.5, 4.0], "thickness": 0.20, "yBot": 0.0, "yTop": 2.8, "fullHeight": true, "exterior": true, "openings": [] },
+    { "id": "f2-n", "level": "F2", "start": [-4.5, -4.0], "end": [4.5, -4.0], "thickness": 0.20, "yBot": 3.06, "yTop": 5.66, "fullHeight": true, "exterior": true, "openings": [] },
+    { "id": "f2-s", "level": "F2", "start": [-4.5, 4.0], "end": [4.5, 4.0], "thickness": 0.20, "yBot": 3.06, "yTop": 5.66, "fullHeight": true, "exterior": true, "openings": [] },
+    { "id": "f2-w", "level": "F2", "start": [-4.5, -4.0], "end": [-4.5, 4.0], "thickness": 0.20, "yBot": 3.06, "yTop": 5.66, "fullHeight": true, "exterior": true, "openings": [] },
+    { "id": "f2-e", "level": "F2", "start": [4.5, -4.0], "end": [4.5, 4.0], "thickness": 0.20, "yBot": 3.06, "yTop": 5.66, "fullHeight": true, "exterior": true, "openings": [] }
+  ],
+  "doors": [
+    { "id": "D1_Entry", "scheduleTag": "D1", "level": "F1", "nodeName": "D1_Entry", "operation": "swing", "centerXZ": [0.0, 4.0], "wallNormal": [0, 1], "width": 1.0, "height": 2.15, "swingToward": "-Z" }
+  ],
+  "stairs": [
+    {
+      "id": "Main_Stair",
+      "fromLevel": "F1",
+      "toLevel": "F2",
+      "startY": 0.0,
+      "endY": 3.06,
+      "totalRisers": 18,
+      "riserH": 0.17,
+      "treadD": 0.295,
+      "width": 1.0,
+      "underside": "sloped",
+      "detailRef": "Eval Spec",
+      "flights": [
+        { "name": "Single", "startXZ": [-3.6, 3.0], "dirXZ": [0, -1], "risers": 18, "startY": 0.0, "endY": 3.06, "width": 1.0, "handrailWorldSide": "+X" }
+      ],
+      "landings": []
+    }
+  ],
+  "fixtures": [],
+  "ceilingCoves": []
+}

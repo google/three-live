@@ -1,0 +1,35 @@
+[
+  {
+    "id": "ARCH1",
+    "category": "architecture",
+    "archetype": "shed-adu",
+    "title": "Pacific ADU (1-Story Shed Roof)",
+    "fixture": "examples/architecture/pacific-adu/pacific_adu.js",
+    "manifest": "examples/architecture/pacific-adu/cd_manifest.json",
+    "studioConfig": "examples/architecture/pacific-adu/studio.json",
+    "sheets": [
+      "examples/architecture/pacific-adu/sheets/A1_floor_plan.png",
+      "examples/architecture/pacific-adu/sheets/A2_elevations_ns.png",
+      "examples/architecture/pacific-adu/sheets/A3_elevations_ew.png",
+      "examples/architecture/pacific-adu/sheets/A4_section_aa.png",
+      "examples/architecture/pacific-adu/sheets/A5_schedules_rcp.png"
+    ],
+    "prompt": "Build the Pacific ADU (8.6 m x 6.2 m centerline, 2.9 m flat ceiling, 14-degree shed roof rising south with 0.55 m overhang, 0.25 m slab, 3.0 x 1.1 m south entry deck) matching the attached drawings and schedules: Living & Kitchen, Bedroom Suite, and Bath with 2 swing doors (D1, D2), 1 east-sliding pocket door (D3), 4 windows (W1–W4), and exactly 3 lighting fixtures (L1, L2, L3). Follow skills/three-live-architecture/SKILL.md."
+  },
+  {
+    "id": "ARCH2",
+    "category": "architecture",
+    "archetype": "gable-ranch",
+    "title": "Two-Bedroom Ranch (1-Story Gable Roof)",
+    "manifest": "evals/fixtures/architecture/two_bed_ranch.json",
+    "prompt": "Build a 12.0 m x 8.0 m centerline single-story Two-Bedroom Ranch matching the paired manifest (2.8 m ceiling, 24-degree gable roof with 0.45 m overhang, 0.20 m exterior walls, 0.14 m interior partitions). West half: Living Room (z = -4..1) and Kitchen (z = 1..4); east half: Primary Bedroom (z = -4..0) and Guest Bedroom (z = 0..4). Doors: D1_Entry on south kitchen wall at (-3.0, 4.0) (1.0 x 2.15 m swing -Z), D2_Primary at (0.0, -1.5) (0.9 x 2.1 m swing +X), D3_Guest at (0.0, 1.8) (0.9 x 2.1 m swing +X), and D4_Kitchen at (-2.0, 1.0) (1.2 x 2.15 m pocket sliding -X). Use native THREE.Architecture helpers, closed dimension chains, watertight wall joins, shadow-free glazing, and zero unlisted ceiling fixtures."
+  },
+  {
+    "id": "ARCH3",
+    "category": "architecture",
+    "archetype": "two-story-loft",
+    "title": "Open Loft Mezzanine (2-Story with Stair)",
+    "manifest": "evals/fixtures/architecture/open_loft.json",
+    "prompt": "Build a 9.0 m x 8.0 m centerline two-story Open Loft Mezzanine matching the paired manifest: Level 1 at Y = 0.0 m (2.8 m ceiling, 0.26 m floor assembly) and Level 2 Mezzanine at Y = 3.06 m (2.6 m ceiling, full exterior perimeter walls) under a 30-degree mansard roof (0.35 m overhang). Connect Level 1 to Level 2 along the west wall (x = -3.6, starting z = +3.0 heading north -Z) with a 1.0 m wide straight 18-riser staircase (0.17 m riser, 0.295 m tread, matching THREE.Architecture.codeStairSpec(3.06)), plus a framed stairwell cutout in the Level 2 slab and south entry door D1_Entry at (0.0, 4.0) (1.0 x 2.15 m swing -Z). Follow skills/three-live-architecture/SKILL.md."
+  }
+]

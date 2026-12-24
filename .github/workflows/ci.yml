@@ -92,6 +92,10 @@ jobs:
               docs/three-live.md|llms*.txt|examples/llms*.txt|scripts/sync_discoverability_docs.js|scripts/build_llms_txt.js)
                 JS=true
                 ;;
+              # Agent skills (including *.md) are validated by arch_skill_test.ts / discoverability tests.
+              skills/*)
+                JS=true
+                ;;
               # Pure documentation / repo metadata: no build suites needed.
               *.md|docs/*|LICENSE|.gitignore|.gitattributes|.github/*)
                 ;;

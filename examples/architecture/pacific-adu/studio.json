@@ -1,0 +1,18 @@
+{
+  "title": "Pacific ADU",
+  "entry": "pacific_adu.js",
+  "viewer": {
+    "autoOpenDoors": false,
+    "iblNeutrality": 0.74,
+    "solar": {
+      "latitude": 37.77,
+      "longitude": -122.42,
+      "northYawDeg": 0
+    }
+  },
+  "camera": {
+    "orbit": "30deg 82deg 14m",
+    "target": "0m 1.7m 0m",
+    "fieldOfView": "38deg"
+  }
+}

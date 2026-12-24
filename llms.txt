@@ -71,4 +71,5 @@ Full attribute table and kit option enums are auto-generated in [`docs/three-liv
 
 - [Repository Agent Instructions (`AGENTS.md`)](https://github.com/google/three-live/blob/main/AGENTS.md): Architectural invariants, 3-target parity contract, and build/test commands.
 - [Scene & App Authoring Skill (`skills/three-live-authoring/SKILL.md`)](https://github.com/google/three-live/blob/main/skills/three-live-authoring/SKILL.md): Progressive-disclosure skill for building 3D and XR apps.
+- [Architectural CD-to-3D Skill (`skills/three-live-architecture/SKILL.md`)](https://github.com/google/three-live/blob/main/skills/three-live-architecture/SKILL.md): Progressive-disclosure skill and verification scripts for turning 2D architectural drawings and PDFs into verified 3D buildings.
 - [Cross-Platform Plugin Dev Skill (`skills/three-live-plugin-dev/SKILL.md`)](https://github.com/google/three-live/blob/main/skills/three-live-plugin-dev/SKILL.md): Contributor workflow for adding traits and plugins across Web, Android, and iOS/visionOS.
