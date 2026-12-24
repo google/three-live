@@ -20,10 +20,14 @@ on:
     paths:
       - 'apps/studio/**'
       - '.github/workflows/studio.yml'
+      - 'examples/architecture/pacific-adu/sheets/**'
+      - 'skills/three-live-architecture/SKILL.md'
   pull_request:
     paths:
       - 'apps/studio/**'
       - '.github/workflows/studio.yml'
+      - 'examples/architecture/pacific-adu/sheets/**'
+      - 'skills/three-live-architecture/SKILL.md'
   workflow_dispatch:
 
 permissions:

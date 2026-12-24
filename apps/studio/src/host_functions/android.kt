@@ -22,12 +22,17 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.util.Base64
 import com.google.aetherux.adapter.DeviceHardware
 import com.google.aetherux.adapter.FilePickerOptions
@@ -94,6 +99,22 @@ object AppHostFunctions {
   private const val MAX_LINK_PAYLOAD_CHARS = 64 * 1024
   private const val PUBLIC_STUDIO_URL = "https://google.github.io/three-live/studio/"
   private const val PUBLIC_SCENES_BASE_URL = "https://google.github.io/three-live/scenes/"
+  private const val MAX_DIRECT_MEDIA_FILES = 8
+  private const val MAX_DIRECT_MEDIA_TOTAL_BYTES = 20L * 1024L * 1024L
+  private const val MAX_DIRECT_PDF_PAGES = 8
+  private const val MAX_DIRECT_RASTER_PARTS = 16
+  private const val DIRECT_MEDIA_MAX_IMAGE_EDGE = 1600
+  private const val DIRECT_MEDIA_VISUAL_TURNS = 2
+  private const val DIRECT_MEDIA_REPAIR_TURNS = 1
+  private const val SAMPLE_ADU_PROMPT =
+    "Build the Pacific ADU from these 5 architectural sheets in meters (+Y up). Match overall footprint, 14° shed roof, door/window schedule (tags, sizes, sills, swings/pocket cavity), kitchen/bath fixtures, interior/exterior finishes, and curated bookmarks."
+  private const val DEFAULT_ARCH_PROMPT =
+    "Build an accurate 3D architectural model from these drawing sheet(s) in meters (+Y up). Match overall footprint, roof geometry, door/window schedule (sizes, sills, swings/pocket cavities), interior layout, fixtures, finishes, and curated bookmarks."
+  private const val DIRECT_MEDIA_SYSTEM_PROMPT =
+    "You create a complete standalone Three.js scene script for Three-Live matching the supplied reference image(s) or PDF sheet(s). " +
+      "Reply with ONLY a single ```js code block (no prose before or after). " +
+      "Use only pre-defined globals THREE, scene, and camera (plus domain kits THREE.Architecture, THREE.Interior, THREE.Furniture, THREE.Landscape, THREE.Mechanical, THREE.Industrial, THREE.Science, and THREE.ProceduralTexture when appropriate). " +
+      "No imports, require, fetch, DOM, renderer, loaders, or timers. Use right-handed meters (+Y up). Give meshes clean semantic names."
   private const val DEFAULT_GEMINI_IMAGE_MODEL = "gemini-2.5-flash-image"
   private const val DEFAULT_OPENAI_IMAGE_MODEL = "gpt-image-1"
   private const val PHOTOREAL_GEOMETRY_LOCK =
@@ -237,7 +258,17 @@ object AppHostFunctions {
     val picked: PickedFile,
     val isPdf: Boolean = false,
     var isEntry: Boolean = false,
+    val sizeBytes: Long = 0L,
+    val isSampleAdu: Boolean = false,
   )
+
+  private data class DirectMediaPart(val mimeType: String, val base64: String, val label: String = "")
+
+  private data class DirectMediaTurn(val role: String, val text: String, val parts: List<DirectMediaPart> = emptyList())
+
+  private data class DirectMediaItem(val name: String, val bytes: ByteArray, val isPdf: Boolean)
+
+  private data class DirectMediaJob(val items: List<DirectMediaItem>, val workflow: String, val isSampleAdu: Boolean = false)
 
   private data class SceneSnapshot(
     val hasModel: Boolean,
@@ -271,17 +302,25 @@ object AppHostFunctions {
     val pushHistory: Boolean,
     val nextCode: String = "",
     val timeoutTask: Runnable? = null,
+    val token: Long = 0L,
+    val directMediaWaiter: Pair<CountDownLatch, AtomicReference<String?>>? = null,
   )
 
   private val createLock = Any()
   private val createOpenEntries = mutableListOf<QueuedCreateEntry>()
   private val createMediaEntries = mutableListOf<QueuedCreateEntry>()
   private val createEntrySeq = AtomicInteger(1)
+  private val pendingCompileSeq = AtomicLong(0L)
   private val scriptCompileStartedAt = AtomicLong(0L)
   private val pendingCompile = AtomicReference<PendingCompile?>(null)
   @Volatile private var pendingDirectImageName: String = ""
   @Volatile private var pendingDirectImageBytes: ByteArray? = null
   @Volatile private var pendingDirectImageMime: String = "image/png"
+  private val pendingDirectMediaJob = AtomicReference<DirectMediaJob?>(null)
+  private val submitCreateMediaInFlight = AtomicBoolean(false)
+  private val sampleAduReqGen = AtomicLong(0L)
+  private val directMediaJobGen = AtomicLong(0L)
+  @Volatile private var cachedArchSkillText: String? = null
 
   private val io = Executors.newCachedThreadPool()
   private val mainHandler = Handler(Looper.getMainLooper())
@@ -585,6 +624,7 @@ object AppHostFunctions {
       val store = call.stateStore ?: return@register null
       pendingDirectImageName = ""
       pendingDirectImageBytes = null
+      pendingDirectMediaJob.set(null)
       postState(store) { it.setState("directPendingImage", "") }
       null
     }
@@ -669,6 +709,7 @@ object AppHostFunctions {
 
     HostFunctionRegistry.register("studio.restoreVersion") { call ->
       val store = call.stateStore ?: return@register null
+      cancelActiveDirectMediaBuild(store, resetEditing = true)
       postState(store) { it.setState("historyOpen", "false") }
       val versionId = call.args["versionId"] ?: return@register null
       io.execute { restoreVersion(store, versionId) }
@@ -1655,6 +1696,7 @@ object AppHostFunctions {
     HostFunctionRegistry.register("studio.loadDemo") { call ->
       val store = call.stateStore ?: return@register null
       val id = call.args["id"]?.trim()?.takeIf { it.isNotEmpty() } ?: return@register null
+      cancelActiveDirectMediaBuild(store, resetEditing = true)
       io.execute { loadDemoById(store, id) }
       null
     }
@@ -1835,6 +1877,9 @@ object AppHostFunctions {
 
     HostFunctionRegistry.register("studio.closeProject") { call ->
       val store = call.stateStore ?: return@register null
+      cancelActiveDirectMediaBuild(store, resetEditing = true)
+      pendingDirectImageName = ""
+      pendingDirectImageBytes = null
       localOverrideSession.set(false)
       frameAutoGen.incrementAndGet()
       frameUndoPose.set(null)
@@ -2385,6 +2430,7 @@ object AppHostFunctions {
       val intent = if (call.args["intent"] == "replace") "replace" else "create"
       val rawTab = call.args["tab"] ?: "open"
       val tab = if (rawTab == "paste" || rawTab == "media") rawTab else "open"
+      sampleAduReqGen.incrementAndGet()
       synchronized(createLock) {
         createOpenEntries.clear()
         createMediaEntries.clear()
@@ -2400,6 +2446,8 @@ object AppHostFunctions {
         s.setState("createPasteBusy", "false")
         s.setState("createMediaFiles", "[]")
         s.setState("createMediaPrompt", "")
+        s.setState("createMediaWorkflow", "general")
+        s.setState("createMediaSampleBusy", "false")
         s.setState("createMediaBusy", "false")
         s.setState("historyOpen", "false")
         s.setState("layersOpen", "false")
@@ -2442,13 +2490,111 @@ object AppHostFunctions {
 
     HostFunctionRegistry.register("studio.removeCreateFile") { call ->
       val store = call.stateStore ?: return@register null
+      if (readBool(store, "createMediaBusy", false)) return@register null
       val kind = call.args["kind"] ?: "open"
+      if (kind == "media" && call.args["all"] == "true") {
+        sampleAduReqGen.incrementAndGet()
+        synchronized(createLock) { createMediaEntries.clear() }
+        postState(store) { it.setState("createMediaSampleBusy", "false") }
+        syncCreateMediaUi(store)
+        return@register null
+      }
       val id = call.args["id"] ?: return@register null
       synchronized(createLock) {
         if (kind == "media") createMediaEntries.removeAll { it.id == id }
         else createOpenEntries.removeAll { it.id == id }
       }
       if (kind == "media") syncCreateMediaUi(store) else syncCreateOpenUi(store)
+      null
+    }
+
+    HostFunctionRegistry.register("studio.setCreateMediaWorkflow") { call ->
+      val store = call.stateStore ?: return@register null
+      if (readBool(store, "createMediaBusy", false)) return@register null
+      val raw = (call.args["workflow"] ?: "general").trim().lowercase(Locale.US)
+      val wf = if (raw == "architecture") "architecture" else "general"
+      postState(store) { s ->
+        s.setState("createMediaWorkflow", wf)
+        syncCreateMediaCapability(s)
+      }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.loadSampleAduDrawings") { call ->
+      val store = call.stateStore ?: return@register null
+      val reqGen = sampleAduReqGen.incrementAndGet()
+      postState(store) { s ->
+        s.setState("createMediaSampleBusy", "true")
+        s.setState("createError", "")
+      }
+      io.execute {
+        runCatching {
+            val raw =
+              runCatching {
+                  appContext.assets.open("samples/pacific-adu/manifest.json").bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+                }
+                .getOrNull() ?: error("Sample ADU drawings are not bundled in this build.")
+            val manifest = JSONObject(raw)
+            val sheets = manifest.optJSONArray("sheets") ?: error("Sample ADU manifest contains no sheets.")
+            val outDir = File(appContext.cacheDir, "samples/pacific-adu").apply { mkdirs() }
+            val outDirCanon = outDir.canonicalPath + File.separator
+            val loaded = mutableListOf<QueuedCreateEntry>()
+            for (i in 0 until sheets.length()) {
+              val sh = sheets.optJSONObject(i) ?: continue
+              val fname = sh.optString("file", "").trim()
+              if (fname.isEmpty() || fname == "." || fname.contains("/") || fname.contains("\\") || fname.contains("..")) continue
+              val dest = File(outDir, fname)
+              if (!dest.canonicalPath.startsWith(outDirCanon)) continue
+              val bytes = appContext.assets.open("samples/pacific-adu/$fname").use { it.readBytes() }
+              dest.writeBytes(bytes)
+              val uri = Uri.fromFile(dest).toString()
+              loaded.add(
+                QueuedCreateEntry(
+                  id = "cm_${createEntrySeq.getAndIncrement()}",
+                  name = fname,
+                  uri = uri,
+                  picked = PickedFile(uri, fname),
+                  isPdf = false,
+                  sizeBytes = bytes.size.toLong(),
+                  isSampleAdu = true,
+                )
+              )
+            }
+            if (loaded.isEmpty()) error("Sample ADU manifest contains no valid sheets.")
+            val accepted =
+              synchronized(createLock) {
+                if (reqGen != sampleAduReqGen.get()) return@synchronized false
+                createMediaEntries.clear()
+                createMediaEntries.addAll(loaded)
+                true
+              }
+            if (!accepted) return@execute
+            val filesJson = JSONArray().apply {
+              for (e in loaded) {
+                put(JSONObject().put("id", e.id).put("name", e.name).put("sizeLabel", formatBytes(e.sizeBytes)).put("isPdf", false))
+              }
+            }.toString()
+            postState(store) { s ->
+              if (reqGen != sampleAduReqGen.get()) return@postState
+              s.setState("createMediaFiles", filesJson)
+              s.setState("createMediaWorkflow", "architecture")
+              if (readStr(s, "createMediaPrompt", "").trim().isEmpty()) {
+                s.setState("createMediaPrompt", SAMPLE_ADU_PROMPT)
+              }
+              s.setState("createMediaSampleBusy", "false")
+              syncCreateMediaCapability(s)
+              showToast(s, "Loaded ${loaded.size} Pacific ADU sample sheets (Architecture mode)")
+            }
+          }
+          .onFailure { err ->
+            if (reqGen != sampleAduReqGen.get()) return@onFailure
+            postState(store) { s ->
+              if (reqGen != sampleAduReqGen.get()) return@postState
+              s.setState("createMediaSampleBusy", "false")
+              s.setState("createError", err.message ?: err.toString())
+            }
+          }
+      }
       null
     }
 
@@ -2465,6 +2611,7 @@ object AppHostFunctions {
         return@register null
       }
       val entryName = snapshot.firstOrNull { it.isEntry }?.name ?: ""
+      cancelActiveDirectMediaBuild(store, resetEditing = true)
       io.execute {
         val picked = snapshot.map { it.picked }
         val ok = handlePickedFiles(store, picked, entryName = entryName, forceLocal = !isCreateOpenUsingBridge(store))
@@ -2492,6 +2639,7 @@ object AppHostFunctions {
         s.setState("createUrlBusy", "true")
         s.setState("createError", "")
       }
+      cancelActiveDirectMediaBuild(store, resetEditing = true)
       io.execute { openSceneFromUrl(store, raw) }
       null
     }
@@ -2534,6 +2682,7 @@ object AppHostFunctions {
         s.setState("createPasteBusy", "true")
         s.setState("createError", "")
       }
+      cancelActiveDirectMediaBuild(store, resetEditing = true)
       io.execute { compilePastedScript(store, filename, code) }
       null
     }
@@ -2548,7 +2697,7 @@ object AppHostFunctions {
         s.setState("backendModalContext", "create-media")
         s.setState(
           "backendModalNotice",
-          "Connect a local Bridge + AI runner (with MCP tools) for multi-image and PDF builds, or configure a Direct API key for a 1-image draft.",
+          "Configure a Direct API key for multi-image and PDF drafts (up to 8 files) with 2 visual refinement passes, or connect a local Bridge + AI runner for full MCP reconstruction and GLB audits.",
         )
         s.setState("backendModalOpen", "true")
       }
@@ -4330,15 +4479,59 @@ object AppHostFunctions {
     return nonPatchCount <= 1
   }
 
-  private fun readUriBytes(uriStr: String): ByteArray {
+  private fun isAllowedSampleFile(file: File): Boolean {
+    val allowedDir = File(appContext.cacheDir, "samples/pacific-adu").canonicalPath + File.separator
+    return file.canonicalPath.startsWith(allowedDir)
+  }
+
+  private fun queryUriSizeBytes(uriStr: String): Long {
     val uri = Uri.parse(uriStr)
-    val stream = appContext.contentResolver.openInputStream(uri) ?: error("Unable to open $uriStr")
+    val scheme = uri.scheme?.lowercase(Locale.US) ?: ""
+    if (scheme == "file") {
+      val path = uri.path ?: return 0L
+      val f = File(path)
+      return if (runCatching { isAllowedSampleFile(f) }.getOrDefault(false)) f.length() else 0L
+    }
+    if (scheme != "content") return 0L
+    runCatching {
+      appContext.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+        val idx = c.getColumnIndex(OpenableColumns.SIZE)
+        if (idx >= 0 && c.moveToFirst() && !c.isNull(idx)) {
+          val sz = c.getLong(idx)
+          if (sz >= 0L) return sz
+        }
+      }
+    }
+    return runCatching {
+      appContext.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd -> max(0L, afd.length) } ?: 0L
+    }.getOrDefault(0L)
+  }
+
+  private fun readUriBytes(uriStr: String, maxBytes: Long = Long.MAX_VALUE): ByteArray {
+    val uri = Uri.parse(uriStr)
+    val scheme = uri.scheme?.lowercase(Locale.US) ?: ""
+    val stream =
+      when (scheme) {
+        "file" -> {
+          val path = uri.path ?: error("Empty file path")
+          val f = File(path)
+          if (!isAllowedSampleFile(f)) error("Unsupported file URI")
+          val len = f.length()
+          if (len > maxBytes) error("File exceeds the maximum allowed size (${formatBytes(maxBytes)}).")
+          f.inputStream()
+        }
+        "content" -> appContext.contentResolver.openInputStream(uri) ?: error("Unable to open $uriStr")
+        else -> error("Unsupported URI scheme")
+      }
     return stream.use { input ->
       val out = ByteArrayOutputStream()
       val buf = ByteArray(64 * 1024)
+      var total = 0L
       while (true) {
         val n = input.read(buf)
         if (n < 0) break
+        total += n.toLong()
+        if (total > maxBytes) error("File exceeds the maximum allowed size (${formatBytes(maxBytes)}).")
         out.write(buf, 0, n)
       }
       out.toByteArray()
@@ -4732,11 +4925,343 @@ object AppHostFunctions {
 
   private fun extractJsBlock(raw: String): String {
     val s = raw.trim()
-    val match = Regex("```(?:js|javascript)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE).find(s)
-    return match?.groupValues?.get(1)?.trim() ?: s
+    val match = Regex("```(?:js|javascript|mjs)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE).find(s)
+    if (match != null) return match.groupValues[1].trim()
+    val open = Regex("^```(?:js|javascript|mjs)?\\s*\\r?\\n([\\s\\S]*)$", RegexOption.IGNORE_CASE).find(s)
+    return open?.groupValues?.get(1)?.trim() ?: s
   }
 
-  private fun runDirectEdit(store: StateStore, prompt: String, selections: JSONArray, speedMode: String) {
+  private fun resolveAnthropicMaxTokens(model: String): Int {
+    val m = model.lowercase(Locale.US)
+    if (Regex("^claude-3-(?:opus|sonnet|haiku)(?:[-@]|$)").containsMatchIn(m)) return 4096
+    if (Regex("^claude-3[.-]5").containsMatchIn(m)) return 8192
+    return 12000
+  }
+
+  private fun cancelActiveDirectMediaBuild(store: StateStore, resetEditing: Boolean = true) {
+    directMediaJobGen.incrementAndGet()
+    val hadJob = pendingDirectMediaJob.getAndSet(null) != null
+    val hadCompile = clearPendingCompile(onlyKind = "direct-media", reason = "Cancelled") != null
+    if (resetEditing && (hadJob || hadCompile || readBool(store, "isEditing", false))) {
+      postState(store) { s ->
+        if (pendingDirectImageBytes == null && pendingDirectMediaJob.get() == null) {
+          s.setState("directPendingImage", "")
+        }
+        s.setState("isEditing", "false")
+        s.setState("isLoadingModel", "false")
+      }
+    }
+  }
+
+  private fun appendEditLog(store: StateStore, msg: String) {
+    if (msg.isBlank()) return
+    postState(store) { s ->
+      val arr = readJsonArray(s, "editLogs")
+      arr.put(msg)
+      while (arr.length() > 16) arr.remove(0)
+      s.setState("editLogs", arr.toString())
+    }
+  }
+
+  private fun stripYamlFrontmatter(raw: String): String =
+    raw.replaceFirst(Regex("^---\\r?\\n[\\s\\S]*?\\r?\\n---\\r?\\n*"), "").trim()
+
+  private fun loadArchSkillGuidance(): String {
+    cachedArchSkillText?.let { return it }
+    val loaded =
+      runCatching {
+          val text =
+            appContext.assets.open("skills/three-live-architecture.md").bufferedReader(StandardCharsets.UTF_8).use {
+              it.readText()
+            }
+          val stripped = stripYamlFrontmatter(text)
+          if (stripped.length > 16000) stripped.substring(0, 16000) else stripped
+        }
+        .getOrNull() ?: ""
+    if (loaded.isNotEmpty()) cachedArchSkillText = loaded
+    return loaded
+  }
+
+  private fun guessMediaMime(name: String): String {
+    val low = name.lowercase(Locale.US)
+    return when {
+      low.endsWith(".pdf") -> "application/pdf"
+      low.endsWith(".jpg") || low.endsWith(".jpeg") -> "image/jpeg"
+      low.endsWith(".webp") -> "image/webp"
+      low.endsWith(".gif") -> "image/gif"
+      else -> "image/png"
+    }
+  }
+
+  private fun rasterizePdfToParts(bytes: ByteArray, label: String, maxPages: Int): List<DirectMediaPart> {
+    if (maxPages <= 0) return emptyList()
+    val tmp = File.createTempFile("studio_pdf_", ".pdf", appContext.cacheDir)
+    try {
+      tmp.writeBytes(bytes)
+      ParcelFileDescriptor.open(tmp, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+        PdfRenderer(pfd).use { renderer ->
+          val count = min(renderer.pageCount, maxPages)
+          val out = ArrayList<DirectMediaPart>(count)
+          for (i in 0 until count) {
+            renderer.openPage(i).use { page ->
+              val pw = max(1, page.width)
+              val ph = max(1, page.height)
+              val scale = min(2.0f, DIRECT_MEDIA_MAX_IMAGE_EDGE.toFloat() / max(pw, ph).toFloat())
+              val rw = max(1, (pw * scale).roundToInt())
+              val rh = max(1, (ph * scale).roundToInt())
+              val bmp = Bitmap.createBitmap(rw, rh, Bitmap.Config.ARGB_8888)
+              try {
+                Canvas(bmp).drawColor(Color.WHITE)
+                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                val png = encodeScaledPng(bmp, DIRECT_MEDIA_MAX_IMAGE_EDGE)
+                out.add(DirectMediaPart("image/png", Base64.encodeToString(png, Base64.NO_WRAP), "${label}#p${i + 1}"))
+              } finally {
+                bmp.recycle()
+              }
+            }
+          }
+          return out
+        }
+      }
+    } finally {
+      tmp.delete()
+    }
+  }
+
+  private fun decodeSubsampledBitmap(bytes: ByteArray, maxEdge: Int): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    var longest = max(bounds.outWidth, bounds.outHeight)
+    while (longest / (sample * 2) >= maxEdge) sample *= 2
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+  }
+
+  private fun prepareDirectMediaParts(store: StateStore, items: List<DirectMediaItem>, provider: String): List<DirectMediaPart> {
+    val nativePdf = provider == "gemini" || provider == "anthropic"
+    val out = mutableListOf<DirectMediaPart>()
+    var rasterBudget = MAX_DIRECT_RASTER_PARTS
+    for (it in items) {
+      if (it.bytes.isEmpty()) error("File ${it.name} is empty.")
+      if (it.isPdf) {
+        if (nativePdf) {
+          out.add(DirectMediaPart("application/pdf", Base64.encodeToString(it.bytes, Base64.NO_WRAP), it.name))
+        } else {
+          val take = min(MAX_DIRECT_PDF_PAGES, rasterBudget)
+          if (take <= 0) {
+            appendEditLog(store, "Skipped remaining PDF ${it.name} (16-page raster cap reached)")
+            continue
+          }
+          val pages = rasterizePdfToParts(it.bytes, it.name, take)
+          rasterBudget -= pages.size
+          out.addAll(pages)
+        }
+      } else {
+        val mime = guessMediaMime(it.name)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(it.bytes, 0, it.bytes.size, bounds)
+        val origLargest = max(bounds.outWidth, bounds.outHeight)
+        if (origLargest in 1..DIRECT_MEDIA_MAX_IMAGE_EDGE && (mime == "image/png" || mime == "image/jpeg" || mime == "image/webp")) {
+          out.add(DirectMediaPart(mime, Base64.encodeToString(it.bytes, Base64.NO_WRAP), it.name))
+        } else {
+          val bmp = decodeSubsampledBitmap(it.bytes, DIRECT_MEDIA_MAX_IMAGE_EDGE)
+          if (bmp != null) {
+            try {
+              val png = encodeScaledPng(bmp, DIRECT_MEDIA_MAX_IMAGE_EDGE)
+              out.add(DirectMediaPart("image/png", Base64.encodeToString(png, Base64.NO_WRAP), it.name))
+            } finally {
+              bmp.recycle()
+            }
+          } else if (mime == "image/gif") {
+            error("Could not convert ${it.name} (GIF) to PNG. Please export as PNG or JPEG.")
+          } else {
+            out.add(DirectMediaPart(mime, Base64.encodeToString(it.bytes, Base64.NO_WRAP), it.name))
+          }
+        }
+      }
+    }
+    return out
+  }
+
+  private fun compileAndAwaitDirectMedia(
+    store: StateStore,
+    prevSnap: SceneSnapshot,
+    scriptName: String,
+    code: String,
+    summary: String,
+  ): String? {
+    val latch = CountDownLatch(1)
+    val slot = AtomicReference<String?>("Timed out while compiling $scriptName")
+    val waiter = latch to slot
+    val token = beginPendingCompile(store, "direct-media", prevSnap, scriptName, false, code, waiter = waiter)
+    openLocalScriptFile(store, scriptName, code, summary, silentLoading = true)
+    val ok = latch.await(25, TimeUnit.SECONDS)
+    if (!ok) {
+      clearPendingCompile(expectedToken = token, reason = "Timed out while compiling $scriptName")
+      return "Timed out while compiling $scriptName"
+    }
+    return slot.get()
+  }
+
+  private fun runDirectMediaBuild(store: StateStore, job: DirectMediaJob, prompt: String) {
+    val myGen = directMediaJobGen.incrementAndGet()
+    val items = job.items
+    val workflow = if (job.workflow == "architecture") "architecture" else "general"
+    if (items.isEmpty()) error("No reference files selected")
+    if (items.size > MAX_DIRECT_MEDIA_FILES) error("Direct API supports up to $MAX_DIRECT_MEDIA_FILES files at once.")
+    val totalBytes = items.sumOf { it.bytes.size.toLong() }
+    if (totalBytes > MAX_DIRECT_MEDIA_TOTAL_BYTES) error("Direct API attachments exceed the 20 MB limit.")
+    val provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
+    val labelName = (providerDefaults[provider] ?: providerDefaults.getValue("gemini")).label
+
+    setEditStep(store, "Preparing ${items.size} reference file${if (items.size == 1) "" else "s"}...", "running")
+    val mediaParts = prepareDirectMediaParts(store, items, provider)
+    if (mediaParts.isEmpty()) error("Could not extract any pages or images from the selected files.")
+    if (myGen != directMediaJobGen.get()) return
+
+    var systemPrompt = DIRECT_MEDIA_SYSTEM_PROMPT
+    if (workflow == "architecture") {
+      val skillText = loadArchSkillGuidance()
+      if (skillText.isNotEmpty()) {
+        systemPrompt +=
+          "\n\nFollow this architectural modeling specification. Note: `CDHelpers` is not preloaded in the Direct sandbox, so use native `THREE.Architecture` / `THREE.Interior` / `THREE.Furniture` / `THREE.Landscape` APIs directly and keep dimension-chain checks inline.\n\n$skillText"
+        appendEditLog(store, "Loaded three-live-architecture guide (${skillText.length} chars)")
+      }
+    }
+
+    val fileList = items.mapIndexed { idx, it -> "${idx + 1}. ${it.name}" }.joinToString("\n")
+    val initialUserText =
+      "Reference file(s):\n$fileList\n\n" +
+        prompt.ifBlank { if (workflow == "architecture") DEFAULT_ARCH_PROMPT else "Build a detailed 3D scene matching these reference file(s)." }
+    val stem =
+      when {
+        job.isSampleAdu -> "pacific_adu"
+        items.size == 1 -> items[0].name.substringBeforeLast('.', items[0].name).ifEmpty { "scene" }
+        else -> "${items.size}_references"
+      }
+    val scriptName = "$stem.js"
+    val summary = (if (workflow == "architecture") "Architecture draft from " else "From ") + (if (items.size == 1) items[0].name else "${items.size} files")
+
+    val prevSnap = captureSceneSnapshot(store)
+    localOverrideSession.set(true)
+    setEditStep(store, "Generating ${if (workflow == "architecture") "architecture " else ""}3D scene via $labelName...", "running")
+    val turns = mutableListOf(DirectMediaTurn("user", initialUserText, mediaParts))
+    var reply = callDirectMultimodalLlm(store, systemPrompt, turns)
+    if (myGen != directMediaJobGen.get()) return
+    var code = extractJsBlock(reply)
+    if (code.isBlank()) error("Model returned an empty script")
+
+    var compileErr: String? = null
+    for (attempt in 0..DIRECT_MEDIA_REPAIR_TURNS) {
+      setEditStep(store, if (attempt == 0) "Compiling draft..." else "Repairing compile error...", "running")
+      compileErr = compileAndAwaitDirectMedia(store, prevSnap, scriptName, code, summary)
+      if (myGen != directMediaJobGen.get()) return
+      if (compileErr == null) break
+      if (compileErr == "Cancelled") return
+      appendEditLog(store, "Compile error: $compileErr")
+      if (attempt >= DIRECT_MEDIA_REPAIR_TURNS) break
+      turns.add(DirectMediaTurn("assistant", reply))
+      turns.add(
+        DirectMediaTurn(
+          "user",
+          "The script failed to compile with:\n$compileErr\nFix the error and reply with ONLY the complete corrected ```js code block.",
+        )
+      )
+      reply = callDirectMultimodalLlm(store, systemPrompt, turns)
+      if (myGen != directMediaJobGen.get()) return
+      val repaired = extractJsBlock(reply)
+      if (repaired.isBlank() || repaired.trim() == code.trim()) break
+      code = repaired
+    }
+    if (myGen != directMediaJobGen.get()) return
+    if (compileErr != null) {
+      postState(store) { s -> restoreSceneSnapshot(s, prevSnap) }
+      error("Generated script failed to compile: $compileErr")
+    }
+
+    var bestCode = code
+    var visualUsed = 0
+    for (v in 1..DIRECT_MEDIA_VISUAL_TURNS) {
+      setEditStep(store, "Visual check $v/$DIRECT_MEDIA_VISUAL_TURNS...", "running")
+      val shotB64 =
+        runCatching { captureSilentSnapshotBlocking(store, 768).optString("imageBase64", "") }.getOrDefault("")
+      if (myGen != directMediaJobGen.get()) return
+      if (shotB64.isEmpty()) break
+      val critiqueText =
+        "Visual refinement pass $v of $DIRECT_MEDIA_VISUAL_TURNS. The last attached image is the current rendered 3D viewport for the script below. Compare it carefully against the original reference file(s) for silhouette, proportions, roof/openings, layout, materials, and camera framing.\n" +
+          "If it already matches well with no meaningful fixes needed, reply with ONLY: NO_CHANGES\n" +
+          "Otherwise, reply with ONLY the complete updated ```js code block.\n\nCurrent script:\n```js\n$bestCode\n```"
+      setEditStep(store, "Refining scene ($v/$DIRECT_MEDIA_VISUAL_TURNS)...", "running")
+      val vParts = mediaParts + DirectMediaPart("image/png", shotB64, "viewport.png")
+      val vReply =
+        runCatching { callDirectMultimodalLlm(store, systemPrompt, listOf(DirectMediaTurn("user", critiqueText, vParts))) }
+          .onFailure { err ->
+            if (myGen == directMediaJobGen.get()) {
+              appendEditLog(store, "Visual pass $v skipped: ${err.message ?: err}")
+            }
+          }
+          .getOrNull() ?: break
+      if (myGen != directMediaJobGen.get()) return
+      if (Regex("^\\s*NO_CHANGES\\.?\\s*$", RegexOption.IGNORE_CASE).containsMatchIn(vReply)) {
+        appendEditLog(store, "Visual pass $v: no changes needed")
+        break
+      }
+      var cand = extractJsBlock(vReply)
+      if (cand.isBlank() || cand.trim() == bestCode.trim()) break
+      var candErr = compileAndAwaitDirectMedia(store, prevSnap, scriptName, cand, summary)
+      if (myGen != directMediaJobGen.get() || candErr == "Cancelled") return
+      if (candErr != null) {
+        appendEditLog(store, "Visual pass $v compile error: $candErr")
+        val repReply =
+          runCatching {
+              callDirectMultimodalLlm(
+                store,
+                systemPrompt,
+                listOf(
+                  DirectMediaTurn("user", critiqueText, vParts),
+                  DirectMediaTurn("assistant", vReply),
+                  DirectMediaTurn(
+                    "user",
+                    "That updated script failed to compile with:\n$candErr\nFix it and reply with ONLY the complete ```js code block.",
+                  ),
+                ),
+              )
+            }
+            .getOrNull()
+        if (myGen != directMediaJobGen.get()) return
+        val fixed = repReply?.let { extractJsBlock(it) }.orEmpty()
+        if (fixed.isNotBlank() && fixed.trim() != bestCode.trim()) {
+          val fixedErr = compileAndAwaitDirectMedia(store, prevSnap, scriptName, fixed, summary)
+          if (myGen != directMediaJobGen.get()) return
+          if (fixedErr == null) {
+            cand = fixed
+            candErr = null
+          }
+        }
+      }
+      if (candErr != null) {
+        runCatching { compileAndAwaitDirectMedia(store, prevSnap, scriptName, bestCode, summary) }
+        break
+      }
+      bestCode = cand
+      visualUsed = v
+    }
+    if (myGen != directMediaJobGen.get()) return
+
+    val suffix = if (visualUsed > 0) " ($visualUsed visual pass${if (visualUsed == 1) "" else "es"})" else ""
+    setEditStep(store, "Generated$suffix", "done")
+    postState(store) { s ->
+      s.setState("directPendingImage", "")
+      s.setState("isEditing", "false")
+      s.setState("isLoadingModel", "false")
+      s.setState("promptText", "")
+    }
+    showToast(store, "Generated 3D scene from ${if (items.size == 1) items[0].name else "${items.size} reference files"}")
+  }
+
+  private fun runDirectEdit(store: StateStore, prompt: String, selections: JSONArray, speedMode: String, mediaJobOverride: DirectMediaJob? = null) {
     if (!isDirectReady(store)) {
       postState(store) { it.setState("backendModalOpen", "true") }
       showToast(store, "Configure Direct API provider and key first.")
@@ -4749,6 +5274,22 @@ object AppHostFunctions {
       s.setState("editLogs", "[]")
     }
     runCatching {
+        val mediaJob = mediaJobOverride ?: pendingDirectMediaJob.getAndSet(null)
+        cancelActiveDirectMediaBuild(store, resetEditing = false)
+        if (mediaJob != null) {
+          try {
+            runDirectMediaBuild(store, mediaJob, prompt)
+          } catch (e: Throwable) {
+            postState(store) { s ->
+              if (pendingDirectImageBytes == null && pendingDirectMediaJob.get() == null) {
+                s.setState("directPendingImage", "")
+              }
+              s.setState("isLoadingModel", "false")
+            }
+            throw e
+          }
+          return
+        }
         val imgBytes = pendingDirectImageBytes
         val imgName = pendingDirectImageName
         if (imgBytes != null && imgName.isNotEmpty()) {
@@ -4956,6 +5497,7 @@ object AppHostFunctions {
   }
 
   private fun runBridgeEdit(store: StateStore, prompt: String, selections: JSONArray, speedMode: String) {
+    cancelActiveDirectMediaBuild(store, resetEditing = true)
     val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
     val first = selections.optJSONObject(0)
     val body = JSONObject()
@@ -5947,23 +6489,27 @@ object AppHostFunctions {
   }
 
   private fun queueCreateMediaFiles(store: StateStore, files: List<PickedFile>) {
-    synchronized(createLock) {
-      for (f in files) {
-        val name = f.name.ifEmpty { "file" }
-        val isPdf = name.lowercase(Locale.US).endsWith(".pdf")
-        val idx = createMediaEntries.indexOfFirst { it.name.equals(name, ignoreCase = true) }
-        val rec = QueuedCreateEntry("cm_${createEntrySeq.getAndIncrement()}", name, f.uri, f, isPdf = isPdf)
-        if (idx >= 0) createMediaEntries[idx] = rec else createMediaEntries.add(rec)
+    io.execute {
+      val sized = files.map { it to queryUriSizeBytes(it.uri) }
+      synchronized(createLock) {
+        for ((f, sz) in sized) {
+          val name = f.name.ifEmpty { "file" }
+          val isPdf = name.lowercase(Locale.US).endsWith(".pdf")
+          val idx = createMediaEntries.indexOfFirst { it.name.equals(name, ignoreCase = true) }
+          val rec = QueuedCreateEntry("cm_${createEntrySeq.getAndIncrement()}", name, f.uri, f, isPdf = isPdf, sizeBytes = sz)
+          if (idx >= 0) createMediaEntries[idx] = rec else createMediaEntries.add(rec)
+        }
       }
+      syncCreateMediaUi(store)
     }
-    syncCreateMediaUi(store)
   }
 
   private fun syncCreateMediaUi(store: StateStore) {
     val arr = JSONArray()
     synchronized(createLock) {
       for (e in createMediaEntries) {
-        arr.put(JSONObject().put("id", e.id).put("name", e.name).put("sizeLabel", "").put("isPdf", e.isPdf))
+        val szLabel = if (e.sizeBytes > 0L) formatBytes(e.sizeBytes) else ""
+        arr.put(JSONObject().put("id", e.id).put("name", e.name).put("sizeLabel", szLabel).put("isPdf", e.isPdf))
       }
     }
     postState(store) { s ->
@@ -5978,7 +6524,11 @@ object AppHostFunctions {
     val bridgeHasRunner = connected && (bridgeCapabilities.contains("coding-agent") || agent.isNotEmpty())
     val mode = readStr(store, "backendMode", "bridge")
     val directReady = mode == "direct" && isDirectReady(store)
-    val (count, hasPdf) = synchronized(createLock) { createMediaEntries.size to createMediaEntries.any { it.isPdf } }
+    val provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
+    val (count, hasPdf, totalBytes) =
+      synchronized(createLock) {
+        Triple(createMediaEntries.size, createMediaEntries.any { it.isPdf }, createMediaEntries.sumOf { it.sizeBytes })
+      }
     val mediaMode: String
     val hint: String
     val btnLabel: String
@@ -5990,22 +6540,31 @@ object AppHostFunctions {
       canSubmit = count > 0
     } else if (directReady) {
       btnLabel = "Generate Draft"
-      if (count == 1 && !hasPdf) {
+      if (count == 0) {
         mediaMode = "direct-ok"
-        hint = "Uses Direct API for a quick 1-image draft. For PDFs or multi-image MCP reconstruction, connect a local Bridge."
-        canSubmit = true
-      } else if (count > 0) {
-        mediaMode = "direct-single-only"
-        hint = "Multi-image and PDF reconstruction requires the local Bridge + MCP tools. Keep 1 image for a Direct API draft, or connect a Bridge."
+        hint = "Direct API supports up to $MAX_DIRECT_MEDIA_FILES images or PDFs (pages rasterized automatically for OpenAI/custom) with $DIRECT_MEDIA_VISUAL_TURNS visual refinement passes. For full MCP + GLB audit builds, connect a local Bridge."
+        canSubmit = false
+      } else if (count > MAX_DIRECT_MEDIA_FILES) {
+        mediaMode = "direct-limit"
+        hint = "Direct API supports up to $MAX_DIRECT_MEDIA_FILES files at once (currently $count). Remove extra files or connect a local Bridge."
+        canSubmit = false
+      } else if (totalBytes > MAX_DIRECT_MEDIA_TOTAL_BYTES) {
+        mediaMode = "direct-limit"
+        hint = "Direct API attachments exceed the 20 MB limit. Remove a file or connect a local Bridge."
         canSubmit = false
       } else {
         mediaMode = "direct-ok"
-        hint = "Direct API supports a quick 1-image draft. PDFs and multi-image reconstruction require the local Bridge + MCP tools."
-        canSubmit = false
+        hint =
+          if (hasPdf && provider != "gemini" && provider != "anthropic") {
+            "Uses Direct API (rasterizing up to $MAX_DIRECT_PDF_PAGES PDF pages per file + up to $DIRECT_MEDIA_VISUAL_TURNS visual refinement passes). For full MCP reconstruction, connect a local Bridge."
+          } else {
+            "Uses Direct API for a multi-pass draft (compile repair + up to $DIRECT_MEDIA_VISUAL_TURNS visual refinement passes). For full MCP + GLB audit builds, connect a local Bridge."
+          }
+        canSubmit = true
       }
     } else {
       mediaMode = "offline"
-      hint = "Connect a local Bridge + AI runner (with MCP tools) for multi-image and PDF reconstruction, or configure a Direct API key for a 1-image draft."
+      hint = "Connect a Direct API key (up to $MAX_DIRECT_MEDIA_FILES images/PDFs with visual refinement) or a local Bridge + AI runner (full MCP reconstruction)."
       btnLabel = "Build 3D Scene"
       canSubmit = false
     }
@@ -6099,21 +6658,50 @@ object AppHostFunctions {
     s.setState("isLoadingModel", "false")
   }
 
-  private fun clearPendingCompile(): PendingCompile? {
-    val prev = pendingCompile.getAndSet(null)
-    prev?.timeoutTask?.let { mainHandler.removeCallbacks(it) }
-    return prev
+  private fun finishPendingCompile(pc: PendingCompile, reason: String?) {
+    pc.timeoutTask?.let { mainHandler.removeCallbacks(it) }
+    pc.directMediaWaiter?.let { (latch, slot) ->
+      slot.set(reason)
+      latch.countDown()
+    }
   }
 
-  private fun beginPendingCompile(store: StateStore, kind: String, prev: SceneSnapshot, name: String, pushHistory: Boolean, nextCode: String = "") {
-    clearPendingCompile()
-    val timeout = Runnable { handleSceneCompileError(store, "Timed out while loading $name") }
-    pendingCompile.set(PendingCompile(kind, prev, name, pushHistory, nextCode, timeout))
+  private fun clearPendingCompile(
+    expectedToken: Long = 0L,
+    onlyKind: String? = null,
+    reason: String? = "Cancelled",
+  ): PendingCompile? {
+    while (true) {
+      val cur = pendingCompile.get() ?: return null
+      if (expectedToken != 0L && cur.token != expectedToken) return null
+      if (onlyKind != null && cur.kind != onlyKind) return null
+      if (pendingCompile.compareAndSet(cur, null)) {
+        finishPendingCompile(cur, reason)
+        return cur
+      }
+    }
+  }
+
+  private fun beginPendingCompile(
+    store: StateStore,
+    kind: String,
+    prev: SceneSnapshot,
+    name: String,
+    pushHistory: Boolean,
+    nextCode: String = "",
+    waiter: Pair<CountDownLatch, AtomicReference<String?>>? = null,
+  ): Long {
+    val token = pendingCompileSeq.incrementAndGet()
+    val timeout = Runnable { handleSceneCompileError(store, "Timed out while loading $name", expectedToken = token) }
+    val next = PendingCompile(kind, prev, name, pushHistory, nextCode, timeout, token, waiter)
+    val displaced = pendingCompile.getAndSet(next)
+    if (displaced != null) finishPendingCompile(displaced, "Cancelled")
     mainHandler.postDelayed(timeout, 20_000L)
+    return token
   }
 
   private fun completePendingCompileOnMain(s: StateStore, elapsedLabel: String) {
-    val pc = clearPendingCompile() ?: return
+    val pc = clearPendingCompile(reason = null) ?: return
     if (pc.kind == "paste" || pc.kind == "url") {
       s.setState("createPasteBusy", "false")
       s.setState("createUrlBusy", "false")
@@ -6139,10 +6727,12 @@ object AppHostFunctions {
     }
   }
 
-  private fun handleSceneCompileError(store: StateStore, message: String) {
+  private fun handleSceneCompileError(store: StateStore, message: String, expectedToken: Long = 0L) {
     val msg = message.ifBlank { "Scene error" }
+    val pc = clearPendingCompile(expectedToken = expectedToken, reason = msg)
+    if (expectedToken != 0L && pc == null) return
     scriptCompileStartedAt.set(0L)
-    val pc = clearPendingCompile()
+    if (pc?.kind == "direct-media") return
     postState(store) { s ->
       if (pc != null) {
         restoreSceneSnapshot(s, pc.prev)
@@ -6168,13 +6758,19 @@ object AppHostFunctions {
   }
 
   private fun closeCreateDialog(store: StateStore) {
+    sampleAduReqGen.incrementAndGet()
     val cur = pendingCompile.get()
-    val restore = if (cur != null && (cur.kind == "paste" || cur.kind == "url")) clearPendingCompile()?.prev else null
+    val restore = if (cur != null && (cur.kind == "paste" || cur.kind == "url")) clearPendingCompile(expectedToken = cur.token)?.prev else null
+    synchronized(createLock) { createMediaEntries.clear() }
     postState(store) { s ->
       if (restore != null) restoreSceneSnapshot(s, restore)
       s.setState("createModalOpen", "false")
       s.setState("createUrlBusy", "false")
       s.setState("createPasteBusy", "false")
+      s.setState("createMediaFiles", "[]")
+      s.setState("createMediaPrompt", "")
+      s.setState("createMediaWorkflow", "general")
+      s.setState("createMediaSampleBusy", "false")
       s.setState("createMediaBusy", "false")
       s.setState("createError", "")
     }
@@ -6326,106 +6922,230 @@ object AppHostFunctions {
   }
 
   private fun submitCreateFromMedia(store: StateStore, userPrompt: String) {
-    val items = synchronized(createLock) { createMediaEntries.toList() }
-    if (items.isEmpty()) return
-    val connected = readBool(store, "bridgeConnected", false)
-    val agent = readStr(store, "bridgeAgent", "")
-    val bridgeHasRunner = connected && (bridgeCapabilities.contains("coding-agent") || agent.isNotEmpty())
-    val backendMode = readStr(store, "backendMode", "bridge")
-    val directReady = backendMode == "direct" && isDirectReady(store)
-    val hasPdf = items.any { it.isPdf }
-    val mode =
-      when {
-        bridgeHasRunner -> "bridge"
-        directReady && items.size == 1 && !hasPdf -> "direct-ok"
-        else -> "offline"
+    if (!submitCreateMediaInFlight.compareAndSet(false, true)) return
+    var nextAction: (() -> Unit)? = null
+    try {
+      if (readBool(store, "createMediaSampleBusy", false)) return
+      if (readBool(store, "isEditing", false)) {
+        postState(store) { it.setState("createError", "An AI build or edit is already running. Wait for it to finish first.") }
+        return
       }
-    if (mode == "offline") return
-    postState(store) { s ->
-      syncCreateMediaCapability(s)
-      s.setState("createMediaBusy", "true")
-      s.setState("createError", "")
-    }
-    runCatching {
-        if (mode == "bridge") {
-          val picked = items.map { it.picked }
-          val ok = handlePickedFiles(store, picked, forceBridge = true, forceKind = "reference", skipRebuild = true, skipApplyProject = true)
-          if (!ok) error("Failed to upload reference files")
-          val names = items.joinToString(", ") { "references/${it.name}" }
-          val fullPrompt =
-            "Construct a 3D Three-Live scene from the uploaded reference file(s): $names. " +
-              "Use the available MCP/validation tools to inspect and verify geometry and proportions." +
-              if (userPrompt.isNotEmpty()) "\n\nUser instructions: $userPrompt" else ""
-          synchronized(createLock) { createMediaEntries.clear() }
-          localOverrideSession.set(false)
-          loadedDemoId = ""
-          loadedDemoSource = ""
-          postState(store) { s ->
-            s.setState("activeDemoId", "")
-            s.setState("createMediaFiles", "[]")
-            s.setState("createMediaPrompt", "")
-            s.setState("createMediaBusy", "false")
-            s.setState("createModalOpen", "false")
-            s.setState("drawerOpen", "true")
-            s.setState("activeTab", "edit")
-          }
-          runBridgeEdit(store, fullPrompt, JSONArray(), "full")
-          return
+      val items = synchronized(createLock) { createMediaEntries.toList() }
+      if (items.isEmpty()) return
+      val connected = readBool(store, "bridgeConnected", false)
+      val agent = readStr(store, "bridgeAgent", "")
+      val bridgeHasRunner = connected && (bridgeCapabilities.contains("coding-agent") || agent.isNotEmpty())
+      val backendMode = readStr(store, "backendMode", "bridge")
+      val directReady = backendMode == "direct" && isDirectReady(store)
+      val knownTotal = items.sumOf { it.sizeBytes }
+      val workflow = if (readStr(store, "createMediaWorkflow", "general") == "architecture") "architecture" else "general"
+      val mode =
+        when {
+          bridgeHasRunner -> "bridge"
+          directReady && items.size <= MAX_DIRECT_MEDIA_FILES && knownTotal <= MAX_DIRECT_MEDIA_TOTAL_BYTES -> "direct-ok"
+          else -> "offline"
         }
-        if (mode == "direct-ok" && items.size == 1 && !items[0].isPdf) {
-          val first = items[0]
-          val bytes = readUriBytes(first.uri)
-          val lower = first.name.lowercase(Locale.US)
-          pendingDirectImageName = first.name
-          pendingDirectImageBytes = bytes
-          pendingDirectImageMime =
-            when {
-              lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
-              lower.endsWith(".webp") -> "image/webp"
-              lower.endsWith(".gif") -> "image/gif"
-              else -> "image/png"
+      if (mode == "offline") return
+      sampleAduReqGen.incrementAndGet()
+      postState(store) { s ->
+        syncCreateMediaCapability(s)
+        s.setState("createMediaSampleBusy", "false")
+        s.setState("createMediaBusy", "true")
+        s.setState("createError", "")
+      }
+      runCatching {
+          if (mode == "bridge") {
+            val picked = items.map { it.picked }
+            val ok = handlePickedFiles(store, picked, forceBridge = true, forceKind = "reference", skipRebuild = true, skipApplyProject = true)
+            if (!ok) error("Failed to upload reference files")
+            val names = items.joinToString(", ") { "references/${it.name}" }
+            val archNote =
+              if (workflow == "architecture") {
+                "\n\nFollow the architecture authoring workflow in skills/three-live-architecture/SKILL.md (meters, closed dimension chains, world-space door orientation via resolveDoorOrientation, checkPocketCavity, shadow-free glazing, semantic names, and curated bookmarks)."
+              } else ""
+            val fullPrompt =
+              "Construct a 3D Three-Live scene from the uploaded reference file(s): $names. " +
+                "Use the available MCP/validation tools to inspect and verify geometry and proportions." +
+                archNote +
+                if (userPrompt.isNotEmpty()) "\n\nUser instructions: $userPrompt" else ""
+            synchronized(createLock) { createMediaEntries.clear() }
+            localOverrideSession.set(false)
+            loadedDemoId = ""
+            loadedDemoSource = ""
+            postState(store) { s ->
+              s.setState("activeDemoId", "")
+              s.setState("createMediaFiles", "[]")
+              s.setState("createMediaPrompt", "")
+              s.setState("createMediaWorkflow", "general")
+              s.setState("createMediaBusy", "false")
+              s.setState("createModalOpen", "false")
+              s.setState("drawerOpen", "true")
+              s.setState("activeTab", "edit")
             }
-          synchronized(createLock) { createMediaEntries.clear() }
-          postState(store) { s ->
-            s.setState("directPendingImage", first.name)
-            s.setState("createMediaFiles", "[]")
-            s.setState("createMediaPrompt", "")
-            s.setState("createMediaBusy", "false")
-            s.setState("createModalOpen", "false")
-            s.setState("drawerOpen", "true")
-            s.setState("activeTab", "edit")
+            nextAction = { runBridgeEdit(store, fullPrompt, JSONArray(), "full") }
+            return@runCatching
           }
-          runDirectEdit(store, userPrompt.ifEmpty { "Build a detailed 3D scene matching this reference image." }, JSONArray(), "full")
-          return
+          if (mode == "direct-ok") {
+            val loaded = mutableListOf<DirectMediaItem>()
+            var totalBytes = 0L
+            for (it in items) {
+              val remaining = MAX_DIRECT_MEDIA_TOTAL_BYTES - totalBytes
+              val bytes = readUriBytes(it.uri, maxBytes = remaining)
+              if (bytes.isEmpty()) error("File ${it.name} is empty.")
+              totalBytes += bytes.size.toLong()
+              loaded.add(DirectMediaItem(it.name, bytes, it.isPdf))
+            }
+            val isSampleAdu = items.all { it.isSampleAdu }
+            val job = DirectMediaJob(loaded, workflow, isSampleAdu)
+            pendingDirectImageName = ""
+            pendingDirectImageBytes = null
+            pendingDirectMediaJob.set(null)
+            val badge = if (items.size == 1) items[0].name else "${items.size} files"
+            val fallbackPrompt =
+              if (workflow == "architecture") (if (isSampleAdu) SAMPLE_ADU_PROMPT else DEFAULT_ARCH_PROMPT)
+              else "Build a detailed 3D scene matching ${if (items.size == 1) "this reference image." else "these reference files."}"
+            synchronized(createLock) { createMediaEntries.clear() }
+            postState(store) { s ->
+              s.setState("directPendingImage", badge)
+              s.setState("createMediaFiles", "[]")
+              s.setState("createMediaPrompt", "")
+              s.setState("createMediaWorkflow", "general")
+              s.setState("createMediaBusy", "false")
+              s.setState("createModalOpen", "false")
+              s.setState("drawerOpen", "true")
+              s.setState("activeTab", "edit")
+            }
+            nextAction = { runDirectEdit(store, userPrompt.ifEmpty { fallbackPrompt }, JSONArray(), "full", mediaJobOverride = job) }
+            return@runCatching
+          }
+          error("Configure a Direct API key or connect a local Bridge first.")
         }
-        error("Connect a local Bridge or select a single image with Direct API.")
-      }
-      .onFailure { err ->
-        postState(store) { s ->
-          s.setState("createMediaBusy", "false")
-          s.setState("createError", err.message ?: err.toString())
+        .onFailure { err ->
+          postState(store) { s ->
+            s.setState("createMediaBusy", "false")
+            s.setState("createError", err.message ?: err.toString())
+          }
         }
-      }
+    } finally {
+      submitCreateMediaInFlight.set(false)
+    }
+    nextAction?.invoke()
   }
 
-  private fun callDirectVisionLlm(store: StateStore, systemPrompt: String, userPrompt: String, imageBase64: String, mimeType: String): String {
+  private fun callDirectVisionLlm(store: StateStore, systemPrompt: String, userPrompt: String, imageBase64: String, mimeType: String): String =
+    callDirectMultimodalLlm(store, systemPrompt, listOf(DirectMediaTurn("user", userPrompt, listOf(DirectMediaPart(mimeType, imageBase64)))))
+
+  private fun resolveGeminiModelEndpoint(store: StateStore, modelOverride: String, allowDirectEndpoint: Boolean): String {
+    val rawModel = modelOverride.trim().ifEmpty { providerDefaults.getValue("gemini").model }
+    val model = rawModel.replaceFirst(Regex("^models/", RegexOption.IGNORE_CASE), "")
+    val encModel = Uri.encode(model)
+    val custom = if (allowDirectEndpoint) readStr(store, "directEndpoint", "").trim() else ""
+    if (Regex(":generateContent(?:\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(custom)) {
+      return if (modelOverride.trim().isNotEmpty()) {
+        custom.replace(
+          Regex("/models/[^/?:]+:generateContent", RegexOption.IGNORE_CASE),
+          Regex.escapeReplacement("/models/$encModel:generateContent"),
+        )
+      } else custom
+    }
+    if (custom.isNotEmpty()) {
+      val resolved = runCatching {
+        val u = URL(custom)
+        val port = if (u.port > 0) ":${u.port}" else ""
+        val origin = "${u.protocol}://${u.host}$port"
+        var prefix = (u.path ?: "").trimEnd('/')
+        val v1Idx = Regex("/v1beta(?:/|$)", RegexOption.IGNORE_CASE).find(prefix)?.range?.first ?: -1
+        val oaIdx = Regex("/openai(?:/|$)", RegexOption.IGNORE_CASE).find(prefix)?.range?.first ?: -1
+        prefix =
+          when {
+            v1Idx >= 0 -> prefix.substring(0, v1Idx)
+            oaIdx >= 0 -> prefix.substring(0, oaIdx)
+            else -> prefix.replace(Regex("/chat/completions$", RegexOption.IGNORE_CASE), "")
+          }
+        "$origin$prefix/v1beta/models/$encModel:generateContent"
+      }.getOrNull()
+      if (resolved != null) return resolved
+    }
+    return "https://generativelanguage.googleapis.com/v1beta/models/$encModel:generateContent"
+  }
+
+  private fun callDirectMultimodalLlm(store: StateStore, systemPrompt: String, turns: List<DirectMediaTurn>): String {
     val provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
     val def = providerDefaults[provider] ?: providerDefaults.getValue("gemini")
     val endpoint = readStr(store, "directEndpoint", "").trim().ifEmpty { def.endpoint }
     val model = readStr(store, "directModel", "").trim().ifEmpty { def.model }
     val key = readStr(store, "directApiKey", "").trim()
+    if (provider == "gemini") {
+      if (key.isEmpty()) error("Gemini API key required")
+      val url = resolveGeminiModelEndpoint(store, model, allowDirectEndpoint = true)
+      if (!isAllowedDirectEndpoint(url)) error("Endpoint must be https:// or http://localhost")
+      val contents = JSONArray()
+      for (t in turns) {
+        val parts = JSONArray()
+        for (p in t.parts) {
+          parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", p.mimeType).put("data", p.base64)))
+        }
+        if (t.text.isNotEmpty()) parts.put(JSONObject().put("text", t.text))
+        if (parts.length() > 0) {
+          contents.put(JSONObject().put("role", if (t.role == "assistant") "model" else "user").put("parts", parts))
+        }
+      }
+      val body =
+        JSONObject()
+          .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
+          .put("contents", contents)
+          .put("generationConfig", JSONObject().put("temperature", 0.2))
+      val headers = mapOf("Content-Type" to "application/json", "x-goog-api-key" to key)
+      val (code, text) = httpRequest("POST", url, headers, body.toString().toByteArray(StandardCharsets.UTF_8))
+      if (code !in 200..299) error("Gemini HTTP $code: ${text.take(240)}")
+      val root = JSONObject(text)
+      val blockReason = root.optJSONObject("promptFeedback")?.optString("blockReason", "").orEmpty()
+      if (blockReason.isNotEmpty() && blockReason != "BLOCK_REASON_UNSPECIFIED") {
+        error("Gemini blocked the request ($blockReason).")
+      }
+      val cands = root.optJSONArray("candidates") ?: JSONArray()
+      val firstCand = cands.optJSONObject(0)
+      val finishReason = firstCand?.optString("finishReason", "").orEmpty()
+      if (finishReason in setOf("SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII")) {
+        error("Gemini stopped generating ($finishReason).")
+      }
+      val outParts = firstCand?.optJSONObject("content")?.optJSONArray("parts") ?: JSONArray()
+      val outText = buildString {
+        for (i in 0 until outParts.length()) {
+          val p = outParts.optJSONObject(i) ?: continue
+          if (!p.optBoolean("thought", false)) append(p.optString("text", ""))
+        }
+      }
+      if (outText.isBlank() && finishReason == "MAX_TOKENS") {
+        error("Gemini hit the output token limit before producing code.")
+      }
+      return outText
+    }
     if (!isAllowedDirectEndpoint(endpoint)) error("Endpoint must be https:// or http://localhost")
     if (provider == "anthropic") {
       val headers = mutableMapOf("Content-Type" to "application/json", "anthropic-version" to "2023-06-01")
       if (key.isNotEmpty()) headers["x-api-key"] = key
-      val content = JSONArray()
-        .put(JSONObject().put("type", "image").put("source", JSONObject().put("type", "base64").put("media_type", mimeType).put("data", imageBase64)))
-        .put(JSONObject().put("type", "text").put("text", userPrompt))
-      val body = JSONObject()
-        .put("model", model.ifEmpty { "claude-sonnet-4-20250514" })
-        .put("max_tokens", 8192)
-        .put("system", systemPrompt)
-        .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
+      val messages = JSONArray()
+      for (t in turns) {
+        val content = JSONArray()
+        for (p in t.parts) {
+          val blockType = if (p.mimeType == "application/pdf") "document" else "image"
+          content.put(
+            JSONObject()
+              .put("type", blockType)
+              .put("source", JSONObject().put("type", "base64").put("media_type", p.mimeType).put("data", p.base64))
+          )
+        }
+        if (t.text.isNotEmpty()) content.put(JSONObject().put("type", "text").put("text", t.text))
+        messages.put(JSONObject().put("role", if (t.role == "assistant") "assistant" else "user").put("content", content))
+      }
+      val resolvedModel = model.ifEmpty { "claude-sonnet-4-20250514" }
+      val body =
+        JSONObject()
+          .put("model", resolvedModel)
+          .put("max_tokens", resolveAnthropicMaxTokens(resolvedModel))
+          .put("system", systemPrompt)
+          .put("messages", messages)
       val (code, text) = httpRequest("POST", endpoint, headers, body.toString().toByteArray(StandardCharsets.UTF_8))
       if (code !in 200..299) error("Anthropic HTTP $code: ${text.take(240)}")
       val arr = JSONObject(text).optJSONArray("content") ?: JSONArray()
@@ -6438,18 +7158,21 @@ object AppHostFunctions {
     }
     val headers = mutableMapOf("Content-Type" to "application/json")
     if (key.isNotEmpty()) headers["Authorization"] = "Bearer $key"
-    val content = JSONArray()
-      .put(JSONObject().put("type", "text").put("text", userPrompt))
-      .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:$mimeType;base64,$imageBase64")))
-    val body = JSONObject()
-      .put("temperature", 0.2)
-      .put("stream", false)
-      .put(
-        "messages",
-        JSONArray()
-          .put(JSONObject().put("role", "system").put("content", systemPrompt))
-          .put(JSONObject().put("role", "user").put("content", content)),
-      )
+    val messages = JSONArray().put(JSONObject().put("role", "system").put("content", systemPrompt))
+    for (t in turns) {
+      val role = if (t.role == "assistant") "assistant" else "user"
+      if (t.parts.isEmpty()) {
+        messages.put(JSONObject().put("role", role).put("content", t.text))
+      } else {
+        val content = JSONArray()
+        if (t.text.isNotEmpty()) content.put(JSONObject().put("type", "text").put("text", t.text))
+        for (p in t.parts) {
+          content.put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:${p.mimeType};base64,${p.base64}")))
+        }
+        messages.put(JSONObject().put("role", role).put("content", content))
+      }
+    }
+    val body = JSONObject().put("temperature", 0.2).put("stream", false).put("messages", messages)
     if (model.isNotEmpty()) body.put("model", model)
     val (code, text) = httpRequest("POST", endpoint, headers, body.toString().toByteArray(StandardCharsets.UTF_8))
     if (code !in 200..299) error("LLM HTTP $code: ${text.take(240)}")

@@ -397,6 +397,8 @@ export default function StudioApp() {
   const [createPasteBusy, setCreatePasteBusy] = useState(false);
   const [createMediaFiles, setCreateMediaFiles] = useState([]);
   const [createMediaPrompt, setCreateMediaPrompt] = useState('');
+  const [createMediaWorkflow, setCreateMediaWorkflow] = useState('general');
+  const [createMediaSampleBusy, setCreateMediaSampleBusy] = useState(false);
   const [createMediaBusy, setCreateMediaBusy] = useState(false);
   const [createMediaMode, setCreateMediaMode] = useState('offline');
   const [createMediaHint, setCreateMediaHint] = useState('');
@@ -670,7 +672,7 @@ export default function StudioApp() {
                   boxSizing: 'border-box',
                 }}>
                 <Text style={{fontSize: '12px', color: '#bae6fd'}}>
-                  {'Image: ' + directPendingImage}
+                  {'Attached: ' + directPendingImage}
                 </Text>
                 <Button
                   className="studio-btn"
@@ -3748,10 +3750,10 @@ export default function StudioApp() {
                 <Button
                   id="studio_create_tab_open"
                   className="studio-btn"
-                  disabled={createUrlBusy || createPasteBusy || createMediaBusy}
+                  disabled={createUrlBusy || createPasteBusy || createMediaBusy || createMediaSampleBusy}
                   style={createTab === 'open' ? SEG_ITEM_ACTIVE : SEG_ITEM_BASE}
                   onClick={() => {
-                    if (createUrlBusy || createPasteBusy || createMediaBusy) return;
+                    if (createUrlBusy || createPasteBusy || createMediaBusy || createMediaSampleBusy) return;
                     setCreateTab('open');
                     setCreateError('');
                   }}>
@@ -3760,10 +3762,10 @@ export default function StudioApp() {
                 <Button
                   id="studio_create_tab_paste"
                   className="studio-btn"
-                  disabled={createUrlBusy || createPasteBusy || createMediaBusy}
+                  disabled={createUrlBusy || createPasteBusy || createMediaBusy || createMediaSampleBusy}
                   style={createTab === 'paste' ? SEG_ITEM_ACTIVE : SEG_ITEM_BASE}
                   onClick={() => {
-                    if (createUrlBusy || createPasteBusy || createMediaBusy) return;
+                    if (createUrlBusy || createPasteBusy || createMediaBusy || createMediaSampleBusy) return;
                     setCreateTab('paste');
                     setCreateError('');
                   }}>
@@ -3772,10 +3774,10 @@ export default function StudioApp() {
                 <Button
                   id="studio_create_tab_media"
                   className="studio-btn"
-                  disabled={createUrlBusy || createPasteBusy || createMediaBusy}
+                  disabled={createUrlBusy || createPasteBusy || createMediaBusy || createMediaSampleBusy}
                   style={createTab === 'media' ? SEG_ITEM_ACTIVE : SEG_ITEM_BASE}
                   onClick={() => {
-                    if (createUrlBusy || createPasteBusy || createMediaBusy) return;
+                    if (createUrlBusy || createPasteBusy || createMediaBusy || createMediaSampleBusy) return;
                     setCreateTab('media');
                     setCreateError('');
                   }}>
@@ -4005,23 +4007,74 @@ export default function StudioApp() {
                       </Text>
                     </Box>
                     <Text style={{fontSize: '12px', color: '#94a3b8', flex: 1, minWidth: '180px', lineHeight: '1.35'}}>
-                      Builds a 3D model from photos, sketches, or PDF plans. Full reconstruction uses an AI agent with MCP tools and usually takes several minutes.
+                      Builds a 3D model from photos, sketches, or PDF plans. Direct API runs a multi-pass draft with visual refinement; a local Bridge adds MCP tools and full GLB audits.
                     </Text>
                   </HStack>
+
+                  <VStack style={{gap: '5px', width: '100%'}}>
+                    <Text style={{fontSize: '12px', fontWeight: '500', color: '#cbd5e1'}}>
+                      Workflow
+                    </Text>
+                    <HStack style={{gap: '6px', flexWrap: 'wrap', alignItems: 'center'}}>
+                      <Button
+                        id="studio_create_workflow_general"
+                        className="studio-btn"
+                        disabled={createMediaBusy || createMediaSampleBusy}
+                        style={createMediaWorkflow !== 'architecture' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                        onClick={() => Aether.host('studio.setCreateMediaWorkflow', {workflow: 'general'})}>
+                        General
+                      </Button>
+                      <Button
+                        id="studio_create_workflow_arch"
+                        className="studio-btn"
+                        disabled={createMediaBusy || createMediaSampleBusy}
+                        style={createMediaWorkflow === 'architecture' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                        onClick={() => Aether.host('studio.setCreateMediaWorkflow', {workflow: 'architecture'})}>
+                        Architecture
+                      </Button>
+                    </HStack>
+                    {createMediaWorkflow === 'architecture' && (
+                      <Text style={{fontSize: '11px', color: '#94a3b8', lineHeight: '1.35'}}>
+                        Applies the three-live-architecture guide (meters, closed dimension chains, door &amp; pocket orientation, shadow-free glazing, solar defaults, bookmarks).
+                      </Text>
+                    )}
+                  </VStack>
 
                   <Button
                     id="studio_create_pick_media_btn"
                     className="studio-dropzone"
+                    disabled={createMediaBusy || createMediaSampleBusy}
                     onClick={() => Aether.host('studio.pickCreateFiles', {kind: 'media'})}>
                     <VStack style={{gap: '4px', alignItems: 'center', width: '100%'}}>
                       <Text style={{fontSize: '13px', fontWeight: '600', color: '#e0f2fe'}}>
                         Choose images or PDFs…
                       </Text>
                       <Text style={{fontSize: '12px', color: '#94a3b8'}}>
-                        .png, .jpg, .webp, or .pdf — select multiple or drop anywhere
+                        .png, .jpg, .webp, or .pdf — up to 8 files via Direct API (or unlimited on Bridge)
                       </Text>
                     </VStack>
                   </Button>
+
+                  <HStack style={{gap: '8px', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', width: '100%'}}>
+                    <Button
+                      id="studio_create_sample_adu_btn"
+                      className="studio-btn"
+                      disabled={createMediaBusy || createMediaSampleBusy}
+                      style={{...CHIP_BTN_BASE, whiteSpace: 'normal', maxWidth: '100%'}}
+                      onClick={() => Aether.host('studio.loadSampleAduDrawings', {})}>
+                      {createMediaSampleBusy ? 'Loading sample…' : 'Try sample ADU drawings (5 sheets)'}
+                    </Button>
+                    {createMediaFiles.length > 1 && (
+                      <Button
+                        id="studio_create_clear_media_btn"
+                        className="studio-btn"
+                        disabled={createMediaBusy || createMediaSampleBusy}
+                        style={{backgroundColor: 'transparent', border: 'none', color: '#94a3b8', padding: '2px 4px', fontSize: '11px'}}
+                        onClick={() => Aether.host('studio.removeCreateFile', {kind: 'media', all: 'true'})}>
+                        Clear all ({createMediaFiles.length})
+                      </Button>
+                    )}
+                  </HStack>
 
                   {createMediaFiles.length > 0 && (
                     <HStack style={{gap: '6px', flexWrap: 'wrap', alignItems: 'center', width: '100%'}}>
@@ -4035,14 +4088,17 @@ export default function StudioApp() {
                             padding: '3px 8px',
                             gap: '6px',
                             alignItems: 'center',
+                            maxWidth: '100%',
+                            boxSizing: 'border-box',
                           }}>
-                          <Text style={{fontSize: '12px', color: '#e2e8f0'}}>
-                            {f.name}
+                          <Text style={{fontSize: '12px', color: '#e2e8f0', minWidth: '0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'}}>
+                            {f.sizeLabel ? f.name + ' · ' + f.sizeLabel : f.name}
                           </Text>
                           <Button
                             className="studio-btn"
+                            disabled={createMediaBusy || createMediaSampleBusy}
                             aria-label={'Remove ' + f.name}
-                            style={{backgroundColor: 'transparent', border: 'none', color: '#94a3b8', padding: '0 2px', fontSize: '13px'}}
+                            style={{backgroundColor: 'transparent', border: 'none', color: '#94a3b8', padding: '0 2px', fontSize: '13px', flexShrink: 0}}
                             onClick={() => Aether.host('studio.removeCreateFile', {kind: 'media', id: f.id})}>
                             ×
                           </Button>
@@ -4058,7 +4114,11 @@ export default function StudioApp() {
                     <Input
                       id="studio_create_media_prompt_input"
                       className="studio-input"
-                      placeholder="e.g. Modern chair, matte oak frame, 1:1 scale"
+                      placeholder={
+                        createMediaWorkflow === 'architecture'
+                          ? 'e.g. Match sheet dimensions, cedar siding, warm oak floors'
+                          : 'e.g. Modern chair, matte oak frame, 1:1 scale'
+                      }
                       value={createMediaPrompt}
                       onChange={(e) => setCreateMediaPrompt(e.target.value)}
                       style={{padding: '8px 10px', fontSize: '12px'}}
@@ -4089,10 +4149,14 @@ export default function StudioApp() {
                           style={CHIP_BTN_ACTIVE}
                           onClick={() =>
                             Aether.host('studio.openCreateAiSettings', {
-                              mode: createMediaMode === 'offline' ? '' : 'bridge',
+                              mode: createMediaMode === 'offline' || createMediaMode === 'direct-pdf-unsupported' ? '' : 'bridge',
                             })
                           }>
-                          {createMediaMode === 'offline' ? 'Connect AI…' : 'Connect Bridge →'}
+                          {createMediaMode === 'offline'
+                            ? 'Connect AI…'
+                            : createMediaMode === 'direct-pdf-unsupported'
+                              ? 'Switch Provider…'
+                              : 'Connect Bridge →'}
                         </Button>
                       )}
                     </HStack>
@@ -4102,10 +4166,10 @@ export default function StudioApp() {
                     <Button
                       id="studio_create_media_submit_btn"
                       className="studio-btn"
-                      disabled={createMediaBusy || !createMediaCanSubmit}
+                      disabled={createMediaBusy || createMediaSampleBusy || !createMediaCanSubmit}
                       style={{
-                        backgroundColor: createMediaBusy || !createMediaCanSubmit ? 'rgba(56, 189, 248, 0.2)' : '#38bdf8',
-                        color: createMediaBusy || !createMediaCanSubmit ? 'rgba(226, 232, 240, 0.55)' : '#0b1120',
+                        backgroundColor: createMediaBusy || createMediaSampleBusy || !createMediaCanSubmit ? 'rgba(56, 189, 248, 0.2)' : '#38bdf8',
+                        color: createMediaBusy || createMediaSampleBusy || !createMediaCanSubmit ? 'rgba(226, 232, 240, 0.55)' : '#0b1120',
                         border: 'none',
                         borderRadius: '9px',
                         padding: '8px 16px',

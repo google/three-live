@@ -59,6 +59,13 @@ let lastMeshClickAt = 0;
 let pendingEditPromise = null;
 let activeBridgePatchWait = null;
 let pendingImage = null;
+let pendingMediaJob = null;
+let sampleAduReqGen = 0;
+let directMediaJobGen = 0;
+let directMediaAbort = null;
+let submitCreateMediaInFlight = false;
+let suppressDirectMediaCompileToast = false;
+let cachedArchSkillText = null;
 let localVersions = [];
 let localNextVersionId = 1;
 let localPatchUndoDepth = 0;
@@ -116,6 +123,21 @@ const PHOTO_COMPASS_8 = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 
 const PHOTO_NOISE_NAME_RE =
   /^(?:scene|root|rootnode|node|mesh|object|group|default|defaultmaterial|material|mat|primitive|unnamed|batch)[\s_#-]*\d*$/i;
+
+const MAX_DIRECT_MEDIA_FILES = 8;
+const MAX_DIRECT_MEDIA_TOTAL_BYTES = 20 * 1024 * 1024;
+const DIRECT_MEDIA_MAX_IMAGE_EDGE = 1600;
+const DIRECT_MEDIA_VISUAL_TURNS = 2;
+const DIRECT_MEDIA_REPAIR_TURNS = 1;
+const SAMPLE_ADU_PROMPT =
+  'Build the Pacific ADU from these 5 architectural sheets in meters (+Y up). Match overall footprint, 14° shed roof, door/window schedule (tags, sizes, sills, swings/pocket cavity), kitchen/bath fixtures, interior/exterior finishes, and curated bookmarks.';
+const DEFAULT_ARCH_PROMPT =
+  'Build an accurate 3D architectural model from these drawing sheet(s) in meters (+Y up). Match overall footprint, roof geometry, door/window schedule (sizes, sills, swings/pocket cavities), interior layout, fixtures, finishes, and curated bookmarks.';
+const DIRECT_MEDIA_SYSTEM_PROMPT =
+  'You create a complete standalone Three.js scene script for Three-Live matching the supplied reference image(s) or PDF sheet(s). ' +
+  'Reply with ONLY a single ```js code block (no prose before or after). ' +
+  'Use only pre-defined globals THREE, scene, and camera (plus domain kits THREE.Architecture, THREE.Interior, THREE.Furniture, THREE.Landscape, THREE.Mechanical, THREE.Industrial, THREE.Science, and THREE.ProceduralTexture when appropriate). ' +
+  'No imports, require, fetch, DOM, renderer, loaders, or timers. Use right-handed meters (+Y up). Give meshes clean semantic names.';
 
 const DIRECT_PROVIDER_DEFAULTS = {
   gemini: {
@@ -559,13 +581,22 @@ function ensureCameraOutsideRoomForAutoRotate() {
   }
 }
 
-function sceneAssetUrl(rel) {
+function studioAssetUrl(rel) {
   const base = document.baseURI || window.location.href;
   const u = new URL(base);
   if (!u.pathname.endsWith('/') && !/\.[^/]+$/.test(u.pathname)) {
     u.pathname += '/';
   }
-  return new URL('scenes/' + rel, u).href;
+  const clean = String(rel || '').replace(/^\/+/, '');
+  const resolved = new URL(clean, u);
+  if (resolved.origin !== u.origin) {
+    throw new Error('Asset URL must remain same-origin');
+  }
+  return resolved.href;
+}
+
+function sceneAssetUrl(rel) {
+  return studioAssetUrl('scenes/' + rel);
 }
 
 function isAllowedBridgeParam(raw) {
@@ -2487,6 +2518,7 @@ function openLocalScript(name, text, opts) {
   const demoId = o.demoId || '';
   const summary = o.summary || 'Initial script';
   const prevInline = String(read('inlineCode', ''));
+  cancelDirectMediaBuild(true);
   cancelSafetyReveal();
   lastViewerConfig = o.viewerConfig || null;
   resetViewState(false);
@@ -2595,6 +2627,7 @@ async function loadDemoManifest() {
 
 function openStandaloneGlb(uri, name, sizeLabel, opts) {
   const o = opts || {};
+  cancelDirectMediaBuild(true);
   if (!o.keepBlobUrls) revokeSceneBlobUrls();
   scriptCompileStartedAt = 0;
   localOverrideSession = true;
@@ -2774,6 +2807,7 @@ async function loadDemoById(id, updateHash) {
     showToast('Unknown demo "' + String(id || '') + '"');
     return false;
   }
+  cancelDirectMediaBuild(true);
   const gen = ++hashLoadGen;
   try {
     const res = await fetch(sceneAssetUrl(preset.file), {cache: 'no-store'});
@@ -3019,6 +3053,7 @@ async function uploadOrOpenEntries(entries, opts) {
     if (firstImg && mediaItems.length === 1) {
       const dataUrl = firstImg.file ? await readFileAsDataUrl(firstImg.file) : firstImg.uri;
       pendingImage = {name: firstImg.name, dataUrl};
+      pendingMediaJob = null;
       batch(() => {
         write('directPendingImage', firstImg.name);
         write('drawerOpen', true);
@@ -3495,7 +3530,639 @@ async function resolveCurrentSource() {
   return '';
 }
 
-async function runDirectEdit(prompt, selections, speedMode) {
+function appendEditLog(msg) {
+  if (!msg) return;
+  const logs = Array.isArray(read('editLogs', [])) ? read('editLogs', []).slice() : [];
+  logs.push(String(msg));
+  if (logs.length > 16) logs.splice(0, logs.length - 16);
+  write('editLogs', logs);
+}
+
+function extractJsBlock(raw) {
+  const s = String(raw || '').trim();
+  const match = s.match(/```(?:js|javascript|mjs)?\s*([\s\S]*?)```/i);
+  if (match) return match[1].trim();
+  // Handle truncated responses (e.g. MAX_TOKENS) with an unclosed opening fence.
+  const open = s.match(/^```(?:js|javascript|mjs)?\s*\r?\n([\s\S]*)$/i);
+  return open ? open[1].trim() : s;
+}
+
+function resolveAnthropicMaxTokens(model) {
+  const m = String(model || '').toLowerCase();
+  if (/^claude-3-(?:opus|sonnet|haiku)(?:[-@]|$)/.test(m)) return 4096;
+  if (/^claude-3[.-]5/.test(m)) return 8192;
+  return 12000;
+}
+
+function isAbortError(err) {
+  return Boolean(err && (err.name === 'AbortError' || /abort/i.test(String(err.message || ''))));
+}
+
+function cancelDirectMediaBuild(resetEditing = true) {
+  const hadActive = Boolean(directMediaAbort || pendingMediaJob);
+  directMediaJobGen += 1;
+  if (directMediaAbort) {
+    try { directMediaAbort.abort(); } catch { /* ignore */ }
+    directMediaAbort = null;
+  }
+  pendingMediaJob = null;
+  if (resetEditing && (hadActive || read('isEditing', false))) {
+    pendingImage = null;
+    batch(() => {
+      write('directPendingImage', '');
+      write('isEditing', false);
+      write('isLoadingModel', false);
+    });
+  }
+}
+
+function stripYamlFrontmatter(raw) {
+  return String(raw || '').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n*/, '').trim();
+}
+
+function guessMediaMime(name, fallback) {
+  const low = String(name || '').toLowerCase();
+  if (low.endsWith('.pdf')) return 'application/pdf';
+  if (low.endsWith('.jpg') || low.endsWith('.jpeg')) return 'image/jpeg';
+  if (low.endsWith('.webp')) return 'image/webp';
+  if (low.endsWith('.gif')) return 'image/gif';
+  if (low.endsWith('.png')) return 'image/png';
+  return fallback || 'image/png';
+}
+
+function dataUrlToBase64(dataUrl) {
+  const s = String(dataUrl || '');
+  const comma = s.indexOf(',');
+  return comma >= 0 ? s.slice(comma + 1) : s;
+}
+
+async function entryToBlob(entry) {
+  if (entry && entry.file) return entry.file;
+  const uri = String((entry && entry.uri) || '').trim();
+  if (!uri) throw new Error('Missing file payload for ' + String((entry && entry.name) || 'file'));
+  if (/^data:/i.test(uri)) {
+    const m = uri.match(/^data:([^;,]+)(?:;[^;,]+)*;base64,([\s\S]+)$/i);
+    if (!m) throw new Error('Unsupported data URI for ' + String(entry.name || 'file'));
+    return base64ToBlob(m[2], m[1].trim());
+  }
+  const isBlob = /^blob:/i.test(uri);
+  if (!isBlob) {
+    let parsed;
+    let baseOrigin = '';
+    try {
+      const base = document.baseURI || window.location.href;
+      parsed = new URL(uri, base);
+      baseOrigin = new URL(base).origin;
+    } catch {
+      throw new Error('Invalid file URL for ' + String(entry.name || 'file'));
+    }
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.origin !== baseOrigin) {
+      throw new Error('File URL must be same-origin or blob: for ' + String(entry.name || 'file'));
+    }
+  }
+  const res = await fetch(uri, isBlob ? {cache: 'no-store'} : {cache: 'no-store', credentials: 'omit'});
+  if (!res.ok) throw new Error('Failed to load ' + String(entry.name || 'file') + ' (HTTP ' + res.status + ')');
+  return await res.blob();
+}
+
+async function prepareDirectMediaPart(entry, remainingBytes) {
+  const name = String((entry && entry.name) || 'file');
+  const blob = await entryToBlob(entry);
+  const rawBytes = Number(blob && blob.size) || 0;
+  if (rawBytes <= 0) throw new Error('File ' + name + ' is empty.');
+  if (typeof remainingBytes === 'number' && rawBytes > remainingBytes) {
+    throw new Error('Direct API attachments exceed the 20 MB limit.');
+  }
+  const mime = guessMediaMime(name, blob && blob.type);
+  if (mime === 'application/pdf') {
+    const dataUrl = await readFileAsDataUrl(blob);
+    return {name, mimeType: 'application/pdf', base64: dataUrlToBase64(dataUrl), rawBytes};
+  }
+  try {
+    const img = await loadBlobAsImage(blob);
+    const w = img.naturalWidth || img.width || 1;
+    const h = img.naturalHeight || img.height || 1;
+    if (
+      Math.max(w, h) <= DIRECT_MEDIA_MAX_IMAGE_EDGE &&
+      (mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/webp')
+    ) {
+      const dataUrl = await readFileAsDataUrl(blob);
+      return {name, mimeType: mime, base64: dataUrlToBase64(dataUrl), rawBytes};
+    }
+    const scale = Math.min(1, DIRECT_MEDIA_MAX_IMAGE_EDGE / Math.max(w, h));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const outMime = mime === 'image/jpeg' ? 'image/jpeg' : 'image/png';
+      const dataUrl = outMime === 'image/jpeg' ? canvas.toDataURL('image/jpeg', 0.88) : canvas.toDataURL('image/png');
+      return {name, mimeType: outMime, base64: dataUrlToBase64(dataUrl), rawBytes};
+    }
+  } catch {
+    if (mime === 'image/gif') {
+      throw new Error('Could not convert ' + name + ' (GIF) to PNG. Please export as PNG or JPEG.');
+    }
+    // Fall back to raw blob if canvas/Image decoding is unavailable (e.g. test stub).
+  }
+  if (mime === 'image/gif') {
+    throw new Error('Could not convert ' + name + ' (GIF) to PNG. Please export as PNG or JPEG.');
+  }
+  const dataUrl = await readFileAsDataUrl(blob);
+  return {name, mimeType: mime, base64: dataUrlToBase64(dataUrl), rawBytes};
+}
+
+async function loadArchSkillGuidance() {
+  if (typeof cachedArchSkillText === 'string') return cachedArchSkillText;
+  try {
+    const res = await fetch(studioAssetUrl('skills/three-live-architecture.md'), {cache: 'no-store'});
+    if (!res.ok) return '';
+    const text = stripYamlFrontmatter(await res.text());
+    cachedArchSkillText = text.length > 16000 ? text.slice(0, 16000) : text;
+    return cachedArchSkillText;
+  } catch {
+    return '';
+  }
+}
+
+async function callDirectMultimodalLlm(cfg, systemPrompt, turns, signal) {
+  const provider = cfg.provider;
+  const apiKey = cfg.apiKey;
+  if (provider === 'gemini') {
+    if (!apiKey) throw new Error('Gemini API key required');
+    const model = String(cfg.model || DIRECT_PROVIDER_DEFAULTS.gemini.model).trim();
+    const url = resolveGeminiModelEndpoint(cfg, model, true);
+    if (!isAllowedDirectEndpoint(url)) throw new Error('Endpoint must be https:// or http://localhost');
+    const contents = (turns || []).map((t) => {
+      const parts = [];
+      for (const p of t.parts || []) {
+        parts.push({inlineData: {mimeType: p.mimeType, data: p.base64}});
+      }
+      if (t.text) parts.push({text: t.text});
+      return {role: t.role === 'assistant' ? 'model' : 'user', parts};
+    });
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'x-goog-api-key': apiKey},
+      signal,
+      body: JSON.stringify({
+        systemInstruction: {parts: [{text: systemPrompt}]},
+        contents,
+        generationConfig: {temperature: 0.2},
+      }),
+    });
+    const raw = await res.text();
+    let json = null;
+    try { json = JSON.parse(raw); } catch { /* handled below */ }
+    if (!res.ok) {
+      const msg = (json && json.error && json.error.message) || raw.slice(0, 240) || 'HTTP ' + res.status;
+      throw new Error('Gemini HTTP ' + res.status + ': ' + msg);
+    }
+    const blockReason = json && json.promptFeedback && json.promptFeedback.blockReason;
+    if (blockReason && blockReason !== 'BLOCK_REASON_UNSPECIFIED') {
+      throw new Error('Gemini blocked the request (' + blockReason + ').');
+    }
+    const cands = Array.isArray(json && json.candidates) ? json.candidates : [];
+    const first = cands[0];
+    const finishReason = first && first.finishReason;
+    if (finishReason && ['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII'].includes(finishReason)) {
+      throw new Error('Gemini stopped generating (' + finishReason + ').');
+    }
+    const out = [];
+    for (const part of (first && first.content && first.content.parts) || []) {
+      if (part && !part.thought && typeof part.text === 'string') out.push(part.text);
+    }
+    const text = out.join('');
+    if (!text.trim() && finishReason === 'MAX_TOKENS') {
+      throw new Error('Gemini hit the output token limit before producing code.');
+    }
+    return text;
+  }
+  if (!isAllowedDirectEndpoint(cfg.endpoint)) {
+    throw new Error('Direct API endpoint must use https:// (or http:// on localhost).');
+  }
+  if (provider === 'anthropic') {
+    const headers = {
+      'Content-Type': 'application/json',
+      'anthropic-version': '2023-06-01',
+      'anthropic-dangerous-direct-browser-access': 'true',
+    };
+    if (apiKey) headers['x-api-key'] = apiKey;
+    const messages = (turns || []).map((t) => {
+      const blocks = [];
+      for (const p of t.parts || []) {
+        if (p.mimeType === 'application/pdf') {
+          blocks.push({type: 'document', source: {type: 'base64', media_type: 'application/pdf', data: p.base64}});
+        } else {
+          blocks.push({type: 'image', source: {type: 'base64', media_type: p.mimeType, data: p.base64}});
+        }
+      }
+      if (t.text) blocks.push({type: 'text', text: t.text});
+      return {role: t.role === 'assistant' ? 'assistant' : 'user', content: blocks};
+    });
+    const resolvedModel = cfg.model || DIRECT_PROVIDER_DEFAULTS.anthropic.model;
+    const res = await fetch(cfg.endpoint, {
+      method: 'POST',
+      headers,
+      signal,
+      body: JSON.stringify({
+        model: resolvedModel,
+        max_tokens: resolveAnthropicMaxTokens(resolvedModel),
+        system: systemPrompt,
+        messages,
+      }),
+    });
+    const raw = await res.text();
+    let json = null;
+    try { json = JSON.parse(raw); } catch { /* handled below */ }
+    if (!res.ok) {
+      const msg = (json && json.error && json.error.message) || raw.slice(0, 240) || 'HTTP ' + res.status;
+      throw new Error('Anthropic HTTP ' + res.status + ': ' + msg);
+    }
+    return (Array.isArray(json && json.content) ? json.content : [])
+      .filter((b) => b && b.type === 'text')
+      .map((b) => b.text)
+      .join('');
+  }
+  const headers = {'Content-Type': 'application/json'};
+  if (apiKey) headers.Authorization = 'Bearer ' + apiKey;
+  const messages = [{role: 'system', content: systemPrompt}];
+  for (const t of turns || []) {
+    const parts = t.parts || [];
+    if (parts.some((p) => p.mimeType === 'application/pdf')) {
+      throw new Error('PDF input via Direct API on Web requires Gemini or Anthropic. Export sheets as PNG/JPG or connect a local Bridge.');
+    }
+    if (parts.length === 0) {
+      messages.push({role: t.role === 'assistant' ? 'assistant' : 'user', content: t.text || ''});
+    } else {
+      const content = [];
+      if (t.text) content.push({type: 'text', text: t.text});
+      for (const p of parts) {
+        content.push({type: 'image_url', image_url: {url: 'data:' + p.mimeType + ';base64,' + p.base64}});
+      }
+      messages.push({role: t.role === 'assistant' ? 'assistant' : 'user', content});
+    }
+  }
+  const body = {messages, temperature: 0.2, stream: false};
+  if (cfg.model) body.model = cfg.model;
+  const res = await fetch(cfg.endpoint, {method: 'POST', headers, signal, body: JSON.stringify(body)});
+  const raw = await res.text();
+  let json = null;
+  try { json = JSON.parse(raw); } catch { /* handled below */ }
+  if (!res.ok) {
+    const msg = (json && json.error && json.error.message) || raw.slice(0, 240) || 'HTTP ' + res.status;
+    throw new Error('LLM HTTP ' + res.status + ': ' + msg);
+  }
+  return String(
+    (json && json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content) || '',
+  );
+}
+
+async function captureViewportBase64Png(tl, maxEdge) {
+  if (!tl) return '';
+  const limit = maxEdge || 768;
+  try {
+    if (typeof requestAnimationFrame === 'function' && !(typeof document !== 'undefined' && document.hidden)) {
+      await Promise.race([
+        new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))),
+        new Promise((r) => setTimeout(r, 250)),
+      ]);
+    }
+  } catch {
+    // Ignore timer failure.
+  }
+  if (typeof tl.toBlob === 'function') {
+    try {
+      const blob = await tl.toBlob({mimeType: 'image/png', scale: 1});
+      if (blob && blob.size > 0) {
+        return await blobToMaxEdgeBase64(blob, limit);
+      }
+    } catch {
+      // Fall through to toDataURL.
+    }
+  }
+  if (typeof tl.toDataURL === 'function') {
+    try {
+      const du = tl.toDataURL('image/png');
+      if (typeof du === 'string' && /^data:image\//i.test(du)) {
+        const b64 = dataUrlToBase64(du);
+        try {
+          return await blobToMaxEdgeBase64(base64ToBlob(b64, 'image/png'), limit);
+        } catch {
+          return b64;
+        }
+      }
+    } catch {
+      // Visual refinement is best-effort if the viewer cannot read back pixels.
+    }
+  }
+  return '';
+}
+
+async function prepareViewportForDirectMedia(tl, label, scriptNameOverride) {
+  cancelSafetyReveal();
+  localOverrideSession = true;
+  lastViewerConfig = null;
+  loadedDemoId = '';
+  loadedDemoSource = '';
+  queuedReplayPatches = [];
+  activeBridgePendingPatches = [];
+  sceneBookmarkNames = [];
+  savedBookmarks = [];
+  lastCameraTarget = '';
+  sceneDefaultTarget = '';
+  lastWalkPitchDeg = NaN;
+  resetViewState(false);
+  applyViewerAttrs(null, null, false);
+  clearCameraAttrs();
+  clearSelection();
+  if (tl && typeof tl.removeAttribute === 'function') {
+    for (const attr of ['src', 'scenesrc', 'code']) {
+      if (typeof tl.hasAttribute !== 'function' || tl.hasAttribute(attr)) {
+        tl.removeAttribute(attr);
+      }
+    }
+  }
+  const stem = String(label || 'scene').replace(/\.[^.]+$/, '') || 'scene';
+  const scriptName = scriptNameOverride || stem + '.js';
+  batch(() => {
+    write('modelUrl', '');
+    write('inlineCode', '');
+    write('title', stem);
+    write('subtitle', '');
+    write('activeDemoId', '');
+    write('entryFile', scriptName);
+    write('modelFile', '');
+    write('modelBytesLabel', '');
+    write('compileMsLabel', '');
+    write('files', []);
+    write('refFiles', []);
+    write('sourceFiles', []);
+    write('exportsList', []);
+    write('extraExportsList', []);
+    write('primaryGlbExportUrl', '');
+    write('primaryGlbSizeLabel', '');
+    write('explicitLayersFromBridge', false);
+    applyLayerState([], [], '', '');
+    write('hasChecks', false);
+    write('checksSummary', '');
+    write('checksItems', []);
+    write('hasBookmarks', false);
+    write('bookmarkNames', []);
+    write('savedBookmarkCount', 0);
+    write('defaultCameraOrbit', '');
+    write('defaultCameraTarget', '');
+    write('defaultFieldOfView', '');
+    write('pinnedCameraOrbit', '');
+    write('pinnedCameraTarget', '');
+    write('fieldOfView', '');
+    write('minCameraOrbit', '');
+    write('maxCameraOrbit', '');
+    write('navigation', 'orbit');
+    write('activeBookmark', '');
+    write('viewerBookmarkName', '');
+    write('cameraLensShift', 0);
+    write('hiddenMeshList', []);
+    write('hiddenMeshesStr', '');
+    write('canShareLink', true);
+    write('hasModel', true);
+  });
+  // Flush Aether's MutationObserver before executeScript/compileFromImage so
+  // `scenesrc=""` / `code=""` cannot clear the freshly compiled scene afterward.
+  await Promise.resolve();
+}
+
+function finalizeDirectMediaScene(code, label, summary) {
+  revokeSceneBlobUrls();
+  activeDirectSource = code;
+  resetLocalVersions('code', code, summary || 'From ' + label);
+  updateStudioUrl({clearScene: true});
+  batch(() => {
+    write('directPendingImage', '');
+    write('isEditing', false);
+    write('isLoadingModel', false);
+    write('promptText', '');
+  });
+}
+
+async function runDirectMediaBuild(cfg, tl, job, prompt) {
+  const myGen = ++directMediaJobGen;
+  const ac = typeof AbortController === 'function' ? new AbortController() : null;
+  directMediaAbort = ac;
+  const signal = ac ? ac.signal : undefined;
+  try {
+  const items = Array.isArray(job && job.items) ? job.items : [];
+  const workflow = job && job.workflow === 'architecture' ? 'architecture' : 'general';
+  if (items.length === 0) throw new Error('No reference files selected');
+  if (items.length > MAX_DIRECT_MEDIA_FILES) {
+    throw new Error('Direct API supports up to ' + MAX_DIRECT_MEDIA_FILES + ' files at once.');
+  }
+  setEditStep('Preparing ' + items.length + ' reference file' + (items.length === 1 ? '' : 's') + '...', 'running');
+  const mediaParts = [];
+  let totalBytes = 0;
+  for (const it of items) {
+    const part = await prepareDirectMediaPart(it, MAX_DIRECT_MEDIA_TOTAL_BYTES - totalBytes);
+    totalBytes += part.rawBytes;
+    mediaParts.push(part);
+  }
+  if (myGen !== directMediaJobGen) return;
+
+  let systemPrompt = DIRECT_MEDIA_SYSTEM_PROMPT;
+  if (workflow === 'architecture') {
+    const skillText = await loadArchSkillGuidance();
+    if (myGen !== directMediaJobGen) return;
+    if (skillText) {
+      systemPrompt +=
+        '\n\nFollow this architectural modeling specification. Note: `CDHelpers` is not preloaded in the Direct browser sandbox, so use native `THREE.Architecture` / `THREE.Interior` / `THREE.Furniture` / `THREE.Landscape` APIs directly and keep dimension-chain checks inline.\n\n' +
+        skillText;
+      appendEditLog('Loaded three-live-architecture guide (' + skillText.length + ' chars)');
+    }
+  }
+
+  const fileList = items.map((e, i) => (i + 1) + '. ' + e.name).join('\n');
+  const initialUserText =
+    'Reference file(s):\n' +
+    fileList +
+    '\n\n' +
+    (prompt || (workflow === 'architecture' ? DEFAULT_ARCH_PROMPT : 'Build a detailed 3D scene matching these reference file(s).'));
+
+  const label =
+    job && job.isSampleAdu
+      ? 'pacific_adu'
+      : items.length === 1
+        ? items[0].name
+        : items.length + '_references';
+  const summary =
+    (workflow === 'architecture' ? 'Architecture draft from ' : 'From ') +
+    (items.length === 1 ? items[0].name : items.length + ' files');
+  const scriptName = label.replace(/\.[^.]+$/, '') + '.js';
+
+  const prevSnap = captureSceneSnapshot();
+  setEditStep(
+    'Generating ' + (workflow === 'architecture' ? 'architecture ' : '') + '3D scene via ' + cfg.label + '...',
+    'running',
+  );
+  const turns = [{role: 'user', text: initialUserText, parts: mediaParts}];
+  let reply;
+  try {
+    reply = await callDirectMultimodalLlm(cfg, systemPrompt, turns, signal);
+  } catch (err) {
+    if (myGen !== directMediaJobGen || isAbortError(err)) return;
+    throw err;
+  }
+  if (myGen !== directMediaJobGen) return;
+  let code = extractJsBlock(reply);
+  if (!code) throw new Error('Model returned an empty script');
+
+  await prepareViewportForDirectMedia(tl, label, scriptName);
+  if (myGen !== directMediaJobGen) return;
+  if (typeof tl.setAttribute === 'function') tl.setAttribute('allow-client-scripts', '');
+  const tryCompile = async (src) => {
+    if (typeof tl.executeScript !== 'function') throw new Error('Viewer executeScript unavailable');
+    suppressDirectMediaCompileToast = true;
+    try {
+      await tl.executeScript(src);
+    } finally {
+      suppressDirectMediaCompileToast = false;
+    }
+  };
+
+  let compileErr = null;
+  for (let attempt = 0; attempt <= DIRECT_MEDIA_REPAIR_TURNS; attempt++) {
+    setEditStep(attempt === 0 ? 'Compiling draft...' : 'Repairing compile error...', 'running');
+    try {
+      await tryCompile(code);
+      compileErr = null;
+      break;
+    } catch (err) {
+      compileErr = err && err.message ? err.message : String(err);
+      appendEditLog('Compile error: ' + compileErr);
+      if (attempt >= DIRECT_MEDIA_REPAIR_TURNS) break;
+      turns.push(
+        {role: 'assistant', text: reply, parts: []},
+        {
+          role: 'user',
+          text:
+            'The script failed to compile with:\n' +
+            compileErr +
+            '\nFix the error and reply with ONLY the complete corrected ```js code block.',
+          parts: [],
+        },
+      );
+      try {
+        reply = await callDirectMultimodalLlm(cfg, systemPrompt, turns, signal);
+      } catch (rErr) {
+        if (myGen !== directMediaJobGen || isAbortError(rErr)) return;
+        throw rErr;
+      }
+      if (myGen !== directMediaJobGen) return;
+      const repaired = extractJsBlock(reply);
+      if (!repaired || repaired.trim() === code.trim()) break;
+      code = repaired;
+    }
+  }
+  if (myGen !== directMediaJobGen) return;
+  if (compileErr) {
+    restoreSceneSnapshot(prevSnap);
+    throw new Error('Generated script failed to compile: ' + compileErr);
+  }
+
+  let bestCode = code;
+  let visualUsed = 0;
+  for (let v = 1; v <= DIRECT_MEDIA_VISUAL_TURNS; v++) {
+    setEditStep('Visual check ' + v + '/' + DIRECT_MEDIA_VISUAL_TURNS + '...', 'running');
+    const shotB64 = await captureViewportBase64Png(tl, 768);
+    if (myGen !== directMediaJobGen) return;
+    if (!shotB64) break;
+    const critiqueText =
+      'Visual refinement pass ' +
+      v +
+      ' of ' +
+      DIRECT_MEDIA_VISUAL_TURNS +
+      '. The last attached image is the current rendered 3D viewport for the script below. Compare it carefully against the original reference file(s) for silhouette, proportions, roof/openings, layout, materials, and camera framing.\n' +
+      'If it already matches well with no meaningful fixes needed, reply with ONLY: NO_CHANGES\n' +
+      'Otherwise, reply with ONLY the complete updated ```js code block.\n\nCurrent script:\n```js\n' +
+      bestCode +
+      '\n```';
+    setEditStep('Refining scene (' + v + '/' + DIRECT_MEDIA_VISUAL_TURNS + ')...', 'running');
+    let vReply = '';
+    try {
+      vReply = await callDirectMultimodalLlm(
+        cfg,
+        systemPrompt,
+        [{role: 'user', text: critiqueText, parts: mediaParts.concat([{name: 'viewport.png', mimeType: 'image/png', base64: shotB64}])}],
+        signal,
+      );
+    } catch (err) {
+      if (myGen !== directMediaJobGen || isAbortError(err)) return;
+      appendEditLog('Visual pass ' + v + ' skipped: ' + ((err && err.message) || String(err)));
+      break;
+    }
+    if (myGen !== directMediaJobGen) return;
+    if (/^\s*NO_CHANGES\.?\s*$/i.test(vReply)) {
+      appendEditLog('Visual pass ' + v + ': no changes needed');
+      break;
+    }
+    let cand = extractJsBlock(vReply);
+    if (!cand || cand.trim() === bestCode.trim()) break;
+    let candErr = null;
+    try {
+      await tryCompile(cand);
+    } catch (err) {
+      candErr = err && err.message ? err.message : String(err);
+      appendEditLog('Visual pass ' + v + ' compile error: ' + candErr);
+      try {
+        const rep = await callDirectMultimodalLlm(
+          cfg,
+          systemPrompt,
+          [
+            {role: 'user', text: critiqueText, parts: mediaParts.concat([{name: 'viewport.png', mimeType: 'image/png', base64: shotB64}])},
+            {role: 'assistant', text: vReply, parts: []},
+            {
+              role: 'user',
+              text: 'That updated script failed to compile with:\n' + candErr + '\nFix it and reply with ONLY the complete ```js code block.',
+              parts: [],
+            },
+          ],
+          signal,
+        );
+        if (myGen !== directMediaJobGen) return;
+        const fixed = extractJsBlock(rep);
+        if (fixed && fixed.trim() !== bestCode.trim()) {
+          await tryCompile(fixed);
+          cand = fixed;
+          candErr = null;
+        }
+      } catch (repErr) {
+        if (myGen !== directMediaJobGen || isAbortError(repErr)) return;
+        candErr = (repErr && repErr.message) || String(repErr);
+      }
+    }
+    if (candErr) {
+      try { await tryCompile(bestCode); } catch { /* keep viewer alive */ }
+      break;
+    }
+    bestCode = cand;
+    visualUsed = v;
+  }
+  if (myGen !== directMediaJobGen) return;
+
+  finalizeDirectMediaScene(bestCode, label, summary);
+  setEditStep(
+    'Generated' + (visualUsed > 0 ? ' (' + visualUsed + ' visual pass' + (visualUsed === 1 ? '' : 'es') + ')' : ''),
+    'done',
+  );
+  showToast('Generated 3D scene from ' + (items.length === 1 ? items[0].name : items.length + ' reference files'));
+  } catch (err) {
+    if (myGen !== directMediaJobGen || isAbortError(err)) return;
+    throw err;
+  } finally {
+    if (directMediaAbort === ac) directMediaAbort = null;
+  }
+}
+
+async function runDirectEdit(prompt, selections, speedMode, directMediaJobOverride) {
   const cfg = getDirectConfig();
   if (!isDirectConfigured(cfg)) {
     write('backendModalOpen', true);
@@ -3504,10 +4171,12 @@ async function runDirectEdit(prompt, selections, speedMode) {
   }
   const tl = document.querySelector('three-live');
   const bundle = window.ThreeLiveBundle;
-  if (!tl || !bundle) {
+  const activeJob = directMediaJobOverride || pendingMediaJob;
+  if (!tl || (!activeJob && !bundle)) {
     showToast('3D viewer is still initializing.');
     return;
   }
+  cancelDirectMediaBuild(false);
 
   batch(() => {
     write('isEditing', true);
@@ -3524,74 +4193,69 @@ async function runDirectEdit(prompt, selections, speedMode) {
         );
       }
     },
-    onStatus: (msg) => {
-      if (msg) {
-        const logs = Array.isArray(read('editLogs', [])) ? read('editLogs', []).slice() : [];
-        logs.push(String(msg));
-        if (logs.length > 10) logs.splice(0, logs.length - 10);
-        write('editLogs', logs);
-      }
-    },
+    onStatus: (msg) => appendEditLog(msg),
   });
 
   try {
-    if (pendingImage && typeof bundle.compileFromImage === 'function') {
-      setEditStep('Generating 3D scene from ' + pendingImage.name + '...', 'running');
+    if (activeJob) {
+      await runDirectMediaBuild(cfg, tl, activeJob, prompt);
+      return;
+    }
+    if (pendingImage) {
+      const imgName = pendingImage.name;
+      const imgDataUrl = pendingImage.dataUrl;
+      pendingImage = null;
+      if (!bundle || typeof bundle.compileFromImage !== 'function' || !/\.(png|jpe?g|webp)$/i.test(imgName)) {
+        const blob = await entryToBlob({name: imgName, uri: imgDataUrl});
+        await runDirectMediaBuild(cfg, tl, {items: [{name: imgName, file: blob, isPdf: false}], workflow: 'general'}, prompt);
+        return;
+      }
+      const prevSnap = captureSceneSnapshot();
+      const myGen = ++directMediaJobGen;
+      setEditStep('Generating 3D scene from ' + imgName + '...', 'running');
+      await prepareViewportForDirectMedia(tl, imgName);
+      if (myGen !== directMediaJobGen) return;
       if (typeof tl.setAttribute === 'function') tl.setAttribute('allow-client-scripts', '');
-      const result = await bundle.compileFromImage(tl, pendingImage.dataUrl, {
-        provider,
-        prompt,
-      });
+      const onImgProgress = (ev) => {
+        const d = (ev && ev.detail) || {};
+        const total = Number(d.totalVisualTurns) || DIRECT_MEDIA_VISUAL_TURNS;
+        if (d.phase === 'compile') {
+          setEditStep('Compiled draft — refining visually (1/' + total + ')...', 'running');
+          appendEditLog('Initial compile complete; starting ' + total + ' visual refinement pass(es)');
+        } else if (d.phase === 'visual') {
+          const turn = Number(d.turn) || 1;
+          setEditStep(
+            'Visual refinement ' + turn + '/' + total + '...',
+            turn < total ? 'running' : 'done',
+          );
+          appendEditLog('Completed visual refinement pass ' + turn + '/' + total);
+        }
+      };
+      if (typeof tl.addEventListener === 'function') {
+        tl.addEventListener('three-live-image-progress', onImgProgress);
+      }
+      let result;
+      try {
+        result = await bundle.compileFromImage(tl, imgDataUrl, {
+          provider,
+          prompt,
+          visualTurns: DIRECT_MEDIA_VISUAL_TURNS,
+        });
+      } catch (err) {
+        if (myGen !== directMediaJobGen) return;
+        restoreSceneSnapshot(prevSnap);
+        throw err;
+      } finally {
+        if (typeof tl.removeEventListener === 'function') {
+          tl.removeEventListener('three-live-image-progress', onImgProgress);
+        }
+      }
+      if (myGen !== directMediaJobGen) return;
       if (!result || !result.applied) {
+        restoreSceneSnapshot(prevSnap);
         throw new Error((result && result.error) || 'Image-to-3D generation failed');
       }
-      const imgName = pendingImage.name;
-      pendingImage = null;
-      localOverrideSession = true;
-      revokeSceneBlobUrls();
-      if (typeof tl.removeAttribute === 'function' && tl.hasAttribute && tl.hasAttribute('src')) {
-        tl.removeAttribute('src');
-      }
-      activeDirectSource = result.code;
-      loadedDemoId = '';
-      loadedDemoSource = '';
-      queuedReplayPatches = [];
-      activeBridgePendingPatches = [];
-      sceneBookmarkNames = [];
-      savedBookmarks = [];
-      resetLocalVersions('code', result.code, 'From ' + imgName);
-      const scriptName = imgName.replace(/\.[^.]+$/, '') + '.js';
-      batch(() => {
-        write('directPendingImage', '');
-        write('modelUrl', '');
-        write('inlineCode', '');
-        write('title', imgName.replace(/\.[^.]+$/, ''));
-        write('subtitle', '');
-        write('activeDemoId', '');
-        write('entryFile', scriptName);
-        write('modelFile', '');
-        write('modelBytesLabel', '');
-        write('compileMsLabel', '');
-        write('files', []);
-        write('refFiles', []);
-        write('sourceFiles', []);
-        write('exportsList', []);
-        write('extraExportsList', []);
-        write('primaryGlbExportUrl', '');
-        write('primaryGlbSizeLabel', '');
-        write('explicitLayersFromBridge', false);
-        applyLayerState([], [], '', '');
-        write('hasChecks', false);
-        write('checksSummary', '');
-        write('checksItems', []);
-        write('hasBookmarks', false);
-        write('bookmarkNames', []);
-        write('savedBookmarkCount', 0);
-        write('canShareLink', true);
-        write('hasModel', true);
-        write('isEditing', false);
-        write('promptText', '');
-      });
+      finalizeDirectMediaScene(result.code, imgName, 'From ' + imgName);
       setEditStep('Generated from image', 'done');
       showToast('Generated 3D scene from ' + imgName);
       return;
@@ -3788,6 +4452,7 @@ async function runDirectEdit(prompt, selections, speedMode) {
   } catch (err) {
     setEditStep('Failed', 'error');
     batch(() => {
+      if (!pendingImage && !pendingMediaJob) write('directPendingImage', '');
       write('isEditing', false);
       write('editError', err && err.message ? err.message : String(err));
     });
@@ -3865,7 +4530,7 @@ export default {
         dragDepth = 0;
         write('isDraggingFile', false);
         const list = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
-        if (list.length > 0) {
+        if (list.length > 0 && !read('createMediaBusy', false)) {
           const mapped = list.map((file) => ({name: file.name, file}));
           const onlyMedia = mapped.every((it) => /\.(png|jpe?g|webp|gif|pdf)$/i.test(it.name));
           if (read('createModalOpen', false)) {
@@ -4458,6 +5123,7 @@ export default {
   'studio.clearPendingImage': {
     run: () => {
       pendingImage = null;
+      pendingMediaJob = null;
       write('directPendingImage', '');
     },
   },
@@ -4540,6 +5206,7 @@ export default {
 
   'studio.restoreVersion': {
     run: async ({args}) => {
+      cancelDirectMediaBuild(true);
       const versionId = String((args && args.versionId) || '');
       write('historyOpen', false);
       if (!versionId) return;
@@ -5899,6 +6566,9 @@ export default {
 
   'studio.closeProject': {
     run: () => {
+      cancelDirectMediaBuild(true);
+      pendingImage = null;
+      write('directPendingImage', '');
       cancelSafetyReveal();
       lastViewerConfig = null;
       queuedReplayPatches = [];
@@ -6379,6 +7049,8 @@ export default {
     run: ({args}) => {
       const intent = String((args && args.intent) || (read('hasModel', false) ? 'replace' : 'create'));
       const tab = String((args && args.tab) || 'open');
+      sampleAduReqGen += 1;
+      revokeCreateMediaBlobUrls();
       createOpenEntries = [];
       createMediaEntries = [];
       batch(() => {
@@ -6392,6 +7064,8 @@ export default {
         write('createPasteBusy', false);
         write('createMediaFiles', []);
         write('createMediaPrompt', '');
+        write('createMediaWorkflow', 'general');
+        write('createMediaSampleBusy', false);
         write('createMediaBusy', false);
         write('historyOpen', false);
         write('layersOpen', false);
@@ -6456,8 +7130,18 @@ export default {
 
   'studio.removeCreateFile': {
     run: ({args}) => {
+      if (read('createMediaBusy', false)) return;
       const kind = String((args && args.kind) || 'open');
+      const clearAll = args && (args.all === true || args.all === 'true');
       const id = String((args && args.id) || '');
+      if (kind === 'media' && clearAll) {
+        sampleAduReqGen += 1;
+        write('createMediaSampleBusy', false);
+        revokeCreateMediaBlobUrls();
+        createMediaEntries = [];
+        syncCreateMediaUi();
+        return;
+      }
       if (!id) return;
       if (kind === 'media') {
         const removed = createMediaEntries.find((e) => e.id === id);
@@ -6494,6 +7178,7 @@ export default {
         return;
       }
       const entryItem = entries.find((e) => e.isEntry);
+      cancelDirectMediaBuild(true);
       write('createError', '');
       try {
         const ok = await uploadOrOpenEntries(entries, {
@@ -6527,6 +7212,7 @@ export default {
         return;
       }
       const gen = ++hashLoadGen;
+      cancelDirectMediaBuild(true);
       batch(() => {
         write('createUrl', raw);
         write('createUrlBusy', true);
@@ -6627,6 +7313,7 @@ export default {
         return;
       }
       hashLoadGen += 1;
+      cancelDirectMediaBuild(true);
       const rawName = String((args && args.filename) || read('createPasteFilename', 'scene.js')).trim() || 'scene.js';
       const filename = /\.m?js$/i.test(rawName) ? rawName : rawName + '.js';
       batch(() => {
@@ -6677,6 +7364,65 @@ export default {
     },
   },
 
+  'studio.setCreateMediaWorkflow': {
+    run: ({args}) => {
+      if (read('createMediaBusy', false)) return;
+      const raw = String((args && args.workflow) || 'general').trim().toLowerCase();
+      write('createMediaWorkflow', raw === 'architecture' ? 'architecture' : 'general');
+      syncCreateMediaCapability();
+    },
+  },
+
+  'studio.loadSampleAduDrawings': {
+    run: async () => {
+      const reqGen = ++sampleAduReqGen;
+      batch(() => {
+        write('createMediaSampleBusy', true);
+        write('createError', '');
+      });
+      try {
+        const res = await fetch(studioAssetUrl('samples/pacific-adu/manifest.json'), {cache: 'no-store'});
+        if (!res.ok) throw new Error('Sample ADU drawings are not bundled in this build.');
+        const manifest = await res.json();
+        const sheets = Array.isArray(manifest && manifest.sheets) ? manifest.sheets : [];
+        if (sheets.length === 0) throw new Error('Sample ADU manifest contains no sheets.');
+        const loaded = [];
+        for (const sh of sheets) {
+          const fname = String((sh && sh.file) || '').trim();
+          if (!fname || fname === '.' || /[\\/]/.test(fname) || fname.includes('..')) continue;
+          const url = studioAssetUrl('samples/pacific-adu/' + encodeURIComponent(fname));
+          const imgRes = await fetch(url, {cache: 'no-store'});
+          if (!imgRes.ok) throw new Error('Failed to load sample sheet ' + fname);
+          const blob = await imgRes.blob();
+          const mime = String((sh && sh.mimeType) || 'image/png');
+          const fileObj =
+            typeof File === 'function' ? new File([blob], fname, {type: mime}) : blob;
+          loaded.push({name: fname, file: fileObj, uri: url, size: Number(blob.size) || 0, isSampleAdu: true});
+        }
+        if (loaded.length === 0) throw new Error('Sample ADU manifest contains no valid sheets.');
+        if (reqGen !== sampleAduReqGen) return;
+        revokeCreateMediaBlobUrls();
+        createMediaEntries = [];
+        queueCreateMediaEntries(loaded);
+        batch(() => {
+          write('createMediaWorkflow', 'architecture');
+          if (!String(read('createMediaPrompt', '')).trim()) {
+            write('createMediaPrompt', SAMPLE_ADU_PROMPT);
+          }
+          write('createMediaSampleBusy', false);
+        });
+        syncCreateMediaCapability();
+        showToast('Loaded ' + loaded.length + ' Pacific ADU sample sheets (Architecture mode)');
+      } catch (err) {
+        if (reqGen !== sampleAduReqGen) return;
+        batch(() => {
+          write('createMediaSampleBusy', false);
+          write('createError', (err && err.message) || String(err));
+        });
+      }
+    },
+  },
+
   'studio.openCreateAiSettings': {
     run: ({args}) => {
       const mode = String((args && args.mode) || '');
@@ -6687,7 +7433,7 @@ export default {
         write('backendModalContext', 'create-media');
         write(
           'backendModalNotice',
-          'Connect a local Bridge + AI runner (with MCP tools) for multi-image and PDF builds, or configure a Direct API key for a 1-image draft.',
+          'Configure a Direct API key for multi-image drafts (plus native PDFs on Gemini/Anthropic) with 2 visual refinement passes, or connect a local Bridge + AI runner for full MCP reconstruction and GLB audits.',
         );
         write('backendModalOpen', true);
       });
@@ -6696,15 +7442,25 @@ export default {
 
   'studio.submitCreateFromMedia': {
     run: async ({args}) => {
+      if (submitCreateMediaInFlight || read('createMediaBusy', false) || read('createMediaSampleBusy', false)) return;
+      if (read('isEditing', false)) {
+        write('createError', 'An AI build or edit is already running. Wait for it to finish first.');
+        return;
+      }
       syncCreateMediaCapability();
       if (!read('createMediaCanSubmit', false) || createMediaEntries.length === 0) return;
+      submitCreateMediaInFlight = true;
+      sampleAduReqGen += 1;
       const mode = String(read('createMediaMode', 'offline'));
+      const workflow = String(read('createMediaWorkflow', 'general')) === 'architecture' ? 'architecture' : 'general';
       const userPrompt = String((args && args.prompt) || read('createMediaPrompt', '')).trim();
       const items = createMediaEntries.slice();
       batch(() => {
+        write('createMediaSampleBusy', false);
         write('createMediaBusy', true);
         write('createError', '');
       });
+      let pendingRun = null;
       try {
         if (mode === 'bridge') {
           const ok = await uploadOrOpenEntries(items, {
@@ -6716,11 +7472,17 @@ export default {
           });
           if (!ok) throw new Error('Failed to upload reference files');
           const names = items.map((e) => 'references/' + e.name).join(', ');
+          const archNote =
+            workflow === 'architecture'
+              ? '\n\nFollow the architecture authoring workflow in skills/three-live-architecture/SKILL.md (meters, closed dimension chains, world-space door orientation via resolveDoorOrientation, checkPocketCavity, shadow-free glazing, semantic names, and curated bookmarks).'
+              : '';
           const fullPrompt =
             'Construct a 3D Three-Live scene from the uploaded reference file(s): ' +
             names +
             '. Use the available MCP/validation tools to inspect and verify geometry and proportions.' +
+            archNote +
             (userPrompt ? '\n\nUser instructions: ' + userPrompt : '');
+          revokeCreateMediaBlobUrls();
           createMediaEntries = [];
           localOverrideSession = false;
           loadedDemoId = '';
@@ -6728,43 +7490,88 @@ export default {
           batch(() => {
             write('activeDemoId', '');
             write('createMediaFiles', []);
+            write('createMediaCanSubmit', false);
             write('createMediaPrompt', '');
+            write('createMediaWorkflow', 'general');
             write('createMediaBusy', false);
             write('createModalOpen', false);
             write('drawerOpen', true);
             write('activeTab', 'edit');
           });
-          await startBridgeEdit(fullPrompt, [], 'full');
-          return;
-        }
-        if (mode === 'direct-ok' && items.length === 1 && !items[0].isPdf) {
-          const first = items[0];
-          const dataUrl = first.file ? await readFileAsDataUrl(first.file) : first.uri;
-          pendingImage = {name: first.name, dataUrl};
+          pendingRun = () => startBridgeEdit(fullPrompt, [], 'full');
+        } else if (mode === 'direct-ok') {
+          if (items.length > MAX_DIRECT_MEDIA_FILES) {
+            throw new Error('Direct API supports up to ' + MAX_DIRECT_MEDIA_FILES + ' files at once.');
+          }
+          const bundle = window.ThreeLiveBundle;
+          const useSingleBundle =
+            items.length === 1 &&
+            !items[0].isPdf &&
+            workflow === 'general' &&
+            Boolean(bundle && typeof bundle.compileFromImage === 'function') &&
+            /\.(png|jpe?g|webp)$/i.test(items[0].name);
+          const isSampleAdu = items.length > 0 && items.every((e) => Boolean(e.isSampleAdu));
+          const fallbackPrompt =
+            workflow === 'architecture'
+              ? (isSampleAdu ? SAMPLE_ADU_PROMPT : DEFAULT_ARCH_PROMPT)
+              : 'Build a detailed 3D scene matching ' + (items.length === 1 ? 'this reference image.' : 'these reference files.');
+          let jobToRun = null;
+          if (useSingleBundle) {
+            const first = items[0];
+            // Materialize blob BEFORE revoking blob: URLs returned by Web showFilePicker.
+            const blob = await entryToBlob(first);
+            const sz = Number(blob && blob.size) || 0;
+            if (sz <= 0) throw new Error('File ' + first.name + ' is empty.');
+            if (sz > MAX_DIRECT_MEDIA_TOTAL_BYTES) {
+              throw new Error('Direct API attachments exceed the 20 MB limit.');
+            }
+            const dataUrl = await readFileAsDataUrl(blob);
+            pendingImage = {name: first.name, dataUrl};
+            pendingMediaJob = null;
+          } else {
+            const materialized = [];
+            let totalBytes = 0;
+            for (const it of items) {
+              const blob = await entryToBlob(it);
+              const sz = Number(blob && blob.size) || 0;
+              if (sz <= 0) throw new Error('File ' + it.name + ' is empty.');
+              totalBytes += sz;
+              if (totalBytes > MAX_DIRECT_MEDIA_TOTAL_BYTES) {
+                throw new Error('Direct API attachments exceed the 20 MB limit.');
+              }
+              materialized.push({name: it.name, file: blob, isPdf: it.isPdf});
+            }
+            pendingImage = null;
+            pendingMediaJob = null;
+            jobToRun = {items: materialized, workflow, isSampleAdu};
+          }
+          const badge = items.length === 1 ? items[0].name : items.length + ' files';
+          revokeCreateMediaBlobUrls();
           createMediaEntries = [];
           batch(() => {
-            write('directPendingImage', first.name);
+            write('directPendingImage', badge);
             write('createMediaFiles', []);
+            write('createMediaCanSubmit', false);
             write('createMediaPrompt', '');
+            write('createMediaWorkflow', 'general');
             write('createMediaBusy', false);
             write('createModalOpen', false);
             write('drawerOpen', true);
             write('activeTab', 'edit');
           });
-          await runDirectEdit(
-            userPrompt || 'Build a detailed 3D scene matching this reference image.',
-            [],
-            'full',
-          );
-          return;
+          pendingRun = () => runDirectEdit(userPrompt || fallbackPrompt, [], 'full', jobToRun);
+        } else {
+          throw new Error('Configure a Direct API key or connect a local Bridge first.');
         }
-        throw new Error('Connect a local Bridge or select a single image with Direct API.');
       } catch (err) {
         batch(() => {
           write('createMediaBusy', false);
           write('createError', (err && err.message) || String(err));
         });
+      } finally {
+        submitCreateMediaInFlight = false;
       }
+      if (pendingRun) await pendingRun();
     },
   },
 
@@ -7079,15 +7886,40 @@ async function handleCreateOpenPicked(rawFiles) {
   syncCreateOpenUi();
 }
 
+function revokeCreateMediaBlobUrls() {
+  for (const e of createMediaEntries) {
+    if (e && !e.file && typeof e.uri === 'string' && e.uri.startsWith('blob:')) {
+      try { URL.revokeObjectURL(e.uri); } catch { /* ignore */ }
+    }
+  }
+}
+
 function queueCreateMediaEntries(rawFiles) {
   for (const f of Array.isArray(rawFiles) ? rawFiles : []) {
     const name = String(f.name || 'file');
     const isPdf = /\.pdf$/i.test(name);
-    const sizeLabel = f.file && f.file.size ? formatBytes(f.file.size) : '';
+    const size = Number((f.file && f.file.size) || f.size) || 0;
+    const sizeLabel = size > 0 ? formatBytes(size) : '';
     const idx = createMediaEntries.findIndex((e) => e.name.toLowerCase() === name.toLowerCase());
-    const rec = {id: 'cm_' + createEntrySeq++, name, file: f.file, uri: f.uri, sizeLabel, isPdf};
-    if (idx >= 0) createMediaEntries[idx] = rec;
-    else createMediaEntries.push(rec);
+    const rec = {
+      id: 'cm_' + createEntrySeq++,
+      name,
+      file: f.file,
+      uri: f.uri,
+      size,
+      sizeLabel,
+      isPdf,
+      isSampleAdu: Boolean(f.isSampleAdu),
+    };
+    if (idx >= 0) {
+      const old = createMediaEntries[idx];
+      if (old && !old.file && typeof old.uri === 'string' && old.uri.startsWith('blob:') && old.uri !== rec.uri) {
+        try { URL.revokeObjectURL(old.uri); } catch { /* ignore */ }
+      }
+      createMediaEntries[idx] = rec;
+    } else {
+      createMediaEntries.push(rec);
+    }
   }
   syncCreateMediaUi();
 }
@@ -7105,12 +7937,15 @@ function syncCreateMediaCapability() {
   const agent = String(read('bridgeAgent', ''));
   const bridgeHasRunner = connected && (bridgeCapabilities.has('coding-agent') || Boolean(agent));
   const mode = String(read('backendMode', 'bridge'));
-  const directReady = mode === 'direct' && isDirectConfigured(getDirectConfig());
+  const cfg = getDirectConfig();
+  const directReady = mode === 'direct' && isDirectConfigured(cfg);
   const count = createMediaEntries.length;
   const hasPdf = createMediaEntries.some((e) => e.isPdf);
+  const totalBytes = createMediaEntries.reduce((sum, e) => sum + (Number(e.size) || 0), 0);
+  const pdfSupportedDirect = cfg.provider === 'gemini' || cfg.provider === 'anthropic';
   let mediaMode = 'offline';
   let hint =
-    'Connect a local Bridge + AI runner (with MCP tools) for multi-image and PDF reconstruction, or configure a Direct API key for a 1-image draft.';
+    'Connect a Direct API key (up to 8 images/PDFs with visual refinement) or a local Bridge + AI runner (full MCP reconstruction).';
   let btnLabel = 'Build 3D Scene';
   let canSubmit = false;
   if (bridgeHasRunner) {
@@ -7120,18 +7955,38 @@ function syncCreateMediaCapability() {
     canSubmit = count > 0;
   } else if (directReady) {
     btnLabel = 'Generate Draft';
-    if (count === 1 && !hasPdf) {
+    if (count === 0) {
       mediaMode = 'direct-ok';
-      hint = 'Uses Direct API for a quick 1-image draft. For PDFs or multi-image MCP reconstruction, connect a local Bridge.';
-      canSubmit = true;
-    } else if (count > 0) {
-      mediaMode = 'direct-single-only';
-      hint = 'Multi-image and PDF reconstruction requires the local Bridge + MCP tools. Keep 1 image for a Direct API draft, or connect a Bridge.';
+      hint =
+        'Direct API supports up to ' +
+        MAX_DIRECT_MEDIA_FILES +
+        ' images (plus native PDFs on Gemini/Anthropic) with 2 visual refinement passes. For full MCP + GLB audit builds, connect a local Bridge.';
+      canSubmit = false;
+    } else if (count > MAX_DIRECT_MEDIA_FILES) {
+      mediaMode = 'direct-limit';
+      hint =
+        'Direct API supports up to ' +
+        MAX_DIRECT_MEDIA_FILES +
+        ' files at once (currently ' +
+        count +
+        '). Remove extra files or connect a local Bridge.';
+      canSubmit = false;
+    } else if (totalBytes > MAX_DIRECT_MEDIA_TOTAL_BYTES) {
+      mediaMode = 'direct-limit';
+      hint = 'Direct API attachments exceed the 20 MB limit. Remove a file or connect a local Bridge.';
+      canSubmit = false;
+    } else if (hasPdf && !pdfSupportedDirect) {
+      mediaMode = 'direct-pdf-unsupported';
+      hint =
+        'PDF input via Direct API on Web requires Gemini or Anthropic. Switch provider, export sheets as PNG/JPG, or connect a local Bridge.';
       canSubmit = false;
     } else {
       mediaMode = 'direct-ok';
-      hint = 'Direct API supports a quick 1-image draft. PDFs and multi-image reconstruction require the local Bridge + MCP tools.';
-      canSubmit = false;
+      hint =
+        'Uses Direct API for a multi-pass draft (compile repair + up to ' +
+        DIRECT_MEDIA_VISUAL_TURNS +
+        ' visual refinement passes). For full MCP + GLB audit builds, connect a local Bridge.';
+      canSubmit = true;
     }
   }
   batch(() => {
@@ -7316,6 +8171,9 @@ function restoreSceneSnapshot(snap) {
     write('triCount', snap.triCount || 0);
     write('isLoadingModel', false);
   });
+  if (tl && !snap.hasModel && typeof tl.clearScene === 'function') {
+    try { tl.clearScene(); } catch { /* ignore */ }
+  }
   if (tl && !snap.modelUrl && snap.activeDirectSource && snap.activeDirectSource !== snap.inlineCode) {
     if (typeof tl.setAttribute === 'function') tl.setAttribute('allow-client-scripts', '');
     if (typeof tl.executeScript === 'function') {
@@ -7441,22 +8299,30 @@ function handleSceneCompileError(message) {
     write('scriptModalError', msg);
   } else if (read('createModalOpen', false)) {
     write('createError', msg);
-  } else {
+  } else if (!suppressDirectMediaCompileToast) {
     showToast('Scene error: ' + msg);
   }
 }
 
 function closeCreateDialog() {
   hashLoadGen += 1;
+  sampleAduReqGen += 1;
   if (pendingCompile && (pendingCompile.kind === 'paste' || pendingCompile.kind === 'url')) {
     const prev = pendingCompile.prev;
     clearPendingCompile();
     restoreSceneSnapshot(prev);
   }
+  revokeCreateMediaBlobUrls();
+  createMediaEntries = [];
   batch(() => {
     write('createModalOpen', false);
     write('createUrlBusy', false);
     write('createPasteBusy', false);
+    write('createMediaFiles', []);
+    write('createMediaCanSubmit', false);
+    write('createMediaPrompt', '');
+    write('createMediaWorkflow', 'general');
+    write('createMediaSampleBusy', false);
     write('createMediaBusy', false);
     write('createError', '');
   });
@@ -7511,6 +8377,7 @@ function notifyScriptModalDiskChange(base) {
 }
 
 async function startBridgeEdit(prompt, selections, mode) {
+  cancelDirectMediaBuild(true);
   const base = normalizeBaseUrl(read('bridgeUrl', ''));
   const first = selections[0] || null;
   const cam = captureLiveCamera();
@@ -8315,19 +9182,39 @@ async function applyCapturedPhotoBlob(blob, gen, fovDegOverride, visibleNames) {
   });
 }
 
-function resolveGeminiImageEndpoint(cfg) {
-  const model = String(cfg.imageModel || DEFAULT_IMAGE_MODELS.gemini).trim();
-  const custom = cfg && cfg.allowDirectEndpoint ? String(read('directEndpoint', '') || '').trim() : '';
-  if (custom && /:generateContent(?:\?|$)/i.test(custom)) return custom;
+function resolveGeminiModelEndpoint(cfg, modelOverride, allowDirectEndpoint) {
+  const rawModel = String(modelOverride || (cfg && cfg.model) || DIRECT_PROVIDER_DEFAULTS.gemini.model).trim();
+  const model = rawModel.replace(/^models\//i, '');
+  const custom = allowDirectEndpoint ? String(read('directEndpoint', '') || '').trim() : '';
+  if (custom && /:generateContent(?:\?|$)/i.test(custom)) {
+    if (modelOverride) {
+      return custom.replace(/\/models\/[^/?:]+:generateContent/i, '/models/' + encodeURIComponent(model) + ':generateContent');
+    }
+    return custom;
+  }
   if (custom) {
     try {
       const u = new URL(custom);
-      return u.origin + '/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
+      let prefix = u.pathname.replace(/\/+$/, '');
+      const v1Idx = prefix.search(/\/v1beta(?:\/|$)/i);
+      const oaIdx = prefix.search(/\/openai(?:\/|$)/i);
+      if (v1Idx >= 0) prefix = prefix.slice(0, v1Idx);
+      else if (oaIdx >= 0) prefix = prefix.slice(0, oaIdx);
+      else if (/\/chat\/completions$/i.test(prefix)) prefix = prefix.replace(/\/chat\/completions$/i, '');
+      return u.origin + prefix + '/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
     } catch {
       // Fall through.
     }
   }
   return 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent';
+}
+
+function resolveGeminiImageEndpoint(cfg) {
+  return resolveGeminiModelEndpoint(
+    cfg,
+    (cfg && cfg.imageModel) || DEFAULT_IMAGE_MODELS.gemini,
+    Boolean(cfg && cfg.allowDirectEndpoint),
+  );
 }
 
 function resolveOpenAiImageEditEndpoint(cfg) {
