@@ -2018,10 +2018,14 @@ export class ThreeLiveElement extends BaseElement {
     oldVal: string | null,
     newVal: string | null,
   ): void {
-    if (oldVal === newVal) return;
+    // Camera attributes match upstream `<model-viewer>` `hasChanged: () => true`
+    // so repeating an identical attribute string (e.g. after limit changes or
+    // user drag) still re-applies the target camera state.
+    const isCameraAttr = SCROLL_ATTRS.includes(name);
+    if (oldVal === newVal && (!isCameraAttr || newVal === null)) return;
     const v = this.viewer;
     let needsRender = false;
-    if (SCROLL_ATTRS.includes(name)) {
+    if (isCameraAttr) {
       this.syncScrollListener();
       // `<model-viewer>`: camera attribute changes cancel `interact()`.
       if (this.interactSource) this.interactSource = 'none';

@@ -411,6 +411,9 @@ async function run(): Promise<void> {
       );
       // Raising max-field-of-view does not discard current FOV (matches <model-viewer> applyOptions)
       assert(Math.abs(el.getFieldOfView() - 40) < 1e-6, 'raising max-field-of-view keeps current FOV (40deg)');
+      // Re-applying the same literal attribute string after raising max-field-of-view must still take effect
+      el.setAttribute('field-of-view', '45deg');
+      assert(Math.abs(el.getFieldOfView() - 45) < 1e-6, 'repeating identical field-of-view string re-applies under new max (45deg)');
       el.fieldOfView = '30deg';
       assert(el.attrs.get('field-of-view') === '30deg' && Math.abs(el.getFieldOfView() - 30) < 1e-6, 'fieldOfView setter updates camera');
       el.removeAttribute('field-of-view');
