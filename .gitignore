@@ -55,9 +55,11 @@ mobile/examples/ios_swiftui/InfoTV.plist
 .swiftpm/
 .build/
 
-# OS / Editor files
+# OS / Editor / Python bytecode files
 .DS_Store
 *.swp
+__pycache__/
+*.py[cod]
 
 # Android SDK location & generated JNI shared libraries (machine-specific / build outputs).
 local.properties

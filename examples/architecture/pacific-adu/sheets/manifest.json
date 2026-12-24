@@ -1,0 +1,38 @@
+{
+  "id": "pacific-adu",
+  "title": "Pacific ADU (Sample Drawings)",
+  "description": "5 synthetic architectural sheets (floor plan, elevations, section, RCP & schedules) for an 8.6 × 6.2 m shed-roof ADU.",
+  "pdf": "pacific_adu_drawings.pdf",
+  "sheets": [
+    {
+      "id": "A1",
+      "title": "FLOOR PLAN — LEVEL 1",
+      "file": "A1_floor_plan.png",
+      "mimeType": "image/png"
+    },
+    {
+      "id": "A2",
+      "title": "EXTERIOR ELEVATIONS — SOUTH & NORTH",
+      "file": "A2_elevations_ns.png",
+      "mimeType": "image/png"
+    },
+    {
+      "id": "A3",
+      "title": "EXTERIOR ELEVATIONS — EAST & WEST",
+      "file": "A3_elevations_ew.png",
+      "mimeType": "image/png"
+    },
+    {
+      "id": "A4",
+      "title": "TRANSVERSE SECTION A–A (X = +2.00 m)",
+      "file": "A4_section_aa.png",
+      "mimeType": "image/png"
+    },
+    {
+      "id": "A5",
+      "title": "REFLECTED CEILING PLAN & SCHEDULES",
+      "file": "A5_schedules_rcp.png",
+      "mimeType": "image/png"
+    }
+  ]
+}

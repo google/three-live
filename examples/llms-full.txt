@@ -14,6 +14,7 @@ generating 3D and Spatial Computing (AR/VR/XR) code with `<three-live>`.
 - **Repository Agent Instructions:** [`AGENTS.md`](../AGENTS.md)
 - **Installable Agent Skills:**
   - [`skills/three-live-authoring/SKILL.md`](../skills/three-live-authoring/SKILL.md) (building 3D/XR scenes and apps)
+  - [`skills/three-live-architecture/SKILL.md`](../skills/three-live-architecture/SKILL.md) (building verified architectural 3D models from 2D drawings/PDFs)
   - [`skills/three-live-plugin-dev/SKILL.md`](../skills/three-live-plugin-dev/SKILL.md) (contributing cross-platform traits and plugins)
 - **Single-File Context Feeds:** [`/llms.txt`](../llms.txt) (concise index) and [`/llms-full.txt`](../llms-full.txt) (complete reference)
 

@@ -1,0 +1,87 @@
+{
+  "$comment": "Synthetic architectural eval fixture: Two-Bedroom Ranch (12.0 m x 8.0 m centerline, 1-story gable roof, 4 rooms). Adapted from benchmark plan archetype.",
+  "project": { "name": "Two-Bedroom Ranch", "revision": "Eval Fixture Rev 1", "sourcePdfs": [] },
+  "datum": { "units": "meters", "axes": { "east": "+X", "north": "-Z", "up": "+Y" }, "northYawDeg": 0.0 },
+  "roof": { "style": "gable", "pitchDeg": 24, "overhangM": 0.45 },
+  "levels": [
+    {
+      "id": "F1",
+      "name": "Floor 1",
+      "ffeY": 0.0,
+      "ceilingY": 2.8,
+      "plenumTopY": 3.1,
+      "planCutY": 1.2,
+      "rcpBandMinY": 2.2,
+      "rcpBandMaxY": 3.05,
+      "boundsXZ": [-7.0, 7.0, -5.0, 5.0],
+      "entrySeedsXZ": [[-3.0, 3.0]],
+      "noUnlistedCeilingFixtures": true,
+      "allowedDroppedZones": []
+    }
+  ],
+  "dimensionChains": [
+    {
+      "name": "F1 E-W Outer-to-Outer",
+      "level": "F1",
+      "axis": "X",
+      "expectedM": 12.20,
+      "segments": [
+        { "label": "W ext", "m": 0.20 },
+        { "label": "West wing clear", "m": 5.83 },
+        { "label": "Center partition", "m": 0.14 },
+        { "label": "East wing clear", "m": 5.83 },
+        { "label": "E ext", "m": 0.20 }
+      ]
+    },
+    {
+      "name": "F1 N-S West Outer-to-Outer",
+      "level": "F1",
+      "axis": "Z",
+      "expectedM": 8.20,
+      "segments": [
+        { "label": "N ext", "m": 0.20 },
+        { "label": "Living clear", "m": 4.83 },
+        { "label": "Kitchen partition", "m": 0.14 },
+        { "label": "Kitchen clear", "m": 2.83 },
+        { "label": "S ext", "m": 0.20 }
+      ]
+    },
+    {
+      "name": "F1 N-S East Outer-to-Outer",
+      "level": "F1",
+      "axis": "Z",
+      "expectedM": 8.20,
+      "segments": [
+        { "label": "N ext", "m": 0.20 },
+        { "label": "Primary bed clear", "m": 3.83 },
+        { "label": "Bed partition", "m": 0.14 },
+        { "label": "Guest bed clear", "m": 3.83 },
+        { "label": "S ext", "m": 0.20 }
+      ]
+    }
+  ],
+  "rooms": [
+    { "id": "F1_Living", "name": "Living Room", "level": "F1", "seedXZ": [-3.0, -1.5], "mustBeReachable": true },
+    { "id": "F1_Kitchen", "name": "Kitchen", "level": "F1", "seedXZ": [-3.0, 2.5], "mustBeReachable": true },
+    { "id": "F1_PrimaryBed", "name": "Primary Bedroom", "level": "F1", "seedXZ": [3.0, -2.0], "mustBeReachable": true },
+    { "id": "F1_GuestBed", "name": "Guest Bedroom", "level": "F1", "seedXZ": [3.0, 2.0], "mustBeReachable": true }
+  ],
+  "walls": [
+    { "id": "ext-n", "level": "F1", "start": [-6.0, -4.0], "end": [6.0, -4.0], "thickness": 0.20, "yBot": 0.0, "yTop": 2.8, "fullHeight": true, "exterior": true, "openings": [] },
+    { "id": "ext-s", "level": "F1", "start": [-6.0, 4.0], "end": [6.0, 4.0], "thickness": 0.20, "yBot": 0.0, "yTop": 2.8, "fullHeight": true, "exterior": true, "openings": [{ "doorId": "D1_Entry", "centerXZ": [-3.0, 4.0], "width": 1.0, "height": 2.15 }] },
+    { "id": "ext-w", "level": "F1", "start": [-6.0, -4.0], "end": [-6.0, 4.0], "thickness": 0.20, "yBot": 0.0, "yTop": 2.8, "fullHeight": true, "exterior": true, "openings": [] },
+    { "id": "ext-e", "level": "F1", "start": [6.0, -4.0], "end": [6.0, 4.0], "thickness": 0.20, "yBot": 0.0, "yTop": 2.8, "fullHeight": true, "exterior": true, "openings": [] },
+    { "id": "part-center", "level": "F1", "start": [0.0, -4.0], "end": [0.0, 4.0], "thickness": 0.14, "yBot": 0.0, "yTop": 2.8, "fullHeight": true, "exterior": false, "openings": [{ "doorId": "D2_Primary", "centerXZ": [0.0, -1.5], "width": 0.9, "height": 2.1 }, { "doorId": "D3_Guest", "centerXZ": [0.0, 1.8], "width": 0.9, "height": 2.1 }] },
+    { "id": "part-kit", "level": "F1", "start": [-6.0, 1.0], "end": [0.0, 1.0], "thickness": 0.14, "yBot": 0.0, "yTop": 2.8, "fullHeight": true, "exterior": false, "openings": [{ "doorId": "D4_Kitchen", "centerXZ": [-2.0, 1.0], "width": 1.2, "height": 2.15 }] },
+    { "id": "part-beds", "level": "F1", "start": [0.0, 0.0], "end": [6.0, 0.0], "thickness": 0.14, "yBot": 0.0, "yTop": 2.8, "fullHeight": true, "exterior": false, "openings": [] }
+  ],
+  "doors": [
+    { "id": "D1_Entry", "scheduleTag": "D1", "level": "F1", "nodeName": "D1_Entry", "operation": "swing", "centerXZ": [-3.0, 4.0], "wallNormal": [0, 1], "width": 1.0, "height": 2.15, "swingToward": "-Z" },
+    { "id": "D2_Primary", "scheduleTag": "D2", "level": "F1", "nodeName": "D2_Primary", "operation": "swing", "centerXZ": [0.0, -1.5], "wallNormal": [1, 0], "width": 0.9, "height": 2.1, "swingToward": "+X" },
+    { "id": "D3_Guest", "scheduleTag": "D3", "level": "F1", "nodeName": "D3_Guest", "operation": "swing", "centerXZ": [0.0, 1.8], "wallNormal": [1, 0], "width": 0.9, "height": 2.1, "swingToward": "+X" },
+    { "id": "D4_Kitchen", "scheduleTag": "D4", "level": "F1", "nodeName": "D4_Kitchen", "operation": "pocket", "centerXZ": [-2.0, 1.0], "wallNormal": [0, 1], "width": 1.2, "height": 2.15, "slideToward": "-X", "pocketHostWallId": "part-kit" }
+  ],
+  "fixtures": [],
+  "stairs": [],
+  "ceilingCoves": []
+}
