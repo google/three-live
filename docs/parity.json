@@ -2341,6 +2341,27 @@
       }
     },
     {
+      "id": "bundle:three-live-extra-model.min.js",
+      "category": "bundle",
+      "name": "three-live-extra-model.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/model_viewer_v4_pr5_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
+          "notes": "Native iOS runtime supports XRExtraModelSpec natively without a separate web-bundle split."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
+          "notes": "Native Android runtime supports ExtraModelSpec natively without a separate web-bundle split."
+        }
+      }
+    },
+    {
       "id": "bundle:three-live-layers.min.js",
       "category": "bundle",
       "name": "three-live-layers.min.js",
@@ -6354,7 +6375,8 @@
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/model_viewer_v4_pr5_test.ts"
+          "test": "three-live/tests/model_viewer_v4_pr5_test.ts",
+          "notes": "Bundled in three-live, three-live/full, three-live/webgpu, and three-live/view; opt-in via three-live/extra-model (three-live-extra-model.min.js) for three-live/viewer."
         },
         "ios": {
           "status": "supported",

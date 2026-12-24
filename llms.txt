@@ -58,6 +58,7 @@ Key kit conventions (auto-synced from source):
 - `three-live/mirrors` (`three-live-mirrors.min.js`)
 - `three-live/postprocessing` (`three-live-postprocessing.min.js`)
 - `three-live/interactivity` (`three-live-interactivity.min.js`)
+- `three-live/extra-model` (`three-live-extra-model.min.js`)
 - `three-live/layers` (`three-live-layers.min.js`) — attrs: `layers-ui`, `hidden-layers`, `solo-layer`
 - `three-live/section` (`three-live-section.min.js`) — attrs: `section-axis`, `section-offset`, `section-ui`, `section-plane`
 - `three-live/explode` (`three-live-explode.min.js`) — attrs: `explode`, `explode-mode`, `explode-scale`

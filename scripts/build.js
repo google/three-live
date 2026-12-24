@@ -1313,6 +1313,26 @@ async function buildThreeLive() {
     });
   }
 
+  // 10g6. three-live-extra-model (ESM, CJS, IIFE min): opt-in `<extra-model>`
+  // multi-model composition & GLB merger (zero bundled Three.js; bundled in
+  // three-live/full/webgpu/view; opt-in for three-live-viewer)
+  for (const [format, ext, globalName] of [
+    ['esm', 'js', undefined],
+    ['cjs', 'cjs', undefined],
+    ['iife', 'min.js', 'ThreeLiveExtraModel'],
+  ]) {
+    buildTarget({
+      entryPoints: [path.join(THREE_LIVE_DIR, 'src/extra-model-plugin.ts')],
+      bundle: true,
+      format,
+      globalName,
+      minify: true,
+      target: 'es2020',
+      define: {'IS_DEV': 'false'},
+      outfile: path.join(tlDist, `three-live-extra-model.${ext}`),
+    });
+  }
+
   // 11. three-live-animation (ESM, CJS, IIFE min)
   buildTarget({
     entryPoints: [path.join(THREE_LIVE_DIR, 'src/animation.ts')],
@@ -2861,6 +2881,58 @@ async function buildThreeLive() {
       ].join('\n'),
   );
   fs.writeFileSync(
+      path.join(tlDist, 'three-live-extra-model.d.ts'),
+      [
+        '// Copyright 2026 Google LLC',
+        '// SPDX-License-Identifier: Apache-2.0',
+        '',
+        'import type {GLBData} from \'./types-sandbox/glb-utils\';',
+        '',
+        'export interface ExtraModelChangedDetail {',
+        '  srcChanged: boolean;',
+        '  src: string | null;',
+        '  offset: string;',
+        '  orientation: string;',
+        '  scale: string;',
+        '  animationName: string | null;',
+        '  background: boolean;',
+        '}',
+        'export declare class ExtraModelElement extends HTMLElement {',
+        '  static get is(): string;',
+        '  static get observedAttributes(): string[];',
+        '  model?: any;',
+        '  src: string | null;',
+        '  offset: string;',
+        '  orientation: string;',
+        '  scale: string;',
+        '  animationName: string | null;',
+        '  background: boolean;',
+        '  attributeChangedCallback(name: string, oldVal: string | null, newVal: string | null): void;',
+        '}',
+        'export declare function parseExtraVec3(',
+        '  raw: string | null | undefined,',
+        '  def: number,',
+        '  allowScalar?: boolean,',
+        '): [number, number, number];',
+        'export declare function eulerYXZToQuat(',
+        '  rx: number,',
+        '  ry: number,',
+        '  rz: number,',
+        '): [number, number, number, number];',
+        'export declare function defineExtraModel(): void;',
+        'export declare function installExtraModel(): void;',
+        'export declare function mergeGLBModels(',
+        '  entries: Array<{',
+        '    glb: GLBData;',
+        '    offset?: [number, number, number];',
+        '    orientation?: [number, number, number];',
+        '    scale?: [number, number, number];',
+        '  }>,',
+        '): GLBData;',
+        '',
+      ].join('\n'),
+  );
+  fs.writeFileSync(
       path.join(tlDist, 'three-live-interactivity.d.ts'),
       [
         '// Copyright 2026 Google LLC',
@@ -3017,6 +3089,9 @@ async function buildThreeLive() {
       path.join(tlDist, 'three-live-interactivity.min.js'),
       path.join(DIST_DIR, 'three-live-interactivity.min.js'));
   fs.copyFileSync(
+      path.join(tlDist, 'three-live-extra-model.min.js'),
+      path.join(DIST_DIR, 'three-live-extra-model.min.js'));
+  fs.copyFileSync(
       path.join(tlDist, 'three-live-layers.min.js'),
       path.join(DIST_DIR, 'three-live-layers.min.js'));
   fs.copyFileSync(
@@ -3109,6 +3184,7 @@ function reportSizes() {
     // mirroring, posed-clip sync, and onTick supersede checks moved here from the
     // viewer core (+0.8 KB gz).
     {name: 'three-live-interactivity.min.js', budgetKb: '16', noMangleBudgetKb: '17', noTerserBudgetKb: '17'},
+    {name: 'three-live-extra-model.min.js', budgetKb: '6'},
     {name: 'three-live-layers.min.js', budgetKb: '9'},
     {name: 'three-live-section.min.js', budgetKb: '4'},
     {name: 'three-live-explode.min.js', budgetKb: '12'},

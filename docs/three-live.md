@@ -150,6 +150,7 @@ Extracted directly from `ThreeLiveElement.observedAttributes` (**94 core attribu
 | `three-live/mirrors` | `three-live-mirrors.min.js` | — | Off-axis real-time planar reflections (`userData.xr.planarMirror`; opt-in for `three-live-viewer`). |
 | `three-live/postprocessing` | `three-live-postprocessing.min.js` | — | Dual-Kawase HDR bloom and inverted-hull silhouette outlines (opt-in for `three-live-viewer`). |
 | `three-live/interactivity` | `three-live-interactivity.min.js` | — | Khronos `KHR_interactivity` behavior-graph VM and pointer hover host (opt-in for `three-live-viewer` / `three-live`). |
+| `three-live/extra-model` | `three-live-extra-model.min.js` | — | `<extra-model>` multi-model composition and GLB merger (opt-in for `three-live-viewer`; bundled in `three-live`, `three-live/full`, `three-live/webgpu`, and `three-live/view`). |
 | `three-live/layers` | `three-live-layers.min.js` | `layers-ui`, `hidden-layers`, `solo-layer` | Named layer discovery, per-layer visibility/solo, part isolation, and collapsible `layers-ui` panel. |
 | `three-live/section` | `three-live-section.min.js` | `section-axis`, `section-offset`, `section-ui`, `section-plane` | Axis-aligned section-plane controller and optional interactive `section-ui` slider. |
 | `three-live/explode` | `three-live-explode.min.js` | `explode`, `explode-mode`, `explode-scale` | Standalone exploded-assembly controller (`explode`, `explode-mode`, `explode-scale`). |

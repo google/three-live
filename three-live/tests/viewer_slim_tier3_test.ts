@@ -318,6 +318,17 @@ async function run(): Promise<void> {
           `viewer + ${plugin} installs registry.resolveSectionPlane`,
         );
       }
+
+      if (fs.existsSync(path.join(distDir, 'three-live-extra-model.min.js'))) {
+        const sb = loadDistSandbox(distDir, ['three-live-viewer.min.js', 'three-live-extra-model.min.js']);
+        assert(
+          Boolean(sb.reg?.extraModelHost?.parseVec3) &&
+            Boolean(sb.reg?.extraModelHost?.mergeGLBModels) &&
+            Boolean(sb.reg?.materializeRawImages) &&
+            sb.registered.has('extra-model'),
+          'viewer + three-live-extra-model.min.js installs extraModelHost, materializeRawImages, and defines <extra-model>',
+        );
+      }
     }
   }
 
