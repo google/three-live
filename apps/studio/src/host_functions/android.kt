@@ -115,6 +115,11 @@ object AppHostFunctions {
       "Reply with ONLY a single ```js code block (no prose before or after). " +
       "Use only pre-defined globals THREE, scene, and camera (plus domain kits THREE.Architecture, THREE.Interior, THREE.Furniture, THREE.Landscape, THREE.Mechanical, THREE.Industrial, THREE.Science, and THREE.ProceduralTexture when appropriate). " +
       "No imports, require, fetch, DOM, renderer, loaders, or timers. Use right-handed meters (+Y up). Give meshes clean semantic names."
+  private const val DIRECT_PROMPT_SYSTEM_PROMPT =
+    "You create a complete standalone Three.js scene script for Three-Live from the user's text description. " +
+      "Reply with ONLY a single ```js code block (no prose before or after). " +
+      "Use only pre-defined globals THREE, scene, and camera (plus domain kits THREE.Architecture, THREE.Interior, THREE.Furniture, THREE.Landscape, THREE.Mechanical, THREE.Industrial, THREE.Science, and THREE.ProceduralTexture when appropriate). " +
+      "No imports, require, fetch, DOM, renderer, loaders, or timers. Use right-handed meters (+Y up) with grounded geometry, cohesive PBR materials, balanced lighting, and clean semantic mesh names."
   private const val DEFAULT_GEMINI_IMAGE_MODEL = "gemini-2.5-flash-image"
   private const val DEFAULT_OPENAI_IMAGE_MODEL = "gpt-image-1"
   private const val PHOTOREAL_GEOMETRY_LOCK =
@@ -268,7 +273,12 @@ object AppHostFunctions {
 
   private data class DirectMediaItem(val name: String, val bytes: ByteArray, val isPdf: Boolean)
 
-  private data class DirectMediaJob(val items: List<DirectMediaItem>, val workflow: String, val isSampleAdu: Boolean = false)
+  private data class DirectMediaJob(
+    val items: List<DirectMediaItem>,
+    val workflow: String,
+    val isSampleAdu: Boolean = false,
+    val isPromptOnly: Boolean = false,
+  )
 
   private data class SceneSnapshot(
     val hasModel: Boolean,
@@ -319,6 +329,7 @@ object AppHostFunctions {
   @Volatile private var pendingDirectImageMime: String = "image/png"
   private val pendingDirectMediaJob = AtomicReference<DirectMediaJob?>(null)
   private val submitCreateMediaInFlight = AtomicBoolean(false)
+  private val submitCreatePromptInFlight = AtomicBoolean(false)
   private val sampleAduReqGen = AtomicLong(0L)
   private val directMediaJobGen = AtomicLong(0L)
   @Volatile private var cachedArchSkillText: String? = null
@@ -534,7 +545,8 @@ object AppHostFunctions {
         .apply()
       postState(store) {
         val wasAutoFrame = readStr(it, "backendModalContext", "") == "auto-frame"
-        val wasCreateMedia = readStr(it, "backendModalContext", "") == "create-media"
+        val modalCtx = readStr(it, "backendModalContext", "")
+        val wasCreateAi = modalCtx == "create-media" || modalCtx == "create-prompt"
         val directReady = isDirectReady(it)
         it.setState("directProvider", provider)
         it.setState("backendMode", "direct")
@@ -551,7 +563,7 @@ object AppHostFunctions {
             it.setState("frameAutoError", "")
           }
           syncPhotoStageLayout(it, readInt(it, "photoWidth", 0), readInt(it, "photoHeight", 0))
-        } else if ((wasAutoFrame || wasCreateMedia) && directReady) {
+        } else if ((wasAutoFrame || wasCreateAi) && directReady) {
           if (wasAutoFrame) it.setState("frameAutoError", "")
           it.setState("backendModalOpen", "false")
         }
@@ -2445,7 +2457,7 @@ object AppHostFunctions {
       val store = call.stateStore ?: return@register null
       val intent = if (call.args["intent"] == "replace") "replace" else "create"
       val rawTab = call.args["tab"] ?: "open"
-      val tab = if (rawTab == "paste" || rawTab == "media") rawTab else "open"
+      val tab = if (rawTab == "prompt" || rawTab == "paste" || rawTab == "media") rawTab else "open"
       sampleAduReqGen.incrementAndGet()
       synchronized(createLock) {
         createOpenEntries.clear()
@@ -2465,6 +2477,9 @@ object AppHostFunctions {
         s.setState("createMediaWorkflow", "general")
         s.setState("createMediaSampleBusy", "false")
         s.setState("createMediaBusy", "false")
+        s.setState("createPromptText", "")
+        s.setState("createPromptWorkflow", "general")
+        s.setState("createPromptBusy", "false")
         s.setState("historyOpen", "false")
         s.setState("layersOpen", "false")
         s.setState("sunOpen", "false")
@@ -2703,20 +2718,44 @@ object AppHostFunctions {
       null
     }
 
+    HostFunctionRegistry.register("studio.setCreatePromptWorkflow") { call ->
+      val store = call.stateStore ?: return@register null
+      if (readBool(store, "createPromptBusy", false)) return@register null
+      val raw = (call.args["workflow"] ?: "general").trim().lowercase(Locale.US)
+      val wf = if (raw == "architecture") "architecture" else "general"
+      postState(store) { s ->
+        s.setState("createPromptWorkflow", wf)
+        syncCreateMediaCapability(s)
+      }
+      null
+    }
+
     HostFunctionRegistry.register("studio.openCreateAiSettings") { call ->
       val store = call.stateStore ?: return@register null
       val mode = call.args["mode"] ?: ""
+      val ctx = if (call.args["context"] == "create-prompt") "create-prompt" else "create-media"
       postState(store) { s ->
         s.setState("photoSettingsOpen", "false")
         s.setState("bridgeSetupOpen", if (mode == "bridge") "true" else "false")
         s.setState("backendModalTab", if (mode == "bridge") "bridge" else "")
-        s.setState("backendModalContext", "create-media")
+        s.setState("backendModalContext", ctx)
         s.setState(
           "backendModalNotice",
-          "Configure a Direct API key for multi-image and PDF drafts (up to 8 files) with 2 visual refinement passes, or connect a local Bridge + AI runner for full MCP reconstruction and GLB audits.",
+          if (ctx == "create-prompt") {
+            "Configure a Direct API key for multi-pass text-to-3D generation with visual refinement, or connect a local Bridge + AI runner for full MCP + GLB builds."
+          } else {
+            "Configure a Direct API key for multi-image and PDF drafts (up to 8 files) with 2 visual refinement passes, or connect a local Bridge + AI runner for full MCP reconstruction and GLB audits."
+          },
         )
         s.setState("backendModalOpen", "true")
       }
+      null
+    }
+
+    HostFunctionRegistry.register("studio.submitCreateFromPrompt") { call ->
+      val store = call.stateStore ?: return@register null
+      val prompt = (call.args["prompt"] ?: readStr(store, "createPromptText", "")).trim()
+      io.execute { submitCreateFromPrompt(store, prompt) }
       null
     }
 
@@ -4134,7 +4173,8 @@ object AppHostFunctions {
             s.setState("frameAutoError", "")
           }
           val hasRunner = caps.contains("coding-agent") || agent.isNotEmpty()
-          if (hasRunner && readStr(s, "backendModalContext", "") == "create-media") {
+          val modalCtx = readStr(s, "backendModalContext", "")
+          if (hasRunner && (modalCtx == "create-media" || modalCtx == "create-prompt")) {
             s.setState("backendModalNotice", "")
             s.setState("backendModalContext", "")
             s.setState("backendModalOpen", "false")
@@ -5127,23 +5167,46 @@ object AppHostFunctions {
     return slot.get()
   }
 
+  private fun promptToSlug(prompt: String): String {
+    val stop = setOf("a", "an", "the", "of", "with", "in", "on", "and", "to", "for")
+    val words =
+      prompt
+        .lowercase(Locale.US)
+        .replace(Regex("[^a-z0-9\\s]+"), " ")
+        .trim()
+        .split(Regex("\\s+"))
+        .filter { it.isNotEmpty() && it !in stop }
+        .take(4)
+    val slug = words.joinToString("_").take(28).trimEnd('_')
+    return slug.ifEmpty { "prompt_scene" }
+  }
+
   private fun runDirectMediaBuild(store: StateStore, job: DirectMediaJob, prompt: String) {
     val myGen = directMediaJobGen.incrementAndGet()
     val items = job.items
     val workflow = if (job.workflow == "architecture") "architecture" else "general"
-    if (items.isEmpty()) error("No reference files selected")
-    if (items.size > MAX_DIRECT_MEDIA_FILES) error("Direct API supports up to $MAX_DIRECT_MEDIA_FILES files at once.")
-    val totalBytes = items.sumOf { it.bytes.size.toLong() }
-    if (totalBytes > MAX_DIRECT_MEDIA_TOTAL_BYTES) error("Direct API attachments exceed the 20 MB limit.")
+    val isPromptOnly = job.isPromptOnly
+    val trimmedPrompt = prompt.trim()
     val provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
     val labelName = (providerDefaults[provider] ?: providerDefaults.getValue("gemini")).label
 
-    setEditStep(store, "Preparing ${items.size} reference file${if (items.size == 1) "" else "s"}...", "running")
-    val mediaParts = prepareDirectMediaParts(store, items, provider)
-    if (mediaParts.isEmpty()) error("Could not extract any pages or images from the selected files.")
-    if (myGen != directMediaJobGen.get()) return
+    val mediaParts: List<DirectMediaPart> =
+      if (isPromptOnly) {
+        if (trimmedPrompt.isEmpty()) error("Describe the 3D scene you want to generate first.")
+        emptyList()
+      } else {
+        if (items.isEmpty()) error("No reference files selected")
+        if (items.size > MAX_DIRECT_MEDIA_FILES) error("Direct API supports up to $MAX_DIRECT_MEDIA_FILES files at once.")
+        val totalBytes = items.sumOf { it.bytes.size.toLong() }
+        if (totalBytes > MAX_DIRECT_MEDIA_TOTAL_BYTES) error("Direct API attachments exceed the 20 MB limit.")
+        setEditStep(store, "Preparing ${items.size} reference file${if (items.size == 1) "" else "s"}...", "running")
+        val prepared = prepareDirectMediaParts(store, items, provider)
+        if (prepared.isEmpty()) error("Could not extract any pages or images from the selected files.")
+        if (myGen != directMediaJobGen.get()) return
+        prepared
+      }
 
-    var systemPrompt = DIRECT_MEDIA_SYSTEM_PROMPT
+    var systemPrompt = if (isPromptOnly) DIRECT_PROMPT_SYSTEM_PROMPT else DIRECT_MEDIA_SYSTEM_PROMPT
     if (workflow == "architecture") {
       val skillText = loadArchSkillGuidance()
       if (skillText.isNotEmpty()) {
@@ -5153,18 +5216,28 @@ object AppHostFunctions {
       }
     }
 
-    val fileList = items.mapIndexed { idx, it -> "${idx + 1}. ${it.name}" }.joinToString("\n")
     val initialUserText =
-      "Reference file(s):\n$fileList\n\n" +
-        prompt.ifBlank { if (workflow == "architecture") DEFAULT_ARCH_PROMPT else "Build a detailed 3D scene matching these reference file(s)." }
+      if (isPromptOnly) {
+        trimmedPrompt
+      } else {
+        val fileList = items.mapIndexed { idx, it -> "${idx + 1}. ${it.name}" }.joinToString("\n")
+        "Reference file(s):\n$fileList\n\n" +
+          trimmedPrompt.ifBlank { if (workflow == "architecture") DEFAULT_ARCH_PROMPT else "Build a detailed 3D scene matching these reference file(s)." }
+      }
     val stem =
       when {
+        isPromptOnly -> promptToSlug(trimmedPrompt)
         job.isSampleAdu -> "pacific_adu"
         items.size == 1 -> items[0].name.substringBeforeLast('.', items[0].name).ifEmpty { "scene" }
         else -> "${items.size}_references"
       }
     val scriptName = "$stem.js"
-    val summary = (if (workflow == "architecture") "Architecture draft from " else "From ") + (if (items.size == 1) items[0].name else "${items.size} files")
+    val summary =
+      if (isPromptOnly) {
+        (if (workflow == "architecture") "Architecture prompt: " else "Prompt: ") + trimmedPrompt.take(56)
+      } else {
+        (if (workflow == "architecture") "Architecture draft from " else "From ") + (if (items.size == 1) items[0].name else "${items.size} files")
+      }
 
     val prevSnap = captureSceneSnapshot(store)
     localOverrideSession.set(true)
@@ -5212,9 +5285,15 @@ object AppHostFunctions {
       if (myGen != directMediaJobGen.get()) return
       if (shotB64.isEmpty()) break
       val critiqueText =
-        "Visual refinement pass $v of $DIRECT_MEDIA_VISUAL_TURNS. The last attached image is the current rendered 3D viewport for the script below. Compare it carefully against the original reference file(s) for silhouette, proportions, roof/openings, layout, materials, and camera framing.\n" +
-          "If it already matches well with no meaningful fixes needed, reply with ONLY: NO_CHANGES\n" +
-          "Otherwise, reply with ONLY the complete updated ```js code block.\n\nCurrent script:\n```js\n$bestCode\n```"
+        if (isPromptOnly) {
+          "Visual refinement pass $v of $DIRECT_MEDIA_VISUAL_TURNS. The attached image is the current rendered 3D viewport for the script below. Compare it carefully against the requested scene description for silhouette, proportions, key details, materials, lighting, and camera framing.\nRequested scene:\n$trimmedPrompt\n\n" +
+            "If it already matches well with no meaningful fixes needed, reply with ONLY: NO_CHANGES\n" +
+            "Otherwise, reply with ONLY the complete updated ```js code block.\n\nCurrent script:\n```js\n$bestCode\n```"
+        } else {
+          "Visual refinement pass $v of $DIRECT_MEDIA_VISUAL_TURNS. The last attached image is the current rendered 3D viewport for the script below. Compare it carefully against the original reference file(s) for silhouette, proportions, roof/openings, layout, materials, and camera framing.\n" +
+            "If it already matches well with no meaningful fixes needed, reply with ONLY: NO_CHANGES\n" +
+            "Otherwise, reply with ONLY the complete updated ```js code block.\n\nCurrent script:\n```js\n$bestCode\n```"
+        }
       setEditStep(store, "Refining scene ($v/$DIRECT_MEDIA_VISUAL_TURNS)...", "running")
       val vParts = mediaParts + DirectMediaPart("image/png", shotB64, "viewport.png")
       val vReply =
@@ -5280,7 +5359,11 @@ object AppHostFunctions {
       s.setState("isLoadingModel", "false")
       s.setState("promptText", "")
     }
-    showToast(store, "Generated 3D scene from ${if (items.size == 1) items[0].name else "${items.size} reference files"}")
+    showToast(
+      store,
+      if (isPromptOnly) "Generated 3D scene from prompt"
+      else "Generated 3D scene from ${if (items.size == 1) items[0].name else "${items.size} reference files"}",
+    )
   }
 
   private fun runDirectEdit(store: StateStore, prompt: String, selections: JSONArray, speedMode: String, mediaJobOverride: DirectMediaJob? = null) {
@@ -6809,6 +6892,30 @@ object AppHostFunctions {
     store.setState("createMediaHint", hint)
     store.setState("createMediaBtnLabel", btnLabel)
     store.setState("createMediaCanSubmit", canSubmit.toString())
+    val promptMode: String
+    val promptHint: String
+    val promptBtnLabel: String
+    val promptCanSubmit: Boolean
+    if (mode == "direct" && directReady) {
+      promptMode = "direct-ok"
+      promptHint = "Uses Direct API for a multi-pass 3D build (compile repair + up to $DIRECT_MEDIA_VISUAL_TURNS visual refinement passes). For full MCP + GLB audit builds, connect a local Bridge."
+      promptBtnLabel = "Generate 3D Scene"
+      promptCanSubmit = true
+    } else if (mode != "offline" && bridgeHasRunner) {
+      promptMode = "bridge"
+      promptHint = ""
+      promptBtnLabel = "Build 3D Scene"
+      promptCanSubmit = true
+    } else {
+      promptMode = "offline"
+      promptHint = "Connect a Direct API key (multi-pass text-to-3D with visual refinement) or a local Bridge + AI runner (full MCP + GLB builds)."
+      promptBtnLabel = "Generate 3D Scene"
+      promptCanSubmit = false
+    }
+    store.setState("createPromptMode", promptMode)
+    store.setState("createPromptHint", promptHint)
+    store.setState("createPromptBtnLabel", promptBtnLabel)
+    store.setState("createPromptCanSubmit", promptCanSubmit.toString())
   }
 
   private val snapshotStateKeys =
@@ -7009,6 +7116,9 @@ object AppHostFunctions {
       s.setState("createMediaWorkflow", "general")
       s.setState("createMediaSampleBusy", "false")
       s.setState("createMediaBusy", "false")
+      s.setState("createPromptText", "")
+      s.setState("createPromptWorkflow", "general")
+      s.setState("createPromptBusy", "false")
       s.setState("createError", "")
     }
   }
@@ -7270,6 +7380,100 @@ object AppHostFunctions {
         }
     } finally {
       submitCreateMediaInFlight.set(false)
+    }
+    nextAction?.invoke()
+  }
+
+  private fun submitCreateFromPrompt(store: StateStore, userPrompt: String) {
+    if (!submitCreatePromptInFlight.compareAndSet(false, true)) return
+    var nextAction: (() -> Unit)? = null
+    try {
+      if (readBool(store, "isEditing", false)) {
+        postState(store) { it.setState("createError", "An AI build or edit is already running. Wait for it to finish first.") }
+        return
+      }
+      val trimmed = userPrompt.trim()
+      if (trimmed.isEmpty()) {
+        postState(store) { it.setState("createError", "Describe the 3D scene you want to generate first.") }
+        return
+      }
+      val connected = readBool(store, "bridgeConnected", false)
+      val agent = readStr(store, "bridgeAgent", "")
+      val bridgeHasRunner = connected && (bridgeCapabilities.contains("coding-agent") || agent.isNotEmpty())
+      val backendMode = readStr(store, "backendMode", "bridge")
+      val directReady = backendMode == "direct" && isDirectReady(store)
+      val workflow = if (readStr(store, "createPromptWorkflow", "general") == "architecture") "architecture" else "general"
+      val mode =
+        when {
+          backendMode == "direct" && directReady -> "direct-ok"
+          backendMode != "offline" && bridgeHasRunner -> "bridge"
+          else -> "offline"
+        }
+      if (mode == "offline") {
+        postState(store) { s ->
+          syncCreateMediaCapability(s)
+          s.setState("createError", "Configure a Direct API key or connect a local Bridge first.")
+        }
+        return
+      }
+      postState(store) { s ->
+        syncCreateMediaCapability(s)
+        s.setState("createPromptText", trimmed)
+        s.setState("createPromptBusy", "true")
+        s.setState("createError", "")
+      }
+      runCatching {
+          if (mode == "bridge") {
+            val archNote =
+              if (workflow == "architecture") {
+                "\n\nFollow the architecture authoring workflow in skills/three-live-architecture/SKILL.md (meters, closed dimension chains, world-space door orientation via resolveDoorOrientation, checkPocketCavity, shadow-free glazing, semantic names, and curated bookmarks)."
+              } else ""
+            val fullPrompt =
+              "Create a new 3D Three-Live scene from scratch matching the prompt below. Replace the active scene entry cleanly and use the available MCP/validation tools to inspect and verify geometry, proportions, and lighting." +
+                archNote +
+                "\n\nPrompt: $trimmed"
+            localOverrideSession.set(false)
+            loadedDemoId = ""
+            loadedDemoSource = ""
+            postState(store) { s ->
+              s.setState("activeDemoId", "")
+              s.setState("createPromptText", "")
+              s.setState("createPromptWorkflow", "general")
+              s.setState("createPromptBusy", "false")
+              s.setState("createModalOpen", "false")
+              s.setState("drawerOpen", "true")
+              s.setState("activeTab", "edit")
+            }
+            nextAction = { runBridgeEdit(store, fullPrompt, JSONArray(), "full") }
+            return@runCatching
+          }
+          if (mode == "direct-ok") {
+            val job = DirectMediaJob(items = emptyList(), workflow = workflow, isSampleAdu = false, isPromptOnly = true)
+            pendingDirectImageName = ""
+            pendingDirectImageBytes = null
+            pendingDirectMediaJob.set(null)
+            postState(store) { s ->
+              s.setState("directPendingImage", "")
+              s.setState("createPromptText", "")
+              s.setState("createPromptWorkflow", "general")
+              s.setState("createPromptBusy", "false")
+              s.setState("createModalOpen", "false")
+              s.setState("drawerOpen", "true")
+              s.setState("activeTab", "edit")
+            }
+            nextAction = { runDirectEdit(store, trimmed, JSONArray(), "full", mediaJobOverride = job) }
+            return@runCatching
+          }
+          error("Configure a Direct API key or connect a local Bridge first.")
+        }
+        .onFailure { err ->
+          postState(store) { s ->
+            s.setState("createPromptBusy", "false")
+            s.setState("createError", err.message ?: err.toString())
+          }
+        }
+    } finally {
+      submitCreatePromptInFlight.set(false)
     }
     nextAction?.invoke()
   }

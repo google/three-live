@@ -131,6 +131,7 @@ private struct DirectMediaJob: Sendable {
   let items: [DirectMediaItem]
   let workflow: String
   var isSampleAdu: Bool = false
+  var isPromptOnly: Bool = false
 }
 
 private struct SceneSnapshot: Sendable {
@@ -216,6 +217,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
     + "Reply with ONLY a single ```js code block (no prose before or after). "
     + "Use only pre-defined globals THREE, scene, and camera (plus domain kits THREE.Architecture, THREE.Interior, THREE.Furniture, THREE.Landscape, THREE.Mechanical, THREE.Industrial, THREE.Science, and THREE.ProceduralTexture when appropriate). "
     + "No imports, require, fetch, DOM, renderer, loaders, or timers. Use right-handed meters (+Y up). Give meshes clean semantic names."
+  private let directPromptSystemPrompt =
+    "You create a complete standalone Three.js scene script for Three-Live from the user's text description. "
+    + "Reply with ONLY a single ```js code block (no prose before or after). "
+    + "Use only pre-defined globals THREE, scene, and camera (plus domain kits THREE.Architecture, THREE.Interior, THREE.Furniture, THREE.Landscape, THREE.Mechanical, THREE.Industrial, THREE.Science, and THREE.ProceduralTexture when appropriate). "
+    + "No imports, require, fetch, DOM, renderer, loaders, or timers. Use right-handed meters (+Y up) with grounded geometry, cohesive PBR materials, balanced lighting, and clean semantic mesh names."
   private let posixLocale = Locale(identifier: "en_US_POSIX")
   private var createOpenEntries: [QueuedCreateEntry] = []
   private var createMediaEntries: [QueuedCreateEntry] = []
@@ -228,6 +234,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private var pendingDirectImageMime = "image/png"
   private var pendingDirectMediaJob: DirectMediaJob?
   private var submitCreateMediaInFlight = false
+  private var submitCreatePromptInFlight = false
   private var sampleAduReqGen = 0
   private var directMediaJobGen = 0
   private var urlLoadGen = 0
@@ -572,7 +579,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
       saveApiKey(apiKey)
       postState(box) { [self] s in
         let wasAutoFrame = readStr(s, "backendModalContext", "") == "auto-frame"
-        let wasCreateMedia = readStr(s, "backendModalContext", "") == "create-media"
+        let modalCtx = readStr(s, "backendModalContext", "")
+        let wasCreateAi = modalCtx == "create-media" || modalCtx == "create-prompt"
         let directReady = isDirectReady(s)
         s.setState(key: "directProvider", value: provider)
         s.setState(key: "backendMode", value: "direct")
@@ -589,7 +597,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
             s.setState(key: "frameAutoError", value: "")
           }
           syncPhotoStageLayoutOnMain(s, photoWidth: readInt(s, "photoWidth", 0), photoHeight: readInt(s, "photoHeight", 0))
-        } else if (wasAutoFrame || wasCreateMedia) && directReady {
+        } else if (wasAutoFrame || wasCreateAi) && directReady {
           if wasAutoFrame { s.setState(key: "frameAutoError", value: "") }
           s.setState(key: "backendModalOpen", value: "false")
         }
@@ -2674,7 +2682,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       let box = StoreBox(rawStore)
       let intent = call.args["intent"] == "replace" ? "replace" : "create"
       let rawTab = call.args["tab"] ?? "open"
-      let tab = (rawTab == "paste" || rawTab == "media") ? rawTab : "open"
+      let tab = (rawTab == "prompt" || rawTab == "paste" || rawTab == "media") ? rawTab : "open"
       lock.withLock {
         sampleAduReqGen += 1
         createOpenEntries.removeAll()
@@ -2694,6 +2702,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "createMediaWorkflow", value: "general")
         s.setState(key: "createMediaSampleBusy", value: "false")
         s.setState(key: "createMediaBusy", value: "false")
+        s.setState(key: "createPromptText", value: "")
+        s.setState(key: "createPromptWorkflow", value: "general")
+        s.setState(key: "createPromptBusy", value: "false")
         s.setState(key: "historyOpen", value: "false")
         s.setState(key: "layersOpen", value: "false")
         s.setState(key: "sunOpen", value: "false")
@@ -2961,20 +2972,44 @@ private final class StudioHostRuntime: @unchecked Sendable {
       return nil
     }
 
+    reg.register("studio.setCreatePromptWorkflow") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      if readBool(rawStore, "createPromptBusy", false) { return nil }
+      let box = StoreBox(rawStore)
+      let raw = (call.args["workflow"] ?? "general").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      let wf = raw == "architecture" ? "architecture" : "general"
+      postState(box) { [self] s in
+        s.setState(key: "createPromptWorkflow", value: wf)
+        syncCreateMediaCapability(s)
+      }
+      return nil
+    }
+
     reg.register("studio.openCreateAiSettings") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let mode = call.args["mode"] ?? ""
+      let ctx = call.args["context"] == "create-prompt" ? "create-prompt" : "create-media"
       postState(StoreBox(rawStore)) { s in
         s.setState(key: "photoSettingsOpen", value: "false")
         s.setState(key: "bridgeSetupOpen", value: mode == "bridge" ? "true" : "false")
         s.setState(key: "backendModalTab", value: mode == "bridge" ? "bridge" : "")
-        s.setState(key: "backendModalContext", value: "create-media")
+        s.setState(key: "backendModalContext", value: ctx)
         s.setState(
           key: "backendModalNotice",
-          value: "Configure a Direct API key for multi-image and PDF drafts (up to 8 files) with 2 visual refinement passes, or connect a local Bridge + AI runner for full MCP reconstruction and GLB audits."
+          value: ctx == "create-prompt"
+            ? "Configure a Direct API key for multi-pass text-to-3D generation with visual refinement, or connect a local Bridge + AI runner for full MCP + GLB builds."
+            : "Configure a Direct API key for multi-image and PDF drafts (up to 8 files) with 2 visual refinement passes, or connect a local Bridge + AI runner for full MCP reconstruction and GLB audits."
         )
         s.setState(key: "backendModalOpen", value: "true")
       }
+      return nil
+    }
+
+    reg.register("studio.submitCreateFromPrompt") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let prompt = (call.args["prompt"] ?? readStr(rawStore, "createPromptText", "")).trimmingCharacters(in: .whitespacesAndNewlines)
+      Task { await self.submitCreateFromPrompt(box, userPrompt: prompt) }
       return nil
     }
 
@@ -4632,7 +4667,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
           s.setState(key: "frameAutoError", value: "")
         }
         let hasRunner = caps.contains("coding-agent") || !agent.isEmpty
-        if hasRunner && readStr(s, "backendModalContext", "") == "create-media" {
+        let modalCtx = readStr(s, "backendModalContext", "")
+        if hasRunner && (modalCtx == "create-media" || modalCtx == "create-prompt") {
           s.setState(key: "backendModalNotice", value: "")
           s.setState(key: "backendModalContext", value: "")
           s.setState(key: "backendModalOpen", value: "false")
@@ -5779,6 +5815,15 @@ private final class StudioHostRuntime: @unchecked Sendable {
     }
   }
 
+  private func promptToSlug(_ prompt: String) -> String {
+    let stop: Set<String> = ["a", "an", "the", "of", "with", "in", "on", "and", "to", "for"]
+    let cleaned = prompt.lowercased().replacingOccurrences(of: "[^a-z0-9\\s]+", with: " ", options: .regularExpression)
+    let words = cleaned.split(whereSeparator: { $0.isWhitespace }).map(String.init).filter { !stop.contains($0) }.prefix(4)
+    var slug = String(words.joined(separator: "_").prefix(28))
+    while slug.hasSuffix("_") { slug.removeLast() }
+    return slug.isEmpty ? "prompt_scene" : slug
+  }
+
   private func runDirectMediaBuild(_ box: StoreBox, job: DirectMediaJob, prompt: String) async throws {
     let myGen = lock.withLock { () -> Int in
       directMediaJobGen += 1
@@ -5786,25 +5831,34 @@ private final class StudioHostRuntime: @unchecked Sendable {
     }
     let items = job.items
     let workflow = job.workflow == "architecture" ? "architecture" : "general"
-    guard !items.isEmpty else { throw StudioError("No reference files selected") }
-    guard items.count <= maxDirectMediaFiles else {
-      throw StudioError("Direct API supports up to \(maxDirectMediaFiles) files at once.")
-    }
-    let totalBytes = items.reduce(0) { $0 + $1.data.count }
-    guard totalBytes <= maxDirectMediaTotalBytes else {
-      throw StudioError("Direct API attachments exceed the 20 MB limit.")
-    }
+    let isPromptOnly = job.isPromptOnly
+    let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
     let provider = normalizeProvider(readStr(box.store, "directProvider", "gemini"))
     let labelName = providerDefault(for: provider).label
 
-    setEditStep(box, "Preparing \(items.count) reference file\(items.count == 1 ? "" : "s")...", status: "running")
-    let mediaParts = try prepareDirectMediaParts(box, items, provider: provider)
-    guard !mediaParts.isEmpty else {
-      throw StudioError("Could not extract any pages or images from the selected files.")
+    let mediaParts: [DirectMediaPart]
+    if isPromptOnly {
+      guard !trimmedPrompt.isEmpty else { throw StudioError("Describe the 3D scene you want to generate first.") }
+      mediaParts = []
+    } else {
+      guard !items.isEmpty else { throw StudioError("No reference files selected") }
+      guard items.count <= maxDirectMediaFiles else {
+        throw StudioError("Direct API supports up to \(maxDirectMediaFiles) files at once.")
+      }
+      let totalBytes = items.reduce(0) { $0 + $1.data.count }
+      guard totalBytes <= maxDirectMediaTotalBytes else {
+        throw StudioError("Direct API attachments exceed the 20 MB limit.")
+      }
+      setEditStep(box, "Preparing \(items.count) reference file\(items.count == 1 ? "" : "s")...", status: "running")
+      let prepared = try prepareDirectMediaParts(box, items, provider: provider)
+      guard !prepared.isEmpty else {
+        throw StudioError("Could not extract any pages or images from the selected files.")
+      }
+      guard lock.withLock({ myGen == directMediaJobGen }) else { return }
+      mediaParts = prepared
     }
-    guard lock.withLock({ myGen == directMediaJobGen }) else { return }
 
-    var systemPrompt = directMediaSystemPrompt
+    var systemPrompt = isPromptOnly ? directPromptSystemPrompt : directMediaSystemPrompt
     if workflow == "architecture" {
       let skillText = loadArchSkillGuidance()
       if !skillText.isEmpty {
@@ -5814,15 +5868,21 @@ private final class StudioHostRuntime: @unchecked Sendable {
       }
     }
 
-    let fileList = items.enumerated().map { "\($0.offset + 1). \($0.element.name)" }.joined(separator: "\n")
-    let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-    let initialUserText =
-      "Reference file(s):\n\(fileList)\n\n"
-      + (trimmedPrompt.isEmpty
-        ? (workflow == "architecture" ? defaultArchPrompt : "Build a detailed 3D scene matching these reference file(s).")
-        : trimmedPrompt)
+    let initialUserText: String
+    if isPromptOnly {
+      initialUserText = trimmedPrompt
+    } else {
+      let fileList = items.enumerated().map { "\($0.offset + 1). \($0.element.name)" }.joined(separator: "\n")
+      initialUserText =
+        "Reference file(s):\n\(fileList)\n\n"
+        + (trimmedPrompt.isEmpty
+          ? (workflow == "architecture" ? defaultArchPrompt : "Build a detailed 3D scene matching these reference file(s).")
+          : trimmedPrompt)
+    }
     let stem: String
-    if job.isSampleAdu {
+    if isPromptOnly {
+      stem = promptToSlug(trimmedPrompt)
+    } else if job.isSampleAdu {
       stem = "pacific_adu"
     } else if items.count == 1 {
       let s = (items[0].name as NSString).deletingPathExtension
@@ -5831,7 +5891,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
       stem = "\(items.count)_references"
     }
     let scriptName = "\(stem).js"
-    let summary = (workflow == "architecture" ? "Architecture draft from " : "From ") + (items.count == 1 ? items[0].name : "\(items.count) files")
+    let summary =
+      isPromptOnly
+      ? (workflow == "architecture" ? "Architecture prompt: " : "Prompt: ") + String(trimmedPrompt.prefix(56))
+      : (workflow == "architecture" ? "Architecture draft from " : "From ") + (items.count == 1 ? items[0].name : "\(items.count) files")
 
     let prevSnap = captureSceneSnapshot(box.store)
     lock.withLock { localOverrideSession = true }
@@ -5882,9 +5945,13 @@ private final class StudioHostRuntime: @unchecked Sendable {
       guard lock.withLock({ myGen == directMediaJobGen }) else { return }
       if shotB64.isEmpty { break }
       let critiqueText =
-        "Visual refinement pass \(v) of \(directMediaVisualTurns). The last attached image is the current rendered 3D viewport for the script below. Compare it carefully against the original reference file(s) for silhouette, proportions, roof/openings, layout, materials, and camera framing.\n"
-        + "If it already matches well with no meaningful fixes needed, reply with ONLY: NO_CHANGES\n"
-        + "Otherwise, reply with ONLY the complete updated ```js code block.\n\nCurrent script:\n```js\n\(bestCode)\n```"
+        isPromptOnly
+        ? "Visual refinement pass \(v) of \(directMediaVisualTurns). The attached image is the current rendered 3D viewport for the script below. Compare it carefully against the requested scene description for silhouette, proportions, key details, materials, lighting, and camera framing.\nRequested scene:\n\(trimmedPrompt)\n\n"
+          + "If it already matches well with no meaningful fixes needed, reply with ONLY: NO_CHANGES\n"
+          + "Otherwise, reply with ONLY the complete updated ```js code block.\n\nCurrent script:\n```js\n\(bestCode)\n```"
+        : "Visual refinement pass \(v) of \(directMediaVisualTurns). The last attached image is the current rendered 3D viewport for the script below. Compare it carefully against the original reference file(s) for silhouette, proportions, roof/openings, layout, materials, and camera framing.\n"
+          + "If it already matches well with no meaningful fixes needed, reply with ONLY: NO_CHANGES\n"
+          + "Otherwise, reply with ONLY the complete updated ```js code block.\n\nCurrent script:\n```js\n\(bestCode)\n```"
       setEditStep(box, "Refining scene (\(v)/\(directMediaVisualTurns))...", status: "running")
       let vParts = mediaParts + [DirectMediaPart(mimeType: "image/png", base64: shotB64, label: "viewport.png")]
       let vReply: String
@@ -5957,7 +6024,12 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "isLoadingModel", value: "false")
       s.setState(key: "promptText", value: "")
     }
-    showToast(box, "Generated 3D scene from \(items.count == 1 ? items[0].name : "\(items.count) reference files")")
+    showToast(
+      box,
+      isPromptOnly
+        ? "Generated 3D scene from prompt"
+        : "Generated 3D scene from \(items.count == 1 ? items[0].name : "\(items.count) reference files")"
+    )
   }
 
   private func runDirectEdit(
@@ -8034,12 +8106,43 @@ private final class StudioHostRuntime: @unchecked Sendable {
     )
   }
 
+  private func computeCreatePromptCapability(_ store: StateStore) -> (mode: String, hint: String, btnLabel: String, canSubmit: Bool) {
+    let connected = readBool(store, "bridgeConnected", false)
+    let agent = readStr(store, "bridgeAgent", "")
+    let hasAgentCap = lock.withLock { bridgeCapabilities.contains("coding-agent") }
+    let bridgeHasRunner = connected && (hasAgentCap || !agent.isEmpty)
+    let mode = readStr(store, "backendMode", "bridge")
+    let directReady = mode == "direct" && isDirectReady(store)
+    if mode == "direct" && directReady {
+      return (
+        "direct-ok",
+        "Uses Direct API for a multi-pass 3D build (compile repair + up to \(directMediaVisualTurns) visual refinement passes). For full MCP + GLB audit builds, connect a local Bridge.",
+        "Generate 3D Scene",
+        true
+      )
+    }
+    if mode != "offline" && bridgeHasRunner {
+      return ("bridge", "", "Build 3D Scene", true)
+    }
+    return (
+      "offline",
+      "Connect a Direct API key (multi-pass text-to-3D with visual refinement) or a local Bridge + AI runner (full MCP + GLB builds).",
+      "Generate 3D Scene",
+      false
+    )
+  }
+
   private func syncCreateMediaCapability(_ store: StateStore) {
     let cap = computeCreateMediaCapability(store)
     store.setState(key: "createMediaMode", value: cap.mode)
     store.setState(key: "createMediaHint", value: cap.hint)
     store.setState(key: "createMediaBtnLabel", value: cap.btnLabel)
     store.setState(key: "createMediaCanSubmit", value: cap.canSubmit ? "true" : "false")
+    let pCap = computeCreatePromptCapability(store)
+    store.setState(key: "createPromptMode", value: pCap.mode)
+    store.setState(key: "createPromptHint", value: pCap.hint)
+    store.setState(key: "createPromptBtnLabel", value: pCap.btnLabel)
+    store.setState(key: "createPromptCanSubmit", value: pCap.canSubmit ? "true" : "false")
   }
 
   private static let snapshotStateKeys: [String] = [
@@ -8251,6 +8354,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "createMediaWorkflow", value: "general")
       s.setState(key: "createMediaSampleBusy", value: "false")
       s.setState(key: "createMediaBusy", value: "false")
+      s.setState(key: "createPromptText", value: "")
+      s.setState(key: "createPromptWorkflow", value: "general")
+      s.setState(key: "createPromptBusy", value: "false")
       s.setState(key: "createError", value: "")
     }
   }
@@ -8521,6 +8627,98 @@ private final class StudioHostRuntime: @unchecked Sendable {
     } catch {
       postState(box) { s in
         s.setState(key: "createMediaBusy", value: "false")
+        s.setState(key: "createError", value: error.localizedDescription)
+      }
+    }
+    if let p = bridgePromptToRun {
+      await runBridgeEdit(box, prompt: p, selectionsJson: "[]", speedMode: "full")
+    } else if let d = directRun {
+      await runDirectEdit(box, prompt: d.prompt, selectionsJson: "[]", speedMode: "full", mediaJobOverride: d.job)
+    }
+  }
+
+  private func submitCreateFromPrompt(_ box: StoreBox, userPrompt: String) async {
+    let acquired = lock.withLock { () -> Bool in
+      guard !submitCreatePromptInFlight else { return false }
+      submitCreatePromptInFlight = true
+      return true
+    }
+    guard acquired else { return }
+    var bridgePromptToRun: String?
+    var directRun: (prompt: String, job: DirectMediaJob)?
+    do {
+      defer { lock.withLock { submitCreatePromptInFlight = false } }
+      if readBool(box.store, "isEditing", false) {
+        postState(box) { s in s.setState(key: "createError", value: "An AI build or edit is already running. Wait for it to finish first.") }
+        return
+      }
+      let trimmed = userPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else {
+        postState(box) { s in s.setState(key: "createError", value: "Describe the 3D scene you want to generate first.") }
+        return
+      }
+      let cap = computeCreatePromptCapability(box.store)
+      guard cap.canSubmit && cap.mode != "offline" else {
+        postState(box) { [self] s in
+          syncCreateMediaCapability(s)
+          s.setState(key: "createError", value: "Configure a Direct API key or connect a local Bridge first.")
+        }
+        return
+      }
+      let workflow = readStr(box.store, "createPromptWorkflow", "general") == "architecture" ? "architecture" : "general"
+      postState(box) { [self] s in
+        syncCreateMediaCapability(s)
+        s.setState(key: "createPromptText", value: trimmed)
+        s.setState(key: "createPromptBusy", value: "true")
+        s.setState(key: "createError", value: "")
+      }
+      if cap.mode == "bridge" {
+        let archNote =
+          workflow == "architecture"
+          ? "\n\nFollow the architecture authoring workflow in skills/three-live-architecture/SKILL.md (meters, closed dimension chains, world-space door orientation via resolveDoorOrientation, checkPocketCavity, shadow-free glazing, semantic names, and curated bookmarks)."
+          : ""
+        let fullPrompt =
+          "Create a new 3D Three-Live scene from scratch matching the prompt below. Replace the active scene entry cleanly and use the available MCP/validation tools to inspect and verify geometry, proportions, and lighting."
+          + archNote
+          + "\n\nPrompt: \(trimmed)"
+        lock.withLock {
+          localOverrideSession = false
+          loadedDemoId = ""
+          loadedDemoSource = ""
+        }
+        postState(box) { s in
+          s.setState(key: "activeDemoId", value: "")
+          s.setState(key: "createPromptText", value: "")
+          s.setState(key: "createPromptWorkflow", value: "general")
+          s.setState(key: "createPromptBusy", value: "false")
+          s.setState(key: "createModalOpen", value: "false")
+          s.setState(key: "drawerOpen", value: "true")
+          s.setState(key: "activeTab", value: "edit")
+        }
+        bridgePromptToRun = fullPrompt
+      } else if cap.mode == "direct-ok" {
+        let job = DirectMediaJob(items: [], workflow: workflow, isSampleAdu: false, isPromptOnly: true)
+        lock.withLock {
+          pendingDirectImageName = ""
+          pendingDirectImageData = nil
+          pendingDirectMediaJob = nil
+        }
+        postState(box) { s in
+          s.setState(key: "directPendingImage", value: "")
+          s.setState(key: "createPromptText", value: "")
+          s.setState(key: "createPromptWorkflow", value: "general")
+          s.setState(key: "createPromptBusy", value: "false")
+          s.setState(key: "createModalOpen", value: "false")
+          s.setState(key: "drawerOpen", value: "true")
+          s.setState(key: "activeTab", value: "edit")
+        }
+        directRun = (trimmed, job)
+      } else {
+        throw StudioError("Configure a Direct API key or connect a local Bridge first.")
+      }
+    } catch {
+      postState(box) { s in
+        s.setState(key: "createPromptBusy", value: "false")
         s.setState(key: "createError", value: error.localizedDescription)
       }
     }
