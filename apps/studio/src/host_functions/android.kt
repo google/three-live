@@ -2055,7 +2055,7 @@ object AppHostFunctions {
         val relPath = entryFile.replace("\\", "/").split("/").joinToString("/") {
           URLEncoder.encode(it, "UTF-8").replace("+", "%20")
         }
-        ioExecutor.execute {
+        io.execute {
           val (status, body) = runCatching { httpRequest("GET", apiUrl(base, "/files/$relPath")) }
             .getOrDefault(0 to "")
           if (status in 200..299 && body.isNotBlank()) {
