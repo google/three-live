@@ -922,6 +922,205 @@ async function runTests(): Promise<void> {
           Math.abs(camArgs[2] - Math.hypot(0.8, 3)) < 1e-6,
         `renderComparisonSheetDataUrl passes the polar camera angle (got ${camArgs.join(', ')}, expected phi ${expPhi.toFixed(2)})`,
       );
+
+      // Async WebGPU viewer (gl = null, backendReadyPromise, opts.backendFactory, async loadModel, beginCapture)
+      const order: string[] = [];
+      const sentinelFactory = () => ({});
+      let receivedOpts: any = null;
+      let gpuCamArgs: number[] = [];
+      class MockWebGPUViewer {
+        gl = null;
+        isWebGPURenderer = true;
+        backendReadyPromise: Promise<void>;
+        opts: any;
+        bounds = {center: [0, 0, 0] as [number, number, number]};
+        constructor(_host?: any, canvas?: any, opts?: any) {
+          this.opts = opts;
+          receivedOpts = opts;
+          if (canvas && typeof canvas.toDataURL === 'function') {
+            const orig = canvas.toDataURL.bind(canvas);
+            canvas.toDataURL = (mime?: string) => {
+              order.push(`toDataURL:${mime ?? ''}`);
+              return orig(mime);
+            };
+          }
+          this.backendReadyPromise = new Promise<void>((resolve) => {
+            setTimeout(() => {
+              order.push('backendReady');
+              resolve();
+            }, 5);
+          });
+        }
+        async loadModel() {
+          order.push('loadModel:start');
+          await new Promise((r) => setTimeout(r, 5));
+          this.bounds = {center: [0, 2, 0]};
+          order.push('loadModel:done');
+        }
+        setFieldOfView() {}
+        setTarget() {}
+        setInitialCamera(theta: number, phi: number, dist: number) {
+          order.push('setInitialCamera');
+          gpuCamArgs = [theta, phi, dist];
+        }
+        update() {
+          order.push('update');
+        }
+        beginCapture() {
+          order.push('beginCapture');
+          return () => {
+            order.push('endCapture');
+          };
+        }
+        render() {
+          order.push('render');
+        }
+        dispose() {
+          order.push('dispose');
+        }
+      }
+      const srcGpuViewer = new MockWebGPUViewer(undefined, undefined, {
+        backendFactory: sentinelFactory,
+      });
+      await srcGpuViewer.backendReadyPromise;
+      order.length = 0;
+      receivedOpts = null;
+      const gpuSheetUrl = await renderComparisonSheetDataUrl(
+        {viewer: srcGpuViewer} as any,
+        // Omit camera.lookAt so bounds.center must be read after awaited loadModel().
+        'camera.position.set(0, 2, 4);',
+        new ArrayBuffer(16),
+        'data:image/png;base64,iVBORw0KGgo=',
+      );
+      assert(
+        gpuSheetUrl === 'data:image/jpeg;base64,/9j/4AAQ',
+        'renderComparisonSheetDataUrl succeeds on async WebGPU viewer with gl === null',
+      );
+      assert(
+        receivedOpts?.backendFactory === sentinelFactory &&
+          receivedOpts?.autoRotate === false &&
+          receivedOpts?.autoStart === false &&
+          receivedOpts?.preserveDrawingBuffer === true,
+        'renderComparisonSheetDataUrl forwards backendFactory and sets autoStart:false / preserveDrawingBuffer:true',
+      );
+      assert(
+        order.join(',') ===
+          'backendReady,loadModel:start,loadModel:done,setInitialCamera,update,beginCapture,toDataURL:image/png,dispose,endCapture',
+        `renderComparisonSheetDataUrl awaits backendReadyPromise & loadModel and snapshots WebGPU canvas before dispose (got ${order.join(',')})`,
+      );
+      assert(
+        gpuCamArgs.length === 3 &&
+          Math.abs(gpuCamArgs[0]) < 1e-6 &&
+          Math.abs(gpuCamArgs[1] - 90) < 1e-6 &&
+          Math.abs(gpuCamArgs[2] - 4) < 1e-6,
+        `renderComparisonSheetDataUrl uses post-loadModel bounds.center (got ${gpuCamArgs.join(', ')})`,
+      );
+
+      // WebGL2 viewer with async loadModel (no backendReadyPromise / beginCapture)
+      const glOrder: string[] = [];
+      let glCamDist = 0;
+      class AsyncGlViewer {
+        gl = {};
+        bounds = {center: [0, 0, 0] as [number, number, number]};
+        async loadModel() {
+          await new Promise((r) => setTimeout(r, 5));
+          this.bounds = {center: [0, 0, 1]};
+          glOrder.push('loaded');
+        }
+        setInitialCamera(_t: number, _p: number, d: number) {
+          glCamDist = d;
+        }
+        update() {}
+        render() {
+          glOrder.push('rendered');
+        }
+        dispose() {
+          glOrder.push('disposed');
+        }
+      }
+      const glSheet = await renderComparisonSheetDataUrl(
+        {viewer: new AsyncGlViewer()} as any,
+        'camera.position.set(0, 0, 4);',
+        new ArrayBuffer(16),
+        'data:image/png;base64,iVBORw0KGgo=',
+      );
+      assert(
+        glSheet === 'data:image/jpeg;base64,/9j/4AAQ' &&
+          glOrder.join(',') === 'loaded,rendered,disposed' &&
+          Math.abs(glCamDist - 3) < 1e-6,
+        `renderComparisonSheetDataUrl awaits async loadModel on WebGL2 before render (got ${glOrder.join(',')}, dist=${glCamDist})`,
+      );
+
+      // No-GPU fallback (gl = null, isWebGPURenderer = false) and rejected backendReadyPromise return null & dispose
+      let fallbackDisposed = false;
+      class HeadlessFallbackViewer {
+        gl = null;
+        isWebGPURenderer = false;
+        renderer = {};
+        loadModel() {
+          throw new Error('must not load without GPU backend');
+        }
+        dispose() {
+          fallbackDisposed = true;
+        }
+      }
+      const noGpuUrl = await renderComparisonSheetDataUrl(
+        {viewer: new HeadlessFallbackViewer()} as any,
+        '',
+        new ArrayBuffer(16),
+        'data:image/png;base64,iVBORw0KGgo=',
+      );
+      assert(
+        noGpuUrl === null && fallbackDisposed,
+        'renderComparisonSheetDataUrl returns null and disposes when gl is null and isWebGPURenderer is false',
+      );
+
+      let rejectedDisposed = false;
+      class RejectedGpuViewer {
+        gl = null;
+        isWebGPURenderer = true;
+        backendReadyPromise = Promise.reject(new Error('adapter lost'));
+        dispose() {
+          rejectedDisposed = true;
+        }
+      }
+      const rejSrc = {constructor: RejectedGpuViewer};
+      const rejUrl = await renderComparisonSheetDataUrl(
+        {viewer: rejSrc} as any,
+        '',
+        new ArrayBuffer(16),
+        'data:image/png;base64,iVBORw0KGgo=',
+      );
+      assert(
+        rejUrl === null && rejectedDisposed,
+        'renderComparisonSheetDataUrl returns null and disposes when backendReadyPromise rejects',
+      );
+
+      // End-to-end compileFromImage default renderComparisonSheetDataUrl on async WebGPU viewer
+      const {el: gpuEl} = fakeElement('');
+      (srcGpuViewer as any).meshes = (gpuEl as any).viewer?.meshes ?? [];
+      (gpuEl as any).viewer = srcGpuViewer;
+      const refined = `${CLEAN_DESK_SCRIPT}\nconst rug = new THREE.Mesh(new THREE.BoxGeometry(2, 0.02, 1.4), new THREE.MeshStandardMaterial({ color: 0xd6cfc7 })); rug.name = 'Rug'; rug.position.set(0, 0.01, 0); scene.add(rug);`;
+      const {provider: gpuProv, requests: gpuReqs} = scriptedProvider([
+        `\`\`\`js\n${CLEAN_DESK_SCRIPT}\n\`\`\``,
+        `\`\`\`js\n${refined}\n\`\`\``,
+        `\`\`\`js\n${refined}\n\`\`\``,
+      ]);
+      const gpuRes = await compileFromImage(gpuEl, VALID_PNG, {
+        prompt: 'Desk with rug',
+        visualTurns: 2,
+        provider: gpuProv,
+      });
+      assert(
+        gpuRes.applied &&
+          gpuRes.visualTurnsUsed === 1 &&
+          gpuRes.code === refined &&
+          gpuReqs.length === 3 &&
+          Array.isArray(gpuReqs[1][3].content) &&
+          (gpuReqs[1][3].content[0] as any).image_url.url ===
+            'data:image/jpeg;base64,/9j/4AAQ',
+        `compileFromImage runs default visual refinement turns on async WebGPU viewer (res=${JSON.stringify({applied: gpuRes.applied, v: gpuRes.visualTurnsUsed, err: gpuRes.error, reqs: gpuReqs.length})})`,
+      );
     } finally {
       (globalThis as any).document = prevDoc;
       (globalThis as any).Image = prevImg;

@@ -508,7 +508,7 @@ function parseScriptCamera(code: string): {
 
 /**
  * Renders an offscreen `REFERENCE | RENDER (CAMERA) | OVERLAY 50/50` comparison
- * sheet for browser `compileFromImage` visual turns without leaking WebGL contexts.
+ * sheet for browser `compileFromImage` visual turns without leaking GPU contexts.
  */
 export async function renderComparisonSheetDataUrl(
   el: AIEditableElement,
@@ -524,16 +524,19 @@ export async function renderComparisonSheetDataUrl(
     return null;
   }
   // tslint:disable-next-line:no-any
-  const ViewCtor = (el as any)?.viewer?.constructor;
+  const srcViewer = (el as any)?.viewer;
+  const ViewCtor = srcViewer?.constructor;
   if (typeof ViewCtor !== 'function') return null;
 
-  const refImg = await new Promise<HTMLImageElement | null>((resolve) => {
-    const img = new Image();
-    if (!refImageUrl.startsWith('data:')) img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = refImageUrl;
-  });
+  const loadImg = (src: string) =>
+    new Promise<HTMLImageElement | null>((resolve) => {
+      const img = new Image();
+      if (!src.startsWith('data:')) img.crossOrigin = 'anonymous';
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = src;
+    });
+  const refImg = await loadImg(refImageUrl);
   if (!refImg || !(refImg.naturalWidth > 0 && refImg.naturalHeight > 0)) {
     return null;
   }
@@ -553,10 +556,23 @@ export async function renderComparisonSheetDataUrl(
   host.appendChild(glCanvas);
   // tslint:disable-next-line:no-any
   let viewer: any = null;
+  let endCapture: (() => void) | null = null;
   try {
-    viewer = new ViewCtor(host, glCanvas, {autoRotate: false});
-    if (!viewer?.gl) return null;
-    viewer.loadModel(model);
+    const backendFactory =
+      typeof srcViewer?.opts?.backendFactory === 'function'
+        ? srcViewer.opts.backendFactory
+        : undefined;
+    viewer = new ViewCtor(host, glCanvas, {
+      autoRotate: false,
+      autoStart: false,
+      preserveDrawingBuffer: true,
+      ...(backendFactory ? {backendFactory} : {}),
+    });
+    if (viewer?.backendReadyPromise) {
+      await viewer.backendReadyPromise;
+    }
+    if (!viewer?.gl && !viewer?.isWebGPURenderer) return null;
+    await viewer.loadModel(model);
     const cam = parseScriptCamera(code);
     if (cam.fov) viewer.setFieldOfView?.(cam.fov);
     const tgt: [number, number, number] = cam.target ??
@@ -578,7 +594,28 @@ export async function renderComparisonSheetDataUrl(
       }
     }
     viewer.update?.(0);
-    viewer.render?.();
+    if (typeof viewer.beginCapture === 'function') {
+      endCapture = viewer.beginCapture();
+      if (!endCapture) return null;
+    } else {
+      viewer.render?.();
+    }
+
+    // Capture native WebGPU canvases synchronously via toDataURL before yielding:
+    // Chrome's 2D drawImage(webgpuCanvas) silently drops frames when the swapchain
+    // texture lacks TEXTURE_BINDING (Three.js configures RENDER_ATTACHMENT|COPY_SRC).
+    let renderSource: CanvasImageSource = glCanvas;
+    if (
+      viewer.isWebGPURenderer &&
+      !viewer.gl &&
+      typeof glCanvas.toDataURL === 'function'
+    ) {
+      const snapUrl = glCanvas.toDataURL('image/png');
+      if (!snapUrl || snapUrl === 'data:,') return null;
+      const snapImg = await loadImg(snapUrl);
+      if (!snapImg) return null;
+      renderSource = snapImg;
+    }
 
     const sep = 2;
     const stride = pw + sep;
@@ -594,10 +631,10 @@ export async function renderComparisonSheetDataUrl(
       ctx.fillRect(i * stride, 0, pw, ph);
     }
     ctx.drawImage(refImg, 0, 0, pw, ph);
-    ctx.drawImage(glCanvas, stride, 0, pw, ph);
+    ctx.drawImage(renderSource, stride, 0, pw, ph);
     ctx.drawImage(refImg, 2 * stride, 0, pw, ph);
     ctx.globalAlpha = 0.5;
-    ctx.drawImage(glCanvas, 2 * stride, 0, pw, ph);
+    ctx.drawImage(renderSource, 2 * stride, 0, pw, ph);
     ctx.globalAlpha = 1;
     ctx.font = 'bold 11px monospace';
     ['REFERENCE', 'RENDER (CAMERA)', 'OVERLAY 50/50'].forEach((lbl, idx) => {
@@ -614,7 +651,11 @@ export async function renderComparisonSheetDataUrl(
   } finally {
     try {
       viewer?.gl?.getExtension?.('WEBGL_lose_context')?.loseContext?.();
-      viewer?.dispose?.();
+      try {
+        viewer?.dispose?.();
+      } finally {
+        endCapture?.();
+      }
     } catch {
       // Ignore cleanup errors on synthetic mocks.
     }
