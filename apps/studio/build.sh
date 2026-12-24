@@ -281,6 +281,19 @@ if [ -d "$REPO_ROOT/examples/scenes" ]; then
   cp -f "$REPO_ROOT/examples/scenes/"thumb-*.jpg "$OUT_DIR/scenes/" 2>/dev/null || true
 fi
 
+# Stage synthetic Pacific ADU sample drawing sheets and the slim architecture
+# skill (Profile A) so Create -> From Images / PDF works standalone on any base path.
+rm -rf "$OUT_DIR/samples/pacific-adu" "$OUT_DIR/skills"
+if [ -d "$REPO_ROOT/examples/architecture/pacific-adu/sheets" ]; then
+  mkdir -p "$OUT_DIR/samples/pacific-adu"
+  cp -f "$REPO_ROOT/examples/architecture/pacific-adu/sheets/manifest.json" "$OUT_DIR/samples/pacific-adu/"
+  cp -f "$REPO_ROOT/examples/architecture/pacific-adu/sheets/"*.png "$OUT_DIR/samples/pacific-adu/"
+fi
+if [ -f "$REPO_ROOT/skills/three-live-architecture/SKILL.md" ]; then
+  mkdir -p "$OUT_DIR/skills"
+  cp -f "$REPO_ROOT/skills/three-live-architecture/SKILL.md" "$OUT_DIR/skills/three-live-architecture.md"
+fi
+
 # Verify AetherUX SSR emitted 'wasm-unsafe-eval' (required by three-live-meshopt)
 # without JS 'unsafe-eval'. @aether/three-live >= 2.0.1 stages and loads
 # three-live-meshopt.min.js lazily; lighting, mirrors, and procedural plugins
@@ -321,6 +334,15 @@ if [ "$PLATFORM" = "android" ] || [ "$PLATFORM" = "ios" ]; then
       cp -f "$REPO_ROOT/examples/scenes/manifest.json" "$REPO_ROOT/examples/scenes/"*.js "$NATIVE_OUT_DIR/apps/studio/ios/Resources/scenes/"
       cp -f "$REPO_ROOT/examples/scenes/"thumb-*.jpg "$NATIVE_OUT_DIR/apps/studio/ios/Resources/scenes/" 2>/dev/null || true
     fi
+    rm -rf "$NATIVE_OUT_DIR/apps/studio/ios/Resources/samples/pacific-adu" "$NATIVE_OUT_DIR/apps/studio/ios/Resources/skills"
+    if [ -d "$REPO_ROOT/examples/architecture/pacific-adu/sheets" ]; then
+      mkdir -p "$NATIVE_OUT_DIR/apps/studio/ios/Resources/samples/pacific-adu"
+      cp -f "$REPO_ROOT/examples/architecture/pacific-adu/sheets/manifest.json" "$REPO_ROOT/examples/architecture/pacific-adu/sheets/"*.png "$NATIVE_OUT_DIR/apps/studio/ios/Resources/samples/pacific-adu/"
+    fi
+    if [ -f "$REPO_ROOT/skills/three-live-architecture/SKILL.md" ]; then
+      mkdir -p "$NATIVE_OUT_DIR/apps/studio/ios/Resources/skills"
+      cp -f "$REPO_ROOT/skills/three-live-architecture/SKILL.md" "$NATIVE_OUT_DIR/apps/studio/ios/Resources/skills/three-live-architecture.md"
+    fi
   elif [ "$CLEAN_NATIVE" = "1" ]; then
     PREBUILD_ARGS+=(--clean)
   fi
@@ -359,6 +381,15 @@ if [ "$PLATFORM" = "android" ] || [ "$PLATFORM" = "ios" ]; then
       mkdir -p "$NATIVE_OUT_DIR/apps/studio/android/app/src/main/assets/scenes"
       cp -f "$REPO_ROOT/examples/scenes/manifest.json" "$REPO_ROOT/examples/scenes/"*.js "$NATIVE_OUT_DIR/apps/studio/android/app/src/main/assets/scenes/"
       cp -f "$REPO_ROOT/examples/scenes/"thumb-*.jpg "$NATIVE_OUT_DIR/apps/studio/android/app/src/main/assets/scenes/" 2>/dev/null || true
+    fi
+    rm -rf "$NATIVE_OUT_DIR/apps/studio/android/app/src/main/assets/samples/pacific-adu" "$NATIVE_OUT_DIR/apps/studio/android/app/src/main/assets/skills"
+    if [ -d "$REPO_ROOT/examples/architecture/pacific-adu/sheets" ]; then
+      mkdir -p "$NATIVE_OUT_DIR/apps/studio/android/app/src/main/assets/samples/pacific-adu"
+      cp -f "$REPO_ROOT/examples/architecture/pacific-adu/sheets/manifest.json" "$REPO_ROOT/examples/architecture/pacific-adu/sheets/"*.png "$NATIVE_OUT_DIR/apps/studio/android/app/src/main/assets/samples/pacific-adu/"
+    fi
+    if [ -f "$REPO_ROOT/skills/three-live-architecture/SKILL.md" ]; then
+      mkdir -p "$NATIVE_OUT_DIR/apps/studio/android/app/src/main/assets/skills"
+      cp -f "$REPO_ROOT/skills/three-live-architecture/SKILL.md" "$NATIVE_OUT_DIR/apps/studio/android/app/src/main/assets/skills/three-live-architecture.md"
     fi
     echo "Done: $NATIVE_OUT_DIR/apps/studio/android"
     echo "Next: assemble with 'cd $AETHERUX_DIR && AETHER_ANDROID_APP_DIR=$NATIVE_OUT_DIR/apps/studio/android/app ./gradlew :app:assembleDebug' (after building //client/core/android:aether_client_core_shared with --config=android_arm64), then run 'adb reverse tcp:4310 tcp:4310' for local bridge access."

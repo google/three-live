@@ -77,6 +77,10 @@ jobs:
             --base-path "/${REPO_NAME}/studio" \
             --out _site/studio
           test -f _site/studio/index.html
+          test -f _site/studio/samples/pacific-adu/manifest.json
+          test -f _site/studio/samples/pacific-adu/A1_floor_plan.png
+          test -f _site/studio/samples/pacific-adu/A5_schedules_rcp.png
+          test -f _site/studio/skills/three-live-architecture.md
           test -f _site/three/index.html
           test -f _site/scenes/manifest.json
           if grep -rnoE --include='*.html' '(src|href|content)="/_aether/[^"]*"' _site/studio | head -20 | grep .; then

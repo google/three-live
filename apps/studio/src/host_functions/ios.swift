@@ -31,6 +31,14 @@ import aether_client_core_shared
   import Photos
 #endif
 
+#if canImport(CoreGraphics)
+  import CoreGraphics
+#endif
+
+#if canImport(PDFKit)
+  import PDFKit
+#endif
+
 /// Native iOS (and macOS fallback) host functions for Three-Live Studio (`Aether.host("studio.*")`).
 ///
 /// Mirrors `src/host_functions/web.ts` and `src/host_functions/android.kt` for local/remote bridge
@@ -97,6 +105,32 @@ private struct QueuedCreateEntry: Sendable {
   let uri: String
   let isPdf: Bool
   var isEntry: Bool = false
+  var sizeBytes: Int64 = 0
+  var isSampleAdu: Bool = false
+}
+
+private struct DirectMediaPart: Sendable {
+  let mimeType: String
+  let base64: String
+  var label: String = ""
+}
+
+private struct DirectMediaTurn: Sendable {
+  let role: String
+  let text: String
+  var parts: [DirectMediaPart] = []
+}
+
+private struct DirectMediaItem: Sendable {
+  let name: String
+  let data: Data
+  let isPdf: Bool
+}
+
+private struct DirectMediaJob: Sendable {
+  let items: [DirectMediaItem]
+  let workflow: String
+  var isSampleAdu: Bool = false
 }
 
 private struct SceneSnapshot: Sendable {
@@ -131,6 +165,8 @@ private struct PendingCompile {
   let pushHistory: Bool
   let nextCode: String
   let timeoutTask: Task<Void, Never>?
+  let token: Int
+  let directMediaWaiter: CheckedContinuation<String?, Never>?
 }
 
 /// Transfers `StateStore` (backed by Rust `RwLock`/`Mutex`) across concurrency boundaries cleanly
@@ -164,15 +200,37 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private let maxLinkPayloadChars = 64 * 1024
   private let publicStudioUrl = "https://google.github.io/three-live/studio/"
   private let publicScenesBaseUrl = "https://google.github.io/three-live/scenes/"
+  private let maxDirectMediaFiles = 8
+  private let maxDirectMediaTotalBytes = 20 * 1024 * 1024
+  private let maxDirectPdfPages = 8
+  private let maxDirectRasterParts = 16
+  private let directMediaMaxImageEdge = 1600
+  private let directMediaVisualTurns = 2
+  private let directMediaRepairTurns = 1
+  private let sampleAduPrompt =
+    "Build the Pacific ADU from these 5 architectural sheets in meters (+Y up). Match overall footprint, 14° shed roof, door/window schedule (tags, sizes, sills, swings/pocket cavity), kitchen/bath fixtures, interior/exterior finishes, and curated bookmarks."
+  private let defaultArchPrompt =
+    "Build an accurate 3D architectural model from these drawing sheet(s) in meters (+Y up). Match overall footprint, roof geometry, door/window schedule (sizes, sills, swings/pocket cavities), interior layout, fixtures, finishes, and curated bookmarks."
+  private let directMediaSystemPrompt =
+    "You create a complete standalone Three.js scene script for Three-Live matching the supplied reference image(s) or PDF sheet(s). "
+    + "Reply with ONLY a single ```js code block (no prose before or after). "
+    + "Use only pre-defined globals THREE, scene, and camera (plus domain kits THREE.Architecture, THREE.Interior, THREE.Furniture, THREE.Landscape, THREE.Mechanical, THREE.Industrial, THREE.Science, and THREE.ProceduralTexture when appropriate). "
+    + "No imports, require, fetch, DOM, renderer, loaders, or timers. Use right-handed meters (+Y up). Give meshes clean semantic names."
   private let posixLocale = Locale(identifier: "en_US_POSIX")
   private var createOpenEntries: [QueuedCreateEntry] = []
   private var createMediaEntries: [QueuedCreateEntry] = []
   private var createEntrySeq = 1
+  private var pendingCompileSeq = 0
   private var scriptCompileStartedAt: Double = 0
   private var pendingCompile: PendingCompile?
   private var pendingDirectImageName = ""
   private var pendingDirectImageData: Data?
   private var pendingDirectImageMime = "image/png"
+  private var pendingDirectMediaJob: DirectMediaJob?
+  private var submitCreateMediaInFlight = false
+  private var sampleAduReqGen = 0
+  private var directMediaJobGen = 0
+  private var cachedArchSkillText: String?
 
   private let defaultDemoScenes: [DemoScene] = [
     DemoScene(id: "espresso", file: "espresso.js", thumb: "thumb-espresso.jpg", tag: "PBR · Product", name: "Espresso", description: "Commercial E61 espresso machine with brushed steel body, brew group, and crema stream", aliases: ["artifact"]),
@@ -603,6 +661,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       lock.withLock {
         pendingDirectImageName = ""
         pendingDirectImageData = nil
+        pendingDirectMediaJob = nil
       }
       postState(StoreBox(rawStore)) { s in s.setState(key: "directPendingImage", value: "") }
       return nil
@@ -704,6 +763,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
     reg.register("studio.restoreVersion") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
+      cancelActiveDirectMediaBuild(box, resetEditing: true)
       postState(box) { s in s.setState(key: "historyOpen", value: "false") }
       guard let versionId = call.args["versionId"], !versionId.isEmpty else { return nil }
       Task { await self.restoreVersion(box, versionId: versionId) }
@@ -1779,6 +1839,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         let id = call.args["id"]?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty
       else { return nil }
       let box = StoreBox(rawStore)
+      cancelActiveDirectMediaBuild(box, resetEditing: true)
       Task { await self.loadDemoById(box, id: id) }
       return nil
     }
@@ -1969,6 +2030,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
     reg.register("studio.closeProject") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
+      cancelActiveDirectMediaBuild(box, resetEditing: true)
+      lock.withLock {
+        pendingDirectImageName = ""
+        pendingDirectImageData = nil
+      }
       let cancelledFrame = lock.withLock { () -> Task<Void, Never>? in
         localOverrideSession = false
         frameAutoGen += 1
@@ -2001,9 +2067,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
         loadedDemoId = ""
         loadedDemoSource = ""
         scriptCompileStartedAt = 0
-        pendingCompile?.timeoutTask?.cancel()
-        pendingCompile = nil
       }
+      _ = clearPendingCompile()
       applySelection(box, selections: [])
       postState(box) { [self] s in
         resetViewState(s)
@@ -2590,6 +2655,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       let rawTab = call.args["tab"] ?? "open"
       let tab = (rawTab == "paste" || rawTab == "media") ? rawTab : "open"
       lock.withLock {
+        sampleAduReqGen += 1
         createOpenEntries.removeAll()
         createMediaEntries.removeAll()
       }
@@ -2604,6 +2670,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "createPasteBusy", value: "false")
         s.setState(key: "createMediaFiles", value: "[]")
         s.setState(key: "createMediaPrompt", value: "")
+        s.setState(key: "createMediaWorkflow", value: "general")
+        s.setState(key: "createMediaSampleBusy", value: "false")
         s.setState(key: "createMediaBusy", value: "false")
         s.setState(key: "historyOpen", value: "false")
         s.setState(key: "layersOpen", value: "false")
@@ -2647,9 +2715,20 @@ private final class StudioHostRuntime: @unchecked Sendable {
     }
 
     reg.register("studio.removeCreateFile") { [self] call in
-      guard let rawStore = call.stateStore, let id = call.args["id"], !id.isEmpty else { return nil }
+      guard let rawStore = call.stateStore else { return nil }
+      if readBool(rawStore, "createMediaBusy", false) { return nil }
       let box = StoreBox(rawStore)
       let kind = call.args["kind"] ?? "open"
+      if kind == "media" && parseArgBool(call.args["all"]) {
+        lock.withLock {
+          sampleAduReqGen += 1
+          createMediaEntries.removeAll()
+        }
+        postState(box) { s in s.setState(key: "createMediaSampleBusy", value: "false") }
+        syncCreateMediaUi(box)
+        return nil
+      }
+      guard let id = call.args["id"], !id.isEmpty else { return nil }
       lock.withLock {
         if kind == "media" {
           createMediaEntries.removeAll { $0.id == id }
@@ -2658,6 +2737,109 @@ private final class StudioHostRuntime: @unchecked Sendable {
         }
       }
       if kind == "media" { syncCreateMediaUi(box) } else { syncCreateOpenUi(box) }
+      return nil
+    }
+
+    reg.register("studio.setCreateMediaWorkflow") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      if readBool(rawStore, "createMediaBusy", false) { return nil }
+      let box = StoreBox(rawStore)
+      let raw = (call.args["workflow"] ?? "general").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      let wf = raw == "architecture" ? "architecture" : "general"
+      postState(box) { [self] s in
+        s.setState(key: "createMediaWorkflow", value: wf)
+        syncCreateMediaCapability(s)
+      }
+      return nil
+    }
+
+    reg.register("studio.loadSampleAduDrawings") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let reqGen = lock.withLock { () -> Int in
+        sampleAduReqGen += 1
+        return sampleAduReqGen
+      }
+      postState(box) { s in
+        s.setState(key: "createMediaSampleBusy", value: "true")
+        s.setState(key: "createError", value: "")
+      }
+      Task { [self] in
+        do {
+          guard
+            let manifestUrl = Bundle.main.url(
+              forResource: "manifest", withExtension: "json", subdirectory: "samples/pacific-adu"
+            ),
+            let manifestData = try? Data(contentsOf: manifestUrl),
+            let manifestText = String(data: manifestData, encoding: .utf8),
+            let manifest = parseJsonObject(manifestText)
+          else {
+            throw StudioError("Sample ADU drawings are not bundled in this build.")
+          }
+          let sheets = (manifest["sheets"] as? [Any]) ?? []
+          guard !sheets.isEmpty else {
+            throw StudioError("Sample ADU manifest contains no sheets.")
+          }
+          var loaded: [(name: String, uri: String, sizeBytes: Int64)] = []
+          for item in sheets {
+            guard let sh = item as? [String: Any] else { continue }
+            let fname = jsonString(sh["file"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if fname.isEmpty || fname == "." || fname.contains("/") || fname.contains("\\") || fname.contains("..") { continue }
+            let ns = fname as NSString
+            let stem = ns.deletingPathExtension
+            let ext = ns.pathExtension
+            guard
+              let imgUrl = Bundle.main.url(
+                forResource: stem, withExtension: ext.isEmpty ? nil : ext, subdirectory: "samples/pacific-adu"
+              )
+            else {
+              throw StudioError("Failed to load sample sheet \(fname)")
+            }
+            let attrs = try? FileManager.default.attributesOfItem(atPath: imgUrl.path)
+            let sz = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+            loaded.append((fname, imgUrl.absoluteString, sz))
+          }
+          guard !loaded.isEmpty else {
+            throw StudioError("Sample ADU manifest contains no valid sheets.")
+          }
+          let newEntries = lock.withLock { () -> [QueuedCreateEntry]? in
+            guard reqGen == sampleAduReqGen else { return nil }
+            let built = loaded.map { f in
+              let rec = QueuedCreateEntry(
+                id: "cm_\(createEntrySeq)", name: f.name, uri: f.uri, isPdf: false, sizeBytes: f.sizeBytes, isSampleAdu: true
+              )
+              createEntrySeq += 1
+              return rec
+            }
+            createMediaEntries = built
+            return built
+          }
+          guard let newEntries else { return }
+          let filesArr: [[String: Any]] = newEntries.map { e in
+            ["id": e.id, "name": e.name, "sizeLabel": e.sizeBytes > 0 ? formatBytes(e.sizeBytes) : "", "isPdf": false]
+          }
+          let filesJson = stringifyJson(filesArr)
+          await postStateAsync(box) { [self] s in
+            guard lock.withLock({ reqGen == sampleAduReqGen }) else { return }
+            s.setState(key: "createMediaFiles", value: filesJson)
+            s.setState(key: "createMediaWorkflow", value: "architecture")
+            if readStr(s, "createMediaPrompt", "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+              s.setState(key: "createMediaPrompt", value: sampleAduPrompt)
+            }
+            s.setState(key: "createMediaSampleBusy", value: "false")
+            syncCreateMediaCapability(s)
+          }
+          if lock.withLock({ reqGen == sampleAduReqGen }) {
+            showToast(box, "Loaded \(loaded.count) Pacific ADU sample sheets (Architecture mode)")
+          }
+        } catch {
+          postState(box) { [self] s in
+            guard lock.withLock({ reqGen == sampleAduReqGen }) else { return }
+            s.setState(key: "createMediaSampleBusy", value: "false")
+            s.setState(key: "createError", value: error.localizedDescription)
+          }
+        }
+      }
       return nil
     }
 
@@ -2676,6 +2858,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       }
       let entryName = snapshot.first(where: { $0.isEntry })?.name ?? ""
       let items = snapshot.map { ($0.name, $0.uri) }
+      cancelActiveDirectMediaBuild(box, resetEditing: true)
       Task {
         let useBridge = self.isCreateOpenUsingBridge(box.store)
         let ok = await self.handlePickedItems(box, items: items, entryName: entryName, forceLocal: !useBridge)
@@ -2704,6 +2887,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "createUrlBusy", value: "true")
         s.setState(key: "createError", value: "")
       }
+      cancelActiveDirectMediaBuild(box, resetEditing: true)
       Task { await self.openSceneFromUrl(box, raw: raw) }
       return nil
     }
@@ -2751,6 +2935,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "createPasteBusy", value: "true")
         s.setState(key: "createError", value: "")
       }
+      cancelActiveDirectMediaBuild(box, resetEditing: true)
       Task { await self.compilePastedScript(box, filename: filename, code: code) }
       return nil
     }
@@ -2765,7 +2950,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "backendModalContext", value: "create-media")
         s.setState(
           key: "backendModalNotice",
-          value: "Connect a local Bridge + AI runner (with MCP tools) for multi-image and PDF builds, or configure a Direct API key for a 1-image draft."
+          value: "Configure a Direct API key for multi-image and PDF drafts (up to 8 files) with 2 visual refinement passes, or connect a local Bridge + AI runner for full MCP reconstruction and GLB audits."
         )
         s.setState(key: "backendModalOpen", value: "true")
       }
@@ -4822,13 +5007,32 @@ private final class StudioHostRuntime: @unchecked Sendable {
 
   // MARK: - File picking
 
-  private func readPickedFileBytes(_ uriStr: String) throws -> Data {
+  private func queryPickedFileSizeBytes(_ uriStr: String) -> Int64 {
+    guard let url = URL(string: uriStr), url.isFileURL else { return 0 }
+    let accessed = url.startAccessingSecurityScopedResource()
+    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+    let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+    return (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+  }
+
+  private func readPickedFileBytes(_ uriStr: String, maxBytes: Int = Int.max) throws -> Data {
     guard let url = URL(string: uriStr), url.isFileURL else {
       throw StudioError("Unsupported file URI")
     }
     let accessed = url.startAccessingSecurityScopedResource()
     defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-    return try Data(contentsOf: url)
+    if maxBytes < Int.max,
+      let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+      let sz = (attrs[.size] as? NSNumber)?.int64Value,
+      sz > Int64(maxBytes)
+    {
+      throw StudioError("File exceeds the maximum allowed size (\(formatBytes(Int64(maxBytes)))).")
+    }
+    let data = try Data(contentsOf: url)
+    if data.count > maxBytes {
+      throw StudioError("File exceeds the maximum allowed size (\(formatBytes(Int64(maxBytes)))).")
+    }
+    return data
   }
 
   private func handlePickedFiles(_ box: StoreBox, files: [AetherUXSdk.PickedFile]) async {
@@ -5319,11 +5523,416 @@ private final class StudioHostRuntime: @unchecked Sendable {
     if let fenced = firstCapture(jsFenceRegex, in: s) {
       return fenced.trimmingCharacters(in: .whitespacesAndNewlines)
     }
+    if let re = try? NSRegularExpression(pattern: "^```(?:js|javascript|mjs)?\\s*\\r?\\n([\\s\\S]*)$", options: [.caseInsensitive]),
+      let m = re.firstMatch(in: s, range: NSRange(s.startIndex..<s.endIndex, in: s)),
+      m.numberOfRanges > 1,
+      let r = Range(m.range(at: 1), in: s)
+    {
+      return String(s[r]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
     return s
   }
 
+  private func resolveAnthropicMaxTokens(_ model: String) -> Int {
+    let m = model.lowercased()
+    let range = NSRange(m.startIndex..<m.endIndex, in: m)
+    if let re3 = try? NSRegularExpression(pattern: "^claude-3-(?:opus|sonnet|haiku)(?:[-@]|$)"),
+      re3.firstMatch(in: m, range: range) != nil
+    {
+      return 4096
+    }
+    if let re35 = try? NSRegularExpression(pattern: "^claude-3[.-]5"),
+      re35.firstMatch(in: m, range: range) != nil
+    {
+      return 8192
+    }
+    return 12000
+  }
+
+  private func cancelActiveDirectMediaBuild(_ box: StoreBox, resetEditing: Bool = true) {
+    let hadJob = lock.withLock { () -> Bool in
+      directMediaJobGen += 1
+      let had = pendingDirectMediaJob != nil
+      pendingDirectMediaJob = nil
+      return had
+    }
+    let hadCompile = clearPendingCompile(onlyKind: "direct-media", reason: "Cancelled") != nil
+    if resetEditing && (hadJob || hadCompile || readBool(box.store, "isEditing", false)) {
+      postState(box) { [self] s in
+        let nonePending = lock.withLock { pendingDirectImageData == nil && pendingDirectMediaJob == nil }
+        if nonePending { s.setState(key: "directPendingImage", value: "") }
+        s.setState(key: "isEditing", value: "false")
+        s.setState(key: "isLoadingModel", value: "false")
+      }
+    }
+  }
+
+  private func appendEditLog(_ box: StoreBox, _ msg: String) {
+    let trimmed = msg.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return }
+    postState(box) { [self] s in
+      var arr = parseJsonArray(readStr(s, "editLogs", "[]")).compactMap { $0 as? String }
+      arr.append(trimmed)
+      if arr.count > 16 { arr.removeFirst(arr.count - 16) }
+      s.setState(key: "editLogs", value: stringifyJson(arr))
+    }
+  }
+
+  private func stripYamlFrontmatter(_ raw: String) -> String {
+    guard let re = try? NSRegularExpression(pattern: "^---\\r?\\n[\\s\\S]*?\\r?\\n---\\r?\\n*") else {
+      return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    let range = NSRange(raw.startIndex..<raw.endIndex, in: raw)
+    return re.stringByReplacingMatches(in: raw, range: range, withTemplate: "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private func loadArchSkillGuidance() -> String {
+    if let cached = lock.withLock({ cachedArchSkillText }) { return cached }
+    guard
+      let url = Bundle.main.url(forResource: "three-live-architecture", withExtension: "md", subdirectory: "skills"),
+      let data = try? Data(contentsOf: url),
+      let text = String(data: data, encoding: .utf8)
+    else {
+      return ""
+    }
+    let stripped = stripYamlFrontmatter(text)
+    let capped = stripped.count > 16000 ? String(stripped.prefix(16000)) : stripped
+    if !capped.isEmpty { lock.withLock { cachedArchSkillText = capped } }
+    return capped
+  }
+
+  private func guessMediaMime(_ name: String) -> String {
+    let low = name.lowercased()
+    if low.hasSuffix(".pdf") { return "application/pdf" }
+    if low.hasSuffix(".jpg") || low.hasSuffix(".jpeg") { return "image/jpeg" }
+    if low.hasSuffix(".webp") { return "image/webp" }
+    if low.hasSuffix(".gif") { return "image/gif" }
+    return "image/png"
+  }
+
+  private func rasterizePdfToParts(_ data: Data, label: String, maxPages: Int) throws -> [DirectMediaPart] {
+    guard maxPages > 0 else { return [] }
+    #if canImport(PDFKit) && canImport(CoreGraphics)
+      guard let doc = PDFDocument(data: data) else {
+        throw StudioError("Could not read PDF \(label)")
+      }
+      let count = min(doc.pageCount, maxPages)
+      var out: [DirectMediaPart] = []
+      out.reserveCapacity(count)
+      let colorSpace = CGColorSpaceCreateDeviceRGB()
+      let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+      for i in 0..<count {
+        guard let page = doc.page(at: i) else { continue }
+        let box = page.bounds(for: .mediaBox)
+        let rotated = abs(page.rotation) % 180 != 0
+        let bw = max(1.0, Double(rotated ? box.height : box.width))
+        let bh = max(1.0, Double(rotated ? box.width : box.height))
+        let scale = min(2.0, Double(directMediaMaxImageEdge) / max(bw, bh))
+        let w = max(1, Int((bw * scale).rounded()))
+        let h = max(1, Int((bh * scale).rounded()))
+        guard
+          let ctx = CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+            space: colorSpace, bitmapInfo: bitmapInfo
+          )
+        else { continue }
+        ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.scaleBy(x: CGFloat(w) / CGFloat(bw), y: CGFloat(h) / CGFloat(bh))
+        ctx.concatenate(page.transform(for: .mediaBox))
+        page.draw(with: .mediaBox, to: ctx)
+        guard let cg = ctx.makeImage() else { continue }
+        #if canImport(UIKit)
+          let png = UIImage(cgImage: cg).pngData()
+        #elseif canImport(AppKit)
+          let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])
+        #else
+          let png: Data? = nil
+        #endif
+        if let png, !png.isEmpty {
+          out.append(DirectMediaPart(mimeType: "image/png", base64: png.base64EncodedString(), label: "\(label)#p\(i + 1)"))
+        }
+      }
+      return out
+    #else
+      throw StudioError("PDF rasterization is unavailable on this platform; switch to Gemini/Anthropic or use PNG/JPG.")
+    #endif
+  }
+
+  private func prepareDirectMediaParts(_ box: StoreBox, _ items: [DirectMediaItem], provider: String) throws -> [DirectMediaPart] {
+    let nativePdf = provider == "gemini" || provider == "anthropic"
+    var out: [DirectMediaPart] = []
+    var rasterBudget = maxDirectRasterParts
+    for it in items {
+      guard !it.data.isEmpty else { throw StudioError("File \(it.name) is empty.") }
+      if it.isPdf {
+        if nativePdf {
+          out.append(DirectMediaPart(mimeType: "application/pdf", base64: it.data.base64EncodedString(), label: it.name))
+        } else {
+          let take = min(maxDirectPdfPages, rasterBudget)
+          if take <= 0 {
+            appendEditLog(box, "Skipped remaining PDF \(it.name) (16-page raster cap reached)")
+            continue
+          }
+          let pages = try rasterizePdfToParts(it.data, label: it.name, maxPages: take)
+          rasterBudget -= pages.count
+          out.append(contentsOf: pages)
+        }
+      } else {
+        let mime = guessMediaMime(it.name)
+        #if canImport(UIKit)
+          if let image = UIImage(data: it.data) {
+            let pxW = image.size.width * image.scale
+            let pxH = image.size.height * image.scale
+            if max(pxW, pxH) <= CGFloat(directMediaMaxImageEdge)
+              && (mime == "image/png" || mime == "image/jpeg" || mime == "image/webp")
+            {
+              out.append(DirectMediaPart(mimeType: mime, base64: it.data.base64EncodedString(), label: it.name))
+            } else if let scaled = renderScaledPng(image: image, maxEdge: CGFloat(directMediaMaxImageEdge)) {
+              out.append(DirectMediaPart(mimeType: "image/png", base64: scaled.base64EncodedString(), label: it.name))
+            } else {
+              out.append(DirectMediaPart(mimeType: mime, base64: it.data.base64EncodedString(), label: it.name))
+            }
+            continue
+          }
+        #elseif canImport(AppKit)
+          if let image = NSImage(data: it.data),
+            let tiff = image.tiffRepresentation,
+            let rep = NSBitmapImageRep(data: tiff)
+          {
+            let pxW = rep.pixelsWide
+            let pxH = rep.pixelsHigh
+            if max(pxW, pxH) <= directMediaMaxImageEdge
+              && (mime == "image/png" || mime == "image/jpeg" || mime == "image/webp")
+            {
+              out.append(DirectMediaPart(mimeType: mime, base64: it.data.base64EncodedString(), label: it.name))
+            } else if let cg = rep.cgImage {
+              let scale = min(1.0, Double(directMediaMaxImageEdge) / Double(max(1, max(pxW, pxH))))
+              let nw = max(1, Int((Double(pxW) * scale).rounded()))
+              let nh = max(1, Int((Double(pxH) * scale).rounded()))
+              if let ctx = CGContext(
+                data: nil, width: nw, height: nh, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) {
+                ctx.interpolationQuality = .high
+                ctx.draw(cg, in: CGRect(x: 0, y: 0, width: nw, height: nh))
+                if let outCg = ctx.makeImage(),
+                  let png = NSBitmapImageRep(cgImage: outCg).representation(using: .png, properties: [:])
+                {
+                  out.append(DirectMediaPart(mimeType: "image/png", base64: png.base64EncodedString(), label: it.name))
+                  continue
+                }
+              }
+              out.append(DirectMediaPart(mimeType: mime, base64: it.data.base64EncodedString(), label: it.name))
+            } else {
+              out.append(DirectMediaPart(mimeType: mime, base64: it.data.base64EncodedString(), label: it.name))
+            }
+            continue
+          }
+        #endif
+        out.append(DirectMediaPart(mimeType: mime, base64: it.data.base64EncodedString(), label: it.name))
+      }
+    }
+    return out
+  }
+
+  private func compileAndAwaitDirectMedia(
+    _ box: StoreBox,
+    prevSnap: SceneSnapshot,
+    scriptName: String,
+    code: String,
+    summary: String
+  ) async -> String? {
+    await withCheckedContinuation { cont in
+      _ = beginPendingCompile(box, kind: "direct-media", prev: prevSnap, name: scriptName, pushHistory: false, nextCode: code, waiter: cont)
+      openLocalScriptFile(box, name: scriptName, text: code, summary: summary, silentLoading: true)
+    }
+  }
+
+  private func runDirectMediaBuild(_ box: StoreBox, job: DirectMediaJob, prompt: String) async throws {
+    let myGen = lock.withLock { () -> Int in
+      directMediaJobGen += 1
+      return directMediaJobGen
+    }
+    let items = job.items
+    let workflow = job.workflow == "architecture" ? "architecture" : "general"
+    guard !items.isEmpty else { throw StudioError("No reference files selected") }
+    guard items.count <= maxDirectMediaFiles else {
+      throw StudioError("Direct API supports up to \(maxDirectMediaFiles) files at once.")
+    }
+    let totalBytes = items.reduce(0) { $0 + $1.data.count }
+    guard totalBytes <= maxDirectMediaTotalBytes else {
+      throw StudioError("Direct API attachments exceed the 20 MB limit.")
+    }
+    let provider = normalizeProvider(readStr(box.store, "directProvider", "gemini"))
+    let labelName = providerDefault(for: provider).label
+
+    setEditStep(box, "Preparing \(items.count) reference file\(items.count == 1 ? "" : "s")...", status: "running")
+    let mediaParts = try prepareDirectMediaParts(box, items, provider: provider)
+    guard !mediaParts.isEmpty else {
+      throw StudioError("Could not extract any pages or images from the selected files.")
+    }
+    guard lock.withLock({ myGen == directMediaJobGen }) else { return }
+
+    var systemPrompt = directMediaSystemPrompt
+    if workflow == "architecture" {
+      let skillText = loadArchSkillGuidance()
+      if !skillText.isEmpty {
+        systemPrompt +=
+          "\n\nFollow this architectural modeling specification. Note: `CDHelpers` is not preloaded in the Direct sandbox, so use native `THREE.Architecture` / `THREE.Interior` / `THREE.Furniture` / `THREE.Landscape` APIs directly and keep dimension-chain checks inline.\n\n\(skillText)"
+        appendEditLog(box, "Loaded three-live-architecture guide (\(skillText.count) chars)")
+      }
+    }
+
+    let fileList = items.enumerated().map { "\($0.offset + 1). \($0.element.name)" }.joined(separator: "\n")
+    let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    let initialUserText =
+      "Reference file(s):\n\(fileList)\n\n"
+      + (trimmedPrompt.isEmpty
+        ? (workflow == "architecture" ? defaultArchPrompt : "Build a detailed 3D scene matching these reference file(s).")
+        : trimmedPrompt)
+    let stem: String
+    if job.isSampleAdu {
+      stem = "pacific_adu"
+    } else if items.count == 1 {
+      let s = (items[0].name as NSString).deletingPathExtension
+      stem = s.isEmpty ? "scene" : s
+    } else {
+      stem = "\(items.count)_references"
+    }
+    let scriptName = "\(stem).js"
+    let summary = (workflow == "architecture" ? "Architecture draft from " : "From ") + (items.count == 1 ? items[0].name : "\(items.count) files")
+
+    let prevSnap = captureSceneSnapshot(box.store)
+    lock.withLock { localOverrideSession = true }
+    setEditStep(box, "Generating \(workflow == "architecture" ? "architecture " : "")3D scene via \(labelName)...", status: "running")
+    var turns = [DirectMediaTurn(role: "user", text: initialUserText, parts: mediaParts)]
+    var reply = try await callDirectMultimodalLlm(box, systemPrompt: systemPrompt, turns: turns)
+    guard lock.withLock({ myGen == directMediaJobGen }) else { return }
+    var code = extractJsBlock(reply)
+    guard !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      throw StudioError("Model returned an empty script")
+    }
+
+    var compileErr: String?
+    for attempt in 0...directMediaRepairTurns {
+      setEditStep(box, attempt == 0 ? "Compiling draft..." : "Repairing compile error...", status: "running")
+      compileErr = await compileAndAwaitDirectMedia(box, prevSnap: prevSnap, scriptName: scriptName, code: code, summary: summary)
+      guard lock.withLock({ myGen == directMediaJobGen }) else { return }
+      if compileErr == nil { break }
+      if compileErr == "Cancelled" { return }
+      appendEditLog(box, "Compile error: \(compileErr ?? "")")
+      if attempt >= directMediaRepairTurns { break }
+      turns.append(DirectMediaTurn(role: "assistant", text: reply))
+      turns.append(
+        DirectMediaTurn(
+          role: "user",
+          text: "The script failed to compile with:\n\(compileErr ?? "")\nFix the error and reply with ONLY the complete corrected ```js code block."
+        )
+      )
+      reply = try await callDirectMultimodalLlm(box, systemPrompt: systemPrompt, turns: turns)
+      guard lock.withLock({ myGen == directMediaJobGen }) else { return }
+      let repaired = extractJsBlock(reply)
+      let trimmedRep = repaired.trimmingCharacters(in: .whitespacesAndNewlines)
+      if trimmedRep.isEmpty || trimmedRep == code.trimmingCharacters(in: .whitespacesAndNewlines) { break }
+      code = repaired
+    }
+    guard lock.withLock({ myGen == directMediaJobGen }) else { return }
+    if let compileErr {
+      postState(box) { [self] s in restoreSceneSnapshot(s, snap: prevSnap) }
+      throw StudioError("Generated script failed to compile: \(compileErr)")
+    }
+
+    var bestCode = code
+    var visualUsed = 0
+    for v in 1...directMediaVisualTurns {
+      setEditStep(box, "Visual check \(v)/\(directMediaVisualTurns)...", status: "running")
+      let shotJson = try? await captureSilentSnapshot(box, maxDimension: 768)
+      let shotB64 = shotJson.map { jsonString(parseJsonObject($0)?["imageBase64"]) } ?? ""
+      guard lock.withLock({ myGen == directMediaJobGen }) else { return }
+      if shotB64.isEmpty { break }
+      let critiqueText =
+        "Visual refinement pass \(v) of \(directMediaVisualTurns). The last attached image is the current rendered 3D viewport for the script below. Compare it carefully against the original reference file(s) for silhouette, proportions, roof/openings, layout, materials, and camera framing.\n"
+        + "If it already matches well with no meaningful fixes needed, reply with ONLY: NO_CHANGES\n"
+        + "Otherwise, reply with ONLY the complete updated ```js code block.\n\nCurrent script:\n```js\n\(bestCode)\n```"
+      setEditStep(box, "Refining scene (\(v)/\(directMediaVisualTurns))...", status: "running")
+      let vParts = mediaParts + [DirectMediaPart(mimeType: "image/png", base64: shotB64, label: "viewport.png")]
+      let vReply: String
+      do {
+        vReply = try await callDirectMultimodalLlm(
+          box, systemPrompt: systemPrompt, turns: [DirectMediaTurn(role: "user", text: critiqueText, parts: vParts)]
+        )
+      } catch {
+        if lock.withLock({ myGen == directMediaJobGen }) {
+          appendEditLog(box, "Visual pass \(v) skipped: \(error.localizedDescription)")
+        }
+        break
+      }
+      guard lock.withLock({ myGen == directMediaJobGen }) else { return }
+      let trimmedReply = vReply.trimmingCharacters(in: .whitespacesAndNewlines)
+      if trimmedReply.uppercased() == "NO_CHANGES" || trimmedReply.uppercased() == "NO_CHANGES." {
+        appendEditLog(box, "Visual pass \(v): no changes needed")
+        break
+      }
+      var cand = extractJsBlock(vReply)
+      if cand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        || cand.trimmingCharacters(in: .whitespacesAndNewlines) == bestCode.trimmingCharacters(in: .whitespacesAndNewlines)
+      {
+        break
+      }
+      var candErr = await compileAndAwaitDirectMedia(box, prevSnap: prevSnap, scriptName: scriptName, code: cand, summary: summary)
+      guard lock.withLock({ myGen == directMediaJobGen }), candErr != "Cancelled" else { return }
+      if let err = candErr {
+        appendEditLog(box, "Visual pass \(v) compile error: \(err)")
+        if let repReply = try? await callDirectMultimodalLlm(
+          box,
+          systemPrompt: systemPrompt,
+          turns: [
+            DirectMediaTurn(role: "user", text: critiqueText, parts: vParts),
+            DirectMediaTurn(role: "assistant", text: vReply),
+            DirectMediaTurn(
+              role: "user",
+              text: "That updated script failed to compile with:\n\(err)\nFix it and reply with ONLY the complete ```js code block."
+            ),
+          ]
+        ) {
+          guard lock.withLock({ myGen == directMediaJobGen }) else { return }
+          let fixed = extractJsBlock(repReply)
+          if !fixed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && fixed.trimmingCharacters(in: .whitespacesAndNewlines) != bestCode.trimmingCharacters(in: .whitespacesAndNewlines)
+          {
+            let fixedErr = await compileAndAwaitDirectMedia(box, prevSnap: prevSnap, scriptName: scriptName, code: fixed, summary: summary)
+            guard lock.withLock({ myGen == directMediaJobGen }) else { return }
+            if fixedErr == nil {
+              cand = fixed
+              candErr = nil
+            }
+          }
+        }
+      }
+      if candErr != nil {
+        _ = await compileAndAwaitDirectMedia(box, prevSnap: prevSnap, scriptName: scriptName, code: bestCode, summary: summary)
+        break
+      }
+      bestCode = cand
+      visualUsed = v
+    }
+    guard lock.withLock({ myGen == directMediaJobGen }) else { return }
+
+    let suffix = visualUsed > 0 ? " (\(visualUsed) visual pass\(visualUsed == 1 ? "" : "es"))" : ""
+    setEditStep(box, "Generated\(suffix)", status: "done")
+    postState(box) { s in
+      s.setState(key: "directPendingImage", value: "")
+      s.setState(key: "isEditing", value: "false")
+      s.setState(key: "isLoadingModel", value: "false")
+      s.setState(key: "promptText", value: "")
+    }
+    showToast(box, "Generated 3D scene from \(items.count == 1 ? items[0].name : "\(items.count) reference files")")
+  }
+
   private func runDirectEdit(
-    _ box: StoreBox, prompt: String, selectionsJson: String, speedMode: String
+    _ box: StoreBox, prompt: String, selectionsJson: String, speedMode: String, mediaJobOverride: DirectMediaJob? = nil
   ) async {
     guard isDirectReady(box.store) else {
       postState(box) { s in s.setState(key: "backendModalOpen", value: "true") }
@@ -5337,6 +5946,25 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "editLogs", value: "[]")
     }
     do {
+      let mediaJob = mediaJobOverride ?? lock.withLock { () -> DirectMediaJob? in
+        let j = pendingDirectMediaJob
+        pendingDirectMediaJob = nil
+        return j
+      }
+      cancelActiveDirectMediaBuild(box, resetEditing: false)
+      if let mediaJob {
+        do {
+          try await runDirectMediaBuild(box, job: mediaJob, prompt: prompt)
+        } catch {
+          postState(box) { [self] s in
+            let nonePending = lock.withLock { pendingDirectImageData == nil && pendingDirectMediaJob == nil }
+            if nonePending { s.setState(key: "directPendingImage", value: "") }
+            s.setState(key: "isLoadingModel", value: "false")
+          }
+          throw error
+        }
+        return
+      }
       let (pendingImgName, pendingImgData, pendingImgMime) = lock.withLock {
         (pendingDirectImageName, pendingDirectImageData, pendingDirectImageMime)
       }
@@ -5588,6 +6216,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private func runBridgeEdit(
     _ box: StoreBox, prompt: String, selectionsJson: String, speedMode: String
   ) async {
+    cancelActiveDirectMediaBuild(box, resetEditing: true)
     let base = normalizeBaseUrl(readStr(box.store, "bridgeUrl", ""))
     let selections = parseJsonArray(selectionsJson)
     let first = selections.first as? [String: Any]
@@ -6659,14 +7288,45 @@ private final class StudioHostRuntime: @unchecked Sendable {
     allowDirectEndpoint: Bool = false
   ) -> String {
     let creds = resolvePhotoDirectCredentials(store, provider: "gemini")
-    let model = modelOverride.isEmpty ? creds.imageModel : modelOverride
+    let rawModel = modelOverride.isEmpty ? creds.imageModel : modelOverride
+    let model = rawModel.lowercased().hasPrefix("models/") ? String(rawModel.dropFirst(7)) : rawModel
+    let encModel = encodePathSegment(model)
     let custom = allowDirectEndpoint ? readStr(store, "directEndpoint", "").trimmingCharacters(in: .whitespacesAndNewlines) : ""
-    if custom.lowercased().contains(":generatecontent") { return custom }
+    if let re = try? NSRegularExpression(pattern: ":generateContent(?:\\?|$)", options: [.caseInsensitive]),
+      re.firstMatch(in: custom, range: NSRange(custom.startIndex..<custom.endIndex, in: custom)) != nil
+    {
+      if !modelOverride.isEmpty,
+        let mRe = try? NSRegularExpression(pattern: "/models/[^/?:]+:generateContent", options: [.caseInsensitive])
+      {
+        return mRe.stringByReplacingMatches(
+          in: custom,
+          range: NSRange(custom.startIndex..<custom.endIndex, in: custom),
+          withTemplate: NSRegularExpression.escapedTemplate(for: "/models/\(encModel):generateContent")
+        )
+      }
+      return custom
+    }
     if !custom.isEmpty, let u = URL(string: custom), let scheme = u.scheme, let host = u.host {
       let port = u.port.map { ":\($0)" } ?? ""
-      return "\(scheme)://\(host)\(port)/v1beta/models/\(encodePathSegment(model)):generateContent"
+      var prefix = u.path
+      while prefix.hasSuffix("/") { prefix.removeLast() }
+      let pRange = NSRange(prefix.startIndex..<prefix.endIndex, in: prefix)
+      if let v1Re = try? NSRegularExpression(pattern: "/v1beta(?:/|$)", options: [.caseInsensitive]),
+        let m = v1Re.firstMatch(in: prefix, range: pRange),
+        let r = Range(m.range, in: prefix)
+      {
+        prefix = String(prefix[..<r.lowerBound])
+      } else if let oaRe = try? NSRegularExpression(pattern: "/openai(?:/|$)", options: [.caseInsensitive]),
+        let m = oaRe.firstMatch(in: prefix, range: pRange),
+        let r = Range(m.range, in: prefix)
+      {
+        prefix = String(prefix[..<r.lowerBound])
+      } else if prefix.lowercased().hasSuffix("/chat/completions") {
+        prefix = String(prefix.dropLast("/chat/completions".count))
+      }
+      return "\(scheme)://\(host)\(port)\(prefix)/v1beta/models/\(encModel):generateContent"
     }
-    return "https://generativelanguage.googleapis.com/v1beta/models/\(encodePathSegment(model)):generateContent"
+    return "https://generativelanguage.googleapis.com/v1beta/models/\(encModel):generateContent"
   }
 
   private func resolveOpenAiImageEditEndpoint(_ store: StateStore, allowDirectEndpoint: Bool = false) -> String {
@@ -7033,10 +7693,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
   }
 
   private func queueCreateMediaItems(_ box: StoreBox, items: [(name: String, uri: String)]) {
+    let sized = items.map { ($0.name, $0.uri, queryPickedFileSizeBytes($0.uri)) }
     lock.withLock {
-      for f in items {
-        let name = f.name.isEmpty ? "file" : f.name
-        let rec = QueuedCreateEntry(id: "cm_\(createEntrySeq)", name: name, uri: f.uri, isPdf: name.lowercased().hasSuffix(".pdf"))
+      for (rawName, uri, sz) in sized {
+        let name = rawName.isEmpty ? "file" : rawName
+        let rec = QueuedCreateEntry(id: "cm_\(createEntrySeq)", name: name, uri: uri, isPdf: name.lowercased().hasSuffix(".pdf"), sizeBytes: sz)
         createEntrySeq += 1
         if let idx = createMediaEntries.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
           createMediaEntries[idx] = rec
@@ -7050,7 +7711,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
 
   private func syncCreateMediaUi(_ box: StoreBox) {
     let arr: [[String: Any]] = lock.withLock {
-      createMediaEntries.map { ["id": $0.id, "name": $0.name, "sizeLabel": "", "isPdf": $0.isPdf] }
+      createMediaEntries.map { [self] e in
+        let szLabel = e.sizeBytes > 0 ? formatBytes(e.sizeBytes) : ""
+        return ["id": e.id, "name": e.name, "sizeLabel": szLabel, "isPdf": e.isPdf]
+      }
     }
     let json = stringifyJson(arr)
     postState(box) { [self] s in
@@ -7062,25 +7726,58 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private func computeCreateMediaCapability(_ store: StateStore) -> (mode: String, hint: String, btnLabel: String, canSubmit: Bool) {
     let connected = readBool(store, "bridgeConnected", false)
     let agent = readStr(store, "bridgeAgent", "")
-    let (hasAgentCap, count, hasPdf) = lock.withLock {
-      (bridgeCapabilities.contains("coding-agent"), createMediaEntries.count, createMediaEntries.contains(where: { $0.isPdf }))
+    let (hasAgentCap, count, hasPdf, totalBytes) = lock.withLock {
+      (
+        bridgeCapabilities.contains("coding-agent"),
+        createMediaEntries.count,
+        createMediaEntries.contains(where: { $0.isPdf }),
+        createMediaEntries.reduce(Int64(0)) { $0 + $1.sizeBytes }
+      )
     }
     let bridgeHasRunner = connected && (hasAgentCap || !agent.isEmpty)
     let mode = readStr(store, "backendMode", "bridge")
     let directReady = mode == "direct" && isDirectReady(store)
+    let provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
     if bridgeHasRunner {
       return ("bridge", "", "Build 3D Scene", count > 0)
     }
     if directReady {
-      if count == 1 && !hasPdf {
-        return ("direct-ok", "Uses Direct API for a quick 1-image draft. For PDFs or multi-image MCP reconstruction, connect a local Bridge.", "Generate Draft", true)
+      if count == 0 {
+        return (
+          "direct-ok",
+          "Direct API supports up to \(maxDirectMediaFiles) images or PDFs (pages rasterized automatically for OpenAI/custom) with \(directMediaVisualTurns) visual refinement passes. For full MCP + GLB audit builds, connect a local Bridge.",
+          "Generate Draft",
+          false
+        )
       }
-      if count > 0 {
-        return ("direct-single-only", "Multi-image and PDF reconstruction requires the local Bridge + MCP tools. Keep 1 image for a Direct API draft, or connect a Bridge.", "Generate Draft", false)
+      if count > maxDirectMediaFiles {
+        return (
+          "direct-limit",
+          "Direct API supports up to \(maxDirectMediaFiles) files at once (currently \(count)). Remove extra files or connect a local Bridge.",
+          "Generate Draft",
+          false
+        )
       }
-      return ("direct-ok", "Direct API supports a quick 1-image draft. PDFs and multi-image reconstruction require the local Bridge + MCP tools.", "Generate Draft", false)
+      if totalBytes > Int64(maxDirectMediaTotalBytes) {
+        return (
+          "direct-limit",
+          "Direct API attachments exceed the 20 MB limit. Remove a file or connect a local Bridge.",
+          "Generate Draft",
+          false
+        )
+      }
+      let hint =
+        (hasPdf && provider != "gemini" && provider != "anthropic")
+        ? "Uses Direct API (rasterizing up to \(maxDirectPdfPages) PDF pages per file + up to \(directMediaVisualTurns) visual refinement passes). For full MCP reconstruction, connect a local Bridge."
+        : "Uses Direct API for a multi-pass draft (compile repair + up to \(directMediaVisualTurns) visual refinement passes). For full MCP + GLB audit builds, connect a local Bridge."
+      return ("direct-ok", hint, "Generate Draft", true)
     }
-    return ("offline", "Connect a local Bridge + AI runner (with MCP tools) for multi-image and PDF reconstruction, or configure a Direct API key for a 1-image draft.", "Build 3D Scene", false)
+    return (
+      "offline",
+      "Connect a Direct API key (up to \(maxDirectMediaFiles) images/PDFs with visual refinement) or a local Bridge + AI runner (full MCP reconstruction).",
+      "Build 3D Scene",
+      false
+    )
   }
 
   private func syncCreateMediaCapability(_ store: StateStore) {
@@ -7171,31 +7868,59 @@ private final class StudioHostRuntime: @unchecked Sendable {
     s.setState(key: "isLoadingModel", value: "false")
   }
 
-  private func clearPendingCompile() -> PendingCompile? {
-    lock.withLock {
-      let prev = pendingCompile
+  private func clearPendingCompile(
+    expectedToken: Int = 0,
+    onlyKind: String? = nil,
+    reason: String? = "Cancelled"
+  ) -> PendingCompile? {
+    let prev = lock.withLock { () -> PendingCompile? in
+      guard let cur = pendingCompile else { return nil }
+      if expectedToken != 0 && cur.token != expectedToken { return nil }
+      if let onlyKind, cur.kind != onlyKind { return nil }
       pendingCompile = nil
-      prev?.timeoutTask?.cancel()
-      return prev
+      return cur
     }
+    if let prev {
+      prev.timeoutTask?.cancel()
+      prev.directMediaWaiter?.resume(returning: reason)
+    }
+    return prev
   }
 
+  @discardableResult
   private func beginPendingCompile(
-    _ box: StoreBox, kind: String, prev: SceneSnapshot, name: String, pushHistory: Bool, nextCode: String = ""
-  ) {
-    _ = clearPendingCompile()
-    let timeout = Task {
-      try? await Task.sleep(nanoseconds: 20_000_000_000)
-      guard !Task.isCancelled else { return }
-      self.handleSceneCompileError(box, message: "Timed out while loading \(name)")
+    _ box: StoreBox,
+    kind: String,
+    prev: SceneSnapshot,
+    name: String,
+    pushHistory: Bool,
+    nextCode: String = "",
+    waiter: CheckedContinuation<String?, Never>? = nil
+  ) -> Int {
+    let (token, displaced) = lock.withLock { () -> (Int, PendingCompile?) in
+      pendingCompileSeq += 1
+      let tok = pendingCompileSeq
+      let timeout = Task {
+        try? await Task.sleep(nanoseconds: 20_000_000_000)
+        guard !Task.isCancelled else { return }
+        self.handleSceneCompileError(box, message: "Timed out while loading \(name)", expectedToken: tok)
+      }
+      let old = pendingCompile
+      pendingCompile = PendingCompile(
+        kind: kind, prev: prev, name: name, pushHistory: pushHistory, nextCode: nextCode,
+        timeoutTask: timeout, token: tok, directMediaWaiter: waiter
+      )
+      return (tok, old)
     }
-    lock.withLock {
-      pendingCompile = PendingCompile(kind: kind, prev: prev, name: name, pushHistory: pushHistory, nextCode: nextCode, timeoutTask: timeout)
+    if let displaced {
+      displaced.timeoutTask?.cancel()
+      displaced.directMediaWaiter?.resume(returning: "Cancelled")
     }
+    return token
   }
 
   private func completePendingCompileOnMain(_ box: StoreBox, store s: StateStore, elapsedLabel: String) {
-    guard let pc = clearPendingCompile() else { return }
+    guard let pc = clearPendingCompile(reason: nil) else { return }
     if pc.kind == "paste" || pc.kind == "url" {
       s.setState(key: "createPasteBusy", value: "false")
       s.setState(key: "createUrlBusy", value: "false")
@@ -7221,10 +7946,12 @@ private final class StudioHostRuntime: @unchecked Sendable {
     }
   }
 
-  private func handleSceneCompileError(_ box: StoreBox, message: String) {
+  private func handleSceneCompileError(_ box: StoreBox, message: String, expectedToken: Int = 0) {
     let msg = message.isEmpty ? "Scene error" : message
+    let pc = clearPendingCompile(expectedToken: expectedToken, reason: msg)
+    if expectedToken != 0 && pc == nil { return }
     lock.withLock { scriptCompileStartedAt = 0 }
-    let pc = clearPendingCompile()
+    if pc?.kind == "direct-media" { return }
     postState(box) { [self] s in
       if let pc {
         restoreSceneSnapshot(s, snap: pc.prev)
@@ -7252,13 +7979,23 @@ private final class StudioHostRuntime: @unchecked Sendable {
   }
 
   private func closeCreateDialog(_ box: StoreBox) {
-    let kind = lock.withLock { pendingCompile?.kind }
-    let restore = (kind == "paste" || kind == "url") ? clearPendingCompile()?.prev : nil
+    let pending = lock.withLock { () -> (String, Int)? in
+      sampleAduReqGen += 1
+      createMediaEntries.removeAll()
+      return pendingCompile.map { ($0.kind, $0.token) }
+    }
+    let restore =
+      (pending != nil && (pending!.0 == "paste" || pending!.0 == "url"))
+      ? clearPendingCompile(expectedToken: pending!.1)?.prev : nil
     postState(box) { [self] s in
       if let restore { restoreSceneSnapshot(s, snap: restore) }
       s.setState(key: "createModalOpen", value: "false")
       s.setState(key: "createUrlBusy", value: "false")
       s.setState(key: "createPasteBusy", value: "false")
+      s.setState(key: "createMediaFiles", value: "[]")
+      s.setState(key: "createMediaPrompt", value: "")
+      s.setState(key: "createMediaWorkflow", value: "general")
+      s.setState(key: "createMediaSampleBusy", value: "false")
       s.setState(key: "createMediaBusy", value: "false")
       s.setState(key: "createError", value: "")
     }
@@ -7424,24 +8161,46 @@ private final class StudioHostRuntime: @unchecked Sendable {
   }
 
   private func submitCreateFromMedia(_ box: StoreBox, userPrompt: String) async {
-    let items = lock.withLock { createMediaEntries }
-    guard !items.isEmpty else { return }
-    let cap = computeCreateMediaCapability(box.store)
-    guard cap.canSubmit else { return }
-    postState(box) { s in
-      s.setState(key: "createMediaBusy", value: "true")
-      s.setState(key: "createError", value: "")
+    let acquired = lock.withLock { () -> Bool in
+      guard !submitCreateMediaInFlight else { return false }
+      submitCreateMediaInFlight = true
+      return true
     }
+    guard acquired else { return }
+    var bridgePromptToRun: String?
+    var directRun: (prompt: String, job: DirectMediaJob)?
     do {
+      defer { lock.withLock { submitCreateMediaInFlight = false } }
+      guard !readBool(box.store, "createMediaSampleBusy", false) else { return }
+      if readBool(box.store, "isEditing", false) {
+        postState(box) { s in s.setState(key: "createError", value: "An AI build or edit is already running. Wait for it to finish first.") }
+        return
+      }
+      let items = lock.withLock { createMediaEntries }
+      guard !items.isEmpty else { return }
+      let cap = computeCreateMediaCapability(box.store)
+      guard cap.canSubmit else { return }
+      let workflow = readStr(box.store, "createMediaWorkflow", "general") == "architecture" ? "architecture" : "general"
+      lock.withLock { sampleAduReqGen += 1 }
+      postState(box) { s in
+        s.setState(key: "createMediaSampleBusy", value: "false")
+        s.setState(key: "createMediaBusy", value: "true")
+        s.setState(key: "createError", value: "")
+      }
       if cap.mode == "bridge" {
         let ok = await handlePickedItems(
           box, items: items.map { ($0.name, $0.uri) }, forceBridge: true, forceKind: "reference",
           skipRebuild: true, skipApplyProject: true)
         guard ok else { throw StudioError("Failed to upload reference files") }
         let names = items.map { "references/\($0.name)" }.joined(separator: ", ")
+        let archNote =
+          workflow == "architecture"
+          ? "\n\nFollow the architecture authoring workflow in skills/three-live-architecture/SKILL.md (meters, closed dimension chains, world-space door orientation via resolveDoorOrientation, checkPocketCavity, shadow-free glazing, semantic names, and curated bookmarks)."
+          : ""
         let fullPrompt =
           "Construct a 3D Three-Live scene from the uploaded reference file(s): \(names). "
           + "Use the available MCP/validation tools to inspect and verify geometry and proportions."
+          + archNote
           + (userPrompt.isEmpty ? "" : "\n\nUser instructions: \(userPrompt)")
         lock.withLock {
           createMediaEntries.removeAll()
@@ -7453,52 +8212,75 @@ private final class StudioHostRuntime: @unchecked Sendable {
           s.setState(key: "activeDemoId", value: "")
           s.setState(key: "createMediaFiles", value: "[]")
           s.setState(key: "createMediaPrompt", value: "")
+          s.setState(key: "createMediaWorkflow", value: "general")
           s.setState(key: "createMediaBusy", value: "false")
           s.setState(key: "createModalOpen", value: "false")
           s.setState(key: "drawerOpen", value: "true")
           s.setState(key: "activeTab", value: "edit")
         }
-        await runBridgeEdit(box, prompt: fullPrompt, selectionsJson: "[]", speedMode: "full")
-        return
-      }
-      if cap.mode == "direct-ok" && items.count == 1 && !items[0].isPdf {
-        let first = items[0]
-        let data = try readPickedFileBytes(first.uri)
-        let lower = first.name.lowercased()
-        let mime =
-          (lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg")) ? "image/jpeg"
-          : (lower.hasSuffix(".webp") ? "image/webp" : (lower.hasSuffix(".gif") ? "image/gif" : "image/png"))
+        bridgePromptToRun = fullPrompt
+      } else if cap.mode == "direct-ok" {
+        var loaded: [DirectMediaItem] = []
+        var totalBytes = 0
+        for it in items {
+          let remaining = maxDirectMediaTotalBytes - totalBytes
+          let data = try readPickedFileBytes(it.uri, maxBytes: remaining)
+          guard !data.isEmpty else { throw StudioError("File \(it.name) is empty.") }
+          totalBytes += data.count
+          loaded.append(DirectMediaItem(name: it.name, data: data, isPdf: it.isPdf))
+        }
+        let isSampleAdu = items.allSatisfy { $0.isSampleAdu }
+        let job = DirectMediaJob(items: loaded, workflow: workflow, isSampleAdu: isSampleAdu)
+        let badge = items.count == 1 ? items[0].name : "\(items.count) files"
+        let fallbackPrompt =
+          workflow == "architecture"
+          ? (isSampleAdu ? sampleAduPrompt : defaultArchPrompt)
+          : "Build a detailed 3D scene matching \(items.count == 1 ? "this reference image." : "these reference files.")"
         lock.withLock {
-          pendingDirectImageName = first.name
-          pendingDirectImageData = data
-          pendingDirectImageMime = mime
+          pendingDirectImageName = ""
+          pendingDirectImageData = nil
+          pendingDirectMediaJob = nil
           createMediaEntries.removeAll()
         }
         postState(box) { s in
-          s.setState(key: "directPendingImage", value: first.name)
+          s.setState(key: "directPendingImage", value: badge)
           s.setState(key: "createMediaFiles", value: "[]")
           s.setState(key: "createMediaPrompt", value: "")
+          s.setState(key: "createMediaWorkflow", value: "general")
           s.setState(key: "createMediaBusy", value: "false")
           s.setState(key: "createModalOpen", value: "false")
           s.setState(key: "drawerOpen", value: "true")
           s.setState(key: "activeTab", value: "edit")
         }
-        await runDirectEdit(
-          box, prompt: userPrompt.isEmpty ? "Build a detailed 3D scene matching this reference image." : userPrompt,
-          selectionsJson: "[]", speedMode: "full")
-        return
+        directRun = (userPrompt.isEmpty ? fallbackPrompt : userPrompt, job)
+      } else {
+        throw StudioError("Configure a Direct API key or connect a local Bridge first.")
       }
-      throw StudioError("Connect a local Bridge or select a single image with Direct API.")
     } catch {
       postState(box) { s in
         s.setState(key: "createMediaBusy", value: "false")
         s.setState(key: "createError", value: error.localizedDescription)
       }
     }
+    if let p = bridgePromptToRun {
+      await runBridgeEdit(box, prompt: p, selectionsJson: "[]", speedMode: "full")
+    } else if let d = directRun {
+      await runDirectEdit(box, prompt: d.prompt, selectionsJson: "[]", speedMode: "full", mediaJobOverride: d.job)
+    }
   }
 
   private func callDirectVisionLlm(
     _ box: StoreBox, systemPrompt: String, userPrompt: String, imageBase64: String, mimeType: String
+  ) async throws -> String {
+    try await callDirectMultimodalLlm(
+      box,
+      systemPrompt: systemPrompt,
+      turns: [DirectMediaTurn(role: "user", text: userPrompt, parts: [DirectMediaPart(mimeType: mimeType, base64: imageBase64)])]
+    )
+  }
+
+  private func callDirectMultimodalLlm(
+    _ box: StoreBox, systemPrompt: String, turns: [DirectMediaTurn]
   ) async throws -> String {
     let store = box.store
     let provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
@@ -7508,21 +8290,70 @@ private final class StudioHostRuntime: @unchecked Sendable {
     let rawModel = readStr(store, "directModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
     let model = rawModel.isEmpty ? def.model : rawModel
     let key = readStr(store, "directApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if provider == "gemini" {
+      guard !key.isEmpty else { throw StudioError("Gemini API key required") }
+      let url = resolveGeminiImageEndpoint(store, modelOverride: model, allowDirectEndpoint: true)
+      guard isAllowedDirectEndpoint(url) else { throw StudioError("Endpoint must be https:// or http://localhost") }
+      var contents: [[String: Any]] = []
+      for t in turns {
+        var parts: [[String: Any]] = []
+        for p in t.parts {
+          parts.append(["inlineData": ["mimeType": p.mimeType, "data": p.base64]])
+        }
+        if !t.text.isEmpty { parts.append(["text": t.text]) }
+        if !parts.isEmpty {
+          contents.append(["role": t.role == "assistant" ? "model" : "user", "parts": parts])
+        }
+      }
+      let body: [String: Any] = [
+        "systemInstruction": ["parts": [["text": systemPrompt]]],
+        "contents": contents,
+        "generationConfig": ["temperature": 0.2],
+      ]
+      let headers = ["Content-Type": "application/json", "x-goog-api-key": key]
+      let (code, text) = try await httpRequest(method: "POST", urlStr: url, headers: headers, body: try JSONSerialization.data(withJSONObject: body))
+      guard (200..<300).contains(code) else { throw StudioError("Gemini HTTP \(code): \(String(text.prefix(240)))") }
+      let root = parseJsonObject(text)
+      let blockReason = jsonString((root?["promptFeedback"] as? [String: Any])?["blockReason"])
+      if !blockReason.isEmpty && blockReason != "BLOCK_REASON_UNSPECIFIED" {
+        throw StudioError("Gemini blocked the request (\(blockReason)).")
+      }
+      let first = ((root?["candidates"] as? [Any])?.first as? [String: Any])
+      let finishReason = jsonString(first?["finishReason"])
+      if ["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII"].contains(finishReason) {
+        throw StudioError("Gemini stopped generating (\(finishReason)).")
+      }
+      let outParts = ((first?["content"] as? [String: Any])?["parts"] as? [Any]) ?? []
+      let outText = outParts.compactMap { item -> String? in
+        guard let p = item as? [String: Any] else { return nil }
+        if (p["thought"] as? Bool) == true { return nil }
+        return p["text"] as? String
+      }.joined()
+      if outText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && finishReason == "MAX_TOKENS" {
+        throw StudioError("Gemini hit the output token limit before producing code.")
+      }
+      return outText
+    }
     guard isAllowedDirectEndpoint(endpoint) else { throw StudioError("Endpoint must be https:// or http://localhost") }
     if provider == "anthropic" {
       var headers = ["Content-Type": "application/json", "anthropic-version": "2023-06-01"]
       if !key.isEmpty { headers["x-api-key"] = key }
+      var messages: [[String: Any]] = []
+      for t in turns {
+        var content: [[String: Any]] = []
+        for p in t.parts {
+          let blockType = p.mimeType == "application/pdf" ? "document" : "image"
+          content.append(["type": blockType, "source": ["type": "base64", "media_type": p.mimeType, "data": p.base64]])
+        }
+        if !t.text.isEmpty { content.append(["type": "text", "text": t.text]) }
+        messages.append(["role": t.role == "assistant" ? "assistant" : "user", "content": content])
+      }
+      let resolvedModel = model.isEmpty ? "claude-sonnet-4-20250514" : model
       let body: [String: Any] = [
-        "model": model.isEmpty ? "claude-sonnet-4-20250514" : model,
-        "max_tokens": 8192,
+        "model": resolvedModel,
+        "max_tokens": resolveAnthropicMaxTokens(resolvedModel),
         "system": systemPrompt,
-        "messages": [[
-          "role": "user",
-          "content": [
-            ["type": "image", "source": ["type": "base64", "media_type": mimeType, "data": imageBase64]],
-            ["type": "text", "text": userPrompt],
-          ],
-        ]],
+        "messages": messages,
       ]
       let (code, text) = try await httpRequest(method: "POST", urlStr: endpoint, headers: headers, body: try JSONSerialization.data(withJSONObject: body))
       guard (200..<300).contains(code) else { throw StudioError("Anthropic HTTP \(code): \(String(text.prefix(240)))") }
@@ -7531,20 +8362,21 @@ private final class StudioHostRuntime: @unchecked Sendable {
     }
     var headers = ["Content-Type": "application/json"]
     if !key.isEmpty { headers["Authorization"] = "Bearer \(key)" }
-    var body: [String: Any] = [
-      "temperature": 0.2,
-      "stream": false,
-      "messages": [
-        ["role": "system", "content": systemPrompt],
-        [
-          "role": "user",
-          "content": [
-            ["type": "text", "text": userPrompt],
-            ["type": "image_url", "image_url": ["url": "data:\(mimeType);base64,\(imageBase64)"]],
-          ],
-        ],
-      ],
-    ]
+    var messages: [[String: Any]] = [["role": "system", "content": systemPrompt]]
+    for t in turns {
+      let role = t.role == "assistant" ? "assistant" : "user"
+      if t.parts.isEmpty {
+        messages.append(["role": role, "content": t.text])
+      } else {
+        var content: [[String: Any]] = []
+        if !t.text.isEmpty { content.append(["type": "text", "text": t.text]) }
+        for p in t.parts {
+          content.append(["type": "image_url", "image_url": ["url": "data:\(p.mimeType);base64,\(p.base64)"]])
+        }
+        messages.append(["role": role, "content": content])
+      }
+    }
+    var body: [String: Any] = ["temperature": 0.2, "stream": false, "messages": messages]
     if !model.isEmpty { body["model"] = model }
     let (code, text) = try await httpRequest(method: "POST", urlStr: endpoint, headers: headers, body: try JSONSerialization.data(withJSONObject: body))
     guard (200..<300).contains(code) else { throw StudioError("LLM HTTP \(code): \(String(text.prefix(240)))") }
