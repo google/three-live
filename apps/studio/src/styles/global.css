@@ -199,6 +199,100 @@
   transition: border-color 140ms ease, background 140ms ease, transform 140ms ease;
 }
 
+.studio-create-tile {
+  background: rgba(56, 189, 248, 0.06);
+  border: 1.5px dashed rgba(56, 189, 248, 0.42);
+  border-radius: 12px;
+  overflow: hidden;
+  padding: 0;
+  text-align: center;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: border-color 140ms ease, background 140ms ease, transform 140ms ease;
+}
+
+.studio-modal-overlay {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 38;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  pointer-events: auto;
+  box-sizing: border-box;
+}
+
+.studio-modal-scrim {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  background: rgba(4, 7, 13, 0.72);
+  z-index: 0;
+}
+
+.studio-modal-panel {
+  position: relative;
+  z-index: 1;
+  width: 560px;
+  max-width: 94vw;
+  max-height: 88vh;
+  border-radius: 16px;
+  color: #f1f5f9;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.studio-script-panel {
+  position: relative;
+  z-index: 1;
+  width: 720px;
+  max-width: 94vw;
+  height: 78vh;
+  max-height: 88vh;
+  border-radius: 16px;
+  color: #f1f5f9;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.studio-dropzone {
+  background: rgba(0, 0, 0, 0.28);
+  border: 1.5px dashed rgba(255, 255, 255, 0.18);
+  border-radius: 12px;
+  padding: 20px 14px;
+  width: 100%;
+  box-sizing: border-box;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.studio-badge {
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.36);
+  border-radius: 6px;
+  padding: 1px 6px;
+}
+
+.studio-badge-muted {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  padding: 1px 6px;
+}
+
+.studio-badge-amber {
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  border-radius: 6px;
+  padding: 1px 6px;
+}
+
 .studio-btn-danger-subtle {
   background: rgba(255, 255, 255, 0.04);
   color: #94a3b8;

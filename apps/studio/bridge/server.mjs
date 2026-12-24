@@ -73,6 +73,8 @@ const MIME_TYPES = {
   '.map': 'application/json; charset=utf-8',
   '.glb': 'model/gltf-binary',
   '.gltf': 'model/gltf+json',
+  '.bin': 'application/octet-stream',
+  '.ktx2': 'image/ktx2',
   '.usdz': 'model/vnd.usdz+zip',
   '.pdf': 'application/pdf',
   '.png': 'image/png',
@@ -131,6 +133,13 @@ export function safeResolve(rootDir, relPath) {
       throw new HttpError(403, 'Symlink escapes root directory');
     }
     return real;
+  }
+  try {
+    if (fs.lstatSync(candidate).isSymbolicLink()) {
+      throw new HttpError(403, 'Dangling symlink is not allowed');
+    }
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
   }
   // Check nearest existing ancestor for symlink escape.
   let ancestor = path.dirname(candidate);
@@ -2228,7 +2237,7 @@ export function createBridgeServer(rawOptions = {}) {
     const headers = {
       'Access-Control-Allow-Origin': matchedOrigin,
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, X-File-Name, X-File-Kind',
+      'Access-Control-Allow-Headers': 'Content-Type, X-File-Name, X-File-Kind, X-File-Path, X-File-Activate, X-File-Summary',
       Vary: 'Origin, Access-Control-Request-Private-Network',
     };
     const pnaRequested =
@@ -2871,9 +2880,26 @@ export function createBridgeServer(rawOptions = {}) {
         items = Array.isArray(parsed.files) ? parsed.files : [parsed];
       } else {
         const raw = await readBody(req, MAX_UPLOAD_BYTES);
-        const headerName = String(req.headers['x-file-name'] || 'upload.bin');
         const headerKind = String(req.headers['x-file-kind'] || '');
-        items = [{name: headerName, kind: headerKind, buffer: raw, activate: true}];
+        const headerPath = String(req.headers['x-file-path'] || '').trim();
+        const headerName = String(
+          req.headers['x-file-name'] ||
+            (headerPath ? path.basename(headerPath.replace(/\\/g, '/')) : 'upload.bin'),
+        );
+        const headerActivate = String(req.headers['x-file-activate'] || '').trim().toLowerCase();
+        const headerSummary = String(
+          req.headers['x-file-summary'] || url.searchParams.get('summary') || '',
+        ).trim();
+        if (headerSummary) uploadSummary = headerSummary.slice(0, 72);
+        items = [
+          {
+            name: headerName,
+            kind: headerKind,
+            path: headerPath || undefined,
+            buffer: raw,
+            activate: headerActivate !== '0' && headerActivate !== 'false',
+          },
+        ];
       }
 
       if (items.length === 0) {
@@ -2883,53 +2909,114 @@ export function createBridgeServer(rawOptions = {}) {
         throw new HttpError(409, 'Cannot upload files while another operation is running');
       }
       activeUpload = true;
+      const prevEntryFile = entryFile;
+      const prevModelFile = modelFile;
+      const prevSuppressed = new Map(suppressedEntries);
+      const livePatches = path.join(projectDir, PATCHES_REL_PATH);
+      const prevPatches = fs.existsSync(livePatches) ? fs.readFileSync(livePatches) : null;
+      const fileBackups = new Map();
+      const recordBackup = (absPath) => {
+        if (fileBackups.has(absPath)) return;
+        fileBackups.set(absPath, fs.existsSync(absPath) ? fs.readFileSync(absPath) : null);
+      };
+      const restoreUploadState = () => {
+        for (const [absPath, prevBuf] of fileBackups.entries()) {
+          try {
+            if (prevBuf !== null) {
+              fs.mkdirSync(path.dirname(absPath), {recursive: true});
+              fs.writeFileSync(absPath, prevBuf);
+            } else if (fs.existsSync(absPath)) {
+              fs.unlinkSync(absPath);
+            }
+          } catch {
+            // Ignore cleanup failures during rollback.
+          }
+        }
+        try {
+          if (prevPatches !== null) {
+            fs.mkdirSync(path.dirname(livePatches), {recursive: true});
+            fs.writeFileSync(livePatches, prevPatches);
+          } else if (fs.existsSync(livePatches)) {
+            fs.unlinkSync(livePatches);
+          }
+        } catch {
+          // Ignore cleanup failures during rollback.
+        }
+        entryFile = prevEntryFile;
+        modelFile = prevModelFile;
+        suppressedEntries.clear();
+        for (const [k, v] of prevSuppressed.entries()) {
+          suppressedEntries.set(k, v);
+        }
+        lastWatchedHashes = computeWorkspaceHashes();
+      };
       try {
         const uploaded = [];
         let touchedScene = false;
-        for (const item of items) {
-          const rawName = String(item.name || (item.path ? path.basename(item.path) : '')).trim();
-          if (!rawName) throw new HttpError(400, 'File name is required');
-          const cleanBase = path.basename(rawName.replace(/\\/g, '/'));
-          const ext = path.extname(cleanBase).toLowerCase();
-          let dataBuf;
-          if (Buffer.isBuffer(item.buffer)) {
-            dataBuf = item.buffer;
-          } else if (typeof item.contentBase64 === 'string') {
-            dataBuf = Buffer.from(item.contentBase64, 'base64');
-          } else if (typeof item.content === 'string') {
-            dataBuf = Buffer.from(item.content, 'utf8');
-          } else {
-            throw new HttpError(400, `Missing content for "${cleanBase}"`);
-          }
-          if (dataBuf.length > MAX_UPLOAD_BYTES) {
-            throw new HttpError(413, `File "${cleanBase}" exceeds 100 MiB limit`);
-          }
+        try {
+          for (const item of items) {
+            const rawName = String(item.name || (item.path ? path.basename(item.path) : '')).trim();
+            if (!rawName) throw new HttpError(400, 'File name is required');
+            const cleanBase = path.basename(rawName.replace(/\\/g, '/'));
+            let dataBuf;
+            if (Buffer.isBuffer(item.buffer)) {
+              dataBuf = item.buffer;
+            } else if (typeof item.contentBase64 === 'string') {
+              dataBuf = Buffer.from(item.contentBase64, 'base64');
+            } else if (typeof item.content === 'string') {
+              dataBuf = Buffer.from(item.content, 'utf8');
+            } else {
+              throw new HttpError(400, `Missing content for "${cleanBase}"`);
+            }
+            if (dataBuf.length > MAX_UPLOAD_BYTES) {
+              throw new HttpError(413, `File "${cleanBase}" exceeds 100 MiB limit`);
+            }
 
-          const kind = item.kind || classifyFile(cleanBase);
-          let relTarget = item.path ? String(item.path) : null;
-          if (!relTarget) {
-            relTarget = kind === 'reference' ? `references/${cleanBase}` : cleanBase;
-          }
-          const absTarget = safeResolve(projectDir, relTarget);
-          fs.mkdirSync(path.dirname(absTarget), {recursive: true});
-          fs.writeFileSync(absTarget, dataBuf);
-          const relPosix = toPosix(path.relative(projectDir, absTarget));
-          uploaded.push({path: relPosix, bytes: dataBuf.length, kind: classifyFile(relPosix)});
+            const relTarget = item.path
+              ? String(item.path)
+              : (item.kind || classifyFile(cleanBase)) === 'reference'
+                ? `references/${cleanBase}`
+                : cleanBase;
+            const absTarget = safeResolve(projectDir, relTarget);
+            const relPosix = toPosix(path.relative(projectDir, absTarget));
+            if (relPosix === '.studio' || relPosix.startsWith('.studio/')) {
+              throw new HttpError(403, 'Cannot overwrite .studio metadata');
+            }
+            const ext = path.extname(relPosix).toLowerCase();
+            recordBackup(absTarget);
+            fs.mkdirSync(path.dirname(absTarget), {recursive: true});
+            fs.writeFileSync(absTarget, dataBuf);
+            uploaded.push({path: relPosix, bytes: dataBuf.length, kind: classifyFile(relPosix)});
 
-          const activate = item.activate !== false;
-          if ((ext === '.js' || ext === '.mjs') && (activate || !entryFile)) {
-            const switchingEntry = !entryFile || toPosix(entryFile) !== relPosix;
-            const prevEntry = entryFile;
-            suppressedEntries.clear();
-            entryFile = relPosix;
-            if (switchingEntry) {
-              // Avoid overwriting an unrelated user-supplied .glb when
-              // switching from a binary model or a different script entry.
-              const derivedGlb = relPosix.replace(/\.m?js$/i, '.glb');
-              if (!modelFile || !prevEntry || toPosix(modelFile) !== toPosix(derivedGlb)) {
-                modelFile = derivedGlb;
+            const activate = item.activate !== false;
+            if ((ext === '.js' || ext === '.mjs') && activate) {
+              const switchingEntry = !entryFile || toPosix(entryFile) !== relPosix;
+              const prevEntry = entryFile;
+              suppressedEntries.clear();
+              entryFile = relPosix;
+              if (switchingEntry) {
+                // Avoid overwriting an unrelated user-supplied .glb when
+                // switching from a binary model or a different script entry.
+                const derivedGlb = relPosix.replace(/\.m?js$/i, '.glb');
+                if (!modelFile || !prevEntry || toPosix(modelFile) !== toPosix(derivedGlb)) {
+                  modelFile = derivedGlb;
+                }
+                if (fs.existsSync(livePatches)) {
+                  try {
+                    fs.unlinkSync(livePatches);
+                  } catch {
+                    // Ignore cleanup failures.
+                  }
+                }
               }
-              const livePatches = path.join(projectDir, PATCHES_REL_PATH);
+              touchedScene = true;
+            } else if ((ext === '.glb' || ext === '.gltf') && activate) {
+              modelFile = relPosix;
+              // Switching to an uploaded binary/glTF model must clear any prior
+              // JS entry and suppress pre-existing .js files so subsequent
+              // rebuilds/--watch/edits never resurrect them and overwrite it.
+              recordSuppressedEntries(entryFile);
+              entryFile = null;
               if (fs.existsSync(livePatches)) {
                 try {
                   fs.unlinkSync(livePatches);
@@ -2937,30 +3024,26 @@ export function createBridgeServer(rawOptions = {}) {
                   // Ignore cleanup failures.
                 }
               }
+              touchedScene = true;
             }
-            touchedScene = true;
-          } else if ((ext === '.glb' || ext === '.gltf') && (activate || !modelFile)) {
-            modelFile = relPosix;
-            // Switching to an uploaded binary/glTF model must clear any prior
-            // JS entry and suppress pre-existing .js files so subsequent
-            // rebuilds/--watch/edits never resurrect them and overwrite it.
-            recordSuppressedEntries(entryFile);
-            entryFile = null;
-            const livePatches = path.join(projectDir, PATCHES_REL_PATH);
-            if (fs.existsSync(livePatches)) {
-              try {
-                fs.unlinkSync(livePatches);
-              } catch {
-                // Ignore cleanup failures.
-              }
+          }
+
+          if (rebuild && entryFile) {
+            const outRel = modelFile || 'model.glb';
+            recordBackup(safeResolve(projectDir, outRel));
+            try {
+              await runBuild(() => {});
+            } catch (buildErr) {
+              throw new HttpError(
+                422,
+                buildErr && buildErr.message ? String(buildErr.message) : 'Build failed',
+              );
             }
             touchedScene = true;
           }
-        }
-
-        if (rebuild && entryFile) {
-          await runBuild(() => {});
-          touchedScene = true;
+        } catch (opErr) {
+          restoreUploadState();
+          throw opErr;
         }
         if (touchedScene) {
           createSnapshot(

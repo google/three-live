@@ -75,6 +75,62 @@ private struct DemoScene: Sendable {
   let name: String
   let description: String
   let aliases: [String]
+  let featured: Bool
+  init(
+    id: String, file: String, thumb: String, tag: String, name: String, description: String,
+    aliases: [String], featured: Bool = true
+  ) {
+    self.id = id
+    self.file = file
+    self.thumb = thumb
+    self.tag = tag
+    self.name = name
+    self.description = description
+    self.aliases = aliases
+    self.featured = featured
+  }
+}
+
+private struct QueuedCreateEntry: Sendable {
+  let id: String
+  let name: String
+  let uri: String
+  let isPdf: Bool
+  var isEntry: Bool = false
+}
+
+private struct SceneSnapshot: Sendable {
+  let hasModel: Bool
+  let modelUrl: String
+  let inlineCode: String
+  let entryFile: String
+  let modelFile: String
+  let modelBytesLabel: String
+  let title: String
+  let subtitle: String
+  let activeDemoId: String
+  let canShareLink: Bool
+  let compileMsLabel: String
+  let loadedDemoId: String
+  let loadedDemoSource: String
+  let localOverride: Bool
+  let savedLocalVersions: [LocalVersion]
+  let savedLocalNextVersion: Int
+  let savedLocalPatchUndoDepth: Int
+  let savedActiveLocalBaseCode: String?
+  let savedActiveLocalPatchJsons: [String]
+  let savedQueuedReplayPatchJsons: [String]
+  let savedActiveBridgePendingPatchJsons: [String]
+  let stateStrings: [String: String]
+}
+
+private struct PendingCompile {
+  let kind: String
+  let prev: SceneSnapshot
+  let name: String
+  let pushHistory: Bool
+  let nextCode: String
+  let timeoutTask: Task<Void, Never>?
 }
 
 /// Transfers `StateStore` (backed by Rust `RwLock`/`Mutex`) across concurrency boundaries cleanly
@@ -109,13 +165,21 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private let publicStudioUrl = "https://google.github.io/three-live/studio/"
   private let publicScenesBaseUrl = "https://google.github.io/three-live/scenes/"
   private let posixLocale = Locale(identifier: "en_US_POSIX")
+  private var createOpenEntries: [QueuedCreateEntry] = []
+  private var createMediaEntries: [QueuedCreateEntry] = []
+  private var createEntrySeq = 1
+  private var scriptCompileStartedAt: Double = 0
+  private var pendingCompile: PendingCompile?
+  private var pendingDirectImageName = ""
+  private var pendingDirectImageData: Data?
+  private var pendingDirectImageMime = "image/png"
 
   private let defaultDemoScenes: [DemoScene] = [
     DemoScene(id: "espresso", file: "espresso.js", thumb: "thumb-espresso.jpg", tag: "PBR · Product", name: "Espresso", description: "Commercial E61 espresso machine with brushed steel body, brew group, and crema stream", aliases: ["artifact"]),
     DemoScene(id: "spheres", file: "living_room.js", thumb: "thumb-spheres.jpg", tag: "Interior · Light", name: "Living Room", description: "Minimalist sunlit living room with walnut sofa, coffee table, and fluted ceramic & brass lamp", aliases: ["living_room", "living-room"]),
     DemoScene(id: "cad", file: "cad_gears.js", thumb: "thumb-cad.jpg", tag: "CAD · CSG", name: "CAD Gears", description: "CNC-machined planetary gearbox with CSG billet carrier, 16-tooth involute gears, and instanced bolts", aliases: ["cad_gears", "cad-gears"]),
     DemoScene(id: "tsl", file: "holo_tsl.js", thumb: "thumb-tsl.jpg", tag: "Shaders · TSL", name: "Holo TSL", description: "Loop-free TSL node materials with procedural Voronoi alloy core and animated Fresnel energy shield", aliases: ["holo_tsl", "holo-tsl"]),
-    DemoScene(id: "instanced", file: "instanced_lattice.js", thumb: "thumb-instanced.jpg", tag: "GPU Instancing", name: "Instanced Lattice", description: "125-instance hardware GPU crystal lattice around a glowing core", aliases: ["instanced_lattice", "instanced-lattice"]),
+    DemoScene(id: "instanced", file: "instanced_lattice.js", thumb: "thumb-instanced.jpg", tag: "GPU Instancing", name: "Instanced Lattice", description: "125-instance hardware GPU crystal lattice around a glowing core", aliases: ["instanced_lattice", "instanced-lattice"], featured: false),
     DemoScene(id: "pagoda", file: "pagoda.js", thumb: "thumb-pagoda.jpg", tag: "Architecture", name: "Pagoda", description: "Traditional five-story timber Japanese pagoda (3.2m tall) with upturned eaves and bronze sorin spire", aliases: []),
   ]
 
@@ -326,7 +390,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       }
       Task {
         let demos = self.loadDemoManifest()
-        let json = self.serializeDemos(demos)
+        let json = self.serializeDemos(demos.filter { $0.featured })
         if savedMode != "offline" {
           let connectTask = Task { await self.connectBridge(box, rawUrl: savedUrl, silent: true) }
           await withTaskGroup(of: Void.self) { group in
@@ -339,6 +403,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         self.postState(box) { s in
           s.setState(key: "demoScenes", value: json)
           s.setState(key: "appReady", value: "true")
+          self.syncCreateMediaCapability(s)
         }
       }
       return nil
@@ -448,6 +513,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       saveApiKey(apiKey)
       postState(box) { [self] s in
         let wasAutoFrame = readStr(s, "backendModalContext", "") == "auto-frame"
+        let wasCreateMedia = readStr(s, "backendModalContext", "") == "create-media"
         let directReady = isDirectReady(s)
         s.setState(key: "directProvider", value: provider)
         s.setState(key: "backendMode", value: "direct")
@@ -464,8 +530,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
             s.setState(key: "frameAutoError", value: "")
           }
           syncPhotoStageLayoutOnMain(s, photoWidth: readInt(s, "photoWidth", 0), photoHeight: readInt(s, "photoHeight", 0))
-        } else if wasAutoFrame && directReady {
-          s.setState(key: "frameAutoError", value: "")
+        } else if (wasAutoFrame || wasCreateMedia) && directReady {
+          if wasAutoFrame { s.setState(key: "frameAutoError", value: "") }
           s.setState(key: "backendModalOpen", value: "false")
         }
         showToast(
@@ -534,6 +600,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
 
     reg.register("studio.clearPendingImage") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
+      lock.withLock {
+        pendingDirectImageName = ""
+        pendingDirectImageData = nil
+      }
       postState(StoreBox(rawStore)) { s in s.setState(key: "directPendingImage", value: "") }
       return nil
     }
@@ -545,7 +615,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       let mimes: [String]
       switch mode {
       case "model":
-        mimes = ["model/gltf-binary", "model/gltf+json", ".glb", ".gltf"]
+        mimes = ["model/gltf-binary", "model/gltf+json", ".glb", ".gltf", ".js", ".mjs", ".bin", "text/javascript", "image/*"]
       case "source":
         mimes = ["text/javascript", "application/javascript", ".js", ".mjs"]
       case "reference":
@@ -553,14 +623,15 @@ private final class StudioHostRuntime: @unchecked Sendable {
       default:
         mimes = ["*/*"]
       }
-      let options = FilePickerOptions(mimeTypes: mimes, multiple: mode != "model")
+      let options = FilePickerOptions(mimeTypes: mimes, multiple: true)
       DeviceHardware.shared.showFilePicker(options: options) { [self] files in
         guard let files else {
           showToast(box, "File picker unavailable")
           return
         }
         guard !files.isEmpty else { return }
-        Task { await self.handlePickedFiles(box, files: files) }
+        let items = files.map { ($0.name, $0.uri) }
+        Task { _ = await self.handlePickedItems(box, items: items) }
       }
       return nil
     }
@@ -742,6 +813,19 @@ private final class StudioHostRuntime: @unchecked Sendable {
           s.setState(key: "hasSolar", value: "false")
         }
         s.setState(key: "isLoadingModel", value: "false")
+        let started = self.lock.withLock { () -> Double in
+          let v = self.scriptCompileStartedAt
+          self.scriptCompileStartedAt = 0
+          return v
+        }
+        let isUrlPending = self.lock.withLock { self.pendingCompile?.kind == "url" }
+        var elapsedLabel = ""
+        if started > 0 && (!readStr(s, "inlineCode", "").isEmpty || !isUrlPending) {
+          let ms = max(1, Int(((Date().timeIntervalSince1970 - started) * 1000.0).rounded()))
+          elapsedLabel = ms >= 1000 ? String(format: "%.1f s", Double(ms) / 1000.0) : "\(ms) ms"
+          s.setState(key: "compileMsLabel", value: elapsedLabel)
+        }
+        self.completePendingCompileOnMain(box, store: s, elapsedLabel: elapsedLabel)
       }
 
       let toReplay = lock.withLock { () -> [String] in
@@ -1916,6 +2000,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
         lastViewerMood = ""
         loadedDemoId = ""
         loadedDemoSource = ""
+        scriptCompileStartedAt = 0
+        pendingCompile?.timeoutTask?.cancel()
+        pendingCompile = nil
       }
       applySelection(box, selections: [])
       postState(box) { [self] s in
@@ -1925,6 +2012,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "isLoadingModel", value: "false")
         s.setState(key: "modelUrl", value: "")
         s.setState(key: "inlineCode", value: "")
+        s.setState(key: "compileMsLabel", value: "")
+        s.setState(key: "scriptModalOpen", value: "false")
+        s.setState(key: "scriptModalError", value: "")
+        s.setState(key: "scriptModalDiskChanged", value: "false")
         s.setState(key: "activeDemoId", value: "")
         s.setState(key: "title", value: "Three-Live Studio")
         s.setState(key: "subtitle", value: "")
@@ -1987,6 +2078,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
       let format = (call.args["format"] ?? "glb").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
       if !readBool(rawStore, "hasModel", false) {
         showToast(box, "Open a model before exporting")
+        return nil
+      }
+      if format == "js" {
+        let entry = readStr(rawStore, "entryFile", "")
+        Task { await self.exportCurrentScript(box, entry: entry) }
         return nil
       }
       if isBridgeProjectActive(rawStore) {
@@ -2484,6 +2580,305 @@ private final class StudioHostRuntime: @unchecked Sendable {
           syncPhotoStageLayoutOnMain(s, photoWidth: readInt(s, "photoWidth", 0), photoHeight: readInt(s, "photoHeight", 0))
         }
       }
+      return nil
+    }
+
+    reg.register("studio.openCreateDialog") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let intent = call.args["intent"] == "replace" ? "replace" : "create"
+      let rawTab = call.args["tab"] ?? "open"
+      let tab = (rawTab == "paste" || rawTab == "media") ? rawTab : "open"
+      lock.withLock {
+        createOpenEntries.removeAll()
+        createMediaEntries.removeAll()
+      }
+      postState(box) { [self] s in
+        s.setState(key: "createModalIntent", value: intent)
+        s.setState(key: "createTab", value: tab)
+        s.setState(key: "createQueuedFiles", value: "[]")
+        s.setState(key: "createOpenNotice", value: "")
+        s.setState(key: "createUrl", value: "")
+        s.setState(key: "createUrlBusy", value: "false")
+        s.setState(key: "createError", value: "")
+        s.setState(key: "createPasteBusy", value: "false")
+        s.setState(key: "createMediaFiles", value: "[]")
+        s.setState(key: "createMediaPrompt", value: "")
+        s.setState(key: "createMediaBusy", value: "false")
+        s.setState(key: "historyOpen", value: "false")
+        s.setState(key: "layersOpen", value: "false")
+        s.setState(key: "sunOpen", value: "false")
+        s.setState(key: "createModalOpen", value: "true")
+        syncCreateMediaCapability(s)
+      }
+      return nil
+    }
+
+    reg.register("studio.closeCreateDialog") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      closeCreateDialog(StoreBox(rawStore))
+      return nil
+    }
+
+    reg.register("studio.pickCreateFiles") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let kind = call.args["kind"] ?? "open"
+      let mimes =
+        kind == "media"
+        ? ["image/*", "application/pdf", ".png", ".jpg", ".jpeg", ".webp", ".pdf"]
+        : ["model/gltf-binary", "model/gltf+json", ".glb", ".gltf", ".js", ".mjs", ".bin", ".ktx2", "image/*", "*/*"]
+      let options = FilePickerOptions(mimeTypes: mimes, multiple: true)
+      DeviceHardware.shared.showFilePicker(options: options) { [self] files in
+        guard let files else {
+          showToast(box, "File picker unavailable")
+          return
+        }
+        guard !files.isEmpty else { return }
+        postState(box) { s in s.setState(key: "createError", value: "") }
+        let items = files.map { ($0.name, $0.uri) }
+        if kind == "media" {
+          queueCreateMediaItems(box, items: items)
+        } else {
+          Task { await self.handleCreateOpenPicked(box, items: items) }
+        }
+      }
+      return nil
+    }
+
+    reg.register("studio.removeCreateFile") { [self] call in
+      guard let rawStore = call.stateStore, let id = call.args["id"], !id.isEmpty else { return nil }
+      let box = StoreBox(rawStore)
+      let kind = call.args["kind"] ?? "open"
+      lock.withLock {
+        if kind == "media" {
+          createMediaEntries.removeAll { $0.id == id }
+        } else {
+          createOpenEntries.removeAll { $0.id == id }
+        }
+      }
+      if kind == "media" { syncCreateMediaUi(box) } else { syncCreateOpenUi(box) }
+      return nil
+    }
+
+    reg.register("studio.submitCreateFiles") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let snapshot = lock.withLock { createOpenEntries }
+      guard !snapshot.isEmpty else { return nil }
+      let hasEntry = snapshot.contains {
+        let l = $0.name.lowercased()
+        return l.hasSuffix(".glb") || l.hasSuffix(".gltf") || l.hasSuffix(".js") || l.hasSuffix(".mjs")
+      }
+      if !hasEntry {
+        postState(box) { s in s.setState(key: "createError", value: "Add a .glb, .gltf, or .js file as the scene entry.") }
+        return nil
+      }
+      let entryName = snapshot.first(where: { $0.isEntry })?.name ?? ""
+      let items = snapshot.map { ($0.name, $0.uri) }
+      Task {
+        let useBridge = self.isCreateOpenUsingBridge(box.store)
+        let ok = await self.handlePickedItems(box, items: items, entryName: entryName, forceLocal: !useBridge)
+        if ok {
+          self.lock.withLock { self.createOpenEntries.removeAll() }
+          self.postState(box) { s in
+            s.setState(key: "createQueuedFiles", value: "[]")
+            s.setState(key: "createOpenNotice", value: "")
+            s.setState(key: "createModalOpen", value: "false")
+          }
+        }
+      }
+      return nil
+    }
+
+    reg.register("studio.openFromUrl") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let raw = (call.args["url"] ?? readStr(rawStore, "createUrl", "")).trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !raw.isEmpty else {
+        postState(box) { s in s.setState(key: "createError", value: "Enter a .glb, .gltf, or .js URL") }
+        return nil
+      }
+      postState(box) { s in
+        s.setState(key: "createUrl", value: raw)
+        s.setState(key: "createUrlBusy", value: "true")
+        s.setState(key: "createError", value: "")
+      }
+      Task { await self.openSceneFromUrl(box, raw: raw) }
+      return nil
+    }
+
+    reg.register("studio.loadStarterScript") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      Task {
+        let existing = self.lock.withLock { self.demoCatalog }
+        let list = existing.isEmpty ? self.loadDemoManifest() : existing
+        guard let preset = list.first(where: { $0.id == "espresso" }) ?? list.first(where: { $0.featured }) ?? list.first else {
+          self.postState(box) { s in s.setState(key: "createError", value: "No example scenes are available") }
+          return
+        }
+        guard let code = await self.readDemoSource(preset) else {
+          self.postState(box) { s in s.setState(key: "createError", value: "Could not load \(preset.file)") }
+          return
+        }
+        self.postState(box) { s in
+          s.setState(key: "createPasteFilename", value: preset.file)
+          s.setState(key: "createPasteCode", value: code)
+          s.setState(key: "createError", value: "")
+        }
+      }
+      return nil
+    }
+
+    reg.register("studio.compilePastedScript") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let argCode = call.args["code"] ?? ""
+      let code = argCode.isEmpty ? readStr(rawStore, "createPasteCode", "") : argCode
+      guard !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        postState(box) { s in s.setState(key: "createError", value: "Paste a Three.js script first") }
+        return nil
+      }
+      let rawName = (call.args["filename"] ?? readStr(rawStore, "createPasteFilename", "scene.js"))
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      let cleanName = rawName.isEmpty ? "scene.js" : rawName
+      let lower = cleanName.lowercased()
+      let filename = (lower.hasSuffix(".js") || lower.hasSuffix(".mjs")) ? cleanName : "\(cleanName).js"
+      postState(box) { s in
+        s.setState(key: "createPasteFilename", value: filename)
+        s.setState(key: "createPasteCode", value: code)
+        s.setState(key: "createPasteBusy", value: "true")
+        s.setState(key: "createError", value: "")
+      }
+      Task { await self.compilePastedScript(box, filename: filename, code: code) }
+      return nil
+    }
+
+    reg.register("studio.openCreateAiSettings") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let mode = call.args["mode"] ?? ""
+      postState(StoreBox(rawStore)) { s in
+        s.setState(key: "photoSettingsOpen", value: "false")
+        s.setState(key: "bridgeSetupOpen", value: mode == "bridge" ? "true" : "false")
+        s.setState(key: "backendModalTab", value: mode == "bridge" ? "bridge" : "")
+        s.setState(key: "backendModalContext", value: "create-media")
+        s.setState(
+          key: "backendModalNotice",
+          value: "Connect a local Bridge + AI runner (with MCP tools) for multi-image and PDF builds, or configure a Direct API key for a 1-image draft."
+        )
+        s.setState(key: "backendModalOpen", value: "true")
+      }
+      return nil
+    }
+
+    reg.register("studio.submitCreateFromMedia") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let prompt = (call.args["prompt"] ?? readStr(rawStore, "createMediaPrompt", "")).trimmingCharacters(in: .whitespacesAndNewlines)
+      Task { await self.submitCreateFromMedia(box, userPrompt: prompt) }
+      return nil
+    }
+
+    reg.register("studio.openScriptModal") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let requested = (call.args["path"] ?? readStr(rawStore, "entryFile", "")).trimmingCharacters(in: .whitespacesAndNewlines)
+      let bridgeActive = isBridgeProjectActive(rawStore)
+      let bridgeScript = bridgeActive && !requested.isEmpty
+      postState(box) { [self] s in
+        s.setState(key: "scriptModalPath", value: requested.isEmpty ? "scene.js" : requested)
+        s.setState(key: "scriptModalIsBridge", value: bridgeScript ? "true" : "false")
+        s.setState(key: "scriptModalDiskChanged", value: "false")
+        s.setState(key: "scriptModalError", value: "")
+        s.setState(key: "scriptModalBusy", value: "false")
+        s.setState(key: "scriptModalOpen", value: "true")
+        if bridgeActive && !requested.isEmpty {
+          s.setState(key: "scriptModalLoading", value: "true")
+        } else {
+          let code = readStr(s, "inlineCode", "")
+          s.setState(key: "scriptModalCode", value: code)
+          s.setState(key: "scriptModalOriginal", value: code)
+          s.setState(key: "scriptModalLoading", value: "false")
+        }
+      }
+      if bridgeActive && !requested.isEmpty {
+        Task { await self.fetchBridgeScriptIntoModal(box, relPath: requested, reload: false) }
+      }
+      return nil
+    }
+
+    reg.register("studio.closeScriptModal") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      closeScriptModal(StoreBox(rawStore))
+      return nil
+    }
+
+    reg.register("studio.copyScript") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let code = call.args["code"] ?? readStr(rawStore, "scriptModalCode", "")
+      copyToClipboard(StoreBox(rawStore), text: code, toast: "Copied script")
+      return nil
+    }
+
+    reg.register("studio.downloadScript") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let code = call.args["code"] ?? readStr(rawStore, "scriptModalCode", "")
+      let rawName = ((call.args["filename"] ?? readStr(rawStore, "scriptModalPath", "scene.js")) as NSString).lastPathComponent
+      let fn = rawName.isEmpty ? "scene.js" : rawName
+      Task { @MainActor in self.presentFileShareSheet(box, filename: fn, data: Data(code.utf8), isText: true) }
+      return nil
+    }
+
+    reg.register("studio.revertScript") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      postState(StoreBox(rawStore)) { [self] s in
+        s.setState(key: "scriptModalCode", value: readStr(s, "scriptModalOriginal", ""))
+        s.setState(key: "scriptModalError", value: "")
+        s.setState(key: "scriptModalDiskChanged", value: "false")
+      }
+      return nil
+    }
+
+    reg.register("studio.reloadScriptFromDisk") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let target = readStr(rawStore, "scriptModalPath", "").isEmpty ? readStr(rawStore, "entryFile", "") : readStr(rawStore, "scriptModalPath", "")
+      guard isBridgeProjectActive(rawStore), !target.isEmpty else { return nil }
+      postState(box) { s in
+        s.setState(key: "scriptModalLoading", value: "true")
+        s.setState(key: "scriptModalError", value: "")
+      }
+      Task { await self.fetchBridgeScriptIntoModal(box, relPath: target, reload: true) }
+      return nil
+    }
+
+    reg.register("studio.recompileScript") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let box = StoreBox(rawStore)
+      let argCode = call.args["code"] ?? ""
+      let code = argCode.isEmpty ? readStr(rawStore, "scriptModalCode", "") : argCode
+      let argPath = (call.args["path"] ?? readStr(rawStore, "scriptModalPath", "")).trimmingCharacters(in: .whitespacesAndNewlines)
+      let entry = readStr(rawStore, "entryFile", "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let target = !argPath.isEmpty ? argPath : (!entry.isEmpty ? entry : "scene.js")
+      guard !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        postState(box) { s in s.setState(key: "scriptModalError", value: "Script is empty") }
+        return nil
+      }
+      postState(box) { s in
+        s.setState(key: "scriptModalCode", value: code)
+        s.setState(key: "scriptModalBusy", value: "true")
+        s.setState(key: "scriptModalError", value: "")
+      }
+      Task { await self.recompileScript(box, target: target, code: code) }
+      return nil
+    }
+
+    reg.register("studio.onSceneError") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      let msg = (call.args["message"] ?? "Failed to load scene").trimmingCharacters(in: .whitespacesAndNewlines)
+      handleSceneCompileError(StoreBox(rawStore), message: msg)
       return nil
     }
   }
@@ -3450,6 +3845,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
             if !nextVer.isEmpty && nextVer == curVer && nextUrl == curUrl { continue }
             let projJson = stringifyJson(projObj)
             applyProject(box, projectJson: projJson, base: base, preserveView: true)
+            if readBool(box.store, "scriptModalOpen", false) && readBool(box.store, "scriptModalIsBridge", false) {
+              Task { await self.notifyScriptModalDiskChange(box, base: base) }
+            }
             if !curUrl.isEmpty && nextUrl == curUrl {
               await applyGlbOnlyLiveUpdate(box, ev: ev, projObj: projObj)
             }
@@ -3492,7 +3890,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
 
   private var localOverrideSession = false
 
-  private func isBridgeProjectActive(_ store: AnyObject) -> Bool {
+  private func isBridgeProjectActive(_ store: StateStore) -> Bool {
     guard readBool(store, "bridgeConnected", false) else { return false }
     guard readStr(store, "activeDemoId", "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
       return false
@@ -3776,6 +4174,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         photoHeight: readInt(store, "photoHeight", 0)
       )
     }
+    syncCreateMediaCapability(store)
   }
 
   private func applySelection(_ box: StoreBox, selections: [[String: Any]]) {
@@ -4022,15 +4421,23 @@ private final class StudioHostRuntime: @unchecked Sendable {
           s.setState(key: "backendModalContext", value: "")
           s.setState(key: "frameAutoError", value: "")
         }
+        let hasRunner = caps.contains("coding-agent") || !agent.isEmpty
+        if hasRunner && readStr(s, "backendModalContext", "") == "create-media" {
+          s.setState(key: "backendModalNotice", value: "")
+          s.setState(key: "backendModalContext", value: "")
+          s.setState(key: "backendModalOpen", value: "false")
+        }
         updateBackendStatus(s)
       }
       if !preserveDirect { defaults.set("bridge", forKey: "backendMode") }
       startProjectEvents(box, base: base)
       let currentSels = parseJsonArray(readStr(box.store, "selections", "[]")).compactMap { $0 as? [String: Any] }
       syncBridgeContext(box, selections: currentSels)
-      let (pCode, pText) = try await httpRequest(method: "GET", urlStr: apiUrl(base, "/project"))
-      if (200..<300).contains(pCode) {
-        applyProject(box, projectJson: pText, base: base, preserveView: false)
+      if !readBool(box.store, "createModalOpen", false) {
+        let (pCode, pText) = try await httpRequest(method: "GET", urlStr: apiUrl(base, "/project"))
+        if (200..<300).contains(pCode) {
+          applyProject(box, projectJson: pText, base: base, preserveView: false)
+        }
       }
       if !silent {
         let label = !agent.isEmpty ? agent : (liveWatch ? "Studio Live Watch" : "Studio bridge")
@@ -4262,6 +4669,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "entryFile", value: jsonString(project["entryFile"]))
       s.setState(key: "modelFile", value: jsonString(project["modelFile"]))
       s.setState(key: "modelBytesLabel", value: formatBytes(jsonInt64(project["modelBytes"], 0)))
+      s.setState(key: "compileMsLabel", value: "")
+      lock.withLock { scriptCompileStartedAt = 0 }
       let mc = jsonInt(project["meshCount"], 0)
       if mc > 0 { s.setState(key: "meshCount", value: String(mc)) }
       let tc = jsonInt(project["triCount"], 0)
@@ -4388,6 +4797,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "entryFile", value: jsonString(project["entryFile"]))
       s.setState(key: "modelFile", value: jsonString(project["modelFile"]))
       s.setState(key: "modelBytesLabel", value: formatBytes(jsonInt64(project["modelBytes"], 0)))
+      s.setState(key: "compileMsLabel", value: "")
+      lock.withLock { scriptCompileStartedAt = 0 }
       let mc = jsonInt(project["meshCount"], 0)
       if mc > 0 { s.setState(key: "meshCount", value: String(mc)) }
       let tc = jsonInt(project["triCount"], 0)
@@ -4421,189 +4832,181 @@ private final class StudioHostRuntime: @unchecked Sendable {
   }
 
   private func handlePickedFiles(_ box: StoreBox, files: [AetherUXSdk.PickedFile]) async {
-    let connected = isBridgeProjectActive(box.store)
+    _ = await handlePickedItems(box, items: files.map { ($0.name, $0.uri) })
+  }
+
+  private func handlePickedItems(
+    _ box: StoreBox,
+    items: [(name: String, uri: String)],
+    entryName: String = "",
+    forceBridge: Bool = false,
+    forceLocal: Bool = false,
+    forceKind: String? = nil,
+    skipRebuild: Bool = false,
+    skipApplyProject: Bool = false
+  ) async -> Bool {
+    guard !items.isEmpty else { return false }
+    let connected = forceLocal ? false : (forceBridge ? readBool(box.store, "bridgeConnected", false) : isBridgeProjectActive(box.store))
     let base = normalizeBaseUrl(readStr(box.store, "bridgeUrl", ""))
+    let isJs: (String) -> Bool = { n in let l = n.lowercased(); return l.hasSuffix(".js") || l.hasSuffix(".mjs") }
+    let isModel: (String) -> Bool = { n in let l = n.lowercased(); return l.hasSuffix(".glb") || l.hasSuffix(".gltf") }
+    let isMedia: (String) -> Bool = { n in
+      let l = n.lowercased()
+      return l.hasSuffix(".png") || l.hasSuffix(".jpg") || l.hasSuffix(".jpeg") || l.hasSuffix(".webp") || l.hasSuffix(".gif") || l.hasSuffix(".pdf")
+    }
     if connected {
-      var lastProjectJson: String?
-      for f in files {
-        let name = f.name.isEmpty ? "upload.bin" : f.name
-        let lower = name.lowercased()
-        let kind: String
-        if lower.hasSuffix(".glb") || lower.hasSuffix(".gltf") {
-          kind = "model"
-        } else if lower.hasSuffix(".js") || lower.hasSuffix(".mjs") {
-          kind = "source"
+      let models = items.filter { isModel($0.name) }
+      let scripts = items.filter { isJs($0.name) }
+      let hasModelInBatch = !models.isEmpty
+      let primaryJsName =
+        (!entryName.isEmpty ? scripts.first(where: { $0.name == entryName })?.name : nil)
+        ?? pickPrimaryJsName(box.store, names: scripts.map { $0.name })
+      let primaryModelName = models.last?.name
+      let primaryName = primaryModelName ?? primaryJsName
+      var ordered: [(name: String, uri: String)] = []
+      var primaryItem: (name: String, uri: String)?
+      for it in items {
+        if primaryItem == nil, let pn = primaryName, it.name == pn {
+          primaryItem = it
         } else {
-          kind = "reference"
+          ordered.append(it)
         }
+      }
+      if let primaryItem { ordered.append(primaryItem) }
+      var lastProjectJson: String?
+      for (idx, f) in ordered.enumerated() {
+        let name = f.name.isEmpty ? "upload.bin" : f.name
+        let kind = forceKind ?? (isModel(name) ? "model" : (isJs(name) ? "source" : (hasModelInBatch ? "asset" : "reference")))
+        let isPrimary = (primaryItem != nil && idx == ordered.count - 1)
+        let isLast = (idx == ordered.count - 1)
         showToast(box, "Uploading \(name)...")
         let bytes: Data
         do {
           bytes = try readPickedFileBytes(f.uri)
         } catch {
-          showToast(box, "Read failed: \(error.localizedDescription)")
-          return
+          let msg = "Read failed: \(error.localizedDescription)"
+          showToast(box, msg)
+          postState(box) { [self] s in if readBool(s, "createModalOpen", false) { s.setState(key: "createError", value: msg) } }
+          return false
         }
-        let endpoint = "/project/files" + (kind == "source" ? "?rebuild=1" : "")
+        let shouldRebuild = !skipRebuild && isLast && isJs(name) && isPrimary
+        var headers = [
+          "Content-Type": "application/octet-stream",
+          "X-File-Name": name,
+          "X-File-Kind": kind,
+          "X-File-Activate": (isPrimary || (primaryItem == nil && (isModel(name) || isJs(name)))) ? "1" : "0",
+        ]
+        if isLast && ordered.count > 1 {
+          let joined = ordered.map { $0.name }.joined(separator: ", ")
+          headers["X-File-Summary"] = String("Uploaded \(joined)".prefix(72))
+        }
+        let endpoint = "/project/files" + (shouldRebuild ? "?rebuild=1" : "")
         do {
-          let (code, text) = try await httpRequest(
-            method: "POST",
-            urlStr: apiUrl(base, endpoint),
-            headers: [
-              "Content-Type": "application/octet-stream",
-              "X-File-Name": name,
-              "X-File-Kind": kind,
-            ],
-            body: bytes
-          )
+          let (code, text) = try await httpRequest(method: "POST", urlStr: apiUrl(base, endpoint), headers: headers, body: bytes)
           guard (200..<300).contains(code) else {
-            showToast(box, "Upload failed: HTTP \(code)")
-            return
+            let errMsg = jsonString(parseJsonObject(text)?["error"])
+            let msg = errMsg.isEmpty ? "HTTP \(code)" : errMsg
+            showToast(box, "Upload failed: \(msg)")
+            postState(box) { [self] s in if readBool(s, "createModalOpen", false) { s.setState(key: "createError", value: msg) } }
+            return false
           }
           if let parsed = parseJsonObject(text), let proj = parsed["project"] as? [String: Any] {
             lastProjectJson = stringifyJson(proj)
           }
         } catch {
-          showToast(box, "Upload failed: \(error.localizedDescription)")
-          return
+          let msg = error.localizedDescription
+          showToast(box, "Upload failed: \(msg)")
+          postState(box) { [self] s in if readBool(s, "createModalOpen", false) { s.setState(key: "createError", value: msg) } }
+          return false
         }
       }
-      if let lastProjectJson {
+      if let lastProjectJson, !skipApplyProject {
         applyProject(box, projectJson: lastProjectJson, base: base, preserveView: false)
-        let joined = files.map { $0.name }.joined(separator: ", ")
-        showToast(box, "Uploaded \(joined)")
+        showToast(box, "Uploaded \(items.map { $0.name }.joined(separator: ", "))")
       }
-      return
+      return true
     }
 
-    lock.withLock { localOverrideSession = true }
-    for f in files {
-      let name = f.name.isEmpty ? "scene" : f.name
-      let lower = name.lowercased()
-      let bytes: Data
-      do {
-        bytes = try readPickedFileBytes(f.uri)
-      } catch {
-        showToast(box, "Could not read \(name): \(error.localizedDescription)")
-        continue
+    let models = items.filter { isModel($0.name) }
+    let scripts = items.filter { isJs($0.name) }
+    if let primaryModel = models.last {
+      if primaryModel.name.lowercased().hasSuffix(".gltf") {
+        let msg = "Offline .gltf files aren't supported on iOS yet — export as .glb or connect a local Bridge."
+        showToast(box, msg)
+        postState(box) { [self] s in if readBool(s, "createModalOpen", false) { s.setState(key: "createError", value: msg) } }
+        return false
       }
-      if lower.hasSuffix(".js") || lower.hasSuffix(".mjs") {
-        let text = String(decoding: bytes, as: UTF8.self)
-        lock.withLock {
-          loadedDemoId = ""
-          loadedDemoSource = ""
-        }
-        resetLocalVersions(box, kind: "code", code: text, summary: "Initial script")
-        applySelection(box, selections: [])
-        let title = stripExtension(name, suffixes: [".mjs", ".js"])
-        postState(box) { [self] s in
-          resetViewState(s)
-          clearCameraState(s)
-          s.setState(key: "modelUrl", value: "")
-          s.setState(key: "inlineCode", value: text)
-          s.setState(key: "entryFile", value: name)
-          s.setState(key: "modelFile", value: "")
-          s.setState(key: "modelBytesLabel", value: "")
-          s.setState(key: "title", value: title)
-          s.setState(key: "subtitle", value: "")
-          s.setState(key: "activeDemoId", value: "")
-          s.setState(key: "hasModel", value: "true")
-          s.setState(key: "files", value: "[]")
-          s.setState(key: "refFiles", value: "[]")
-          s.setState(key: "sourceFiles", value: "[]")
-          s.setState(key: "exportsList", value: "[]")
-          s.setState(key: "extraExportsList", value: "[]")
-          s.setState(key: "primaryGlbExportUrl", value: "")
-          s.setState(key: "primaryGlbSizeLabel", value: "")
-          s.setState(key: "canShareLink", value: "true")
-          s.setState(key: "explicitLayersFromBridge", value: "false")
-          applyLayerState(s, layers: [], hidden: [], solo: "", filter: "")
-          s.setState(key: "hasChecks", value: "false")
-          s.setState(key: "checksSummary", value: "")
-          s.setState(key: "checksItems", value: "[]")
-          s.setState(key: "hasSolar", value: "false")
-          s.setState(key: "hasWalkable", value: "false")
-          s.setState(key: "hasBookmarks", value: "false")
-          s.setState(key: "bookmarkNames", value: "[]")
-          s.setState(key: "navigation", value: "orbit")
-          s.setState(key: "activeBookmark", value: "")
-          s.setState(key: "viewerBookmarkName", value: "")
-          s.setState(key: "cameraLensShift", value: "0")
-          s.setState(key: "hiddenMeshList", value: "[]")
-          s.setState(key: "hiddenMeshesStr", value: "")
-          s.setState(key: "isLoadingModel", value: "true")
-          s.setState(key: "loadingLabel", value: "Compiling \(name)...")
-        }
-        showToast(box, "Loaded \(name) locally")
-      } else if lower.hasSuffix(".glb") || lower.hasSuffix(".gltf") {
-        let caches =
-          FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-          ?? FileManager.default.temporaryDirectory
-        let dir = caches.appendingPathComponent("studio_models", isDirectory: true)
-        do {
-          try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-          let ns = name as NSString
-          let safeName = unsafeFilenameRegex.stringByReplacingMatches(
-            in: name, options: [], range: NSRange(location: 0, length: ns.length),
-            withTemplate: "_")
-          let stamp = Int64(Date().timeIntervalSince1970 * 1000.0)
-          let outUrl = dir.appendingPathComponent("\(stamp)_\(safeName)")
+      let caches =
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+        ?? FileManager.default.temporaryDirectory
+      let stamp = Int64(Date().timeIntervalSince1970 * 1000.0)
+      let dir = caches.appendingPathComponent("studio_models/\(stamp)", isDirectory: true)
+      do {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var primaryUrl: URL?
+        var primaryName = "model.glb"
+        var totalBytes: Int64 = 0
+        for f in items {
+          let rawBase = (f.name as NSString).lastPathComponent
+          let ns = rawBase as NSString
+          let rawSafe = unsafeFilenameRegex.stringByReplacingMatches(
+            in: rawBase, options: [], range: NSRange(location: 0, length: ns.length), withTemplate: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+          let safeName = (rawSafe.isEmpty || rawSafe == "." || rawSafe == "..") ? "asset.bin" : rawSafe
+          let bytes = try readPickedFileBytes(f.uri)
+          let outUrl = dir.appendingPathComponent(safeName)
           try bytes.write(to: outUrl, options: .atomic)
-          lock.withLock {
-            loadedDemoId = ""
-            loadedDemoSource = ""
+          totalBytes += Int64(bytes.count)
+          if f.name == primaryModel.name && f.uri == primaryModel.uri {
+            primaryUrl = outUrl
+            primaryName = rawBase.isEmpty ? "model.glb" : rawBase
           }
-          resetLocalVersions(box, kind: "patch", code: nil, summary: "Initial model")
-          applySelection(box, selections: [])
-          let title = stripExtension(name, suffixes: [".gltf", ".glb"])
-          let fileUri = outUrl.absoluteString
-          let sizeLabel = formatBytes(Int64(bytes.count))
-          postState(box) { [self] s in
-            resetViewState(s)
-            clearCameraState(s)
-            s.setState(key: "inlineCode", value: "")
-            s.setState(key: "modelUrl", value: fileUri)
-            s.setState(key: "entryFile", value: "")
-            s.setState(key: "modelFile", value: name)
-            s.setState(key: "modelBytesLabel", value: sizeLabel)
-            s.setState(key: "title", value: title)
-            s.setState(key: "subtitle", value: "")
-            s.setState(key: "activeDemoId", value: "")
-            s.setState(key: "hasModel", value: "true")
-            s.setState(key: "files", value: "[]")
-            s.setState(key: "refFiles", value: "[]")
-            s.setState(key: "sourceFiles", value: "[]")
-            s.setState(key: "exportsList", value: "[]")
-            s.setState(key: "extraExportsList", value: "[]")
-            s.setState(key: "primaryGlbExportUrl", value: "")
-            s.setState(key: "primaryGlbSizeLabel", value: sizeLabel)
-            s.setState(key: "canShareLink", value: "false")
-            s.setState(key: "explicitLayersFromBridge", value: "false")
-            applyLayerState(s, layers: [], hidden: [], solo: "", filter: "")
-            s.setState(key: "hasChecks", value: "false")
-            s.setState(key: "checksSummary", value: "")
-            s.setState(key: "checksItems", value: "[]")
-            s.setState(key: "hasSolar", value: "false")
-            s.setState(key: "hasWalkable", value: "false")
-            s.setState(key: "hasBookmarks", value: "false")
-            s.setState(key: "bookmarkNames", value: "[]")
-            s.setState(key: "navigation", value: "orbit")
-            s.setState(key: "activeBookmark", value: "")
-            s.setState(key: "viewerBookmarkName", value: "")
-            s.setState(key: "cameraLensShift", value: "0")
-            s.setState(key: "hiddenMeshList", value: "[]")
-            s.setState(key: "hiddenMeshesStr", value: "")
-            s.setState(key: "isLoadingModel", value: "true")
-            s.setState(key: "loadingLabel", value: "Loading \(name)...")
-          }
-          showToast(box, "Opened \(name) locally")
-        } catch {
-          showToast(box, "Could not save \(name): \(error.localizedDescription)")
         }
-      } else {
-        showToast(box, "Connect a bridge to use reference files like \(name)")
+        guard let outUrl = primaryUrl else { return false }
+        lock.withLock { localOverrideSession = true }
+        openLocalModelFile(box, uriStr: outUrl.absoluteString, name: primaryName, sizeLabel: formatBytes(totalBytes), silentLoading: false)
+        showToast(box, items.count > 1 ? "Opened \(primaryName) with \(items.count - 1) linked asset(s)" : "Opened \(primaryName) locally")
+        return true
+      } catch {
+        let msg = "Could not save model: \(error.localizedDescription)"
+        showToast(box, msg)
+        postState(box) { [self] s in if readBool(s, "createModalOpen", false) { s.setState(key: "createError", value: msg) } }
+        return false
       }
     }
+
+    if !scripts.isEmpty {
+      lock.withLock { localOverrideSession = true }
+      let chosenName = (!entryName.isEmpty ? scripts.first(where: { $0.name == entryName })?.name : nil)
+        ?? pickPrimaryJsName(box.store, names: scripts.map { $0.name })
+      let chosen = scripts.first(where: { $0.name == chosenName }) ?? scripts[0]
+      let name = chosen.name.isEmpty ? "scene.js" : chosen.name
+      do {
+        let bytes = try readPickedFileBytes(chosen.uri)
+        let text = String(decoding: bytes, as: UTF8.self)
+        openLocalScriptFile(box, name: name, text: text, summary: "Initial script", silentLoading: false)
+        showToast(box, scripts.count > 1 ? "Loaded \(name) (multi-file .js imports require a local bridge)" : "Loaded \(name) locally")
+        return true
+      } catch {
+        showToast(box, "Could not read \(name): \(error.localizedDescription)")
+        return false
+      }
+    }
+
+    let media = items.filter { isMedia($0.name) }
+    if !media.isEmpty {
+      queueCreateMediaItems(box, items: media)
+      postState(box) { [self] s in
+        s.setState(key: "createModalIntent", value: readBool(s, "hasModel", false) ? "replace" : "create")
+        s.setState(key: "createTab", value: "media")
+        s.setState(key: "createError", value: "")
+        s.setState(key: "createModalOpen", value: "true")
+      }
+      return true
+    }
+
+    showToast(box, "Unsupported file: \(items[0].name)")
+    return false
   }
 
   private func stripExtension(_ name: String, suffixes: [String]) -> String {
@@ -4934,6 +5337,39 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "editLogs", value: "[]")
     }
     do {
+      let (pendingImgName, pendingImgData, pendingImgMime) = lock.withLock {
+        (pendingDirectImageName, pendingDirectImageData, pendingDirectImageMime)
+      }
+      if let imgData = pendingImgData, !pendingImgName.isEmpty {
+        setEditStep(box, "Generating 3D scene from \(pendingImgName)...", status: "running")
+        let imgSys =
+          "You create a complete standalone Three.js scene script for Three-Live matching the reference image. "
+          + "Reply with ONLY a single ```js code block. Use only pre-defined globals THREE, scene, and camera. "
+          + "No imports, renderer, loaders, DOM, network, or timers. Meters (+Y up)."
+        let reply = try await callDirectVisionLlm(
+          box, systemPrompt: imgSys, userPrompt: prompt,
+          imageBase64: imgData.base64EncodedString(), mimeType: pendingImgMime)
+        let generated = extractJsBlock(reply)
+        guard !generated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+          throw StudioError("Model returned empty script")
+        }
+        lock.withLock {
+          pendingDirectImageName = ""
+          pendingDirectImageData = nil
+          localOverrideSession = true
+        }
+        let stem = (pendingImgName as NSString).deletingPathExtension
+        let scriptName = (stem.isEmpty ? pendingImgName : stem) + ".js"
+        openLocalScriptFile(box, name: scriptName, text: generated, summary: "From \(pendingImgName)", silentLoading: false)
+        setEditStep(box, "Generated from image", status: "done")
+        postState(box) { s in
+          s.setState(key: "directPendingImage", value: "")
+          s.setState(key: "isEditing", value: "false")
+          s.setState(key: "promptText", value: "")
+        }
+        showToast(box, "Generated 3D scene from \(pendingImgName)")
+        return
+      }
       let selections = parseJsonArray(selectionsJson).compactMap { $0 as? [String: Any] }
       var source = readStr(box.store, "inlineCode", "")
       let connected = isBridgeProjectActive(box.store)
@@ -4950,6 +5386,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
           }
         }
       }
+
       let hasSource = !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       let hasModel = readBool(box.store, "hasModel", false)
       let tier = classifyEditTier(
@@ -5108,6 +5545,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
           let proj = parsed["project"] as? [String: Any]
         {
           applyProject(box, projectJson: stringifyJson(proj), base: base, preserveView: true)
+          Task { await self.notifyScriptModalDiskChange(box, base: base) }
           syncedToBridge = true
         }
       } else {
@@ -5661,6 +6099,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         let thumb = jsonString(o["thumb"])
         let tag = jsonString(o["tag"])
         let aliases = ((o["aliases"] as? [Any]) ?? []).compactMap { $0 as? String }
+        let featured = (o["featured"] as? Bool) ?? true
         parsed.append(
           DemoScene(
             id: id,
@@ -5669,7 +6108,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
             tag: tag,
             name: name.isEmpty ? id : name,
             description: desc,
-            aliases: aliases
+            aliases: aliases,
+            featured: featured
           )
         )
       }
@@ -5727,35 +6167,19 @@ private final class StudioHostRuntime: @unchecked Sendable {
     s.setState(key: "maxCameraOrbit", value: "")
   }
 
-  private func loadDemoById(_ box: StoreBox, id: String) async {
+  @discardableResult
+  private func loadDemoById(_ box: StoreBox, id: String) async -> Bool {
     let existing = lock.withLock { demoCatalog }
     let list = existing.isEmpty ? loadDemoManifest() : existing
     guard let preset = list.first(where: { $0.id == id || $0.aliases.contains(id) }) else {
       showToast(box, "Unknown demo \"\(id)\"")
-      return
+      return false
     }
-    var loadedCode: String?
-    let nsFile = preset.file as NSString
-    if let url = Bundle.main.url(
-      forResource: nsFile.deletingPathExtension,
-      withExtension: nsFile.pathExtension,
-      subdirectory: "scenes"),
-      let data = try? Data(contentsOf: url)
-    {
-      loadedCode = String(decoding: data, as: UTF8.self)
-    }
-    if loadedCode == nil {
-      let urlStr = publicScenesBaseUrl + encodePathSegment(preset.file)
-      if let (status, body) = try? await httpRequest(method: "GET", urlStr: urlStr),
-        (200..<300).contains(status)
-      {
-        loadedCode = body
-      }
-    }
-    guard let code = loadedCode else {
+    guard let code = await readDemoSource(preset) else {
       showToast(box, "Failed to load \(preset.name)")
-      return
+      return false
     }
+    lock.withLock { scriptCompileStartedAt = Date().timeIntervalSince1970 }
     lock.withLock {
       queuedReplayPatchJsons.removeAll()
       activeBridgePendingPatchJsons.removeAll()
@@ -5812,6 +6236,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       postState(box) { s in s.setState(key: "inlineCode", value: code) }
     }
     showToast(box, "Loaded \(preset.name)")
+    return true
   }
 
   // MARK: - Photo Preview & AI Photoreal Helpers
@@ -6402,17 +6827,863 @@ private final class StudioHostRuntime: @unchecked Sendable {
     }
   }
 
+  private func readDemoSource(_ preset: DemoScene) async -> String? {
+    let nsFile = preset.file as NSString
+    if let url = Bundle.main.url(
+      forResource: nsFile.deletingPathExtension,
+      withExtension: nsFile.pathExtension,
+      subdirectory: "scenes"),
+      let data = try? Data(contentsOf: url)
+    {
+      return String(decoding: data, as: UTF8.self)
+    }
+    let urlStr = publicScenesBaseUrl + encodePathSegment(preset.file)
+    if let (status, body) = try? await httpRequest(method: "GET", urlStr: urlStr),
+      (200..<300).contains(status)
+    {
+      return body
+    }
+    return nil
+  }
+
+  private func pickPrimaryJsName(_ store: StateStore, names: [String]) -> String? {
+    guard !names.isEmpty else { return nil }
+    let cur = (readStr(store, "entryFile", "") as NSString).lastPathComponent.lowercased()
+    if !cur.isEmpty, let hit = names.first(where: { $0.lowercased() == cur }) { return hit }
+    for pref in ["scene.js", "index.js", "main.js", "scene.mjs", "index.mjs"] {
+      if let hit = names.first(where: { $0.lowercased() == pref }) { return hit }
+    }
+    return names[0]
+  }
+
+  private func openLocalScriptFile(
+    _ box: StoreBox, name: String, text: String, summary: String, silentLoading: Bool
+  ) {
+    lock.withLock {
+      loadedDemoId = ""
+      loadedDemoSource = ""
+      scriptCompileStartedAt = Date().timeIntervalSince1970
+    }
+    resetLocalVersions(box, kind: "code", code: text, summary: summary)
+    applySelection(box, selections: [])
+    let title = stripExtension(name, suffixes: [".mjs", ".js"])
+    let same = readStr(box.store, "inlineCode", "") == text
+    postState(box) { [self] s in
+      resetViewState(s)
+      clearCameraState(s)
+      s.setState(key: "modelUrl", value: "")
+      s.setState(key: "inlineCode", value: same ? "" : text)
+      s.setState(key: "entryFile", value: name)
+      s.setState(key: "modelFile", value: "")
+      s.setState(key: "modelBytesLabel", value: "")
+      s.setState(key: "compileMsLabel", value: "")
+      s.setState(key: "title", value: title)
+      s.setState(key: "subtitle", value: "")
+      s.setState(key: "activeDemoId", value: "")
+      s.setState(key: "hasModel", value: "true")
+      s.setState(key: "files", value: "[]")
+      s.setState(key: "refFiles", value: "[]")
+      s.setState(key: "sourceFiles", value: "[]")
+      s.setState(key: "exportsList", value: "[]")
+      s.setState(key: "extraExportsList", value: "[]")
+      s.setState(key: "primaryGlbExportUrl", value: "")
+      s.setState(key: "primaryGlbSizeLabel", value: "")
+      s.setState(key: "canShareLink", value: "true")
+      s.setState(key: "explicitLayersFromBridge", value: "false")
+      applyLayerState(s, layers: [], hidden: [], solo: "", filter: "")
+      s.setState(key: "hasChecks", value: "false")
+      s.setState(key: "checksSummary", value: "")
+      s.setState(key: "checksItems", value: "[]")
+      s.setState(key: "hasSolar", value: "false")
+      s.setState(key: "hasWalkable", value: "false")
+      s.setState(key: "hasBookmarks", value: "false")
+      s.setState(key: "bookmarkNames", value: "[]")
+      s.setState(key: "navigation", value: "orbit")
+      s.setState(key: "activeBookmark", value: "")
+      s.setState(key: "viewerBookmarkName", value: "")
+      s.setState(key: "cameraLensShift", value: "0")
+      s.setState(key: "hiddenMeshList", value: "[]")
+      s.setState(key: "hiddenMeshesStr", value: "")
+      if !silentLoading {
+        s.setState(key: "isLoadingModel", value: "true")
+        s.setState(key: "loadingLabel", value: "Compiling \(name)...")
+      }
+    }
+    if same {
+      Task {
+        try? await Task.sleep(nanoseconds: 16_000_000)
+        self.postState(box) { s in s.setState(key: "inlineCode", value: text) }
+      }
+    }
+  }
+
+  private func openLocalModelFile(
+    _ box: StoreBox, uriStr: String, name: String, sizeLabel: String, silentLoading: Bool
+  ) {
+    lock.withLock {
+      loadedDemoId = ""
+      loadedDemoSource = ""
+      scriptCompileStartedAt = 0
+    }
+    resetLocalVersions(box, kind: "patch", code: nil, summary: "Initial model")
+    applySelection(box, selections: [])
+    let title = stripExtension(name, suffixes: [".gltf", ".glb"])
+    postState(box) { [self] s in
+      resetViewState(s)
+      clearCameraState(s)
+      s.setState(key: "inlineCode", value: "")
+      s.setState(key: "modelUrl", value: uriStr)
+      s.setState(key: "entryFile", value: "")
+      s.setState(key: "modelFile", value: name)
+      s.setState(key: "modelBytesLabel", value: sizeLabel)
+      s.setState(key: "compileMsLabel", value: "")
+      s.setState(key: "title", value: title)
+      s.setState(key: "subtitle", value: "")
+      s.setState(key: "activeDemoId", value: "")
+      s.setState(key: "hasModel", value: "true")
+      s.setState(key: "files", value: "[]")
+      s.setState(key: "refFiles", value: "[]")
+      s.setState(key: "sourceFiles", value: "[]")
+      s.setState(key: "exportsList", value: "[]")
+      s.setState(key: "extraExportsList", value: "[]")
+      s.setState(key: "primaryGlbExportUrl", value: "")
+      s.setState(key: "primaryGlbSizeLabel", value: sizeLabel)
+      s.setState(key: "canShareLink", value: "false")
+      s.setState(key: "explicitLayersFromBridge", value: "false")
+      applyLayerState(s, layers: [], hidden: [], solo: "", filter: "")
+      s.setState(key: "hasChecks", value: "false")
+      s.setState(key: "checksSummary", value: "")
+      s.setState(key: "checksItems", value: "[]")
+      s.setState(key: "hasSolar", value: "false")
+      s.setState(key: "hasWalkable", value: "false")
+      s.setState(key: "hasBookmarks", value: "false")
+      s.setState(key: "bookmarkNames", value: "[]")
+      s.setState(key: "navigation", value: "orbit")
+      s.setState(key: "activeBookmark", value: "")
+      s.setState(key: "viewerBookmarkName", value: "")
+      s.setState(key: "cameraLensShift", value: "0")
+      s.setState(key: "hiddenMeshList", value: "[]")
+      s.setState(key: "hiddenMeshesStr", value: "")
+      if !silentLoading {
+        s.setState(key: "isLoadingModel", value: "true")
+        s.setState(key: "loadingLabel", value: "Loading \(name)...")
+      }
+    }
+  }
+
+  private func isCreateOpenUsingBridge(_ store: StateStore) -> Bool {
+    isBridgeProjectActive(store)
+      && (readBool(store, "hasModel", false)
+        || readStr(store, "reopenBridgeTitle", "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+  }
+
+  private func handleCreateOpenPicked(_ box: StoreBox, items: [(name: String, uri: String)]) async {
+    let wasEmpty = lock.withLock { createOpenEntries.isEmpty }
+    if wasEmpty && items.count == 1 {
+      let lower = items[0].name.lowercased()
+      if lower.hasSuffix(".glb") || lower.hasSuffix(".js") || lower.hasSuffix(".mjs") {
+        let useBridge = isCreateOpenUsingBridge(box.store)
+        if await handlePickedItems(box, items: items, forceLocal: !useBridge) {
+          postState(box) { s in s.setState(key: "createModalOpen", value: "false") }
+        }
+        return
+      }
+    }
+    lock.withLock {
+      for f in items {
+        let name = f.name.isEmpty ? "file" : f.name
+        let rec = QueuedCreateEntry(id: "co_\(createEntrySeq)", name: name, uri: f.uri, isPdf: false)
+        createEntrySeq += 1
+        if let idx = createOpenEntries.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+          createOpenEntries[idx] = rec
+        } else {
+          createOpenEntries.append(rec)
+        }
+      }
+    }
+    syncCreateOpenUi(box)
+  }
+
+  private func syncCreateOpenUi(_ box: StoreBox) {
+    let snapshot = lock.withLock { createOpenEntries }
+    let models = snapshot.filter { let l = $0.name.lowercased(); return l.hasSuffix(".glb") || l.hasSuffix(".gltf") }
+    let scripts = snapshot.filter { let l = $0.name.lowercased(); return l.hasSuffix(".js") || l.hasSuffix(".mjs") }
+    let primaryName = models.last?.name ?? pickPrimaryJsName(box.store, names: scripts.map { $0.name })
+    var arr: [[String: Any]] = []
+    lock.withLock {
+      for i in createOpenEntries.indices {
+        createOpenEntries[i].isEntry = (primaryName != nil && createOpenEntries[i].name == primaryName && createOpenEntries.count > 1)
+        let e = createOpenEntries[i]
+        arr.append(["id": e.id, "name": e.name, "sizeLabel": "", "isEntry": e.isEntry])
+      }
+    }
+    let notice: String
+    if scripts.count > 1 && !isCreateOpenUsingBridge(box.store) {
+      notice = "Single .js compiles locally; multi-file .js imports require a connected local Bridge."
+    } else if models.isEmpty && scripts.isEmpty && !snapshot.isEmpty {
+      notice = "Add a .glb, .gltf, or .js file as the scene entry."
+    } else {
+      notice = ""
+    }
+    let json = stringifyJson(arr)
+    postState(box) { s in
+      s.setState(key: "createQueuedFiles", value: json)
+      s.setState(key: "createOpenNotice", value: notice)
+    }
+  }
+
+  private func queueCreateMediaItems(_ box: StoreBox, items: [(name: String, uri: String)]) {
+    lock.withLock {
+      for f in items {
+        let name = f.name.isEmpty ? "file" : f.name
+        let rec = QueuedCreateEntry(id: "cm_\(createEntrySeq)", name: name, uri: f.uri, isPdf: name.lowercased().hasSuffix(".pdf"))
+        createEntrySeq += 1
+        if let idx = createMediaEntries.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+          createMediaEntries[idx] = rec
+        } else {
+          createMediaEntries.append(rec)
+        }
+      }
+    }
+    syncCreateMediaUi(box)
+  }
+
+  private func syncCreateMediaUi(_ box: StoreBox) {
+    let arr: [[String: Any]] = lock.withLock {
+      createMediaEntries.map { ["id": $0.id, "name": $0.name, "sizeLabel": "", "isPdf": $0.isPdf] }
+    }
+    let json = stringifyJson(arr)
+    postState(box) { [self] s in
+      s.setState(key: "createMediaFiles", value: json)
+      syncCreateMediaCapability(s)
+    }
+  }
+
+  private func computeCreateMediaCapability(_ store: StateStore) -> (mode: String, hint: String, btnLabel: String, canSubmit: Bool) {
+    let connected = readBool(store, "bridgeConnected", false)
+    let agent = readStr(store, "bridgeAgent", "")
+    let (hasAgentCap, count, hasPdf) = lock.withLock {
+      (bridgeCapabilities.contains("coding-agent"), createMediaEntries.count, createMediaEntries.contains(where: { $0.isPdf }))
+    }
+    let bridgeHasRunner = connected && (hasAgentCap || !agent.isEmpty)
+    let mode = readStr(store, "backendMode", "bridge")
+    let directReady = mode == "direct" && isDirectReady(store)
+    if bridgeHasRunner {
+      return ("bridge", "", "Build 3D Scene", count > 0)
+    }
+    if directReady {
+      if count == 1 && !hasPdf {
+        return ("direct-ok", "Uses Direct API for a quick 1-image draft. For PDFs or multi-image MCP reconstruction, connect a local Bridge.", "Generate Draft", true)
+      }
+      if count > 0 {
+        return ("direct-single-only", "Multi-image and PDF reconstruction requires the local Bridge + MCP tools. Keep 1 image for a Direct API draft, or connect a Bridge.", "Generate Draft", false)
+      }
+      return ("direct-ok", "Direct API supports a quick 1-image draft. PDFs and multi-image reconstruction require the local Bridge + MCP tools.", "Generate Draft", false)
+    }
+    return ("offline", "Connect a local Bridge + AI runner (with MCP tools) for multi-image and PDF reconstruction, or configure a Direct API key for a 1-image draft.", "Build 3D Scene", false)
+  }
+
+  private func syncCreateMediaCapability(_ store: StateStore) {
+    let cap = computeCreateMediaCapability(store)
+    store.setState(key: "createMediaMode", value: cap.mode)
+    store.setState(key: "createMediaHint", value: cap.hint)
+    store.setState(key: "createMediaBtnLabel", value: cap.btnLabel)
+    store.setState(key: "createMediaCanSubmit", value: cap.canSubmit ? "true" : "false")
+  }
+
+  private static let snapshotStateKeys: [String] = [
+    "versions", "historyItems", "activeVersionId", "activeVersionLabel", "canUndo",
+    "files", "refFiles", "sourceFiles", "exportsList", "extraExportsList",
+    "primaryGlbExportUrl", "primaryGlbSizeLabel", "explicitLayersFromBridge",
+    "layerNames", "hiddenLayerList", "hiddenLayersStr", "soloLayer", "layerFilter",
+    "visibleLayerCount", "hiddenLayerCount", "layerRows", "layersOpen",
+    "hasChecks", "checksSummary", "checksItems", "hasSolar", "hasWalkable",
+    "hasBookmarks", "bookmarkNames", "navigation", "activeBookmark", "viewerBookmarkName",
+    "cameraLensShift", "hiddenMeshList", "hiddenMeshesStr", "meshCount", "triCount",
+  ]
+
+  private func captureSceneSnapshot(_ store: StateStore) -> SceneSnapshot {
+    let locked = lock.withLock {
+      (
+        loadedDemoId, loadedDemoSource, localOverrideSession,
+        localVersions, localNextVersion, localPatchUndoDepth,
+        activeLocalBaseCode, activeLocalPatchJsons, queuedReplayPatchJsons, activeBridgePendingPatchJsons
+      )
+    }
+    var savedState: [String: String] = [:]
+    savedState.reserveCapacity(Self.snapshotStateKeys.count)
+    for k in Self.snapshotStateKeys {
+      savedState[k] = readStr(store, k, "")
+    }
+    return SceneSnapshot(
+      hasModel: readBool(store, "hasModel", false),
+      modelUrl: readStr(store, "modelUrl", ""),
+      inlineCode: readStr(store, "inlineCode", ""),
+      entryFile: readStr(store, "entryFile", ""),
+      modelFile: readStr(store, "modelFile", ""),
+      modelBytesLabel: readStr(store, "modelBytesLabel", "0 B"),
+      title: readStr(store, "title", "Three-Live Studio"),
+      subtitle: readStr(store, "subtitle", ""),
+      activeDemoId: readStr(store, "activeDemoId", ""),
+      canShareLink: readBool(store, "canShareLink", false),
+      compileMsLabel: readStr(store, "compileMsLabel", ""),
+      loadedDemoId: locked.0,
+      loadedDemoSource: locked.1,
+      localOverride: locked.2,
+      savedLocalVersions: locked.3,
+      savedLocalNextVersion: locked.4,
+      savedLocalPatchUndoDepth: locked.5,
+      savedActiveLocalBaseCode: locked.6,
+      savedActiveLocalPatchJsons: locked.7,
+      savedQueuedReplayPatchJsons: locked.8,
+      savedActiveBridgePendingPatchJsons: locked.9,
+      stateStrings: savedState
+    )
+  }
+
+  private func restoreSceneSnapshot(_ s: StateStore, snap: SceneSnapshot) {
+    lock.withLock {
+      loadedDemoId = snap.loadedDemoId
+      loadedDemoSource = snap.loadedDemoSource
+      localOverrideSession = snap.localOverride
+      localVersions = snap.savedLocalVersions
+      localNextVersion = snap.savedLocalNextVersion
+      localPatchUndoDepth = snap.savedLocalPatchUndoDepth
+      activeLocalBaseCode = snap.savedActiveLocalBaseCode
+      activeLocalPatchJsons = snap.savedActiveLocalPatchJsons
+      queuedReplayPatchJsons = snap.savedQueuedReplayPatchJsons
+      activeBridgePendingPatchJsons = snap.savedActiveBridgePendingPatchJsons
+    }
+    for (k, v) in snap.stateStrings {
+      s.setState(key: k, value: v)
+    }
+    s.setState(key: "hasModel", value: snap.hasModel ? "true" : "false")
+    s.setState(key: "modelUrl", value: snap.modelUrl)
+    s.setState(key: "inlineCode", value: snap.inlineCode)
+    s.setState(key: "entryFile", value: snap.entryFile)
+    s.setState(key: "modelFile", value: snap.modelFile)
+    s.setState(key: "modelBytesLabel", value: snap.modelBytesLabel)
+    s.setState(key: "title", value: snap.title)
+    s.setState(key: "subtitle", value: snap.subtitle)
+    s.setState(key: "activeDemoId", value: snap.activeDemoId)
+    s.setState(key: "canShareLink", value: snap.canShareLink ? "true" : "false")
+    s.setState(key: "compileMsLabel", value: snap.compileMsLabel)
+    s.setState(key: "isLoadingModel", value: "false")
+  }
+
+  private func clearPendingCompile() -> PendingCompile? {
+    lock.withLock {
+      let prev = pendingCompile
+      pendingCompile = nil
+      prev?.timeoutTask?.cancel()
+      return prev
+    }
+  }
+
+  private func beginPendingCompile(
+    _ box: StoreBox, kind: String, prev: SceneSnapshot, name: String, pushHistory: Bool, nextCode: String = ""
+  ) {
+    _ = clearPendingCompile()
+    let timeout = Task {
+      try? await Task.sleep(nanoseconds: 20_000_000_000)
+      guard !Task.isCancelled else { return }
+      self.handleSceneCompileError(box, message: "Timed out while loading \(name)")
+    }
+    lock.withLock {
+      pendingCompile = PendingCompile(kind: kind, prev: prev, name: name, pushHistory: pushHistory, nextCode: nextCode, timeoutTask: timeout)
+    }
+  }
+
+  private func completePendingCompileOnMain(_ box: StoreBox, store s: StateStore, elapsedLabel: String) {
+    guard let pc = clearPendingCompile() else { return }
+    if pc.kind == "paste" || pc.kind == "url" {
+      s.setState(key: "createPasteBusy", value: "false")
+      s.setState(key: "createUrlBusy", value: "false")
+      s.setState(key: "createError", value: "")
+      s.setState(key: "createModalOpen", value: "false")
+      s.setState(key: "isLoadingModel", value: "false")
+      let msg = pc.kind == "paste"
+        ? "Compiled \(pc.name)" + (elapsedLabel.isEmpty ? "" : " in \(elapsedLabel)")
+        : "Opened \(pc.name)"
+      showToast(box, msg)
+    } else if pc.kind == "script" {
+      let baseName = (pc.name as NSString).lastPathComponent
+      if pc.pushHistory && !pc.nextCode.isEmpty {
+        pushLocalVersion(box, kind: "code", code: pc.nextCode, summary: "Edited \(baseName)")
+      }
+      s.setState(key: "scriptModalOriginal", value: pc.nextCode.isEmpty ? readStr(s, "scriptModalCode", "") : pc.nextCode)
+      s.setState(key: "scriptModalDiskChanged", value: "false")
+      s.setState(key: "scriptModalBusy", value: "false")
+      s.setState(key: "scriptModalError", value: "")
+      s.setState(key: "scriptModalOpen", value: "false")
+      s.setState(key: "isLoadingModel", value: "false")
+      showToast(box, "Recompiled \(baseName)" + (elapsedLabel.isEmpty ? "" : " in \(elapsedLabel)"))
+    }
+  }
+
+  private func handleSceneCompileError(_ box: StoreBox, message: String) {
+    let msg = message.isEmpty ? "Scene error" : message
+    lock.withLock { scriptCompileStartedAt = 0 }
+    let pc = clearPendingCompile()
+    postState(box) { [self] s in
+      if let pc {
+        restoreSceneSnapshot(s, snap: pc.prev)
+        if pc.kind == "paste" || pc.kind == "url" {
+          s.setState(key: "createPasteBusy", value: "false")
+          s.setState(key: "createUrlBusy", value: "false")
+          s.setState(key: "createError", value: msg)
+          s.setState(key: "createModalOpen", value: "true")
+        } else if pc.kind == "script" {
+          s.setState(key: "scriptModalBusy", value: "false")
+          s.setState(key: "scriptModalError", value: msg)
+          s.setState(key: "scriptModalOpen", value: "true")
+        }
+        return
+      }
+      s.setState(key: "isLoadingModel", value: "false")
+      if readBool(s, "scriptModalOpen", false) {
+        s.setState(key: "scriptModalError", value: msg)
+      } else if readBool(s, "createModalOpen", false) {
+        s.setState(key: "createError", value: msg)
+      } else {
+        showToast(box, "Scene error: \(msg)")
+      }
+    }
+  }
+
+  private func closeCreateDialog(_ box: StoreBox) {
+    let kind = lock.withLock { pendingCompile?.kind }
+    let restore = (kind == "paste" || kind == "url") ? clearPendingCompile()?.prev : nil
+    postState(box) { [self] s in
+      if let restore { restoreSceneSnapshot(s, snap: restore) }
+      s.setState(key: "createModalOpen", value: "false")
+      s.setState(key: "createUrlBusy", value: "false")
+      s.setState(key: "createPasteBusy", value: "false")
+      s.setState(key: "createMediaBusy", value: "false")
+      s.setState(key: "createError", value: "")
+    }
+  }
+
+  private func closeScriptModal(_ box: StoreBox) {
+    let kind = lock.withLock { pendingCompile?.kind }
+    let restore = kind == "script" ? clearPendingCompile()?.prev : nil
+    postState(box) { [self] s in
+      if let restore { restoreSceneSnapshot(s, snap: restore) }
+      s.setState(key: "scriptModalOpen", value: "false")
+      s.setState(key: "scriptModalBusy", value: "false")
+      s.setState(key: "scriptModalError", value: "")
+      s.setState(key: "scriptModalDiskChanged", value: "false")
+    }
+  }
+
+  private func decodeBase64Url(_ raw: String) -> Data? {
+    var s = raw.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+    while s.count % 4 != 0 { s.append("=") }
+    return Data(base64Encoded: s)
+  }
+
+  private func inflateRaw(_ data: Data, maxBytes: Int) -> Data? {
+    #if canImport(Compression)
+      let ceiling = maxBytes + 1
+      var cap = min(ceiling, max(256, data.count * 4))
+      while true {
+        var dst = Data(count: cap)
+        let written: Int = data.withUnsafeBytes { srcRaw in
+          dst.withUnsafeMutableBytes { dstRaw in
+            guard let srcPtr = srcRaw.bindMemory(to: UInt8.self).baseAddress,
+                  let dstPtr = dstRaw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+            return compression_decode_buffer(dstPtr, cap, srcPtr, data.count, nil, COMPRESSION_ZLIB)
+          }
+        }
+        if written == 0 { return nil }
+        if written < cap {
+          if written > maxBytes { return nil }
+          dst.count = written
+          return dst
+        }
+        if cap >= ceiling { return nil }
+        cap = min(ceiling, cap * 2)
+      }
+    #else
+      return nil
+    #endif
+  }
+
+  private func openSceneFromUrl(_ box: StoreBox, raw: String) async {
+    do {
+      if let hashIdx = raw.firstIndex(of: "#") {
+        let frag = String(raw[raw.index(after: hashIdx)...])
+        for part in frag.split(separator: "&") {
+          let kv = part.split(separator: "=", maxSplits: 1)
+          guard kv.count == 2 else { continue }
+          let k = String(kv[0])
+          let v = String(kv[1]).removingPercentEncoding ?? String(kv[1])
+          if k == "s" && !v.isEmpty {
+            guard v.count <= maxLinkPayloadChars else {
+              throw StudioError("Shared scene link is too large")
+            }
+            let decoded: Data?
+            if v.hasPrefix("z:"), let rawBytes = decodeBase64Url(String(v.dropFirst(2))) {
+              decoded = inflateRaw(rawBytes, maxBytes: maxLinkScriptBytes)
+            } else if v.hasPrefix("b:") {
+              decoded = decodeBase64Url(String(v.dropFirst(2)))
+            } else {
+              throw StudioError("Unsupported scene link encoding")
+            }
+            guard let data = decoded, data.count <= maxLinkScriptBytes else {
+              throw StudioError("Could not decode shared scene link")
+            }
+            let code = String(decoding: data, as: UTF8.self)
+            let prevSnap = captureSceneSnapshot(box.store)
+            lock.withLock { localOverrideSession = true }
+            beginPendingCompile(box, kind: "url", prev: prevSnap, name: "shared.js", pushHistory: false)
+            openLocalScriptFile(box, name: "shared.js", text: code, summary: "Shared link", silentLoading: true)
+            return
+          }
+          if k == "p" && !v.isEmpty {
+            let ok = await loadDemoById(box, id: v)
+            postState(box) { s in
+              s.setState(key: "createUrlBusy", value: "false")
+              if ok {
+                s.setState(key: "createModalOpen", value: "false")
+              } else {
+                s.setState(key: "createError", value: "Unknown demo \"\(v)\"")
+              }
+            }
+            return
+          }
+        }
+      }
+      guard let url = URL(string: raw), let scheme = url.scheme?.lowercased() else {
+        throw StudioError("Invalid URL")
+      }
+      guard scheme == "https" || (scheme == "http" && isLoopbackUrl(raw)) else {
+        throw StudioError("URL must use https:// or http://localhost")
+      }
+      let path = url.path
+      let lower = path.lowercased()
+      let name = (path as NSString).lastPathComponent.isEmpty ? "model.glb" : (path as NSString).lastPathComponent
+      if lower.hasSuffix(".gltf") {
+        throw StudioError("Direct .gltf URLs aren't supported on iOS yet — use .glb or connect a local Bridge.")
+      } else if lower.hasSuffix(".glb") {
+        let prevSnap = captureSceneSnapshot(box.store)
+        lock.withLock { localOverrideSession = true }
+        beginPendingCompile(box, kind: "url", prev: prevSnap, name: name, pushHistory: false)
+        openLocalModelFile(box, uriStr: raw, name: name, sizeLabel: "", silentLoading: true)
+      } else if lower.hasSuffix(".js") || lower.hasSuffix(".mjs") {
+        let (code, body) = try await httpRequest(method: "GET", urlStr: raw)
+        guard (200..<300).contains(code) else { throw StudioError("HTTP \(code)") }
+        let prevSnap = captureSceneSnapshot(box.store)
+        lock.withLock { localOverrideSession = true }
+        beginPendingCompile(box, kind: "url", prev: prevSnap, name: name, pushHistory: false)
+        openLocalScriptFile(box, name: name, text: body, summary: "URL scene", silentLoading: true)
+      } else {
+        throw StudioError("Unsupported URL (expected .glb, .gltf, or .js)")
+      }
+    } catch {
+      _ = clearPendingCompile()
+      postState(box) { s in
+        s.setState(key: "createUrlBusy", value: "false")
+        s.setState(key: "createError", value: error.localizedDescription)
+      }
+    }
+  }
+
+  private func compilePastedScript(_ box: StoreBox, filename: String, code: String) async {
+    if isBridgeProjectActive(box.store) && readStr(box.store, "createModalIntent", "create") == "replace" {
+      let base = normalizeBaseUrl(readStr(box.store, "bridgeUrl", ""))
+      let payload: [String: Any] = ["path": filename, "content": code, "rebuild": true, "summary": "Pasted \(filename)"]
+      do {
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let (status, text) = try await httpRequest(method: "POST", urlStr: apiUrl(base, "/project/files"), headers: ["Content-Type": "application/json"], body: body)
+        let parsed = parseJsonObject(text)
+        guard (200..<300).contains(status) else {
+          let err = jsonString(parsed?["error"])
+          throw StudioError(err.isEmpty ? "HTTP \(status)" : err)
+        }
+        if let proj = parsed?["project"] as? [String: Any] {
+          applyProject(box, projectJson: stringifyJson(proj), base: base, preserveView: false)
+        }
+        postState(box) { s in
+          s.setState(key: "createPasteBusy", value: "false")
+          s.setState(key: "createModalOpen", value: "false")
+        }
+        showToast(box, "Saved & compiled \(filename)")
+      } catch {
+        postState(box) { s in
+          s.setState(key: "createPasteBusy", value: "false")
+          s.setState(key: "createError", value: error.localizedDescription)
+        }
+      }
+      return
+    }
+    let prevSnap = captureSceneSnapshot(box.store)
+    lock.withLock { localOverrideSession = true }
+    beginPendingCompile(box, kind: "paste", prev: prevSnap, name: filename, pushHistory: false)
+    openLocalScriptFile(box, name: filename, text: code, summary: "Pasted script", silentLoading: true)
+  }
+
+  private func submitCreateFromMedia(_ box: StoreBox, userPrompt: String) async {
+    let items = lock.withLock { createMediaEntries }
+    guard !items.isEmpty else { return }
+    let cap = computeCreateMediaCapability(box.store)
+    guard cap.canSubmit else { return }
+    postState(box) { s in
+      s.setState(key: "createMediaBusy", value: "true")
+      s.setState(key: "createError", value: "")
+    }
+    do {
+      if cap.mode == "bridge" {
+        let ok = await handlePickedItems(
+          box, items: items.map { ($0.name, $0.uri) }, forceBridge: true, forceKind: "reference",
+          skipRebuild: true, skipApplyProject: true)
+        guard ok else { throw StudioError("Failed to upload reference files") }
+        let names = items.map { "references/\($0.name)" }.joined(separator: ", ")
+        let fullPrompt =
+          "Construct a 3D Three-Live scene from the uploaded reference file(s): \(names). "
+          + "Use the available MCP/validation tools to inspect and verify geometry and proportions."
+          + (userPrompt.isEmpty ? "" : "\n\nUser instructions: \(userPrompt)")
+        lock.withLock {
+          createMediaEntries.removeAll()
+          localOverrideSession = false
+          loadedDemoId = ""
+          loadedDemoSource = ""
+        }
+        postState(box) { s in
+          s.setState(key: "activeDemoId", value: "")
+          s.setState(key: "createMediaFiles", value: "[]")
+          s.setState(key: "createMediaPrompt", value: "")
+          s.setState(key: "createMediaBusy", value: "false")
+          s.setState(key: "createModalOpen", value: "false")
+          s.setState(key: "drawerOpen", value: "true")
+          s.setState(key: "activeTab", value: "edit")
+        }
+        await runBridgeEdit(box, prompt: fullPrompt, selectionsJson: "[]", speedMode: "full")
+        return
+      }
+      if cap.mode == "direct-ok" && items.count == 1 && !items[0].isPdf {
+        let first = items[0]
+        let data = try readPickedFileBytes(first.uri)
+        let lower = first.name.lowercased()
+        let mime =
+          (lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg")) ? "image/jpeg"
+          : (lower.hasSuffix(".webp") ? "image/webp" : (lower.hasSuffix(".gif") ? "image/gif" : "image/png"))
+        lock.withLock {
+          pendingDirectImageName = first.name
+          pendingDirectImageData = data
+          pendingDirectImageMime = mime
+          createMediaEntries.removeAll()
+        }
+        postState(box) { s in
+          s.setState(key: "directPendingImage", value: first.name)
+          s.setState(key: "createMediaFiles", value: "[]")
+          s.setState(key: "createMediaPrompt", value: "")
+          s.setState(key: "createMediaBusy", value: "false")
+          s.setState(key: "createModalOpen", value: "false")
+          s.setState(key: "drawerOpen", value: "true")
+          s.setState(key: "activeTab", value: "edit")
+        }
+        await runDirectEdit(
+          box, prompt: userPrompt.isEmpty ? "Build a detailed 3D scene matching this reference image." : userPrompt,
+          selectionsJson: "[]", speedMode: "full")
+        return
+      }
+      throw StudioError("Connect a local Bridge or select a single image with Direct API.")
+    } catch {
+      postState(box) { s in
+        s.setState(key: "createMediaBusy", value: "false")
+        s.setState(key: "createError", value: error.localizedDescription)
+      }
+    }
+  }
+
+  private func callDirectVisionLlm(
+    _ box: StoreBox, systemPrompt: String, userPrompt: String, imageBase64: String, mimeType: String
+  ) async throws -> String {
+    let store = box.store
+    let provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
+    let def = providerDefault(for: provider)
+    let rawEndpoint = readStr(store, "directEndpoint", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let endpoint = rawEndpoint.isEmpty ? def.endpoint : rawEndpoint
+    let rawModel = readStr(store, "directModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let model = rawModel.isEmpty ? def.model : rawModel
+    let key = readStr(store, "directApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard isAllowedDirectEndpoint(endpoint) else { throw StudioError("Endpoint must be https:// or http://localhost") }
+    if provider == "anthropic" {
+      var headers = ["Content-Type": "application/json", "anthropic-version": "2023-06-01"]
+      if !key.isEmpty { headers["x-api-key"] = key }
+      let body: [String: Any] = [
+        "model": model.isEmpty ? "claude-sonnet-4-20250514" : model,
+        "max_tokens": 8192,
+        "system": systemPrompt,
+        "messages": [[
+          "role": "user",
+          "content": [
+            ["type": "image", "source": ["type": "base64", "media_type": mimeType, "data": imageBase64]],
+            ["type": "text", "text": userPrompt],
+          ],
+        ]],
+      ]
+      let (code, text) = try await httpRequest(method: "POST", urlStr: endpoint, headers: headers, body: try JSONSerialization.data(withJSONObject: body))
+      guard (200..<300).contains(code) else { throw StudioError("Anthropic HTTP \(code): \(String(text.prefix(240)))") }
+      let blocks = (parseJsonObject(text)?["content"] as? [Any]) ?? []
+      return blocks.compactMap { ($0 as? [String: Any]).flatMap { ($0["type"] as? String) == "text" ? ($0["text"] as? String) : nil } }.joined()
+    }
+    var headers = ["Content-Type": "application/json"]
+    if !key.isEmpty { headers["Authorization"] = "Bearer \(key)" }
+    var body: [String: Any] = [
+      "temperature": 0.2,
+      "stream": false,
+      "messages": [
+        ["role": "system", "content": systemPrompt],
+        [
+          "role": "user",
+          "content": [
+            ["type": "text", "text": userPrompt],
+            ["type": "image_url", "image_url": ["url": "data:\(mimeType);base64,\(imageBase64)"]],
+          ],
+        ],
+      ],
+    ]
+    if !model.isEmpty { body["model"] = model }
+    let (code, text) = try await httpRequest(method: "POST", urlStr: endpoint, headers: headers, body: try JSONSerialization.data(withJSONObject: body))
+    guard (200..<300).contains(code) else { throw StudioError("LLM HTTP \(code): \(String(text.prefix(240)))") }
+    let first = ((parseJsonObject(text)?["choices"] as? [Any])?.first as? [String: Any])
+    return jsonString((first?["message"] as? [String: Any])?["content"])
+  }
+
+  private func fetchBridgeScriptIntoModal(_ box: StoreBox, relPath: String, reload: Bool) async {
+    let base = normalizeBaseUrl(readStr(box.store, "bridgeUrl", ""))
+    let enc = relPath.replacingOccurrences(of: "\\", with: "/").split(separator: "/").map { encodePathSegment(String($0)) }.joined(separator: "/")
+    do {
+      let (status, text) = try await httpRequest(method: "GET", urlStr: apiUrl(base, "/files/\(enc)"))
+      guard (200..<300).contains(status) else { throw StudioError("HTTP \(status)") }
+      postState(box) { s in
+        s.setState(key: "scriptModalCode", value: text)
+        s.setState(key: "scriptModalOriginal", value: text)
+        s.setState(key: "scriptModalDiskChanged", value: "false")
+        s.setState(key: "scriptModalLoading", value: "false")
+      }
+    } catch {
+      postState(box) { s in
+        if !reload {
+          s.setState(key: "scriptModalCode", value: "")
+          s.setState(key: "scriptModalOriginal", value: "")
+        }
+        s.setState(key: "scriptModalLoading", value: "false")
+        s.setState(key: "scriptModalError", value: (reload ? "Reload failed: " : "Failed to load \(relPath): ") + error.localizedDescription)
+      }
+    }
+  }
+
+  private func notifyScriptModalDiskChange(_ box: StoreBox, base: String) async {
+    let p = readStr(box.store, "scriptModalPath", "")
+    let target = p.isEmpty ? readStr(box.store, "entryFile", "") : p
+    guard !target.isEmpty else { return }
+    let enc = target.replacingOccurrences(of: "\\", with: "/").split(separator: "/").map { encodePathSegment(String($0)) }.joined(separator: "/")
+    guard let (status, text) = try? await httpRequest(method: "GET", urlStr: apiUrl(base, "/files/\(enc)")), (200..<300).contains(status) else { return }
+    postState(box) { [self] s in
+      guard readBool(s, "scriptModalOpen", false) else { return }
+      let orig = readStr(s, "scriptModalOriginal", "")
+      let cur = readStr(s, "scriptModalCode", "")
+      guard text != orig else { return }
+      if cur == orig {
+        s.setState(key: "scriptModalCode", value: text)
+        s.setState(key: "scriptModalOriginal", value: text)
+        s.setState(key: "scriptModalDiskChanged", value: "false")
+      } else {
+        s.setState(key: "scriptModalDiskChanged", value: "true")
+      }
+    }
+  }
+
+  private func recompileScript(_ box: StoreBox, target: String, code: String) async {
+    let baseName = (target as NSString).lastPathComponent
+    if isBridgeProjectActive(box.store) {
+      let base = normalizeBaseUrl(readStr(box.store, "bridgeUrl", ""))
+      let entry = readStr(box.store, "entryFile", "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let isEntry = !entry.isEmpty
+        ? entry.replacingOccurrences(of: "\\", with: "/") == target.replacingOccurrences(of: "\\", with: "/")
+        : readStr(box.store, "modelFile", "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      let payload: [String: Any] = ["path": target, "content": code, "activate": isEntry, "rebuild": true, "summary": "Edited \(baseName)"]
+      do {
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let (status, text) = try await httpRequest(method: "POST", urlStr: apiUrl(base, "/project/files"), headers: ["Content-Type": "application/json"], body: body)
+        let parsed = parseJsonObject(text)
+        guard (200..<300).contains(status) else {
+          let err = jsonString(parsed?["error"])
+          throw StudioError(err.isEmpty ? "HTTP \(status)" : err)
+        }
+        if let proj = parsed?["project"] as? [String: Any] {
+          applyProject(box, projectJson: stringifyJson(proj), base: base, preserveView: true)
+        }
+        postState(box) { s in
+          s.setState(key: "scriptModalOriginal", value: code)
+          s.setState(key: "scriptModalDiskChanged", value: "false")
+          s.setState(key: "scriptModalBusy", value: "false")
+          s.setState(key: "scriptModalOpen", value: "false")
+        }
+        showToast(box, "Saved & recompiled \(baseName)")
+      } catch {
+        postState(box) { s in
+          s.setState(key: "scriptModalBusy", value: "false")
+          s.setState(key: "scriptModalError", value: error.localizedDescription)
+        }
+      }
+      return
+    }
+    let prev = captureSceneSnapshot(box.store)
+    beginPendingCompile(box, kind: "script", prev: prev, name: target, pushHistory: true, nextCode: code)
+    lock.withLock { scriptCompileStartedAt = Date().timeIntervalSince1970 }
+    let same = readStr(box.store, "inlineCode", "") == code
+    postState(box) { s in
+      s.setState(key: "modelUrl", value: "")
+      s.setState(key: "inlineCode", value: same ? "" : code)
+      s.setState(key: "entryFile", value: target)
+      s.setState(key: "modelFile", value: "")
+      s.setState(key: "canShareLink", value: "true")
+    }
+    if same {
+      try? await Task.sleep(nanoseconds: 16_000_000)
+      postState(box) { s in s.setState(key: "inlineCode", value: code) }
+    }
+  }
+
+  private func exportCurrentScript(_ box: StoreBox, entry: String) async {
+    var code = readStr(box.store, "inlineCode", "")
+    if code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && isBridgeProjectActive(box.store) && !entry.isEmpty {
+      let base = normalizeBaseUrl(readStr(box.store, "bridgeUrl", ""))
+      let enc = entry.replacingOccurrences(of: "\\", with: "/").split(separator: "/").map { encodePathSegment(String($0)) }.joined(separator: "/")
+      if let (status, text) = try? await httpRequest(method: "GET", urlStr: apiUrl(base, "/files/\(enc)")), (200..<300).contains(status) {
+        code = text
+      }
+    }
+    guard !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      showToast(box, "No scene script available")
+      return
+    }
+    let rawName = (entry as NSString).lastPathComponent
+    let fn = rawName.isEmpty ? "scene.js" : rawName
+    await MainActor.run { self.presentFileShareSheet(box, filename: fn, data: Data(code.utf8), isText: true) }
+  }
+
   @MainActor
   private func presentPhotoShareSheet(_ box: StoreBox, filename: String, pngBytes: Data) {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("studio_photos", isDirectory: true)
+    presentFileShareSheet(box, filename: filename, data: pngBytes, isText: false)
+  }
+
+  @MainActor
+  private func presentFileShareSheet(_ box: StoreBox, filename: String, data: Data, isText: Bool) {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+      isText ? "studio_scripts" : "studio_photos", isDirectory: true)
     do {
       try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
       let fileUrl = dir.appendingPathComponent(filename)
-      try pngBytes.write(to: fileUrl, options: .atomic)
+      try data.write(to: fileUrl, options: .atomic)
       #if canImport(UIKit)
         let activity = UIActivityViewController(activityItems: [fileUrl], applicationActivities: nil)
         guard let root = topViewController() else {
-          showToast(box, "Saved temporary photo: \(filename)")
+          showToast(box, isText ? "Saved temporary script: \(filename)" : "Saved temporary photo: \(filename)")
           return
         }
         if let pop = activity.popoverPresentationController {
@@ -6424,8 +7695,13 @@ private final class StudioHostRuntime: @unchecked Sendable {
       #elseif canImport(AppKit)
         let pb = NSPasteboard.general
         pb.clearContents()
-        pb.setData(pngBytes, forType: .png)
-        showToast(box, "Copied PNG to clipboard")
+        if isText {
+          pb.setString(String(decoding: data, as: UTF8.self), forType: .string)
+          showToast(box, "Copied \(filename) to clipboard")
+        } else {
+          pb.setData(data, forType: .png)
+          showToast(box, "Copied PNG to clipboard")
+        }
       #endif
     } catch {
       showToast(box, "Share failed: \(error.localizedDescription)")

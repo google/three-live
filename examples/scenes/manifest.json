@@ -48,6 +48,7 @@
   },
   {
     "id": "instanced",
+    "featured": false,
     "aliases": [
       "instanced_lattice",
       "instanced-lattice"

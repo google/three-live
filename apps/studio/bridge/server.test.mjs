@@ -1752,3 +1752,162 @@ fs.writeFileSync(process.env.STUDIO_PATCH_OUT_FILE, JSON.stringify({
     fs.rmSync(projectDir, {recursive: true, force: true});
   }
 });
+
+test('POST /project/files supports linked asset placement, X-File-Activate: 0, X-File-Summary, CORS headers, and 422 on failed rebuild', async () => {
+  const projectDir = makeTempDir();
+  const cliStub = path.join(projectDir, 'cli_stub.mjs');
+  fs.writeFileSync(
+    cliStub,
+    `import fs from 'node:fs';
+const args = process.argv.slice(2);
+const inFile = args[args.indexOf('convert') + 1];
+const outFile = args[args.indexOf('-o') + 1];
+const src = fs.readFileSync(inFile, 'utf8');
+if (src.includes('SYNTAX_BOOM')) {
+  process.stderr.write('SyntaxError: unexpected token SYNTAX_BOOM\\n');
+  process.exit(1);
+}
+const j = Buffer.from(JSON.stringify({asset:{version:'2.0',extras:{builtFrom:src.trim()}}}));
+const pad = (4 - j.length % 4) % 4;
+const jb = pad ? Buffer.concat([j, Buffer.alloc(pad, 0x20)]) : j;
+const hdr = Buffer.alloc(20);
+hdr.writeUInt32LE(0x46546c67,0); hdr.writeUInt32LE(2,4); hdr.writeUInt32LE(20+jb.length,8); hdr.writeUInt32LE(jb.length,12); hdr.writeUInt32LE(0x4e4f534a,16);
+fs.writeFileSync(outFile, Buffer.concat([hdr, jb]));
+`,
+  );
+  fs.writeFileSync(path.join(projectDir, 'scene.js'), '// v1\n');
+  fs.writeFileSync(path.join(projectDir, 'scene.glb'), makeMinimalGlb({asset: {version: '2.0'}}));
+  const srv = await startServer({
+    projectDir,
+    entry: 'scene.js',
+    model: 'scene.glb',
+    cliBin: cliStub,
+    corsOrigin: 'https://google.github.io',
+  });
+  try {
+    // 1. CORS preflight advertises new multi-file upload headers
+    const optRes = await fetch(srv.baseUrl + '/project/files', {
+      method: 'OPTIONS',
+      headers: {Origin: 'https://google.github.io'},
+    });
+    assert.equal(optRes.status, 204);
+    const allowHdrs = optRes.headers.get('access-control-allow-headers') || '';
+    for (const h of ['X-File-Path', 'X-File-Activate', 'X-File-Summary']) {
+      assert.ok(allowHdrs.includes(h), `CORS must allow ${h}, got: ${allowHdrs}`);
+    }
+
+    // 2. Helper JS with X-File-Activate: 0 does not replace entryFile
+    const helperRes = await fetch(srv.baseUrl + '/project/files', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-File-Name': 'helper.js',
+        'X-File-Kind': 'source',
+        'X-File-Activate': '0',
+      },
+      body: Buffer.from('export const x = 1;\n'),
+    });
+    assert.equal(helperRes.status, 200);
+    const helperData = await helperRes.json();
+    assert.equal(helperData.project.entryFile, 'scene.js');
+    assert.ok(fs.existsSync(path.join(projectDir, 'helper.js')));
+
+    // 3. Linked .bin and .ktx2 uploaded with X-File-Kind: asset land at project root with accurate MIME types
+    for (const [name, expectedMime] of [
+      ['mesh.bin', 'application/octet-stream'],
+      ['albedo.ktx2', 'image/ktx2'],
+    ]) {
+      const r = await fetch(srv.baseUrl + '/project/files', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-File-Name': name,
+          'X-File-Kind': 'asset',
+          'X-File-Activate': '0',
+        },
+        body: Buffer.from([1, 2, 3, 4]),
+      });
+      assert.equal(r.status, 200);
+      assert.ok(fs.existsSync(path.join(projectDir, name)), `${name} must land beside .gltf at project root`);
+      assert.ok(!fs.existsSync(path.join(projectDir, 'references', name)), `${name} must not go into references/`);
+      const getR = await fetch(srv.baseUrl + '/files/' + name);
+      assert.equal(getR.status, 200);
+      assert.equal(getR.headers.get('content-type'), expectedMime);
+    }
+
+    // 4. X-File-Summary names the version snapshot on final upload
+    const mainRes = await fetch(srv.baseUrl + '/project/files?rebuild=1', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-File-Name': 'scene.js',
+        'X-File-Kind': 'source',
+        'X-File-Activate': '1',
+        'X-File-Summary': 'Uploaded helper.js, scene.js',
+      },
+      body: Buffer.from('// v2 with helper\n'),
+    });
+    assert.equal(mainRes.status, 200);
+    const mainData = await mainRes.json();
+    const latest = mainData.project.versions[mainData.project.versions.length - 1];
+    assert.equal(latest.summary, 'Uploaded helper.js, scene.js');
+
+    // 5. Failed rebuild returns HTTP 422 with JSON error AND rolls back disk file & bridge state
+    const badRes = await fetch(srv.baseUrl + '/project/files', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({path: 'scene.js', content: 'SYNTAX_BOOM', rebuild: true}),
+    });
+    assert.equal(badRes.status, 422);
+    const badData = await badRes.json();
+    assert.match(String(badData.error || ''), /SYNTAX_BOOM/);
+    assert.equal(fs.readFileSync(path.join(projectDir, 'scene.js'), 'utf8'), '// v2 with helper\n');
+
+    const badNewRes = await fetch(srv.baseUrl + '/project/files', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({path: 'brand_new_bad.js', content: 'SYNTAX_BOOM', rebuild: true}),
+    });
+    assert.equal(badNewRes.status, 422);
+    assert.ok(!fs.existsSync(path.join(projectDir, 'brand_new_bad.js')), 'newly written broken file must be removed');
+    const afterBadProj = await (await fetch(srv.baseUrl + '/project')).json();
+    assert.equal(afterBadProj.entryFile, 'scene.js');
+
+    // 6. X-File-Path cannot overwrite .studio metadata, and X-File-Path without X-File-Name infers extension
+    const studioRes = await fetch(srv.baseUrl + '/project/files', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/octet-stream', 'X-File-Path': '.studio/manifest.json'},
+      body: Buffer.from('{}'),
+    });
+    assert.equal(studioRes.status, 403);
+
+    const pathOnlyRes = await fetch(srv.baseUrl + '/project/files', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/octet-stream', 'X-File-Path': 'alt_scene.js'},
+      body: Buffer.from('// alt\n'),
+    });
+    assert.equal(pathOnlyRes.status, 200);
+    assert.equal((await pathOnlyRes.json()).project.entryFile, 'alt_scene.js');
+
+    // 7. X-File-Activate: 0 is honored even on a GLB-only project (entryFile === null)
+    const glbRes = await fetch(srv.baseUrl + '/project/files', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/octet-stream', 'X-File-Name': 'only.glb'},
+      body: makeMinimalGlb({asset: {version: '2.0'}}),
+    });
+    assert.equal(glbRes.status, 200);
+    assert.equal((await glbRes.json()).project.entryFile, null);
+    const inactiveJs = await fetch(srv.baseUrl + '/project/files', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/octet-stream', 'X-File-Name': 'util.js', 'X-File-Activate': '0'},
+      body: Buffer.from('export const u = 1;\n'),
+    });
+    assert.equal(inactiveJs.status, 200);
+    const inactiveProj = (await inactiveJs.json()).project;
+    assert.equal(inactiveProj.entryFile, null, 'X-File-Activate: 0 must not hijack a GLB-only project');
+    assert.equal(inactiveProj.modelFile, 'only.glb');
+  } finally {
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});

@@ -16,6 +16,24 @@ html, body {
   font-family: inherit;
 }
 
+.studio-code-textarea {
+  resize: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  tab-size: 2;
+  white-space: pre;
+  overflow: auto;
+}
+
+.studio-code-textarea:focus {
+  outline: none;
+  border-color: rgba(56, 189, 248, 0.6);
+}
+
+.studio-modal-scrim {
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
 .studio-scroll::-webkit-scrollbar,
 .studio-scroll-x::-webkit-scrollbar {
   width: 6px;
@@ -128,7 +146,8 @@ html, body {
   padding-bottom: 4px;
 }
 
-.studio-demo-strip .studio-demo-tile {
+.studio-demo-strip .studio-demo-tile,
+.studio-demo-strip .studio-create-tile {
   scroll-snap-align: start;
   flex: 0 0 176px;
 }
@@ -148,7 +167,8 @@ html, body {
     padding-bottom: 0;
   }
 
-  .studio-demo-strip .studio-demo-tile {
+  .studio-demo-strip .studio-demo-tile,
+  .studio-demo-strip .studio-create-tile {
     flex: initial;
     width: 100% !important;
     min-width: 0 !important;
@@ -163,6 +183,17 @@ html, body {
   border-color: rgba(56, 189, 248, 0.52);
   background: rgba(56, 189, 248, 0.08);
   transform: translateY(-1px);
+}
+
+.studio-create-tile:hover {
+  border-color: rgba(56, 189, 248, 0.85);
+  background: rgba(56, 189, 248, 0.14);
+  transform: translateY(-1px);
+}
+
+.studio-dropzone:hover {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.06);
 }
 
 .studio-title-pill:hover {

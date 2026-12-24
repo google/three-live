@@ -381,6 +381,38 @@ export default function StudioApp() {
   const [checksOk, setChecksOk] = useState(true);
   const [checksSummary, setChecksSummary] = useState('');
   const [checksItems, setChecksItems] = useState([]);
+  const [compileMsLabel, setCompileMsLabel] = useState('');
+
+  // Create / Replace dialog state
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [createModalIntent, setCreateModalIntent] = useState('create');
+  const [createTab, setCreateTab] = useState('open');
+  const [createQueuedFiles, setCreateQueuedFiles] = useState([]);
+  const [createOpenNotice, setCreateOpenNotice] = useState('');
+  const [createUrl, setCreateUrl] = useState('');
+  const [createUrlBusy, setCreateUrlBusy] = useState(false);
+  const [createError, setCreateError] = useState('');
+  const [createPasteFilename, setCreatePasteFilename] = useState('scene.js');
+  const [createPasteCode, setCreatePasteCode] = useState('');
+  const [createPasteBusy, setCreatePasteBusy] = useState(false);
+  const [createMediaFiles, setCreateMediaFiles] = useState([]);
+  const [createMediaPrompt, setCreateMediaPrompt] = useState('');
+  const [createMediaBusy, setCreateMediaBusy] = useState(false);
+  const [createMediaMode, setCreateMediaMode] = useState('offline');
+  const [createMediaHint, setCreateMediaHint] = useState('');
+  const [createMediaBtnLabel, setCreateMediaBtnLabel] = useState('Build 3D Scene');
+  const [createMediaCanSubmit, setCreateMediaCanSubmit] = useState(false);
+
+  // Lightweight Scene Script modal state
+  const [scriptModalOpen, setScriptModalOpen] = useState(false);
+  const [scriptModalPath, setScriptModalPath] = useState('');
+  const [scriptModalLoading, setScriptModalLoading] = useState(false);
+  const [scriptModalBusy, setScriptModalBusy] = useState(false);
+  const [scriptModalCode, setScriptModalCode] = useState('');
+  const [scriptModalOriginal, setScriptModalOriginal] = useState('');
+  const [scriptModalIsBridge, setScriptModalIsBridge] = useState(false);
+  const [scriptModalDiskChanged, setScriptModalDiskChanged] = useState(false);
+  const [scriptModalError, setScriptModalError] = useState('');
 
   useEffect(() => {
     Aether.host('studio.init');
@@ -398,6 +430,25 @@ export default function StudioApp() {
   const isWalking = navigation === 'walkthrough';
   const showTitleText = subtitle ? title + ' · ' + subtitle : title;
   const statsLabel = meshCount + ' meshes · ' + triCount + ' tris · ' + modelBytesLabel;
+  const hasScriptSource = Boolean(entryFile || inlineCode);
+  const isBridgeScript = Boolean(entryFile && modelFile);
+  const isGltfOnly = !hasScriptSource && /\.gltf$/i.test(modelFile);
+  const sceneBadge = isBridgeScript ? 'JS → GLB' : hasScriptSource ? 'JS' : isGltfOnly ? 'GLTF' : 'GLB';
+  const scenePrimaryName = entryFile || modelFile || title || 'Untitled scene';
+  const hasModelBytes = Boolean(modelBytesLabel && modelBytesLabel !== '0 B');
+  const sceneMetaLine = isBridgeScript
+    ? 'Compiles to ' +
+      modelFile +
+      (hasModelBytes ? ' (' + modelBytesLabel + ')' : '') +
+      ' · ' +
+      meshCount +
+      ' meshes · ' +
+      triCount +
+      ' tris'
+    : hasScriptSource
+      ? meshCount + ' meshes · ' + triCount + ' tris' + (compileMsLabel ? ' · ' + compileMsLabel : '')
+      : (hasModelBytes ? modelBytesLabel + ' · ' : '') + meshCount + ' meshes · ' + triCount + ' tris';
+  const scriptIsDirty = scriptModalCode !== scriptModalOriginal;
   const historyTriggerLabel = activeVersionLabel
     ? activeVersionLabel
     : activeVersionId
@@ -910,17 +961,6 @@ export default function StudioApp() {
               </VStack>
             )}
 
-            {/* Close Project action (separated at bottom to avoid misclicks) */}
-            {hasModel && (
-              <Box style={{paddingTop: '4px', width: '100%'}}>
-                <Button
-                  id="studio_close_project_btn"
-                  className="studio-btn-danger-subtle"
-                  onClick={() => Aether.host('studio.closeProject')}>
-                  Close project
-                </Button>
-              </Box>
-            )}
           </VStack>
         </ScrollView>
       )}
@@ -1304,7 +1344,7 @@ export default function StudioApp() {
         </ScrollView>
       )}
 
-      {/* Project Tab (Active model, deduplicated Export & Share list, Files, Checks, Close project) */}
+      {/* Project Tab (Unified Scene card, Export & Share, Reference Files, Checks, Close project) */}
       {activeTab === 'project' && (
         <ScrollView
           className="studio-scroll"
@@ -1316,29 +1356,133 @@ export default function StudioApp() {
             boxSizing: 'border-box',
           }}>
           <VStack style={{gap: '12px', width: '100%', boxSizing: 'border-box'}}>
-            {/* Active Model */}
-            <VStack className="studio-card" style={{gap: '6px', width: '100%'}}>
+            {/* Unified Scene Card (.glb / .gltf / .js / Bridge .js -> .glb) */}
+            <VStack id="studio_scene_card" className="studio-card" style={{gap: '8px', width: '100%'}}>
               <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
                 <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8', letterSpacing: '0.04em'}}>
-                  ACTIVE MODEL
+                  SCENE
                 </Text>
                 <Button
+                  id="studio_replace_scene_btn"
                   className="studio-text-action"
-                  style={{color: '#7dd3fc'}}
-                  onClick={() => Aether.host('studio.pickFiles', {mode: 'model'})}>
+                  style={{color: '#7dd3fc', fontWeight: '600'}}
+                  onClick={() =>
+                    Aether.host('studio.openCreateDialog', {
+                      intent: hasModel ? 'replace' : 'create',
+                      tab: 'open',
+                    })
+                  }>
                   {hasModel ? 'Replace' : 'Open'}
                 </Button>
               </HStack>
-              <VStack style={{gap: '2px'}}>
-                <Text style={{fontSize: '13px', fontWeight: '500', color: '#f1f5f9'}}>
-                  {modelFile || (inlineCode ? (title || 'Inline sandbox script') : 'No model loaded')}
+
+              {!hasModel ? (
+                <Text style={{fontSize: '13px', color: '#94a3b8'}}>
+                  No scene loaded
                 </Text>
-                {hasModel && (
+              ) : (
+                <VStack style={{gap: '6px', width: '100%'}}>
+                  <HStack
+                    style={{
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '8px',
+                      width: '100%',
+                    }}>
+                    <HStack style={{gap: '6px', alignItems: 'center', flex: 1, minWidth: 0}}>
+                      <Text
+                        style={{
+                          fontSize: '13px',
+                          fontWeight: '600',
+                          color: '#f1f5f9',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                          minWidth: 0,
+                        }}>
+                        {scenePrimaryName}
+                      </Text>
+                      <Box className={hasScriptSource ? 'studio-badge' : 'studio-badge-muted'}>
+                        <Text
+                          style={{
+                            fontSize: '10px',
+                            fontWeight: '700',
+                            color: hasScriptSource ? '#7dd3fc' : '#cbd5e1',
+                            whiteSpace: 'nowrap',
+                          }}>
+                          {sceneBadge}
+                        </Text>
+                      </Box>
+                    </HStack>
+                    {hasScriptSource && (
+                      <Button
+                        id="studio_view_js_btn"
+                        className="studio-btn"
+                        style={CHIP_BTN_BASE}
+                        onClick={() => Aether.host('studio.openScriptModal', {path: entryFile})}>
+                        View JS
+                      </Button>
+                    )}
+                  </HStack>
+
                   <Text className="studio-tabular" style={{fontSize: '11px', color: '#94a3b8'}}>
-                    {statsLabel}
+                    {sceneMetaLine}
                   </Text>
-                )}
-              </VStack>
+
+                  {!hasScriptSource && (
+                    <Text style={{fontSize: '11px', color: '#64748b', lineHeight: '1.35'}}>
+                      {(isGltfOnly ? 'glTF mesh' : 'Binary mesh') + ' — use Replace to open or paste a .js script.'}
+                    </Text>
+                  )}
+
+                  {hasScriptSource && sourceFiles.length > 1 && (
+                    <VStack style={{gap: '3px', width: '100%', paddingTop: '6px'}}>
+                      <Box style={{height: '1px', width: '100%', backgroundColor: 'rgba(255, 255, 255, 0.07)', marginBottom: '4px'}} />
+                      {sourceFiles.map((f) => (
+                        <Button
+                          key={f.path}
+                          className="studio-btn studio-list-row"
+                          style={{
+                            backgroundColor: 'transparent',
+                            border: 'none',
+                            width: '100%',
+                            padding: '5px 6px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '8px',
+                            boxSizing: 'border-box',
+                            textAlign: 'left',
+                          }}
+                          onClick={() => Aether.host('studio.openScriptModal', {path: f.path})}>
+                          <HStack style={{gap: '6px', alignItems: 'center', flex: 1, minWidth: 0}}>
+                            <Text
+                              style={{
+                                fontSize: '12px',
+                                color: f.path === entryFile ? '#e0f2fe' : '#cbd5e1',
+                                fontWeight: f.path === entryFile ? '600' : '400',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                                minWidth: 0,
+                              }}>
+                              {f.path}
+                            </Text>
+                            {f.path === entryFile && (
+                              <Text style={{fontSize: '10px', fontWeight: '600', color: '#7dd3fc', whiteSpace: 'nowrap'}}>
+                                entry
+                              </Text>
+                            )}
+                          </HStack>
+                          <Text className="studio-tabular" style={{fontSize: '11px', color: '#64748b', whiteSpace: 'nowrap'}}>
+                            {f.sizeLabel}
+                          </Text>
+                        </Button>
+                      ))}
+                    </VStack>
+                  )}
+                </VStack>
+              )}
             </VStack>
 
             {/* Export & Share (clean borderless rows, zero duplicate GLB chips) */}
@@ -1348,6 +1492,34 @@ export default function StudioApp() {
                   EXPORT &amp; SHARE
                 </Text>
                 <VStack style={{gap: '2px', width: '100%'}}>
+                  {hasScriptSource && (
+                    <HStack
+                      className="studio-list-row"
+                      style={{
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        padding: '6px 6px',
+                        gap: '8px',
+                        width: '100%',
+                        boxSizing: 'border-box',
+                      }}>
+                      <VStack style={{gap: '1px', flex: 1, minWidth: 0}}>
+                        <Text style={{fontSize: '12px', fontWeight: '500', color: '#e2e8f0'}}>
+                          Scene script (.js)
+                        </Text>
+                        <Text style={{fontSize: '11px', color: '#64748b'}}>
+                          {entryFile || 'scene.js'}
+                        </Text>
+                      </VStack>
+                      <Button
+                        className="studio-text-action"
+                        style={{color: '#7dd3fc', fontWeight: '600'}}
+                        onClick={() => Aether.host('studio.exportModel', {format: 'js'})}>
+                        Download
+                      </Button>
+                    </HStack>
+                  )}
+
                   <HStack
                     className="studio-list-row"
                     style={{
@@ -1473,121 +1645,61 @@ export default function StudioApp() {
               </VStack>
             )}
 
-            {/* Source & Reference Files */}
-            <VStack className="studio-card" style={{gap: '10px', width: '100%'}}>
-              <VStack style={{gap: '4px', width: '100%'}}>
-                <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
-                  <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8', letterSpacing: '0.04em'}}>
-                    SCENE SOURCE
-                  </Text>
-                  <Button
-                    className="studio-text-action"
-                    style={{color: '#7dd3fc'}}
-                    onClick={() => Aether.host('studio.pickFiles', {mode: 'source'})}>
-                    Load .js
-                  </Button>
-                </HStack>
-                {sourceFiles.length === 0 ? (
-                  <Text style={{fontSize: '12px', color: '#64748b'}}>
-                    {entryFile || 'No source files attached'}
-                  </Text>
-                ) : (
-                  <VStack style={{gap: '2px', width: '100%'}}>
-                    {sourceFiles.map((f) => (
-                      <HStack
-                        key={f.path}
-                        className="studio-list-row"
+            {/* Reference Files (PDFs & images for AI edits) */}
+            <VStack className="studio-card" style={{gap: '6px', width: '100%'}}>
+              <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
+                <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8', letterSpacing: '0.04em'}}>
+                  REFERENCE FILES
+                </Text>
+                <Button
+                  className="studio-text-action"
+                  style={{color: '#7dd3fc'}}
+                  onClick={() => Aether.host('studio.pickFiles', {mode: 'reference'})}>
+                  + Add Files
+                </Button>
+              </HStack>
+              {refFiles.length === 0 ? (
+                <Text style={{fontSize: '12px', color: '#64748b'}}>
+                  Drop PDFs or images anywhere to attach.
+                </Text>
+              ) : (
+                <VStack style={{gap: '2px', width: '100%'}}>
+                  {refFiles.map((f) => (
+                    <HStack
+                      key={f.path}
+                      className="studio-list-row"
+                      style={{
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        padding: '5px 6px',
+                        gap: '8px',
+                        width: '100%',
+                        boxSizing: 'border-box',
+                      }}>
+                      <Text
                         style={{
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          padding: '5px 6px',
-                          gap: '8px',
-                          width: '100%',
-                          boxSizing: 'border-box',
+                          fontSize: '12px',
+                          color: '#e2e8f0',
+                          flex: 1,
+                          minWidth: 0,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
                         }}>
-                        <Text
-                          style={{
-                            fontSize: '12px',
-                            color: '#e2e8f0',
-                            flex: 1,
-                            minWidth: 0,
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}>
-                          {f.path}
-                        </Text>
-                        <Text className="studio-tabular" style={{fontSize: '11px', color: '#64748b'}}>
-                          {f.sizeLabel}
-                        </Text>
-                        <Button
-                          className="studio-text-action"
-                          onClick={() => Aether.host('studio.openUrl', {url: f.url})}>
-                          View
-                        </Button>
-                      </HStack>
-                    ))}
-                  </VStack>
-                )}
-              </VStack>
-
-              <Box style={{height: '1px', width: '100%', backgroundColor: 'rgba(255, 255, 255, 0.07)'}} />
-
-              <VStack style={{gap: '4px', width: '100%'}}>
-                <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
-                  <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8', letterSpacing: '0.04em'}}>
-                    REFERENCE FILES
-                  </Text>
-                  <Button
-                    className="studio-text-action"
-                    style={{color: '#7dd3fc'}}
-                    onClick={() => Aether.host('studio.pickFiles', {mode: 'reference'})}>
-                    + Add Files
-                  </Button>
-                </HStack>
-                {refFiles.length === 0 ? (
-                  <Text style={{fontSize: '12px', color: '#64748b'}}>
-                    Drop PDFs or images anywhere to attach.
-                  </Text>
-                ) : (
-                  <VStack style={{gap: '2px', width: '100%'}}>
-                    {refFiles.map((f) => (
-                      <HStack
-                        key={f.path}
-                        className="studio-list-row"
-                        style={{
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          padding: '5px 6px',
-                          gap: '8px',
-                          width: '100%',
-                          boxSizing: 'border-box',
-                        }}>
-                        <Text
-                          style={{
-                            fontSize: '12px',
-                            color: '#e2e8f0',
-                            flex: 1,
-                            minWidth: 0,
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}>
-                          {f.name}
-                        </Text>
-                        <Text className="studio-tabular" style={{fontSize: '11px', color: '#64748b'}}>
-                          {f.sizeLabel}
-                        </Text>
-                        <Button
-                          className="studio-text-action"
-                          onClick={() => Aether.host('studio.openUrl', {url: f.url})}>
-                          Open
-                        </Button>
-                      </HStack>
-                    ))}
-                  </VStack>
-                )}
-              </VStack>
+                        {f.name}
+                      </Text>
+                      <Text className="studio-tabular" style={{fontSize: '11px', color: '#64748b'}}>
+                        {f.sizeLabel}
+                      </Text>
+                      <Button
+                        className="studio-text-action"
+                        onClick={() => Aether.host('studio.openUrl', {url: f.url})}>
+                        Open
+                      </Button>
+                    </HStack>
+                  ))}
+                </VStack>
+              )}
             </VStack>
 
             {/* Optional Generic Checks Badge (shown only when bridge returns checks) */}
@@ -1736,6 +1848,12 @@ export default function StudioApp() {
             meshCount: e.meshCount,
             triCount: e.triCount,
             cameraTarget: e.cameraTarget,
+          })
+        }
+        onError={(e) =>
+          Aether.host('studio.onSceneError', {
+            message: e.message,
+            stage: e.stage,
           })
         }
         onMeshClick={(e) =>
@@ -2183,7 +2301,7 @@ export default function StudioApp() {
           </Button>
         )}
 
-        {/* Empty State Welcome Card & Visual Demo Gallery (3x2 grid on desktop, horizontal carousel on narrow) */}
+        {/* Empty State Welcome Card & 3x2 Gallery (Create tile + 5 featured demos) */}
         {appReady && !hasModel && (
           <VStack
             id="studio_zero_state"
@@ -2197,137 +2315,171 @@ export default function StudioApp() {
               maxHeight: '84vh',
               borderRadius: '20px',
               gap: '16px',
-              alignItems: 'center',
-              textAlign: 'center',
+              alignItems: 'stretch',
+              textAlign: 'left',
               boxSizing: 'border-box',
             }}>
-            <VStack style={{gap: '6px', alignItems: 'center', maxWidth: '480px'}}>
-              <Text style={{fontSize: '21px', fontWeight: '600', color: '#f8fafc'}}>
-                Three-Live Studio
-              </Text>
-              <Text style={{fontSize: '13px', color: '#94a3b8'}}>
-                Drop a .glb, .js, PDF, or image to open or generate a 3D scene.
-              </Text>
-            </VStack>
-
-            <HStack style={{gap: '8px', flexWrap: 'wrap', justifyContent: 'center', alignItems: 'center'}}>
-              <Button
-                className="studio-btn"
-                style={{
-                  backgroundColor: '#38bdf8',
-                  color: '#0b1120',
-                  border: 'none',
-                  borderRadius: '999px',
-                  padding: '8px 18px',
-                  fontSize: '13px',
-                  fontWeight: '600',
-                }}
-                onClick={() => Aether.host('studio.pickFiles', {mode: 'all'})}>
-                Open Files
-              </Button>
-              {bridgeConnected && reopenBridgeTitle && (
+            <HStack
+              style={{
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '12px',
+                flexWrap: 'wrap',
+                width: '100%',
+              }}>
+              <VStack style={{gap: '3px', flex: 1, minWidth: '180px'}}>
+                <Text style={{fontSize: '21px', fontWeight: '600', color: '#f8fafc'}}>
+                  Three-Live Studio
+                </Text>
+                <Text style={{fontSize: '13px', color: '#94a3b8'}}>
+                  Drop a .glb, .js, PDF, or image anywhere — or start below.
+                </Text>
+              </VStack>
+              <HStack style={{gap: '8px', flexWrap: 'wrap', alignItems: 'center'}}>
+                {bridgeConnected && reopenBridgeTitle && (
+                  <Button
+                    id="studio_reopen_bridge_btn"
+                    className="studio-btn"
+                    style={{
+                      ...CHIP_BTN_ACTIVE,
+                      borderRadius: '999px',
+                      padding: '7px 14px',
+                      fontSize: '12px',
+                    }}
+                    onClick={() => Aether.host('studio.reopenBridgeProject')}>
+                    {'Reopen ' + reopenBridgeTitle}
+                  </Button>
+                )}
                 <Button
-                  id="studio_reopen_bridge_btn"
                   className="studio-btn"
                   style={{
-                    ...CHIP_BTN_ACTIVE,
+                    ...CHIP_BTN_BASE,
                     borderRadius: '999px',
-                    padding: '8px 15px',
-                    fontSize: '13px',
+                    padding: '7px 14px',
+                    fontSize: '12px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
                   }}
-                  onClick={() => Aether.host('studio.reopenBridgeProject')}>
-                  {'Reopen ' + reopenBridgeTitle}
+                  onClick={openBackendModal}>
+                  <span style={{color: backendDotColor}}>●</span>
+                  <span>{bridgeConnected ? backendStatusLabel : 'Connect AI →'}</span>
                 </Button>
-              )}
-              <Button
-                className="studio-btn"
-                style={{
-                  ...CHIP_BTN_BASE,
-                  borderRadius: '999px',
-                  padding: '8px 15px',
-                  fontSize: '13px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                }}
-                onClick={openBackendModal}>
-                <span style={{color: backendDotColor}}>●</span>
-                <span>{bridgeConnected ? backendStatusLabel : 'Connect AI →'}</span>
-              </Button>
+              </HStack>
             </HStack>
 
-            {demoScenes.length > 0 && (
-              <VStack
-                style={{
-                  gap: '10px',
-                  width: '100%',
-                  paddingTop: '14px',
-                  borderTop: '1px solid rgba(255, 255, 255, 0.09)',
-                  alignItems: 'flex-start',
-                }}>
-                <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
-                  <Text style={{fontSize: '11px', fontWeight: '600', color: '#64748b', letterSpacing: '0.06em'}}>
-                    EXPLORE DEMOS
-                  </Text>
-                  <Text className="studio-mobile-only" style={{fontSize: '11px', color: '#64748b'}}>
-                    Swipe →
-                  </Text>
-                </HStack>
+            <VStack
+              style={{
+                gap: '10px',
+                width: '100%',
+                paddingTop: '14px',
+                borderTop: '1px solid rgba(255, 255, 255, 0.09)',
+                alignItems: 'flex-start',
+              }}>
+              <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
+                <Text style={{fontSize: '11px', fontWeight: '600', color: '#64748b', letterSpacing: '0.06em'}}>
+                  START OR EXPLORE
+                </Text>
+                <Text className="studio-mobile-only" style={{fontSize: '11px', color: '#64748b'}}>
+                  Swipe →
+                </Text>
+              </HStack>
 
-                <HStack
-                  className="studio-scroll-x studio-demo-strip"
-                  style={{gap: '10px', width: '100%', alignItems: 'stretch'}}>
-                  {demoScenes.map((d) => (
-                    <Button
-                      key={d.id}
-                      className="studio-demo-tile"
-                      aria-label={'Open ' + d.name + ' demo'}
-                      style={{width: '176px', minWidth: '176px', display: 'flex', flexDirection: 'column'}}
-                      onClick={() => Aether.host('studio.loadDemo', {id: d.id})}>
-                      <Box
+              <HStack
+                className="studio-scroll-x studio-demo-strip"
+                style={{gap: '10px', width: '100%', alignItems: 'stretch'}}>
+                <Button
+                  id="studio_create_tile"
+                  className="studio-create-tile"
+                  aria-label="Create or open a 3D scene"
+                  style={{width: '176px', minWidth: '176px', display: 'flex', flexDirection: 'column'}}
+                  onClick={() =>
+                    Aether.host('studio.openCreateDialog', {intent: 'create', tab: 'open'})
+                  }>
+                  <Box
+                    style={{
+                      width: '100%',
+                      height: '112px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}>
+                    <Box
+                      style={{
+                        width: '44px',
+                        height: '44px',
+                        borderRadius: '999px',
+                        backgroundColor: 'rgba(56, 189, 248, 0.16)',
+                        border: '1px solid rgba(56, 189, 248, 0.45)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}>
+                      <Text style={{fontSize: '24px', fontWeight: '400', color: '#7dd3fc', lineHeight: '1'}}>
+                        +
+                      </Text>
+                    </Box>
+                  </Box>
+                  <VStack style={{padding: '8px 10px 9px', gap: '2px', width: '100%', boxSizing: 'border-box', alignItems: 'center'}}>
+                    <Text style={{fontSize: '12px', fontWeight: '600', color: '#e0f2fe'}}>
+                      Create
+                    </Text>
+                    <Text style={{fontSize: '11px', color: '#94a3b8', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis'}}>
+                      File, URL, JS, or image
+                    </Text>
+                  </VStack>
+                </Button>
+
+                {demoScenes.map((d) => (
+                  <Button
+                    key={d.id}
+                    className="studio-demo-tile"
+                    aria-label={'Open ' + d.name + ' demo'}
+                    style={{width: '176px', minWidth: '176px', display: 'flex', flexDirection: 'column'}}
+                    onClick={() => Aether.host('studio.loadDemo', {id: d.id})}>
+                    <Box
+                      style={{
+                        width: '100%',
+                        height: '112px',
+                        backgroundColor: '#0d1016',
+                        overflow: 'hidden',
+                      }}>
+                      {d.thumbUrl && (
+                        <Image
+                          src={d.thumbUrl}
+                          alt={d.name}
+                          objectFit="cover"
+                          style={{width: '100%', height: '112px'}}
+                        />
+                      )}
+                    </Box>
+                    <VStack style={{padding: '8px 10px 9px', gap: '2px', width: '100%', boxSizing: 'border-box'}}>
+                      <Text
                         style={{
-                          width: '100%',
-                          height: '112px',
-                          backgroundColor: '#0d1016',
+                          fontSize: '12px',
+                          fontWeight: '600',
+                          color: '#f1f5f9',
+                          whiteSpace: 'nowrap',
                           overflow: 'hidden',
+                          textOverflow: 'ellipsis',
                         }}>
-                        {d.thumbUrl && (
-                          <Image
-                            src={d.thumbUrl}
-                            alt={d.name}
-                            objectFit="cover"
-                            style={{width: '100%', height: '112px'}}
-                          />
-                        )}
-                      </Box>
-                      <VStack style={{padding: '8px 10px 9px', gap: '2px', width: '100%', boxSizing: 'border-box'}}>
-                        <Text
-                          style={{
-                            fontSize: '12px',
-                            fontWeight: '600',
-                            color: '#f1f5f9',
-                            whiteSpace: 'nowrap',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                          }}>
-                          {d.name}
-                        </Text>
-                        <Text
-                          style={{
-                            fontSize: '11px',
-                            color: '#94a3b8',
-                            whiteSpace: 'nowrap',
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                          }}>
-                          {d.tag || d.description}
-                        </Text>
-                      </VStack>
-                    </Button>
-                  ))}
-                </HStack>
-              </VStack>
-            )}
+                        {d.name}
+                      </Text>
+                      <Text
+                        style={{
+                          fontSize: '11px',
+                          color: '#94a3b8',
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                        }}>
+                        {d.tag || d.description}
+                      </Text>
+                    </VStack>
+                  </Button>
+                ))}
+              </HStack>
+            </VStack>
           </VStack>
         )}
 
@@ -3548,6 +3700,673 @@ export default function StudioApp() {
           <Text style={{fontSize: '12px', color: '#e2e8f0'}}>
             {toastMessage}
           </Text>
+        </Box>
+      )}
+
+      {/* Create / Replace Scene Modal (3 modes: Open, Paste JS, From Images / PDF) */}
+      {createModalOpen && (
+        <Box id="studio_create_overlay" className="studio-modal-overlay">
+          <Box
+            className="studio-modal-scrim"
+            onClick={() => Aether.host('studio.closeCreateDialog')}
+          />
+          <VStack id="studio_create_modal" className="studio-glass studio-modal-panel">
+            <HStack
+              style={{
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                width: '100%',
+                padding: '15px 18px 12px',
+                borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+                boxSizing: 'border-box',
+                flexShrink: 0,
+              }}>
+              <Text style={{fontSize: '16px', fontWeight: '600', color: '#f8fafc'}}>
+                {createModalIntent === 'replace' ? 'Replace scene' : 'Create scene'}
+              </Text>
+              <Button
+                id="studio_create_close_btn"
+                className="studio-btn"
+                aria-label="Close create dialog"
+                style={CHIP_BTN_BASE}
+                onClick={() => Aether.host('studio.closeCreateDialog')}>
+                ×
+              </Button>
+            </HStack>
+
+            <VStack
+              className="studio-scroll"
+              style={{
+                flex: 1,
+                minHeight: 0,
+                width: '100%',
+                padding: '14px 18px 16px',
+                gap: '14px',
+                boxSizing: 'border-box',
+              }}>
+              <HStack className="studio-seg-track" style={{gap: '2px', width: '100%'}}>
+                <Button
+                  id="studio_create_tab_open"
+                  className="studio-btn"
+                  disabled={createUrlBusy || createPasteBusy || createMediaBusy}
+                  style={createTab === 'open' ? SEG_ITEM_ACTIVE : SEG_ITEM_BASE}
+                  onClick={() => {
+                    if (createUrlBusy || createPasteBusy || createMediaBusy) return;
+                    setCreateTab('open');
+                    setCreateError('');
+                  }}>
+                  Open
+                </Button>
+                <Button
+                  id="studio_create_tab_paste"
+                  className="studio-btn"
+                  disabled={createUrlBusy || createPasteBusy || createMediaBusy}
+                  style={createTab === 'paste' ? SEG_ITEM_ACTIVE : SEG_ITEM_BASE}
+                  onClick={() => {
+                    if (createUrlBusy || createPasteBusy || createMediaBusy) return;
+                    setCreateTab('paste');
+                    setCreateError('');
+                  }}>
+                  Paste JS
+                </Button>
+                <Button
+                  id="studio_create_tab_media"
+                  className="studio-btn"
+                  disabled={createUrlBusy || createPasteBusy || createMediaBusy}
+                  style={createTab === 'media' ? SEG_ITEM_ACTIVE : SEG_ITEM_BASE}
+                  onClick={() => {
+                    if (createUrlBusy || createPasteBusy || createMediaBusy) return;
+                    setCreateTab('media');
+                    setCreateError('');
+                  }}>
+                  Images / PDF
+                </Button>
+              </HStack>
+
+              {/* Mode 1: Open (.glb, .gltf, .js, linked assets, or URL) */}
+              {createTab === 'open' && (
+                <VStack style={{gap: '12px', width: '100%'}}>
+                  <Button
+                    id="studio_create_pick_open_btn"
+                    className="studio-dropzone"
+                    onClick={() => Aether.host('studio.pickCreateFiles', {kind: 'open'})}>
+                    <VStack style={{gap: '4px', alignItems: 'center', width: '100%'}}>
+                      <Text style={{fontSize: '13px', fontWeight: '600', color: '#e0f2fe'}}>
+                        Choose files…
+                      </Text>
+                      <Text style={{fontSize: '12px', color: '#94a3b8'}}>
+                        .glb, .gltf, or .js — select multiple to include linked .bin, textures, or modules
+                      </Text>
+                    </VStack>
+                  </Button>
+
+                  {createQueuedFiles.length > 0 && (
+                    <VStack className="studio-card" style={{gap: '8px', width: '100%'}}>
+                      <HStack style={{gap: '6px', flexWrap: 'wrap', alignItems: 'center', width: '100%'}}>
+                        {createQueuedFiles.map((f) => (
+                          <HStack
+                            key={f.id}
+                            style={{
+                              backgroundColor: f.isEntry ? 'rgba(56, 189, 248, 0.16)' : 'rgba(255, 255, 255, 0.07)',
+                              border: f.isEntry ? '1px solid rgba(56, 189, 248, 0.42)' : '1px solid rgba(255, 255, 255, 0.14)',
+                              borderRadius: '999px',
+                              padding: '3px 8px',
+                              gap: '6px',
+                              alignItems: 'center',
+                            }}>
+                            <Text style={{fontSize: '12px', color: f.isEntry ? '#bae6fd' : '#e2e8f0'}}>
+                              {f.name + (f.isEntry ? ' · entry' : '')}
+                            </Text>
+                            <Button
+                              className="studio-btn"
+                              aria-label={'Remove ' + f.name}
+                              style={{backgroundColor: 'transparent', border: 'none', color: '#94a3b8', padding: '0 2px', fontSize: '13px'}}
+                              onClick={() => Aether.host('studio.removeCreateFile', {kind: 'open', id: f.id})}>
+                              ×
+                            </Button>
+                          </HStack>
+                        ))}
+                      </HStack>
+                      <HStack style={{justifyContent: 'flex-end', width: '100%'}}>
+                        <Button
+                          id="studio_create_submit_files_btn"
+                          className="studio-btn"
+                          style={{
+                            backgroundColor: '#38bdf8',
+                            color: '#0b1120',
+                            border: 'none',
+                            borderRadius: '8px',
+                            padding: '7px 14px',
+                            fontSize: '12px',
+                            fontWeight: '600',
+                          }}
+                          onClick={() => Aether.host('studio.submitCreateFiles')}>
+                          {createQueuedFiles.length === 1
+                            ? 'Open (1 file)'
+                            : 'Open (' + createQueuedFiles.length + ' files)'}
+                        </Button>
+                      </HStack>
+                    </VStack>
+                  )}
+
+                  {createOpenNotice && (
+                    <Box
+                      style={{
+                        backgroundColor: 'rgba(245, 158, 11, 0.12)',
+                        border: '1px solid rgba(245, 158, 11, 0.34)',
+                        borderRadius: '9px',
+                        padding: '8px 10px',
+                        width: '100%',
+                        boxSizing: 'border-box',
+                      }}>
+                      <Text style={{fontSize: '12px', color: '#fde68a'}}>
+                        {createOpenNotice}
+                      </Text>
+                    </Box>
+                  )}
+
+                  <HStack style={{gap: '10px', alignItems: 'center', width: '100%'}}>
+                    <Box style={{height: '1px', flex: 1, backgroundColor: 'rgba(255, 255, 255, 0.09)'}} />
+                    <Text style={{fontSize: '11px', fontWeight: '600', color: '#64748b'}}>OR</Text>
+                    <Box style={{height: '1px', flex: 1, backgroundColor: 'rgba(255, 255, 255, 0.09)'}} />
+                  </HStack>
+
+                  <VStack style={{gap: '6px', width: '100%'}}>
+                    <Text style={{fontSize: '12px', fontWeight: '500', color: '#cbd5e1'}}>
+                      Open from URL
+                    </Text>
+                    <HStack style={{gap: '6px', alignItems: 'center', width: '100%'}}>
+                      <Box style={{flex: 1, minWidth: 0}}>
+                        <Input
+                          id="studio_create_url_input"
+                          className="studio-input"
+                          placeholder="https://…/model.glb or scene.js"
+                          value={createUrl}
+                          onChange={(e) => {
+                            setCreateUrl(e.target.value);
+                            setCreateError('');
+                          }}
+                          style={{padding: '8px 10px', fontSize: '12px'}}
+                        />
+                      </Box>
+                      <Button
+                        id="studio_create_url_btn"
+                        className="studio-btn"
+                        disabled={createUrlBusy || !createUrl}
+                        style={{
+                          backgroundColor: createUrlBusy || !createUrl ? 'rgba(56, 189, 248, 0.2)' : '#38bdf8',
+                          color: createUrlBusy || !createUrl ? 'rgba(226, 232, 240, 0.55)' : '#0b1120',
+                          border: 'none',
+                          borderRadius: '9px',
+                          padding: '8px 14px',
+                          fontSize: '12px',
+                          fontWeight: '600',
+                          whiteSpace: 'nowrap',
+                        }}
+                        onClick={() => Aether.host('studio.openFromUrl', {url: createUrl})}>
+                        {createUrlBusy ? 'Opening…' : 'Open'}
+                      </Button>
+                    </HStack>
+                    <Text style={{fontSize: '11px', color: '#64748b'}}>
+                      Remote URLs require CORS access. Scripts compile inside a sandbox.
+                    </Text>
+                  </VStack>
+                </VStack>
+              )}
+
+              {/* Mode 2: Paste JS */}
+              {createTab === 'paste' && (
+                <VStack style={{gap: '10px', width: '100%'}}>
+                  <HStack style={{justifyContent: 'space-between', alignItems: 'center', gap: '8px', width: '100%'}}>
+                    <HStack style={{gap: '6px', alignItems: 'center', flex: 1, minWidth: 0}}>
+                      <Text style={{fontSize: '12px', color: '#94a3b8', whiteSpace: 'nowrap'}}>
+                        Filename
+                      </Text>
+                      <Box style={{width: '170px', maxWidth: '100%'}}>
+                        <Input
+                          id="studio_create_filename_input"
+                          className="studio-input"
+                          placeholder="scene.js"
+                          value={createPasteFilename}
+                          onChange={(e) => setCreatePasteFilename(e.target.value)}
+                          style={{padding: '5px 8px', fontSize: '12px'}}
+                        />
+                      </Box>
+                    </HStack>
+                    <Button
+                      id="studio_create_load_example_btn"
+                      className="studio-text-action"
+                      style={{color: '#7dd3fc', fontWeight: '600', fontSize: '12px'}}
+                      onClick={() => Aether.host('studio.loadStarterScript')}>
+                      Load example
+                    </Button>
+                  </HStack>
+
+                  <textarea
+                    id="studio_create_paste_input"
+                    className="studio-input studio-code-textarea"
+                    rows={12}
+                    wrap="off"
+                    placeholder="Paste a Three.js scene script…"
+                    value={createPasteCode}
+                    onChange={(e) => {
+                      setCreatePasteCode(e.target.value);
+                      setCreateError('');
+                    }}
+                    style={{
+                      width: '100%',
+                      minHeight: '240px',
+                      backgroundColor: 'rgba(0, 0, 0, 0.36)',
+                      color: '#e2e8f0',
+                      fontSize: '12px',
+                      lineHeight: '1.45',
+                      padding: '10px',
+                      boxSizing: 'border-box',
+                    }}
+                  />
+
+                  <HStack style={{justifyContent: 'space-between', alignItems: 'center', gap: '8px', width: '100%'}}>
+                    <Text style={{fontSize: '11px', color: '#64748b'}}>
+                      Compiles live on-device (⌘↵ / Ctrl+↵)
+                    </Text>
+                    <Button
+                      id="studio_create_compile_btn"
+                      className="studio-btn"
+                      disabled={createPasteBusy || !createPasteCode}
+                      style={{
+                        backgroundColor: createPasteBusy || !createPasteCode ? 'rgba(56, 189, 248, 0.2)' : '#38bdf8',
+                        color: createPasteBusy || !createPasteCode ? 'rgba(226, 232, 240, 0.55)' : '#0b1120',
+                        border: 'none',
+                        borderRadius: '9px',
+                        padding: '8px 16px',
+                        fontSize: '12px',
+                        fontWeight: '600',
+                        whiteSpace: 'nowrap',
+                      }}
+                      onClick={() =>
+                        Aether.host('studio.compilePastedScript', {
+                          code: createPasteCode,
+                          filename: createPasteFilename,
+                        })
+                      }>
+                      {createPasteBusy ? 'Compiling…' : 'Compile & View'}
+                    </Button>
+                  </HStack>
+                </VStack>
+              )}
+
+              {/* Mode 3: From Images / PDF (Advanced) */}
+              {createTab === 'media' && (
+                <VStack style={{gap: '12px', width: '100%'}}>
+                  <HStack style={{gap: '8px', alignItems: 'flex-start', flexWrap: 'wrap'}}>
+                    <Box className="studio-badge-amber" style={{marginTop: '2px'}}>
+                      <Text style={{fontSize: '10px', fontWeight: '700', color: '#fde68a'}}>
+                        ADVANCED
+                      </Text>
+                    </Box>
+                    <Text style={{fontSize: '12px', color: '#94a3b8', flex: 1, minWidth: '180px', lineHeight: '1.35'}}>
+                      Builds a 3D model from photos, sketches, or PDF plans. Full reconstruction uses an AI agent with MCP tools and usually takes several minutes.
+                    </Text>
+                  </HStack>
+
+                  <Button
+                    id="studio_create_pick_media_btn"
+                    className="studio-dropzone"
+                    onClick={() => Aether.host('studio.pickCreateFiles', {kind: 'media'})}>
+                    <VStack style={{gap: '4px', alignItems: 'center', width: '100%'}}>
+                      <Text style={{fontSize: '13px', fontWeight: '600', color: '#e0f2fe'}}>
+                        Choose images or PDFs…
+                      </Text>
+                      <Text style={{fontSize: '12px', color: '#94a3b8'}}>
+                        .png, .jpg, .webp, or .pdf — select multiple or drop anywhere
+                      </Text>
+                    </VStack>
+                  </Button>
+
+                  {createMediaFiles.length > 0 && (
+                    <HStack style={{gap: '6px', flexWrap: 'wrap', alignItems: 'center', width: '100%'}}>
+                      {createMediaFiles.map((f) => (
+                        <HStack
+                          key={f.id}
+                          style={{
+                            backgroundColor: 'rgba(255, 255, 255, 0.07)',
+                            border: '1px solid rgba(255, 255, 255, 0.14)',
+                            borderRadius: '999px',
+                            padding: '3px 8px',
+                            gap: '6px',
+                            alignItems: 'center',
+                          }}>
+                          <Text style={{fontSize: '12px', color: '#e2e8f0'}}>
+                            {f.name}
+                          </Text>
+                          <Button
+                            className="studio-btn"
+                            aria-label={'Remove ' + f.name}
+                            style={{backgroundColor: 'transparent', border: 'none', color: '#94a3b8', padding: '0 2px', fontSize: '13px'}}
+                            onClick={() => Aether.host('studio.removeCreateFile', {kind: 'media', id: f.id})}>
+                            ×
+                          </Button>
+                        </HStack>
+                      ))}
+                    </HStack>
+                  )}
+
+                  <VStack style={{gap: '5px', width: '100%'}}>
+                    <Text style={{fontSize: '12px', fontWeight: '500', color: '#cbd5e1'}}>
+                      Instructions (optional)
+                    </Text>
+                    <Input
+                      id="studio_create_media_prompt_input"
+                      className="studio-input"
+                      placeholder="e.g. Modern chair, matte oak frame, 1:1 scale"
+                      value={createMediaPrompt}
+                      onChange={(e) => setCreateMediaPrompt(e.target.value)}
+                      style={{padding: '8px 10px', fontSize: '12px'}}
+                    />
+                  </VStack>
+
+                  {createMediaHint && (
+                    <HStack
+                      style={{
+                        backgroundColor: 'rgba(255, 255, 255, 0.05)',
+                        border: '1px solid rgba(255, 255, 255, 0.11)',
+                        borderRadius: '10px',
+                        padding: '9px 11px',
+                        gap: '10px',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        width: '100%',
+                        boxSizing: 'border-box',
+                      }}>
+                      <Text style={{fontSize: '12px', color: '#cbd5e1', flex: 1, minWidth: '180px', lineHeight: '1.35'}}>
+                        {createMediaHint}
+                      </Text>
+                      {createMediaMode !== 'bridge' && (
+                        <Button
+                          id="studio_create_connect_ai_btn"
+                          className="studio-btn"
+                          style={CHIP_BTN_ACTIVE}
+                          onClick={() =>
+                            Aether.host('studio.openCreateAiSettings', {
+                              mode: createMediaMode === 'offline' ? '' : 'bridge',
+                            })
+                          }>
+                          {createMediaMode === 'offline' ? 'Connect AI…' : 'Connect Bridge →'}
+                        </Button>
+                      )}
+                    </HStack>
+                  )}
+
+                  <HStack style={{justifyContent: 'flex-end', width: '100%'}}>
+                    <Button
+                      id="studio_create_media_submit_btn"
+                      className="studio-btn"
+                      disabled={createMediaBusy || !createMediaCanSubmit}
+                      style={{
+                        backgroundColor: createMediaBusy || !createMediaCanSubmit ? 'rgba(56, 189, 248, 0.2)' : '#38bdf8',
+                        color: createMediaBusy || !createMediaCanSubmit ? 'rgba(226, 232, 240, 0.55)' : '#0b1120',
+                        border: 'none',
+                        borderRadius: '9px',
+                        padding: '8px 16px',
+                        fontSize: '12px',
+                        fontWeight: '600',
+                        whiteSpace: 'nowrap',
+                      }}
+                      onClick={() =>
+                        Aether.host('studio.submitCreateFromMedia', {prompt: createMediaPrompt})
+                      }>
+                      {createMediaBusy ? 'Starting…' : createMediaBtnLabel}
+                    </Button>
+                  </HStack>
+                </VStack>
+              )}
+
+              {createError && (
+                <Box
+                  id="studio_create_error_banner"
+                  style={{
+                    backgroundColor: 'rgba(239, 68, 68, 0.14)',
+                    border: '1px solid rgba(239, 68, 68, 0.38)',
+                    borderRadius: '9px',
+                    padding: '8px 10px',
+                    width: '100%',
+                    boxSizing: 'border-box',
+                  }}>
+                  <Text style={{fontSize: '12px', color: '#fecaca'}}>
+                    {createError}
+                  </Text>
+                </Box>
+              )}
+            </VStack>
+          </VStack>
+        </Box>
+      )}
+
+      {/* Lightweight Scene Script Modal (inspect, copy, download, or paste-and-recompile) */}
+      {scriptModalOpen && (
+        <Box id="studio_script_overlay" className="studio-modal-overlay">
+          <Box
+            className="studio-modal-scrim"
+            onClick={() => Aether.host('studio.closeScriptModal')}
+          />
+          <VStack id="studio_script_modal" className="studio-glass studio-script-panel">
+            <HStack
+              style={{
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '8px',
+                width: '100%',
+                padding: '13px 16px 11px',
+                borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+                boxSizing: 'border-box',
+                flexShrink: 0,
+              }}>
+              <HStack style={{gap: '8px', alignItems: 'center', flex: 1, minWidth: 0}}>
+                <Text
+                  style={{
+                    fontSize: '14px',
+                    fontWeight: '600',
+                    color: '#f8fafc',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    minWidth: 0,
+                  }}>
+                  {(scriptModalPath || entryFile || 'scene.js') + (scriptIsDirty ? ' ●' : '')}
+                </Text>
+                {compileMsLabel && !scriptIsDirty && (
+                  <Box className="studio-badge-muted">
+                    <Text className="studio-tabular" style={{fontSize: '10px', fontWeight: '600', color: '#86efac'}}>
+                      {'✓ ' + compileMsLabel}
+                    </Text>
+                  </Box>
+                )}
+              </HStack>
+              <HStack style={{gap: '6px', alignItems: 'center'}}>
+                <Button
+                  id="studio_script_copy_btn"
+                  className="studio-btn"
+                  disabled={scriptModalLoading}
+                  style={CHIP_BTN_BASE}
+                  onClick={() => Aether.host('studio.copyScript', {code: scriptModalCode})}>
+                  Copy
+                </Button>
+                <Button
+                  id="studio_script_download_btn"
+                  className="studio-btn"
+                  disabled={scriptModalLoading}
+                  style={CHIP_BTN_BASE}
+                  onClick={() =>
+                    Aether.host('studio.downloadScript', {
+                      code: scriptModalCode,
+                      filename: scriptModalPath || entryFile || 'scene.js',
+                    })
+                  }>
+                  Download
+                </Button>
+                <Button
+                  id="studio_script_close_btn"
+                  className="studio-btn"
+                  aria-label="Close script view"
+                  style={CHIP_BTN_BASE}
+                  onClick={() => Aether.host('studio.closeScriptModal')}>
+                  ×
+                </Button>
+              </HStack>
+            </HStack>
+
+            <VStack
+              style={{
+                flex: 1,
+                minHeight: 0,
+                width: '100%',
+                padding: '12px 16px',
+                gap: '10px',
+                boxSizing: 'border-box',
+              }}>
+              {scriptModalDiskChanged && (
+                <HStack
+                  style={{
+                    backgroundColor: 'rgba(245, 158, 11, 0.14)',
+                    border: '1px solid rgba(245, 158, 11, 0.36)',
+                    borderRadius: '9px',
+                    padding: '7px 10px',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '8px',
+                    width: '100%',
+                    boxSizing: 'border-box',
+                  }}>
+                  <Text style={{fontSize: '12px', color: '#fde68a'}}>
+                    File changed on disk.
+                  </Text>
+                  <HStack style={{gap: '6px'}}>
+                    <Button
+                      className="studio-btn"
+                      style={CHIP_BTN_ACTIVE}
+                      onClick={() => Aether.host('studio.reloadScriptFromDisk')}>
+                      Reload
+                    </Button>
+                    <Button
+                      className="studio-btn"
+                      style={CHIP_BTN_BASE}
+                      onClick={() => setScriptModalDiskChanged(false)}>
+                      Keep mine
+                    </Button>
+                  </HStack>
+                </HStack>
+              )}
+
+              {scriptModalLoading ? (
+                <Box
+                  style={{
+                    flex: 1,
+                    width: '100%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}>
+                  <Text style={{fontSize: '13px', color: '#94a3b8'}}>
+                    Loading script…
+                  </Text>
+                </Box>
+              ) : (
+                <textarea
+                  id="studio_script_modal_input"
+                  className="studio-input studio-code-textarea"
+                  wrap="off"
+                  value={scriptModalCode}
+                  onChange={(e) => {
+                    setScriptModalCode(e.target.value);
+                    setScriptModalError('');
+                  }}
+                  style={{
+                    flex: 1,
+                    minHeight: 0,
+                    width: '100%',
+                    backgroundColor: 'rgba(0, 0, 0, 0.38)',
+                    color: '#e2e8f0',
+                    fontSize: '12px',
+                    lineHeight: '1.45',
+                    padding: '10px 12px',
+                    boxSizing: 'border-box',
+                  }}
+                />
+              )}
+
+              {scriptModalError && (
+                <Box
+                  id="studio_script_error_banner"
+                  style={{
+                    backgroundColor: 'rgba(239, 68, 68, 0.14)',
+                    border: '1px solid rgba(239, 68, 68, 0.38)',
+                    borderRadius: '9px',
+                    padding: '8px 10px',
+                    width: '100%',
+                    boxSizing: 'border-box',
+                  }}>
+                  <Text style={{fontSize: '12px', color: '#fecaca'}}>
+                    {scriptModalError}
+                  </Text>
+                </Box>
+              )}
+
+              <HStack style={{justifyContent: 'space-between', alignItems: 'center', gap: '8px', width: '100%', flexShrink: 0}}>
+                <HStack style={{gap: '6px', alignItems: 'center'}}>
+                  {scriptIsDirty && (
+                    <Button
+                      id="studio_script_revert_btn"
+                      className="studio-btn"
+                      style={CHIP_BTN_BASE}
+                      onClick={() => Aether.host('studio.revertScript')}>
+                      Revert
+                    </Button>
+                  )}
+                  {canShareLink && !scriptIsDirty && (
+                    <Button
+                      className="studio-btn"
+                      style={CHIP_BTN_BASE}
+                      onClick={() => Aether.host('studio.shareLink')}>
+                      Share link
+                    </Button>
+                  )}
+                </HStack>
+                <Button
+                  id="studio_script_recompile_btn"
+                  className="studio-btn"
+                  disabled={scriptModalBusy || scriptModalLoading || (!scriptIsDirty && !scriptModalError)}
+                  style={{
+                    backgroundColor:
+                      scriptModalBusy || scriptModalLoading || (!scriptIsDirty && !scriptModalError)
+                        ? 'rgba(56, 189, 248, 0.2)'
+                        : '#38bdf8',
+                    color:
+                      scriptModalBusy || scriptModalLoading || (!scriptIsDirty && !scriptModalError)
+                        ? 'rgba(226, 232, 240, 0.55)'
+                        : '#0b1120',
+                    border: 'none',
+                    borderRadius: '9px',
+                    padding: '8px 16px',
+                    fontSize: '12px',
+                    fontWeight: '600',
+                    whiteSpace: 'nowrap',
+                  }}
+                  onClick={() =>
+                    Aether.host('studio.recompileScript', {
+                      code: scriptModalCode,
+                      path: scriptModalPath || entryFile || 'scene.js',
+                    })
+                  }>
+                  {scriptModalBusy
+                    ? 'Compiling…'
+                    : scriptModalIsBridge
+                      ? 'Save & Recompile'
+                      : 'Recompile'}
+                </Button>
+              </HStack>
+            </VStack>
+          </VStack>
         </Box>
       )}
 
