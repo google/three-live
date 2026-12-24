@@ -1240,6 +1240,15 @@ test('Studio Project tab & Zero-State UX: closeProject, deduplicated exports, de
   const indexSrc = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'index.tsx'), 'utf8');
   assert.match(indexSrc, /id="studio_prompt_input"[\s\S]{0,200}wrap="soft"/);
   assert.ok(indexSrc.includes('studio-dock-shifted'), 'index.tsx must shift #studio_dock when drawerOpen && isWide');
+  assert.match(
+    indexSrc,
+    /\{appReady && !photoMode && hasModel && \(\s*<HStack\s+id="studio_dock"/,
+    'index.tsx must hide #studio_dock until hasModel is true',
+  );
+  assert.ok(
+    indexSrc.includes('{appReady && !photoMode && drawerOpen && isWide && ('),
+    'drawer must remain un-gated on hasModel so zero-state AI builds can stream progress',
+  );
   assert.ok(indexSrc.includes('studio_title_pill'), 'index.tsx must render interactive #studio_title_pill');
   assert.ok(indexSrc.includes('studio_close_project_btn'), 'index.tsx must render Close project button');
   assert.ok(!indexSrc.includes('DEMO SCENES'), 'Project tab must not duplicate DEMO SCENES');
@@ -1576,6 +1585,24 @@ test('Closed Bridge + active Demo isolates Edit, Direct Edit, Restore, Undo, Con
 
     keydownHandler({key: 'Escape', defaultPrevented: false});
     assert.equal(h.state.get('drawerOpen'), false, 'idle Escape must still close drawer');
+
+    // 4b. Keyboard shortcuts I/E/Cmd+K do not open empty drawer on zero state (!hasModel)
+    h.state.set('hasModel', false);
+    h.state.set('drawerOpen', false);
+    const noopEv = (extra) => ({defaultPrevented: false, preventDefault() {}, target: {tagName: 'BODY'}, ...extra});
+    keydownHandler(noopEv({key: 'i'}));
+    assert.equal(h.state.get('drawerOpen'), false, 'I must not open Inspect drawer on zero state');
+    keydownHandler(noopEv({key: 'e'}));
+    assert.equal(h.state.get('drawerOpen'), false, 'E must not open Edit drawer on zero state');
+    keydownHandler(noopEv({key: 'k', metaKey: true}));
+    assert.equal(h.state.get('drawerOpen'), false, 'Cmd+K must not open Edit drawer on zero state');
+    // When a model is loaded, shortcuts open and toggle the drawer normally.
+    h.state.set('hasModel', true);
+    keydownHandler(noopEv({key: 'i'}));
+    assert.equal(h.state.get('drawerOpen'), true);
+    assert.equal(h.state.get('activeTab'), 'inspect');
+    keydownHandler(noopEv({key: 'i'}));
+    assert.equal(h.state.get('drawerOpen'), false);
 
     // 5. Cross-platform parity: isBridgeProjectActive across Web, Android, and iOS
     for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {

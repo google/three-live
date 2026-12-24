@@ -3036,8 +3036,8 @@ export default function StudioApp() {
           </HStack>
         )}
 
-        {/* Bottom-Center Dock (normal 3D mode) */}
-        {appReady && !photoMode && (
+        {/* Bottom-Center Dock (normal 3D mode; hidden in zero state) */}
+        {appReady && !photoMode && hasModel && (
         <HStack
           id="studio_dock"
           className={
@@ -3121,15 +3121,13 @@ export default function StudioApp() {
               Sun ▾
             </Button>
           )}
-          {hasModel && (
-            <Button
-              id="studio_photo_btn"
-              className="studio-btn"
-              style={photoMode || photoOpen ? PILL_BTN_ACTIVE : PILL_BTN_BASE}
-              onClick={() => Aether.host('studio.enterPhotoMode')}>
-              Photo
-            </Button>
-          )}
+          <Button
+            id="studio_photo_btn"
+            className="studio-btn"
+            style={photoMode || photoOpen ? PILL_BTN_ACTIVE : PILL_BTN_BASE}
+            onClick={() => Aether.host('studio.enterPhotoMode')}>
+            Photo
+          </Button>
           <Button
             className="studio-btn"
             style={PILL_BTN_BASE}
