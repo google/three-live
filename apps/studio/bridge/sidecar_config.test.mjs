@@ -722,3 +722,136 @@ test('Web, Android, iOS, bridge server, and README maintain sidecar config parit
   assert.ok(readmeSrc.includes('.studio.json'), 'README.md must document <stem>.studio.json');
   assert.ok(readmeSrc.includes('?config='), 'README.md must document ?config=');
 });
+
+test('web.ts enables default shadow-intensity after load for standalone models and respects opt-out', async () => {
+  // 1. Standalone GLB without sidecar gets default shadow-intensity=0.82 on scene load (deferred until load).
+  {
+    const h = await createSidecarWebHarness({
+      href: 'https://example.github.io/preview/?model=./plain.glb',
+      onFetch: () => new Response('Not found', {status: 404}),
+    });
+    try {
+      h.hosts['studio.init'].run({});
+      await waitFor(() => h.state.get('modelUrl') === 'https://example.github.io/preview/plain.glb');
+      assert.equal(h.mockViewer.getAttribute('shadow-intensity'), null, 'shadow-intensity deferred until load');
+      h.mockViewer.loaded = true;
+      await h.hosts['studio.onSceneLoaded'].run({args: {}});
+      assert.equal(h.mockViewer.getAttribute('shadow-intensity'), '0.82');
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 2. Explicit shadowIntensity: 0 opts out of default shadows.
+  {
+    const h = await createSidecarWebHarness({
+      href: 'https://example.github.io/preview/?model=./noshadow.glb',
+      onFetch: (u) => u.endsWith('.studio.json')
+        ? new Response(JSON.stringify({viewer: {shadowIntensity: 0}}), {status: 200})
+        : new Response('Not found', {status: 404}),
+    });
+    try {
+      h.hosts['studio.init'].run({});
+      await waitFor(() => h.state.get('modelUrl') === 'https://example.github.io/preview/noshadow.glb');
+      h.mockViewer.loaded = true;
+      await h.hosts['studio.onSceneLoaded'].run({args: {}});
+      assert.equal(h.mockViewer.getAttribute('shadow-intensity'), '0');
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 3. Explicit shadowMaps: "off" opts out without forcing shadow-intensity back on.
+  {
+    const h = await createSidecarWebHarness({
+      href: 'https://example.github.io/preview/?model=./off.glb',
+      onFetch: (u) => u.endsWith('.studio.json')
+        ? new Response(JSON.stringify({viewer: {shadowMaps: 'off'}}), {status: 200})
+        : new Response('Not found', {status: 404}),
+    });
+    try {
+      h.hosts['studio.init'].run({});
+      await waitFor(() => h.state.get('modelUrl') === 'https://example.github.io/preview/off.glb');
+      h.mockViewer.loaded = true;
+      await h.hosts['studio.onSceneLoaded'].run({args: {}});
+      assert.equal(h.mockViewer.getAttribute('shadow-maps'), 'off');
+      assert.equal(h.mockViewer.getAttribute('shadow-intensity'), null);
+    } finally {
+      h.cleanup();
+    }
+  }
+});
+
+test('web.ts drives viewMood and timeOfDayExpr cleanly across solar presets, slider scrubs, sidecars, and reloads', async () => {
+  const solarJson = JSON.stringify({latitude: 37.846, longitude: -122.248, tzOffsetHours: -7, date: '2026-06-21', timeOfDay: 10});
+  const h = await createSidecarWebHarness({
+    href: 'https://example.github.io/preview/?model=./house.glb',
+    onFetch: (u) => u.endsWith('house.studio.json')
+      ? new Response(JSON.stringify({viewer: {mood: 'day'}}), {status: 200})
+      : new Response('Not found', {status: 404}),
+  });
+  try {
+    h.hosts['studio.init'].run({});
+    await waitFor(() => h.state.get('modelUrl') === 'https://example.github.io/preview/house.glb');
+    assert.equal(h.state.get('viewMood'), 'day', 'sidecar viewer.mood initializes viewMood');
+
+    h.mockViewer.loaded = true;
+    await h.hosts['studio.onSceneLoaded'].run({args: {hasSolar: true, solarMetaJson: solarJson}});
+    assert.equal(h.state.get('timeOfDayExpr'), '10');
+    assert.equal(h.state.get('viewMood'), 'day');
+
+    // Preset chip selects named mood + symbolic timeOfDayExpr (for lightMapMoods swapping).
+    h.hosts['studio.setTimeOfDay'].run({args: {hour: 20.5, mood: 'dusk'}});
+    assert.equal(h.state.get('timeOfDay'), 20.5);
+    assert.equal(h.state.get('timeOfDayExpr'), 'dusk');
+    assert.equal(h.state.get('viewMood'), 'dusk');
+
+    // Hot-reload onSceneLoaded must preserve the user-selected Dusk mood.
+    await h.hosts['studio.onSceneLoaded'].run({args: {hasSolar: true, solarMetaJson: solarJson}});
+    assert.equal(h.state.get('viewMood'), 'dusk');
+    assert.equal(h.state.get('timeOfDayExpr'), 'dusk');
+
+    // Scrubbing slider away from Dusk writes numeric hour to both timeOfDayExpr and viewMood
+    // so setMood(null) cannot wipe timeOfDay on Web/Android/iOS.
+    h.hosts['studio.setTimeOfDay'].run({args: {hour: 14}});
+    assert.equal(h.state.get('timeOfDay'), 14);
+    assert.equal(h.state.get('timeOfDayExpr'), '14');
+    assert.equal(h.state.get('viewMood'), '14');
+
+    // Invalid/numeric mood tokens are ignored as named presets.
+    h.hosts['studio.setTimeOfDay'].run({args: {hour: 9, mood: 'off'}});
+    assert.equal(h.state.get('timeOfDayExpr'), '9');
+    assert.equal(h.state.get('viewMood'), '9');
+
+    // Switching to a model without a sidecar or solar resets mood and timeOfDayExpr.
+    h.mockViewer.loaded = false;
+    await h.hosts['studio.openFromUrl'].run({args: {url: 'https://example.github.io/preview/other.glb'}});
+    assert.equal(h.state.get('viewMood'), '');
+    assert.equal(h.state.get('timeOfDayExpr'), '');
+
+    // Scrubbing when no mood was active leaves viewMood empty.
+    h.hosts['studio.setTimeOfDay'].run({args: {hour: 15}});
+    assert.equal(h.state.get('timeOfDayExpr'), '15');
+    assert.equal(h.state.get('viewMood'), '');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('Studio TSX, Web, Android, and iOS maintain solar mood binding parity', () => {
+  const tsxSrc = fs.readFileSync(path.join(path.dirname(WEB_HOST_PATH), '..', 'index.tsx'), 'utf8');
+  assert.ok(tsxSrc.includes('mood={viewMood}'), 'index.tsx must bind mood={viewMood}');
+  assert.ok(tsxSrc.includes("timeOfDay={hasSolar ? (timeOfDayExpr || String(timeOfDay)) : ''}"), 'index.tsx must bind symbolic timeOfDayExpr');
+  assert.ok(tsxSrc.includes("{hour: 20.5, mood: 'dusk'}"), 'Dusk chip must pass mood: dusk');
+  for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
+    const src = fs.readFileSync(hostPath, 'utf8');
+    for (const token of ['normalizeSolarMood', 'isNumericMood', 'timeOfDayExpr', 'viewMood']) {
+      assert.ok(src.includes(token), `${path.basename(hostPath)} must implement ${token}`);
+    }
+  }
+  const androidSrc = fs.readFileSync(ANDROID_HOST_PATH, 'utf8');
+  const openModelIdx = androidSrc.indexOf('private fun openLocalModelFile');
+  const applyScIdx = androidSrc.indexOf('applySidecarState(s, sidecar)', openModelIdx);
+  const clearAfterSc = androidSrc.indexOf('setState("viewMood", "")', applyScIdx);
+  assert.ok(clearAfterSc === -1 || clearAfterSc - applyScIdx > 1500, 'android.kt must not wipe sidecar viewMood after applySidecarState');
+});
