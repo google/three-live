@@ -1,0 +1,724 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+
+import {
+  SIDECAR_MAX_BYTES,
+  SIDECAR_MAX_SUBTITLE_LEN,
+  SIDECAR_MAX_TITLE_LEN,
+  SIDECAR_TIMEOUT_MS,
+  SIDECAR_VIEWER_ATTR_KEYS,
+  deriveSidecarUrl,
+  sanitizeSidecarConfig,
+} from '../src/sidecar_config.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const STUDIO_ROOT = path.resolve(__dirname, '..');
+const WEB_HOST_PATH = path.join(STUDIO_ROOT, 'src', 'host_functions', 'web.ts');
+const ANDROID_HOST_PATH = path.join(STUDIO_ROOT, 'src', 'host_functions', 'android.kt');
+const IOS_HOST_PATH = path.join(STUDIO_ROOT, 'src', 'host_functions', 'ios.swift');
+const SERVER_PATH = path.join(STUDIO_ROOT, 'bridge', 'server.mjs');
+const README_PATH = path.join(STUDIO_ROOT, 'README.md');
+
+async function waitFor(predicate, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+async function createSidecarWebHarness(opts = {}) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-sidecar-web-test-'));
+  const rawSrc = fs.readFileSync(WEB_HOST_PATH, 'utf8');
+  const jsSrc = rawSrc
+    .replace(/^import type \{HostFunctions\} from 'aether\/host';\s*$/m, '')
+    .replace(/^\}\s*satisfies\s+HostFunctions;\s*$/m, '};');
+  const modPath = path.join(tmpDir, 'web_host.mjs');
+  fs.writeFileSync(modPath, jsSrc, 'utf8');
+
+  const state = new Map();
+  const storage = new Map();
+  const toasts = [];
+  const replacedUrls = [];
+  const fetchCalls = [];
+  let hosts = null;
+
+  const mockViewer = {
+    attrs: new Map(),
+    loaded: false,
+    setAttribute(k, v) {
+      this.attrs.set(k, String(v));
+    },
+    getAttribute(k) {
+      return this.attrs.has(k) ? this.attrs.get(k) : null;
+    },
+    hasAttribute(k) {
+      return this.attrs.has(k);
+    },
+    removeAttribute(k) {
+      this.attrs.delete(k);
+    },
+    addEventListener() {},
+    removeEventListener() {},
+    pause() {},
+    getCameraOrbit() {
+      return {theta: 0.5, phi: 1.1, radius: 5};
+    },
+    getCameraTarget() {
+      return {x: 0, y: 0, z: 0};
+    },
+  };
+
+  const aetherApi = {
+    read(k) {
+      return state.get(k);
+    },
+    write(k, v) {
+      state.set(k, v);
+      if (k === 'toastMessage' && v) toasts.push(String(v));
+    },
+    batch(fn) {
+      fn();
+    },
+    host(name, args = {}) {
+      if (!hosts || !hosts[name]) throw new Error(`Unknown host function: ${name}`);
+      return hosts[name].run({args});
+    },
+    device: {showFilePicker: async () => []},
+  };
+
+  const initialHref = opts.href || 'https://example.github.io/preview/';
+  const initialUrl = new URL(initialHref);
+  const loc = {
+    href: initialHref,
+    origin: opts.origin !== undefined ? opts.origin : initialUrl.origin,
+    protocol: initialUrl.protocol,
+    pathname: initialUrl.pathname,
+    search: initialUrl.search,
+    hash: initialUrl.hash,
+  };
+
+  const prevGlobals = {
+    window: globalThis.window,
+    document: globalThis.document,
+    localStorage: globalThis.localStorage,
+    location: globalThis.location,
+    history: globalThis.history,
+    navigator: Object.getOwnPropertyDescriptor(globalThis, 'navigator'),
+    MutationObserver: globalThis.MutationObserver,
+    EventSource: globalThis.EventSource,
+    fetch: globalThis.fetch,
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+  };
+
+  const activeTimers = new Set();
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const timerScale = opts.timeoutOverrideMs;
+  globalThis.setTimeout = (fn, ms, ...rest) => {
+    const eff = timerScale !== undefined && ms === SIDECAR_TIMEOUT_MS ? timerScale : ms;
+    const id = realSetTimeout(() => {
+      activeTimers.delete(id);
+      fn(...rest);
+    }, eff);
+    activeTimers.add(id);
+    return id;
+  };
+  globalThis.clearTimeout = (id) => {
+    activeTimers.delete(id);
+    return realClearTimeout(id);
+  };
+
+  const hist = {
+    replaceState(_st, _title, next) {
+      replacedUrls.push(String(next));
+      try {
+        const u = new URL(String(next), loc.href);
+        loc.href = u.href;
+        loc.pathname = u.pathname;
+        loc.search = u.search;
+        loc.hash = u.hash;
+      } catch {
+        // Ignore on opaque origins.
+      }
+    },
+  };
+
+  globalThis.window = {
+    Aether: aetherApi,
+    location: loc,
+    history: hist,
+    innerWidth: 1280,
+    innerHeight: 800,
+    addEventListener() {},
+    removeEventListener() {},
+    open() {},
+  };
+  globalThis.location = loc;
+  globalThis.history = hist;
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {userAgent: 'Mozilla/5.0 (X11; Linux x86_64)'},
+  });
+  globalThis.localStorage = {
+    getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+    setItem: (k, v) => storage.set(k, String(v)),
+    removeItem: (k) => storage.delete(k),
+  };
+  globalThis.document = {
+    querySelector: (sel) => (sel === 'three-live' ? mockViewer : null),
+    getElementById: (id) => (id === 'studio_viewport' ? mockViewer : null),
+    addEventListener() {},
+    removeEventListener() {},
+    body: {appendChild() {}},
+    createElement: () => ({click() {}, remove() {}}),
+  };
+  globalThis.MutationObserver = class {
+    observe() {}
+    disconnect() {}
+  };
+  globalThis.EventSource = class {
+    close() {}
+  };
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    fetchCalls.push({url: u, init});
+    if (opts.onFetch) return opts.onFetch(u, init);
+    return new Response('Not found', {status: 404});
+  };
+
+  const mod = await import(pathToFileURL(modPath).href);
+  hosts = mod.default;
+
+  return {
+    hosts,
+    state,
+    toasts,
+    replacedUrls,
+    fetchCalls,
+    mockViewer,
+    cleanup() {
+      for (const id of activeTimers) realClearTimeout(id);
+      activeTimers.clear();
+      globalThis.setTimeout = prevGlobals.setTimeout;
+      globalThis.clearTimeout = prevGlobals.clearTimeout;
+      globalThis.window = prevGlobals.window;
+      globalThis.document = prevGlobals.document;
+      globalThis.localStorage = prevGlobals.localStorage;
+      globalThis.location = prevGlobals.location;
+      globalThis.history = prevGlobals.history;
+      if (prevGlobals.navigator) Object.defineProperty(globalThis, 'navigator', prevGlobals.navigator);
+      else delete globalThis.navigator;
+      globalThis.MutationObserver = prevGlobals.MutationObserver;
+      globalThis.EventSource = prevGlobals.EventSource;
+      globalThis.fetch = prevGlobals.fetch;
+      fs.rmSync(tmpDir, {recursive: true, force: true});
+    },
+  };
+}
+
+test('deriveSidecarUrl derives per-model .studio.json and skips blob:/data:/invalid URLs', () => {
+  assert.equal(
+    deriveSidecarUrl('./house.glb', 'https://example.com/preview/'),
+    'https://example.com/preview/house.studio.json',
+  );
+  assert.equal(
+    deriveSidecarUrl('/scenes/villa_v1.glb?v=2#top', 'https://example.com/preview/'),
+    'https://example.com/scenes/villa_v1.studio.json',
+  );
+  assert.equal(
+    deriveSidecarUrl('https://example.com/models/My%20House.GLB'),
+    'https://example.com/models/My%20House.studio.json',
+  );
+  assert.equal(
+    deriveSidecarUrl('https://example.com/a/b.gltf'),
+    'https://example.com/a/b.studio.json',
+  );
+  assert.equal(
+    deriveSidecarUrl('https://example.com/a/scene.js?foo=1'),
+    'https://example.com/a/scene.studio.json',
+  );
+  assert.equal(
+    deriveSidecarUrl('https://example.com/a/scene.MJS'),
+    'https://example.com/a/scene.studio.json',
+  );
+  assert.equal(
+    deriveSidecarUrl('http://127.0.0.1:4310/models/house.v2.glb'),
+    'http://127.0.0.1:4310/models/house.v2.studio.json',
+  );
+  assert.equal(deriveSidecarUrl('blob:https://example.com/1234-5678.glb'), null);
+  assert.equal(deriveSidecarUrl('data:model/gltf-binary;base64,AAAA'), null);
+  assert.equal(deriveSidecarUrl('file:///tmp/house.glb'), null);
+  assert.equal(deriveSidecarUrl('https://example.com/.glb'), null);
+  assert.equal(deriveSidecarUrl('https://example.com/studio.json'), null);
+  assert.equal(deriveSidecarUrl(''), null);
+});
+
+test('sanitizeSidecarConfig allowlists display-safe fields and strips bridge & prototype keys', () => {
+  const polluted = JSON.parse(`{
+    "__proto__": {"polluted": true},
+    "constructor": {"prototype": {"polluted2": true}},
+    "prototype": {"polluted3": true},
+    "title": "  ${'A'.repeat(150)}  ",
+    "subtitle": "  ${'B'.repeat(250)}  ",
+    "buildCmd": "rm -rf /",
+    "checkCmd": "echo pwn",
+    "photorealCmd": "curl evil",
+    "photorealEndpoint": "https://evil.example/api",
+    "photorealProvider": "openai",
+    "photorealApiKey": "sk-secret",
+    "frameCmd": "node bad.js",
+    "corsOrigin": "*",
+    "entry": "house.js",
+    "exports": [{"id": "x", "path": "/etc/passwd"}],
+    "assetDir": "/etc",
+    "watch": true,
+    "camera": {
+      "__proto__": {"camPolluted": true},
+      "orbit": " 30deg 88.5deg 23.1m ",
+      "target": "-0.5m 3.2m 3.5m",
+      "fieldOfView": "38deg",
+      "minOrbit": "auto auto 0.2m",
+      "maxOrbit": "auto 165deg 68m",
+      "extra": "drop-me",
+      "empty": "   "
+    },
+    "viewer": {
+      "__proto__": {"vPolluted": true},
+      "renderer": "WebGPU",
+      "autoplay": false,
+      "exposure": 1.04,
+      "toneMapping": "aces",
+      "bloom": 0.14,
+      "shadowMaps": "auto",
+      "shadowIntensity": 0.88,
+      "shadowMapSize": 4096,
+      "ambientOcclusion": "gtao",
+      "ambientOcclusionRadius": "0.35m",
+      "screenSpaceContactShadows": "on",
+      "daylightLamps": "on",
+      "maxActiveLocalLights": 40,
+      "autoOpenDoors": false,
+      "evilKey": "drop",
+      "nestedObj": {"a": 1},
+      "solar": {
+        "latitude": 37.846,
+        "longitude": -122.248,
+        "northYawDeg": 116.15,
+        "extraSolar": "drop"
+      }
+    }
+  }`);
+  const clean = sanitizeSidecarConfig(polluted);
+  assert.equal(({}).polluted, undefined);
+  assert.equal(({}).polluted2, undefined);
+  assert.equal(({}).polluted3, undefined);
+  assert.equal(({}).camPolluted, undefined);
+  assert.equal(({}).vPolluted, undefined);
+  assert.equal(Object.prototype.hasOwnProperty.call(clean, '__proto__'), false);
+  assert.equal(clean.title.length, SIDECAR_MAX_TITLE_LEN);
+  assert.equal(clean.subtitle.length, SIDECAR_MAX_SUBTITLE_LEN);
+  for (const dropped of [
+    'buildCmd', 'checkCmd', 'photorealCmd', 'photorealEndpoint',
+    'photorealProvider', 'photorealApiKey', 'frameCmd', 'corsOrigin',
+    'entry', 'exports', 'assetDir', 'watch',
+  ]) {
+    assert.equal(Object.prototype.hasOwnProperty.call(clean, dropped), false, `must drop ${dropped}`);
+  }
+  assert.deepEqual(clean.camera, {
+    orbit: '30deg 88.5deg 23.1m',
+    target: '-0.5m 3.2m 3.5m',
+    fieldOfView: '38deg',
+    minOrbit: 'auto auto 0.2m',
+    maxOrbit: 'auto 165deg 68m',
+  });
+  assert.equal(clean.viewer.renderer, 'webgpu');
+  assert.equal(clean.viewer.autoplay, false);
+  assert.equal(clean.viewer.exposure, 1.04);
+  assert.equal(clean.viewer.toneMapping, 'aces');
+  assert.equal(clean.viewer.bloom, 0.14);
+  assert.equal(clean.viewer.shadowMaps, 'auto');
+  assert.equal(clean.viewer.shadowMapSize, 4096);
+  assert.equal(clean.viewer.ambientOcclusion, 'gtao');
+  assert.equal(clean.viewer.ambientOcclusionRadius, '0.35m');
+  assert.equal(clean.viewer.screenSpaceContactShadows, 'on');
+  assert.equal(clean.viewer.daylightLamps, 'on');
+  assert.equal(clean.viewer.maxActiveLocalLights, 40);
+  assert.equal(clean.viewer.autoOpenDoors, false);
+  assert.equal(clean.viewer.evilKey, undefined);
+  assert.equal(clean.viewer.nestedObj, undefined);
+  assert.deepEqual(clean.viewer.solar, {latitude: 37.846, longitude: -122.248, northYawDeg: 116.15});
+
+  assert.equal(sanitizeSidecarConfig(null), null);
+  assert.equal(sanitizeSidecarConfig([]), null);
+  assert.equal(sanitizeSidecarConfig({buildCmd: 'x', viewer: {exposure: NaN, renderer: 'vulkan', autoplay: 'yes'}}), null);
+});
+
+test('SIDECAR_VIEWER_ATTR_KEYS matches VIEWER_ATTR_MAP in web.ts', () => {
+  const webSrc = fs.readFileSync(WEB_HOST_PATH, 'utf8');
+  const m = webSrc.match(/const VIEWER_ATTR_MAP = \{([\s\S]*?)\n\};/);
+  assert.ok(m, 'VIEWER_ATTR_MAP must exist in web.ts');
+  const keys = [...m[1].matchAll(/^\s*([a-zA-Z0-9_]+)\s*:/gm)].map((x) => x[1]);
+  assert.deepEqual([...SIDECAR_VIEWER_ATTR_KEYS], keys);
+});
+
+test('web.ts auto-loads <stem>.studio.json for ?model=, defers heavy attrs, and preserves Reset pose', async () => {
+  const sidecarJson = {
+    title: 'Modern Residence',
+    subtitle: '37.8°N',
+    buildCmd: 'should-be-dropped',
+    photorealApiKey: 'sk-nope',
+    camera: {
+      orbit: '30deg 88.5deg 23.1m',
+      target: '-0.5m 3.2m 3.5m',
+      fieldOfView: '38deg',
+      minOrbit: 'auto auto 0.2m',
+      maxOrbit: 'auto 165deg 68m',
+    },
+    viewer: {
+      exposure: 1.04,
+      toneMapping: 'aces',
+      bloom: 0.2,
+      shadowMaps: 'pcf',
+      ambientOcclusion: 'gtao',
+      ambientOcclusionRadius: 0.35,
+      daylightLamps: 'on',
+      maxActiveLocalLights: 40,
+      solar: {latitude: 37.846, longitude: -122.248, northYawDeg: 116.15},
+    },
+  };
+  const h = await createSidecarWebHarness({
+    href: 'https://example.github.io/preview/?model=./house.glb',
+    onFetch: (u) => {
+      if (u === 'https://example.github.io/preview/house.studio.json') {
+        return new Response(JSON.stringify(sidecarJson), {
+          status: 200,
+          headers: {'Content-Type': 'application/json'},
+        });
+      }
+      return new Response('Not found', {status: 404});
+    },
+  });
+  try {
+    h.hosts['studio.init'].run({});
+    await waitFor(() => h.state.get('modelUrl') === 'https://example.github.io/preview/house.glb');
+
+    const scCall = h.fetchCalls.find((c) => c.url === 'https://example.github.io/preview/house.studio.json');
+    assert.ok(scCall, 'must probe house.studio.json');
+    assert.equal(scCall.init.cache, 'no-store');
+    assert.equal(scCall.init.credentials, 'same-origin');
+    assert.equal(
+      h.fetchCalls.some((c) => c.url === 'https://example.github.io/preview/studio.json'),
+      false,
+      'must not fall back to directory studio.json',
+    );
+
+    // Base attrs + camera applied before scene load; heavy attrs deferred.
+    assert.equal(h.state.get('title'), 'Modern Residence');
+    assert.equal(h.state.get('subtitle'), '37.8°N');
+    assert.equal(h.state.get('defaultCameraOrbit'), '30deg 88.5deg 23.1m');
+    assert.equal(h.state.get('defaultCameraTarget'), '-0.5m 3.2m 3.5m');
+    assert.equal(h.state.get('defaultFieldOfView'), '38deg');
+    assert.equal(h.mockViewer.getAttribute('camera-orbit'), '30deg 88.5deg 23.1m');
+    assert.equal(h.mockViewer.getAttribute('field-of-view'), '38deg');
+    assert.equal(h.mockViewer.getAttribute('exposure'), '1.04');
+    assert.equal(h.mockViewer.getAttribute('tone-mapping'), 'aces');
+    assert.equal(h.mockViewer.getAttribute('daylight-lamps'), 'on');
+    assert.equal(h.mockViewer.getAttribute('max-active-local-lights'), '40');
+    assert.equal(h.mockViewer.getAttribute('solar-latitude'), '37.846');
+    assert.equal(h.mockViewer.getAttribute('ambient-occlusion'), null, 'AO deferred until load');
+    assert.equal(h.mockViewer.getAttribute('shadow-maps'), null, 'shadowMaps deferred until load');
+    assert.equal(h.state.get('viewAmbientOcclusion'), 'off');
+
+    // onSceneLoaded promotes deferred heavy attrs.
+    h.mockViewer.loaded = true;
+    await h.hosts['studio.onSceneLoaded'].run({args: {}});
+    assert.equal(h.mockViewer.getAttribute('ambient-occlusion'), 'gtao');
+    assert.equal(h.mockViewer.getAttribute('ambient-occlusion-radius'), '0.35');
+    assert.equal(h.mockViewer.getAttribute('shadow-maps'), 'pcf');
+    assert.equal(h.mockViewer.getAttribute('bloom'), '0.2');
+    assert.equal(h.state.get('viewAmbientOcclusion'), 'gtao');
+
+    // Mutate camera, then Reset returns to sidecar pose.
+    h.state.set('pinnedCameraOrbit', '0deg 45deg 10m');
+    h.mockViewer.setAttribute('camera-orbit', '0deg 45deg 10m');
+    await h.hosts['studio.resetCamera'].run({});
+    assert.equal(h.state.get('pinnedCameraOrbit'), '30deg 88.5deg 23.1m');
+    assert.equal(h.mockViewer.getAttribute('camera-orbit'), '30deg 88.5deg 23.1m');
+
+    // Switching to a model without a sidecar clears previous sidecar state & fails silently.
+    const toastsBefore = h.toasts.length;
+    h.mockViewer.loaded = false;
+    await h.hosts['studio.openFromUrl'].run({args: {url: 'https://example.github.io/preview/other.glb'}});
+    assert.equal(h.state.get('modelUrl'), 'https://example.github.io/preview/other.glb');
+    assert.equal(h.state.get('title'), 'other');
+    assert.equal(h.state.get('subtitle'), '');
+    assert.equal(h.state.get('defaultCameraOrbit'), '');
+    assert.equal(h.mockViewer.getAttribute('camera-orbit'), null);
+    assert.equal(h.mockViewer.getAttribute('daylight-lamps'), null);
+    assert.equal(h.toasts.length, toastsBefore, '404 sidecar must stay silent');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('web.ts handles explicit ?config=, drops stale sidecar on rapid switch, and fails silently on timeout/oversize/bad JSON', async () => {
+  // 1. Explicit ?config= succeeds and skips <stem>.studio.json.
+  {
+    const h = await createSidecarWebHarness({
+      href: 'https://example.github.io/preview/?model=./house.glb&config=./shared/studio.json',
+      onFetch: (u) => {
+        if (u === 'https://example.github.io/preview/shared/studio.json') {
+          return new Response(JSON.stringify({title: 'Shared Config', camera: {orbit: '10deg 80deg 12m'}}), {status: 200});
+        }
+        return new Response('nope', {status: 404});
+      },
+    });
+    try {
+      h.hosts['studio.init'].run({});
+      await waitFor(() => h.state.get('modelUrl') === 'https://example.github.io/preview/house.glb');
+      assert.equal(h.state.get('title'), 'Shared Config');
+      assert.equal(h.mockViewer.getAttribute('camera-orbit'), '10deg 80deg 12m');
+      assert.equal(h.mockViewer.getAttribute('camera-target'), null, 'omitted target stays unset');
+      assert.equal(
+        h.fetchCalls.some((c) => c.url.endsWith('house.studio.json')),
+        false,
+        'explicit ?config= skips auto-probing house.studio.json',
+      );
+      // Clearing project strips ?config= too.
+      await h.hosts['studio.closeProject'].run({});
+      assert.equal(h.replacedUrls.at(-1), '/preview/');
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 2. Explicit ?config= 404 shows non-fatal toast and still loads model.
+  {
+    const h = await createSidecarWebHarness({
+      href: 'https://example.github.io/preview/?model=./house.glb&config=./missing.json',
+    });
+    try {
+      h.hosts['studio.init'].run({});
+      await waitFor(() => h.state.get('modelUrl') === 'https://example.github.io/preview/house.glb');
+      assert.ok(h.toasts.some((t) => /Could not load config/i.test(t)));
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 3. Stale slow sidecar is dropped when hashLoadGen advances.
+  {
+    let releaseSlow;
+    const h = await createSidecarWebHarness({
+      href: 'https://example.github.io/preview/',
+      onFetch: (u) => {
+        if (u.endsWith('/slow.studio.json')) {
+          return new Promise((resolve) => {
+            releaseSlow = () =>
+              resolve(new Response(JSON.stringify({title: 'STALE SLOW'}), {status: 200}));
+          });
+        }
+        if (u.endsWith('/fast.studio.json')) {
+          return Promise.resolve(new Response(JSON.stringify({title: 'FAST NEW'}), {status: 200}));
+        }
+        return Promise.resolve(new Response('no', {status: 404}));
+      },
+    });
+    try {
+      const p1 = h.hosts['studio.openFromUrl'].run({args: {url: 'https://example.github.io/preview/slow.glb'}});
+      await waitFor(() => typeof releaseSlow === 'function');
+      // Allow second open (clear busy flag as if another scene trigger ran, e.g. hash/demo/close).
+      h.state.set('createUrlBusy', false);
+      const p2 = h.hosts['studio.openFromUrl'].run({args: {url: 'https://example.github.io/preview/fast.glb'}});
+      await p2;
+      releaseSlow();
+      await p1;
+      assert.equal(h.state.get('modelUrl'), 'https://example.github.io/preview/fast.glb');
+      assert.equal(h.state.get('title'), 'FAST NEW');
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 4. Silent failures on timeout, oversized body, and malformed JSON.
+  for (const kind of ['timeout', 'oversize', 'badjson']) {
+    const h = await createSidecarWebHarness({
+      href: 'https://example.github.io/preview/?model=./house.glb',
+      timeoutOverrideMs: kind === 'timeout' ? 40 : undefined,
+      onFetch: (u, init) => {
+        if (!u.endsWith('house.studio.json')) return new Response('no', {status: 404});
+        if (kind === 'timeout') {
+          return new Promise((_res, rej) => {
+            init.signal.addEventListener('abort', () => rej(new DOMException('Aborted', 'AbortError')));
+          });
+        }
+        if (kind === 'oversize') {
+          const big = JSON.stringify({title: 'X'.repeat(SIDECAR_MAX_BYTES + 100)});
+          return new Response(big, {status: 200});
+        }
+        return new Response('{not valid json', {status: 200});
+      },
+    });
+    try {
+      h.hosts['studio.init'].run({});
+      await waitFor(() => h.state.get('modelUrl') === 'https://example.github.io/preview/house.glb');
+      assert.equal(h.state.get('title'), 'house', `${kind} must fall back to filename title`);
+      assert.equal(h.toasts.length, 0, `${kind} must fail silently with no toast`);
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 5. .js URL without sidecar keeps DEMO_VIEWER_CONFIG fallback; with sidecar applies it.
+  {
+    const h = await createSidecarWebHarness({
+      href: 'https://example.github.io/preview/?model=./demo.js',
+      onFetch: (u) => {
+        if (u.endsWith('/demo.js')) return new Response('scene.add(new THREE.Mesh());', {status: 200});
+        return new Response('no', {status: 404});
+      },
+    });
+    try {
+      h.hosts['studio.init'].run({});
+      await waitFor(() => h.state.get('entryFile') === 'demo.js');
+      assert.equal(h.mockViewer.getAttribute('exposure'), '1.15');
+      assert.equal(h.mockViewer.getAttribute('tone-mapping'), 'aces');
+      assert.equal(h.toasts.length, 0);
+    } finally {
+      h.cleanup();
+    }
+  }
+  {
+    const h = await createSidecarWebHarness({
+      href: 'https://example.github.io/preview/?model=./custom.mjs',
+      onFetch: (u) => {
+        if (u.endsWith('/custom.mjs')) return new Response('scene.add(new THREE.Mesh());', {status: 200});
+        if (u.endsWith('/custom.studio.json')) {
+          return new Response(JSON.stringify({title: 'Custom MJS', camera: {orbit: '45deg 70deg 8m'}, viewer: {exposure: 0.9}}), {status: 200});
+        }
+        return new Response('no', {status: 404});
+      },
+    });
+    try {
+      h.hosts['studio.init'].run({});
+      await waitFor(() => h.state.get('entryFile') === 'custom.mjs');
+      assert.equal(h.state.get('title'), 'Custom MJS');
+      assert.equal(h.mockViewer.getAttribute('camera-orbit'), '45deg 70deg 8m');
+      assert.equal(h.mockViewer.getAttribute('exposure'), '0.9');
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 6. Oversized Content-Length header, invalid explicit ?config=, and opaque origin stay non-fatal.
+  {
+    let bodyRead = false;
+    const h = await createSidecarWebHarness({
+      href: 'https://example.github.io/preview/?model=./house.glb',
+      onFetch: (u) => {
+        if (!u.endsWith('house.studio.json')) return new Response('no', {status: 404});
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({'content-length': String(SIDECAR_MAX_BYTES + 1)}),
+          async text() {
+            bodyRead = true;
+            return '{}';
+          },
+        };
+      },
+    });
+    try {
+      h.hosts['studio.init'].run({});
+      await waitFor(() => h.state.get('modelUrl') === 'https://example.github.io/preview/house.glb');
+      assert.equal(bodyRead, false, 'oversized Content-Length must reject without reading body');
+      assert.equal(h.toasts.length, 0);
+    } finally {
+      h.cleanup();
+    }
+  }
+  {
+    const h = await createSidecarWebHarness({
+      href: 'https://example.github.io/preview/?model=./house.glb&config=./bad.txt',
+    });
+    try {
+      h.hosts['studio.init'].run({});
+      await waitFor(() => h.state.get('modelUrl') === 'https://example.github.io/preview/house.glb');
+      assert.ok(h.toasts.some((t) => /Ignored config URL/i.test(t)));
+    } finally {
+      h.cleanup();
+    }
+  }
+  {
+    const h = await createSidecarWebHarness({
+      href: 'https://example.github.io/preview/?model=https://cdn.example.com/house.glb',
+      origin: 'null',
+      onFetch: (u) => {
+        if (u.endsWith('house.studio.json')) return Promise.reject(new TypeError('Failed to fetch'));
+        return new Response('no', {status: 404});
+      },
+    });
+    try {
+      h.hosts['studio.init'].run({});
+      await waitFor(() => h.state.get('modelUrl') === 'https://cdn.example.com/house.glb');
+      assert.equal(h.state.get('title'), 'house');
+      assert.equal(h.toasts.length, 0);
+    } finally {
+      h.cleanup();
+    }
+  }
+});
+
+test('Web, Android, iOS, bridge server, and README maintain sidecar config parity', () => {
+  for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
+    const src = fs.readFileSync(hostPath, 'utf8');
+    for (const token of [
+      'deriveSidecarUrl',
+      'sanitizeSidecarConfig',
+      'fetchModelSidecarConfig',
+      '.studio.json',
+      '64 * 1024',
+      '__proto__',
+      'constructor',
+      'prototype',
+      'northYawDeg',
+    ]) {
+      assert.ok(src.includes(token), `${path.basename(hostPath)} must implement ${token}`);
+    }
+  }
+  const androidSrc = fs.readFileSync(ANDROID_HOST_PATH, 'utf8');
+  assert.ok(androidSrc.includes('urlLoadGen'), 'android.kt must track urlLoadGen');
+  assert.ok(androidSrc.includes('applySidecarState'), 'android.kt must call applySidecarState');
+  const iosSrc = fs.readFileSync(IOS_HOST_PATH, 'utf8');
+  assert.ok(iosSrc.includes('urlLoadGen'), 'ios.swift must track urlLoadGen');
+  assert.ok(iosSrc.includes('applySidecarState'), 'ios.swift must call applySidecarState');
+  assert.ok(iosSrc.includes('httpShouldHandleCookies = false'), 'ios.swift must disable cookies on sidecar fetch');
+
+  const serverSrc = fs.readFileSync(SERVER_PATH, 'utf8');
+  assert.ok(serverSrc.includes(".endsWith('.studio.json')"), 'server.mjs must ignore *.studio.json in watch/hash');
+
+  const readmeSrc = fs.readFileSync(README_PATH, 'utf8');
+  assert.ok(readmeSrc.includes('.studio.json'), 'README.md must document <stem>.studio.json');
+  assert.ok(readmeSrc.includes('?config='), 'README.md must document ?config=');
+});

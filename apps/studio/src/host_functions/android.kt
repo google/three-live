@@ -311,6 +311,7 @@ object AppHostFunctions {
   private val createMediaEntries = mutableListOf<QueuedCreateEntry>()
   private val createEntrySeq = AtomicInteger(1)
   private val pendingCompileSeq = AtomicLong(0L)
+  private val urlLoadGen = AtomicLong(0L)
   private val scriptCompileStartedAt = AtomicLong(0L)
   private val pendingCompile = AtomicReference<PendingCompile?>(null)
   @Volatile private var pendingDirectImageName: String = ""
@@ -6334,9 +6335,201 @@ object AppHostFunctions {
     return items.first()
   }
 
-  private fun openLocalScriptFile(store: StateStore, name: String, text: String, summary: String, silentLoading: Boolean) {
+  private fun deriveSidecarUrl(modelUrl: String): String? {
+    val trimmed = modelUrl.trim()
+    if (trimmed.isEmpty()) return null
+    return runCatching {
+      val u = URL(trimmed)
+      val proto = u.protocol.lowercase(Locale.US)
+      if (proto != "http" && proto != "https") return null
+      val path = u.path ?: ""
+      if (!Regex("[^/]+\\.(glb|gltf|m?js)$", RegexOption.IGNORE_CASE).containsMatchIn(path)) return null
+      val nextPath = path.replace(Regex("\\.(glb|gltf|m?js)$", RegexOption.IGNORE_CASE), ".studio.json")
+      URL(proto, u.host, u.port, nextPath).toExternalForm()
+    }.getOrNull()
+  }
+
+  private fun sanitizeSidecarConfig(raw: JSONObject?): JSONObject? {
+    if (raw == null) return null
+    val out = JSONObject()
+    val forbidden = setOf("__proto__", "constructor", "prototype")
+    val rawTitle = if (raw.has("title") && !raw.isNull("title")) raw.opt("title") as? String else null
+    rawTitle?.trim()?.take(120)?.takeIf { it.isNotEmpty() }?.let { out.put("title", it) }
+    val rawSub = if (raw.has("subtitle") && !raw.isNull("subtitle")) raw.opt("subtitle") as? String else null
+    rawSub?.trim()?.take(200)?.takeIf { it.isNotEmpty() }?.let { out.put("subtitle", it) }
+
+    val rawCam = if (raw.has("camera")) raw.optJSONObject("camera") else null
+    if (rawCam != null) {
+      val cam = JSONObject()
+      for (k in listOf("orbit", "target", "fieldOfView", "minOrbit", "maxOrbit")) {
+        if (k in forbidden || !rawCam.has(k) || rawCam.isNull(k)) continue
+        val v = (rawCam.opt(k) as? String)?.trim()
+        if (!v.isNullOrEmpty()) cam.put(k, v)
+      }
+      if (cam.length() > 0) out.put("camera", cam)
+    }
+
+    val rawViewer = if (raw.has("viewer")) raw.optJSONObject("viewer") else null
+    if (rawViewer != null) {
+      val viewer = JSONObject()
+      val allowedAttrKeys = listOf(
+        "shadowMaps", "shadowIntensity", "shadowSoftness", "shadowMapSize",
+        "ambientOcclusion", "ambientOcclusionIntensity", "ambientOcclusionRadius", "ambientOcclusionQuality",
+        "screenSpaceContactShadows", "screenSpaceContactShadowDistance", "screenSpaceContactShadowIntensity",
+        "bloomThreshold", "bloomRadius", "daylightLamps", "sky", "skyClouds", "iblNeutrality",
+        "fog", "mood", "quality", "maxActiveLocalLights", "maxLocalShadowLights",
+        "autoOpenDoors", "dragLook", "hoverRing", "collision", "collisionMaxMeshTris",
+        "interactDistance", "minFieldOfView", "maxFieldOfView",
+      )
+      for (k in allowedAttrKeys) {
+        if (k in forbidden || !rawViewer.has(k) || rawViewer.isNull(k)) continue
+        when (val v = rawViewer.opt(k)) {
+          is String -> v.trim().takeIf { it.isNotEmpty() }?.let { viewer.put(k, it) }
+          is Boolean -> viewer.put(k, v)
+          is Number -> v.toDouble().takeIf { it.isFinite() }?.let { viewer.put(k, v) }
+        }
+      }
+      if (rawViewer.has("renderer") && !rawViewer.isNull("renderer")) {
+        val r = (rawViewer.opt("renderer") as? String)?.trim()?.lowercase(Locale.US)
+        if (r == "webgl2" || r == "webgpu" || r == "auto") viewer.put("renderer", r)
+      }
+      if (rawViewer.has("autoplay") && !rawViewer.isNull("autoplay")) {
+        (rawViewer.opt("autoplay") as? Boolean)?.let { viewer.put("autoplay", it) }
+      }
+      if (rawViewer.has("exposure") && !rawViewer.isNull("exposure")) {
+        (rawViewer.opt("exposure") as? Number)?.toDouble()?.takeIf { it.isFinite() }?.let { viewer.put("exposure", it) }
+      }
+      if (rawViewer.has("toneMapping") && !rawViewer.isNull("toneMapping")) {
+        (rawViewer.opt("toneMapping") as? String)?.trim()?.takeIf { it.isNotEmpty() }?.let { viewer.put("toneMapping", it) }
+      }
+      if (rawViewer.has("bloom") && !rawViewer.isNull("bloom")) {
+        (rawViewer.opt("bloom") as? Number)?.toDouble()?.takeIf { it.isFinite() }?.let { viewer.put("bloom", it) }
+      }
+      val rawSolar = if (rawViewer.has("solar")) rawViewer.optJSONObject("solar") else null
+      if (rawSolar != null) {
+        val solar = JSONObject()
+        for (sk in listOf("latitude", "longitude", "northYawDeg")) {
+          if (sk in forbidden || !rawSolar.has(sk) || rawSolar.isNull(sk)) continue
+          (rawSolar.opt(sk) as? Number)?.toDouble()?.takeIf { it.isFinite() }?.let { solar.put(sk, it) }
+        }
+        if (solar.length() > 0) viewer.put("solar", solar)
+      }
+      if (viewer.length() > 0) out.put("viewer", viewer)
+    }
+    return if (out.length() > 0) out else null
+  }
+
+  private fun fetchModelSidecarConfig(modelUrl: String): JSONObject? {
+    val sidecarUrl = deriveSidecarUrl(modelUrl) ?: return null
+    val scheme = runCatching { URL(sidecarUrl).protocol.lowercase(Locale.US) }.getOrNull() ?: return null
+    if (scheme != "https" && !(scheme == "http" && isLoopbackUrl(sidecarUrl))) return null
+    val maxBytes = 64 * 1024
+    val timeoutMs = 1_500
+    var conn: HttpURLConnection? = null
+    return try {
+      conn = (URL(sidecarUrl).openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = timeoutMs
+        readTimeout = timeoutMs
+        useCaches = false
+      }
+      if (conn.responseCode !in 200..299) return null
+      val contentLen = conn.contentLengthLong
+      if (contentLen > maxBytes) return null
+      val baos = ByteArrayOutputStream()
+      val buf = ByteArray(4096)
+      conn.inputStream.use { stream ->
+        var total = 0
+        while (true) {
+          val n = stream.read(buf)
+          if (n <= 0) break
+          total += n
+          if (total > maxBytes) return null
+          baos.write(buf, 0, n)
+        }
+      }
+      val parsed = JSONObject(String(baos.toByteArray(), StandardCharsets.UTF_8))
+      sanitizeSidecarConfig(parsed)
+    } catch (_: Throwable) {
+      null
+    } finally {
+      conn?.disconnect()
+    }
+  }
+
+  private fun applySidecarState(s: StateStore, sidecar: JSONObject?) {
+    if (sidecar == null) return
+    val scTitle = sidecar.optString("title", "").trim()
+    if (scTitle.isNotEmpty()) s.setState("title", scTitle)
+    val scSub = sidecar.optString("subtitle", "").trim()
+    if (scSub.isNotEmpty()) s.setState("subtitle", scSub)
+    val cam = sidecar.optJSONObject("camera")
+    if (cam != null) {
+      val orbit = cam.optString("orbit", "")
+      val target = cam.optString("target", "")
+      val fov = cam.optString("fieldOfView", "")
+      val minOrbit = cam.optString("minOrbit", "")
+      val maxOrbit = cam.optString("maxOrbit", "")
+      if (orbit.isNotEmpty()) {
+        s.setState("defaultCameraOrbit", orbit)
+        s.setState("pinnedCameraOrbit", orbit)
+      }
+      if (target.isNotEmpty()) {
+        sceneDefaultTarget = target
+        lastCameraTarget = target
+        lastWalkPitchDeg = Double.NaN
+        s.setState("defaultCameraTarget", target)
+        s.setState("pinnedCameraTarget", target)
+      }
+      if (fov.isNotEmpty()) {
+        s.setState("defaultFieldOfView", fov)
+        s.setState("fieldOfView", fov)
+      }
+      if (minOrbit.isNotEmpty()) s.setState("minCameraOrbit", minOrbit)
+      if (maxOrbit.isNotEmpty()) s.setState("maxCameraOrbit", maxOrbit)
+    }
+    val viewer = sidecar.optJSONObject("viewer")
+    if (viewer != null) {
+      if (viewer.has("exposure")) {
+        val exp = (viewer.opt("exposure") as? Number)?.toDouble()?.takeIf { it.isFinite() }
+        if (exp != null) {
+          s.setState("viewExposure", exp.toString())
+          s.setState("viewExposureLabel", String.format(Locale.US, "%.2f", exp))
+        }
+      }
+      val tm = viewer.optString("toneMapping", "").trim().lowercase(Locale.US)
+      if (tm == "neutral" || tm == "aces" || tm == "agx" || tm == "reinhard") {
+        s.setState("viewToneMapping", tm)
+      }
+      if (viewer.has("bloom")) {
+        val bloom = (viewer.opt("bloom") as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0.0 }
+        if (bloom != null) {
+          s.setState("viewBloom", bloom.toString())
+          s.setState("viewBloomLabel", String.format(Locale.US, "%.2f", bloom))
+        }
+      }
+      val mood = viewer.optString("mood", "").trim()
+      if (mood.isNotEmpty()) lastViewerMood = mood
+      applyViewerAmbientOcclusion(s, viewer)
+      val solar = viewer.optJSONObject("solar")
+      if (solar != null) {
+        (solar.opt("latitude") as? Number)?.toDouble()?.takeIf { it.isFinite() }?.let {
+          s.setState("solarLatitude", it.toString())
+        }
+        (solar.opt("longitude") as? Number)?.toDouble()?.takeIf { it.isFinite() }?.let {
+          s.setState("solarLongitude", it.toString())
+        }
+        (solar.opt("northYawDeg") as? Number)?.toDouble()?.takeIf { it.isFinite() }?.let {
+          s.setState("northYaw", it.toString())
+        }
+      }
+    }
+  }
+
+  private fun openLocalScriptFile(store: StateStore, name: String, text: String, summary: String, silentLoading: Boolean, sidecar: JSONObject? = null) {
     loadedDemoId = ""
     loadedDemoSource = ""
+    lastViewerMood = ""
     scriptCompileStartedAt.set(System.currentTimeMillis())
     resetLocalVersions(store, "code", text, summary)
     applySelection(store, JSONArray())
@@ -6344,14 +6537,15 @@ object AppHostFunctions {
     postState(store) { s ->
       resetViewState(s)
       clearCameraState(s)
+      applySidecarState(s, sidecar)
       s.setState("modelUrl", "")
       s.setState("inlineCode", if (same) "" else text)
       s.setState("entryFile", name)
       s.setState("modelFile", "")
       s.setState("modelBytesLabel", "")
       s.setState("compileMsLabel", "")
-      s.setState("title", name.replace(Regex("\\.m?js$", RegexOption.IGNORE_CASE), ""))
-      s.setState("subtitle", "")
+      s.setState("title", sidecar?.optString("title", "")?.takeIf { it.isNotBlank() } ?: name.replace(Regex("\\.m?js$", RegexOption.IGNORE_CASE), ""))
+      s.setState("subtitle", sidecar?.optString("subtitle", "") ?: "")
       s.setState("activeDemoId", "")
       s.setState("hasModel", "true")
       s.setState("files", "[]")
@@ -6387,23 +6581,25 @@ object AppHostFunctions {
     }
   }
 
-  private fun openLocalModelFile(store: StateStore, uriStr: String, name: String, sizeLabel: String, silentLoading: Boolean) {
+  private fun openLocalModelFile(store: StateStore, uriStr: String, name: String, sizeLabel: String, silentLoading: Boolean, sidecar: JSONObject? = null) {
     scriptCompileStartedAt.set(0L)
     loadedDemoId = ""
     loadedDemoSource = ""
+    lastViewerMood = ""
     resetLocalVersions(store, "patch", null, "Initial model")
     applySelection(store, JSONArray())
     postState(store) { s ->
       resetViewState(s)
       clearCameraState(s)
+      applySidecarState(s, sidecar)
       s.setState("inlineCode", "")
       s.setState("modelUrl", uriStr)
       s.setState("entryFile", "")
       s.setState("modelFile", name)
       s.setState("modelBytesLabel", sizeLabel)
       s.setState("compileMsLabel", "")
-      s.setState("title", name.replace(Regex("\\.gl(b|tf)$", RegexOption.IGNORE_CASE), ""))
-      s.setState("subtitle", "")
+      s.setState("title", sidecar?.optString("title", "")?.takeIf { it.isNotBlank() } ?: name.replace(Regex("\\.gl(b|tf)$", RegexOption.IGNORE_CASE), ""))
+      s.setState("subtitle", sidecar?.optString("subtitle", "") ?: "")
       s.setState("activeDemoId", "")
       s.setState("hasModel", "true")
       s.setState("files", "[]")
@@ -6814,6 +7010,7 @@ object AppHostFunctions {
   }
 
   private fun openSceneFromUrl(store: StateStore, raw: String) {
+    val gen = urlLoadGen.incrementAndGet()
     runCatching {
         val hashIdx = raw.indexOf('#')
         if (hashIdx >= 0) {
@@ -6867,18 +7064,22 @@ object AppHostFunctions {
             error("Direct .gltf URLs aren't supported on Android yet — use .glb or connect a local Bridge.")
           }
           lower.endsWith(".glb") -> {
+            val sidecar = fetchModelSidecarConfig(raw)
+            if (gen != urlLoadGen.get()) return
             val prevSnap = captureSceneSnapshot(store)
             localOverrideSession.set(true)
             beginPendingCompile(store, "url", prevSnap, name, false)
-            openLocalModelFile(store, raw, name, "", silentLoading = true)
+            openLocalModelFile(store, raw, name, "", silentLoading = true, sidecar = sidecar)
           }
           lower.endsWith(".js") || lower.endsWith(".mjs") -> {
             val (code, body) = httpRequest("GET", raw)
             if (code !in 200..299) error("HTTP $code")
+            val sidecar = fetchModelSidecarConfig(raw)
+            if (gen != urlLoadGen.get()) return
             val prevSnap = captureSceneSnapshot(store)
             localOverrideSession.set(true)
             beginPendingCompile(store, "url", prevSnap, name, false)
-            openLocalScriptFile(store, name, body, "URL scene", silentLoading = true)
+            openLocalScriptFile(store, name, body, "URL scene", silentLoading = true, sidecar = sidecar)
           }
           else -> error("Unsupported URL (expected .glb or .js)")
         }

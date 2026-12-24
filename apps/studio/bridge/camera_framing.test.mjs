@@ -1090,7 +1090,7 @@ test('URL deep-link parsing (?demo=, ?model=, ?bridge=, #p=, #s=) and security v
     rawSrc
       .replace(/^import type \{HostFunctions\} from 'aether\/host';\s*$/m, '')
       .replace(/^\}\s*satisfies\s+HostFunctions;\s*$/m, '};') +
-    '\nexport {parseStudioUrl, resolveModelParamUrl, isAllowedBridgeParam};\n';
+    '\nexport {parseStudioUrl, resolveModelParamUrl, resolveConfigParamUrl, isAllowedBridgeParam};\n';
   const modPath = path.join(tmpDir, 'web_url.mjs');
   fs.writeFileSync(modPath, jsSrc, 'utf8');
   const prevWin = globalThis.window;
@@ -1108,9 +1108,25 @@ test('URL deep-link parsing (?demo=, ?model=, ?bridge=, #p=, #s=) and security v
       invalidBridge: false,
       demo: 'espresso',
       model: '',
+      config: '',
       sceneCode: '',
       hasScene: true,
     });
+
+    // Optional ?config= param and validation.
+    setLoc('https://example.github.io/three-live/studio/?model=./house.glb&config=./studio.json');
+    assert.equal(mod.parseStudioUrl().config, './studio.json');
+    assert.equal(
+      mod.resolveConfigParamUrl('./studio.json'),
+      'https://example.github.io/three-live/studio/studio.json',
+    );
+    assert.equal(
+      mod.resolveConfigParamUrl('https://cdn.example.com/shared.json'),
+      'https://cdn.example.com/shared.json',
+    );
+    assert.throws(() => mod.resolveConfigParamUrl('http://evil.example/c.json'), /https:\/\//);
+    assert.throws(() => mod.resolveConfigParamUrl('https://cdn.example.com/c.js'), /Unsupported config URL/);
+    assert.throws(() => mod.resolveConfigParamUrl('javascript:alert(1)'), /https:\/\//);
 
     // Legacy hash #p= and #s= remain supported.
     setLoc('https://example.github.io/three-live/studio/#p=living-room');
