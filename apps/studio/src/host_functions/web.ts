@@ -4995,9 +4995,10 @@ export default {
         const tag = targetEl && targetEl.tagName ? String(targetEl.tagName).toLowerCase() : '';
         const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || Boolean(e.target && e.target.isContentEditable);
         if ((e.metaKey || e.ctrlKey) && e.key && e.key.toLowerCase() === 'k') {
-          e.preventDefault();
           const open = Boolean(read('drawerOpen', false));
           const tab = String(read('activeTab', 'edit'));
+          if (!open && !read('hasModel', false)) return;
+          e.preventDefault();
           if (open && tab === 'edit') {
             write('drawerOpen', false);
             clearSelection();
@@ -5010,9 +5011,10 @@ export default {
           return;
         }
         if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'e' || e.key === 'E')) {
-          e.preventDefault();
           const open = Boolean(read('drawerOpen', false));
           const tab = String(read('activeTab', 'edit'));
+          if (!open && !read('hasModel', false)) return;
+          e.preventDefault();
           if (open && tab === 'edit') {
             write('drawerOpen', false);
             clearSelection();
@@ -5025,9 +5027,10 @@ export default {
           return;
         }
         if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'i' || e.key === 'I')) {
-          e.preventDefault();
           const open = Boolean(read('drawerOpen', false));
           const tab = String(read('activeTab', 'edit'));
+          if (!open && !read('hasModel', false)) return;
+          e.preventDefault();
           clearSelection();
           if (open && tab === 'inspect') {
             write('drawerOpen', false);
