@@ -568,6 +568,112 @@ try {
   assert(runAudit(emptyGlb, ['--studio-config', emptyTzPath], baseManifest).status === 1, 'Explicit empty-string tzOffsetHours must FAIL');
   console.log('   [PASS] audit_glb.mjs DOOR_MOTION and SITE_SOLAR tests passed');
 
+  // 4b. audit_glb.mjs WALL_PLACE warns on exterior walls sharing one material on both faces
+  interface WallBoxSpec {
+    cx: number; cy: number; cz: number; sx: number; sy: number; sz: number;
+    matIdx?: number; scale?: [number, number, number]; invert?: boolean; name?: string;
+  }
+  const makeWallGlb = (boxes: WallBoxSpec[], materials?: object[]) => {
+    const chunks: Buffer[] = [];
+    const bufferViews: unknown[] = [];
+    const accessors: unknown[] = [];
+    const meshes: unknown[] = [];
+    const nodes: unknown[] = [];
+    let off = 0;
+    boxes.forEach((spec, i) => {
+      const b = boxMeshData(spec.cx, spec.cy, spec.cz, spec.sx, spec.sy, spec.sz);
+      let idxBuf = b.idx;
+      if (spec.invert) {
+        const flipped = new Uint16Array(b.idx.byteLength / 2);
+        const orig = new Uint16Array(b.idx.buffer, b.idx.byteOffset, flipped.length);
+        for (let k = 0; k < orig.length; k += 3) {
+          flipped[k] = orig[k]; flipped[k + 1] = orig[k + 2]; flipped[k + 2] = orig[k + 1];
+        }
+        idxBuf = Buffer.from(flipped.buffer, flipped.byteOffset, flipped.byteLength);
+      }
+      const vBv = bufferViews.length;
+      bufferViews.push({buffer: 0, byteOffset: off, byteLength: b.verts.length});
+      chunks.push(b.verts); off += b.verts.length;
+      const iBv = bufferViews.length;
+      bufferViews.push({buffer: 0, byteOffset: off, byteLength: idxBuf.length});
+      chunks.push(idxBuf); off += idxBuf.length;
+      const pad = (4 - (off % 4)) % 4;
+      if (pad) { chunks.push(Buffer.alloc(pad)); off += pad; }
+      const vAcc = accessors.length;
+      accessors.push({bufferView: vBv, componentType: 5126, count: 8, type: 'VEC3', min: b.min, max: b.max});
+      const iAcc = accessors.length;
+      accessors.push({bufferView: iBv, componentType: 5123, count: 36, type: 'SCALAR'});
+      const prim: Record<string, unknown> = {attributes: {POSITION: vAcc}, indices: iAcc};
+      if (spec.matIdx !== undefined) prim.material = spec.matIdx;
+      meshes.push({primitives: [prim]});
+      const node: Record<string, unknown> = {name: spec.name || `Ext_Wall_${i}`, mesh: i};
+      if (spec.scale) node.scale = spec.scale;
+      nodes.push(node);
+    });
+    nodes.push({name: 'Floor 1', children: boxes.map((_, i) => i), extras: {layer: 'Floor 1'}});
+    return makeGlb({
+      scene: 0, scenes: [{nodes: [boxes.length]}], nodes, meshes,
+      materials: materials || [{name: 'Ext_Stucco'}, {name: 'Int_Drywall'}],
+      bufferViews, accessors,
+    }, chunks);
+  };
+  const wallManifest = {
+    levels: [{id: 'F1', ffeY: 0, ceilingY: 2.9, planCutY: 1.2, boundsXZ: [-4, 4, -2, 2]}],
+    walls: [{id: 'W_EXT', level: 'F1', start: [-3, 0], end: [3, 0], thickness: 0.2, exterior: true}],
+  };
+  const wpOf = (r: {report?: {findings?: Array<{check: string; status: string; id?: string; detail?: string}>}}, st: string) =>
+    (r.report?.findings || []).filter((f) => f.check === 'WALL_PLACE' && f.status === st);
+
+  const sharedRes = runAudit(makeWallGlb([{cx: 0, cy: 1.45, cz: 0, sx: 6, sy: 2.9, sz: 0.2, matIdx: 0}]), [], wallManifest);
+  const sharedWarns = wpOf(sharedRes, 'WARN');
+  assert(sharedRes.status === 0 && wpOf(sharedRes, 'PASS').length === 1, 'Shared-material exterior wall must PASS placement');
+  assert(sharedWarns.length === 1 && sharedWarns[0].id === 'W_EXT:material' && /Ext_Stucco/.test(sharedWarns[0].detail || ''),
+    `Expected 1 WALL_PLACE WARN naming Ext_Stucco, got ${JSON.stringify(sharedWarns)}`);
+
+  // Symmetric 100/100 and asymmetric 150/50 + 185/15 split wythes all PASS with 0 WARNs.
+  for (const [label, boxes] of [
+    ['100/100', [{cx: 0, cy: 1.45, cz: 0.05, sx: 6, sy: 2.9, sz: 0.1, matIdx: 0}, {cx: 0, cy: 1.45, cz: -0.05, sx: 6, sy: 2.9, sz: 0.1, matIdx: 1}]],
+    ['150/50', [{cx: 0, cy: 1.45, cz: 0.025, sx: 6, sy: 2.9, sz: 0.15, matIdx: 0}, {cx: 0, cy: 1.45, cz: -0.075, sx: 6, sy: 2.9, sz: 0.05, matIdx: 1}]],
+    ['185/15', [{cx: 0, cy: 1.45, cz: 0.0075, sx: 6, sy: 2.9, sz: 0.185, matIdx: 0}, {cx: 0, cy: 1.45, cz: -0.0925, sx: 6, sy: 2.9, sz: 0.015, matIdx: 1}]],
+  ] as Array<[string, WallBoxSpec[]]>) {
+    const r = runAudit(makeWallGlb(boxes), [], wallManifest);
+    assert(r.status === 0 && wpOf(r, 'PASS').length === 1 && wpOf(r, 'WARN').length === 0,
+      `Split ${label} exterior wall must PASS with 0 WARNs, got status=${r.status} findings=${JSON.stringify(r.report?.findings)}`);
+  }
+
+  // Negative-scale node, inverted-winding doubleSided, and omitted prim.material still WARN.
+  const negRes = runAudit(makeWallGlb([{cx: 0, cy: 1.45, cz: 0, sx: 6, sy: 2.9, sz: 0.2, matIdx: 0, scale: [1, 1, -1]}]), [], wallManifest);
+  assert(negRes.status === 0 && wpOf(negRes, 'WARN').length === 1, 'Negative-scale shared-material wall must WARN');
+
+  const dsRes = runAudit(
+    makeWallGlb([{cx: 0, cy: 1.45, cz: 0, sx: 6, sy: 2.9, sz: 0.2, matIdx: 0, invert: true}], [{name: 'Ext_DS', doubleSided: true}]),
+    [], wallManifest,
+  );
+  assert(dsRes.status === 0 && wpOf(dsRes, 'WARN').length === 1, 'Inverted doubleSided shared-material wall must WARN');
+
+  const undefMatRes = runAudit(makeWallGlb([{cx: 0, cy: 1.45, cz: 0, sx: 6, sy: 2.9, sz: 0.2}]), [], wallManifest);
+  const undefWarns = wpOf(undefMatRes, 'WARN');
+  assert(undefMatRes.status === 0 && undefWarns.length === 1 && /"default"/.test(undefWarns[0].detail || ''),
+    `Omitted prim.material exterior wall must WARN with "default", got ${JSON.stringify(undefWarns)}`);
+
+  // Nearby parallel panel 30mm inside must not override the interior drywall face material.
+  const panelRes = runAudit(makeWallGlb([
+    {cx: 0, cy: 1.45, cz: 0.05, sx: 6, sy: 2.9, sz: 0.1, matIdx: 0},
+    {cx: 0, cy: 1.45, cz: -0.05, sx: 6, sy: 2.9, sz: 0.1, matIdx: 1},
+    {cx: 0, cy: 1.45, cz: -0.14, sx: 6, sy: 2.9, sz: 0.02, matIdx: 0, name: 'Feature_Wainscot'},
+  ]), [], wallManifest);
+  assert(panelRes.status === 0 && wpOf(panelRes, 'WARN').length === 0,
+    `Nearby parallel panel must not cause false-positive WARN, got ${JSON.stringify(wpOf(panelRes, 'WARN'))}`);
+
+  const intManifest = {
+    ...wallManifest,
+    walls: [{id: 'W_INT', level: 'F1', start: [-3, 0], end: [3, 0], thickness: 0.2, exterior: false}],
+  };
+  const intRes = runAudit(makeWallGlb([{cx: 0, cy: 1.45, cz: 0, sx: 6, sy: 2.9, sz: 0.2, matIdx: 1}]), [], intManifest);
+  assert(intRes.status === 0 && wpOf(intRes, 'WARN').length === 0,
+    `Interior partition wall sharing one material must emit 0 WARNs, got ${JSON.stringify(wpOf(intRes, 'WARN'))}`);
+  console.log('   [PASS] audit_glb.mjs exterior wall material-separation check passed');
+
   // 5. generate_sheets.mjs SVG determinism + committed PNG/PDF headers
   const gen = path.join(aduDir, 'generate_sheets.mjs');
   const d1 = path.join(tmp, 'svg1');

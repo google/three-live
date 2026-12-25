@@ -27,7 +27,7 @@ Turn 2D architectural drawings (floor plans, elevations, sections, images, or PD
 
 1. **Extract datum & plan first:** Establish right-handed meters (`Y = 0` = Level 1 FFE; default `+X = East`, `-Z = North`), floor-to-ceiling / plenum heights, overall footprint, room dimensions, every door/window (size, sill, operation, world-space swing/slide direction), and the North arrow (`northYawDeg`). Keep shared constants at the top of the scene (or in `src/dimensions.js` for multi-file projects).
 2. **Build parametric graybox with native kits:**
-   - Walls & openings: `THREE.Architecture.buildWallNetwork` / `WallNetworkGeometry` (auto-mitered L/T corners; keep `userData.openings`).
+   - Walls & openings: `THREE.Architecture.buildWallNetwork(options, materials)` / `WallNetworkGeometry` (auto-mitered L/T corners; keep `userData.openings`). On exterior walls, set distinct per-wall string slot keys `frontMaterial` and `backMaterial` (plus `returnSplit: 0.5` or `returnMaterial`) on `options.walls[i]` paired with a `materials` map (`{ ext, int, trim }` or `{ ext, int, default: int }` so caps/trim do not fall back to exterior cladding).
    - Slabs, roofs, stairs: `SlabGeometry`, `RoofGeometry`, `StaircaseGeometry`, and `codeStairSpec` for code-compliant rise/run.
    - Doors & windows: `createDoorGroup` / `createWindowGroup` with `resolveDoorOrientation(wallStart, wallEnd, { hingeToward, swingToward, slideToward })` and `checkPocketCavity(...)` (mixed opaque/transparent glazing is split onto a shadow-free `*_glass` child automatically).
    - Recessed ceiling coves & trays: `createCeilingGroup` / `createRecessedCove` (recess upward into the plenum with `plenumTopY` / `shelfLift >= 0`).
@@ -37,7 +37,7 @@ Turn 2D architectural drawings (floor plans, elevations, sections, images, or PD
 
 ---
 
-## 2. Ten Non-Negotiable Authoring Guardrails
+## 2. Non-Negotiable Authoring Guardrails
 
 1. **Derive `northYawDeg` from the North arrow:** `three-live` maps True North (`az = 0°`) to `(sin(northYawDeg), -cos(northYawDeg))` (`-Z = 0°`, `+X = 90°`, `+Z = 180°`, `-X = 270°`). Compute `((worldFrontAngleDeg - surveyFrontAzimuthDeg) % 360 + 360) % 360` and verify against the sheet's drawn arrow instead of assuming `0°`.
 2. **Close dimension chains:** Every full-width E–W, N–S, and vertical datum stack must sum to the overall dimension within `≤ 6.4 mm` (`0.25"`). Use `CDHelpers.assertClosedChain` when checking modular constants.
@@ -49,6 +49,7 @@ Turn 2D architectural drawings (floor plans, elevations, sections, images, or PD
 8. **Match finishes to drawings — never invent brands:** Check exterior, interior, and site categories against the drawing finish schedule and callouts. Use specified finishes where given and clean neutral architectural defaults where unspecified.
 9. **No improvised off-parcel buildings; tag wide context `boundsIgnore`:** Do not invent neighboring house boxes from parcel outlines unless requested/dimensioned. Set `userData.boundsIgnore = true` and `userData.xr = { ...xr, boundsIgnore: true }` on wide terrain skirts, streets, and distant trees so camera bounds and the directional sun shadow frustum stay locked on the building.
 10. **Transparent glazing must never cast opaque shadows:** `createWindowGroup` and `createDoorGroup` split transparent glazing onto a dedicated `*_glass` child (`castShadow = false, receiveShadow = false`) automatically so frames cast shadows while sunlight passes indoors across Web, iOS, and Android. For custom/raw `WindowGeometry`, `DoorGeometry`, or manual glass meshes, set `castShadow = false` (and keep glass on its own mesh rather than mixed with opaque frame groups).
+11. **Separate indoor and outdoor wall materials:** Never paint a solid exterior-envelope wall (or custom circular/porthole opening surround) with a single shared material across both faces. In `buildWallNetwork(options, materials)`, set distinct per-wall string slot keys `frontMaterial` / `backMaterial` plus `returnSplit` (e.g. `0.5`) on `options.walls[i]` and include `trim` or `default` in the `materials` map; for standalone `WallGeometry` (no `returnSplit`), pass `[frontMat, backMat, edgeMat]` to `new THREE.Mesh(wallGeom, ...)`; or split custom envelope boxes into distinct outer and inner wythes so daylight IBL, `ambientOcclusion`, and baked lightmap atlases (`MOZ_lightmap`) never mix sunlit exterior surfaces with dim interiors.
 
 ---
 

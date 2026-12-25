@@ -96,7 +96,7 @@ You are authoring 3D and Spatial Computing scenes using Google's `three-live` we
 
 | Need | Prefer Built-In API | Notable Options |
 |---|---|---|
-| Connected mitered walls | `THREE.Architecture.WallNetworkGeometry` / `buildWallNetwork` | Shared L/T/X hubs, openings, `[front, back, trim]` groups |
+| Connected mitered walls | `THREE.Architecture.WallNetworkGeometry` / `buildWallNetwork` | Shared L/T/X hubs, openings, `[front, back, trim]` groups, per-wall string slot keys `frontMaterial` / `backMaterial` / `returnMaterial` + `returnSplit` with `{ ext, int, trim }` map (keep exterior cladding separate from interior drywall) |
 | Operable / clad doors | `THREE.Architecture.createDoorGroup` / `DoorGeometry` | `swing`, `pocket` (`pocketRecess: 'flush'`), `bypass`, `sectional`, `slider`, `barn`, `bifold`, `trimless`, `splitFrame` / `{ extFrame, intFrame, track, reveal }` |
 | Operable / specialty windows | `THREE.Architecture.createWindowGroup` / `WindowGeometry` | `casement`, `single-hung`, `double-hung`, `slider`, `awning`, `hopper`, `round`, `corner-90`, `wallDepth`, `{ extFrame, intFrame }` |
 | Ceiling coves & linear lighting | `THREE.Architecture.createRecessedCove` / `createRecessedLinearChannel` | Cove `profile: 'slot' \| 'shelf' \| 'recessed-led'`; both emit `userData.cutout` for `SlabGeometry` |
