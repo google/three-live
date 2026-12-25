@@ -2302,9 +2302,11 @@ public final class DaylightController {
     }
     let glassAtten: Float =
       glassEnvAttenuation.isFinite ? Float(max(0.0, min(2.0, Double(glassEnvAttenuation)))) : 1.0
+    let metal = metallic.isFinite ? Float(clamp01(Double(metallic))) : 0.0
     if let explicit = explicitEnvMapIntensity, explicit.isFinite {
       let base = max(0.0, explicit)
-      return dlScale.map { base * $0 * glassAtten } ?? base
+      let atten: Float = (!transparent && metal > 0.1) ? 1.0 : glassAtten
+      return dlScale.map { base * $0 * atten } ?? base
     }
     let orig = origEnvMapIntensity.isFinite ? max(0.0, origEnvMapIntensity) : 1.0
     let cc = clearcoat.isFinite ? Float(clamp01(Double(clearcoat))) : 0.0
@@ -2318,7 +2320,6 @@ public final class DaylightController {
         let factor = max(dEnv, 1.0 + 0.35 * cc)
         return orig * factor
       }
-      let metal = metallic.isFinite ? Float(clamp01(Double(metallic))) : 0.0
       if !transparent && metal > 0.1 {
         let factor = dEnv + (1.05 - dEnv) * Float(pow(Double(metal), 0.65))
         return orig * factor

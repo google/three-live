@@ -1285,7 +1285,7 @@ class DaylightControllerTest {
     assertNotNull(glassDay)
     assertEquals(1.35f * noon.ambientIntensity * 0.5f, glassDay!!, 1e-5f)
 
-    val explicitDay =
+    val explicitMetalDay =
       DaylightController.evaluateMaterialEnvIntensity(
         transparent = false,
         metallic = 0.85f,
@@ -1297,7 +1297,22 @@ class DaylightControllerTest {
         daylightAmbientIntensity = noon.ambientIntensity,
         glassEnvAttenuation = 0.5f,
       )
-    assertNotNull(explicitDay)
-    assertEquals(1.45f * noon.ambientIntensity * 0.5f, explicitDay!!, 1e-5f)
+    assertNotNull(explicitMetalDay)
+    assertEquals(1.45f * noon.ambientIntensity, explicitMetalDay!!, 1e-5f)
+
+    val explicitGlassDay =
+      DaylightController.evaluateMaterialEnvIntensity(
+        transparent = true,
+        metallic = 0.0f,
+        roughness = 0.03f,
+        clearcoat = 1.0f,
+        origEnvMapIntensity = 1.0f,
+        explicitEnvMapIntensity = 1.45f,
+        dielecEnv = 0.45f,
+        daylightAmbientIntensity = noon.ambientIntensity,
+        glassEnvAttenuation = 0.5f,
+      )
+    assertNotNull(explicitGlassDay)
+    assertEquals(1.45f * noon.ambientIntensity * 0.5f, explicitGlassDay!!, 1e-5f)
   }
 }

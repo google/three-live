@@ -2337,9 +2337,11 @@ pub fn evaluate_material_env_intensity(
     let dl = daylight_ambient.filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 5.0));
     let glass_atten =
         if glass_env_attenuation.is_finite() { glass_env_attenuation.clamp(0.0, 2.0) } else { 1.0 };
+    let metal = if metallic.is_finite() { metallic.clamp(0.0, 1.0) } else { 0.0 };
     if let Some(exp) = explicit_env.filter(|v| v.is_finite()) {
         let base = exp.max(0.0);
-        return Some(if let Some(d) = dl { base * d * glass_atten } else { base });
+        let atten = if !transparent && metal > 0.1 { 1.0 } else { glass_atten };
+        return Some(if let Some(d) = dl { base * d * atten } else { base });
     }
     let orig = if orig_env.is_finite() { orig_env.max(0.0) } else { 1.0 };
     let cc = if clearcoat.is_finite() { clearcoat.clamp(0.0, 1.0) } else { 0.0 };
@@ -2351,7 +2353,6 @@ pub fn evaluate_material_env_intensity(
         if is_glass {
             return Some(orig * de.max(1.0 + 0.35 * cc));
         }
-        let metal = if metallic.is_finite() { metallic.clamp(0.0, 1.0) } else { 0.0 };
         if !transparent && metal > 0.1 {
             return Some(orig * (de + (1.05 - de) * metal.powf(0.65)));
         }
@@ -3871,7 +3872,7 @@ mod tests {
             glass_day.is_some_and(|v| (v - 1.35 * noon.ambient_intensity * 0.5).abs() < 1e-5),
             "daylight clearcoat glass must decouple and scale by dl * glass_atten, got {glass_day:?}"
         );
-        let explicit_day = evaluate_material_env_intensity(
+        let explicit_metal_day = evaluate_material_env_intensity(
             false,
             0.85,
             0.27,
@@ -3883,8 +3884,40 @@ mod tests {
             0.5,
         );
         assert!(
-            explicit_day.is_some_and(|v| (v - 1.45 * noon.ambient_intensity * 0.5).abs() < 1e-5),
-            "daylight explicit envMapIntensity must decouple and scale by dl * glass_atten, got {explicit_day:?}"
+            explicit_metal_day.is_some_and(|v| (v - 1.45 * noon.ambient_intensity).abs() < 1e-5),
+            "opaque metal explicit envMapIntensity must ignore glass_atten, got {explicit_metal_day:?}"
+        );
+        let explicit_glass_day = evaluate_material_env_intensity(
+            true,
+            0.0,
+            0.03,
+            1.0,
+            1.0,
+            Some(1.45),
+            Some(0.45),
+            Some(noon.ambient_intensity),
+            0.5,
+        );
+        assert!(
+            explicit_glass_day
+                .is_some_and(|v| (v - 1.45 * noon.ambient_intensity * 0.5).abs() < 1e-5),
+            "transparent glass explicit envMapIntensity must still honor glass_atten, got {explicit_glass_day:?}"
+        );
+        let explicit_dielec_day = evaluate_material_env_intensity(
+            false,
+            0.0,
+            0.2,
+            0.0,
+            1.0,
+            Some(1.45),
+            Some(0.45),
+            Some(noon.ambient_intensity),
+            0.5,
+        );
+        assert!(
+            explicit_dielec_day
+                .is_some_and(|v| (v - 1.45 * noon.ambient_intensity * 0.5).abs() < 1e-5),
+            "opaque dielectric explicit envMapIntensity must still honor glass_atten, got {explicit_dielec_day:?}"
         );
     }
 

@@ -1221,7 +1221,7 @@ final class DaylightControllerTests: XCTestCase {
     let expectedGlassDay: Float = 1.35 * noon.ambientIntensity * 0.5
     XCTAssertEqual(glassDay ?? -1, expectedGlassDay, accuracy: 1e-5)
 
-    let explicitDay = DaylightController.evaluateMaterialEnvIntensity(
+    let explicitMetalDay = DaylightController.evaluateMaterialEnvIntensity(
       transparent: false,
       metallic: 0.85,
       roughness: 0.27,
@@ -1232,8 +1232,22 @@ final class DaylightControllerTests: XCTestCase {
       daylightAmbientIntensity: noon.ambientIntensity,
       glassEnvAttenuation: 0.5
     )
-    let expectedExplicitDay: Float = 1.45 * noon.ambientIntensity * 0.5
-    XCTAssertEqual(explicitDay ?? -1, expectedExplicitDay, accuracy: 1e-5)
+    let expectedExplicitMetalDay: Float = 1.45 * noon.ambientIntensity
+    XCTAssertEqual(explicitMetalDay ?? -1, expectedExplicitMetalDay, accuracy: 1e-5)
+
+    let explicitGlassDay = DaylightController.evaluateMaterialEnvIntensity(
+      transparent: true,
+      metallic: 0.0,
+      roughness: 0.03,
+      clearcoat: 1.0,
+      origEnvMapIntensity: 1.0,
+      explicitEnvMapIntensity: 1.45,
+      dielecEnv: 0.45,
+      daylightAmbientIntensity: noon.ambientIntensity,
+      glassEnvAttenuation: 0.5
+    )
+    let expectedExplicitGlassDay: Float = 1.45 * noon.ambientIntensity * 0.5
+    XCTAssertEqual(explicitGlassDay ?? -1, expectedExplicitGlassDay, accuracy: 1e-5)
   }
 
   func testDaylightRigSignatureStabilityAndInvalidation() {

@@ -2329,9 +2329,11 @@ class DaylightController {
         } else {
           1.0f
         }
+      val metal = if (metallic.isFinite()) clamp01(metallic.toDouble()).toFloat() else 0f
       if (explicitEnvMapIntensity != null && explicitEnvMapIntensity.isFinite()) {
         val base = max(0f, explicitEnvMapIntensity)
-        return if (dlScale != null) base * dlScale * glassAtten else base
+        val atten = if (!transparent && metal > 0.1f) 1.0f else glassAtten
+        return if (dlScale != null) base * dlScale * atten else base
       }
       val orig = if (origEnvMapIntensity.isFinite()) max(0f, origEnvMapIntensity) else 1.0f
       val cc = if (clearcoat.isFinite()) clamp01(clearcoat.toDouble()).toFloat() else 0f
@@ -2344,7 +2346,6 @@ class DaylightController {
           val factor = max(dielecEnv, 1.0f + 0.35f * cc)
           return orig * factor
         }
-        val metal = if (metallic.isFinite()) clamp01(metallic.toDouble()).toFloat() else 0f
         if (!transparent && metal > 0.1f) {
           val factor = dielecEnv + (1.05f - dielecEnv) * metal.toDouble().pow(0.65).toFloat()
           return orig * factor
