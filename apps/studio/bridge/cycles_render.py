@@ -130,6 +130,7 @@ def _ensure_node_tree(id_block):
 _UNSUPPORTED_STDLIB_EXTS = ("EXT_meshopt_compression", "KHR_meshopt_compression", "KHR_draco_mesh_compression")
 _MESHOPT_STDLIB_EXTS = ("EXT_meshopt_compression", "KHR_meshopt_compression")
 _MAX_ZERO_ACCESSOR_VALUES = 16_000_000
+_MAX_IMPORT_OBJECTS = 500_000
 
 
 def _is_int(v):
@@ -367,16 +368,119 @@ def _import_glb_stdlib(bpy, Matrix, Quaternion, Vector, glb_path, tex_dir):
     meshes = gltf.get("meshes") or []
     lights_ext = ((gltf.get("extensions") or {}).get("KHR_lights_punctual") or {}).get("lights") or []
     scene = bpy.context.scene
+    linked_objects = 0
+    visited_nodes = set()
+
+    def validate_instancing(ni, nd_exts):
+        if "EXT_mesh_gpu_instancing" not in nd_exts:
+            return None
+        inst_ext = nd_exts["EXT_mesh_gpu_instancing"]
+        if not isinstance(inst_ext, dict):
+            raise RuntimeError(f"Fallback GLB importer encountered malformed EXT_mesh_gpu_instancing on node {ni}")
+        inst_attrs = inst_ext.get("attributes")
+        if not isinstance(inst_attrs, dict) or not inst_attrs:
+            raise RuntimeError(
+                f"Fallback GLB importer requires non-empty EXT_mesh_gpu_instancing.attributes on node {ni}"
+            )
+        inst_count = None
+        for attr_name, acc_i in inst_attrs.items():
+            if not isinstance(accs, list) or not _is_int(acc_i) or acc_i < 0 or acc_i >= len(accs):
+                raise RuntimeError(
+                    f"Fallback GLB importer encountered invalid EXT_mesh_gpu_instancing {attr_name!r} accessor {acc_i}"
+                )
+            acc = accs[acc_i]
+            if not isinstance(acc, dict):
+                raise RuntimeError(
+                    f"Fallback GLB importer encountered malformed EXT_mesh_gpu_instancing {attr_name!r} accessor {acc_i}"
+                )
+            cnt = acc.get("count")
+            if not _is_int(cnt) or cnt < 0:
+                raise RuntimeError(
+                    f"Fallback GLB importer encountered invalid EXT_mesh_gpu_instancing {attr_name!r} count on node {ni}"
+                )
+            if inst_count is None:
+                inst_count = cnt
+            elif cnt != inst_count:
+                raise RuntimeError(
+                    f"Fallback GLB importer encountered mismatched EXT_mesh_gpu_instancing counts on node {ni} "
+                    f"({inst_count} vs {cnt} for {attr_name!r})"
+                )
+            norm = acc.get("normalized")
+            if attr_name in ("TRANSLATION", "SCALE"):
+                if acc.get("type") != "VEC3" or acc.get("componentType") != 5126 or not (norm is None or norm is False):
+                    raise RuntimeError(
+                        f"Fallback GLB importer requires unnormalized FLOAT VEC3 for EXT_mesh_gpu_instancing {attr_name}"
+                    )
+            elif attr_name == "ROTATION":
+                ct = acc.get("componentType")
+                valid_rot = (ct == 5126 and (norm is None or norm is False)) or (ct in (5120, 5122) and norm is True)
+                if acc.get("type") != "VEC4" or not valid_rot:
+                    raise RuntimeError(
+                        "Fallback GLB importer requires FLOAT or normalized BYTE/SHORT VEC4 for "
+                        "EXT_mesh_gpu_instancing ROTATION"
+                    )
+        if inst_count > _MAX_IMPORT_OBJECTS or linked_objects + inst_count > _MAX_IMPORT_OBJECTS:
+            raise RuntimeError(
+                f"Fallback GLB importer exceeded max instance object limit ({_MAX_IMPORT_OBJECTS}) on node {ni}"
+            )
+        return (inst_count, inst_attrs)
+
+    def materialize_instance_matrices(ni, inst_count, inst_attrs, world_g):
+        t_vals = read_acc(inst_attrs["TRANSLATION"]) if "TRANSLATION" in inst_attrs else None
+        r_vals = read_acc(inst_attrs["ROTATION"]) if "ROTATION" in inst_attrs else None
+        s_vals = read_acc(inst_attrs["SCALE"]) if "SCALE" in inst_attrs else None
+        if t_vals is not None and not all(math.isfinite(float(v)) for v in t_vals):
+            raise RuntimeError(f"Fallback GLB importer encountered non-finite EXT_mesh_gpu_instancing TRANSLATION on node {ni}")
+        if r_vals is not None and not all(math.isfinite(float(v)) for v in r_vals):
+            raise RuntimeError(f"Fallback GLB importer encountered non-finite EXT_mesh_gpu_instancing ROTATION on node {ni}")
+        if s_vals is not None and not all(math.isfinite(float(v)) for v in s_vals):
+            raise RuntimeError(f"Fallback GLB importer encountered non-finite EXT_mesh_gpu_instancing SCALE on node {ni}")
+        ident_t = Vector((0.0, 0.0, 0.0))
+        ident_q = Quaternion((1.0, 0.0, 0.0, 0.0))
+        ident_s = Vector((1.0, 1.0, 1.0))
+        mats = []
+        for ii in range(inst_count):
+            t = Vector((float(t_vals[ii * 3]), float(t_vals[ii * 3 + 1]), float(t_vals[ii * 3 + 2]))) if t_vals is not None else ident_t
+            if r_vals is not None:
+                rx = float(r_vals[ii * 4])
+                ry = float(r_vals[ii * 4 + 1])
+                rz = float(r_vals[ii * 4 + 2])
+                rw = float(r_vals[ii * 4 + 3])
+                q_len2 = rx * rx + ry * ry + rz * rz + rw * rw
+                if q_len2 > 1e-12:
+                    inv_l = 1.0 / math.sqrt(q_len2)
+                    q = Quaternion((rw * inv_l, rx * inv_l, ry * inv_l, rz * inv_l))
+                else:
+                    q = ident_q
+            else:
+                q = ident_q
+            s = Vector((float(s_vals[ii * 3]), float(s_vals[ii * 3 + 1]), float(s_vals[ii * 3 + 2]))) if s_vals is not None else ident_s
+            mats.append(y_to_z @ (world_g @ Matrix.LocRotScale(t, q, s)))
+        return mats
 
     def visit(ni, parent_m):
-        if ni < 0 or ni >= len(nodes):
+        nonlocal linked_objects
+        if not _is_int(ni) or ni < 0 or ni >= len(nodes) or ni in visited_nodes:
             return
+        visited_nodes.add(ni)
         nd = nodes[ni]
+        if not isinstance(nd, dict):
+            return
         world_g = parent_m @ node_local_mat(nd)
         world_b = y_to_z @ world_g
+        nd_exts = nd.get("extensions")
+        if not isinstance(nd_exts, dict):
+            nd_exts = {}
         if _is_int(nd.get("mesh")) and 0 <= nd["mesh"] < len(meshes):
+            inst_spec = validate_instancing(ni, nd_exts)
+            inst_mats = None
             mesh_def = meshes[nd["mesh"]]
-            for pi, prim in enumerate((mesh_def.get("primitives") or []) if isinstance(mesh_def, dict) else []):
+            raw_name = nd.get("name")
+            base_name = raw_name[:128] if isinstance(raw_name, str) and raw_name else "Mesh"
+            prims = (mesh_def.get("primitives") or []) if isinstance(mesh_def, dict) else []
+            if inst_spec is not None and inst_spec[0] == 0:
+                prims = []
+            for pi, prim in enumerate(prims):
                 attrs = prim.get("attributes") if isinstance(prim, dict) else None
                 if not isinstance(attrs, dict) or "POSITION" not in attrs or prim.get("mode", 4) != 4:
                     continue
@@ -424,7 +528,14 @@ def _import_glb_stdlib(bpy, Matrix, Quaternion, Vector, glb_path, tex_dir):
                         faces.append((a, b, c))
                 if not faces:
                     continue
-                me = bpy.data.meshes.new(f"{nd.get('name') or 'Mesh'}_{pi}")
+                n_needed = 1 if inst_spec is None else inst_spec[0]
+                if linked_objects + n_needed > _MAX_IMPORT_OBJECTS:
+                    raise RuntimeError(
+                        f"Fallback GLB importer exceeded max object limit ({_MAX_IMPORT_OBJECTS}) on node {ni}"
+                    )
+                if inst_spec is not None and inst_mats is None:
+                    inst_mats = materialize_instance_matrices(ni, inst_spec[0], inst_spec[1], world_g)
+                me = bpy.data.meshes.new(f"{base_name}_{pi}")
                 me.from_pydata(verts, [], faces)
                 if "TEXCOORD_0" in attrs:
                     uvs = read_acc(attrs["TEXCOORD_0"])
@@ -434,13 +545,23 @@ def _import_glb_stdlib(bpy, Matrix, Quaternion, Vector, glb_path, tex_dir):
                         if vi * 2 + 1 < len(uvs):
                             uv_layer.data[li].uv = (uvs[vi * 2], 1.0 - uvs[vi * 2 + 1])
                 mi = prim.get("material")
-                if isinstance(mi, int) and 0 <= mi < len(b_mats):
+                if isinstance(mi, int) and not isinstance(mi, bool) and 0 <= mi < len(b_mats):
                     me.materials.append(b_mats[mi])
                 me.update()
-                obj = bpy.data.objects.new(f"{nd.get('name') or 'Mesh'}_{pi}", me)
-                obj.matrix_world = world_b
-                scene.collection.objects.link(obj)
-        kl = (nd.get("extensions") or {}).get("KHR_lights_punctual") or {}
+                if inst_spec is None:
+                    obj = bpy.data.objects.new(f"{base_name}_{pi}", me)
+                    obj.matrix_world = world_b
+                    scene.collection.objects.link(obj)
+                    linked_objects += 1
+                else:
+                    for ii, mat_b in enumerate(inst_mats):
+                        obj = bpy.data.objects.new(f"{base_name}_{pi}_inst_{ii}", me)
+                        obj.matrix_world = mat_b
+                        scene.collection.objects.link(obj)
+                    linked_objects += len(inst_mats)
+        kl = nd_exts.get("KHR_lights_punctual")
+        if not isinstance(kl, dict):
+            kl = {}
         if isinstance(kl.get("light"), int) and 0 <= kl["light"] < len(lights_ext):
             ld = lights_ext[kl["light"]]
             lt = str(ld.get("type", "point")).upper()
