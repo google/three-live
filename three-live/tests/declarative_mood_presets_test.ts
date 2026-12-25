@@ -396,6 +396,67 @@ async function run(): Promise<void> {
     }
   }
 
+  // 10. Explicit timeOfDayEvent / time_of_day_event preserved alongside numeric timeOfDay
+  {
+    const oaklandSolar = {
+      latitude: 37.846,
+      longitude: -122.248,
+      date: '2026-06-21',
+      tzOffsetHours: -7,
+      northYawDeg: 116.15,
+    };
+    const cat = parseMoodCatalog({
+      sunset: {timeOfDay: 18.0, timeOfDayEvent: 'sunset'},
+      dusk: {time_of_day: 18.3333, time_of_day_event: 'dusk'},
+      eventOnly: {timeOfDayEvent: 'dusk'},
+      invalidEvent: {timeOfDay: 18.0, timeOfDayEvent: 'not-a-solar-event'},
+      pinnedNumeric: {name: 'dusk', timeOfDay: 18.3333},
+    });
+    assert(
+      cat['sunset']?.timeOfDay === 18.0 && cat['sunset']?.timeOfDayEvent === 'sunset',
+      `camelCase numeric timeOfDay + timeOfDayEvent preserved (${JSON.stringify(cat['sunset'])})`,
+    );
+    assert(
+      Math.abs((cat['dusk']?.timeOfDay ?? 0) - 18.3333) < 1e-4 &&
+        cat['dusk']?.timeOfDayEvent === 'dusk',
+      `snake_case numeric time_of_day + time_of_day_event preserved (${JSON.stringify(cat['dusk'])})`,
+    );
+    assert(
+      cat['eventonly']?.timeOfDayEvent === 'dusk' && typeof cat['eventonly']?.timeOfDay === 'number',
+      `explicit timeOfDayEvent without timeOfDay populates fallback hour`,
+    );
+    assert(
+      cat['invalidevent']?.timeOfDay === 18.0 && cat['invalidevent']?.timeOfDayEvent === undefined,
+      `invalid timeOfDayEvent rejected while keeping numeric timeOfDay`,
+    );
+    assert(
+      Math.abs((cat['pinnednumeric']?.timeOfDay ?? 0) - 18.3333) < 1e-4 &&
+        cat['pinnednumeric']?.timeOfDayEvent === undefined,
+      `numeric timeOfDay without timeOfDayEvent stays pinned even when name is dusk`,
+    );
+
+    const sunsetState = evaluateDaylightState(12, 145, cat['sunset'], oaklandSolar);
+    assert(
+      Math.abs(sunsetState.hour - 20.57) < 0.08 && Math.abs(sunsetState.elevationDeg - -0.833) < 0.5,
+      `Oakland June 21 sunset resolves via timeOfDayEvent (~20.57h, -0.83 deg), got hour=${sunsetState.hour.toFixed(2)}, elev=${sunsetState.elevationDeg.toFixed(2)}`,
+    );
+    const duskState = evaluateDaylightState(12, 145, cat['dusk'], oaklandSolar);
+    assert(
+      Math.abs(duskState.hour - 21.09) < 0.08 && Math.abs(duskState.elevationDeg - -6.0) < 0.5,
+      `Oakland June 21 dusk resolves via time_of_day_event (~21.09h, -6 deg), got hour=${duskState.hour.toFixed(2)}, elev=${duskState.elevationDeg.toFixed(2)}`,
+    );
+    const sunsetNoSolar = evaluateDaylightState(12, 145, cat['sunset'], null);
+    assert(
+      Math.abs(sunsetNoSolar.hour - 18.0) < 1e-4,
+      `without solar coords, sunset falls back to numeric timeOfDay (18.0), got ${sunsetNoSolar.hour}`,
+    );
+    const pinnedState = evaluateDaylightState(12, 145, cat['pinnednumeric'], oaklandSolar);
+    assert(
+      Math.abs(pinnedState.hour - 18.3333) < 1e-4,
+      `pinned numeric mood stays at 18.3333 even with solar coords, got ${pinnedState.hour}`,
+    );
+  }
+
   console.log(`=== Declarative Mood Presets tests: ${passed} passed, ${failed} failed ===`);
   if (failed > 0) process.exit(1);
 }

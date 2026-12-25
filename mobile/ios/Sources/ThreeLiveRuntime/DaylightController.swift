@@ -1852,14 +1852,22 @@ public final class DaylightController {
       }
       return fallbackName.map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64)) }
     }()
+    let explicitEvent: String? =
+      (nonNull(dict, "timeOfDayEvent", "time_of_day_event") as? String)
+        .flatMap { isSolarEventName($0) }
     let (timeOfDay, timeOfDayEvent): (Double?, String?) = {
       if dict["timeOfDay"] != nil || dict["time_of_day"] != nil {
         let raw = nonNull(dict, "timeOfDay", "time_of_day")
-        if let s = raw as? String { return (parseTimeOfDay(s), isSolarEventName(s)) }
-        if let d = num("timeOfDay", "time_of_day") {
-          return (wrap24(d), nil)
+        if let s = raw as? String {
+          return (parseTimeOfDay(s), explicitEvent ?? isSolarEventName(s))
         }
-        return (nil, nil)
+        if let d = num("timeOfDay", "time_of_day") {
+          return (wrap24(d), explicitEvent)
+        }
+        return (nil, explicitEvent)
+      }
+      if let evKey = explicitEvent {
+        return (presets[evKey], evKey)
       }
       if let n = name, let evKey = isSolarEventName(normalizeMoodKey(n)) {
         return (presets[evKey], evKey)

@@ -1300,4 +1300,59 @@ class DaylightControllerTest {
     assertNotNull(explicitDay)
     assertEquals(1.45f * noon.ambientIntensity * 0.5f, explicitDay!!, 1e-5f)
   }
+
+  @Test
+  fun parseMoodCatalogPreservesExplicitTimeOfDayEventWithNumericTimeOfDay() {
+    val oaklandSolar =
+      SolarOptions(
+        latitude = 37.846,
+        longitude = -122.248,
+        date = "2026-06-21",
+        tzOffsetHours = -7.0,
+        northYawDeg = 116.15,
+      )
+    val cat =
+      DaylightController.parseMoodCatalog(
+        mapOf(
+          "sunset" to mapOf("timeOfDay" to 18.0, "timeOfDayEvent" to "sunset"),
+          "dusk" to mapOf("time_of_day" to 18.3333, "time_of_day_event" to "dusk"),
+          "eventOnly" to mapOf("timeOfDayEvent" to "dusk"),
+          "invalidEvent" to mapOf("timeOfDay" to 18.0, "timeOfDayEvent" to "not-a-solar-event"),
+          "pinnedNumeric" to mapOf("name" to "dusk", "timeOfDay" to 18.3333),
+        )
+      )
+    val sunset = cat["sunset"]!!
+    assertEquals(18.0, sunset.timeOfDay!!, 1e-6)
+    assertEquals("sunset", sunset.timeOfDayEvent)
+
+    val dusk = cat["dusk"]!!
+    assertEquals(18.3333, dusk.timeOfDay!!, 1e-4)
+    assertEquals("dusk", dusk.timeOfDayEvent)
+
+    val eventOnly = cat["eventonly"]!!
+    assertEquals("dusk", eventOnly.timeOfDayEvent)
+    assertNotNull(eventOnly.timeOfDay)
+
+    val invalid = cat["invalidevent"]!!
+    assertEquals(18.0, invalid.timeOfDay!!, 1e-6)
+    assertNull(invalid.timeOfDayEvent)
+
+    val pinned = cat["pinnednumeric"]!!
+    assertEquals(18.3333, pinned.timeOfDay!!, 1e-4)
+    assertNull(pinned.timeOfDayEvent)
+
+    val sunsetState = DaylightController.evaluateDaylightState(12.0, 145.0, sunset, oaklandSolar)
+    assertEquals(20.57, sunsetState.hour, 0.08)
+    assertEquals(-0.833, sunsetState.elevationDeg, 0.5)
+
+    val duskState = DaylightController.evaluateDaylightState(12.0, 145.0, dusk, oaklandSolar)
+    assertEquals(21.09, duskState.hour, 0.08)
+    assertEquals(-6.0, duskState.elevationDeg, 0.5)
+
+    val sunsetNoSolar = DaylightController.evaluateDaylightState(12.0, 145.0, sunset, null)
+    assertEquals(18.0, sunsetNoSolar.hour, 1e-4)
+
+    val pinnedState = DaylightController.evaluateDaylightState(12.0, 145.0, pinned, oaklandSolar)
+    assertEquals(18.3333, pinnedState.hour, 1e-4)
+  }
 }

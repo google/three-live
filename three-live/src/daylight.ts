@@ -1361,12 +1361,20 @@ function parseMoodObject(
       : fallbackName;
   let timeOfDay: number | null | undefined;
   let timeOfDayEvent: string | undefined;
+  const explicitEvent =
+    isSolarEventName(obj['timeOfDayEvent'] ?? obj['time_of_day_event']) ??
+    undefined;
   if (obj['timeOfDay'] !== undefined) {
     timeOfDay = parseTimeOfDay(obj['timeOfDay']);
-    timeOfDayEvent = isSolarEventName(obj['timeOfDay']) ?? undefined;
+    timeOfDayEvent =
+      explicitEvent ?? isSolarEventName(obj['timeOfDay']) ?? undefined;
   } else if (obj['time_of_day'] !== undefined) {
     timeOfDay = parseTimeOfDay(obj['time_of_day']);
-    timeOfDayEvent = isSolarEventName(obj['time_of_day']) ?? undefined;
+    timeOfDayEvent =
+      explicitEvent ?? isSolarEventName(obj['time_of_day']) ?? undefined;
+  } else if (explicitEvent) {
+    timeOfDay = TIME_OF_DAY_PRESETS[explicitEvent];
+    timeOfDayEvent = explicitEvent;
   } else if (rawName) {
     const evKey = isSolarEventName(normalizeMoodKey(rawName));
     if (evKey) {

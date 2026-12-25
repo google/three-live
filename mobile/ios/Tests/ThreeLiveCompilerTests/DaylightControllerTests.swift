@@ -1326,4 +1326,59 @@ final class DaylightControllerTests: XCTestCase {
     )
     XCTAssertNotEqual(sigMorning, sigLampShadowChanged)
   }
+
+  func testParseMoodCatalogPreservesExplicitTimeOfDayEventWithNumericTimeOfDay() {
+    let oaklandSolar = XRSolarOptions(
+      latitude: 37.846,
+      longitude: -122.248,
+      date: "2026-06-21",
+      tzOffsetHours: -7.0,
+      northYawDeg: 116.15
+    )
+    let cat = DaylightController.parseMoodCatalog([
+      "sunset": ["timeOfDay": 18.0, "timeOfDayEvent": "sunset"],
+      "dusk": ["time_of_day": 18.3333, "time_of_day_event": "dusk"],
+      "eventOnly": ["timeOfDayEvent": "dusk"],
+      "invalidEvent": ["timeOfDay": 18.0, "timeOfDayEvent": "not-a-solar-event"],
+      "pinnedNumeric": ["name": "dusk", "timeOfDay": 18.3333],
+    ])
+
+    let sunset = cat["sunset"]!
+    XCTAssertEqual(sunset.timeOfDay ?? -1, 18.0, accuracy: 1e-6)
+    XCTAssertEqual(sunset.timeOfDayEvent, "sunset")
+
+    let dusk = cat["dusk"]!
+    XCTAssertEqual(dusk.timeOfDay ?? -1, 18.3333, accuracy: 1e-4)
+    XCTAssertEqual(dusk.timeOfDayEvent, "dusk")
+
+    let eventOnly = cat["eventonly"]!
+    XCTAssertEqual(eventOnly.timeOfDayEvent, "dusk")
+    XCTAssertNotNil(eventOnly.timeOfDay)
+
+    let invalid = cat["invalidevent"]!
+    XCTAssertEqual(invalid.timeOfDay ?? -1, 18.0, accuracy: 1e-6)
+    XCTAssertNil(invalid.timeOfDayEvent)
+
+    let pinned = cat["pinnednumeric"]!
+    XCTAssertEqual(pinned.timeOfDay ?? -1, 18.3333, accuracy: 1e-4)
+    XCTAssertNil(pinned.timeOfDayEvent)
+
+    let sunsetState = DaylightController.evaluateDaylightState(
+      hour: 12.0, sunAzimuthDeg: 145.0, preset: sunset, solar: oaklandSolar)
+    XCTAssertEqual(sunsetState.hour, 20.57, accuracy: 0.08)
+    XCTAssertEqual(sunsetState.elevationDeg, -0.833, accuracy: 0.5)
+
+    let duskState = DaylightController.evaluateDaylightState(
+      hour: 12.0, sunAzimuthDeg: 145.0, preset: dusk, solar: oaklandSolar)
+    XCTAssertEqual(duskState.hour, 21.09, accuracy: 0.08)
+    XCTAssertEqual(duskState.elevationDeg, -6.0, accuracy: 0.5)
+
+    let sunsetNoSolar = DaylightController.evaluateDaylightState(
+      hour: 12.0, sunAzimuthDeg: 145.0, preset: sunset, solar: nil)
+    XCTAssertEqual(sunsetNoSolar.hour, 18.0, accuracy: 1e-4)
+
+    let pinnedState = DaylightController.evaluateDaylightState(
+      hour: 12.0, sunAzimuthDeg: 145.0, preset: pinned, solar: oaklandSolar)
+    XCTAssertEqual(pinnedState.hour, 18.3333, accuracy: 1e-4)
+  }
 }
