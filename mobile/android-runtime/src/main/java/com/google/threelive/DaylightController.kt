@@ -1838,15 +1838,22 @@ class DaylightController {
       val name =
         (map["name"] as? String)?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
           ?: fallbackName?.trim()?.takeIf { it.isNotEmpty() }?.take(64)
+      val explicitEvent =
+        ((map["timeOfDayEvent"] ?: map["time_of_day_event"]) as? String)?.let {
+          isSolarEventName(it)
+        }
       val hasTodKey = map.containsKey("timeOfDay") || map.containsKey("time_of_day")
       val todRaw = map["timeOfDay"] ?: map["time_of_day"]
       val (timeOfDay, timeOfDayEvent) =
         if (hasTodKey) {
           when (todRaw) {
-            is String -> parseTimeOfDay(todRaw) to isSolarEventName(todRaw)
-            is Number -> (todRaw.toDouble().takeIf { it.isFinite() }?.let { wrap24(it) }) to null
-            else -> null to null
+            is String -> parseTimeOfDay(todRaw) to (explicitEvent ?: isSolarEventName(todRaw))
+            is Number ->
+              (todRaw.toDouble().takeIf { it.isFinite() }?.let { wrap24(it) }) to explicitEvent
+            else -> null to explicitEvent
           }
+        } else if (explicitEvent != null) {
+          PRESETS[explicitEvent] to explicitEvent
         } else {
           val ev = name?.let { isSolarEventName(normalizeMoodKey(it)) }
           (ev?.let { PRESETS[it] }) to ev

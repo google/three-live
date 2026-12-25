@@ -1984,15 +1984,24 @@ fn parse_mood_obj(obj: &serde_json::Map<String, Value>, fallback_name: Option<&s
         .map(|s| s.chars().take(64).collect::<String>())
         .or_else(|| fallback_name.map(|s| s.trim().chars().take(64).collect()));
 
+    let explicit_event = non_null(obj, &["timeOfDayEvent", "time_of_day_event"])
+        .and_then(Value::as_str)
+        .and_then(is_solar_event_name)
+        .map(str::to_string);
     let tod_val = obj.get("timeOfDay").or_else(|| obj.get("time_of_day"));
     let (time_of_day, time_of_day_event) = if let Some(v) = tod_val {
         if let Some(n) = v.as_f64().filter(|x| x.is_finite()) {
-            (Some(n.rem_euclid(24.0)), None)
+            (Some(n.rem_euclid(24.0)), explicit_event)
         } else if let Some(s) = v.as_str() {
-            (parse_time_of_day(s), is_solar_event_name(s).map(str::to_string))
+            (
+                parse_time_of_day(s),
+                explicit_event.or_else(|| is_solar_event_name(s).map(str::to_string)),
+            )
         } else {
-            (None, None)
+            (None, explicit_event)
         }
+    } else if let Some(ev) = explicit_event {
+        (fallback_solar_event_hour(&ev), Some(ev))
     } else if let Some(ev) = name.as_deref().and_then(is_solar_event_name) {
         (fallback_solar_event_hour(ev), Some(ev.to_string()))
     } else {
@@ -3994,5 +4003,68 @@ mod tests {
             .expect("explicit MoodPreset.sun_intensity > 0 must inject directional light");
         assert!((ov_dir.intensity - 0.25).abs() < 1e-6);
         assert_eq!(ov_dir.direction, Some(ov_st.light_direction));
+    }
+
+    #[test]
+    fn mood_parser_preserves_explicit_time_of_day_event_with_numeric_time_of_day() {
+        let oakland_solar = SolarOptions {
+            latitude: 37.846,
+            longitude: Some(-122.248),
+            date: Some("2026-06-21".into()),
+            tz_offset_hours: Some(-7.0),
+            north_yaw_deg: Some(116.15),
+            ..Default::default()
+        };
+        let raw = serde_json::json!({
+            "sunset": { "timeOfDay": 18.0, "timeOfDayEvent": "sunset" },
+            "dusk": { "time_of_day": 18.3333, "time_of_day_event": "dusk" },
+            "eventOnly": { "timeOfDayEvent": "dusk" },
+            "invalidEvent": { "timeOfDay": 18.0, "timeOfDayEvent": "not-a-solar-event" },
+            "pinnedNumeric": { "name": "dusk", "timeOfDay": 18.3333 }
+        });
+        let cat = parse_mood_catalog(&raw);
+        let sunset = cat.get("sunset").expect("sunset mood");
+        assert_eq!(sunset.time_of_day, Some(18.0));
+        assert_eq!(sunset.time_of_day_event.as_deref(), Some("sunset"));
+
+        let dusk = cat.get("dusk").expect("dusk mood");
+        assert!((dusk.time_of_day.unwrap() - 18.3333).abs() < 1e-4);
+        assert_eq!(dusk.time_of_day_event.as_deref(), Some("dusk"));
+
+        let ev_only = cat.get("eventonly").expect("eventonly mood");
+        assert_eq!(ev_only.time_of_day_event.as_deref(), Some("dusk"));
+        assert!(ev_only.time_of_day.is_some());
+
+        let invalid = cat.get("invalidevent").expect("invalidevent mood");
+        assert_eq!(invalid.time_of_day, Some(18.0));
+        assert_eq!(invalid.time_of_day_event, None);
+
+        let pinned = cat.get("pinnednumeric").expect("pinnednumeric mood");
+        assert!((pinned.time_of_day.unwrap() - 18.3333).abs() < 1e-4);
+        assert_eq!(pinned.time_of_day_event, None);
+
+        let sunset_st =
+            evaluate_daylight_state_with_solar(12.0, 145.0, Some(sunset), Some(&oakland_solar));
+        assert!(
+            (sunset_st.hour - 20.57).abs() < 0.08
+                && (sunset_st.elevation_deg - (-0.833)).abs() < 0.5,
+            "Oakland June 21 sunset expected ~20.57h/-0.83deg, got {:.2}h/{:.2}deg",
+            sunset_st.hour,
+            sunset_st.elevation_deg
+        );
+        let dusk_st =
+            evaluate_daylight_state_with_solar(12.0, 145.0, Some(dusk), Some(&oakland_solar));
+        assert!(
+            (dusk_st.hour - 21.09).abs() < 0.08 && (dusk_st.elevation_deg - (-6.0)).abs() < 0.5,
+            "Oakland June 21 dusk expected ~21.09h/-6.0deg, got {:.2}h/{:.2}deg",
+            dusk_st.hour,
+            dusk_st.elevation_deg
+        );
+        let sunset_no_solar = evaluate_daylight_state_with_solar(12.0, 145.0, Some(sunset), None);
+        assert!((sunset_no_solar.hour - 18.0).abs() < 1e-4);
+
+        let pinned_st =
+            evaluate_daylight_state_with_solar(12.0, 145.0, Some(pinned), Some(&oakland_solar));
+        assert!((pinned_st.hour - 18.3333).abs() < 1e-4);
     }
 }
