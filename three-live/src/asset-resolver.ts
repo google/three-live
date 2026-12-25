@@ -1416,6 +1416,14 @@ function visitExtrasLightmapMoods(extras: any, fn: (entry: Record<string, any>) 
       if (e && !fn(e)) return false;
     }
   }
+  const singles = [
+    ownObj(extras, 'lightMapElectric'),
+    ownObj(ownObj(extras, 'xr'), 'lightMapElectric'),
+    ownObj(ownObj(extras, 'threeLive'), 'lightMapElectric'),
+  ];
+  for (const s of singles) {
+    if (s && !fn(s)) return false;
+  }
   return true;
 }
 

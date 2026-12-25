@@ -7700,7 +7700,7 @@ export class ThreeJsView implements WebSceneRenderer {
         const lmRec = lm?.get(m);
         // (`SceneGraphModel` copies `parser.associations` onto `phys`, so a late
         // `three-live/lighting` host still attaches lightmaps to it.)
-        if (lmRec) lm!.set(phys, lmRec);
+        if (lmRec) lm!.set(phys, lmRec, m);
         return phys;
       },
     });

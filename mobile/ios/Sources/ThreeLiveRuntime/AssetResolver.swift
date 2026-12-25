@@ -1442,9 +1442,17 @@ public enum AssetResolver {
       }
       return true
     }
+    func checkSingle(_ raw: Any?) -> Bool {
+      guard let entry = XRJSON.object(raw), entry["index"] != nil else { return true }
+      guard let idx = intValue(entry["index"]), idx < nTex else { return false }
+      return true
+    }
     if !checkMoodMap(dict["lightMapMoods"]) { return false }
+    if !checkSingle(dict["lightMapElectric"]) { return false }
     for ns in ["xr", "threeLive"] {
-      if !checkMoodMap(XRJSON.object(dict[ns])?["lightMapMoods"]) { return false }
+      let sub = XRJSON.object(dict[ns])
+      if !checkMoodMap(sub?["lightMapMoods"]) { return false }
+      if !checkSingle(sub?["lightMapElectric"]) { return false }
     }
     return true
   }
@@ -1937,10 +1945,23 @@ public enum AssetResolver {
     if let lm = dict["lightMapMoods"] {
       dict["lightMapMoods"] = shiftMoodMap(lm)
     }
+    if var le = XRJSON.object(dict["lightMapElectric"]) {
+      shiftIntField(&le, "index", by: texBase)
+      dict["lightMapElectric"] = le
+    }
     for ns in ["xr", "threeLive"] {
-      if var sub = XRJSON.object(dict[ns]), let lm = sub["lightMapMoods"] {
-        sub["lightMapMoods"] = shiftMoodMap(lm)
-        dict[ns] = sub
+      if var sub = XRJSON.object(dict[ns]) {
+        var changed = false
+        if let lm = sub["lightMapMoods"] {
+          sub["lightMapMoods"] = shiftMoodMap(lm)
+          changed = true
+        }
+        if var le = XRJSON.object(sub["lightMapElectric"]) {
+          shiftIntField(&le, "index", by: texBase)
+          sub["lightMapElectric"] = le
+          changed = true
+        }
+        if changed { dict[ns] = sub }
       }
     }
     return dict

@@ -523,6 +523,9 @@ pub struct Material3D {
     /// Optional per-mood lightmap overrides (`extras.xr.lightMapMoods`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub lightmap_moods: std::collections::BTreeMap<String, LightMapMood3D>,
+    /// Optional additive electric lightmap (`extras.xr.lightMapElectric`), modulated with role `electric`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lightmap_electric: Option<LightMapMood3D>,
     #[serde(default)]
     pub clearcoat: f32,
     #[serde(default)]
@@ -639,6 +642,7 @@ impl Default for Material3D {
             lightmap_intensity: default_one(),
             lightmap_role: LightMapRole::Combined,
             lightmap_moods: std::collections::BTreeMap::new(),
+            lightmap_electric: None,
             clearcoat: 0.0,
             clearcoat_roughness: 0.0,
             transmission: 0.0,

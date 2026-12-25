@@ -3153,9 +3153,10 @@ function reportSizes() {
     // adaptive quality, <extra-model>, section-plane, and raw-image) costs
     // ~0.4–0.7 KB gz in bundles that ship every host, in exchange for −12 KB
     // (Tier 1) and −5.7 KB (Tier 3) gz in three-live-viewer.min.js.
-    // +1.5 KB gz for per-room reflection probes (`three-live/lighting`; 0 B in `three-live-viewer.min.js`).
-    {name: 'three-live-webgpu.min.js', budgetKb: '452', noMangleBudgetKb: '454', noTerserBudgetKb: '465'},
-    {name: 'three-live.min.js', budgetKb: '502', noMangleBudgetKb: '506', noTerserBudgetKb: '517'},
+    // +1.5 KB gz for per-room reflection probes + ~1.5 KB gz for dual additive lightmaps
+    // (`three-live/lighting`; 0 B in `three-live-viewer.min.js`).
+    {name: 'three-live-webgpu.min.js', budgetKb: '454', noMangleBudgetKb: '456', noTerserBudgetKb: '467'},
+    {name: 'three-live.min.js', budgetKb: '504', noMangleBudgetKb: '508', noTerserBudgetKb: '519'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
     {name: 'three-live-kit-mechanical.min.js', budgetKb: '20'},
@@ -3171,13 +3172,13 @@ function reportSizes() {
     {name: 'three-live-ai.min.js', budgetKb: '35'},
     {name: 'three-live-assets.min.js', budgetKb: '18'},
     {name: 'three-live-edits.min.js', budgetKb: '14'},
-    {name: 'three-live-sandbox.min.js', budgetKb: '36', noTerserBudgetKb: '38'},
-    {name: 'three-live-r3f.min.js', budgetKb: '37', noTerserBudgetKb: '39'},
+    {name: 'three-live-sandbox.min.js', budgetKb: '38', noTerserBudgetKb: '40'},
+    {name: 'three-live-r3f.min.js', budgetKb: '38', noTerserBudgetKb: '40'},
     {name: 'three-live-sandbox-edits.min.js', budgetKb: '14'},
     {name: 'three-live-sandbox-ai.min.js', budgetKb: '8'},
-    {name: 'three-live-sandbox-engine.min.js', budgetKb: '218', noTerserBudgetKb: '222'},
+    {name: 'three-live-sandbox-engine.min.js', budgetKb: '219', noTerserBudgetKb: '222'},
     {name: 'three-live-walkthrough.min.js', budgetKb: '25', noMangleBudgetKb: '26', noTerserBudgetKb: '26'},
-    {name: 'three-live-lighting.min.js', budgetKb: '48', noTerserBudgetKb: '50'},
+    {name: 'three-live-lighting.min.js', budgetKb: '50', noTerserBudgetKb: '52'},
     {name: 'three-live-meshopt.min.js', budgetKb: '12'},
     {name: 'three-live-mirrors.min.js', budgetKb: '17', noTerserBudgetKb: '19'},
     {name: 'three-live-postprocessing.min.js', budgetKb: '7'},
@@ -3193,10 +3194,11 @@ function reportSizes() {
     {name: 'three-live-tsl.min.js', budgetKb: '40'},
     // Viewer Slim Tier 3: +0.35 KB gz for the 5 shared-registry host wrappers
     // (main had 0.13 KB headroom at 649.87 KB gz).
-    // +1.5 KB gz for per-room reflection probes (`three-live/lighting`; 0 B in `three-live-viewer.min.js`).
-    {name: 'three-live-full.min.js', budgetKb: '653', noMangleBudgetKb: '656', noTerserBudgetKb: '675'},
-    {name: 'three-live-full-webgpu.min.js', budgetKb: '769', noMangleBudgetKb: '774', noTerserBudgetKb: '794'},
-    {name: 'three-live-compiler-bundle.min.js', budgetKb: '405'},
+    // +1.5 KB gz for per-room reflection probes + ~1.5 KB gz for dual additive lightmaps
+    // (`three-live/lighting`; 0 B in `three-live-viewer.min.js`).
+    {name: 'three-live-full.min.js', budgetKb: '655', noMangleBudgetKb: '658', noTerserBudgetKb: '677'},
+    {name: 'three-live-full-webgpu.min.js', budgetKb: '771', noMangleBudgetKb: '776', noTerserBudgetKb: '796'},
+    {name: 'three-live-compiler-bundle.min.js', budgetKb: '406'},
     {name: 'three-live-xr.min.js', budgetKb: '46', noTerserBudgetKb: '48'},
     {name: 'three-live-xr-sensors.min.js', budgetKb: '10'},
     {name: 'three-live-spatial.min.js', budgetKb: '72', noMangleBudgetKb: '73', noTerserBudgetKb: '75'},

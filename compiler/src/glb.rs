@@ -803,6 +803,19 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                     }
                 }
             }
+            let el_val = &m["extras"]["xr"]["lightMapElectric"];
+            let lightmap_electric = if el_val.is_object() {
+                resolve_tex_uri(el_val).map(|tex_uri| crate::scene::LightMapMood3D {
+                    texture: tex_uri,
+                    tex_coord: parse_tc(el_val),
+                    intensity: crate::scene::sanitize_lightmap_intensity(
+                        el_val["intensity"].as_f64(),
+                        1.0,
+                    ),
+                })
+            } else {
+                None
+            };
             // P1a: Materialize deferred procedural preset maps (memoized, <= 128 unique keys &
             // <= min(128 MiB, max_heap_bytes), checking needed slots before synthesis) and restore
             // pre-fallback PBR factors so CPU rasterization matches `embed`.
@@ -944,6 +957,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 lightmap_intensity,
                 lightmap_role,
                 lightmap_moods,
+                lightmap_electric,
                 clearcoat,
                 clearcoat_roughness,
                 transmission,
@@ -1070,21 +1084,25 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                         &m["extensions"]["MOZ_lightmap"]["extensions"]["KHR_texture_transform"],
                     )
                 });
+                let prim_el_tc = prim_mat_idx
+                    .and_then(|mi| materials.get(mi))
+                    .and_then(|m| m.lightmap_electric.as_ref())
+                    .map(|e| e.tex_coord);
+                let el_xform = prim_mat.and_then(|m| {
+                    uv_transform_from_ext(
+                        &m["extras"]["xr"]["lightMapElectric"]["extensions"]
+                            ["KHR_texture_transform"],
+                    )
+                });
                 // Apply `KHR_texture_transform` matching each UV channel (`uv0` / `uv1`).
-                let uv_xform = prim_mat.and_then(|m| material_uv_transform(m, 0)).or_else(|| {
-                    if prim_lm_tc == 0 {
-                        lm_xform
-                    } else {
-                        None
-                    }
-                });
-                let uv1_xform = prim_mat.and_then(|m| material_uv_transform(m, 1)).or_else(|| {
-                    if prim_lm_tc == 1 {
-                        lm_xform
-                    } else {
-                        None
-                    }
-                });
+                let uv_xform = prim_mat
+                    .and_then(|m| material_uv_transform(m, 0))
+                    .or_else(|| if prim_lm_tc == 0 { lm_xform } else { None })
+                    .or_else(|| if prim_el_tc == Some(0) { el_xform } else { None });
+                let uv1_xform = prim_mat
+                    .and_then(|m| material_uv_transform(m, 1))
+                    .or_else(|| if prim_lm_tc == 1 { lm_xform } else { None })
+                    .or_else(|| if prim_el_tc == Some(1) { el_xform } else { None });
                 let xform_key = uv_xform.map(|t| t.map(f32::to_bits));
                 let xform1_key = uv1_xform.map(|t| t.map(f32::to_bits));
                 let key = (

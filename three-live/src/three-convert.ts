@@ -3652,8 +3652,14 @@ function serializeScene(
       ? undefined
       : addTex((m as any).aoMap);
     if (aoTex && os !== 1) aoTex.strength = os;
+    const lmHost = getSharedRegistry().lightmapShadows;
+    const rawLmRec = lmHost?.get(rawMat) ?? lmHost?.get(m);
+    const rawElState = lmHost?.getElectric?.(rawMat) ?? lmHost?.getElectric?.(m);
     const lmSrc = (m as any).lightMap;
-    const lmTex = addTex(lmSrc);
+    const isDirectElectricOnly = Boolean(
+      rawElState?.direct && rawLmRec?.electric?.map && lmSrc === rawLmRec.electric.map && !rawLmRec.base?.map,
+    );
+    const lmTex = isDirectElectricOnly ? undefined : addTex(lmSrc);
     const lmInt = Math.max(0, finUsd((m as any).lightMapIntensity, 1));
     // tslint:disable-next-line:no-any
     const bindLmTc = (info: Record<string, unknown>, tex: any, explicit?: unknown) => {
@@ -3681,6 +3687,22 @@ function serializeScene(
     }
     if (Object.keys(exportedMoods).length) {
       matExtras.xr = {...(matExtras.xr as Record<string, unknown>), lightMapMoods: exportedMoods};
+    }
+    const rawElXr = (m as any).userData?.xr?.lightMapElectric;
+    const elBinding = rawLmRec?.electric?.map
+      ? rawLmRec.electric
+      : rawElXr && typeof rawElXr === 'object' && !Array.isArray(rawElXr) && 'map' in rawElXr && rawElXr.map
+        ? rawElXr
+        : null;
+    const elTex = elBinding ? addTex(elBinding.map) : undefined;
+    if (elTex) {
+      bindLmTc(elTex, elBinding.map, elBinding.texCoord);
+      elTex.intensity = Math.max(0, finUsd(elBinding.intensity, 1));
+      matExtras.xr = {...(matExtras.xr as Record<string, unknown>), lightMapElectric: elTex};
+    } else if (matExtras.xr && typeof matExtras.xr === 'object' && 'lightMapElectric' in (matExtras.xr as Record<string, unknown>)) {
+      const nextXr = {...(matExtras.xr as Record<string, unknown>)};
+      delete nextXr.lightMapElectric;
+      matExtras.xr = nextXr;
     }
     const rawLmRole =
       (m as any).userData?.xr?.lightMapRole ?? (m as any).userData?.xr?.light_map_role;
@@ -4744,6 +4766,9 @@ function serializeScene(
               const t = e && typeof e === 'object' && 'map' in e ? e.map : e;
               if (e?.texCoord === 2 || t?.channel === 2) return true;
             }
+            const elRec = getSharedRegistry().lightmapShadows?.get(mm)?.electric;
+            const elRaw = mm.userData?.xr?.lightMapElectric;
+            if (elRec?.texCoord === 2 || elRec?.map?.channel === 2 || elRaw?.texCoord === 2 || elRaw?.map?.channel === 2) return true;
             return false;
           };
           const hasUv1Attr = Boolean(geo.attributes.uv1);

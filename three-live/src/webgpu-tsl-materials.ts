@@ -27,18 +27,21 @@
 import {
   AddEquation,
   BackSide,
+  BasicLightMapNode,
   BufferAttribute,
   BufferGeometry,
   Color,
   CustomBlending,
   DoubleSide,
   FrontSide,
+  IrradianceNode,
   LessEqualDepth,
   Matrix4,
   Mesh,
   MeshBasicNodeMaterial,
   NoBlending,
   NoToneMapping,
+  NodeMaterial,
   OneFactor,
   OneMinusSrcAlphaFactor,
   OrthographicCamera,
@@ -52,8 +55,10 @@ import {
 } from 'three';
 // @ts-ignore Provided via `three/tsl` alias in `three-live-webgpu` builds.
 import * as TSL from 'three/tsl';
-import type {
-  WebGPUBloomMaterials,
+import {getElectricLightMapState} from './lightmap-shadows';
+import {
+  getSharedRegistry,
+  type WebGPUBloomMaterials,
   WebGPUContactShadowMaterials,
   WebGPUNodeShaderProvider,
   WebGPUOutlineMaterialHandle,
@@ -573,7 +578,78 @@ function rasterizeTexture(
   }
 }
 
+const DUAL_LM_PATCH_KEY = Symbol.for('three-live.webgpuDualLightMapPatched');
+const DUAL_LM_OBS_KEY = Symbol.for('three-live.webgpuDualLightMapObsPatched');
+
+// tslint:disable-next-line:no-any
+function resolveDualLightMapState(mat: any) {
+  const getter = getSharedRegistry().lightmapShadows?.getElectric ?? getElectricLightMapState;
+  return getter(mat);
+}
+
+/**
+ * Wraps `NodeMaterial.prototype.setupLightMap`, `MeshBasicNodeMaterial.prototype.setupLightMap`,
+ * and `NodeMaterial.prototype.setupObserver` once so dual additive `extras.xr.lightMapElectric`
+ * maps sum into WebGPU `IrradianceNode` / `BasicLightMapNode` using live shared uniform nodes,
+ * respect `KHR_texture_transform`, never alias across distinct materials in `nodeBuilderCache`,
+ * and refresh `objectGroup` uniforms even when no built-in `refreshUniforms` property changes.
+ */
+export function installWebGPUDualLightMap(): void {
+  const hasOwn = Object.prototype.hasOwnProperty;
+  // tslint:disable-next-line:no-any
+  const patchProto = (proto: any, isBasic: boolean) => {
+    if (!proto || typeof proto.setupLightMap !== 'function' || hasOwn.call(proto, DUAL_LM_PATCH_KEY)) return;
+    const orig = proto.setupLightMap;
+    // tslint:disable-next-line:no-any
+    proto.setupLightMap = function (builder: any) {
+      const baseNode = orig.call(this, builder);
+      const st = resolveDualLightMapState(builder?.material) ?? resolveDualLightMapState(this);
+      if (!st || st.direct || !st.binding?.map) return baseNode;
+      // Prevent NodeManager's nodeBuilderCache from aliasing distinct dual-lightmap materials
+      // that share the same material type and customProgramCacheKey.
+      if (builder) builder.objectSpecific = true;
+      if (!st.tslInt) st.tslInt = TSL.uniform(st.intensity);
+      else st.tslInt.value = st.intensity;
+      const rawTc = st.binding.texCoord;
+      const tc = typeof rawTc === 'number' && Number.isSafeInteger(rawTc) && rawTc >= 0 ? Math.min(rawTc, 7) : 0;
+      if (!st.tslTex || st.tslTex.value !== st.binding.map || st.tslTexTc !== tc) {
+        // Explicit uvNode defaults updateMatrix to false in Three.js r187; opt in for KHR_texture_transform.
+        st.tslTex = TSL.texture(st.binding.map, TSL.uv(tc)).setUpdateMatrix(true);
+        st.tslTexTc = tc;
+      }
+      const elecNode = st.tslTex.rgb.mul(st.tslInt);
+      if (isBasic) {
+        return baseNode && 'lightMapNode' in baseNode && baseNode.lightMapNode
+          ? new BasicLightMapNode(baseNode.lightMapNode.add(elecNode))
+          : new BasicLightMapNode(elecNode);
+      }
+      return baseNode && 'node' in baseNode && baseNode.node
+        ? new IrradianceNode(baseNode.node.add(elecNode))
+        : new IrradianceNode(elecNode);
+    };
+    proto[DUAL_LM_PATCH_KEY] = true;
+  };
+  const baseProto = NodeMaterial?.prototype;
+  patchProto(baseProto, false);
+  patchProto(MeshBasicNodeMaterial?.prototype, true);
+  if (baseProto && typeof baseProto.setupObserver === 'function' && !hasOwn.call(baseProto, DUAL_LM_OBS_KEY)) {
+    const origObs = baseProto.setupObserver;
+    // tslint:disable-next-line:no-any
+    baseProto.setupObserver = function (builder: any) {
+      const obs = origObs.call(this, builder);
+      const st = resolveDualLightMapState(builder?.material) ?? resolveDualLightMapState(this);
+      if (obs && st && !st.direct && st.binding?.map) {
+        obs.hasNode = true;
+      }
+      return obs;
+    };
+    // tslint:disable-next-line:no-any
+    (baseProto as any)[DUAL_LM_OBS_KEY] = true;
+  }
+}
+
 export function createWebGPUNodeShaderProvider(): WebGPUNodeShaderProvider {
+  installWebGPUDualLightMap();
   return {
     createContactShadowMaterials,
     createOutlineMaterial,

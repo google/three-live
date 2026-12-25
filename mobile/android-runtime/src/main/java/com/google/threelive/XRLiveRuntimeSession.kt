@@ -2425,6 +2425,17 @@ class XRLiveRuntimeSession(gltfJson: String) {
     materialTextureSlots.getOrNull(materialIndex)?.effectiveLightMap(mood, daylight, lampsMode)
 
   /**
+   * Resolves the optional additive `extras.xr.lightMapElectric` entry for [materialIndex]
+   * modulated with [LightMapRole.ELECTRIC] under [daylight].
+   */
+  fun effectiveElectricLightMap(
+    materialIndex: Int,
+    daylight: DaylightState? = null,
+    lampsMode: DaylightLampsMode = DaylightLampsMode.AUTO,
+  ): LightMapMoodEntry? =
+    materialTextureSlots.getOrNull(materialIndex)?.effectiveElectricLightMap(daylight, lampsMode)
+
+  /**
    * Selects up to [maxLocalShadowLights] authored local shadow lights (`point` / `spot`) nearest
    * to `(camX, camY, camZ)` with 1.25x hysteresis. Never counts directional or non-shadow lights.
    */

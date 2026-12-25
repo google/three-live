@@ -125,6 +125,7 @@ const CANONICAL_XR_KEYS: &[&str] = &[
     "label",
     "layer",
     "layers",
+    "lightMapElectric",
     "lightMapIntensityScale",
     "lightMapMoods",
     "lightMapRole",
@@ -2004,6 +2005,107 @@ fn validate_material_xr(
         }
         validate_material_prompt(mobj, mat_label, diags, count);
         validate_material_uv_and_knobs(mobj, mat_label, diags, count);
+    }
+    if let Some(lme) = obj.get("lightMapElectric") {
+        if let Some(eo) = lme.as_object() {
+            match eo.get("index").and_then(Value::as_u64) {
+                Some(idx) if usize::try_from(idx).map_or(true, |u| u >= textures_len) => {
+                    push_capped(
+                        diags,
+                        count,
+                        MAX_SCHEMA_DIAGS,
+                        diag(
+                            "TL202",
+                            "warning",
+                            format!(
+                                "extras.xr.lightMapElectric on material '{}' references texture index {} (only {} textures).",
+                                mat_label, idx, textures_len
+                            ),
+                            Some(mat_label.to_string()),
+                            None::<&str>,
+                        ),
+                    );
+                }
+                None => push_capped(
+                    diags,
+                    count,
+                    MAX_SCHEMA_DIAGS,
+                    diag(
+                        "TL202",
+                        "warning",
+                        format!(
+                            "extras.xr.lightMapElectric on material '{}' is missing a valid texture index.",
+                            mat_label
+                        ),
+                        Some(mat_label.to_string()),
+                        Some("Provide { index: <textureIdx>, texCoord?, intensity? }."),
+                    ),
+                ),
+                _ => {}
+            }
+            for (field, raw_tc) in [
+                ("texCoord", eo.get("texCoord")),
+                (
+                    "extensions.KHR_texture_transform.texCoord",
+                    lme.pointer("/extensions/KHR_texture_transform/texCoord"),
+                ),
+            ] {
+                if let Some(tcv) = raw_tc.filter(|v| !v.is_null()) {
+                    if tcv.as_u64().is_none() {
+                        push_capped(
+                            diags,
+                            count,
+                            MAX_SCHEMA_DIAGS,
+                            diag(
+                                "TL202",
+                                "warning",
+                                format!(
+                                    "extras.xr.lightMapElectric.{} on material '{}' must be a non-negative integer.",
+                                    field, mat_label
+                                ),
+                                Some(mat_label.to_string()),
+                                None::<&str>,
+                            ),
+                        );
+                    }
+                }
+            }
+            if let Some(iv) = eo.get("intensity").filter(|v| !v.is_null()) {
+                if !iv.as_f64().is_some_and(|n| n.is_finite() && n >= 0.0) {
+                    push_capped(
+                        diags,
+                        count,
+                        MAX_SCHEMA_DIAGS,
+                        diag(
+                            "TL202",
+                            "warning",
+                            format!(
+                                "extras.xr.lightMapElectric.intensity on material '{}' must be a finite number >= 0.",
+                                mat_label
+                            ),
+                            Some(mat_label.to_string()),
+                            None::<&str>,
+                        ),
+                    );
+                }
+            }
+        } else {
+            push_capped(
+                diags,
+                count,
+                MAX_SCHEMA_DIAGS,
+                diag(
+                    "TL202",
+                    "warning",
+                    format!(
+                        "extras.xr.lightMapElectric on material '{}' must be an object.",
+                        mat_label
+                    ),
+                    Some(mat_label.to_string()),
+                    Some("Provide { index: <textureIdx>, texCoord?, intensity? }."),
+                ),
+            );
+        }
     }
     if let Some(lmm) = obj.get("lightMapMoods") {
         let Some(lmm_obj) = lmm.as_object() else {

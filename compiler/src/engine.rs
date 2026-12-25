@@ -2233,6 +2233,7 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
                                 lightmap_intensity,
                                 lightmap_role,
                                 lightmap_moods,
+                                lightmap_electric: None,
                                 clearcoat,
                                 clearcoat_roughness,
                                 transmission,

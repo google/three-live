@@ -288,6 +288,17 @@
       return session.effectiveLightMap(
         forMaterial: materialIndex, mood: mood, daylight: state, lampsMode: mode)
     }
+
+    /// Resolves the optional additive `extras.xr.lightMapElectric` binding modulated with `.electric`
+    /// under `daylightController`'s continuous solar state.
+    public func effectiveElectricLightMap(
+      forMaterial materialIndex: Int
+    ) -> XRLightMapBinding? {
+      let state = daylightController.evaluate()
+      let mode = daylightController.activeMood?.daylightLamps ?? daylightController.daylightLamps
+      return session.effectiveElectricLightMap(
+        forMaterial: materialIndex, daylight: state, lampsMode: mode)
+    }
     private var applyingQualityPreset: Bool = false
     /// Active declarative rendering quality preset (parity with `<three-live quality>`).
     public private(set) var qualityPreset: XRQualityPreset = RenderScalePolicy.defaultQualityPreset

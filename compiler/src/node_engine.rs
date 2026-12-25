@@ -1822,6 +1822,7 @@ fn decode_packed_scene_graph(
                         crate::scene::sanitize_lightmap_moods(raw, base_i)
                     })
                     .unwrap_or_default(),
+                lightmap_electric: None,
                 clearcoat: m.get("clearcoat").and_then(Value::as_f64).unwrap_or(0.0) as f32,
                 clearcoat_roughness: m
                     .get("clearcoat_roughness")

@@ -598,11 +598,27 @@ function lightMapRecGetter(three: any): ((m: any) => any) | null {
 }
 
 // tslint:disable-next-line:no-any
+function lightMapElectricSetter(three: any): ((m: any, b: any, i: number) => void) | null {
+  return typeof three?.setElectricLightMapIntensity === 'function'
+    ? three.setElectricLightMapIntensity
+    : (getSharedRegistry().lightmapShadows?.setElectric ?? null);
+}
+
+// tslint:disable-next-line:no-any
+function lightMapElectricGetter(three: any): ((m: any) => any) | null {
+  return typeof three?.getElectricLightMapState === 'function'
+    ? three.getElectricLightMapState
+    : (getSharedRegistry().lightmapShadows?.getElectric ?? null);
+}
+
+// tslint:disable-next-line:no-any
 function applyLightmapModulation(viewer: any, st: LightingViewerState, T?: Record<string, any> | null): void {
   const p = st.lastLmParams;
   if (!p) return;
   const three = T ?? st.lastThree;
   const getRec = lightMapRecGetter(three);
+  const setElec = lightMapElectricSetter(three);
+  const getElec = lightMapElectricGetter(three);
   const ctx = viewer.getLightingBridge();
   const seen = new Set<unknown>();
   for (const mesh of ctx.mo?.() || []) {
@@ -613,57 +629,98 @@ function applyLightmapModulation(viewer: any, st: LightingViewerState, T?: Recor
       seen.add(mat);
       const rec = getRec ? getRec(mat) : undefined;
       if (!rec && !mat.lightMap) continue;
-      const role =
-        rec?.role ??
-        parseLightMapRole(mat.userData?.xr?.lightMapRole ?? mat.userData?.xr?.light_map_role);
-      let baseInt: number;
-      if (rec) {
-        let binding = resolveRecBinding(rec, p.moodName, three);
-        if (binding && mat.lightMap && binding.map && binding.map !== mat.lightMap) {
-          if (rec.base?.map === mat.lightMap) {
-            binding = rec.base;
-          } else if (rec.moods) {
-            // tslint:disable-next-line:no-any
-            const match = Object.values(rec.moods).find((b: any) => b?.map === mat.lightMap);
-            if (match) binding = match;
+      const elBinding = rec?.electric?.map ? rec.electric : null;
+      const elDirect = Boolean(
+        elBinding &&
+          !rec.base?.map &&
+          (!mat.lightMap || (mat.lightMap === elBinding.map && getElec?.(mat)?.direct)),
+      );
+      if (rec) st.lmTouched.add(mat);
+      if (!elDirect) {
+        const role =
+          rec?.role ??
+          parseLightMapRole(mat.userData?.xr?.lightMapRole ?? mat.userData?.xr?.light_map_role);
+        let baseInt: number;
+        if (rec) {
+          let binding = resolveRecBinding(rec, p.moodName, three);
+          if (binding && mat.lightMap && binding.map && binding.map !== mat.lightMap) {
+            if (rec.base?.map === mat.lightMap) {
+              binding = rec.base;
+            } else if (rec.moods) {
+              // tslint:disable-next-line:no-any
+              const match = Object.values(rec.moods).find((b: any) => b?.map === mat.lightMap);
+              if (match) binding = match;
+            }
+          }
+          baseInt =
+            typeof binding?.intensity === 'number' && Number.isFinite(binding.intensity)
+              ? binding.intensity
+              : 1;
+        } else {
+          const snap = st.lmBaselines.get(mat);
+          if (snap !== undefined) {
+            baseInt = snap;
+          } else {
+            baseInt =
+              typeof mat.lightMapIntensity === 'number' && Number.isFinite(mat.lightMapIntensity)
+                ? Math.max(0, mat.lightMapIntensity)
+                : 1;
+            st.lmBaselines.set(mat, baseInt);
           }
         }
-        baseInt =
-          typeof binding?.intensity === 'number' && Number.isFinite(binding.intensity)
-            ? binding.intensity
-            : 1;
-        st.lmTouched.add(mat);
-      } else {
-        const snap = st.lmBaselines.get(mat);
-        if (snap !== undefined) {
-          baseInt = snap;
-        } else {
-          baseInt =
-            typeof mat.lightMapIntensity === 'number' && Number.isFinite(mat.lightMapIntensity)
-              ? Math.max(0, mat.lightMapIntensity)
-              : 1;
-          st.lmBaselines.set(mat, baseInt);
-        }
+        mat.lightMapIntensity = computeEffectiveLightmapIntensity(
+          baseInt,
+          role,
+          p.skyAmbientFactor,
+          p.autoLampFactor,
+          p.lampsMode,
+          p.moodScale,
+        );
       }
-      mat.lightMapIntensity = computeEffectiveLightmapIntensity(
-        baseInt,
-        role,
-        p.skyAmbientFactor,
-        p.autoLampFactor,
-        p.lampsMode,
-        p.moodScale,
-      );
+      if (elBinding && setElec) {
+        const elBase =
+          typeof elBinding.intensity === 'number' && Number.isFinite(elBinding.intensity)
+            ? elBinding.intensity
+            : 1;
+        setElec(
+          mat,
+          elBinding,
+          computeEffectiveLightmapIntensity(
+            elBase,
+            'electric',
+            p.skyAmbientFactor,
+            p.autoLampFactor,
+            p.lampsMode,
+            p.moodScale,
+          ),
+        );
+      }
     }
   }
 }
 
 // tslint:disable-next-line:no-any
 function restoreLightmapBaselines(st: LightingViewerState, T?: Record<string, any> | null): void {
-  const getRec = lightMapRecGetter(T ?? st.lastThree);
+  const three = T ?? st.lastThree;
+  const getRec = lightMapRecGetter(three);
+  const setElec = lightMapElectricSetter(three);
+  const getElec = lightMapElectricGetter(three);
   for (const mat of st.lmTouched) {
     const rec = getRec ? getRec(mat) : undefined;
-    if (rec?.base && typeof rec.base.intensity === 'number') {
-      mat.lightMapIntensity = rec.base.intensity;
+    const elDirect = Boolean(getElec?.(mat)?.direct);
+    if (rec && !elDirect) {
+      let active = rec.base?.map && mat.lightMap === rec.base.map ? rec.base : null;
+      if (!active && mat.lightMap && rec.moods) {
+        // tslint:disable-next-line:no-any
+        active = Object.values(rec.moods).find((b: any) => b?.map === mat.lightMap) ?? null;
+      }
+      if (!active && rec.base?.map) active = rec.base;
+      if (active && typeof active.intensity === 'number') {
+        mat.lightMapIntensity = active.intensity;
+      }
+    }
+    if (rec?.electric?.map && setElec) {
+      setElec(mat, rec.electric, rec.electric.intensity);
     }
   }
   st.lmTouched.clear();

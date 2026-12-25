@@ -2699,6 +2699,16 @@ pub fn apply_daylight_to_scene(
                 );
             }
         }
+        if let Some(ref mut el) = mat.lightmap_electric {
+            el.intensity = compute_effective_lightmap_intensity(
+                el.intensity,
+                LightMapRole::Electric,
+                state.sky_ambient_factor,
+                state.auto_lamp_factor,
+                effective_mode,
+                Some(state.lightmap_intensity_scale),
+            );
+        }
     }
 
     // Self-tagged emissive meshes (`emissiveRole` / `lighting` directly on mesh node)
@@ -3563,6 +3573,50 @@ mod tests {
             ) - 0.6)
                 .abs()
                 < 1e-5
+        );
+
+        // Dual additive lightmap_electric is modulated independently with LightMapRole::Electric.
+        let mut scene = crate::scene::SceneGraph::default();
+        scene.materials.push(crate::scene::Material3D {
+            name: "DualWall".into(),
+            lightmap_texture: Some("data:image/png;base64,iVBOR".into()),
+            lightmap_intensity: 1.0,
+            lightmap_role: LightMapRole::SkyAmbient,
+            lightmap_electric: Some(crate::scene::LightMapMood3D {
+                texture: "data:image/png;base64,iVBOR".into(),
+                tex_coord: 1,
+                intensity: 1.5,
+            }),
+            ..Default::default()
+        });
+        scene.materials.push(crate::scene::Material3D {
+            name: "ElecOnly".into(),
+            lightmap_electric: Some(crate::scene::LightMapMood3D {
+                texture: "data:image/png;base64,iVBOR".into(),
+                tex_coord: 1,
+                intensity: 2.0,
+            }),
+            ..Default::default()
+        });
+        let (at_noon, _) =
+            apply_daylight_to_scene(&scene, "noon", 145.0, DaylightLampsMode::Auto).unwrap();
+        let (at_night, _) =
+            apply_daylight_to_scene(&scene, "night", 145.0, DaylightLampsMode::Auto).unwrap();
+        let (at_night_off, _) =
+            apply_daylight_to_scene(&scene, "night", 145.0, DaylightLampsMode::Off).unwrap();
+        assert!(at_noon.materials[0].lightmap_intensity > 0.7);
+        assert!(at_noon.materials[0].lightmap_electric.as_ref().unwrap().intensity < 0.05);
+        assert!(at_night.materials[0].lightmap_intensity < 0.15);
+        assert!(
+            (at_night.materials[0].lightmap_electric.as_ref().unwrap().intensity - 1.5).abs()
+                < 0.05
+        );
+        assert!(
+            (at_night.materials[1].lightmap_electric.as_ref().unwrap().intensity - 2.0).abs()
+                < 0.05
+        );
+        assert!(
+            (at_night_off.materials[0].lightmap_electric.as_ref().unwrap().intensity).abs() < 1e-5
         );
     }
 

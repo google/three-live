@@ -1265,9 +1265,20 @@ object AssetResolver {
       }
       return true
     }
+    fun checkSingle(raw: Any?): Boolean {
+      val entry = MiniJson.asMap(raw) ?: return true
+      if (entry.containsKey("index")) {
+        val idx = intVal(entry["index"]) ?: return false
+        if (idx >= nTex) return false
+      }
+      return true
+    }
     if (!checkMoodMap(map["lightMapMoods"])) return false
+    if (!checkSingle(map["lightMapElectric"])) return false
     for (ns in listOf("xr", "threeLive")) {
-      if (!checkMoodMap(MiniJson.asMap(map[ns])?.get("lightMapMoods"))) return false
+      val sub = MiniJson.asMap(map[ns])
+      if (!checkMoodMap(sub?.get("lightMapMoods"))) return false
+      if (!checkSingle(sub?.get("lightMapElectric"))) return false
     }
     return true
   }
@@ -1724,8 +1735,11 @@ object AssetResolver {
       }
     }
     shiftMoodMap(map["lightMapMoods"])
+    asMutableMap(map["lightMapElectric"])?.let { shiftIntField(it, "index", texBase) }
     for (ns in listOf("xr", "threeLive")) {
-      shiftMoodMap(asMutableMap(map[ns])?.get("lightMapMoods"))
+      val sub = asMutableMap(map[ns])
+      shiftMoodMap(sub?.get("lightMapMoods"))
+      asMutableMap(sub?.get("lightMapElectric"))?.let { shiftIntField(it, "index", texBase) }
     }
   }
 

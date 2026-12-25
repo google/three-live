@@ -104,9 +104,262 @@ export interface LightMapMoodRecord {
   readonly base: LightMapMoodBinding;
   readonly moods: Record<string, LightMapMoodBinding>;
   readonly role?: LightMapRole;
+  /** Optional additive electric lightmap (`extras.xr.lightMapElectric`), modulated independently. */
+  readonly electric?: LightMapMoodBinding;
+}
+
+/** Live runtime handle for a material's additive `extras.xr.lightMapElectric` channel. */
+export interface ElectricLightMapState {
+  binding: LightMapMoodBinding | null;
+  intensity: number;
+  /** True when bound directly to `mat.lightMap` because no primary lightmap is currently active. */
+  direct: boolean;
+  /** Shared WebGL2 uniform holders (mutated in place for zero-recompile solar scrubbing). */
+  // tslint:disable-next-line:no-any
+  readonly uMap: {value: any};
+  readonly uInt: {value: number};
+  // tslint:disable-next-line:no-any
+  readonly uMat: {value: any};
+  /** Lazily populated WebGPU TSL node references (mutated in place). */
+  // tslint:disable-next-line:no-any
+  tslTex?: any;
+  tslTexTc?: number;
+  // tslint:disable-next-line:no-any
+  tslInt?: any;
+  lastSep?: boolean;
+  patched: boolean;
 }
 
 const lmMoodRecords = /*#__PURE__*/ new WeakMap<object, LightMapMoodRecord>();
+const lmElectricStates = /*#__PURE__*/ new WeakMap<object, ElectricLightMapState>();
+// Mirrors `lmElectricStates` keyed by `mat.userData` so WebGPU's `NodeLibrary.fromMaterial`
+// (which shallow-copies `userData` by reference onto the converted `NodeMaterial`) finds the
+// same live state without placing textures inside `userData` (keeping `material.clone()` safe).
+const lmElectricByUserData = /*#__PURE__*/ new WeakMap<object, ElectricLightMapState>();
+
+/** Returns the live `ElectricLightMapState` bound to `mat` (or its converted `NodeMaterial`). */
+// tslint:disable-next-line:no-any
+export function getElectricLightMapState(mat: any): ElectricLightMapState | undefined {
+  if (!mat || typeof mat !== 'object') return undefined;
+  const direct = lmElectricStates.get(mat);
+  if (direct) return direct;
+  if (mat.isNodeMaterial && mat.userData && typeof mat.userData === 'object') {
+    return lmElectricByUserData.get(mat.userData);
+  }
+  return undefined;
+}
+
+// tslint:disable-next-line:no-any
+function mat3ElementsEqual(a: any, b: any): boolean {
+  const ea = a?.elements;
+  const eb = b?.elements;
+  if (!ea || !eb || ea.length < 9 || eb.length < 9) return !ea && !eb;
+  for (let i = 0; i < 9; i++) {
+    if (Math.abs(ea[i] - eb[i]) > 1e-6) return false;
+  }
+  return true;
+}
+
+// tslint:disable-next-line:no-any
+function syncTexMatrix(tex: any): any {
+  if (tex?.matrixAutoUpdate && typeof tex.updateMatrix === 'function') {
+    tex.updateMatrix();
+  }
+  return tex?.matrix ?? null;
+}
+
+function clampElectricTc(tc: unknown): number {
+  return typeof tc === 'number' && Number.isSafeInteger(tc) && tc >= 0 ? Math.min(tc, 7) : 0;
+}
+
+// tslint:disable-next-line:no-any
+function needsSeparateElectricUv(mat: any, binding: LightMapMoodBinding | null): boolean {
+  if (!binding?.map) return false;
+  const primary = mat?.lightMap;
+  const primaryCh = typeof primary?.channel === 'number' ? primary.channel : 0;
+  if (clampElectricTc(binding.texCoord) !== primaryCh) return true;
+  const em = syncTexMatrix(binding.map);
+  if (!em?.elements) return false;
+  const pm = syncTexMatrix(primary);
+  if (!pm?.elements) {
+    const e = em.elements;
+    return (
+      Math.abs(e[0] - 1) > 1e-6 ||
+      Math.abs(e[4] - 1) > 1e-6 ||
+      Math.abs(e[8] - 1) > 1e-6 ||
+      Math.abs(e[1]) > 1e-6 ||
+      Math.abs(e[2]) > 1e-6 ||
+      Math.abs(e[3]) > 1e-6 ||
+      Math.abs(e[5]) > 1e-6 ||
+      Math.abs(e[6]) > 1e-6 ||
+      Math.abs(e[7]) > 1e-6
+    );
+  }
+  return !mat3ElementsEqual(em, pm);
+}
+
+// tslint:disable-next-line:no-any
+function ensureElectricShaderPatch(mat: any, state: ElectricLightMapState): void {
+  if (state.patched || !mat || typeof mat !== 'object') return;
+  state.patched = true;
+  const origObc = typeof mat.onBeforeCompile === 'function' ? mat.onBeforeCompile : null;
+  const origKey = typeof mat.customProgramCacheKey === 'function' ? mat.customProgramCacheKey : null;
+  mat.customProgramCacheKey = function () {
+    const base =
+      this && this.isNodeMaterial && !mat.isNodeMaterial
+        ? String(Object.getPrototypeOf(this)?.customProgramCacheKey?.call(this) ?? '')
+        : origKey
+          ? String(origKey.call(this) ?? '')
+          : '';
+    if (state.direct || !state.binding?.map) return base;
+    const sep = needsSeparateElectricUv(this, state.binding);
+    const ch = clampElectricTc(state.binding.texCoord);
+    return `${base}|tlElecLm:${sep ? ch : 's'}`;
+  };
+  // tslint:disable-next-line:no-any
+  mat.onBeforeCompile = function (shader: any, renderer: any) {
+    if (origObc) origObc.call(this, shader, renderer);
+    if (state.direct || !state.binding?.map) return;
+    const sep = needsSeparateElectricUv(this, state.binding);
+    state.lastSep = sep;
+    const tc = clampElectricTc(state.binding.texCoord);
+    shader.uniforms.tlElecLm = state.uMap;
+    shader.uniforms.tlElecLmInt = state.uInt;
+    let uvExpr = 'vLightMapUv';
+    if (sep && typeof shader.vertexShader === 'string') {
+      const em = syncTexMatrix(state.binding.map);
+      if (em) state.uMat.value = em;
+      shader.uniforms.tlElecLmMat = state.uMat;
+      const attrName = tc === 0 ? 'uv' : `uv${tc}`;
+      const attrDecl =
+        tc === 0
+          ? ''
+          : tc <= 3
+            ? `#ifndef USE_UV${tc}\nattribute vec2 ${attrName};\n#endif\n`
+            : `attribute vec2 ${attrName};\n`;
+      const matDecl = state.uMat.value ? 'uniform mat3 tlElecLmMat;\n' : '';
+      const uvCalc = state.uMat.value
+        ? `( tlElecLmMat * vec3( ${attrName}, 1.0 ) ).xy`
+        : attrName;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>\n${attrDecl}${matDecl}varying vec2 vTlElecLmUv;`,
+        )
+        .replace(
+          '#include <uv_vertex>',
+          `#include <uv_vertex>\nvTlElecLmUv = ${uvCalc};`,
+        );
+      uvExpr = 'vTlElecLmUv';
+    }
+    if (typeof shader.fragmentShader === 'string') {
+      const varyDecl = sep ? 'varying vec2 vTlElecLmUv;\n' : '';
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <lightmap_pars_fragment>',
+        `#include <lightmap_pars_fragment>\n#ifdef USE_LIGHTMAP\n${varyDecl}uniform sampler2D tlElecLm;\nuniform float tlElecLmInt;\n#endif`,
+      );
+      if (shader.fragmentShader.includes('#include <lights_fragment_maps>')) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <lights_fragment_maps>',
+          `#include <lights_fragment_maps>\n#if defined( RE_IndirectDiffuse ) && defined( USE_LIGHTMAP )\nirradiance += texture2D( tlElecLm, ${uvExpr} ).rgb * tlElecLmInt;\n#endif`,
+        );
+      } else {
+        const basicLine =
+          'reflectedLight.indirectDiffuse += lightMapTexel.rgb * lightMapIntensity * RECIPROCAL_PI;';
+        if (shader.fragmentShader.includes(basicLine)) {
+          shader.fragmentShader = shader.fragmentShader.replace(
+            basicLine,
+            `reflectedLight.indirectDiffuse += ( lightMapTexel.rgb * lightMapIntensity + texture2D( tlElecLm, ${uvExpr} ).rgb * tlElecLmInt ) * RECIPROCAL_PI;`,
+          );
+        }
+      }
+    }
+  };
+  mat.needsUpdate = true;
+}
+
+/**
+ * Sets or updates the additive `extras.xr.lightMapElectric` binding and linear intensity on `mat`.
+ * When `mat` has no primary `lightMap`, binds `binding.map` directly to `mat.lightMap` (zero shader
+ * patch). Otherwise attaches an additive WebGL2 `onBeforeCompile` hook (and exposes live uniform
+ * state via `getElectricLightMapState` for WebGPU `NodeMaterial.prototype.setupLightMap`).
+ */
+export function setElectricLightMapIntensity(
+  // tslint:disable-next-line:no-any
+  mat: any,
+  binding: LightMapMoodBinding | null,
+  intensity: number,
+): void {
+  if (!mat || typeof mat !== 'object') return;
+  const safeInt = typeof intensity === 'number' && Number.isFinite(intensity) ? Math.max(0, intensity) : 0;
+  let state = lmElectricStates.get(mat);
+  if (!state) {
+    if (!binding?.map) return;
+    state = {
+      binding,
+      intensity: safeInt,
+      direct: false,
+      uMap: {value: binding.map},
+      uInt: {value: safeInt},
+      uMat: {value: syncTexMatrix(binding.map)},
+      patched: false,
+    };
+    lmElectricStates.set(mat, state);
+    if (mat.userData && typeof mat.userData === 'object') {
+      lmElectricByUserData.set(mat.userData, state);
+    }
+  } else if (mat.userData && typeof mat.userData === 'object') {
+    lmElectricByUserData.set(mat.userData, state);
+  }
+  const prevDirect = state.direct;
+  const prevTc = state.binding?.texCoord;
+  const prevMap = state.binding?.map ?? null;
+  state.binding = binding;
+  state.intensity = safeInt;
+  if (!binding?.map) {
+    state.uMap.value = null;
+    state.uInt.value = 0;
+    if (state.tslInt) state.tslInt.value = 0;
+    state.tslTex = undefined;
+    state.tslTexTc = undefined;
+    state.lastSep = undefined;
+    if (state.direct && mat.lightMap === prevMap) {
+      mat.lightMap = null;
+      mat.needsUpdate = true;
+    } else if (state.patched) {
+      mat.needsUpdate = true;
+    }
+    state.direct = false;
+    return;
+  }
+  const em = syncTexMatrix(binding.map);
+  if (em) state.uMat.value = em;
+  const useDirect = 'lightMap' in mat && (!mat.lightMap || state.direct);
+  if (useDirect) {
+    const mapChg = mat.lightMap !== binding.map;
+    state.direct = true;
+    state.uMap.value = binding.map;
+    state.uInt.value = 0;
+    if (state.tslInt) state.tslInt.value = 0;
+    mat.lightMap = binding.map;
+    mat.lightMapIntensity = safeInt;
+    if (mapChg || !prevDirect) mat.needsUpdate = true;
+    return;
+  }
+  state.direct = false;
+  state.uMap.value = binding.map;
+  state.uInt.value = safeInt;
+  if (state.tslTex && state.tslTex.value !== binding.map) state.tslTex.value = binding.map;
+  if (state.tslInt) state.tslInt.value = safeInt;
+  const prevSep = state.lastSep;
+  const nextSep = needsSeparateElectricUv(mat, binding);
+  state.lastSep = nextSep;
+  const wasPatched = state.patched;
+  ensureElectricShaderPatch(mat, state);
+  if (wasPatched && (prevDirect || clampElectricTc(prevTc) !== clampElectricTc(binding.texCoord) || (prevSep !== undefined && prevSep !== nextSep))) {
+    mat.needsUpdate = true;
+  }
+}
 
 interface ParserLmCache {
   getSync(mi: number): LightMapMoodRecord | null | undefined;
@@ -120,9 +373,9 @@ export function getLightMapMoodRecord(mat: unknown): LightMapMoodRecord | undefi
   return mat && typeof mat === 'object' ? lmMoodRecords.get(mat) : undefined;
 }
 
-/** Binds a live `LightMapMoodRecord` to `mat` (and exposes `userData.lightMapMoods` non-enumerably). */
+/** Binds a live `LightMapMoodRecord` to `mat` (and exposes `userData.lightMapMoods` non-enumerably). Pass `srcMat` when cloning/promoting a material so `rec.electric` is re-bound without double-applying. */
 // tslint:disable-next-line:no-any
-export function setLightMapMoodRecord(mat: any, rec: LightMapMoodRecord): void {
+export function setLightMapMoodRecord(mat: any, rec: LightMapMoodRecord, srcMat?: any): void {
   if (!mat || typeof mat !== 'object') return;
   lmMoodRecords.set(mat, rec);
   if (Object.keys(rec.moods).length > 0) {
@@ -134,9 +387,16 @@ export function setLightMapMoodRecord(mat: any, rec: LightMapMoodRecord): void {
       writable: true,
     });
   }
+  if (srcMat && rec.electric?.map) {
+    const prevEl = getElectricLightMapState(srcMat);
+    if (prevEl?.direct || (!rec.base.map && mat.lightMap === rec.electric.map)) {
+      mat.lightMap = null;
+    }
+    setElectricLightMapIntensity(mat, rec.electric, prevEl ? prevEl.intensity : rec.electric.intensity);
+  }
 }
 
-/** Invokes `fn` for every live texture (`isTexture`) in `mat`'s base and mood lightmaps. */
+/** Invokes `fn` for every live texture (`isTexture`) in `mat`'s base, mood, and electric lightmaps. */
 // tslint:disable-next-line:no-any
 export function eachLightMapTexture(mat: unknown, fn: (tex: any) => void): void {
   const rec = getLightMapMoodRecord(mat);
@@ -146,6 +406,7 @@ export function eachLightMapTexture(mat: unknown, fn: (tex: any) => void): void 
     const t = rec.moods[k]?.map;
     if (t?.isTexture) fn(t);
   }
+  if (rec.electric?.map?.isTexture) fn(rec.electric.map);
 }
 
 /** Extracts a mood name from a plain string, JSON-object mood string, or `{name}` input. */
@@ -206,11 +467,26 @@ export function applyLightMapMoodToMaterial(mat: any, mood: string | null | unde
   const rec = getLightMapMoodRecord(mat);
   if (!rec) return false;
   const target = resolveActiveLightMapBinding(rec, mood);
+  const elState = getElectricLightMapState(mat);
+  if (!target.map && rec.electric?.map) {
+    const desiredInt = elState ? elState.intensity : rec.electric.intensity;
+    const prevDirect = Boolean(elState?.direct);
+    const prevMap = mat.lightMap;
+    const prevInt = mat.lightMapIntensity;
+    if (mat.lightMap && !prevDirect) mat.lightMap = null;
+    setElectricLightMapIntensity(mat, rec.electric, desiredInt);
+    return mat.lightMap !== prevMap || mat.lightMapIntensity !== prevInt || !prevDirect;
+  }
+  const wasDirect = Boolean(elState?.direct);
   const mapChg = mat.lightMap !== target.map;
-  if (!mapChg && mat.lightMapIntensity === target.intensity) return false;
+  if (!mapChg && mat.lightMapIntensity === target.intensity && !wasDirect) return false;
+  if (elState) elState.direct = false;
   mat.lightMap = target.map;
   mat.lightMapIntensity = target.intensity;
-  if (mapChg) mat.needsUpdate = true;
+  if (mapChg || wasDirect) mat.needsUpdate = true;
+  if (rec.electric?.map && (wasDirect || mapChg)) {
+    setElectricLightMapIntensity(mat, rec.electric, elState ? elState.intensity : rec.electric.intensity);
+  }
   return true;
 }
 
@@ -229,6 +505,9 @@ function bindRecordToMaterial(m: any, rec: LightMapMoodRecord): void {
     m.lightMap = rec.base.map;
     m.lightMapIntensity = rec.base.intensity;
     m.needsUpdate = true;
+  }
+  if (rec.electric?.map) {
+    setElectricLightMapIntensity(m, rec.electric, rec.electric.intensity);
   }
 }
 
@@ -322,7 +601,19 @@ export function createMozLightmapGltfPlugin(THREE: {SRGBColorSpace?: string}) {
       const lm = md.extensions?.MOZ_lightmap;
       const hasLm = isValidTexIdx(lm?.index);
       const entries = lightmapMoodEntries(md.extras?.xr?.lightMapMoods).filter(([, v]) => isValidTexIdx(v?.index));
-      if (!hasLm && !entries.length) {
+      const xr = md.extras?.xr;
+      const elDef =
+        xr && typeof xr === 'object' && Object.prototype.hasOwnProperty.call(xr, 'lightMapElectric')
+          ? xr.lightMapElectric
+          : undefined;
+      const hasEl = Boolean(
+        elDef &&
+          typeof elDef === 'object' &&
+          !Array.isArray(elDef) &&
+          Object.prototype.hasOwnProperty.call(elDef, 'index') &&
+          isValidTexIdx(elDef.index),
+      );
+      if (!hasLm && !entries.length && !hasEl) {
         resolved.set(mi, null);
         return null;
       }
@@ -331,6 +622,7 @@ export function createMozLightmapGltfPlugin(THREE: {SRGBColorSpace?: string}) {
       const baseInt = hasLm ? resolveLightmapIntensity(lm) : 1;
       // tslint:disable-next-line:no-any
       let baseMap: any = null;
+      let electric: LightMapMoodBinding | undefined;
       const moods: Record<string, LightMapMoodBinding> = Object.create(null);
       const jobs: Array<Promise<void>> = [];
       if (hasLm) {
@@ -341,16 +633,22 @@ export function createMozLightmapGltfPlugin(THREE: {SRGBColorSpace?: string}) {
         const intensity = resolveLightmapIntensity(v, baseInt);
         jobs.push(loadTex(v, tc).then((t) => { if (t) moods[k] = {map: t, intensity, texCoord: tc}; }));
       }
+      if (hasEl) {
+        const elTc = resolveLightmapTexCoord(elDef, hasUv1);
+        const elInt = resolveLightmapIntensity(elDef, 1);
+        jobs.push(loadTex(elDef, elTc).then((t) => { if (t) electric = {map: t, intensity: elInt, texCoord: elTc}; }));
+      }
       const lmRole = parseLightMapRole(
         md.extras?.xr?.lightMapRole ?? md.extras?.xr?.light_map_role,
       );
       const p = Promise.all(jobs).then(() => {
         const rec: LightMapMoodRecord | null =
-          baseMap || Object.keys(moods).length > 0
+          baseMap || Object.keys(moods).length > 0 || electric
             ? {
                 base: {map: baseMap, intensity: baseInt, texCoord: baseTc},
                 moods,
                 ...(lmRole !== 'combined' ? {role: lmRole} : {}),
+                ...(electric ? {electric} : {}),
               }
             : null;
         resolved.set(mi, rec);
@@ -404,6 +702,10 @@ export const lightmapShadowHost = {
   mood: parseMoodName,
   /** Deterministic nearest-N local shadow light selection. */
   select: selectNearestShadowLights,
+  /** Updates the additive `extras.xr.lightMapElectric` binding and intensity on a material. */
+  setElectric: setElectricLightMapIntensity,
+  /** Returns the live `ElectricLightMapState` bound to a material (or converted `NodeMaterial`). */
+  getElectric: getElectricLightMapState,
 };
 
 /**
