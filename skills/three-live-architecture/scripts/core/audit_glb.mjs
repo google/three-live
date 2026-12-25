@@ -366,7 +366,7 @@ function extractScene(sceneData, manifest) {
 
   // Classify triangles: store compact flat structures for fast slicing/probing
   // archTris: opaque structural triangles excluding door leaves/frames & non-structural layers
-  const archTris = [];      // { ax,ay,az, bx,by,bz, cx,cy,cz, nx,ny,nz, minY,maxY, minX,maxX, minZ,maxZ, isWall, isHorizUp, isHorizDown, isStair, isMillwork, isCove, nodeIdx, name, layer, matName }
+  const archTris = [];      // { ax,ay,az, bx,by,bz, cx,cy,cz, nx,ny,nz, minY,maxY, minX,maxX, minZ,maxZ, isWall, isHorizUp, isHorizDown, isStair, isMillwork, isCove, nodeIdx, name, layer, matIdx, matName, doubleSided }
   const glassTris = [];     // translucent glazing in structural layers
   const furnTris = [];      // furniture-layer triangles for Check 10 (FURNITURE_PLAN) + furniture plan overlay SVGs
   const siteTris = [];      // site/grading/landscape triangles for Checks 12-13 (SITE_GRADING, SITE_LANDSCAPE) + site_plan.svg
@@ -564,7 +564,9 @@ function extractScene(sceneData, manifest) {
         let nx = uy*vz - uz*vy, ny = uz*vx - ux*vz, nz = ux*vy - uy*vx;
         const nLen = Math.hypot(nx, ny, nz);
         if (nLen < 1e-9) continue;
-        nx /= nLen; ny /= nLen; nz /= nLen;
+        const wmDet = wm[0]*(wm[5]*wm[10] - wm[6]*wm[9]) - wm[4]*(wm[1]*wm[10] - wm[2]*wm[9]) + wm[8]*(wm[1]*wm[6] - wm[2]*wm[5]);
+        const nSign = wmDet < 0 ? -1 : 1;
+        nx = (nx / nLen) * nSign; ny = (ny / nLen) * nSign; nz = (nz / nLen) * nSign;
         const rec = {
           ax, ay, az, bx, by, bz, cx, cy, cz, nx, ny, nz,
           minX: Math.min(ax, bx, cx), maxX: Math.max(ax, bx, cx),
@@ -584,7 +586,9 @@ function extractScene(sceneData, manifest) {
           nodeIdx: ni,
           name: nm,
           layer: lay,
+          matIdx: prim.material ?? -1,
           matName: mi.name,
+          doubleSided: Boolean(prim.material != null && mats[prim.material]?.doubleSided),
         };
         if (wantArch) { archTris.push(rec); meshStats.archTris++; }
         else if (wantGlass) glassTris.push(rec);
@@ -926,25 +930,80 @@ function buildSpatialTriGridXZ(tris, bounds, cellM = 0.8) {
   return { at };
 }
 
-function isPointInsideHostWall(px, pz, wallNormX, wallNormZ, segGrid, halfSearch = 0.14) {
+function isPointInsideHostWall(
+  px, pz, wallNormX, wallNormZ, segGrid, halfSearch = 0.14, faceTargetD = null, faceTol = null,
+) {
   // Check that solid wall face segments straddle (px, pz) on BOTH +normal and -normal sides
-  // (each within 1.5cm..14cm) and oriented roughly parallel to the wall!
+  // (each within 1.2cm..halfSearch). Also tracks outward-facing surfaces closest to `faceTargetD`
+  // (or farthest within `halfSearch` when omitted) so multi-wythe exterior walls report accurate
+  // outer thickness and face materials without being fooled by internal seams or nearby panels.
   const nearby = segGrid.queryBox(px - halfSearch, px + halfSearch, pz - halfSearch, pz + halfSearch);
   let hasPos = false, hasNeg = false;
   let posD = Infinity, negD = Infinity;
+  let hasPosFace = false, hasNegFace = false;
+  let posFaceD = -1, negFaceD = -1;
+  let posFaceErr = Infinity, negFaceErr = Infinity;
+  let posMatIdx = -1, negMatIdx = -1;
+  let posMatName = '', negMatName = '';
+  const pickBetter = (d, mIdx, prevHas, prevD, prevErr, prevMat) => {
+    if (faceTargetD != null) {
+      const err = Math.abs(d - faceTargetD);
+      if (faceTol != null && err > faceTol) return false;
+      if (!prevHas || err < prevErr - 1e-6) return true;
+      if (Math.abs(err - prevErr) <= 1e-6) return d > prevD + 1e-6 || (Math.abs(d - prevD) <= 1e-6 && mIdx < prevMat);
+      return false;
+    }
+    if (!prevHas || d > prevD + 1e-6) return true;
+    return Math.abs(d - prevD) <= 1e-6 && mIdx < prevMat;
+  };
   for (const s of nearby) {
+    const dot = s.nx * wallNormX + s.nz * wallNormZ;
+    const ds = Boolean(s.tri?.doubleSided);
+    const mIdx = s.tri?.matIdx ?? -1;
     const t1 = segIntersect2D(px, pz, px + wallNormX * halfSearch, pz + wallNormZ * halfSearch, s.x0, s.z0, s.x1, s.z1);
-    if (t1 != null && t1 * halfSearch >= 0.012) {
-      hasPos = true;
-      posD = Math.min(posD, t1 * halfSearch);
+    if (t1 != null) {
+      const d1 = t1 * halfSearch;
+      if (d1 >= 0.012) {
+        hasPos = true;
+        posD = Math.min(posD, d1);
+        const alignedPos = ds ? Math.abs(dot) >= 0.5 : dot >= 0.5;
+        if (alignedPos && pickBetter(d1, mIdx, hasPosFace, posFaceD, posFaceErr, posMatIdx)) {
+          hasPosFace = true;
+          posFaceD = d1;
+          posFaceErr = faceTargetD != null ? Math.abs(d1 - faceTargetD) : 0;
+          posMatIdx = mIdx;
+          posMatName = s.tri?.matName || '';
+        }
+      }
     }
     const t2 = segIntersect2D(px, pz, px - wallNormX * halfSearch, pz - wallNormZ * halfSearch, s.x0, s.z0, s.x1, s.z1);
-    if (t2 != null && t2 * halfSearch >= 0.012) {
-      hasNeg = true;
-      negD = Math.min(negD, t2 * halfSearch);
+    if (t2 != null) {
+      const d2 = t2 * halfSearch;
+      if (d2 >= 0.012) {
+        hasNeg = true;
+        negD = Math.min(negD, d2);
+        const alignedNeg = ds ? Math.abs(dot) >= 0.5 : dot <= -0.5;
+        if (alignedNeg && pickBetter(d2, mIdx, hasNegFace, negFaceD, negFaceErr, negMatIdx)) {
+          hasNegFace = true;
+          negFaceD = d2;
+          negFaceErr = faceTargetD != null ? Math.abs(d2 - faceTargetD) : 0;
+          negMatIdx = mIdx;
+          negMatName = s.tri?.matName || '';
+        }
+      }
     }
   }
-  return { enclosed: hasPos && hasNeg, thickness: (hasPos && hasNeg) ? (posD + negD) : 0 };
+  return {
+    enclosed: hasPos && hasNeg,
+    thickness: (hasPos && hasNeg) ? (posD + negD) : 0,
+    outerThickness: (hasPosFace && hasNegFace) ? (posFaceD + negFaceD) : 0,
+    hasPosFace,
+    hasNegFace,
+    posMatIdx,
+    negMatIdx,
+    posMatName,
+    negMatName,
+  };
 }
 
 // ============================================================================
@@ -2426,7 +2485,8 @@ async function main() {
       const nx = -tz, nz = tx;
       const nSamp = Math.max(6, Math.floor(len / 0.12));
       const endSkip = w.thickness * 1.15; // skip L/T-corner hub junctions where perpendicular wall widens cross-section
-      let solidSamp = 0, hitSamp = 0;
+      let solidSamp = 0, hitSamp = 0, matSamp = 0, sameMatSamp = 0;
+      const sharedMatCounts = new Map();
       for (let k = 1; k < nSamp; k++) {
         const s = (k / nSamp) * len;
         if (s < endSkip || s > len - endSkip) continue;
@@ -2435,13 +2495,40 @@ async function main() {
         const inOp = (w.openings || []).some((o) => Math.hypot(px - o.centerXZ[0], pz - o.centerXZ[1]) < o.width * 0.50 + 0.06);
         if (inOp) continue;
         solidSamp++;
-        const res = isPointInsideHostWall(px, pz, nx, nz, segGrid, w.thickness * 0.5 + tol.wallOffsetM + 0.04);
-        if (res.enclosed && Math.abs(res.thickness - w.thickness) <= Math.max(0.035, tol.wallOffsetM * 2.5)) hitSamp++;
+        const faceTol = Math.max(0.018, tol.wallOffsetM + 0.005);
+        const res = isPointInsideHostWall(
+          px, pz, nx, nz, segGrid, w.thickness * 0.5 + tol.wallOffsetM + 0.04, w.thickness * 0.5, faceTol,
+        );
+        const effThickness =
+          res.outerThickness > 0 && Math.abs(res.outerThickness - w.thickness) < Math.abs(res.thickness - w.thickness)
+            ? res.outerThickness
+            : res.thickness;
+        if (res.enclosed && Math.abs(effThickness - w.thickness) <= Math.max(0.035, tol.wallOffsetM * 2.5)) {
+          hitSamp++;
+          if (w.exterior === true && res.hasPosFace && res.hasNegFace) {
+            matSamp++;
+            if (res.posMatIdx === res.negMatIdx) {
+              sameMatSamp++;
+              const label = res.posMatIdx < 0 ? 'default' : (res.posMatName || `material[${res.posMatIdx}]`);
+              sharedMatCounts.set(label, (sharedMatCounts.get(label) || 0) + 1);
+            }
+          }
+        }
       }
       const cov = solidSamp ? hitSamp / solidSamp : 1;
       add('WALL_PLACE', cov >= tol.wallMinCoverage ? 'PASS' : 'FAIL',
         `Wall ${w.id} (${w.sheetRef || ''}): solid coverage ${(cov*100).toFixed(0)}% (${hitSamp}/${solidSamp} samples, expected t=${(w.thickness*1000).toFixed(0)}mm)`,
         { level: lv.id, id: w.id });
+      if (w.exterior === true && matSamp > 0 && sameMatSamp / matSamp >= 0.5) {
+        let topMat = '';
+        let topCnt = -1;
+        for (const [m, c] of sharedMatCounts.entries()) {
+          if (c > topCnt || (c === topCnt && m < topMat)) { topMat = m; topCnt = c; }
+        }
+        add('WALL_PLACE', 'WARN',
+          `Wall ${w.id} (exterior) shares material "${topMat}" on both indoor and outdoor faces (${sameMatSamp}/${matSamp} samples); assign distinct frontMaterial/backMaterial (and returnSplit) so daylight IBL and baked lightmaps do not mix indoor and outdoor surfaces.`,
+          { level: lv.id, id: `${w.id}:material` });
+      }
     }
 
     // ---- CHECK 3: DOOR SCHEDULE PARITY & BLOCKED-OPENING RAYCAST ----

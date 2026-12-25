@@ -115,7 +115,7 @@ Before hand-building boxes or custom meshes, check the built-in kits, textures, 
 
 | Need | Built-In API | Key Options |
 |---|---|---|
-| Mitered multi-wall shells | `THREE.Architecture.WallNetworkGeometry` / `buildWallNetwork` | L/T/X hubs, openings, `[front, back, trim]` material groups |
+| Mitered multi-wall shells | `THREE.Architecture.WallNetworkGeometry` / `buildWallNetwork` | L/T/X hubs, openings, `[front, back, trim]` material groups, per-wall string slot keys `frontMaterial` / `backMaterial` + `returnSplit` with `{ ext, int, trim }` map (separate exterior cladding from interior drywall) |
 | Doors (incl. interactive rigs) | `THREE.Architecture.createDoorGroup` / `DoorGeometry` | `swing`, `pocket` (`pocketRecess: 'flush'`), `bypass`, `sectional`, `slider`, `barn`, `bifold`, `trimless`, `splitFrame` / `{ extFrame, intFrame, track, reveal }` |
 | Windows (incl. clad & corner) | `THREE.Architecture.createWindowGroup` / `WindowGeometry` | `casement`, `single-hung`, `double-hung`, `slider`, `awning`, `hopper`, `round`, `corner-90`, `wallDepth`, `{ extFrame, intFrame }` |
 | Recessed coves & LED channels | `THREE.Architecture.createRecessedCove` / `createRecessedLinearChannel` | Cove `profile: 'slot' \| 'shelf' \| 'recessed-led'`; both emit `userData.cutout` for `SlabGeometry` |

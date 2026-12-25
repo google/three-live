@@ -116,6 +116,7 @@ Use native `THREE.Architecture` helpers paired with `scripts/core/cd_helpers.js`
 6. **Gate every fixture with a `sheetRef`** via `CDHelpers.placeVerifiedFixtures(RCP_FIXTURES, placeFn)`.
 7. **Keep glazing shadow-free:** `createWindowGroup` and `createDoorGroup` split transparent glazing onto a dedicated `*_glass` child (`castShadow = false, receiveShadow = false`) automatically across Web, iOS, and Android. For custom/raw glass meshes, set `castShadow = false` directly and keep glass separate from opaque frame groups.
 8. **Audit both unbatched and batched GLBs:** Use `--batch-static=off` for per-mesh debugging and re-run on the final `--batch-static=merge --compress meshopt` GLB before sign-off.
+9. **Separate indoor and outdoor wall faces:** On exterior-envelope walls (including custom box/porthole surrounds), set distinct per-wall string slot keys `frontMaterial` and `backMaterial` (plus `returnSplit: 0.5` to split opening jambs/sills/barrels at the glazing plane) on `options.walls[i]` in `buildWallNetwork(options, materials)` with an explicit `trim` or `default` entry in `materials`, pass `[frontMat, backMat, edgeMat]` to `new THREE.Mesh(wallGeom, ...)` for standalone `WallGeometry` (which has no `returnSplit`), or split outer/inner wythe meshes so exterior and interior faces stay on separate materials and lightmap atlases.
 
 ### Gate 3 — Automated GLB Contract Audit (`scripts/core/audit_glb.mjs`)
 
@@ -123,7 +124,7 @@ Run `--auto` for zero-manifest discovery or `--manifest docs/cd_manifest.json --
 
 **The 13 Automated Checks:**
 1. **`DIM_CHAIN`** — Closed dimension-chain sums (`tol = 6.4 mm / 0.25"`).
-2. **`WALL_PLACE`** — Sliced wall segments at `FFE + 1.2 m` vs declared `walls[]` (normal offset + coverage + unexpected extra walls, `tol = 13 mm`).
+2. **`WALL_PLACE`** — Sliced wall segments at `FFE + 1.2 m` vs declared `walls[]` (normal offset + coverage + unexpected extra walls, `tol = 13 mm`). Also emits a `WARN` (`id: "<wallId>:material"`) when an `exterior: true` wall shares the same material (or omitted default material) on both indoor and outdoor faces.
 3. **`DOOR_OPENING`** — Schedule parity + open-state horizontal raycast through every doorway (`0` blocking non-door wall triangles).
 4. **`ROOM_CONNECT`** — 2D `5 cm` occupancy-grid BFS from entry doors & stairs (`0` unreachable declared rooms, `0` unexpected sealed interior voids `> 0.4 m²`, party-wall separation).
 5. **`DOOR_MOTION`** — Inspects `node.extras.door` (and `KHR_interactivity`) in world space: pocket swept box inside solid host wall (`coverage ≥ 75–80%`), no overlap with adjacent openings/wall ends, slide vector matches `slideToward` (`dot ≥ 0.95`), swing quadrant matches `swingToward`.
