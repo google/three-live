@@ -51,6 +51,10 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const BRIDGE_VERSION = '0.2.0';
+const CYCLES_SCRIPT_PATH = path.join(__dirname, 'cycles_render.py');
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const MAX_CYCLES_PNG_BYTES = 50 * 1024 * 1024;
+const MAX_PROCESS_OUTPUT_BYTES = 512 * 1024;
 const PATCHES_REL_PATH = 'src/patches.js';
 const SNAP_PATCHES_FILE = 'patches.json';
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MiB
@@ -735,16 +739,90 @@ function formatSseData(payload) {
 
 function runProcess(command, args, opts) {
   return new Promise((resolve) => {
+    const timeoutMs =
+      opts && typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+        ? Math.floor(opts.timeoutMs)
+        : 0;
+    const signal = opts && opts.signal ? opts.signal : null;
+    const useProcessGroup = process.platform !== 'win32' && (timeoutMs > 0 || Boolean(signal));
     const child = spawn(command, args, {
       cwd: opts.cwd,
       env: opts.env,
       shell: Boolean(opts.shell),
+      detached: useProcessGroup,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     let stdout = '';
     let stderr = '';
     let outBuf = '';
     let errBuf = '';
+    let settled = false;
+    let timedOut = false;
+    let aborted = false;
+    let killTimer = null;
+    let closeGraceTimer = null;
+    const appendTail = (prev, chunk) => {
+      const combined = prev + chunk;
+      return combined.length > MAX_PROCESS_OUTPUT_BYTES
+        ? combined.slice(-MAX_PROCESS_OUTPUT_BYTES)
+        : combined;
+    };
+    const killTree = (sig) => {
+      if (useProcessGroup && child.pid) {
+        try {
+          process.kill(-child.pid, sig);
+          return;
+        } catch {
+          // Fall through to direct child.kill if group already exited.
+        }
+      }
+      try {
+        child.kill(sig);
+      } catch {
+        // Ignore.
+      }
+    };
+    const terminate = () => {
+      killTree('SIGTERM');
+      if (!killTimer) {
+        killTimer = setTimeout(() => {
+          killTree('SIGKILL');
+          try {
+            child.stdout?.destroy();
+          } catch {}
+          try {
+            child.stderr?.destroy();
+          } catch {}
+        }, 2000);
+        if (killTimer.unref) killTimer.unref();
+      }
+    };
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      if (killTimer) clearTimeout(killTimer);
+      if (closeGraceTimer) clearTimeout(closeGraceTimer);
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+      resolve(res);
+    };
+    const onAbort = signal
+      ? () => {
+          aborted = true;
+          terminate();
+        }
+      : null;
+    if (signal && onAbort) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, {once: true});
+    }
+    const timeoutTimer = timeoutMs
+      ? setTimeout(() => {
+          timedOut = true;
+          terminate();
+        }, timeoutMs)
+      : null;
+    if (timeoutTimer && timeoutTimer.unref) timeoutTimer.unref();
     const flushLines = (buf, stream) => {
       const parts = buf.split(/\r?\n/);
       const rest = parts.pop() || '';
@@ -756,12 +834,12 @@ function runProcess(command, args, opts) {
     };
     child.stdout.on('data', (chunk) => {
       const text = chunk.toString('utf8');
-      stdout += text;
+      stdout = appendTail(stdout, text);
       outBuf = flushLines(outBuf + text, 'stdout');
     });
     child.stderr.on('data', (chunk) => {
       const text = chunk.toString('utf8');
-      stderr += text;
+      stderr = appendTail(stderr, text);
       errBuf = flushLines(errBuf + text, 'stderr');
     });
     child.stdin.on('error', () => {
@@ -772,12 +850,26 @@ function runProcess(command, args, opts) {
     }
     child.stdin.end();
     child.on('error', (err) => {
-      resolve({code: 1, stdout, stderr: stderr + '\n' + err.message, error: err});
+      finish({code: 1, stdout, stderr: appendTail(stderr, '\n' + err.message), error: err, timedOut, aborted});
+    });
+    child.on('exit', (code) => {
+      if ((timedOut || aborted) && !closeGraceTimer) {
+        closeGraceTimer = setTimeout(() => {
+          try {
+            child.stdout?.destroy();
+          } catch {}
+          try {
+            child.stderr?.destroy();
+          } catch {}
+          finish({code: timedOut ? 124 : (code ?? 1), stdout, stderr, timedOut, aborted});
+        }, 500);
+        if (closeGraceTimer.unref) closeGraceTimer.unref();
+      }
     });
     child.on('close', (code) => {
       if (outBuf.trim() && opts.onLine) opts.onLine(outBuf.trim().slice(0, MAX_LOG_LINE_LEN), 'stdout');
       if (errBuf.trim() && opts.onLine) opts.onLine(errBuf.trim().slice(0, MAX_LOG_LINE_LEN), 'stderr');
-      resolve({code: code ?? 1, stdout, stderr});
+      finish({code: timedOut ? 124 : (code ?? 1), stdout, stderr, timedOut, aborted});
     });
   });
 }
@@ -1041,6 +1133,29 @@ export function createBridgeServer(rawOptions = {}) {
     rawOptions.frameCmd || fileConfig.frameCmd || process.env.STUDIO_FRAME_CMD || '',
   ).trim();
   const frameEnabled = Boolean(frameCmd);
+  // Cycles command / binary are intentionally restricted to CLI flags and env
+  // (never read from project `studio.json`, which can be updated via POST /project/files).
+  // Source precedence: explicit rawOptions > process.env.
+  const cliCyclesCmd = String(rawOptions.cyclesCmd || '').trim();
+  const cliBlenderBin = String(rawOptions.blenderBin || '').trim();
+  const envCyclesCmd = String(process.env.STUDIO_CYCLES_CMD || '').trim();
+  const envBlenderBin = String(process.env.STUDIO_BLENDER_BIN || '').trim();
+  let cyclesCmd = '';
+  let blenderBin = '';
+  if (cliCyclesCmd || cliBlenderBin) {
+    cyclesCmd = cliCyclesCmd;
+    blenderBin = cliBlenderBin;
+  } else {
+    cyclesCmd = envCyclesCmd;
+    blenderBin = envBlenderBin;
+  }
+  const cyclesLabel = String(
+    rawOptions.cyclesLabel ||
+      process.env.STUDIO_CYCLES_LABEL ||
+      (cyclesCmd ? 'Custom Cycles' : 'Blender Cycles'),
+  ).trim();
+  const cyclesEnabled = Boolean(cyclesCmd || blenderBin);
+  let cyclesInFlight = false;
   const serveStatic = rawOptions.serveStatic ? path.resolve(rawOptions.serveStatic) : null;
   const rawCorsOrigin = rawOptions.corsOrigin || fileConfig.corsOrigin || null;
   const displayCorsOrigins = rawCorsOrigin
@@ -1578,6 +1693,7 @@ export function createBridgeServer(rawOptions = {}) {
     if (checkCmd) capabilities.push('checks');
     if (photorealEnabled) capabilities.push('photoreal');
     if (frameEnabled) capabilities.push('auto-frame');
+    if (cyclesEnabled) capabilities.push('cycles');
     return {
       ok: true,
       service: 'three-live-studio-bridge',
@@ -1592,6 +1708,12 @@ export function createBridgeServer(rawOptions = {}) {
             provider: photorealCmd ? 'custom' : photorealProvider,
             model: photorealCmd ? '' : photorealModel,
             label: photorealLabel,
+          }
+        : null,
+      cycles: cyclesEnabled
+        ? {
+            provider: cyclesCmd ? 'custom' : 'blender',
+            label: cyclesLabel,
           }
         : null,
       title,
@@ -1784,7 +1906,7 @@ export function createBridgeServer(rawOptions = {}) {
   let activeUpload = false;
 
   function isBusy() {
-    return Boolean(activeEditId || activePatch || activeRebuild || activeUpload);
+    return Boolean(activeEditId || activePatch || activeRebuild || activeUpload || cyclesInFlight);
   }
 
   function currentBridgeUrl() {
@@ -2749,6 +2871,256 @@ export function createBridgeServer(rawOptions = {}) {
         {ok: true, provider: photorealProvider, model, mimeType: outMime, imageBase64: outBase64},
         cHeaders,
       );
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/project/render-cycles') {
+      requireJsonContentType(req);
+      if (!cyclesEnabled) {
+        throw new HttpError(
+          501,
+          'Bridge Cycles rendering is not configured. Start with --blender-bin blender (or --cycles-cmd "<cmd>").',
+        );
+      }
+      if (isBusy()) {
+        throw new HttpError(
+          409,
+          cyclesInFlight ? 'A Cycles render is already in progress' : 'Project is busy (edit, rebuild, or upload in progress)',
+        );
+      }
+      const raw = await readBody(req, 1024 * 1024);
+      let parsed;
+      try {
+        parsed = JSON.parse(raw.toString('utf8') || '{}');
+      } catch {
+        throw new HttpError(400, 'Invalid JSON body');
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new HttpError(400, 'Request body must be a JSON object');
+      }
+      if (!modelFile) {
+        throw new HttpError(400, 'No compiled model is available to render');
+      }
+      const absModel = safeResolve(projectDir, modelFile);
+      if (!fs.existsSync(absModel) || !fs.statSync(absModel).isFile()) {
+        throw new HttpError(400, 'Compiled model file does not exist on disk');
+      }
+      const clampNum = (v, lo, hi, def) => {
+        if (v === undefined || v === null || v === '') return def;
+        if (typeof v !== 'number' || !Number.isFinite(v)) {
+          throw new HttpError(400, 'Numeric Cycles parameter must be a finite number');
+        }
+        return Math.max(lo, Math.min(hi, v));
+      };
+      const parseVec3 = (v, name) => {
+        if (v === undefined || v === null) return null;
+        if (
+          !Array.isArray(v) ||
+          v.length !== 3 ||
+          !v.every((n) => typeof n === 'number' && Number.isFinite(n))
+        ) {
+          throw new HttpError(400, `${name} must be an array of 3 finite numbers`);
+        }
+        return [v[0], v[1], v[2]];
+      };
+      const parseAngleRad = (tok) => {
+        const s = String(tok || '').trim().toLowerCase();
+        if (!s) return null;
+        if (s.endsWith('rad')) {
+          const body = s.slice(0, -3).trim();
+          if (!body) return null;
+          const n = Number(body);
+          return Number.isFinite(n) ? n : null;
+        }
+        if (s.endsWith('deg')) {
+          const body = s.slice(0, -3).trim();
+          if (!body) return null;
+          const n = Number(body);
+          return Number.isFinite(n) ? (n * Math.PI) / 180 : null;
+        }
+        const n = Number(s);
+        return Number.isFinite(n) ? (n * Math.PI) / 180 : null;
+      };
+      const parseMetersTok = (tok) => {
+        const s = String(tok || '').trim().toLowerCase();
+        if (!s || s === 'auto' || s.endsWith('%')) return null;
+        const body = (s.endsWith('m') ? s.slice(0, -1) : s).trim();
+        if (!body) return null;
+        const n = Number(body);
+        return Number.isFinite(n) ? n : null;
+      };
+
+      const width = Math.round(clampNum(parsed.width, 64, 4096, 1280));
+      const height = Math.round(clampNum(parsed.height, 64, 4096, 960));
+      const samples = Math.round(clampNum(parsed.samples, 1, 512, 64));
+      const fovDeg = clampNum(parsed.fovDeg, 10, 120, 30);
+      const lensShiftY = clampNum(parsed.lensShiftY, -0.5, 0.5, 0);
+      const timeoutMs = Math.round(clampNum(parsed.timeoutMs, 1000, 600000, 180000));
+      let position = parseVec3(parsed.position, 'position');
+      let target = parseVec3(parsed.target, 'target');
+      let orbitSpec = null;
+      if (!target && typeof parsed.targetStr === 'string') {
+        const parts = parsed.targetStr.trim().split(/\s+/).filter(Boolean);
+        if (parts.length === 3) {
+          const nums = parts.map(parseMetersTok);
+          if (nums.every((n) => n !== null)) target = nums;
+        }
+      }
+      if (!position && typeof parsed.orbit === 'string') {
+        const parts = parsed.orbit.trim().split(/\s+/).filter(Boolean);
+        if (parts.length >= 2) {
+          const theta = parseAngleRad(parts[0]);
+          const phi = parseAngleRad(parts[1]);
+          const r = parts.length >= 3 ? parseMetersTok(parts[2]) : null;
+          if (theta !== null && phi !== null) {
+            if (target && r !== null && r > 1e-4) {
+              position = [
+                target[0] + r * Math.sin(phi) * Math.sin(theta),
+                target[1] + r * Math.cos(phi),
+                target[2] + r * Math.sin(phi) * Math.cos(theta),
+              ];
+            } else {
+              orbitSpec = {theta, phi, radius: r !== null && r > 1e-4 ? r : null};
+            }
+          }
+        }
+      }
+      let mood = '';
+      if (parsed.mood !== undefined && parsed.mood !== null) {
+        if (typeof parsed.mood !== 'string') throw new HttpError(400, 'mood must be a string');
+        mood = parsed.mood.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40);
+      }
+      let timeOfDay = null;
+      if (typeof parsed.timeOfDay === 'number' && Number.isFinite(parsed.timeOfDay)) {
+        timeOfDay = ((parsed.timeOfDay % 24) + 24) % 24;
+      } else if (typeof parsed.timeOfDay === 'string' && parsed.timeOfDay.trim()) {
+        timeOfDay = parsed.timeOfDay.trim().slice(0, 40);
+      }
+      let exposure = null;
+      if (typeof parsed.exposure === 'number' && Number.isFinite(parsed.exposure)) {
+        exposure = Math.max(0.05, Math.min(8, parsed.exposure));
+      }
+
+      if (isBusy()) {
+        throw new HttpError(
+          409,
+          cyclesInFlight ? 'A Cycles render is already in progress' : 'Project is busy (edit, rebuild, or upload in progress)',
+        );
+      }
+      let tmpDir = null;
+      const ac = new AbortController();
+      const onResClose = () => {
+        if (!res.writableEnded) ac.abort();
+      };
+      res.on('close', onResClose);
+      const t0 = Date.now();
+      cyclesInFlight = true;
+      try {
+        tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-cycles-'));
+        const reqFile = path.join(tmpDir, 'request.json');
+        const outFile = path.join(tmpDir, 'output.png');
+        const reqPayload = {
+          glbPath: absModel,
+          outputPath: outFile,
+          width,
+          height,
+          samples,
+          fovDeg,
+          lensShiftY,
+          position,
+          target,
+          orbitSpec,
+          mood,
+          timeOfDay,
+          exposure,
+        };
+        const reqJson = JSON.stringify(reqPayload, null, 2);
+        fs.writeFileSync(reqFile, reqJson, 'utf8');
+        let result;
+        if (cyclesCmd) {
+          result = await runProcess(cyclesCmd, [], {
+            cwd: projectDir,
+            shell: true,
+            timeoutMs,
+            signal: ac.signal,
+            stdin: reqJson,
+            env: {
+              ...process.env,
+              STUDIO_PROJECT_DIR: projectDir,
+              STUDIO_MODEL_FILE: modelFile,
+              STUDIO_CYCLES_GLB_FILE: absModel,
+              STUDIO_CYCLES_REQUEST_FILE: reqFile,
+              STUDIO_CYCLES_OUT_FILE: outFile,
+            },
+          });
+        } else {
+          if (!fs.existsSync(CYCLES_SCRIPT_PATH)) {
+            throw new HttpError(500, 'cycles_render.py helper script is missing');
+          }
+          result = await runProcess(
+            blenderBin,
+            ['-b', '--factory-startup', '--python-exit-code', '1', '-P', CYCLES_SCRIPT_PATH, '--', reqFile],
+            {
+              cwd: projectDir,
+              shell: false,
+              timeoutMs,
+              signal: ac.signal,
+              env: {
+                ...process.env,
+                STUDIO_PROJECT_DIR: projectDir,
+                STUDIO_MODEL_FILE: modelFile,
+                STUDIO_CYCLES_GLB_FILE: absModel,
+                STUDIO_CYCLES_REQUEST_FILE: reqFile,
+                STUDIO_CYCLES_OUT_FILE: outFile,
+              },
+            },
+          );
+        }
+        if (result.aborted && res.destroyed) return;
+        if (result.timedOut) {
+          throw new HttpError(504, `Cycles render timed out after ${Math.round(timeoutMs / 1000)}s`);
+        }
+        if (result.code !== 0) {
+          const errDetail = (result.stderr || result.stdout || `exit code ${result.code}`).trim().slice(-320);
+          throw new HttpError(502, `Cycles render failed: ${errDetail}`);
+        }
+        let stat;
+        try {
+          stat = fs.lstatSync(outFile);
+        } catch {
+          throw new HttpError(502, 'Cycles renderer did not write output PNG');
+        }
+        if (stat.isSymbolicLink() || !stat.isFile() || stat.size < 8) {
+          throw new HttpError(502, 'Cycles renderer produced an empty or invalid image');
+        }
+        if (stat.size > MAX_CYCLES_PNG_BYTES) {
+          throw new HttpError(502, 'Cycles render output exceeds 50 MiB limit');
+        }
+        const outBuf = fs.readFileSync(outFile);
+        if (!outBuf.subarray(0, 8).equals(PNG_MAGIC)) {
+          throw new HttpError(502, 'Cycles renderer output is not a valid PNG');
+        }
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            provider: cyclesCmd ? 'custom' : 'blender',
+            label: cyclesLabel,
+            mimeType: 'image/png',
+            width,
+            height,
+            samples,
+            durationMs: Date.now() - t0,
+            imageBase64: outBuf.toString('base64'),
+          },
+          cHeaders,
+        );
+      } finally {
+        cyclesInFlight = false;
+        res.removeListener('close', onResClose);
+        if (tmpDir) fs.rmSync(tmpDir, {recursive: true, force: true});
+      }
       return;
     }
 

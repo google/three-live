@@ -88,6 +88,7 @@ let photoRealBlob = null;
 let photoCaptureGen = 0;
 let photoRenderGen = 0;
 let bridgePhotorealLabel = '';
+let bridgeCyclesLabel = '';
 let createOpenEntries = [];
 let createMediaEntries = [];
 let createEntrySeq = 1;
@@ -1745,7 +1746,7 @@ function syncPhotoStageLayout(photoWidthOverride, photoHeightOverride) {
   const ph =
     photoHeightOverride !== undefined ? Number(photoHeightOverride) : Number(read('photoHeight', 0));
   const hasExtraRow =
-    Boolean(read('photoRealDataUrl', '')) ||
+    (Boolean(read('photoRealDataUrl', '')) && read('photoRenderSource', '') !== 'cycles') ||
     Boolean(read('photoError', '')) ||
     Boolean(read('frameAutoError', ''));
   const layout = computePhotoStageLayout(pw, ph, hasExtraRow);
@@ -1899,6 +1900,10 @@ function updateBackendStatus() {
   write('bridgeHasAgent', connected && (bridgeCapabilities.has('coding-agent') || Boolean(agent) || liveWatch));
   write('bridgeHasPhotoreal', connected && bridgeCapabilities.has('photoreal'));
   write('bridgeHasAutoFrame', connected && bridgeCapabilities.has('auto-frame'));
+  const hasCycles = connected && bridgeCapabilities.has('cycles');
+  write('bridgeHasCycles', hasCycles);
+  write('canRenderCycles', hasCycles && isBridgeProjectActive());
+  write('bridgeCyclesLabel', hasCycles ? bridgeCyclesLabel || 'Blender Cycles' : 'Blender Cycles');
   write('photoCanPhotoreal', photoCap.canPhotoreal);
   write('photoAiState', photoCap.state);
   write('photoBackendLabel', photoCap.backendLabel);
@@ -2784,6 +2789,7 @@ function applyProject(project, base, preserveView) {
       write('hasModel', false);
     }
   });
+  updateBackendStatus();
 }
 
 async function connectBridge(rawUrl, silent, skipProject) {
@@ -2804,6 +2810,10 @@ async function connectBridge(rawUrl, silent, skipProject) {
     bridgePhotorealLabel =
       health.photoreal && typeof health.photoreal === 'object'
         ? String(health.photoreal.label || health.photoreal.model || health.photoreal.provider || '').trim()
+        : '';
+    bridgeCyclesLabel =
+      health.cycles && typeof health.cycles === 'object'
+        ? String(health.cycles.label || health.cycles.provider || '').trim()
         : '';
     const liveWatch = Boolean(health.watch || bridgeCapabilities.has('live-watch'));
     const preserveDirect = Boolean(silent && String(read('backendMode', 'bridge')) === 'direct');
@@ -2846,6 +2856,7 @@ async function connectBridge(rawUrl, silent, skipProject) {
     closeProjectEvents();
     bridgeCapabilities = new Set();
     bridgePhotorealLabel = '';
+    bridgeCyclesLabel = '';
     batch(() => {
       write('bridgeConnected', false);
       write('bridgeRunner', 'none');
@@ -2957,6 +2968,7 @@ function openLocalScript(name, text, opts) {
     write('hasBookmarks', false);
     write('bookmarkNames', []);
   });
+  updateBackendStatus();
   const tl = document.querySelector('three-live');
   if (tl && prevInline === text && typeof tl.executeScript === 'function') {
     tl.removeAttribute('src');
@@ -4339,6 +4351,7 @@ async function prepareViewportForDirectMedia(tl, label, scriptNameOverride) {
     write('canShareLink', true);
     write('hasModel', true);
   });
+  updateBackendStatus();
   // Flush Aether's MutationObserver before executeScript/compileFromImage so
   // `scenesrc=""` / `code=""` cannot clear the freshly compiled scene afterward.
   await Promise.resolve();
@@ -7192,6 +7205,7 @@ export default {
         write('explicitLayersFromBridge', false);
         applyLayerState([], [], '', '');
       });
+      updateBackendStatus();
     },
   },
 
@@ -7419,6 +7433,17 @@ export default {
           return;
         }
       }
+      if (action === 'cycles') {
+        updateBackendStatus();
+        if (!Boolean(read('bridgeConnected', false)) || !bridgeCapabilities.has('cycles')) {
+          showToast('Start the local bridge with --blender-bin blender to render with Cycles');
+          return;
+        }
+        if (!isBridgeProjectActive()) {
+          showToast('Cycles rendering requires an active bridge project');
+          return;
+        }
+      }
       clearSelection();
       batch(() => {
         write('frameOpen', false);
@@ -7426,15 +7451,18 @@ export default {
         write('sunOpen', false);
         write('frameAutoError', '');
       });
-      const ok = await startPhotoCapture(undefined, action === 'photoreal');
+      const opensOverlay = action === 'photoreal' || action === 'cycles';
+      const ok = await startPhotoCapture(undefined, opensOverlay);
       if (!ok) {
-        if (action === 'photoreal' && read('photoMode', false)) {
+        if (opensOverlay && read('photoMode', false)) {
           write('photoOpen', false);
         }
         return;
       }
       if (action === 'photoreal') {
         await runPhotorealRender({tweak: '', prompt: String(read('photoScenePrompt', '') || '')});
+      } else if (action === 'cycles') {
+        await runCyclesRender();
       } else if (action === 'save') {
         await saveCurrentPhoto('3d');
       } else if (action === 'share') {
@@ -7512,6 +7540,12 @@ export default {
     },
   },
 
+  'studio.renderCycles': {
+    run: async ({args}) => {
+      await runCyclesRender(args);
+    },
+  },
+
   'studio.savePhoto': {
     run: async ({args}) => {
       await saveCurrentPhoto(args && args.variant);
@@ -7549,7 +7583,10 @@ export default {
 
   'studio.dismissPhotoError': {
     run: () => {
-      write('photoError', '');
+      batch(() => {
+        write('photoError', '');
+        write('photoErrorSource', '');
+      });
       if (read('photoOpen', false)) syncPhotoStageLayout();
     },
   },
@@ -8804,6 +8841,7 @@ function restoreSceneSnapshot(snap) {
     write('triCount', snap.triCount || 0);
     write('isLoadingModel', false);
   });
+  updateBackendStatus();
   if (tl && !snap.hasModel && typeof tl.clearScene === 'function') {
     try { tl.clearScene(); } catch { /* ignore */ }
   }
@@ -9162,7 +9200,8 @@ async function saveCurrentPhoto(variant) {
     return;
   }
   const pngBlob = await ensurePngBlob(blob);
-  const filename = formatPhotoFilename(read('title', 'scene'), useReal ? 'photoreal' : '3d');
+  const variantTag = useReal ? (read('photoRenderSource', '') === 'cycles' ? 'cycles' : 'photoreal') : '3d';
+  const filename = formatPhotoFilename(read('title', 'scene'), variantTag);
   triggerBlobDownload(URL.createObjectURL(pngBlob), filename, true);
   showToast('Saved ' + filename);
 }
@@ -9176,7 +9215,8 @@ async function shareCurrentPhoto(variant) {
     return;
   }
   const pngBlob = await ensurePngBlob(blob);
-  const filename = formatPhotoFilename(read('title', 'scene'), useReal ? 'photoreal' : '3d');
+  const variantTag = useReal ? (read('photoRenderSource', '') === 'cycles' ? 'cycles' : 'photoreal') : '3d';
+  const filename = formatPhotoFilename(read('title', 'scene'), variantTag);
   const canShare = Boolean(read('photoCanNativeShare', false));
   if (canShare && typeof navigator.share === 'function' && typeof File === 'function') {
     try {
@@ -9231,6 +9271,9 @@ async function startPhotoCapture(orientationOverride, openOverlay = true) {
     write('photoViewMode', '3d');
     write('photoSplitPct', 50);
     write('photoRealDataUrl', '');
+    write('photoRenderSource', '');
+    write('photoPendingSource', '');
+    write('photoErrorSource', '');
     write('photoOrientation', orient);
     write('photoWidth', targetW);
     write('photoHeight', targetH);
@@ -9340,7 +9383,9 @@ async function runPhotorealRender(args) {
   const gen = ++photoRenderGen;
   batch(() => {
     write('photoRendering', true);
+    write('photoPendingSource', 'photoreal');
     write('photoError', '');
+    write('photoErrorSource', '');
   });
   if (read('photoOpen', false)) syncPhotoStageLayout();
   try {
@@ -9385,10 +9430,13 @@ async function runPhotorealRender(args) {
     photoRealBlob = realBlob;
     batch(() => {
       write('photoRealDataUrl', nextDataUrl);
+      write('photoRenderSource', 'photoreal');
+      write('photoPendingSource', '');
       write('photoViewMode', 'split');
       write('photoSplitPct', 50);
       write('photoRendering', false);
       write('photoError', '');
+      write('photoErrorSource', '');
     });
     syncPhotoStageLayout();
     showToast('Photoreal render ready');
@@ -9397,12 +9445,128 @@ async function runPhotorealRender(args) {
     const friendly = formatPhotorealError(err && err.message ? err.message : String(err));
     batch(() => {
       write('photoRendering', false);
+      write('photoPendingSource', '');
       write('photoError', friendly);
+      write('photoErrorSource', 'photoreal');
+    });
+    if (read('photoOpen', false)) syncPhotoStageLayout();
+    else showToast(friendly);
+  }
+}
+
+async function runCyclesRender(args) {
+  if (read('photoRendering', false)) return;
+  updateBackendStatus();
+  if (!Boolean(read('bridgeConnected', false)) || !bridgeCapabilities.has('cycles')) {
+    showToast('Start the local bridge with --blender-bin blender to render with Cycles');
+    return;
+  }
+  if (!isBridgeProjectActive()) {
+    showToast('Cycles rendering requires an active bridge project');
+    return;
+  }
+  const orient = resolvePhotoCaptureOrientation(undefined);
+  const width = orient === 'portrait' ? 960 : 1280;
+  const height = orient === 'portrait' ? 1280 : 960;
+  const nav = String(read('navigation', 'orbit') || 'orbit');
+  const tl = viewportElement();
+  const liveCamFov = Number(tl && tl.viewer && tl.viewer.camera && tl.viewer.camera.fov);
+  const rawFieldFov = Number.parseFloat(String(read('fieldOfView', '') || ''));
+  const rawWalkFov = Number(read('walkFov', 70));
+  const fovDeg =
+    Number.isFinite(liveCamFov) && liveCamFov > 0
+      ? liveCamFov
+      : nav === 'walkthrough' || nav === 'fly'
+        ? Number.isFinite(rawWalkFov) && rawWalkFov > 0
+          ? rawWalkFov
+          : 70
+        : Number.isFinite(rawFieldFov) && rawFieldFov > 0
+          ? rawFieldFov
+          : 30;
+  const rawShift = Number(read('cameraLensShift', 0));
+  const lensShiftY = Number.isFinite(rawShift) ? rawShift : 0;
+  const rawSamples = Number(args && args.samples);
+  const samples = Number.isFinite(rawSamples) && rawSamples > 0 ? Math.max(1, Math.min(512, Math.round(rawSamples))) : 64;
+  const live = captureLiveCamera();
+  const payload = {
+    width,
+    height,
+    samples,
+    fovDeg,
+    lensShiftY,
+    orbit: live.orbit || String(read('lastCameraOrbit', '') || read('pinnedCameraOrbit', '')),
+    targetStr: live.target || String(read('pinnedCameraTarget', '')),
+    mood: activeNamedMood(lastViewerConfig && lastViewerConfig.mood),
+    timeoutMs: 180000,
+  };
+  if (Boolean(read('hasSolar', false))) {
+    const tod = Number(read('timeOfDay', 12));
+    if (Number.isFinite(tod)) payload.timeOfDay = tod;
+  }
+  const rawExp = Number(read('viewExposure', 1.0));
+  if (Number.isFinite(rawExp) && rawExp > 0) payload.exposure = rawExp;
+  if (nav === 'walkthrough' || nav === 'fly') {
+    const wt = captureWalkthroughPose(tl, Number(read('frameEyeHeight', 1.65)));
+    if (wt && Array.isArray(wt.eyePosition) && Number.isFinite(wt.yawDeg) && Number.isFinite(wt.pitchDeg)) {
+      const yaw = (wt.yawDeg * Math.PI) / 180;
+      const pitch = (wt.pitchDeg * Math.PI) / 180;
+      const cp = Math.cos(pitch);
+      const ex = wt.eyePosition[0];
+      const ey = wt.eyePosition[1];
+      const ez = wt.eyePosition[2];
+      payload.position = [ex, ey, ez];
+      payload.target = [ex - Math.sin(yaw) * cp * 5, ey + Math.sin(pitch) * 5, ez - Math.cos(yaw) * cp * 5];
+    }
+  }
+  const gen = ++photoRenderGen;
+  batch(() => {
+    write('photoRendering', true);
+    write('photoPendingSource', 'cycles');
+    write('photoError', '');
+    write('photoErrorSource', '');
+  });
+  if (read('photoOpen', false)) syncPhotoStageLayout();
+  try {
+    const base = normalizeBaseUrl(read('bridgeUrl', ''));
+    const res = await fetch(apiUrl(base, '/project/render-cycles'), {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data || !data.imageBase64) {
+      throw new Error((data && data.error) || 'Bridge HTTP ' + res.status);
+    }
+    if (gen !== photoRenderGen) return;
+    const realBlob = base64ToBlob(String(data.imageBase64), String(data.mimeType || 'image/png'));
+    const previewB64 = await blobToMaxEdgeBase64(realBlob, 1600);
+    if (gen !== photoRenderGen) return;
+    photoRealBlob = realBlob;
+    batch(() => {
+      write('photoRealDataUrl', 'data:image/png;base64,' + previewB64);
+      write('photoRenderSource', 'cycles');
+      write('photoPendingSource', '');
+      write('photoViewMode', 'split');
+      write('photoSplitPct', 50);
+      write('photoRendering', false);
+      write('photoError', '');
+      write('photoErrorSource', '');
+    });
+    syncPhotoStageLayout();
+    showToast('Cycles render ready');
+  } catch (err) {
+    if (gen !== photoRenderGen) return;
+    const msg = err && err.message ? err.message : String(err);
+    batch(() => {
+      write('photoRendering', false);
+      write('photoPendingSource', '');
+      write('photoError', msg);
+      write('photoErrorSource', 'cycles');
     });
     if (read('photoOpen', false)) {
       syncPhotoStageLayout();
     } else {
-      showToast(friendly);
+      showToast(msg);
     }
   }
 }
@@ -9580,7 +9744,8 @@ function formatPhotoFilename(sceneTitle, variant) {
     '_' +
     String(now.getHours()).padStart(2, '0') +
     String(now.getMinutes()).padStart(2, '0');
-  const suffix = String(variant || '').toLowerCase() === 'photoreal' ? '_photoreal' : '';
+  const v = String(variant || '').toLowerCase();
+  const suffix = v === 'photoreal' ? '_photoreal' : v === 'cycles' ? '_cycles' : '';
   return slug + '_' + stamp + suffix + '.png';
 }
 
@@ -9802,7 +9967,9 @@ async function applyCapturedPhotoBlob(blob, gen, fovDegOverride, visibleNames) {
   const layout = computePhotoStageLayout(
     width,
     height,
-    Boolean(read('photoRealDataUrl', '')) || Boolean(read('photoError', '')),
+    (Boolean(read('photoRealDataUrl', '')) && read('photoRenderSource', '') !== 'cycles') ||
+      Boolean(read('photoError', '')) ||
+      Boolean(read('frameAutoError', '')),
   );
   photo3dBlob = blob;
   photo3dUploadBase64 = uploadB64;

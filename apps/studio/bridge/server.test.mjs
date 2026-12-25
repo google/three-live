@@ -1911,3 +1911,304 @@ fs.writeFileSync(outFile, Buffer.concat([hdr, jb]));
     fs.rmSync(projectDir, {recursive: true, force: true});
   }
 });
+
+test('POST /project/render-cycles returns 501 when unconfigured, validates inputs, supports --cycles-cmd & --blender-bin, and guards concurrency', async () => {
+  const projectDir = makeTempDir();
+  fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0'}}));
+  const tinyPngB64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ZkAAAAASUVORK5CYII=';
+
+  const srvOff = await startServer({projectDir, model: 'model.glb'});
+  try {
+    const h = await (await fetch(srvOff.baseUrl + '/health')).json();
+    assert.equal(h.capabilities.includes('cycles'), false);
+    assert.equal(h.cycles, null);
+    const r501 = await fetch(srvOff.baseUrl + '/project/render-cycles', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({width: 320, height: 240}),
+    });
+    assert.equal(r501.status, 501);
+  } finally {
+    await srvOff.close();
+  }
+
+  const seenReqPath = path.join(projectDir, 'seen_cycles_req.json');
+  const scriptPath = path.join(projectDir, 'mock_cycles.mjs');
+  fs.writeFileSync(
+    scriptPath,
+    `import fs from 'node:fs';
+const req = JSON.parse(fs.readFileSync(process.env.STUDIO_CYCLES_REQUEST_FILE, 'utf8'));
+fs.writeFileSync(${JSON.stringify(seenReqPath)}, JSON.stringify(req));
+if (req.mood === 'badpng') {
+  fs.writeFileSync(process.env.STUDIO_CYCLES_OUT_FILE, 'not-a-png');
+  process.exit(0);
+}
+if (req.mood === 'slow') {
+  await new Promise((r) => setTimeout(r, 400));
+}
+fs.writeFileSync(process.env.STUDIO_CYCLES_OUT_FILE, Buffer.from(${JSON.stringify(tinyPngB64)}, 'base64'));
+`,
+  );
+  const srvCmd = await startServer({
+    projectDir,
+    model: 'model.glb',
+    cyclesCmd: `${JSON.stringify(process.execPath)} ${JSON.stringify(scriptPath)}`,
+    cyclesLabel: 'Mock Cycles',
+  });
+  try {
+    const h = await (await fetch(srvCmd.baseUrl + '/health')).json();
+    assert.equal(h.capabilities.includes('cycles'), true);
+    assert.deepEqual(h.cycles, {provider: 'custom', label: 'Mock Cycles'});
+
+    const rBadVec = await fetch(srvCmd.baseUrl + '/project/render-cycles', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({position: [1, 'nope', 3]}),
+    });
+    assert.equal(rBadVec.status, 400);
+
+    const rOk = await fetch(srvCmd.baseUrl + '/project/render-cycles', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        glbPath: '/etc/passwd',
+        width: 99999,
+        height: 10,
+        samples: 9999,
+        fovDeg: 55,
+        lensShiftY: 0.9,
+        orbit: '0deg 90deg 4m',
+        targetStr: '1m 2m 3m',
+        mood: 'golden-hour',
+        timeOfDay: 17.5,
+      }),
+    });
+    assert.equal(rOk.status, 200);
+    const data = await rOk.json();
+    assert.equal(data.ok, true);
+    assert.equal(data.provider, 'custom');
+    assert.equal(data.width, 4096);
+    assert.equal(data.height, 64);
+    assert.equal(data.samples, 512);
+    assert.equal(data.imageBase64, tinyPngB64);
+
+    const seen = JSON.parse(fs.readFileSync(seenReqPath, 'utf8'));
+    assert.equal(seen.glbPath, path.join(projectDir, 'model.glb'));
+    assert.equal(seen.lensShiftY, 0.5);
+    assert.deepEqual(seen.target, [1, 2, 3]);
+    assert.ok(Math.abs(seen.position[0] - 1) < 1e-4 && Math.abs(seen.position[1] - 2) < 1e-4 && Math.abs(seen.position[2] - 7) < 1e-4);
+
+    const rBadPng = await fetch(srvCmd.baseUrl + '/project/render-cycles', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({mood: 'badpng'}),
+    });
+    assert.equal(rBadPng.status, 502);
+
+    const p1 = fetch(srvCmd.baseUrl + '/project/render-cycles', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({mood: 'slow'}),
+    });
+    await new Promise((r) => setTimeout(r, 60));
+    const r409 = await fetch(srvCmd.baseUrl + '/project/render-cycles', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({}),
+    });
+    assert.equal(r409.status, 409);
+    assert.equal((await p1).status, 200);
+  } finally {
+    await srvCmd.close();
+  }
+
+  const fakeBlender = path.join(projectDir, 'fake_blender.mjs');
+  const seenArgsPath = path.join(projectDir, 'seen_blender_args.txt');
+  fs.writeFileSync(
+    fakeBlender,
+    `#!${process.execPath}
+import fs from 'node:fs';
+fs.writeFileSync(${JSON.stringify(seenArgsPath)}, process.argv.slice(2).join('\\n'));
+fs.writeFileSync(process.env.STUDIO_CYCLES_OUT_FILE, Buffer.from(${JSON.stringify(tinyPngB64)}, 'base64'));
+`,
+    {mode: 0o755},
+  );
+  const srvBin = await startServer({projectDir, model: 'model.glb', blenderBin: fakeBlender});
+  try {
+    const h = await (await fetch(srvBin.baseUrl + '/health')).json();
+    assert.deepEqual(h.cycles, {provider: 'blender', label: 'Blender Cycles'});
+    const r = await fetch(srvBin.baseUrl + '/project/render-cycles', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({position: [0, 1.6, 4], target: [0, 1.0, 0]}),
+    });
+    assert.equal(r.status, 200);
+    const args = fs.readFileSync(seenArgsPath, 'utf8').trim().split('\n');
+    assert.equal(args[0], '-b');
+    assert.equal(args[1], '--factory-startup');
+    assert.equal(args[2], '--python-exit-code');
+    assert.equal(args[3], '1');
+    assert.equal(args[4], '-P');
+    assert.ok(args[5].endsWith('cycles_render.py'));
+    assert.equal(args[6], '--');
+  } finally {
+    await srvBin.close();
+  }
+
+  // studio.json cyclesCmd/blenderBin must be ignored (CLI/env only).
+  fs.writeFileSync(
+    path.join(projectDir, 'studio.json'),
+    JSON.stringify({cyclesCmd: 'echo pwn', blenderBin: fakeBlender}),
+  );
+  const srvIgnored = await startServer({projectDir, model: 'model.glb'});
+  try {
+    const h = await (await fetch(srvIgnored.baseUrl + '/health')).json();
+    assert.equal(h.capabilities.includes('cycles'), false);
+    assert.equal(h.cycles, null);
+  } finally {
+    await srvIgnored.close();
+    fs.rmSync(path.join(projectDir, 'studio.json'), {force: true});
+  }
+
+  // Explicit CLI blenderBin overrides STUDIO_CYCLES_CMD env var.
+  const prevEnvCmd = process.env.STUDIO_CYCLES_CMD;
+  process.env.STUDIO_CYCLES_CMD = 'exit 99';
+  const srvOverride = await startServer({projectDir, model: 'model.glb', blenderBin: fakeBlender});
+  try {
+    const h = await (await fetch(srvOverride.baseUrl + '/health')).json();
+    assert.equal(h.cycles.provider, 'blender');
+  } finally {
+    await srvOverride.close();
+    if (prevEnvCmd === undefined) delete process.env.STUDIO_CYCLES_CMD;
+    else process.env.STUDIO_CYCLES_CMD = prevEnvCmd;
+  }
+
+  // Validation (415/400/no-model), orbitSpec with auto/bare tokens, symlink rejection, stderr tail, timeout + grandchild kill.
+  const childPidFile = path.join(projectDir, 'grandchild.pid');
+  const edgeScript = path.join(projectDir, 'edge_cycles.mjs');
+  fs.writeFileSync(
+    edgeScript,
+    `import fs from 'node:fs';
+import {spawn} from 'node:child_process';
+const req = JSON.parse(fs.readFileSync(process.env.STUDIO_CYCLES_REQUEST_FILE, 'utf8'));
+fs.writeFileSync(${JSON.stringify(seenReqPath)}, JSON.stringify(req));
+if (req.mood === 'symlink') {
+  fs.symlinkSync('/etc/hosts', process.env.STUDIO_CYCLES_OUT_FILE);
+  process.exit(0);
+}
+if (req.mood === 'longerr') {
+  process.stderr.write('HEAD_PREFIX_' + 'x'.repeat(600) + '_TAIL_MARKER');
+  process.exit(2);
+}
+if (req.mood === 'hang') {
+  const gc = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {stdio: 'ignore'});
+  fs.writeFileSync(${JSON.stringify(childPidFile)}, String(gc.pid));
+  await new Promise((r) => setTimeout(r, 15000));
+}
+fs.writeFileSync(process.env.STUDIO_CYCLES_OUT_FILE, Buffer.from(${JSON.stringify(tinyPngB64)}, 'base64'));
+`,
+  );
+  const srvEdge = await startServer({
+    projectDir,
+    model: 'model.glb',
+    cyclesCmd: `${JSON.stringify(process.execPath)} ${JSON.stringify(edgeScript)}`,
+  });
+  try {
+    const r415 = await fetch(srvEdge.baseUrl + '/project/render-cycles', {
+      method: 'POST',
+      body: '{}',
+    });
+    assert.equal(r415.status, 415);
+
+    for (const badBody of ['{bad json', '[]', JSON.stringify({mood: 123})]) {
+      const r400 = await fetch(srvEdge.baseUrl + '/project/render-cycles', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: badBody,
+      });
+      assert.equal(r400.status, 400);
+    }
+
+    // auto target & radius -> orbitSpec; default fovDeg=30; bare unit tokens rejected cleanly.
+    const rOrbit = await fetch(srvEdge.baseUrl + '/project/render-cycles', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({orbit: '45deg 60deg auto', targetStr: 'auto auto auto'}),
+    });
+    assert.equal(rOrbit.status, 200);
+    const seenOrbit = JSON.parse(fs.readFileSync(seenReqPath, 'utf8'));
+    assert.equal(seenOrbit.fovDeg, 30);
+    assert.equal(seenOrbit.position, null);
+    assert.equal(seenOrbit.target, null);
+    assert.ok(seenOrbit.orbitSpec && Math.abs(seenOrbit.orbitSpec.theta - Math.PI / 4) < 1e-4);
+    assert.equal(seenOrbit.orbitSpec.radius, null);
+
+    const rBare = await fetch(srvEdge.baseUrl + '/project/render-cycles', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({orbit: 'deg rad m', targetStr: 'm m m'}),
+    });
+    assert.equal(rBare.status, 200);
+    const seenBare = JSON.parse(fs.readFileSync(seenReqPath, 'utf8'));
+    assert.equal(seenBare.position, null);
+    assert.equal(seenBare.target, null);
+    assert.equal(seenBare.orbitSpec, null);
+
+    const rSym = await fetch(srvEdge.baseUrl + '/project/render-cycles', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({mood: 'symlink'}),
+    });
+    assert.equal(rSym.status, 502);
+
+    const rErr = await fetch(srvEdge.baseUrl + '/project/render-cycles', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({mood: 'longerr'}),
+    });
+    assert.equal(rErr.status, 502);
+    const errJson = await rErr.json();
+    assert.ok(errJson.error.includes('_TAIL_MARKER'));
+    assert.equal(errJson.error.includes('HEAD_PREFIX_'), false);
+
+    const r504 = await fetch(srvEdge.baseUrl + '/project/render-cycles', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({mood: 'hang', timeoutMs: 1000}),
+    });
+    assert.equal(r504.status, 504);
+    if (process.platform !== 'win32' && fs.existsSync(childPidFile)) {
+      const gcPid = Number(fs.readFileSync(childPidFile, 'utf8').trim());
+      await new Promise((r) => setTimeout(r, 150));
+      let alive = true;
+      try {
+        process.kill(gcPid, 0);
+      } catch {
+        alive = false;
+      }
+      assert.equal(alive, false, 'grandchild process must be terminated on timeout');
+    }
+  } finally {
+    await srvEdge.close();
+  }
+
+  // No compiled model returns 400.
+  const emptyDir = makeTempDir();
+  const srvNoModel = await startServer({
+    projectDir: emptyDir,
+    cyclesCmd: `${JSON.stringify(process.execPath)} ${JSON.stringify(scriptPath)}`,
+  });
+  try {
+    const rNoModel = await fetch(srvNoModel.baseUrl + '/project/render-cycles', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({}),
+    });
+    assert.equal(rNoModel.status, 400);
+  } finally {
+    await srvNoModel.close();
+    fs.rmSync(emptyDir, {recursive: true, force: true});
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});
