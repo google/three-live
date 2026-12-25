@@ -22,7 +22,10 @@ import {
   parseReflectionProbesFromGltf,
   resolveActiveReflectionProbe,
 } from '../src/reflection-probes';
-import {installLightingRuntime} from '../src/lighting-runtime';
+import {
+  ADAPTIVE_EXPOSURE_METER_INTERVAL_MS,
+  installLightingRuntime,
+} from '../src/lighting-runtime';
 import {getSharedRegistry} from '../src/plugin';
 
 let passed = 0;
@@ -191,6 +194,161 @@ assert(mockViewer.scene.environment === globalTex, 'exiting all probes restores 
 host.onClearScene(mockViewer);
 assert(disposeCount === 3, `onClearScene disposes all cached probes (disposed=${disposeCount})`);
 assert(envApplied > 0 && lastDielec === 0.56, `applyEnv notified and preserved envDielec=0.56 (got ${lastDielec})`);
+
+// Deferral while camera is moving (bookmark transitions / drags) + settle timer + flushIbl bypass.
+{
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const timers = new Map<number, {fn: () => void; ms: number}>();
+  let nextTimerId = 1;
+  (globalThis as unknown as Record<string, unknown>).setTimeout = (fn: () => void, ms = 0) => {
+    const id = nextTimerId++;
+    timers.set(id, {fn, ms});
+    return id;
+  };
+  (globalThis as unknown as Record<string, unknown>).clearTimeout = (id: number) => {
+    timers.delete(id);
+  };
+  try {
+    let moving = false;
+    let inCapture = false;
+    let reqRenders = 0;
+    let moveBakes = 0;
+    let meterRenders = 0;
+    const movePg = {
+      fromScene(_s: unknown, _sig: number, _n: number, _f: number) {
+        moveBakes++;
+        return {texture: {id: `mp_${moveBakes}`, mapping: 306}, dispose() {}};
+      },
+    };
+    const moveViewer: Record<string, unknown> = {
+      scene: {environment: globalTex, traverse() {}},
+      environmentTexture: globalTex,
+      camera: {position: {x: 1, y: 1.5, z: 1}, quaternion: {x: 0, y: 0, z: 0, w: 1}},
+      renderer: {
+        toneMapping: 1,
+        toneMappingExposure: 1,
+        getRenderTarget: () => null,
+        setRenderTarget() {},
+        render() { meterRenders++; },
+        readRenderTargetPixels(_t: unknown, _x: number, _y: number, _w: number, _h: number, out: Uint8Array) {
+          out.fill(128);
+        },
+      },
+      gl: null,
+      get inCapture() { return inCapture; },
+      requestRender() { reqRenders++; },
+      getActiveDefaultEnvTexture() { return globalTex; },
+      gltf: mockViewer.gltf,
+      getLightingBridge() {
+        return {
+          ...mockViewer.getLightingBridge(),
+          pg: () => movePg,
+          cm: () => moving,
+          em: () => 'auto',
+          ac: () => ({min: 0.5, max: 2.0, speed: 2.0}),
+        };
+      },
+    };
+    const moveT = {
+      ...mockT,
+      NoToneMapping: 0,
+      WebGLRenderTarget: class { dispose() {} },
+    };
+    host.onLoadModel(moveViewer, {traverse() {}}, moveT);
+    host.setExposure(moveViewer, 'auto');
+
+    // While moving on frame 1, probe bake is deferred while initial exposure meters once.
+    moving = true;
+    host.stepAdaptiveExposure(moveViewer, 0.016, moveT);
+    assert(moveBakes === 0, `probe bake deferred while moving (got ${moveBakes})`);
+    assert(meterRenders === 1, `initial exposure meter runs once even if moving (got ${meterRenders})`);
+
+    // Fly through closet and back to closet while moving: zero probe bakes, zero extra meter renders.
+    const origPerfNow = performance.now.bind(performance);
+    let fakeNow = origPerfNow();
+    (performance as unknown as {now: () => number}).now = () => fakeNow;
+    try {
+      (moveViewer.camera as {position: {x: number; y: number; z: number}}).position = {x: 5, y: 1.5, z: 1};
+      fakeNow += ADAPTIVE_EXPOSURE_METER_INTERVAL_MS + 50;
+      host.stepAdaptiveExposure(moveViewer, 0.016, moveT);
+      assert(moveBakes === 0, 'no mid-flight probe bake when entering closet');
+      assert(meterRenders === 1, 'no extra 16x16 exposure render while camera moving');
+      assert(timers.size === 0, 'no settle timer armed while camera is still moving');
+
+      // Stop moving inside closet: exposure meters once immediately; probe arms settle timer.
+      moving = false;
+      host.stepAdaptiveExposure(moveViewer, 0.016, moveT);
+      assert(meterRenders === 2, `exposure meters once upon settling (got ${meterRenders})`);
+      assert(moveBakes === 0, 'probe waits for settle debounce before baking');
+      assert(timers.size === 1, 'one probe settle timer armed after stopping');
+      const [[tid, entry]] = [...timers.entries()];
+      assert(entry.ms === 120, `timer uses 120ms settle debounce (${entry.ms})`);
+
+      // Resuming motion cancels the pending settle timer without baking.
+      moving = true;
+      host.stepAdaptiveExposure(moveViewer, 0.016, moveT);
+      assert(timers.size === 0, 'resuming motion cancels pending probe settle timer');
+
+      // Stop again, fire settle timer -> requestRender(), next stepAdaptiveExposure bakes closet once.
+      moving = false;
+      host.stepAdaptiveExposure(moveViewer, 0.016, moveT);
+      assert(timers.size === 1, 'settle timer re-armed after stopping again');
+      const [[tid2, entry2]] = [...timers.entries()];
+      timers.delete(tid2);
+      const prevReq = reqRenders;
+      entry2.fn();
+      assert(reqRenders === prevReq + 1, 'settle timer fires requestRender()');
+      host.stepAdaptiveExposure(moveViewer, 0.016, moveT);
+      assert(moveBakes === 1, `settled step bakes closet probe once (got ${moveBakes})`);
+      assert((moveViewer.scene as {environment: {id: string}}).environment.id === 'mp_1', 'closet probe active after settle');
+
+      // Moving and stopping inside the same probe with unchanged scene.environment does NOT arm a timer.
+      moving = true;
+      host.stepAdaptiveExposure(moveViewer, 0.016, moveT);
+      moving = false;
+      host.stepAdaptiveExposure(moveViewer, 0.016, moveT);
+      assert(timers.size === 0 && moveBakes === 1, 'same-room motion leaves no pending timer');
+
+      // If scene.environment was overwritten mid-motion inside the same probe, stopping restores it after settle.
+      moving = true;
+      host.stepAdaptiveExposure(moveViewer, 0.016, moveT);
+      (moveViewer.scene as {environment: unknown}).environment = globalTex;
+      moving = false;
+      host.stepAdaptiveExposure(moveViewer, 0.016, moveT);
+      assert(timers.size === 1, 'overwritten scene.environment mid-motion arms settle timer in same room');
+      const [[tid3, entry3]] = [...timers.entries()];
+      timers.delete(tid3);
+      entry3.fn();
+      host.stepAdaptiveExposure(moveViewer, 0.016, moveT);
+      assert((moveViewer.scene as {environment: {id: string}}).environment.id === 'mp_1' && moveBakes === 1, 'cached closet probe restored after env overwrite without rebaking');
+
+      // Moving into bath and calling flushIbl or inCapture bypasses deferral and bakes immediately.
+      moving = true;
+      (moveViewer.camera as {position: {x: number; y: number; z: number}}).position = {x: 1, y: 1.5, z: 1};
+      host.stepAdaptiveExposure(moveViewer, 0.016, moveT);
+      moving = false;
+      host.stepAdaptiveExposure(moveViewer, 0.016, moveT);
+      assert(timers.size === 1, 'bath settle timer armed');
+      host.flushIbl?.(moveViewer, moveT);
+      assert(timers.size === 0 && moveBakes === 2, `flushIbl clears timer and bakes bath immediately (bakes=${moveBakes})`);
+
+      inCapture = true;
+      moving = true;
+      (moveViewer.camera as {position: {x: number; y: number; z: number}}).position = {x: 20, y: 1.5, z: 20};
+      host.stepAdaptiveExposure(moveViewer, 0.016, moveT);
+      assert((moveViewer.scene as {environment: unknown}).environment === globalTex, 'inCapture bypasses deferral');
+      void tid;
+    } finally {
+      (performance as unknown as {now: () => number}).now = origPerfNow;
+    }
+    host.onClearScene(moveViewer);
+    assert(timers.size === 0, 'onClearScene clears any probe settle timer');
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  }
+}
 
 console.log(`Reflection Probe tests: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
