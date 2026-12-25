@@ -50,6 +50,9 @@ export const SIDECAR_VIEWER_ATTR_KEYS = Object.freeze([
   'screenSpaceContactShadowIntensity',
   'bloomThreshold',
   'bloomRadius',
+  'exposureMin',
+  'exposureMax',
+  'exposureSpeed',
   'daylightLamps',
   'sky',
   'skyClouds',
@@ -78,6 +81,7 @@ export const SIDECAR_SOLAR_KEYS = Object.freeze([
 export const SIDECAR_RENDERER_VALUES = Object.freeze(['webgl2', 'webgpu', 'auto']);
 
 const MODEL_EXT_RE = /[^/]+\.(glb|gltf|m?js)$/i;
+const POSITIVE_NUMBER_VIEWER_KEYS = new Set(['exposureMin', 'exposureMax', 'exposureSpeed']);
 const FINAL_EXT_RE = /\.(glb|gltf|m?js)$/i;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -156,6 +160,13 @@ export function sanitizeSidecarConfig(raw, viewerAttrKeys = SIDECAR_VIEWER_ATTR_
     for (const key of viewerAttrKeys) {
       if (!hasOwn(rv, key)) continue;
       const v = rv[key];
+      if (POSITIVE_NUMBER_VIEWER_KEYS.has(key)) {
+        if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+          viewer[key] = v;
+          vCount++;
+        }
+        continue;
+      }
       if (typeof v === 'string') {
         const trimmed = v.trim();
         if (trimmed) {
@@ -181,9 +192,14 @@ export function sanitizeSidecarConfig(raw, viewerAttrKeys = SIDECAR_VIEWER_ATTR_
       viewer.autoplay = rv.autoplay;
       vCount++;
     }
-    if (hasOwn(rv, 'exposure') && typeof rv.exposure === 'number' && Number.isFinite(rv.exposure)) {
-      viewer.exposure = rv.exposure;
-      vCount++;
+    if (hasOwn(rv, 'exposure')) {
+      if (typeof rv.exposure === 'number' && Number.isFinite(rv.exposure)) {
+        viewer.exposure = Math.max(0, rv.exposure);
+        vCount++;
+      } else if (typeof rv.exposure === 'string' && rv.exposure.trim().toLowerCase() === 'auto') {
+        viewer.exposure = 'auto';
+        vCount++;
+      }
     }
     if (hasOwn(rv, 'toneMapping') && typeof rv.toneMapping === 'string') {
       const tm = rv.toneMapping.trim();

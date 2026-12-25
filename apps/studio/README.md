@@ -243,7 +243,7 @@ allowlisted to display-safe fields — dropping all bridge-only keys (`buildCmd`
 
 - `title` (≤ 120 chars), `subtitle` (≤ 200 chars)
 - `camera`: `{ orbit, target, fieldOfView, minOrbit, maxOrbit }` (non-empty strings; also populates `defaultCamera*` so **Reset** returns to the sidecar pose)
-- `viewer`: `VIEWER_ATTR_MAP` keys (`shadowMaps`, `shadowIntensity`, `shadowSoftness`, `shadowMapSize`, `ambientOcclusion*`, `screenSpaceContactShadow*`, `bloomThreshold`, `bloomRadius`, `daylightLamps`, `sky`, `skyClouds`, `iblNeutrality`, `fog`, `mood`, `quality`, `maxActiveLocalLights`, `maxLocalShadowLights`, `autoOpenDoors`, `dragLook`, `hoverRing`, `collision`, `collisionMaxMeshTris`, `interactDistance`, `minFieldOfView`, `maxFieldOfView`), plus `renderer` (`webgl2` | `webgpu` | `auto`), `autoplay` (boolean), `exposure` (finite number), `toneMapping` (string), `bloom` (finite number), and `solar` (`{ latitude, longitude, northYawDeg }` finite numbers).
+- `viewer`: `VIEWER_ATTR_MAP` keys (`shadowMaps`, `shadowIntensity`, `shadowSoftness`, `shadowMapSize`, `ambientOcclusion*`, `screenSpaceContactShadow*`, `bloomThreshold`, `bloomRadius`, `exposureMin`, `exposureMax`, `exposureSpeed`, `daylightLamps`, `sky`, `skyClouds`, `iblNeutrality`, `fog`, `mood`, `quality`, `maxActiveLocalLights`, `maxLocalShadowLights`, `autoOpenDoors`, `dragLook`, `hoverRing`, `collision`, `collisionMaxMeshTris`, `interactDistance`, `minFieldOfView`, `maxFieldOfView`), plus `renderer` (`webgl2` | `webgpu` | `auto`), `autoplay` (boolean), `exposure` (finite number or `'auto'`), `toneMapping` (string), `bloom` (finite number), and `solar` (`{ latitude, longitude, northYawDeg }` finite numbers).
 
 ## Tests
 

@@ -170,7 +170,7 @@
           if daylightController.isActive {
             applyDaylight()
           } else if let exposure = lastStudioExposure {
-            installStudioLights(exposure: exposure)
+            reinstallStudioLightsPreservingBaseline(exposure: exposure)
           }
         #endif
       }
@@ -232,7 +232,7 @@
         if daylightController.isActive {
           applyDaylight()
         } else if let exposure = lastStudioExposure {
-          installStudioLights(exposure: exposure)
+          reinstallStudioLightsPreservingBaseline(exposure: exposure)
         }
       #endif
     }
@@ -263,7 +263,7 @@
         if isDaylight {
           applyDaylight()
         } else if let exposure = lastStudioExposure {
-          installStudioLights(exposure: exposure)
+          reinstallStudioLightsPreservingBaseline(exposure: exposure)
         }
       #endif
     }
@@ -308,7 +308,7 @@
           if daylightController.isActive {
             applyDaylight()
           } else if let exposure = lastStudioExposure {
-            installStudioLights(exposure: exposure)
+            reinstallStudioLightsPreservingBaseline(exposure: exposure)
           }
         #endif
       }
@@ -714,6 +714,26 @@
     private var lastSkyProbeTime: TimeInterval = 0
     private var cachedSkyVisibility: Double = 1.0
 
+    private var hasActivePostProcessor: Bool {
+      #if os(iOS) && canImport(CoreImage)
+        return activePostProcessor != nil
+      #else
+        return false
+      #endif
+    }
+
+    /// Rebuilds the studio light rig without double-exposing against an active post-processor
+    /// during adaptive exposure and without overwriting `lastStudioExposure`.
+    private func reinstallStudioLightsPreservingBaseline(exposure: Float) {
+      if adaptiveExposureController.enabled && hasActivePostProcessor {
+        let saved = lastStudioExposure
+        installStudioLights(exposure: 1.0)
+        lastStudioExposure = saved
+      } else {
+        installStudioLights(exposure: exposure)
+      }
+    }
+
     /// Configures `exposure="auto"` and bounds (`exposure-min`, `exposure-max`, `exposure-speed`).
     public func setAutoExposure(
       enabled: Bool,
@@ -765,7 +785,9 @@
       adaptiveExposureController.updateAnalytic(
         ambientIntensity: ambient, skyVisibility: cachedSkyVisibility)
       let nextExp = Float(adaptiveExposureController.step(dtSec: dtSec))
-      lastStudioExposure = nextExp
+      if !hasActivePostProcessor {
+        lastStudioExposure = nextExp
+      }
       return nextExp
     }
 
@@ -873,18 +895,20 @@
     /// and emissive lamp meshes, or restores studio lights when `timeOfDay` is `nil`.
     public func applyDaylight() {
       let exp = lastStudioExposure ?? 1.0
+      let autoActive = adaptiveExposureController.enabled
+      let usePostProcExposure = autoActive && hasActivePostProcessor
       guard let state = daylightController.evaluate() else {
         #if !os(visionOS)
           clearCachedDaylightRig()
         #endif
-        installStudioLights(exposure: exp)
+        reinstallStudioLightsPreservingBaseline(exposure: exp)
         applyMaterialEnvBalance(daylightAmbientIntensity: nil)
         applyDaylightEmissives(active: false)
         syncPostProcessingBloom()
         return
       }
       #if !os(visionOS)
-        let effectiveExp = state.exposure ?? exp
+        let effectiveExp = autoActive ? (usePostProcExposure ? 1.0 : exp) : (state.exposure ?? exp)
         let scale = max(0.0, effectiveExp.isFinite ? effectiveExp : 1.0)
 
         let shadowsDisabled = shadowMapsMode == .off

@@ -855,3 +855,95 @@ test('Studio TSX, Web, Android, and iOS maintain solar mood binding parity', () 
   const clearAfterSc = androidSrc.indexOf('setState("viewMood", "")', applyScIdx);
   assert.ok(clearAfterSc === -1 || clearAfterSc - applyScIdx > 1500, 'android.kt must not wipe sidecar viewMood after applySidecarState');
 });
+
+test('sidecar and Studio hosts support exposure="auto" and adaptive exposure bounds', async () => {
+  const autoClean = sanitizeSidecarConfig({
+    viewer: {
+      exposure: ' AUTO ',
+      exposureMin: 0.4,
+      exposureMax: 4.0,
+      exposureSpeed: 2.0,
+    },
+  });
+  assert.deepEqual(autoClean, {
+    viewer: {
+      exposure: 'auto',
+      exposureMin: 0.4,
+      exposureMax: 4.0,
+      exposureSpeed: 2.0,
+    },
+  });
+  assert.equal(sanitizeSidecarConfig({viewer: {exposure: 'bright'}}), null);
+  assert.deepEqual(sanitizeSidecarConfig({viewer: {exposure: -0.5}}), {viewer: {exposure: 0}});
+  assert.equal(
+    sanitizeSidecarConfig({viewer: {exposureMin: 'abc', exposureMax: true, exposureSpeed: 0}}),
+    null,
+  );
+  assert.equal(
+    sanitizeSidecarConfig({viewer: {exposureMin: -1, exposureMax: '0x10', exposureSpeed: NaN}}),
+    null,
+  );
+
+  const h = await createSidecarWebHarness({
+    href: 'https://example.github.io/preview/?model=./house.glb',
+    onFetch: (u) => {
+      if (u === 'https://example.github.io/preview/house.studio.json') {
+        return new Response(
+          JSON.stringify({viewer: {exposure: 'auto', exposureMin: 0.5, exposureMax: 3.5, exposureSpeed: 1.8}}),
+          {status: 200, headers: {'content-type': 'application/json'}},
+        );
+      }
+      return new Response('', {status: 404});
+    },
+  });
+  try {
+    h.hosts['studio.init'].run({});
+    await waitFor(() => h.state.get('modelUrl') === 'https://example.github.io/preview/house.glb');
+    assert.equal(h.state.get('viewExposureAuto'), true);
+    assert.equal(h.state.get('viewExposureAttr'), 'auto');
+    assert.equal(h.state.get('viewExposureLabel'), 'Auto');
+    assert.equal(h.state.get('viewExposureMin'), '0.5');
+    assert.equal(h.state.get('viewExposureMax'), '3.5');
+    assert.equal(h.state.get('viewExposureSpeed'), '1.8');
+    assert.equal(h.mockViewer.getAttribute('exposure'), 'auto');
+
+    // Dragging the manual slider disables Auto and updates label/attr.
+    h.hosts['studio.setViewOption'].run({args: {key: 'exposure', value: 1.25}});
+    assert.equal(h.state.get('viewExposureAuto'), false);
+    assert.equal(h.state.get('viewExposureAttr'), '1.25');
+    assert.equal(h.state.get('viewExposureLabel'), '1.25');
+    assert.equal(h.mockViewer.getAttribute('exposure'), '1.25');
+
+    // Toggling Auto back on restores auto mode.
+    h.hosts['studio.setViewOption'].run({args: {key: 'exposureAuto', value: true}});
+    assert.equal(h.state.get('viewExposureAuto'), true);
+    assert.equal(h.state.get('viewExposureAttr'), 'auto');
+    assert.equal(h.state.get('viewExposureLabel'), 'Auto');
+    assert.equal(h.mockViewer.getAttribute('exposure'), 'auto');
+
+    // Toggling Auto off restores the prior manual slider value.
+    h.hosts['studio.setViewOption'].run({args: {key: 'exposureAuto', value: false}});
+    assert.equal(h.state.get('viewExposureAuto'), false);
+    assert.equal(h.state.get('viewExposureAttr'), '1.25');
+    assert.equal(h.state.get('viewExposureLabel'), '1.25');
+
+    // Reset restores sidecar auto-exposure.
+    h.hosts['studio.resetView'].run({args: {}});
+    assert.equal(h.state.get('viewExposureAuto'), true);
+    assert.equal(h.state.get('viewExposureAttr'), 'auto');
+    assert.equal(h.state.get('viewExposureMin'), '0.5');
+  } finally {
+    h.cleanup();
+  }
+
+  const tsxSrc = fs.readFileSync(path.join(path.dirname(WEB_HOST_PATH), '..', 'index.tsx'), 'utf8');
+  for (const token of ['exposure={viewExposureAttr}', 'exposureMin={viewExposureMin}', 'exposureMax={viewExposureMax}', 'exposureSpeed={viewExposureSpeed}', 'studio_exposure_auto_btn']) {
+    assert.ok(tsxSrc.includes(token), `index.tsx must include ${token}`);
+  }
+  for (const hostPath of [ANDROID_HOST_PATH, IOS_HOST_PATH]) {
+    const src = fs.readFileSync(hostPath, 'utf8');
+    for (const token of ['"exposureAuto"', '"viewExposureAuto"', '"viewExposureAttr"', '"viewExposureMin"', '"viewExposureMax"', '"viewExposureSpeed"', 'applyViewerExposure', 'lastViewerExposure']) {
+      assert.ok(src.includes(token), `${path.basename(hostPath)} must include ${token}`);
+    }
+  }
+});
