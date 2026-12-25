@@ -78,9 +78,10 @@ MOOD_HOURS = {
     "afternoon": 15.0,
     "golden-hour": 17.5,
     "golden": 17.5,
-    "sunset": 18.75,
-    "dusk": 19.75,
-    "twilight": 20.0,
+    "sunset": 18.0,
+    "blue-hour": 18.2,
+    "dusk": 18.25,
+    "twilight": 18.25,
     "night": 22.5,
 }
 
@@ -126,6 +127,23 @@ def _ensure_node_tree(id_block):
     return nt
 
 
+_UNSUPPORTED_STDLIB_EXTS = ("EXT_meshopt_compression", "KHR_meshopt_compression", "KHR_draco_mesh_compression")
+_MESHOPT_STDLIB_EXTS = ("EXT_meshopt_compression", "KHR_meshopt_compression")
+_MAX_ZERO_ACCESSOR_VALUES = 16_000_000
+
+
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _unsupported_ext_error(ext):
+    return RuntimeError(
+        f"Fallback GLB importer cannot decode {ext} (Blender's built-in glTF importer "
+        "is unavailable because numpy is missing). Install an official Blender release "
+        "with numpy, supply an uncompressed GLB (or compile with --compress=none), or use --cycles-cmd."
+    )
+
+
 def _import_glb_stdlib(bpy, Matrix, Quaternion, Vector, glb_path, tex_dir):
     """Minimal pure-stdlib GLB 2.0 importer fallback when Blender lacks numpy."""
     with open(glb_path, "rb") as fh:
@@ -136,28 +154,108 @@ def _import_glb_stdlib(bpy, Matrix, Quaternion, Vector, glb_path, tex_dir):
     if jtype != 0x4E4F534A or 20 + jlen > len(buf):
         raise RuntimeError("Malformed GLB JSON chunk")
     gltf = json.loads(buf[20 : 20 + jlen].decode("utf-8"))
+    if not isinstance(gltf, dict):
+        raise RuntimeError("Malformed GLB JSON root")
+    ext_req = gltf.get("extensionsRequired") or []
+    if isinstance(ext_req, list):
+        for ext in ext_req:
+            if isinstance(ext, str) and ext in _UNSUPPORTED_STDLIB_EXTS:
+                raise _unsupported_ext_error(ext)
+    buffers = gltf.get("buffers") or []
+    if isinstance(buffers, list) and buffers and isinstance(buffers[0], dict):
+        if buffers[0].get("uri") is not None:
+            raise RuntimeError("Fallback GLB importer does not support external buffer 0 URIs")
+        b0_exts = buffers[0].get("extensions")
+        if isinstance(b0_exts, dict):
+            for mext in _MESHOPT_STDLIB_EXTS:
+                if isinstance(b0_exts.get(mext), dict) and b0_exts[mext].get("fallback") is True:
+                    raise _unsupported_ext_error(mext)
+    bvs = gltf.get("bufferViews") or []
+    for bv in bvs if isinstance(bvs, list) else []:
+        bv_exts = bv.get("extensions") if isinstance(bv, dict) else None
+        if isinstance(bv_exts, dict):
+            for mext in _MESHOPT_STDLIB_EXTS:
+                if mext in bv_exts:
+                    raise _unsupported_ext_error(mext)
+    for md in gltf.get("meshes") or []:
+        for prim in (md.get("primitives") or []) if isinstance(md, dict) else []:
+            p_exts = prim.get("extensions") if isinstance(prim, dict) else None
+            if isinstance(p_exts, dict) and "KHR_draco_mesh_compression" in p_exts:
+                raise _unsupported_ext_error("KHR_draco_mesh_compression")
+
     bin_off = 20 + jlen
     bin_view = memoryview(b"")
     if bin_off + 8 <= len(buf):
         blen, btype = struct.unpack_from("<II", buf, bin_off)
         if btype == 0x004E4942:
+            if bin_off + 8 + blen > len(buf):
+                raise RuntimeError("Malformed GLB binary chunk length")
             bin_view = memoryview(buf)[bin_off + 8 : bin_off + 8 + blen]
 
     comp_count = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
     comp_fmt = {5120: ("b", 1), 5121: ("B", 1), 5122: ("h", 2), 5123: ("H", 2), 5125: ("I", 4), 5126: ("f", 4)}
-    bvs = gltf.get("bufferViews") or []
     accs = gltf.get("accessors") or []
 
+    def check_bv(bv_idx):
+        if not isinstance(bvs, list) or not _is_int(bv_idx) or bv_idx < 0 or bv_idx >= len(bvs):
+            raise RuntimeError(f"Fallback GLB importer encountered invalid bufferView index {bv_idx}")
+        bv = bvs[bv_idx]
+        if not isinstance(bv, dict):
+            raise RuntimeError(f"Fallback GLB importer encountered malformed bufferView {bv_idx}")
+        buf_idx = bv.get("buffer", 0)
+        if not _is_int(buf_idx) or buf_idx != 0:
+            raise RuntimeError(
+                f"Fallback GLB importer only supports embedded GLB buffer 0 (got buffer {buf_idx})"
+            )
+        bv_exts = bv.get("extensions")
+        if isinstance(bv_exts, dict):
+            for mext in _MESHOPT_STDLIB_EXTS:
+                if mext in bv_exts:
+                    raise _unsupported_ext_error(mext)
+        bv_off = bv.get("byteOffset", 0)
+        bv_len = bv.get("byteLength", -1)
+        if (
+            not _is_int(bv_off)
+            or not _is_int(bv_len)
+            or bv_off < 0
+            or bv_len < 0
+            or bv_off + bv_len > len(bin_view)
+        ):
+            raise RuntimeError(f"Fallback GLB importer encountered out-of-bounds bufferView {bv_idx}")
+        return bv, bv_off, bv_len
+
     def read_acc(idx):
+        if not isinstance(accs, list) or not _is_int(idx) or idx < 0 or idx >= len(accs):
+            raise RuntimeError(f"Fallback GLB importer encountered invalid accessor index {idx}")
         a = accs[idx]
+        if not isinstance(a, dict):
+            raise RuntimeError(f"Fallback GLB importer encountered malformed accessor {idx}")
+        if "sparse" in a:
+            raise RuntimeError("Fallback GLB importer does not support sparse glTF accessors")
+        a_type = a.get("type")
+        a_comp = a.get("componentType")
+        if not isinstance(a_type, str) or not _is_int(a_comp) or a_type not in comp_count or a_comp not in comp_fmt:
+            raise RuntimeError(f"Fallback GLB importer encountered unsupported accessor format at {idx}")
+        cc = comp_count[a_type]
+        cf, cs = comp_fmt[a_comp]
+        cnt = a.get("count", 0)
+        if not _is_int(cnt) or cnt < 0:
+            raise RuntimeError(f"Fallback GLB importer encountered invalid accessor count at {idx}")
         if "bufferView" not in a:
-            return [0.0] * (a["count"] * comp_count[a["type"]])
-        bv = bvs[a["bufferView"]]
-        off = bv.get("byteOffset", 0) + a.get("byteOffset", 0)
-        cc = comp_count[a["type"]]
-        cf, cs = comp_fmt[a["componentType"]]
-        cnt = a["count"]
+            if cnt * cc > _MAX_ZERO_ACCESSOR_VALUES:
+                raise RuntimeError(f"Fallback GLB importer rejected oversized accessor count at {idx}")
+            return [0.0] * (cnt * cc)
+        bv, bv_off, bv_len = check_bv(a["bufferView"])
+        acc_off = a.get("byteOffset", 0)
+        if not _is_int(acc_off) or acc_off < 0:
+            raise RuntimeError(f"Fallback GLB importer encountered invalid accessor offset at {idx}")
         stride = bv.get("byteStride", cc * cs)
+        if not _is_int(stride) or stride < cc * cs:
+            raise RuntimeError(f"Fallback GLB importer encountered invalid byteStride at accessor {idx}")
+        span = 0 if cnt == 0 else (cnt - 1) * stride + cc * cs
+        if acc_off + span > bv_len:
+            raise RuntimeError(f"Fallback GLB importer encountered out-of-bounds accessor slice at {idx}")
+        off = bv_off + acc_off
         if stride == cc * cs:
             arr = array.array(cf)
             arr.frombytes(bin_view[off : off + cnt * cc * cs])
@@ -189,15 +287,18 @@ def _import_glb_stdlib(bpy, Matrix, Quaternion, Vector, glb_path, tex_dir):
         if src is None or src < 0 or src >= len(images):
             return None
         im = images[src]
-        if "bufferView" not in im:
+        if not isinstance(im, dict) or "bufferView" not in im:
             return None
-        bv = bvs[im["bufferView"]]
-        mime = im.get("mimeType", "image/png")
-        ext = ".jpg" if "jpeg" in mime or "jpg" in mime else ".png"
+        mime = im.get("mimeType")
+        mime_l = mime.lower() if isinstance(mime, str) else "image/png"
+        if "ktx" in mime_l:
+            return None
+        _bv, bv_off, bv_len = check_bv(im["bufferView"])
+        ext = ".jpg" if "jpeg" in mime_l or "jpg" in mime_l else ".png"
         out_p = os.path.join(tex_dir, f"img_{src}{ext}")
         if not os.path.exists(out_p):
             with open(out_p, "wb") as tf:
-                tf.write(bin_view[bv.get("byteOffset", 0) : bv.get("byteOffset", 0) + bv["byteLength"]])
+                tf.write(bin_view[bv_off : bv_off + bv_len])
         bimg = bpy.data.images.load(out_p, check_existing=True)
         try:
             bimg.colorspace_settings.name = "sRGB" if srgb else "Non-Color"
@@ -273,20 +374,56 @@ def _import_glb_stdlib(bpy, Matrix, Quaternion, Vector, glb_path, tex_dir):
         nd = nodes[ni]
         world_g = parent_m @ node_local_mat(nd)
         world_b = y_to_z @ world_g
-        if isinstance(nd.get("mesh"), int) and 0 <= nd["mesh"] < len(meshes):
+        if _is_int(nd.get("mesh")) and 0 <= nd["mesh"] < len(meshes):
             mesh_def = meshes[nd["mesh"]]
-            for pi, prim in enumerate(mesh_def.get("primitives") or []):
-                attrs = prim.get("attributes") or {}
-                if "POSITION" not in attrs or prim.get("mode", 4) != 4:
+            for pi, prim in enumerate((mesh_def.get("primitives") or []) if isinstance(mesh_def, dict) else []):
+                attrs = prim.get("attributes") if isinstance(prim, dict) else None
+                if not isinstance(attrs, dict) or "POSITION" not in attrs or prim.get("mode", 4) != 4:
                     continue
-                pos = read_acc(attrs["POSITION"])
+                pos_idx = attrs["POSITION"]
+                if (
+                    not _is_int(pos_idx)
+                    or pos_idx < 0
+                    or pos_idx >= len(accs)
+                    or not isinstance(accs[pos_idx], dict)
+                    or accs[pos_idx].get("type") != "VEC3"
+                ):
+                    raise RuntimeError(f"Fallback GLB importer requires VEC3 POSITION accessor (got {pos_idx})")
+                pos = read_acc(pos_idx)
                 n_verts = len(pos) // 3
-                verts = [(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]) for i in range(n_verts)]
+                if n_verts == 0:
+                    continue
+                if not all(math.isfinite(float(c)) for c in pos):
+                    raise RuntimeError("Fallback GLB importer encountered non-finite vertex positions")
+                verts = [(float(pos[i * 3]), float(pos[i * 3 + 1]), float(pos[i * 3 + 2])) for i in range(n_verts)]
                 if "indices" in prim:
-                    inds = [int(x) for x in read_acc(prim["indices"])]
+                    idx_i = prim["indices"]
+                    if (
+                        not _is_int(idx_i)
+                        or idx_i < 0
+                        or idx_i >= len(accs)
+                        or not isinstance(accs[idx_i], dict)
+                        or accs[idx_i].get("type") != "SCALAR"
+                        or accs[idx_i].get("componentType") not in (5121, 5123, 5125)
+                        or accs[idx_i].get("normalized")
+                    ):
+                        raise RuntimeError(
+                            f"Fallback GLB importer requires unnormalized integer SCALAR indices (got {idx_i})"
+                        )
+                    inds = [int(x) for x in read_acc(idx_i)]
                 else:
                     inds = list(range(n_verts))
-                faces = [(inds[i], inds[i + 1], inds[i + 2]) for i in range(0, len(inds) - 2, 3)]
+                faces = []
+                for i in range(0, len(inds) - 2, 3):
+                    a, b, c = inds[i], inds[i + 1], inds[i + 2]
+                    if a < 0 or b < 0 or c < 0 or a >= n_verts or b >= n_verts or c >= n_verts:
+                        raise RuntimeError(
+                            f"Fallback GLB importer encountered out-of-range vertex index ({a}, {b}, {c}) >= {n_verts}"
+                        )
+                    if a != b and b != c and c != a:
+                        faces.append((a, b, c))
+                if not faces:
+                    continue
                 me = bpy.data.meshes.new(f"{nd.get('name') or 'Mesh'}_{pi}")
                 me.from_pydata(verts, [], faces)
                 if "TEXCOORD_0" in attrs:

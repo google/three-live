@@ -36,7 +36,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import {appendPhotoPromptTweak, DEFAULT_IMAGE_MODELS} from '../src/photoreal_prompt.mjs';
 import {
   buildAutoFrameSystemPrompt,
@@ -54,6 +54,9 @@ const BRIDGE_VERSION = '0.2.0';
 const CYCLES_SCRIPT_PATH = path.join(__dirname, 'cycles_render.py');
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const MAX_CYCLES_PNG_BYTES = 50 * 1024 * 1024;
+const MAX_MESHOPT_DECODED_BYTES = 256 * 1024 * 1024;
+const MESHOPT_MODES = new Set(['ATTRIBUTES', 'TRIANGLES', 'INDICES']);
+const MESHOPT_FILTERS = new Set(['NONE', 'OCTAHEDRAL', 'QUATERNION', 'EXPONENTIAL']);
 const MAX_PROCESS_OUTPUT_BYTES = 512 * 1024;
 const PATCHES_REL_PATH = 'src/patches.js';
 const SNAP_PATCHES_FILE = 'patches.json';
@@ -1073,6 +1076,284 @@ function buildAgentPrompt(editReq, ctx) {
     lines.push('Modify only the necessary project source files in place. The bridge will rebuild the GLB automatically after you finish unless you already updated it.');
   }
   return lines.join('\n');
+}
+
+let cachedMeshoptDecoder = null;
+let cachedMeshoptDecoderPromise = null;
+
+async function loadOptionalMeshoptDecoder() {
+  if (cachedMeshoptDecoder) return cachedMeshoptDecoder;
+  if (cachedMeshoptDecoderPromise) return cachedMeshoptDecoderPromise;
+  cachedMeshoptDecoderPromise = (async () => {
+    const candidates = [
+      'three/examples/jsm/libs/meshopt_decoder.module.js',
+      pathToFileURL(
+        path.resolve(__dirname, '../../../node_modules/three/examples/jsm/libs/meshopt_decoder.module.js'),
+      ).href,
+      pathToFileURL(
+        path.resolve(process.cwd(), 'node_modules/three/examples/jsm/libs/meshopt_decoder.module.js'),
+      ).href,
+    ];
+    for (const spec of candidates) {
+      try {
+        const mod = await import(spec);
+        const dec = mod && (mod.MeshoptDecoder || mod.default);
+        if (dec && typeof dec.decodeGltfBuffer === 'function') {
+          if (dec.ready && typeof dec.ready.then === 'function') await dec.ready;
+          cachedMeshoptDecoder = dec;
+          return dec;
+        }
+      } catch {
+        // Optional dependency; bridge remains zero-dependency when unavailable.
+      }
+    }
+    return null;
+  })().finally(() => {
+    cachedMeshoptDecoderPromise = null;
+  });
+  return cachedMeshoptDecoderPromise;
+}
+
+/**
+ * Validates EXT_meshopt_compression parameters against the glTF extension spec
+ * (matching three-live/src/meshopt.ts) before invoking WASM meshopt_decoder,
+ * preventing 4x count4 heap amplification and out-of-bounds filter traps.
+ */
+function isValidMeshoptParams(mode, filter, byteStride, count) {
+  if (!Number.isSafeInteger(count) || count < 0) return false;
+  if (!Number.isSafeInteger(byteStride) || byteStride <= 0) return false;
+  if (!MESHOPT_MODES.has(mode) || !MESHOPT_FILTERS.has(filter)) return false;
+  if (mode === 'ATTRIBUTES') {
+    if (byteStride < 4 || byteStride > 256 || byteStride % 4 !== 0) return false;
+  } else {
+    if (byteStride !== 2 && byteStride !== 4) return false;
+    if (mode === 'TRIANGLES' && count % 3 !== 0) return false;
+    if (filter !== 'NONE') return false;
+  }
+  if (filter === 'OCTAHEDRAL' && byteStride !== 4 && byteStride !== 8) return false;
+  if (filter === 'QUATERNION' && byteStride !== 8) return false;
+  if (filter === 'EXPONENTIAL' && byteStride % 4 !== 0) return false;
+  return true;
+}
+
+function readExactSync(fd, buf, position) {
+  let offset = 0;
+  while (offset < buf.length) {
+    const n = fs.readSync(fd, buf, offset, buf.length - offset, position + offset);
+    if (n <= 0) return false;
+    offset += n;
+  }
+  return true;
+}
+
+/**
+ * Decodes an `EXT_meshopt_compression` GLB into an uncompressed single-buffer
+ * GLB using `decoder.decodeGltfBuffer`. Returns `null` when the input does not
+ * use meshopt compression or cannot be repacked safely from embedded buffer 0.
+ */
+export function decompressMeshoptGlb(glbBuf, decoder) {
+  if (!Buffer.isBuffer(glbBuf) || glbBuf.byteLength < 20) return null;
+  if (glbBuf.readUInt32LE(0) !== 0x46546c67 || glbBuf.readUInt32LE(4) !== 2) return null;
+  if (!decoder || typeof decoder.decodeGltfBuffer !== 'function') return null;
+  const jlen = glbBuf.readUInt32LE(12);
+  const jtype = glbBuf.readUInt32LE(16);
+  if (jtype !== 0x4e4f534a || 20 + jlen > glbBuf.byteLength) return null;
+  let gltf;
+  try {
+    gltf = JSON.parse(glbBuf.subarray(20, 20 + jlen).toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (!gltf || typeof gltf !== 'object' || Array.isArray(gltf)) return null;
+  const buf0 = Array.isArray(gltf.buffers) ? gltf.buffers[0] : null;
+  if (
+    buf0 &&
+    typeof buf0 === 'object' &&
+    (buf0.uri !== undefined ||
+      (buf0.extensions &&
+        typeof buf0.extensions === 'object' &&
+        buf0.extensions.EXT_meshopt_compression &&
+        buf0.extensions.EXT_meshopt_compression.fallback === true))
+  ) {
+    return null;
+  }
+  const bvs = Array.isArray(gltf.bufferViews) ? gltf.bufferViews : [];
+  const hasMeshopt =
+    bvs.some(
+      (bv) =>
+        bv &&
+        typeof bv === 'object' &&
+        bv.extensions &&
+        typeof bv.extensions === 'object' &&
+        'EXT_meshopt_compression' in bv.extensions,
+    ) ||
+    (Array.isArray(gltf.extensionsUsed) && gltf.extensionsUsed.includes('EXT_meshopt_compression')) ||
+    (Array.isArray(gltf.extensionsRequired) && gltf.extensionsRequired.includes('EXT_meshopt_compression'));
+  if (!hasMeshopt) return null;
+
+  const binHdr = 20 + jlen;
+  let binBuf = Buffer.alloc(0);
+  if (binHdr + 8 <= glbBuf.byteLength) {
+    const blen = glbBuf.readUInt32LE(binHdr);
+    const btype = glbBuf.readUInt32LE(binHdr + 4);
+    if (btype !== 0x004e4942 || binHdr + 8 + blen > glbBuf.byteLength) return null;
+    binBuf = glbBuf.subarray(binHdr + 8, binHdr + 8 + blen);
+  }
+
+  const chunks = [];
+  let curLen = 0;
+  for (const bv of bvs) {
+    if (!bv || typeof bv !== 'object' || Array.isArray(bv)) return null;
+    const pad = (4 - (curLen % 4)) % 4;
+    if (pad) {
+      chunks.push(Buffer.alloc(pad));
+      curLen += pad;
+    }
+    const hasExtKey =
+      bv.extensions && typeof bv.extensions === 'object' && 'EXT_meshopt_compression' in bv.extensions;
+    if (hasExtKey) {
+      const ext = bv.extensions.EXT_meshopt_compression;
+      if (!ext || typeof ext !== 'object' || Array.isArray(ext)) return null;
+      const srcBufIdx = ext.buffer === undefined ? 0 : ext.buffer;
+      const srcOff = ext.byteOffset === undefined ? 0 : ext.byteOffset;
+      const srcLen = ext.byteLength;
+      const count = ext.count;
+      const byteStride = ext.byteStride;
+      const mode = ext.mode;
+      const filter = ext.filter === undefined ? 'NONE' : ext.filter;
+      if (
+        srcBufIdx !== 0 ||
+        !Number.isSafeInteger(srcOff) ||
+        srcOff < 0 ||
+        !Number.isSafeInteger(srcLen) ||
+        srcLen < 0 ||
+        srcOff + srcLen > binBuf.byteLength ||
+        !isValidMeshoptParams(mode, filter, byteStride, count)
+      ) {
+        return null;
+      }
+      const outLen = count * byteStride;
+      if (!Number.isSafeInteger(outLen) || curLen + outLen > MAX_MESHOPT_DECODED_BYTES) {
+        return null;
+      }
+      const out = new Uint8Array(outLen);
+      if (count > 0) {
+        const src = new Uint8Array(binBuf.buffer, binBuf.byteOffset + srcOff, srcLen);
+        try {
+          decoder.decodeGltfBuffer(out, count, byteStride, src, mode, filter);
+        } catch {
+          return null;
+        }
+      }
+      bv.buffer = 0;
+      bv.byteOffset = curLen;
+      bv.byteLength = outLen;
+      delete bv.extensions.EXT_meshopt_compression;
+      if (Object.keys(bv.extensions).length === 0) delete bv.extensions;
+      chunks.push(Buffer.from(out.buffer, out.byteOffset, out.byteLength));
+      curLen += outLen;
+    } else {
+      const bufIdx = bv.buffer === undefined ? 0 : bv.buffer;
+      const bvOff = bv.byteOffset === undefined ? 0 : bv.byteOffset;
+      const bvLen = bv.byteLength;
+      if (
+        bufIdx !== 0 ||
+        !Number.isSafeInteger(bvOff) ||
+        bvOff < 0 ||
+        !Number.isSafeInteger(bvLen) ||
+        bvLen < 0 ||
+        bvOff + bvLen > binBuf.byteLength ||
+        curLen + bvLen > MAX_MESHOPT_DECODED_BYTES
+      ) {
+        return null;
+      }
+      bv.buffer = 0;
+      bv.byteOffset = curLen;
+      chunks.push(binBuf.subarray(bvOff, bvOff + bvLen));
+      curLen += bvLen;
+    }
+  }
+  if (curLen > 0) {
+    const endPad = (4 - (curLen % 4)) % 4;
+    if (endPad) {
+      chunks.push(Buffer.alloc(endPad));
+      curLen += endPad;
+    }
+  }
+
+  for (const key of ['extensionsUsed', 'extensionsRequired']) {
+    if (Array.isArray(gltf[key])) {
+      const filtered = gltf[key].filter((e) => e !== 'EXT_meshopt_compression');
+      if (filtered.length > 0) gltf[key] = filtered;
+      else delete gltf[key];
+    }
+  }
+  if (curLen > 0) {
+    gltf.buffers = [{byteLength: curLen}];
+  } else {
+    delete gltf.buffers;
+  }
+
+  let jsonBuf = Buffer.from(JSON.stringify(gltf), 'utf8');
+  const jPad = (4 - (jsonBuf.byteLength % 4)) % 4;
+  if (jPad) jsonBuf = Buffer.concat([jsonBuf, Buffer.alloc(jPad, 0x20)]);
+  const totalLen = 12 + 8 + jsonBuf.byteLength + (curLen > 0 ? 8 + curLen : 0);
+  if (totalLen > 0xffffffff) return null;
+  const hdr = Buffer.alloc(12);
+  hdr.writeUInt32LE(0x46546c67, 0);
+  hdr.writeUInt32LE(2, 4);
+  hdr.writeUInt32LE(totalLen, 8);
+  const jHdr = Buffer.alloc(8);
+  jHdr.writeUInt32LE(jsonBuf.byteLength, 0);
+  jHdr.writeUInt32LE(0x4e4f534a, 4);
+  if (curLen === 0) return Buffer.concat([hdr, jHdr, jsonBuf]);
+  const bHdr = Buffer.alloc(8);
+  bHdr.writeUInt32LE(curLen, 0);
+  bHdr.writeUInt32LE(0x004e4942, 4);
+  return Buffer.concat([hdr, jHdr, jsonBuf, bHdr, ...chunks]);
+}
+
+async function maybeDecompressMeshoptGlb(glbPath, tmpDir) {
+  let fd = null;
+  try {
+    // Open with O_NOFOLLOW and hold the single fd across the await so a path
+    // swap or symlink replacement cannot happen between header peek and read.
+    const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+    fd = fs.openSync(glbPath, openFlags);
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size < 20 || stat.size > MAX_MESHOPT_DECODED_BYTES) return glbPath;
+    // Fast header peek so uncompressed GLBs avoid reading the entire binary payload.
+    const hdr = Buffer.alloc(20);
+    if (
+      !readExactSync(fd, hdr, 0) ||
+      hdr.readUInt32LE(0) !== 0x46546c67 ||
+      hdr.readUInt32LE(16) !== 0x4e4f534a
+    ) {
+      return glbPath;
+    }
+    const jlen = hdr.readUInt32LE(12);
+    if (jlen <= 0 || jlen > 32 * 1024 * 1024 || 20 + jlen > stat.size) return glbPath;
+    const jbuf = Buffer.alloc(jlen);
+    if (!readExactSync(fd, jbuf, 20) || !jbuf.includes('EXT_meshopt_compression')) return glbPath;
+
+    const decoder = await loadOptionalMeshoptDecoder();
+    if (!decoder) return glbPath;
+    const statAfter = fs.fstatSync(fd);
+    if (!statAfter.isFile() || statAfter.size < 20 || statAfter.size > MAX_MESHOPT_DECODED_BYTES) {
+      return glbPath;
+    }
+    const raw = Buffer.alloc(statAfter.size);
+    if (!readExactSync(fd, raw, 0)) return glbPath;
+    const decoded = decompressMeshoptGlb(raw, decoder);
+    if (!decoded) return glbPath;
+    const outPath = path.join(tmpDir, 'input_uncompressed.glb');
+    fs.writeFileSync(outPath, decoded);
+    return outPath;
+  } catch {
+    return glbPath;
+  } finally {
+    if (fd !== null) fs.closeSync(fd);
+  }
 }
 
 export function createBridgeServer(rawOptions = {}) {
@@ -3019,8 +3300,9 @@ export function createBridgeServer(rawOptions = {}) {
         tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-cycles-'));
         const reqFile = path.join(tmpDir, 'request.json');
         const outFile = path.join(tmpDir, 'output.png');
+        const renderGlbPath = cyclesCmd ? absModel : await maybeDecompressMeshoptGlb(absModel, tmpDir);
         const reqPayload = {
-          glbPath: absModel,
+          glbPath: renderGlbPath,
           outputPath: outFile,
           width,
           height,
@@ -3069,7 +3351,7 @@ export function createBridgeServer(rawOptions = {}) {
                 ...process.env,
                 STUDIO_PROJECT_DIR: projectDir,
                 STUDIO_MODEL_FILE: modelFile,
-                STUDIO_CYCLES_GLB_FILE: absModel,
+                STUDIO_CYCLES_GLB_FILE: renderGlbPath,
                 STUDIO_CYCLES_REQUEST_FILE: reqFile,
                 STUDIO_CYCLES_OUT_FILE: outFile,
               },
