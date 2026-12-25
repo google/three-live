@@ -658,6 +658,14 @@ class XRLiveRuntimeSession(gltfJson: String) {
 
   /** Named camera bookmarks parsed from `scenes[scene].extras.bookmarks`. */
   val cameraBookmarks: List<CameraBookmark>
+  /** Per-room reflection probes parsed from `extras.xr.reflectionProbes`. */
+  val reflectionProbes: List<ReflectionProbe>
+
+  /** Returns the winning reflection probe for `cameraPosition`, or `null` outside all probes. */
+  fun activeReflectionProbe(cameraPosition: FloatArray?): ReflectionProbe? {
+    val idx = ReflectionProbeController.resolveActiveIndex(reflectionProbes, cameraPosition)
+    return if (idx in reflectionProbes.indices) reflectionProbes[idx] else null
+  }
 
   /** Explicit non-default `asset.extras.environmentIntensity`, or `null`. */
   val sceneEnvironmentIntensity: Float?
@@ -981,6 +989,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
       appendParsedBookmark(bMeta, nodePos, fallbackName)
     }
     cameraBookmarks = parsedBookmarks
+    reflectionProbes = ReflectionProbeController.parseFromGltf(root)
 
     val rawMeshesList = MiniJson.asList(root["meshes"]) ?: emptyList()
     meshDefaultMaterials = Array(rawMeshesList.size) { IntArray(0) }

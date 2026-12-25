@@ -22,6 +22,15 @@ import {
   type AdaptiveExposureConfig,
 } from './adaptive-exposure';
 import {
+  clampReflectionProbeResolution,
+  parseReflectionProbes,
+  parseReflectionProbesFromGltf,
+  resolveActiveReflectionProbe,
+  type ReflectionProbe,
+  type ReflectionProbeBounds,
+  type ReflectionProbeUpdate,
+} from './reflection-probes';
+import {
   HOST_BLOOM_DEFAULT_RADIUS,
   HOST_BLOOM_DEFAULT_THRESHOLD,
   parseDaylightLampsMode,
@@ -229,6 +238,15 @@ interface LightingViewerState {
   activeBloom: ResolvedBloomOptions | null;
   // tslint:disable-next-line:no-any
   lastThree: Record<string, any> | null;
+  probes: ReflectionProbe[];
+  probeIdx: number;
+  probeEpoch: number;
+  // tslint:disable-next-line:no-any
+  probeCache: Map<number, {tgt: any; epoch: number}>;
+  // tslint:disable-next-line:no-any
+  probeGlobalEnv: any | null;
+  probeDirty: boolean;
+  probeBaking: boolean;
 }
 
 const viewerStates = /*#__PURE__*/ new WeakMap<object, LightingViewerState>();
@@ -286,6 +304,13 @@ function getState(viewer: object): LightingViewerState {
       baselineBloom: null,
       activeBloom: null,
       lastThree: null,
+      probes: [],
+      probeIdx: -1,
+      probeEpoch: 0,
+      probeCache: new Map(),
+      probeGlobalEnv: null,
+      probeDirty: false,
+      probeBaking: false,
     };
     viewerStates.set(viewer, st);
   }
@@ -471,6 +496,10 @@ function readSceneSkyAndSolar(viewer: any, st: LightingViewerState): void {
   st.sceneSky = parseSkyFromXR(sxr) ?? parseSkyFromXR(axr);
   st.sceneSolar = parseSolarFromXR(sxr) ?? parseSolarFromXR(axr);
   st.sceneFog = parseFogFromXR(sxr) ?? parseFogFromXR(axr);
+  clearProbeCache(viewer, st);
+  st.probes = parseReflectionProbesFromGltf(g);
+  st.probeEpoch++;
+  st.probeDirty = st.probes.length > 0;
 }
 
 function resolveExplicitFog(raw: unknown): FogOverride | null | undefined {
@@ -1196,8 +1225,12 @@ function canReusePmremTarget(tgt: any, envSrcTex: any, pg: any, expectedPg: any)
 // tslint:disable-next-line:no-any
 function applyDaylightRigIntensities(viewer: any, st: LightingViewerState, state: DaylightState, ctx: any): void {
   const hasCustomEnv = Boolean(ctx.ce() || ctx.he());
+  const activeProbeTex = st.probeIdx >= 0 ? st.probeCache.get(st.probeIdx)?.tgt?.texture : null;
   const usingSkyPmrem = Boolean(
-    !hasCustomEnv && st.envTgt && viewer.scene?.environment === st.envTgt.texture,
+    !hasCustomEnv &&
+      st.envTgt &&
+      (viewer.scene?.environment === st.envTgt.texture ||
+        (activeProbeTex && viewer.scene?.environment === activeProbeTex)),
   );
   const hasEnv = Boolean(viewer.scene?.environment);
   if (st.sun) {
@@ -1272,21 +1305,200 @@ function runDaylightPmremBake(viewer: any, st: LightingViewerState, T: Record<st
     st.envTgt = nextEnv;
     st.envTgtPg = pg;
     viewer.daylightEnvTarget = nextEnv;
-    viewer.scene.environment = nextEnv.texture;
-    viewer.environmentTexture = nextEnv.texture;
+    st.probeGlobalEnv = nextEnv.texture;
+    if (st.probes.length) {
+      st.probeEpoch++;
+      st.probeDirty = true;
+    }
+    if (st.probeIdx < 0 || (prevEnv && viewer.scene.environment === prevEnv.texture)) {
+      viewer.scene.environment = nextEnv.texture;
+      viewer.environmentTexture = nextEnv.texture;
+    }
     if (st.lastState) {
       applyDaylightRigIntensities(viewer, st, st.lastState, c);
     }
     invalidateMeter(st);
-    c.applyEnv(null, c.es());
+    const appliedProbe = st.probeIdx >= 0 ? stepReflectionProbes(viewer, st, T, true) : false;
+    if (prevEnv && viewer.scene.environment === prevEnv.texture) {
+      viewer.scene.environment = nextEnv.texture;
+      viewer.environmentTexture = nextEnv.texture;
+      st.probeIdx = -1;
+    }
+    if (!appliedProbe) {
+      c.applyEnv(c.ed?.() ?? null, c.es());
+      c.invMirrors();
+    }
     if (prevEnv && prevEnv !== nextEnv) prevEnv.dispose();
-    c.invMirrors();
     viewer.requestRender();
   } catch {
     // Headless/mock WebGL contexts may not support PMREMGenerator.
   } finally {
     tempIblMat?.dispose?.();
   }
+}
+
+const MAX_CACHED_PROBE_TARGETS = 12;
+
+// tslint:disable-next-line:no-any
+function clearProbeCache(viewer: any, st: LightingViewerState, restore = true): void {
+  const active = st.probeIdx >= 0 ? st.probeCache.get(st.probeIdx) : undefined;
+  let restored = false;
+  if (restore && active && viewer?.scene && viewer.scene.environment === active.tgt?.texture) {
+    const fb = st.envTgt?.texture ?? st.probeGlobalEnv ?? viewer.getActiveDefaultEnvTexture?.() ?? null;
+    viewer.scene.environment = fb;
+    viewer.environmentTexture = fb;
+    restored = true;
+  }
+  for (const entry of st.probeCache.values()) {
+    try {
+      entry.tgt?.dispose?.();
+    } catch {
+      // Ignore disposal errors on lost contexts.
+    }
+  }
+  st.probeCache.clear();
+  st.probeIdx = -1;
+  if (restored) {
+    const c = viewer.getLightingBridge?.();
+    if (c && !c.d()) c.applyEnv(c.ed?.() ?? null, c.es());
+  }
+}
+
+// tslint:disable-next-line:no-any
+function stepReflectionProbes(viewer: any, st: LightingViewerState, T?: Record<string, any> | null, skipRequestRender = false): boolean {
+  if (!st.probes.length || st.probeBaking || st.scrubbing || st.pmremPending) return false;
+  const c = viewer.getLightingBridge();
+  if (c.d()) return false;
+  if (c.ce() || c.he()) {
+    if (st.probeIdx >= 0) {
+      st.probeIdx = -1;
+      st.probeDirty = true;
+    }
+    return false;
+  }
+  const pg = c.pg();
+  const cp = viewer.camera?.position;
+  if (!pg || typeof pg.fromScene !== 'function' || !viewer.scene || !cp) return false;
+  const three = T ?? st.lastThree;
+  if (!three?.Vector3) return false;
+  const dielec = c.ed?.() ?? null;
+  const activeEntry = st.probeIdx >= 0 ? st.probeCache.get(st.probeIdx) : undefined;
+  const curEnv = viewer.scene.environment;
+  if (st.probeIdx >= 0 && activeEntry && curEnv !== activeEntry.tgt?.texture) {
+    st.probeIdx = -1;
+    st.probeDirty = true;
+  }
+  if (st.envTgt?.texture) {
+    st.probeGlobalEnv = st.envTgt.texture;
+  } else if (curEnv && (!activeEntry || curEnv !== activeEntry.tgt?.texture)) {
+    st.probeGlobalEnv = curEnv;
+  }
+  const globalEnv = st.envTgt?.texture ?? st.probeGlobalEnv ?? viewer.getActiveDefaultEnvTexture?.() ?? null;
+  const nextIdx = resolveActiveReflectionProbe(st.probes, [cp.x, cp.y, cp.z]);
+  if (nextIdx === st.probeIdx && !st.probeDirty) return false;
+  if (nextIdx < 0) {
+    const wasActive = st.probeIdx >= 0;
+    st.probeIdx = -1;
+    st.probeDirty = false;
+    if (wasActive) {
+      viewer.scene.environment = globalEnv;
+      viewer.environmentTexture = globalEnv;
+      c.applyEnv(dielec, c.es());
+      c.invMirrors();
+      if (!skipRequestRender) viewer.requestRender?.();
+      return true;
+    }
+    return false;
+  }
+  const probe = st.probes[nextIdx];
+  let cached = st.probeCache.get(nextIdx);
+  if (cached) {
+    // Refresh LRU order.
+    st.probeCache.delete(nextIdx);
+    st.probeCache.set(nextIdx, cached);
+  }
+  if (!cached || (probe.update !== 'once' && cached.epoch !== st.probeEpoch)) {
+    st.probeBaking = true;
+    const renderer = viewer.renderer;
+    const prevTarget = typeof renderer?.getRenderTarget === 'function' ? renderer.getRenderTarget() : undefined;
+    const prevAutoClear = renderer?.autoClear;
+    const prevAutoClearColor = renderer?.autoClearColor;
+    const prevAutoClearDepth = renderer?.autoClearDepth;
+    const prevAutoClearStencil = renderer?.autoClearStencil;
+    const prevXrEnabled = renderer?.xr?.enabled;
+    const prevBg = viewer.scene.background;
+    const dome = st.dome;
+    const prevDomeX = dome?.position?.x;
+    const prevDomeY = dome?.position?.y;
+    const prevDomeZ = dome?.position?.z;
+    let restoreShadows: (() => void) | null = null;
+    try {
+      viewer.scene.environment = globalEnv;
+      viewer.environmentTexture = globalEnv;
+      c.applyEnv(dielec, c.es());
+      const pos = new three.Vector3(probe.position[0], probe.position[1], probe.position[2]);
+      if (dome?.position) {
+        dome.position.set(pos.x, pos.y, pos.z);
+        dome.updateMatrixWorld?.(true);
+      }
+      viewer.localLightPool?.update?.(pos);
+      restoreShadows = renderer ? suspendShadowUpdates(viewer.scene, renderer, false) : null;
+      const nextTgt = pg.fromScene(viewer.scene, 0.04, 0.08, 100, {
+        size: probe.resolution,
+        position: pos,
+      });
+      if (nextTgt?.texture) {
+        if (cached && cached.tgt !== nextTgt) cached.tgt?.dispose?.();
+        cached = {tgt: nextTgt, epoch: st.probeEpoch};
+        st.probeCache.set(nextIdx, cached);
+        while (st.probeCache.size > MAX_CACHED_PROBE_TARGETS) {
+          const oldestKey = st.probeCache.keys().next().value as number | undefined;
+          if (oldestKey === undefined || oldestKey === nextIdx) break;
+          const old = st.probeCache.get(oldestKey);
+          st.probeCache.delete(oldestKey);
+          try { old?.tgt?.dispose?.(); } catch {}
+        }
+      }
+    } catch {
+      // Headless/mock or unsupported PMREM contexts stay cleanly on global IBL.
+      st.probeIdx = -1;
+      st.probeDirty = false;
+      viewer.scene.environment = globalEnv;
+      viewer.environmentTexture = globalEnv;
+      c.applyEnv(dielec, c.es());
+      return false;
+    } finally {
+      if (restoreShadows) restoreShadows();
+      if (dome?.position && typeof prevDomeX === 'number') {
+        dome.position.set(prevDomeX, prevDomeY, prevDomeZ);
+        dome.updateMatrixWorld?.(true);
+      }
+      viewer.scene.background = prevBg;
+      if (renderer) {
+        if (prevTarget !== undefined && typeof renderer.setRenderTarget === 'function') {
+          try { renderer.setRenderTarget(prevTarget); } catch {}
+        }
+        if (prevAutoClear !== undefined) renderer.autoClear = prevAutoClear;
+        if (prevAutoClearColor !== undefined) renderer.autoClearColor = prevAutoClearColor;
+        if (prevAutoClearDepth !== undefined) renderer.autoClearDepth = prevAutoClearDepth;
+        if (prevAutoClearStencil !== undefined) renderer.autoClearStencil = prevAutoClearStencil;
+        if (renderer.xr && prevXrEnabled !== undefined) renderer.xr.enabled = prevXrEnabled;
+      }
+      st.probeBaking = false;
+    }
+  }
+  if (!cached?.tgt?.texture) {
+    st.probeDirty = false;
+    return false;
+  }
+  st.probeIdx = nextIdx;
+  st.probeDirty = false;
+  viewer.scene.environment = cached.tgt.texture;
+  viewer.environmentTexture = cached.tgt.texture;
+  c.applyEnv(dielec, c.es());
+  c.invMirrors();
+  if (!skipRequestRender) viewer.requestRender?.();
+  return true;
 }
 
 // tslint:disable-next-line:no-any
@@ -1630,7 +1842,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     applyBloomState(viewer, st);
     if (!deferApply && (isDaylightActive(viewer, st, ctx) || st.ae.enabled)) {
       ctx.reapply();
-    } else if (!deferApply && st.activeFog) {
+    } else if (!deferApply && (st.activeFog || st.probes.length)) {
       viewer.requestRender?.();
     }
     syncDaylightControlsUi(viewer, st);
@@ -1648,6 +1860,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     applyBloomState(viewer, st);
     collectSceneLightTraits(viewer, root, st);
     syncDaylightControlsUi(viewer, st);
+    if (st.probes.length) viewer.requestRender?.();
   },
 
   onClearScene(viewer) {
@@ -1655,6 +1868,10 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     if (!st) return;
     invalidateMeter(st);
     clearPmremTimer(st);
+    clearProbeCache(viewer, st);
+    st.probes = [];
+    st.probeGlobalEnv = null;
+    st.probeDirty = false;
     st.pmremPending = st.scrubbing = false;
     st.moods = {};
     st.lastState = st.preset = st.sceneSky = st.sceneSolar = st.sceneFog = viewer.daylightSkyOptions = null;
@@ -1691,6 +1908,9 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     clearSceneLightCaches(viewer, st);
     st.mt?.dispose?.();
     disposeMeterPbos(viewer, st);
+    clearProbeCache(viewer, st, false);
+    st.probes = [];
+    st.probeGlobalEnv = null;
     viewerStates.delete(viewer);
   },
 
@@ -1726,7 +1946,11 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
 
   stepAdaptiveExposure(viewer, dt, T) {
     const st = viewerStates.get(viewer);
-    if (!st || !st.ae.enabled) return;
+    if (!st) return;
+    if (st.probes.length) {
+      stepReflectionProbes(viewer, st, T, true);
+    }
+    if (!st.ae.enabled) return;
     const nowMs = nowTimestampMs();
     const pauseMeter = Boolean(viewer?.getAdaptiveQualityState?.()?.pauseExposureMeter);
     const sig = computeMeterSignature(viewer, st);
@@ -1771,6 +1995,10 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     if (st.syncingFromControls) return;
     st.lastThree = _T;
     invalidateMeter(st);
+    if (st.probes.length) {
+      st.probeEpoch++;
+      st.probeDirty = true;
+    }
     const ctx = viewer.getLightingBridge();
     const solar = resolveSolarOptions(st, ctx.sc?.() as HostSkyConfig | undefined);
     const evKey = isSolarEventName(value);
@@ -1795,6 +2023,10 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     const st = getState(viewer);
     st.lastThree = _T;
     invalidateMeter(st);
+    if (st.probes.length) {
+      st.probeEpoch++;
+      st.probeDirty = true;
+    }
     const ctx = viewer.getLightingBridge();
     const isOff = isOffValue(value);
     ctx.setAm(isOff ? null : value);
@@ -1873,6 +2105,10 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
   setDaylightLamps(viewer, mode, _T) {
     const st = getState(viewer);
     invalidateMeter(st);
+    if (st.probes.length) {
+      st.probeEpoch++;
+      st.probeDirty = true;
+    }
     const ctx = viewer.getLightingBridge();
     ctx.setDl(parseDaylightLampsMode(mode));
     if (st.preset && st.preset.daylightLamps !== undefined) {
@@ -1891,6 +2127,14 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     if (st.grp) st.grp.visible = false;
     setDaylightSkyDomeVisible(st, false);
     clearPmremCache(viewer, st);
+    if (wasDaylight) {
+      st.probeGlobalEnv = null;
+      clearProbeCache(viewer, st);
+      if (st.probes.length) {
+        st.probeEpoch++;
+        st.probeDirty = true;
+      }
+    }
     restoreLightBaselines(viewer, st);
     restoreLightmapBaselines(st, T);
     viewer.moodBloomOverride = undefined;
@@ -2059,8 +2303,11 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     st.hemi.color.setRGB(hemiSky[0], hemiSky[1], hemiSky[2]);
     st.hemi.groundColor.setRGB(hemiGround[0], hemiGround[1], hemiGround[2]);
     if (!ctx.ce() && !ctx.he() && st.envTgt) {
-      viewer.scene.environment = st.envTgt.texture;
-      viewer.environmentTexture = viewer.scene.environment;
+      st.probeGlobalEnv = st.envTgt.texture;
+      if (st.probeIdx < 0) {
+        viewer.scene.environment = st.envTgt.texture;
+        viewer.environmentTexture = viewer.scene.environment;
+      }
     }
 
     ensureDaylightSkyDome(viewer, st, T);
@@ -2310,7 +2557,13 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
 
   onPmremReady(viewer, T) {
     const st = viewerStates.get(viewer);
-    if (st) scheduleDaylightPmremBake(viewer, st, T);
+    if (st) {
+      scheduleDaylightPmremBake(viewer, st, T);
+      if (st.probes.length) {
+        st.probeDirty = true;
+        viewer.requestRender?.();
+      }
+    }
   },
 
   onSkyboxChanged(viewer, hasCustomSkybox, T) {
@@ -2347,6 +2600,8 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     st.scrubbing = Boolean(active);
     if (!st.scrubbing && st.pmremPending && st.lastThree) {
       runDaylightPmremBake(viewer, st, st.lastThree);
+    } else if (!st.scrubbing && st.probes.length && st.probeDirty && !st.pmremPending) {
+      viewer.requestRender?.();
     }
   },
 
@@ -2356,6 +2611,9 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     const three = T ?? st.lastThree;
     if (three && (st.pmremPending || st.pmremTimer !== null || (!st.envTgt && st.lastSky))) {
       runDaylightPmremBake(viewer, st, three);
+    }
+    if (three && st.probes.length) {
+      stepReflectionProbes(viewer, st, three, false);
     }
   },
 
@@ -2387,6 +2645,13 @@ export function installLightingRuntime(): void {
 export {
   AdaptiveExposureController,
   type AdaptiveExposureConfig,
+  clampReflectionProbeResolution,
+  parseReflectionProbes,
+  parseReflectionProbesFromGltf,
+  resolveActiveReflectionProbe,
+  type ReflectionProbe,
+  type ReflectionProbeBounds,
+  type ReflectionProbeUpdate,
   computeEffectiveLightmapIntensity,
   computeSolarPosition,
   createDaylightControls,
