@@ -530,10 +530,20 @@ async function run(): Promise<void> {
       ) &&
         approx(
           evaluateMaterialEnvIntensity(false, 0.85, 0.27, 0, 1, 1.45, WEB_DAYLIGHT_PMREM_ENV_SCALE, noonState.ambientIntensity, 0.5)!,
+          1.45 * noonState.ambientIntensity,
+          1e-5,
+        ) &&
+        approx(
+          evaluateMaterialEnvIntensity(true, 0, 0.03, 1.0, 1, 1.45, WEB_DAYLIGHT_PMREM_ENV_SCALE, noonState.ambientIntensity, 0.5)!,
+          1.45 * noonState.ambientIntensity * 0.5,
+          1e-5,
+        ) &&
+        approx(
+          evaluateMaterialEnvIntensity(false, 0, 0.2, 0, 1, 1.45, WEB_DAYLIGHT_PMREM_ENV_SCALE, noonState.ambientIntensity, 0.5)!,
           1.45 * noonState.ambientIntensity * 0.5,
           1e-5,
         ),
-      'daylight clearcoat glass and explicit envMapIntensity remain decoupled and scale by dl * glassAtten',
+      'daylight clearcoat glass and explicit glass/dielectric scale by dl * glassAtten while opaque metal explicit envMapIntensity skips glassAtten',
     );
 
     const srcScene = new THREE.Scene();

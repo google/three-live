@@ -420,7 +420,7 @@ export interface MoodPreset {
   readonly lampIntensityScale?: number;
   /** Multiplier applied to modulated emissive fixture intensities (`0..10`, default `1`). */
   readonly emissiveScale?: number;
-  /** Multiplier applied to clearcoat glass / explicit `envMapIntensity` (`0..2`, default `1`). */
+  /** Multiplier applied to clearcoat glass / explicit `envMapIntensity` (excluding opaque metals; `0..2`, default `1`). */
   readonly glassEnvAttenuation?: number;
   /** Optional tone-mapping exposure override (`0.1..4`). */
   readonly exposure?: number;
@@ -502,7 +502,7 @@ export interface DaylightState {
   readonly lampIntensityScale: number;
   /** Multiplier for modulated emissive fixture intensities (`0..10`, default `1`). */
   readonly emissiveScale: number;
-  /** Multiplier for reflective clearcoat glass / explicit `envMapIntensity` (`0..2`, default `1`). */
+  /** Multiplier for reflective clearcoat glass / explicit `envMapIntensity` (excluding opaque metals; `0..2`, default `1`). */
   readonly glassEnvAttenuation: number;
   /** Optional tone-mapping exposure override (`0.1..4`, or `null` to preserve host exposure). */
   readonly exposure: number | null;
