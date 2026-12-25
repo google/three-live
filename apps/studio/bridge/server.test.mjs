@@ -20,6 +20,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {PassThrough} from 'node:stream';
 import test from 'node:test';
+import {fileURLToPath} from 'node:url';
 import {createStudioMcpHandler, MCP_TOOLS, normalizeBridgeUrl, runStdioMcpServer} from './mcp.mjs';
 import {
   classifyEditTier,
@@ -2216,7 +2217,7 @@ fs.writeFileSync(process.env.STUDIO_CYCLES_OUT_FILE, Buffer.from(${JSON.stringif
 });
 
 test('cycles_render.py aligns sunset/dusk/twilight MOOD_HOURS and fails fast on unsupported/corrupt GLBs', () => {
-  const scriptPath = path.join(path.dirname(new URL(import.meta.url).pathname), 'cycles_render.py');
+  const scriptPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cycles_render.py');
   const tmpDir = makeTempDir();
   try {
     const pyCheck = `
@@ -2284,7 +2285,8 @@ class _Mat:
 class _Quat:
     def __init__(self, *a): pass
 class _Coll:
-    def link(self, o): pass
+    def __init__(self):
+        self.objects = type('_Objs', (), {'link': lambda _s, _o: None})()
 class _Meshes:
     def new(self, n): raise AssertionError('must fail before bpy.data.meshes.new')
 class _Bpy:
@@ -2332,6 +2334,39 @@ expect_fail_geom('nan_vert.glb', {
     'accessors': [{'bufferView': 0, 'componentType': 5126, 'count': 3, 'type': 'VEC3'}],
     'bufferViews': [{'buffer': 0, 'byteOffset': 0, 'byteLength': 36}],
 }, nan_verts, 'non-finite')
+
+expect_fail('khr_meshopt.glb', {'asset': {'version': '2.0'}, 'extensionsRequired': ['KHR_meshopt_compression']}, b'', 'KHR_meshopt_compression')
+expect_fail_geom('bool_buf.glb', {
+    'asset': {'version': '2.0'}, 'scene': 0, 'scenes': [{'nodes': [0]}], 'nodes': [{'mesh': 0}],
+    'meshes': [{'primitives': [{'attributes': {'POSITION': 0}}]}],
+    'accessors': [{'bufferView': 0, 'componentType': 5126, 'count': 3, 'type': 'VEC3'}],
+    'bufferViews': [{'buffer': False, 'byteLength': 36}],
+}, verts, 'buffer False')
+expect_fail_geom('sparse.glb', {
+    'asset': {'version': '2.0'}, 'scene': 0, 'scenes': [{'nodes': [0]}], 'nodes': [{'mesh': 0}],
+    'meshes': [{'primitives': [{'attributes': {'POSITION': 0}}]}],
+    'accessors': [{'componentType': 5126, 'count': 3, 'type': 'VEC3', 'sparse': {}}],
+}, b'', 'sparse')
+expect_fail_geom('float_idx.glb', {
+    'asset': {'version': '2.0'}, 'scene': 0, 'scenes': [{'nodes': [0]}], 'nodes': [{'mesh': 0}],
+    'meshes': [{'primitives': [{'attributes': {'POSITION': 0}, 'indices': 1}]}],
+    'accessors': [
+        {'bufferView': 0, 'componentType': 5126, 'count': 3, 'type': 'VEC3'},
+        {'bufferView': 1, 'componentType': 5126, 'count': 3, 'type': 'SCALAR'},
+    ],
+    'bufferViews': [{'buffer': 0, 'byteOffset': 0, 'byteLength': 36}, {'buffer': 0, 'byteOffset': 36, 'byteLength': 12}],
+}, verts + struct.pack('<3f', 0, 1, 2), 'SCALAR indices')
+expect_fail_geom('vec2_pos.glb', {
+    'asset': {'version': '2.0'}, 'scene': 0, 'scenes': [{'nodes': [0]}], 'nodes': [{'mesh': 0}],
+    'meshes': [{'primitives': [{'attributes': {'POSITION': 0}}]}],
+    'accessors': [{'bufferView': 0, 'componentType': 5126, 'count': 3, 'type': 'VEC2'}],
+    'bufferViews': [{'buffer': 0, 'byteLength': 24}],
+}, b'\\x00' * 24, 'VEC3 POSITION')
+expect_fail_geom('huge_zero_acc.glb', {
+    'asset': {'version': '2.0'}, 'scene': 0, 'scenes': [{'nodes': [0]}], 'nodes': [{'mesh': 0}],
+    'meshes': [{'primitives': [{'attributes': {'POSITION': 0}}]}],
+    'accessors': [{'componentType': 5126, 'count': 100_000_000, 'type': 'VEC3'}],
+}, b'', 'oversized accessor count')
 print('OK')
 `;
     const r = spawnSync('python3', ['-c', pyCheck, scriptPath, tmpDir], {encoding: 'utf8'});
@@ -2359,8 +2394,10 @@ test('decompressMeshoptGlb repacks EXT_meshopt_compression bufferViews into buff
     bh.writeUInt32LE(0x004e4942, 4);
     return Buffer.concat([h, jb, bh, bb]);
   };
+  const calls = [];
   const mockDecoder = {
-    decodeGltfBuffer(out, count, stride, src) {
+    decodeGltfBuffer(out, count, stride, src, mode, filter) {
+      calls.push({count, stride, mode, filter});
       // XOR-decode toy payload (each byte in src repeated to verify count/stride/bytes).
       for (let i = 0; i < count * stride; i++) out[i] = src[i % src.length] ^ 0x5a;
     },
@@ -2414,30 +2451,75 @@ test('decompressMeshoptGlb repacks EXT_meshopt_compression bufferViews into buff
   assert.equal(parsed.bufferViews[1].extensions, undefined);
   assert.deepEqual([...binOut.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
   assert.deepEqual([...binOut.subarray(4, 16)], [1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4]);
+  assert.deepEqual(calls, [{count: 3, stride: 4, mode: 'ATTRIBUTES', filter: 'NONE'}]);
 
-  // Oversized decoded allocation is rejected safely.
-  const huge = pack(
-    {
-      asset: {version: '2.0'},
-      extensionsRequired: ['EXT_meshopt_compression'],
-      bufferViews: [
-        {
-          buffer: 1,
-          byteLength: 16,
-          extensions: {
-            EXT_meshopt_compression: {
-              buffer: 0,
-              byteOffset: 0,
-              byteLength: 4,
-              byteStride: 16,
-              count: 100_000_000,
-              mode: 'ATTRIBUTES',
-            },
-          },
-        },
-      ],
-    },
-    encBytes,
+  // Sliced Buffer (byteOffset > 0) works cleanly.
+  const padded = Buffer.concat([Buffer.alloc(7, 0xff), glb, Buffer.alloc(5, 0xee)]);
+  assert.ok(Buffer.isBuffer(decompressMeshoptGlb(padded.subarray(7, 7 + glb.length), mockDecoder)));
+
+  // Empty bufferViews omits buffers and BIN chunk.
+  const emptyMeshopt = makeMinimalGlb({asset: {version: '2.0'}, extensionsUsed: ['EXT_meshopt_compression']});
+  const emptyOut = decompressMeshoptGlb(emptyMeshopt, mockDecoder);
+  assert.ok(Buffer.isBuffer(emptyOut));
+  const emptyJl = emptyOut.readUInt32LE(12);
+  assert.equal(emptyOut.length, 20 + emptyJl);
+  const emptyGltf = JSON.parse(emptyOut.subarray(20, 20 + emptyJl).toString('utf8'));
+  assert.equal(emptyGltf.buffers, undefined);
+  assert.equal(emptyGltf.extensionsUsed, undefined);
+
+  // Spec-invalid parameters (WASM count4 amplification, invalid filter/stride combos) are rejected.
+  const makeExt = (ext, extra = {}) =>
+    pack(
+      {
+        asset: {version: '2.0'},
+        extensionsRequired: ['EXT_meshopt_compression'],
+        ...extra,
+        bufferViews: [{buffer: 1, byteLength: 16, extensions: {EXT_meshopt_compression: {buffer: 0, byteOffset: 0, byteLength: 4, ...ext}}}],
+      },
+      encBytes,
+    );
+  const callsBefore = calls.length;
+  assert.equal(decompressMeshoptGlb(makeExt({byteStride: 268435456, count: 1, mode: 'ATTRIBUTES'}), mockDecoder), null);
+  assert.equal(decompressMeshoptGlb(makeExt({byteStride: 6, count: 2, mode: 'ATTRIBUTES'}), mockDecoder), null);
+  assert.equal(decompressMeshoptGlb(makeExt({byteStride: 2, count: 3, mode: 'TRIANGLES', filter: 'OCTAHEDRAL'}), mockDecoder), null);
+  assert.equal(decompressMeshoptGlb(makeExt({byteStride: 2, count: 4, mode: 'TRIANGLES'}), mockDecoder), null);
+  assert.equal(decompressMeshoptGlb(makeExt({byteStride: 4, count: 2, mode: 'ATTRIBUTES', filter: 'QUATERNION'}), mockDecoder), null);
+  assert.equal(decompressMeshoptGlb(makeExt({byteStride: 16, count: 100_000_000, mode: 'ATTRIBUTES'}), mockDecoder), null);
+  assert.equal(
+    decompressMeshoptGlb(makeExt({byteStride: 4, count: 1, mode: 'ATTRIBUTES'}, {buffers: [{byteLength: 4, uri: 'ext.bin'}]}), mockDecoder),
+    null,
   );
-  assert.equal(decompressMeshoptGlb(huge, mockDecoder), null);
+  assert.equal(
+    decompressMeshoptGlb(
+      makeExt({byteStride: 4, count: 1, mode: 'ATTRIBUTES'}, {buffers: [{byteLength: 4, extensions: {EXT_meshopt_compression: {fallback: true}}}]}),
+      mockDecoder,
+    ),
+    null,
+  );
+  assert.equal(
+    decompressMeshoptGlb(
+      pack({asset: {version: '2.0'}, bufferViews: [{buffer: 0, byteLength: 4, extensions: {EXT_meshopt_compression: true}}]}, encBytes),
+      mockDecoder,
+    ),
+    null,
+  );
+  assert.equal(calls.length, callsBefore, 'rejected inputs must never invoke decoder');
+
+  // Malformed JSON and throwing decoder return null instead of throwing.
+  const badJson = Buffer.alloc(24);
+  badJson.writeUInt32LE(0x46546c67, 0);
+  badJson.writeUInt32LE(2, 4);
+  badJson.writeUInt32LE(24, 8);
+  badJson.writeUInt32LE(4, 12);
+  badJson.writeUInt32LE(0x4e4f534a, 16);
+  badJson.write('{bad', 20);
+  assert.equal(decompressMeshoptGlb(badJson, mockDecoder), null);
+  assert.equal(
+    decompressMeshoptGlb(glb, {
+      decodeGltfBuffer() {
+        throw new Error('boom');
+      },
+    }),
+    null,
+  );
 });

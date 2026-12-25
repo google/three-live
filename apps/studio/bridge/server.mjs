@@ -1078,15 +1078,20 @@ function buildAgentPrompt(editReq, ctx) {
   return lines.join('\n');
 }
 
+let cachedMeshoptDecoder = null;
 let cachedMeshoptDecoderPromise = null;
 
 async function loadOptionalMeshoptDecoder() {
+  if (cachedMeshoptDecoder) return cachedMeshoptDecoder;
   if (cachedMeshoptDecoderPromise) return cachedMeshoptDecoderPromise;
   cachedMeshoptDecoderPromise = (async () => {
     const candidates = [
       'three/examples/jsm/libs/meshopt_decoder.module.js',
       pathToFileURL(
         path.resolve(__dirname, '../../../node_modules/three/examples/jsm/libs/meshopt_decoder.module.js'),
+      ).href,
+      pathToFileURL(
+        path.resolve(process.cwd(), 'node_modules/three/examples/jsm/libs/meshopt_decoder.module.js'),
       ).href,
     ];
     for (const spec of candidates) {
@@ -1095,6 +1100,7 @@ async function loadOptionalMeshoptDecoder() {
         const dec = mod && (mod.MeshoptDecoder || mod.default);
         if (dec && typeof dec.decodeGltfBuffer === 'function') {
           if (dec.ready && typeof dec.ready.then === 'function') await dec.ready;
+          cachedMeshoptDecoder = dec;
           return dec;
         }
       } catch {
@@ -1102,8 +1108,42 @@ async function loadOptionalMeshoptDecoder() {
       }
     }
     return null;
-  })();
+  })().finally(() => {
+    cachedMeshoptDecoderPromise = null;
+  });
   return cachedMeshoptDecoderPromise;
+}
+
+/**
+ * Validates EXT_meshopt_compression parameters against the glTF extension spec
+ * (matching three-live/src/meshopt.ts) before invoking WASM meshopt_decoder,
+ * preventing 4x count4 heap amplification and out-of-bounds filter traps.
+ */
+function isValidMeshoptParams(mode, filter, byteStride, count) {
+  if (!Number.isSafeInteger(count) || count < 0) return false;
+  if (!Number.isSafeInteger(byteStride) || byteStride <= 0) return false;
+  if (!MESHOPT_MODES.has(mode) || !MESHOPT_FILTERS.has(filter)) return false;
+  if (mode === 'ATTRIBUTES') {
+    if (byteStride < 4 || byteStride > 256 || byteStride % 4 !== 0) return false;
+  } else {
+    if (byteStride !== 2 && byteStride !== 4) return false;
+    if (mode === 'TRIANGLES' && count % 3 !== 0) return false;
+    if (filter !== 'NONE') return false;
+  }
+  if (filter === 'OCTAHEDRAL' && byteStride !== 4 && byteStride !== 8) return false;
+  if (filter === 'QUATERNION' && byteStride !== 8) return false;
+  if (filter === 'EXPONENTIAL' && byteStride % 4 !== 0) return false;
+  return true;
+}
+
+function readExactSync(fd, buf, position) {
+  let offset = 0;
+  while (offset < buf.length) {
+    const n = fs.readSync(fd, buf, offset, buf.length - offset, position + offset);
+    if (n <= 0) return false;
+    offset += n;
+  }
+  return true;
 }
 
 /**
@@ -1118,14 +1158,35 @@ export function decompressMeshoptGlb(glbBuf, decoder) {
   const jlen = glbBuf.readUInt32LE(12);
   const jtype = glbBuf.readUInt32LE(16);
   if (jtype !== 0x4e4f534a || 20 + jlen > glbBuf.byteLength) return null;
-  const gltf = JSON.parse(glbBuf.subarray(20, 20 + jlen).toString('utf8'));
+  let gltf;
+  try {
+    gltf = JSON.parse(glbBuf.subarray(20, 20 + jlen).toString('utf8'));
+  } catch {
+    return null;
+  }
   if (!gltf || typeof gltf !== 'object' || Array.isArray(gltf)) return null;
-  if (Array.isArray(gltf.buffers) && gltf.buffers[0] && gltf.buffers[0].uri !== undefined) {
+  const buf0 = Array.isArray(gltf.buffers) ? gltf.buffers[0] : null;
+  if (
+    buf0 &&
+    typeof buf0 === 'object' &&
+    (buf0.uri !== undefined ||
+      (buf0.extensions &&
+        typeof buf0.extensions === 'object' &&
+        buf0.extensions.EXT_meshopt_compression &&
+        buf0.extensions.EXT_meshopt_compression.fallback === true))
+  ) {
     return null;
   }
   const bvs = Array.isArray(gltf.bufferViews) ? gltf.bufferViews : [];
   const hasMeshopt =
-    bvs.some((bv) => bv && bv.extensions && bv.extensions.EXT_meshopt_compression) ||
+    bvs.some(
+      (bv) =>
+        bv &&
+        typeof bv === 'object' &&
+        bv.extensions &&
+        typeof bv.extensions === 'object' &&
+        'EXT_meshopt_compression' in bv.extensions,
+    ) ||
     (Array.isArray(gltf.extensionsUsed) && gltf.extensionsUsed.includes('EXT_meshopt_compression')) ||
     (Array.isArray(gltf.extensionsRequired) && gltf.extensionsRequired.includes('EXT_meshopt_compression'));
   if (!hasMeshopt) return null;
@@ -1142,14 +1203,17 @@ export function decompressMeshoptGlb(glbBuf, decoder) {
   const chunks = [];
   let curLen = 0;
   for (const bv of bvs) {
-    if (!bv || typeof bv !== 'object') return null;
+    if (!bv || typeof bv !== 'object' || Array.isArray(bv)) return null;
     const pad = (4 - (curLen % 4)) % 4;
     if (pad) {
       chunks.push(Buffer.alloc(pad));
       curLen += pad;
     }
-    const ext = bv.extensions && bv.extensions.EXT_meshopt_compression;
-    if (ext && typeof ext === 'object') {
+    const hasExtKey =
+      bv.extensions && typeof bv.extensions === 'object' && 'EXT_meshopt_compression' in bv.extensions;
+    if (hasExtKey) {
+      const ext = bv.extensions.EXT_meshopt_compression;
+      if (!ext || typeof ext !== 'object' || Array.isArray(ext)) return null;
       const srcBufIdx = ext.buffer === undefined ? 0 : ext.buffer;
       const srcOff = ext.byteOffset === undefined ? 0 : ext.byteOffset;
       const srcLen = ext.byteLength;
@@ -1164,12 +1228,7 @@ export function decompressMeshoptGlb(glbBuf, decoder) {
         !Number.isSafeInteger(srcLen) ||
         srcLen < 0 ||
         srcOff + srcLen > binBuf.byteLength ||
-        !Number.isSafeInteger(count) ||
-        count < 0 ||
-        !Number.isSafeInteger(byteStride) ||
-        byteStride <= 0 ||
-        !MESHOPT_MODES.has(mode) ||
-        !MESHOPT_FILTERS.has(filter)
+        !isValidMeshoptParams(mode, filter, byteStride, count)
       ) {
         return null;
       }
@@ -1180,7 +1239,11 @@ export function decompressMeshoptGlb(glbBuf, decoder) {
       const out = new Uint8Array(outLen);
       if (count > 0) {
         const src = new Uint8Array(binBuf.buffer, binBuf.byteOffset + srcOff, srcLen);
-        decoder.decodeGltfBuffer(out, count, byteStride, src, mode, filter);
+        try {
+          decoder.decodeGltfBuffer(out, count, byteStride, src, mode, filter);
+        } catch {
+          return null;
+        }
       }
       bv.buffer = 0;
       bv.byteOffset = curLen;
@@ -1210,10 +1273,12 @@ export function decompressMeshoptGlb(glbBuf, decoder) {
       curLen += bvLen;
     }
   }
-  const endPad = (4 - (curLen % 4)) % 4;
-  if (endPad) {
-    chunks.push(Buffer.alloc(endPad));
-    curLen += endPad;
+  if (curLen > 0) {
+    const endPad = (4 - (curLen % 4)) % 4;
+    if (endPad) {
+      chunks.push(Buffer.alloc(endPad));
+      curLen += endPad;
+    }
   }
 
   for (const key of ['extensionsUsed', 'extensionsRequired']) {
@@ -1223,12 +1288,17 @@ export function decompressMeshoptGlb(glbBuf, decoder) {
       else delete gltf[key];
     }
   }
-  gltf.buffers = [{byteLength: curLen}];
+  if (curLen > 0) {
+    gltf.buffers = [{byteLength: curLen}];
+  } else {
+    delete gltf.buffers;
+  }
 
   let jsonBuf = Buffer.from(JSON.stringify(gltf), 'utf8');
   const jPad = (4 - (jsonBuf.byteLength % 4)) % 4;
   if (jPad) jsonBuf = Buffer.concat([jsonBuf, Buffer.alloc(jPad, 0x20)]);
-  const totalLen = 12 + 8 + jsonBuf.byteLength + 8 + curLen;
+  const totalLen = 12 + 8 + jsonBuf.byteLength + (curLen > 0 ? 8 + curLen : 0);
+  if (totalLen > 0xffffffff) return null;
   const hdr = Buffer.alloc(12);
   hdr.writeUInt32LE(0x46546c67, 0);
   hdr.writeUInt32LE(2, 4);
@@ -1236,6 +1306,7 @@ export function decompressMeshoptGlb(glbBuf, decoder) {
   const jHdr = Buffer.alloc(8);
   jHdr.writeUInt32LE(jsonBuf.byteLength, 0);
   jHdr.writeUInt32LE(0x4e4f534a, 4);
+  if (curLen === 0) return Buffer.concat([hdr, jHdr, jsonBuf]);
   const bHdr = Buffer.alloc(8);
   bHdr.writeUInt32LE(curLen, 0);
   bHdr.writeUInt32LE(0x004e4942, 4);
@@ -1243,38 +1314,36 @@ export function decompressMeshoptGlb(glbBuf, decoder) {
 }
 
 async function maybeDecompressMeshoptGlb(glbPath, tmpDir) {
-  let stat;
-  try {
-    stat = fs.statSync(glbPath);
-  } catch {
-    return glbPath;
-  }
-  if (!stat.isFile() || stat.size < 20 || stat.size > MAX_MESHOPT_DECODED_BYTES) return glbPath;
-  // Fast header peek so uncompressed GLBs avoid reading the entire binary payload.
-  let hasMeshopt = false;
   let fd = null;
   try {
-    fd = fs.openSync(glbPath, 'r');
+    // Open with O_NOFOLLOW and hold the single fd across the await so a path
+    // swap or symlink replacement cannot happen between header peek and read.
+    const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+    fd = fs.openSync(glbPath, openFlags);
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size < 20 || stat.size > MAX_MESHOPT_DECODED_BYTES) return glbPath;
+    // Fast header peek so uncompressed GLBs avoid reading the entire binary payload.
     const hdr = Buffer.alloc(20);
-    if (fs.readSync(fd, hdr, 0, 20, 0) === 20 && hdr.readUInt32LE(0) === 0x46546c67 && hdr.readUInt32LE(16) === 0x4e4f534a) {
-      const jlen = hdr.readUInt32LE(12);
-      if (jlen > 0 && jlen <= 32 * 1024 * 1024 && 20 + jlen <= stat.size) {
-        const jbuf = Buffer.alloc(jlen);
-        if (fs.readSync(fd, jbuf, 0, jlen, 20) === jlen) {
-          hasMeshopt = jbuf.includes('EXT_meshopt_compression');
-        }
-      }
+    if (
+      !readExactSync(fd, hdr, 0) ||
+      hdr.readUInt32LE(0) !== 0x46546c67 ||
+      hdr.readUInt32LE(16) !== 0x4e4f534a
+    ) {
+      return glbPath;
     }
-  } catch {
-    return glbPath;
-  } finally {
-    if (fd !== null) fs.closeSync(fd);
-  }
-  if (!hasMeshopt) return glbPath;
-  const decoder = await loadOptionalMeshoptDecoder();
-  if (!decoder) return glbPath;
-  try {
-    const raw = fs.readFileSync(glbPath);
+    const jlen = hdr.readUInt32LE(12);
+    if (jlen <= 0 || jlen > 32 * 1024 * 1024 || 20 + jlen > stat.size) return glbPath;
+    const jbuf = Buffer.alloc(jlen);
+    if (!readExactSync(fd, jbuf, 20) || !jbuf.includes('EXT_meshopt_compression')) return glbPath;
+
+    const decoder = await loadOptionalMeshoptDecoder();
+    if (!decoder) return glbPath;
+    const statAfter = fs.fstatSync(fd);
+    if (!statAfter.isFile() || statAfter.size < 20 || statAfter.size > MAX_MESHOPT_DECODED_BYTES) {
+      return glbPath;
+    }
+    const raw = Buffer.alloc(statAfter.size);
+    if (!readExactSync(fd, raw, 0)) return glbPath;
     const decoded = decompressMeshoptGlb(raw, decoder);
     if (!decoded) return glbPath;
     const outPath = path.join(tmpDir, 'input_uncompressed.glb');
@@ -1282,6 +1351,8 @@ async function maybeDecompressMeshoptGlb(glbPath, tmpDir) {
     return outPath;
   } catch {
     return glbPath;
+  } finally {
+    if (fd !== null) fs.closeSync(fd);
   }
 }
 
