@@ -601,7 +601,8 @@ export function formatPhotoFilename(sceneTitle, variant = '3d', now = new Date()
   const d = String(now.getDate()).padStart(2, '0');
   const h = String(now.getHours()).padStart(2, '0');
   const mi = String(now.getMinutes()).padStart(2, '0');
-  const suffix = String(variant || '').toLowerCase() === 'photoreal' ? '_photoreal' : '';
+  const norm = String(variant || '').toLowerCase();
+  const suffix = norm === 'photoreal' ? '_photoreal' : norm === 'cycles' ? '_cycles' : '';
   return `${slug}_${y}${mo}${d}_${h}${mi}${suffix}.png`;
 }
 

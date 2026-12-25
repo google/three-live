@@ -344,6 +344,7 @@ object AppHostFunctions {
   private val isRestoringVersion = AtomicBoolean(false)
   @Volatile private var bridgeCapabilities: Set<String> = emptySet()
   @Volatile private var bridgePhotorealLabel: String = ""
+  @Volatile private var bridgeCyclesLabel: String = ""
   private val pendingEdit = AtomicReference<PendingEdit?>(null)
   private val activeBridgePatchFuture =
     AtomicReference<Future<Result<Map<String, String>>>?>(null)
@@ -363,6 +364,7 @@ object AppHostFunctions {
   @Volatile private var lastCameraTarget: String = ""
   @Volatile private var sceneDefaultTarget: String = ""
   @Volatile private var lastWalkPitchDeg: Double = Double.NaN
+  @Volatile private var lastCapturedFovDeg: Double = Double.NaN
   private val silentCaptureLock = Any()
   private val pendingSilentCaptures = mutableMapOf<Int, Triple<CountDownLatch, AtomicReference<Result<JSONObject>>, Double?>>()
   private val savedBookmarksLock = Any()
@@ -2009,6 +2011,7 @@ object AppHostFunctions {
         s.setState("canUndo", "false")
         s.setState("explicitLayersFromBridge", "false")
         applyLayerState(s, emptyList(), emptyList(), "", "")
+        updateBackendStatus(s)
       }
       null
     }
@@ -2212,6 +2215,16 @@ object AppHostFunctions {
           return@register null
         }
       }
+      if (action == "cycles") {
+        if (!readBool(store, "bridgeConnected", false) || !bridgeCapabilities.contains("cycles")) {
+          showToast(store, "Start the local bridge with --blender-bin blender to render with Cycles")
+          return@register null
+        }
+        if (!isBridgeProjectActive(store)) {
+          showToast(store, "Cycles rendering requires an active bridge project")
+          return@register null
+        }
+      }
       applySelection(store, JSONArray())
       postState(store) { s ->
         s.setState("frameOpen", "false")
@@ -2220,7 +2233,7 @@ object AppHostFunctions {
         s.setState("frameAutoError", "")
       }
       pendingPhotoAction.set(action)
-      startPhotoCapture(store, null, openOverlay = (action == "photoreal"))
+      startPhotoCapture(store, null, openOverlay = (action == "photoreal" || action == "cycles"))
       null
     }
 
@@ -2323,6 +2336,12 @@ object AppHostFunctions {
         return@register null
       }
       val rawFov = call.args["fovDeg"]?.toDoubleOrNull()
+      lastCapturedFovDeg = if (rawFov != null && rawFov.isFinite() && rawFov > 0.0) rawFov else Double.NaN
+      val wpRaw = call.args["walkPoseJson"]?.trim().orEmpty()
+      val parsedWp =
+        if (wpRaw.isNotEmpty()) runCatching { JSONObject(wpRaw) }.getOrNull()?.takeIf { it.optJSONArray("eyePosition")?.length() ?: 0 >= 3 }
+        else null
+      lastWalkPose.set(parsedWp)
       val visibleNames = parseStringArray(call.args["visibleNamesJson"])
       io.execute {
         runCatching {
@@ -2380,6 +2399,7 @@ object AppHostFunctions {
               val action = pendingPhotoAction.getAndSet("")
               when (action) {
                 "photoreal" -> runPhotorealRender(s, scenePrompt, "")
+                "cycles" -> runCyclesRender(s, null)
                 "save" -> performSavePhoto(s, false, fullBytes)
                 "share" -> performSharePhoto(s, false, fullBytes)
               }
@@ -2403,6 +2423,12 @@ object AppHostFunctions {
     HostFunctionRegistry.register("studio.photorealRender") { call ->
       val store = call.stateStore ?: return@register null
       runPhotorealRender(store, call.args["prompt"], call.args["tweak"])
+      null
+    }
+
+    HostFunctionRegistry.register("studio.renderCycles") { call ->
+      val store = call.stateStore ?: return@register null
+      runCyclesRender(store, call.args["samples"]?.toIntOrNull())
       null
     }
 
@@ -2461,6 +2487,7 @@ object AppHostFunctions {
       val store = call.stateStore ?: return@register null
       postState(store) { s ->
         s.setState("photoError", "")
+        s.setState("photoErrorSource", "")
         if (readBool(s, "photoOpen", false)) {
           syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
         }
@@ -2939,7 +2966,9 @@ object AppHostFunctions {
     val gen = photoRenderGen.incrementAndGet()
     postState(store) { s ->
       s.setState("photoRendering", "true")
+      s.setState("photoPendingSource", "photoreal")
       s.setState("photoError", "")
+      s.setState("photoErrorSource", "")
       if (readBool(s, "photoOpen", false)) {
         syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
       }
@@ -2982,28 +3011,176 @@ object AppHostFunctions {
           val previewBytes = encodeScaledPng(bmp, 1024)
           bmp.recycle()
           if (gen != photoRenderGen.get()) return@execute
-          photoRealBytes.set(pngBytes)
           val previewDataUrl = "data:image/png;base64," + Base64.encodeToString(previewBytes, Base64.NO_WRAP)
           postState(store) { s ->
+            if (gen != photoRenderGen.get()) return@postState
+            photoRealBytes.set(pngBytes)
             s.setState("photoRealDataUrl", previewDataUrl)
+            s.setState("photoRenderSource", "photoreal")
+            s.setState("photoPendingSource", "")
             s.setState("photoViewMode", "split")
             s.setState("photoSplitPct", "50")
             s.setState("photoRendering", "false")
             s.setState("photoError", "")
+            s.setState("photoErrorSource", "")
             syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
+            showToast(s, "Photoreal render ready")
           }
-          showToast(store, "Photoreal render ready")
         }
         .onFailure { e ->
           if (gen != photoRenderGen.get()) return@onFailure
           val friendly = formatPhotorealError(e.message ?: e.toString())
           postState(store) { s ->
+            if (gen != photoRenderGen.get()) return@postState
             s.setState("photoRendering", "false")
+            s.setState("photoPendingSource", "")
             s.setState("photoError", friendly)
+            s.setState("photoErrorSource", "photoreal")
             if (readBool(s, "photoOpen", false)) {
               syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
             } else {
               showToast(s, friendly)
+            }
+          }
+        }
+    }
+  }
+
+  private fun runCyclesRender(store: StateStore, samplesOverride: Int?) {
+    if (readBool(store, "photoRendering", false)) return
+    if (!readBool(store, "bridgeConnected", false) || !bridgeCapabilities.contains("cycles")) {
+      showToast(store, "Start the local bridge with --blender-bin blender to render with Cycles")
+      return
+    }
+    if (!isBridgeProjectActive(store)) {
+      showToast(store, "Cycles rendering requires an active bridge project")
+      return
+    }
+    val portrait = resolvePhotoOrientation(store, null).equals("portrait", ignoreCase = true)
+    val width = if (portrait) 960 else 1280
+    val height = if (portrait) 1280 else 960
+    val samples = (samplesOverride ?: 64).coerceIn(1, 512)
+    val nav = readStr(store, "navigation", "orbit")
+    val capFov = lastCapturedFovDeg
+    val fovStr = if (nav == "walkthrough" || nav == "fly") readStr(store, "walkFov", "70") else readStr(store, "fieldOfView", "")
+    val parsedFov = fovStr.replace("deg", "", ignoreCase = true).trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+    val fovDeg =
+      when {
+        capFov.isFinite() && capFov > 0.0 -> capFov
+        parsedFov != null -> parsedFov
+        nav == "walkthrough" || nav == "fly" -> 70.0
+        else -> 30.0
+      }
+    val lensShiftY = readStr(store, "cameraLensShift", "0").trim().toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
+    val orbit = readStr(store, "lastCameraOrbit", "").ifEmpty { readStr(store, "pinnedCameraOrbit", "") }
+    val targetStr = lastCameraTarget.ifEmpty { readStr(store, "pinnedCameraTarget", "") }
+    val curMood = readStr(store, "viewMood", "").trim()
+    val mood = if (curMood.isNotEmpty() && !isNumericMood(curMood)) curMood else lastViewerMood
+    val expNum = readStr(store, "viewExposure", "1.0").trim().toDoubleOrNull()
+    val payload =
+      JSONObject()
+        .put("width", width)
+        .put("height", height)
+        .put("samples", samples)
+        .put("fovDeg", fovDeg)
+        .put("lensShiftY", lensShiftY)
+        .put("orbit", orbit)
+        .put("targetStr", targetStr)
+        .put("mood", mood)
+        .put("timeoutMs", 180_000)
+    if (readBool(store, "hasSolar", false)) {
+      val tod = readStr(store, "timeOfDay", "12").trim().toDoubleOrNull()
+      if (tod != null && tod.isFinite()) payload.put("timeOfDay", tod)
+    }
+    if (expNum != null && expNum.isFinite() && expNum > 0.0) payload.put("exposure", expNum)
+    if (nav == "walkthrough" || nav == "fly") {
+      lastWalkPose.get()?.let { wp ->
+        val ep = wp.optJSONArray("eyePosition")
+        val yawDeg = wp.optDouble("yawDeg", Double.NaN)
+        val pitchDeg = wp.optDouble("pitchDeg", Double.NaN)
+        if (ep != null && ep.length() >= 3 && yawDeg.isFinite() && pitchDeg.isFinite()) {
+          val ex = ep.optDouble(0, Double.NaN)
+          val ey = ep.optDouble(1, Double.NaN)
+          val ez = ep.optDouble(2, Double.NaN)
+          if (ex.isFinite() && ey.isFinite() && ez.isFinite()) {
+            val yaw = Math.toRadians(yawDeg)
+            val pitch = Math.toRadians(pitchDeg)
+            val cp = Math.cos(pitch)
+            payload.put("position", JSONArray().put(ex).put(ey).put(ez))
+            payload.put(
+              "target",
+              JSONArray()
+                .put(ex - Math.sin(yaw) * cp * 5.0)
+                .put(ey + Math.sin(pitch) * 5.0)
+                .put(ez - Math.cos(yaw) * cp * 5.0),
+            )
+          }
+        }
+      }
+    }
+    val gen = photoRenderGen.incrementAndGet()
+    postState(store) { s ->
+      s.setState("photoRendering", "true")
+      s.setState("photoPendingSource", "cycles")
+      s.setState("photoError", "")
+      s.setState("photoErrorSource", "")
+      if (readBool(s, "photoOpen", false)) {
+        syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
+      }
+    }
+    val bodyBytes = payload.toString().toByteArray(StandardCharsets.UTF_8)
+    io.execute {
+      runCatching {
+          val base = normalizeBaseUrl(readStr(store, "bridgeUrl", DEFAULT_BRIDGE_URL))
+          val (code, text) =
+            httpRequest(
+              "POST",
+              apiUrl(base, "/project/render-cycles"),
+              mapOf("Content-Type" to "application/json"),
+              bodyBytes,
+              readTimeoutMs = 210_000,
+            )
+          val json = runCatching { JSONObject(text) }.getOrNull()
+          if (code !in 200..299 || json == null || json.optString("imageBase64").isEmpty()) {
+            error(json?.optString("error")?.ifEmpty { null } ?: "Bridge HTTP $code")
+          }
+          val rawBytes = Base64.decode(json.optString("imageBase64"), Base64.DEFAULT)
+          if (gen != photoRenderGen.get()) return@execute
+          val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+            ?: error("Cycles renderer returned unreadable image")
+          val pngBytes = encodeScaledPng(bmp, 4096)
+          val previewBytes = encodeScaledPng(bmp, 1024)
+          bmp.recycle()
+          if (gen != photoRenderGen.get()) return@execute
+          val previewDataUrl = "data:image/png;base64," + Base64.encodeToString(previewBytes, Base64.NO_WRAP)
+          postState(store) { s ->
+            if (gen != photoRenderGen.get()) return@postState
+            photoRealBytes.set(pngBytes)
+            s.setState("photoRealDataUrl", previewDataUrl)
+            s.setState("photoRenderSource", "cycles")
+            s.setState("photoPendingSource", "")
+            s.setState("photoViewMode", "split")
+            s.setState("photoSplitPct", "50")
+            s.setState("photoRendering", "false")
+            s.setState("photoError", "")
+            s.setState("photoErrorSource", "")
+            syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
+            showToast(s, "Cycles render ready")
+          }
+        }
+        .onFailure { e ->
+          if (gen != photoRenderGen.get()) return@onFailure
+          val msg = e.message ?: e.toString()
+          postState(store) { s ->
+            if (gen != photoRenderGen.get()) return@postState
+            s.setState("photoRendering", "false")
+            s.setState("photoPendingSource", "")
+            s.setState("photoError", msg)
+            s.setState("photoErrorSource", "cycles")
+            if (readBool(s, "photoOpen", false)) {
+              syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
+            } else {
+              showToast(s, msg)
             }
           }
         }
@@ -3780,7 +3957,7 @@ object AppHostFunctions {
     val ph = if (photoHeight > 0) photoHeight.toDouble() else vh
     val aspect = max(0.25, min(4.0, pw / ph))
     val hasExtraRow =
-      readStr(store, "photoRealDataUrl", "").isNotEmpty() ||
+      (readStr(store, "photoRealDataUrl", "").isNotEmpty() && readStr(store, "photoRenderSource", "") != "cycles") ||
         readStr(store, "photoError", "").isNotEmpty() ||
         readStr(store, "frameAutoError", "").isNotEmpty()
     val chromeH = if (compact) (if (hasExtraRow) 184.0 else 124.0) else (if (hasExtraRow) 188.0 else 128.0)
@@ -3944,9 +4121,13 @@ object AppHostFunctions {
     val hasAgent = connected && (bridgeCapabilities.contains("coding-agent") || agent.isNotEmpty() || liveWatch)
     val hasPhotoreal = connected && bridgeCapabilities.contains("photoreal")
     val hasAutoFrame = connected && bridgeCapabilities.contains("auto-frame")
+    val hasCycles = connected && bridgeCapabilities.contains("cycles")
     store.setState("bridgeHasAgent", if (hasAgent) "true" else "false")
     store.setState("bridgeHasPhotoreal", if (hasPhotoreal) "true" else "false")
     store.setState("bridgeHasAutoFrame", if (hasAutoFrame) "true" else "false")
+    store.setState("bridgeHasCycles", if (hasCycles) "true" else "false")
+    store.setState("canRenderCycles", if (hasCycles && isBridgeProjectActive(store)) "true" else "false")
+    store.setState("bridgeCyclesLabel", if (hasCycles) bridgeCyclesLabel.ifEmpty { "Blender Cycles" } else "Blender Cycles")
     store.setState("photoCanPhotoreal", if (cap.canPhotoreal) "true" else "false")
     store.setState("photoAiState", cap.state)
     store.setState("photoBackendLabel", cap.backendLabel)
@@ -4122,11 +4303,12 @@ object AppHostFunctions {
     urlStr: String,
     headers: Map<String, String> = emptyMap(),
     body: ByteArray? = null,
+    readTimeoutMs: Int = HTTP_TIMEOUT_MS,
   ): Pair<Int, String> {
     val conn = URL(urlStr).openConnection() as HttpURLConnection
     conn.requestMethod = method
     conn.connectTimeout = 15_000
-    conn.readTimeout = HTTP_TIMEOUT_MS
+    conn.readTimeout = readTimeoutMs
     for ((k, v) in headers) conn.setRequestProperty(k, v)
     if (body != null) {
       conn.doOutput = true
@@ -4171,6 +4353,9 @@ object AppHostFunctions {
             optNullableString(it, "label", optNullableString(it, "model", optNullableString(it, "provider")))
               .trim()
           } ?: ""
+        val cyclesMeta = health.optJSONObject("cycles")
+        bridgeCyclesLabel =
+          cyclesMeta?.let { optNullableString(it, "label", optNullableString(it, "provider")).trim() } ?: ""
         val liveWatch = health.optBoolean("watch", false) || caps.contains("live-watch")
         val preserveDirect = silent && readStr(store, "backendMode", "bridge") == "direct"
         val runner = optNullableString(health, "runner", "none")
@@ -4214,6 +4399,7 @@ object AppHostFunctions {
         stopProjectEvents()
         bridgeCapabilities = emptySet()
         bridgePhotorealLabel = ""
+        bridgeCyclesLabel = ""
         postState(store) { s ->
           s.setState("bridgeConnected", "false")
           s.setState("bridgeRunner", "none")
@@ -4433,6 +4619,7 @@ object AppHostFunctions {
         s.setState("isLoadingModel", "false")
         s.setState("hasModel", "false")
       }
+      updateBackendStatus(s)
     }
   }
 
@@ -6246,6 +6433,7 @@ object AppHostFunctions {
       s.setState("cameraLensShift", "0")
       s.setState("hiddenMeshList", "[]")
       s.setState("hiddenMeshesStr", "")
+      updateBackendStatus(s)
     }
     if (sameCode) {
       mainHandler.postDelayed({ store.setState("inlineCode", code) }, 16L)
@@ -6461,7 +6649,12 @@ object AppHostFunctions {
         cal.get(Calendar.HOUR_OF_DAY),
         cal.get(Calendar.MINUTE),
       )
-    val suffix = if (variant.equals("photoreal", ignoreCase = true)) "_photoreal" else ""
+    val suffix =
+      when (variant.lowercase(Locale.US)) {
+        "photoreal" -> "_photoreal"
+        "cycles" -> "_cycles"
+        else -> ""
+      }
     return "${slug}_${stamp}${suffix}.png"
   }
 
@@ -6498,7 +6691,8 @@ object AppHostFunctions {
   }
 
   private fun performSavePhoto(store: StateStore, useReal: Boolean, bytes: ByteArray) {
-    val filename = formatPhotoFilename(readStr(store, "title", "scene"), if (useReal) "photoreal" else "3d")
+    val variantTag = if (useReal) (if (readStr(store, "photoRenderSource", "") == "cycles") "cycles" else "photoreal") else "3d"
+    val filename = formatPhotoFilename(readStr(store, "title", "scene"), variantTag)
     io.execute {
       runCatching {
           val savedUri = savePngToGallery(filename, bytes)
@@ -6778,6 +6972,7 @@ object AppHostFunctions {
         s.setState("isLoadingModel", "true")
         s.setState("loadingLabel", "Compiling $name...")
       }
+      updateBackendStatus(s)
     }
     if (same) {
       mainHandler.postDelayed({ postState(store) { it.setState("inlineCode", text) } }, 16L)
@@ -6834,6 +7029,7 @@ object AppHostFunctions {
         s.setState("isLoadingModel", "true")
         s.setState("loadingLabel", "Loading $name...")
       }
+      updateBackendStatus(s)
     }
   }
 
@@ -7081,6 +7277,7 @@ object AppHostFunctions {
     s.setState("canShareLink", snap.canShareLink.toString())
     s.setState("compileMsLabel", snap.compileMsLabel)
     s.setState("isLoadingModel", "false")
+    updateBackendStatus(s)
   }
 
   private fun finishPendingCompile(pc: PendingCompile, reason: String?) {
@@ -7853,7 +8050,8 @@ object AppHostFunctions {
   }
 
   private fun performSharePhoto(store: StateStore, useReal: Boolean, bytes: ByteArray) {
-    val filename = formatPhotoFilename(readStr(store, "title", "scene"), if (useReal) "photoreal" else "3d")
+    val variantTag = if (useReal) (if (readStr(store, "photoRenderSource", "") == "cycles") "cycles" else "photoreal") else "3d"
+    val filename = formatPhotoFilename(readStr(store, "title", "scene"), variantTag)
     val title = readStr(store, "title", "Three-Live Studio")
     io.execute {
       runCatching {
@@ -7903,7 +8101,11 @@ object AppHostFunctions {
       s.setState("photoTweak", "")
       s.setState("photoViewMode", "3d")
       s.setState("photoSplitPct", "50")
+      lastCapturedFovDeg = Double.NaN
       s.setState("photoRealDataUrl", "")
+      s.setState("photoRenderSource", "")
+      s.setState("photoPendingSource", "")
+      s.setState("photoErrorSource", "")
       s.setState("photoOrientation", orient)
       s.setState("photoWidth", targetW.toString())
       s.setState("photoHeight", targetH.toString())

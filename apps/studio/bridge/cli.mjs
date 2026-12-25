@@ -60,6 +60,9 @@ Options:
   --photoreal-cmd <cmd>         Optional custom shell command for photoreal image rendering
   --photoreal-label <text>      Optional display label for --photoreal-cmd
   --frame-cmd <cmd>             Optional custom shell command for AI auto-framing
+  --blender-bin <path>          Optional Blender binary for on-demand Cycles still rendering
+  --cycles-cmd <cmd>            Optional custom shell command for Cycles still rendering
+  --cycles-label <text>         Optional display label for Cycles rendering (default: Blender Cycles)
   --cors-origin <origin>        Allow cross-origin requests from <origin> (comma-separated or *)
   -h, --help                    Show this help text
 
@@ -144,6 +147,9 @@ function parseArgs(argv) {
       case '--photoreal-cmd': opts.photorealCmd = val; break;
       case '--photoreal-label': opts.photorealLabel = val; break;
       case '--frame-cmd': opts.frameCmd = val; break;
+      case '--blender-bin': opts.blenderBin = val; break;
+      case '--cycles-cmd': opts.cyclesCmd = val; break;
+      case '--cycles-label': opts.cyclesLabel = val; break;
       case '--cors-origin': opts.corsOrigin = val; break;
       case '--export': {
         const sep = val.indexOf('=');

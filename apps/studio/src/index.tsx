@@ -307,6 +307,9 @@ export default function StudioApp() {
   const [bridgeHasAgent, setBridgeHasAgent] = useState(false);
   const [bridgeHasPhotoreal, setBridgeHasPhotoreal] = useState(false);
   const [bridgeHasAutoFrame, setBridgeHasAutoFrame] = useState(false);
+  const [bridgeHasCycles, setBridgeHasCycles] = useState(false);
+  const [canRenderCycles, setCanRenderCycles] = useState(false);
+  const [bridgeCyclesLabel, setBridgeCyclesLabel] = useState('Blender Cycles');
   const [bridgeAgent, setBridgeAgent] = useState('');
   const [bridgeRunner, setBridgeRunner] = useState('none');
   const [bridgeLiveWatch, setBridgeLiveWatch] = useState(false);
@@ -338,6 +341,9 @@ export default function StudioApp() {
   const [vfFrameH, setVfFrameH] = useState('100%');
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoRendering, setPhotoRendering] = useState(false);
+  const [photoRenderSource, setPhotoRenderSource] = useState('');
+  const [photoPendingSource, setPhotoPendingSource] = useState('');
+  const [photoErrorSource, setPhotoErrorSource] = useState('');
   const [photoError, setPhotoError] = useState('');
   const [photoViewMode, setPhotoViewMode] = useState('3d');
   const [photoOrientation, setPhotoOrientation] = useState('');
@@ -480,7 +486,9 @@ export default function StudioApp() {
   const photoSaveLabel = !photoHasReal
     ? 'Save'
     : photoActiveVariant === 'photoreal'
-      ? 'Save Photoreal'
+      ? photoRenderSource === 'cycles'
+        ? 'Save Cycles'
+        : 'Save Photoreal'
       : 'Save 3D';
   const effectivePhotoProviderUi = photoProvider || (directProvider === 'openai' ? 'openai' : 'gemini');
   const effectivePhotoOrientation = photoOrientation === 'portrait' ? 'portrait' : 'landscape';
@@ -3046,8 +3054,18 @@ export default function StudioApp() {
                 whiteSpace: 'nowrap',
               }}
               onClick={() => Aether.host('studio.shootPhoto', {action: 'photoreal'})}>
-              {photoRendering ? 'Rendering...' : 'Make Photoreal ✦'}
+              {photoRendering && photoPendingSource !== 'cycles' ? 'Rendering...' : 'Make Photoreal ✦'}
             </Button>
+            {canRenderCycles && (
+              <Button
+                id="studio_vf_render_cycles"
+                className="studio-btn"
+                disabled={photoBusy || photoRendering || frameAutoBusy}
+                style={PILL_BTN_BASE}
+                onClick={() => Aether.host('studio.shootPhoto', {action: 'cycles'})}>
+                {photoRendering && photoPendingSource === 'cycles' ? 'Rendering...' : 'Render Cycles'}
+              </Button>
+            )}
             <Button
               className="studio-btn"
               disabled={photoBusy || frameAutoBusy}
@@ -3289,7 +3307,7 @@ export default function StudioApp() {
                       className="studio-btn"
                       style={photoViewMode === 'photoreal' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
                       onClick={() => setPhotoViewMode('photoreal')}>
-                      Photoreal
+                      {photoRenderSource === 'cycles' ? 'Cycles' : 'Photoreal'}
                     </Button>
                   </HStack>
                 )}
@@ -3429,7 +3447,11 @@ export default function StudioApp() {
                       zIndex: 4,
                     }}>
                     <Text style={{fontSize: '11px', fontWeight: '600', color: '#7dd3fc'}}>
-                      {photoBackendLabel ? 'Photoreal · ' + photoBackendLabel : 'Photoreal'}
+                      {photoRenderSource === 'cycles'
+                        ? bridgeCyclesLabel || 'Blender Cycles'
+                        : photoBackendLabel
+                          ? 'Photoreal · ' + photoBackendLabel
+                          : 'Photoreal'}
                     </Text>
                   </Box>
                   <Box
@@ -3510,7 +3532,7 @@ export default function StudioApp() {
                     zIndex: 6,
                   }}>
                   <Text style={{fontSize: '12px', fontWeight: '600', color: '#7dd3fc'}}>
-                    Rendering photoreal...
+                    {photoPendingSource === 'cycles' ? 'Rendering with Cycles...' : 'Rendering photoreal...'}
                   </Text>
                 </Box>
               )}
@@ -3551,22 +3573,28 @@ export default function StudioApp() {
                       fontWeight: '600',
                       whiteSpace: 'nowrap',
                     }}
-                    onClick={() =>
-                      Aether.host('studio.photorealRender', {
-                        tweak: photoTweak,
-                        prompt: photoScenePrompt,
-                      })
-                    }>
+                    onClick={() => {
+                      if (photoErrorSource === 'cycles') {
+                        Aether.host('studio.renderCycles');
+                      } else {
+                        Aether.host('studio.photorealRender', {
+                          tweak: photoTweak,
+                          prompt: photoScenePrompt,
+                        });
+                      }
+                    }}>
                     Retry
                   </Button>
-                  <Button
-                    id="studio_photo_error_settings_btn"
-                    type="button"
-                    className="studio-btn"
-                    style={CHIP_BTN_BASE}
-                    onClick={() => Aether.host('studio.openPhotoAiSettings')}>
-                    AI Settings
-                  </Button>
+                  {photoErrorSource !== 'cycles' && (
+                    <Button
+                      id="studio_photo_error_settings_btn"
+                      type="button"
+                      className="studio-btn"
+                      style={CHIP_BTN_BASE}
+                      onClick={() => Aether.host('studio.openPhotoAiSettings')}>
+                      AI Settings
+                    </Button>
+                  )}
                   <Button
                     id="studio_photo_error_dismiss_btn"
                     type="button"
@@ -3580,8 +3608,8 @@ export default function StudioApp() {
               </HStack>
             )}
 
-            {/* Post-render Refinement Row (shown ONLY after the first Photoreal render exists) */}
-            {photoHasReal && (
+            {/* Post-render Refinement Row (shown ONLY after an AI Photoreal render exists) */}
+            {photoHasReal && photoRenderSource !== 'cycles' && (
               <form
                 style={{width: '100%'}}
                 onSubmit={(e) => {
@@ -3646,13 +3674,13 @@ export default function StudioApp() {
                 flexWrap: 'wrap',
               }}>
               <HStack style={{gap: '8px', alignItems: 'center', flexWrap: 'wrap'}}>
-                {!photoHasReal ? (
+                {(!photoHasReal || photoRenderSource === 'cycles') && (
                   <Button
                     id="studio_photo_make_photoreal"
                     className="studio-btn"
                     disabled={photoRendering || photoBusy || !photo3dDataUrl}
                     style={{
-                      backgroundColor: photoRendering ? 'rgba(56, 189, 248, 0.4)' : '#38bdf8',
+                      backgroundColor: photoRendering && photoPendingSource !== 'cycles' ? 'rgba(56, 189, 248, 0.4)' : '#38bdf8',
                       color: '#0b1120',
                       border: 'none',
                       borderRadius: '10px',
@@ -3671,18 +3699,31 @@ export default function StudioApp() {
                         Aether.host('studio.openPhotoAiSettings');
                       }
                     }}>
-                    {photoRendering ? 'Rendering...' : 'Make Photoreal ✦'}
+                    {photoRendering && photoPendingSource !== 'cycles' ? 'Rendering...' : 'Make Photoreal ✦'}
                   </Button>
-                ) : (
+                )}
+                {photoHasReal && (
                   <Text
                     className="studio-photo-desktop-meta"
                     style={{fontSize: '11px', color: '#94a3b8'}}>
                     {photoActiveVariant === 'photoreal'
-                      ? photoBackendLabel
-                        ? 'AI Photoreal · ' + photoBackendLabel
-                        : 'AI Photoreal'
+                      ? photoRenderSource === 'cycles'
+                        ? bridgeCyclesLabel || 'Blender Cycles'
+                        : photoBackendLabel
+                          ? 'AI Photoreal · ' + photoBackendLabel
+                          : 'AI Photoreal'
                       : '3D Capture'}
                   </Text>
+                )}
+                {canRenderCycles && (
+                  <Button
+                    id="studio_photo_render_cycles"
+                    className="studio-btn"
+                    disabled={photoRendering || photoBusy || !photo3dDataUrl}
+                    style={CHIP_BTN_BASE}
+                    onClick={() => Aether.host('studio.renderCycles')}>
+                    {photoRendering && photoPendingSource === 'cycles' ? 'Rendering...' : 'Render Cycles'}
+                  </Button>
                 )}
               </HStack>
               <HStack style={{gap: '8px', alignItems: 'center'}}>
@@ -4803,6 +4844,17 @@ export default function StudioApp() {
                       }}>
                       <Text style={{fontSize: '11px', fontWeight: '600', color: bridgeHasAutoFrame ? '#86efac' : '#94a3b8'}}>
                         {bridgeHasAutoFrame ? 'Auto-frame ✓' : 'Auto-frame —'}
+                      </Text>
+                    </Box>
+                    <Box
+                      style={{
+                        padding: '2px 8px',
+                        borderRadius: '999px',
+                        backgroundColor: bridgeHasCycles ? 'rgba(34, 197, 94, 0.14)' : 'rgba(255, 255, 255, 0.05)',
+                        border: bridgeHasCycles ? '1px solid rgba(34, 197, 94, 0.35)' : '1px solid rgba(255, 255, 255, 0.12)',
+                      }}>
+                      <Text style={{fontSize: '11px', fontWeight: '600', color: bridgeHasCycles ? '#86efac' : '#94a3b8'}}>
+                        {bridgeHasCycles ? 'Cycles ✓' : 'Cycles —'}
                       </Text>
                     </Box>
                   </HStack>

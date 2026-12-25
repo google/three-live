@@ -340,6 +340,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private var isRestoringVersion = false
   private var bridgeCapabilities: Set<String> = []
   private var bridgePhotorealLabel = ""
+  private var bridgeCyclesLabel = ""
   private var pendingEdit: PendingEdit?
   private var activeBridgePatchTask: Task<Result<[String: String], Error>, Never>?
   private var localPatchUndoDepth = 0
@@ -359,6 +360,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private var lastCameraTarget: String = ""
   private var sceneDefaultTarget: String = ""
   private var lastWalkPitchDeg: Double = .nan
+  private var lastCapturedFovDeg: Double = .nan
   private var pendingSilentCaptures: [Int: (CheckedContinuation<String, Error>, Double?)] = [:]
   private var savedBookmarks: [[String: Any]] = []
   private var sceneBookmarkNames: [String] = []
@@ -385,7 +387,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
     self.defaults = UserDefaults(suiteName: suiteName) ?? .standard
     let httpCfg = URLSessionConfiguration.default
     httpCfg.timeoutIntervalForRequest = 120
-    httpCfg.timeoutIntervalForResource = 300
+    httpCfg.timeoutIntervalForResource = 660
     self.httpSession = URLSession(configuration: httpCfg)
 
     let sseCfg = URLSessionConfiguration.default
@@ -2169,6 +2171,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "canUndo", value: "false")
         s.setState(key: "explicitLayersFromBridge", value: "false")
         applyLayerState(s, layers: [], hidden: [], solo: "", filter: "")
+        updateBackendStatus(s)
       }
       return nil
     }
@@ -2415,6 +2418,18 @@ private final class StudioHostRuntime: @unchecked Sendable {
           return nil
         }
       }
+      if action == "cycles" {
+        let connected = readBool(rawStore, "bridgeConnected", false)
+        let hasCap = lock.withLock { bridgeCapabilities.contains("cycles") }
+        if !connected || !hasCap {
+          showToast(box, "Start the local bridge with --blender-bin blender to render with Cycles")
+          return nil
+        }
+        if !isBridgeProjectActive(rawStore) {
+          showToast(box, "Cycles rendering requires an active bridge project")
+          return nil
+        }
+      }
       applySelection(box, selections: [])
       lock.withLock { pendingPhotoAction = action }
       postState(box) { s in
@@ -2423,7 +2438,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "sunOpen", value: "false")
         s.setState(key: "frameAutoError", value: "")
       }
-      startPhotoCapture(box, orientationOverride: nil, openOverlay: action == "photoreal")
+      startPhotoCapture(box, orientationOverride: nil, openOverlay: action == "photoreal" || action == "cycles")
       return nil
     }
 
@@ -2526,6 +2541,13 @@ private final class StudioHostRuntime: @unchecked Sendable {
         return nil
       }
       let rawFov = Double(call.args["fovDeg"] ?? "")
+      let wpRaw = (call.args["walkPoseJson"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let validWp: String? =
+        (!wpRaw.isEmpty && (parseJsonObject(wpRaw)?["eyePosition"] as? [Any])?.count ?? 0 >= 3) ? wpRaw : nil
+      lock.withLock {
+        lastCapturedFovDeg = (rawFov.map { $0.isFinite && $0 > 0 } == true) ? (rawFov ?? .nan) : .nan
+        lastWalkPoseJson = validWp
+      }
       let visibleNames = parseStringArray(call.args["visibleNamesJson"])
       Task { [self] in
         do {
@@ -2589,6 +2611,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
             }
             if action == "photoreal" {
               runPhotorealRender(box, promptOverride: scenePrompt, tweakOverride: "")
+            } else if action == "cycles" {
+              runCyclesRender(box, samplesOverride: nil)
             } else if action == "save" {
               let filename = formatPhotoFilename(readStr(s, "title", "scene"), variant: "3d")
               Task { [self] in await savePhotoToLibraryOrFiles(box, filename: filename, pngBytes: effectiveData) }
@@ -2618,6 +2642,12 @@ private final class StudioHostRuntime: @unchecked Sendable {
       return nil
     }
 
+    reg.register("studio.renderCycles") { [self] call in
+      guard let rawStore = call.stateStore else { return nil }
+      runCyclesRender(StoreBox(rawStore), samplesOverride: call.args["samples"].flatMap(Int.init))
+      return nil
+    }
+
     reg.register("studio.savePhoto") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
@@ -2630,7 +2660,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
         showToast(box, "No photo to save")
         return nil
       }
-      let filename = formatPhotoFilename(readStr(rawStore, "title", "scene"), variant: useReal ? "photoreal" : "3d")
+      let variantTag = useReal ? (readStr(rawStore, "photoRenderSource", "") == "cycles" ? "cycles" : "photoreal") : "3d"
+      let filename = formatPhotoFilename(readStr(rawStore, "title", "scene"), variant: variantTag)
       Task { [self] in
         await savePhotoToLibraryOrFiles(box, filename: filename, pngBytes: pngBytes)
       }
@@ -2649,7 +2680,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
         showToast(box, "No photo to share")
         return nil
       }
-      let filename = formatPhotoFilename(readStr(rawStore, "title", "scene"), variant: useReal ? "photoreal" : "3d")
+      let variantTag = useReal ? (readStr(rawStore, "photoRenderSource", "") == "cycles" ? "cycles" : "photoreal") : "3d"
+      let filename = formatPhotoFilename(readStr(rawStore, "title", "scene"), variant: variantTag)
       Task { @MainActor [self] in
         presentPhotoShareSheet(box, filename: filename, pngBytes: pngBytes)
       }
@@ -2686,6 +2718,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       let box = StoreBox(rawStore)
       postState(box) { [self] s in
         s.setState(key: "photoError", value: "")
+        s.setState(key: "photoErrorSource", value: "")
         if readBool(s, "photoOpen", false) {
           syncPhotoStageLayoutOnMain(s, photoWidth: readInt(s, "photoWidth", 0), photoHeight: readInt(s, "photoHeight", 0))
         }
@@ -3218,7 +3251,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
     }
     postState(box) { [self] s in
       s.setState(key: "photoRendering", value: "true")
+      s.setState(key: "photoPendingSource", value: "photoreal")
       s.setState(key: "photoError", value: "")
+      s.setState(key: "photoErrorSource", value: "")
       if readBool(s, "photoOpen", false) {
         syncPhotoStageLayoutOnMain(s, photoWidth: readInt(s, "photoWidth", 0), photoHeight: readInt(s, "photoHeight", 0))
       }
@@ -3260,27 +3295,34 @@ private final class StudioHostRuntime: @unchecked Sendable {
         guard lock.withLock({ photoRenderGen }) == gen else { return }
         let (_, _, previewPng, fullPng) = try processCapturedImage(rawImgData, uploadMaxEdge: 4096)
         guard lock.withLock({ photoRenderGen }) == gen else { return }
-        lock.withLock { photoRealBytes = fullPng }
         let previewDataUrl = "data:image/png;base64,\(previewPng.base64EncodedString())"
         postState(box) { [self] s in
+          guard lock.withLock({ photoRenderGen }) == gen else { return }
+          lock.withLock { photoRealBytes = fullPng }
           s.setState(key: "photoRealDataUrl", value: previewDataUrl)
+          s.setState(key: "photoRenderSource", value: "photoreal")
+          s.setState(key: "photoPendingSource", value: "")
           s.setState(key: "photoViewMode", value: "split")
           s.setState(key: "photoSplitPct", value: "50")
           s.setState(key: "photoRendering", value: "false")
           s.setState(key: "photoError", value: "")
+          s.setState(key: "photoErrorSource", value: "")
           syncPhotoStageLayoutOnMain(
             s,
             photoWidth: readInt(s, "photoWidth", 0),
             photoHeight: readInt(s, "photoHeight", 0)
           )
+          showToast(box, "Photoreal render ready")
         }
-        showToast(box, "Photoreal render ready")
       } catch {
         guard lock.withLock({ photoRenderGen }) == gen else { return }
         let friendly = formatPhotorealError(error.localizedDescription)
         postState(box) { [self] s in
+          guard lock.withLock({ photoRenderGen }) == gen else { return }
           s.setState(key: "photoRendering", value: "false")
+          s.setState(key: "photoPendingSource", value: "")
           s.setState(key: "photoError", value: friendly)
+          s.setState(key: "photoErrorSource", value: "photoreal")
           if readBool(s, "photoOpen", false) {
             syncPhotoStageLayoutOnMain(
               s,
@@ -3289,6 +3331,182 @@ private final class StudioHostRuntime: @unchecked Sendable {
             )
           } else {
             showToast(box, friendly)
+          }
+        }
+      }
+    }
+  }
+
+  private func runCyclesRender(_ box: StoreBox, samplesOverride: Int?) {
+    if readBool(box.store, "photoRendering", false) { return }
+    let connected = readBool(box.store, "bridgeConnected", false)
+    let hasCap = lock.withLock { bridgeCapabilities.contains("cycles") }
+    guard connected && hasCap else {
+      showToast(box, "Start the local bridge with --blender-bin blender to render with Cycles")
+      return
+    }
+    guard isBridgeProjectActive(box.store) else {
+      showToast(box, "Cycles rendering requires an active bridge project")
+      return
+    }
+    let vp = currentViewportPointsOnMain()
+    let orient = normalizePhotoOrientation(
+      readStr(box.store, "photoOrientation", ""),
+      viewportWidth: vp.width > 0 ? vp.width : 390.0,
+      viewportHeight: vp.height > 0 ? vp.height : 844.0
+    )
+    let portrait = orient == "portrait"
+    let width = portrait ? 960 : 1280
+    let height = portrait ? 1280 : 960
+    let samples = max(1, min(512, samplesOverride ?? 64))
+    let nav = readStr(box.store, "navigation", "orbit")
+    let (capFov, trackedTarget, walkPoseStr, fallbackMood) = lock.withLock {
+      (lastCapturedFovDeg, lastCameraTarget, lastWalkPoseJson, lastViewerMood)
+    }
+    let fovStr = (nav == "walkthrough" || nav == "fly")
+      ? readStr(box.store, "walkFov", "70")
+      : readStr(box.store, "fieldOfView", "")
+    let parsedFov = Double(
+      fovStr.replacingOccurrences(of: "deg", with: "", options: .caseInsensitive)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    )
+    let fovDeg: Double
+    if capFov.isFinite && capFov > 0 {
+      fovDeg = capFov
+    } else if let pf = parsedFov, pf.isFinite && pf > 0 {
+      fovDeg = pf
+    } else if nav == "walkthrough" || nav == "fly" {
+      fovDeg = 70.0
+    } else {
+      fovDeg = 30.0
+    }
+    let rawShift = Double(readStr(box.store, "cameraLensShift", "0").trimmingCharacters(in: .whitespacesAndNewlines))
+    let lensShiftY = (rawShift.map { $0.isFinite } == true) ? (rawShift ?? 0.0) : 0.0
+    let lastOrbit = readStr(box.store, "lastCameraOrbit", "")
+    let orbit = lastOrbit.isEmpty ? readStr(box.store, "pinnedCameraOrbit", "") : lastOrbit
+    let targetStr = trackedTarget.isEmpty ? readStr(box.store, "pinnedCameraTarget", "") : trackedTarget
+    let curMood = readStr(box.store, "viewMood", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let mood = (!curMood.isEmpty && !isNumericMood(curMood)) ? curMood : fallbackMood
+    var payload: [String: Any] = [
+      "width": width,
+      "height": height,
+      "samples": samples,
+      "fovDeg": fovDeg,
+      "lensShiftY": lensShiftY,
+      "orbit": orbit,
+      "targetStr": targetStr,
+      "mood": mood,
+      "timeoutMs": 180_000,
+    ]
+    if readBool(box.store, "hasSolar", false),
+      let tod = Double(readStr(box.store, "timeOfDay", "12").trimmingCharacters(in: .whitespacesAndNewlines)),
+      tod.isFinite
+    {
+      payload["timeOfDay"] = tod
+    }
+    if let expNum = Double(readStr(box.store, "viewExposure", "1.0").trimmingCharacters(in: .whitespacesAndNewlines)),
+      expNum.isFinite, expNum > 0
+    {
+      payload["exposure"] = expNum
+    }
+    if (nav == "walkthrough" || nav == "fly"),
+      let wpStr = walkPoseStr,
+      let wp = parseJsonObject(wpStr),
+      let ep = wp["eyePosition"] as? [Any],
+      ep.count >= 3,
+      let ex = (ep[0] as? NSNumber)?.doubleValue,
+      let ey = (ep[1] as? NSNumber)?.doubleValue,
+      let ez = (ep[2] as? NSNumber)?.doubleValue,
+      let yawDeg = (wp["yawDeg"] as? NSNumber)?.doubleValue,
+      let pitchDeg = (wp["pitchDeg"] as? NSNumber)?.doubleValue,
+      ex.isFinite && ey.isFinite && ez.isFinite && yawDeg.isFinite && pitchDeg.isFinite
+    {
+      let yaw = yawDeg * Double.pi / 180.0
+      let pitch = pitchDeg * Double.pi / 180.0
+      let cp = cos(pitch)
+      payload["position"] = [ex, ey, ez]
+      payload["target"] = [
+        ex - sin(yaw) * cp * 5.0,
+        ey + sin(pitch) * 5.0,
+        ez - cos(yaw) * cp * 5.0,
+      ]
+    }
+    let bodyData: Data
+    do {
+      bodyData = try JSONSerialization.data(withJSONObject: payload)
+    } catch {
+      showToast(box, "Could not encode Cycles request")
+      return
+    }
+    let gen = lock.withLock { () -> Int in
+      photoRenderGen += 1
+      return photoRenderGen
+    }
+    postState(box) { [self] s in
+      s.setState(key: "photoRendering", value: "true")
+      s.setState(key: "photoPendingSource", value: "cycles")
+      s.setState(key: "photoError", value: "")
+      s.setState(key: "photoErrorSource", value: "")
+      if readBool(s, "photoOpen", false) {
+        syncPhotoStageLayoutOnMain(s, photoWidth: readInt(s, "photoWidth", 0), photoHeight: readInt(s, "photoHeight", 0))
+      }
+    }
+    Task { [self] in
+      do {
+        let base = normalizeBaseUrl(readStr(box.store, "bridgeUrl", defaultBridgeUrl))
+        let (code, text) = try await httpRequest(
+          method: "POST",
+          urlStr: apiUrl(base, "/project/render-cycles"),
+          headers: ["Content-Type": "application/json"],
+          body: bodyData,
+          timeoutInterval: 210
+        )
+        let json = parseJsonObject(text)
+        guard (200..<300).contains(code),
+          let b64 = json?["imageBase64"] as? String,
+          let decoded = Data(base64Encoded: b64)
+        else {
+          throw StudioError(jsonString(json?["error"], "Bridge HTTP \(code)"))
+        }
+        guard lock.withLock({ photoRenderGen }) == gen else { return }
+        let (_, _, previewPng, fullPng) = try processCapturedImage(decoded, uploadMaxEdge: 4096)
+        guard lock.withLock({ photoRenderGen }) == gen else { return }
+        let previewDataUrl = "data:image/png;base64,\(previewPng.base64EncodedString())"
+        postState(box) { [self] s in
+          guard lock.withLock({ photoRenderGen }) == gen else { return }
+          lock.withLock { photoRealBytes = fullPng }
+          s.setState(key: "photoRealDataUrl", value: previewDataUrl)
+          s.setState(key: "photoRenderSource", value: "cycles")
+          s.setState(key: "photoPendingSource", value: "")
+          s.setState(key: "photoViewMode", value: "split")
+          s.setState(key: "photoSplitPct", value: "50")
+          s.setState(key: "photoRendering", value: "false")
+          s.setState(key: "photoError", value: "")
+          s.setState(key: "photoErrorSource", value: "")
+          syncPhotoStageLayoutOnMain(
+            s,
+            photoWidth: readInt(s, "photoWidth", 0),
+            photoHeight: readInt(s, "photoHeight", 0)
+          )
+          showToast(box, "Cycles render ready")
+        }
+      } catch {
+        guard lock.withLock({ photoRenderGen }) == gen else { return }
+        let msg = error.localizedDescription
+        postState(box) { [self] s in
+          guard lock.withLock({ photoRenderGen }) == gen else { return }
+          s.setState(key: "photoRendering", value: "false")
+          s.setState(key: "photoPendingSource", value: "")
+          s.setState(key: "photoError", value: msg)
+          s.setState(key: "photoErrorSource", value: "cycles")
+          if readBool(s, "photoOpen", false) {
+            syncPhotoStageLayoutOnMain(
+              s,
+              photoWidth: readInt(s, "photoWidth", 0),
+              photoHeight: readInt(s, "photoHeight", 0)
+            )
+          } else {
+            showToast(box, msg)
           }
         }
       }
@@ -4251,7 +4469,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
     let ph = photoHeight > 0 ? Double(photoHeight) : vh
     let aspect = max(0.25, min(4.0, pw / ph))
     let hasExtraRow =
-      !readStr(store, "photoRealDataUrl", "").isEmpty ||
+      (!readStr(store, "photoRealDataUrl", "").isEmpty && readStr(store, "photoRenderSource", "") != "cycles") ||
       !readStr(store, "photoError", "").isEmpty ||
       !readStr(store, "frameAutoError", "").isEmpty
     let chromeH = compact ? (hasExtraRow ? 184.0 : 124.0) : (hasExtraRow ? 188.0 : 128.0)
@@ -4410,16 +4628,22 @@ private final class StudioHostRuntime: @unchecked Sendable {
       store.setState(key: "backendStatusLabel", value: "Offline")
     }
     let cap = resolvePhotoCapability(store)
-    let (hasAgentCap, hasPhotorealCap, hasAutoFrameCap) = lock.withLock {
+    let (hasAgentCap, hasPhotorealCap, hasAutoFrameCap, hasCyclesCap, cyclesLbl) = lock.withLock {
       (
         bridgeCapabilities.contains("coding-agent"),
         bridgeCapabilities.contains("photoreal"),
-        bridgeCapabilities.contains("auto-frame")
+        bridgeCapabilities.contains("auto-frame"),
+        bridgeCapabilities.contains("cycles"),
+        bridgeCyclesLabel
       )
     }
+    let hasCycles = connected && hasCyclesCap
     store.setState(key: "bridgeHasAgent", value: (connected && (hasAgentCap || !agent.isEmpty || liveWatch)) ? "true" : "false")
     store.setState(key: "bridgeHasPhotoreal", value: (connected && hasPhotorealCap) ? "true" : "false")
     store.setState(key: "bridgeHasAutoFrame", value: (connected && hasAutoFrameCap) ? "true" : "false")
+    store.setState(key: "bridgeHasCycles", value: hasCycles ? "true" : "false")
+    store.setState(key: "canRenderCycles", value: (hasCycles && isBridgeProjectActive(store)) ? "true" : "false")
+    store.setState(key: "bridgeCyclesLabel", value: (hasCycles && !cyclesLbl.isEmpty) ? cyclesLbl : "Blender Cycles")
     store.setState(key: "photoCanPhotoreal", value: cap.canPhotoreal ? "true" : "false")
     store.setState(key: "photoAiState", value: cap.state)
     store.setState(key: "photoBackendLabel", value: cap.backendLabel)
@@ -4624,7 +4848,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
     method: String,
     urlStr: String,
     headers: [String: String] = [:],
-    body: Data? = nil
+    body: Data? = nil,
+    timeoutInterval: TimeInterval = 120
   ) async throws -> (Int, String) {
     guard let url = URL(string: urlStr) else {
       throw StudioError("Invalid URL: \(urlStr)")
@@ -4632,6 +4857,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
     var req = URLRequest(url: url)
     req.httpMethod = method
     req.cachePolicy = .reloadIgnoringLocalCacheData
+    req.timeoutInterval = timeoutInterval
     for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
     req.httpBody = body
     let (data, response) = try await httpSession.data(for: req)
@@ -4662,9 +4888,13 @@ private final class StudioHostRuntime: @unchecked Sendable {
       let photoMeta = health["photoreal"] as? [String: Any]
       let pLabel = jsonString(photoMeta?["label"], jsonString(photoMeta?["model"], jsonString(photoMeta?["provider"])))
         .trimmingCharacters(in: .whitespacesAndNewlines)
+      let cyclesMeta = health["cycles"] as? [String: Any]
+      let cLabel = jsonString(cyclesMeta?["label"], jsonString(cyclesMeta?["provider"]))
+        .trimmingCharacters(in: .whitespacesAndNewlines)
       lock.withLock {
         bridgeCapabilities = caps
         bridgePhotorealLabel = pLabel
+        bridgeCyclesLabel = cLabel
       }
       let liveWatch = jsonBool(health["watch"]) || caps.contains("live-watch")
       let preserveDirect = silent && readStr(box.store, "backendMode", "bridge") == "direct"
@@ -4710,6 +4940,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       lock.withLock {
         bridgeCapabilities = []
         bridgePhotorealLabel = ""
+        bridgeCyclesLabel = ""
       }
       let msg = error.localizedDescription
       postState(box) { [self] s in
@@ -5044,6 +5275,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "isLoadingModel", value: "false")
         s.setState(key: "hasModel", value: "false")
       }
+      updateBackendStatus(s)
     }
   }
 
@@ -7068,6 +7300,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "cameraLensShift", value: "0")
       s.setState(key: "hiddenMeshList", value: "[]")
       s.setState(key: "hiddenMeshesStr", value: "")
+      updateBackendStatus(s)
     }
     if sameCode {
       try? await Task.sleep(nanoseconds: 16_000_000)
@@ -7299,7 +7532,12 @@ private final class StudioHostRuntime: @unchecked Sendable {
       c.hour ?? 0,
       c.minute ?? 0
     )
-    let suffix = variant.lowercased() == "photoreal" ? "_photoreal" : ""
+    let suffix: String
+    switch variant.lowercased() {
+    case "photoreal": suffix = "_photoreal"
+    case "cycles": suffix = "_cycles"
+    default: suffix = ""
+    }
     return "\(slug)_\(stamp)\(suffix).png"
   }
 
@@ -7368,7 +7606,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
     s.setState(key: "photoTweak", value: "")
     s.setState(key: "photoViewMode", value: "3d")
     s.setState(key: "photoSplitPct", value: "50")
+    lock.withLock { lastCapturedFovDeg = .nan }
     s.setState(key: "photoRealDataUrl", value: "")
+    s.setState(key: "photoRenderSource", value: "")
+    s.setState(key: "photoPendingSource", value: "")
+    s.setState(key: "photoErrorSource", value: "")
     s.setState(key: "photoOrientation", value: orient)
     s.setState(key: "photoWidth", value: String(targetW))
     s.setState(key: "photoHeight", value: String(targetH))
@@ -7967,6 +8209,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "isLoadingModel", value: "true")
         s.setState(key: "loadingLabel", value: "Compiling \(name)...")
       }
+      updateBackendStatus(s)
     }
     if same {
       Task {
@@ -8034,6 +8277,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "isLoadingModel", value: "true")
         s.setState(key: "loadingLabel", value: "Loading \(name)...")
       }
+      updateBackendStatus(s)
     }
   }
 
@@ -8303,6 +8547,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
     s.setState(key: "canShareLink", value: snap.canShareLink ? "true" : "false")
     s.setState(key: "compileMsLabel", value: snap.compileMsLabel)
     s.setState(key: "isLoadingModel", value: "false")
+    updateBackendStatus(s)
   }
 
   private func clearPendingCompile(

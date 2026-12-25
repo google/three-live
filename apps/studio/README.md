@@ -63,6 +63,20 @@ node apps/studio/bridge/cli.mjs \
 Supported runners: `none` (default), `antigravity` (`agy` CLI), `claude-code`,
 `codex`, `gemini-cli`, and `custom --agent-cmd "<command>"`.
 
+Optional on-demand Blender Cycles still rendering (`POST /project/render-cycles`,
+advertised as the `cycles` bridge capability):
+
+```bash
+node apps/studio/bridge/cli.mjs \
+  --project /path/to/your-scene \
+  --blender-bin blender
+# Or wrap a custom renderer via --cycles-cmd "<command>" (receives
+# STUDIO_CYCLES_GLB_FILE, STUDIO_CYCLES_REQUEST_FILE, STUDIO_CYCLES_OUT_FILE).
+# Equivalent environment variables: STUDIO_BLENDER_BIN, STUDIO_CYCLES_CMD,
+# STUDIO_CYCLES_LABEL. For security, Cycles command/binary settings are read
+# only from CLI flags or environment variables (never from project studio.json).
+```
+
 ### Connecting from GitHub Pages (or any hosted HTTPS Studio)
 
 When opening the hosted Studio at `https://google.github.io/three-live/studio/`,

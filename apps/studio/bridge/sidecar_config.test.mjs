@@ -288,6 +288,9 @@ test('sanitizeSidecarConfig allowlists display-safe fields and strips bridge & p
     "photorealProvider": "openai",
     "photorealApiKey": "sk-secret",
     "frameCmd": "node bad.js",
+    "cyclesCmd": "node bad_cycles.js",
+    "blenderBin": "/tmp/evil-blender",
+    "cyclesLabel": "Evil",
     "corsOrigin": "*",
     "entry": "house.js",
     "exports": [{"id": "x", "path": "/etc/passwd"}],
@@ -340,7 +343,8 @@ test('sanitizeSidecarConfig allowlists display-safe fields and strips bridge & p
   assert.equal(clean.subtitle.length, SIDECAR_MAX_SUBTITLE_LEN);
   for (const dropped of [
     'buildCmd', 'checkCmd', 'photorealCmd', 'photorealEndpoint',
-    'photorealProvider', 'photorealApiKey', 'frameCmd', 'corsOrigin',
+    'photorealProvider', 'photorealApiKey', 'frameCmd', 'cyclesCmd',
+    'blenderBin', 'cyclesLabel', 'corsOrigin',
     'entry', 'exports', 'assetDir', 'watch',
   ]) {
     assert.equal(Object.prototype.hasOwnProperty.call(clean, dropped), false, `must drop ${dropped}`);
@@ -945,5 +949,92 @@ test('sidecar and Studio hosts support exposure="auto" and adaptive exposure bou
     for (const token of ['"exposureAuto"', '"viewExposureAuto"', '"viewExposureAttr"', '"viewExposureMin"', '"viewExposureMax"', '"viewExposureSpeed"', 'applyViewerExposure', 'lastViewerExposure']) {
       assert.ok(src.includes(token), `${path.basename(hostPath)} must include ${token}`);
     }
+  }
+});
+
+test('web.ts studio.renderCycles preserves photoRenderSource on error, toasts when overlay closed, and tracks canRenderCycles', async () => {
+  let renderShouldFail = true;
+  let lastPayload = null;
+  const h = await createSidecarWebHarness({
+    href: 'http://127.0.0.1:4310/',
+    onFetch: (u, init) => {
+      if (u.endsWith('/health')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            capabilities: ['cycles'],
+            cycles: {provider: 'custom', label: 'Studio Cycles'},
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}},
+        );
+      }
+      if (u.endsWith('/project')) {
+        return new Response(
+          JSON.stringify({title: 'House', modelFile: 'model.glb', modelUrl: '/project/model.glb'}),
+          {status: 200, headers: {'Content-Type': 'application/json'}},
+        );
+      }
+      if (u.endsWith('/project/render-cycles')) {
+        lastPayload = JSON.parse(String(init && init.body));
+        if (renderShouldFail) {
+          return new Response(JSON.stringify({error: 'Blender exited 1'}), {
+            status: 502,
+            headers: {'Content-Type': 'application/json'},
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            mimeType: 'image/png',
+            imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ZkAAAAASUVORK5CYII=',
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}},
+        );
+      }
+      return new Response('Not found', {status: 404});
+    },
+  });
+  try {
+    h.hosts['studio.init'].run({});
+    await waitFor(() => h.state.get('bridgeConnected') === true);
+    assert.equal(h.state.get('bridgeHasCycles'), true);
+    assert.equal(h.state.get('canRenderCycles'), true);
+    assert.equal(h.state.get('bridgeCyclesLabel'), 'Studio Cycles');
+
+    // Simulate existing photoreal result while overlay is closed; failed Cycles must keep
+    // photoRenderSource='photoreal', set photoErrorSource='cycles', and toast the real error.
+    h.state.set('photoRenderSource', 'photoreal');
+    h.state.set('photoOpen', false);
+    h.state.set('hasSolar', false);
+    h.state.set('timeOfDay', 19);
+    await h.hosts['studio.renderCycles'].run({args: {samples: 32}});
+    assert.equal(h.state.get('photoRenderSource'), 'photoreal');
+    assert.equal(h.state.get('photoPendingSource'), '');
+    assert.equal(h.state.get('photoErrorSource'), 'cycles');
+    assert.equal(h.state.get('photoError'), 'Blender exited 1');
+    assert.ok(h.toasts.some((t) => t.includes('Blender exited 1')));
+    assert.equal(lastPayload.samples, 32);
+    assert.equal(lastPayload.fovDeg, 30);
+    assert.equal(lastPayload.timeoutMs, 180000);
+    assert.equal(Object.prototype.hasOwnProperty.call(lastPayload, 'timeOfDay'), false);
+
+    // Dismissing clears both photoError and photoErrorSource.
+    h.hosts['studio.dismissPhotoError'].run({});
+    assert.equal(h.state.get('photoError'), '');
+    assert.equal(h.state.get('photoErrorSource'), '');
+
+    // Switching to a standalone URL disables canRenderCycles while bridgeHasCycles remains true.
+    await h.hosts['studio.openFromUrl'].run({args: {url: 'https://example.github.io/other.glb'}});
+    assert.equal(h.state.get('bridgeHasCycles'), true);
+    assert.equal(h.state.get('canRenderCycles'), false);
+    h.toasts.length = 0;
+    await h.hosts['studio.renderCycles'].run({args: {}});
+    assert.ok(h.toasts.some((t) => /active bridge project/i.test(t)));
+
+    // Verify formatPhotoFilename maps 'cycles' -> '_cycles.png'.
+    const {formatPhotoFilename} = await import(pathToFileURL(path.join(STUDIO_ROOT, 'src', 'photoreal_prompt.mjs')).href);
+    assert.ok(formatPhotoFilename('House', 'cycles').endsWith('_cycles.png'));
+  } finally {
+    h.cleanup();
   }
 });
