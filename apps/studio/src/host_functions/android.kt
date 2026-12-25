@@ -1745,8 +1745,19 @@ object AppHostFunctions {
           val v = raw.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@register null
           val clamped = max(0.4, min(2.5, v))
           postState(store) {
+            it.setState("viewExposureAuto", "false")
             it.setState("viewExposure", clamped.toString())
+            it.setState("viewExposureAttr", clamped.toString())
             it.setState("viewExposureLabel", String.format(Locale.US, "%.2f", clamped))
+          }
+        }
+        "exposureAuto" -> {
+          val next = raw.equals("true", ignoreCase = true) || raw == "1"
+          postState(store) {
+            val cur = readStr(it, "viewExposure", "1.0").toDoubleOrNull()?.takeIf { d -> d.isFinite() }?.coerceAtLeast(0.0) ?: 1.0
+            it.setState("viewExposureAuto", next.toString())
+            it.setState("viewExposureAttr", if (next) "auto" else cur.toString())
+            it.setState("viewExposureLabel", if (next) "Auto" else String.format(Locale.US, "%.2f", cur))
           }
         }
         "toneMapping" -> {
@@ -1879,7 +1890,11 @@ object AppHostFunctions {
       val store = call.stateStore ?: return@register null
       applySelection(store, JSONArray())
       postState(store) { s ->
+        val savedViewerExposure = lastViewerExposure
         resetViewState(s)
+        if (savedViewerExposure != null) {
+          applyViewerExposure(s, savedViewerExposure)
+        }
         val defOrbit = readStr(s, "defaultCameraOrbit", "")
         val defTarget = readStr(s, "defaultCameraTarget", "")
         val defFov = readStr(s, "defaultFieldOfView", "")
@@ -4296,6 +4311,7 @@ object AppHostFunctions {
       if (!preserveView) {
         s.setState("viewMood", lastViewerMood)
         s.setState("timeOfDayExpr", "")
+        applyViewerExposure(s, viewerCfg)
       }
       if (!preserveView || viewerCfg != null) {
         applyViewerAmbientOcclusion(s, viewerCfg)
@@ -5966,14 +5982,74 @@ object AppHostFunctions {
     s.setState("viewAmbientOcclusionQuality", quality)
   }
 
+  @Volatile private var lastViewerExposure: JSONObject? = null
+
+  private fun parsePositiveDecimalBound(raw: Any?): Double? {
+    return when (raw) {
+      is Number -> raw.toDouble().takeIf { it.isFinite() && it > 0.0 }
+      is String -> {
+        val s = raw.trim()
+        if (!Regex("^(?:\\d+(?:\\.\\d*)?|\\.\\d+)$").matches(s)) null
+        else s.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+      }
+      else -> null
+    }
+  }
+
+  private fun applyViewerExposure(s: StateStore, viewer: JSONObject?) {
+    if (viewer == null) {
+      lastViewerExposure = null
+      return
+    }
+    val snap = JSONObject()
+    if (viewer.has("exposure") && !viewer.isNull("exposure")) {
+      when (val ev = viewer.opt("exposure")) {
+        is String -> if (ev.trim().equals("auto", ignoreCase = true)) {
+          snap.put("exposure", "auto")
+          s.setState("viewExposureAuto", "true")
+          s.setState("viewExposureAttr", "auto")
+          s.setState("viewExposureLabel", "Auto")
+        }
+        is Number -> ev.toDouble().takeIf { it.isFinite() }?.let { exp ->
+          val clamped = max(0.0, exp)
+          snap.put("exposure", clamped)
+          s.setState("viewExposureAuto", "false")
+          s.setState("viewExposure", clamped.toString())
+          s.setState("viewExposureAttr", clamped.toString())
+          s.setState("viewExposureLabel", String.format(Locale.US, "%.2f", clamped))
+        }
+      }
+    }
+    for ((k, stateKey) in listOf(
+      "exposureMin" to "viewExposureMin",
+      "exposureMax" to "viewExposureMax",
+      "exposureSpeed" to "viewExposureSpeed",
+    )) {
+      val bv = if (viewer.has(k) && !viewer.isNull(k)) parsePositiveDecimalBound(viewer.opt(k)) else null
+      if (bv != null) {
+        snap.put(k, bv)
+        s.setState(stateKey, bv.toString())
+      } else {
+        s.setState(stateKey, "")
+      }
+    }
+    lastViewerExposure = if (snap.length() > 0) snap else null
+  }
+
   private fun resetViewState(s: StateStore) {
+    lastViewerExposure = null
     s.setState("autoRotate", "false")
     s.setState("viewAmbientOcclusion", "off")
     s.setState("viewAmbientOcclusionIntensity", "")
     s.setState("viewAmbientOcclusionRadius", "")
     s.setState("viewAmbientOcclusionQuality", "auto")
     s.setState("viewExposure", "1.0")
+    s.setState("viewExposureAuto", "false")
+    s.setState("viewExposureAttr", "1.0")
     s.setState("viewExposureLabel", "1.00")
+    s.setState("viewExposureMin", "")
+    s.setState("viewExposureMax", "")
+    s.setState("viewExposureSpeed", "")
     s.setState("viewToneMapping", "neutral")
     s.setState("viewBloom", "0")
     s.setState("viewBloomLabel", "0.00")
@@ -6130,6 +6206,8 @@ object AppHostFunctions {
       resetViewState(s)
       clearCameraState(s)
       s.setState("viewExposure", "1.15")
+      s.setState("viewExposureAuto", "false")
+      s.setState("viewExposureAttr", "1.15")
       s.setState("viewExposureLabel", "1.15")
       s.setState("viewToneMapping", "aces")
       s.setState("modelUrl", "")
@@ -6493,13 +6571,19 @@ object AppHostFunctions {
         "shadowMaps", "shadowIntensity", "shadowSoftness", "shadowMapSize",
         "ambientOcclusion", "ambientOcclusionIntensity", "ambientOcclusionRadius", "ambientOcclusionQuality",
         "screenSpaceContactShadows", "screenSpaceContactShadowDistance", "screenSpaceContactShadowIntensity",
-        "bloomThreshold", "bloomRadius", "daylightLamps", "sky", "skyClouds", "iblNeutrality",
+        "bloomThreshold", "bloomRadius", "exposureMin", "exposureMax", "exposureSpeed", "daylightLamps", "sky", "skyClouds", "iblNeutrality",
         "fog", "mood", "quality", "maxActiveLocalLights", "maxLocalShadowLights",
         "autoOpenDoors", "dragLook", "hoverRing", "collision", "collisionMaxMeshTris",
         "interactDistance", "minFieldOfView", "maxFieldOfView",
       )
       for (k in allowedAttrKeys) {
         if (k in forbidden || !rawViewer.has(k) || rawViewer.isNull(k)) continue
+        if (k == "exposureMin" || k == "exposureMax" || k == "exposureSpeed") {
+          (rawViewer.opt(k) as? Number)?.toDouble()?.takeIf { it.isFinite() && it > 0.0 }?.let {
+            viewer.put(k, it)
+          }
+          continue
+        }
         when (val v = rawViewer.opt(k)) {
           is String -> v.trim().takeIf { it.isNotEmpty() }?.let { viewer.put(k, it) }
           is Boolean -> viewer.put(k, v)
@@ -6514,7 +6598,10 @@ object AppHostFunctions {
         (rawViewer.opt("autoplay") as? Boolean)?.let { viewer.put("autoplay", it) }
       }
       if (rawViewer.has("exposure") && !rawViewer.isNull("exposure")) {
-        (rawViewer.opt("exposure") as? Number)?.toDouble()?.takeIf { it.isFinite() }?.let { viewer.put("exposure", it) }
+        when (val ev = rawViewer.opt("exposure")) {
+          is Number -> ev.toDouble().takeIf { it.isFinite() }?.let { viewer.put("exposure", max(0.0, it)) }
+          is String -> if (ev.trim().equals("auto", ignoreCase = true)) viewer.put("exposure", "auto")
+        }
       }
       if (rawViewer.has("toneMapping") && !rawViewer.isNull("toneMapping")) {
         (rawViewer.opt("toneMapping") as? String)?.trim()?.takeIf { it.isNotEmpty() }?.let { viewer.put("toneMapping", it) }
@@ -6607,13 +6694,7 @@ object AppHostFunctions {
     }
     val viewer = sidecar.optJSONObject("viewer")
     if (viewer != null) {
-      if (viewer.has("exposure")) {
-        val exp = (viewer.opt("exposure") as? Number)?.toDouble()?.takeIf { it.isFinite() }
-        if (exp != null) {
-          s.setState("viewExposure", exp.toString())
-          s.setState("viewExposureLabel", String.format(Locale.US, "%.2f", exp))
-        }
-      }
+      applyViewerExposure(s, viewer)
       val tm = viewer.optString("toneMapping", "").trim().lowercase(Locale.US)
       if (tm == "neutral" || tm == "aces" || tm == "agx" || tm == "reinhard") {
         s.setState("viewToneMapping", tm)

@@ -1888,7 +1888,19 @@ private final class StudioHostRuntime: @unchecked Sendable {
         let clamped = max(0.4, min(2.5, v))
         let label = String(format: "%.2f", locale: posixLocale, clamped)
         postState(box) { s in
+          s.setState(key: "viewExposureAuto", value: "false")
           s.setState(key: "viewExposure", value: String(clamped))
+          s.setState(key: "viewExposureAttr", value: String(clamped))
+          s.setState(key: "viewExposureLabel", value: label)
+        }
+      case "exposureAuto":
+        let next = parseArgBool(raw)
+        postState(box) { [self] s in
+          let curRaw = Double(readStr(s, "viewExposure", "1.0")) ?? 1.0
+          let cur = curRaw.isFinite ? max(0.0, curRaw) : 1.0
+          let label = next ? "Auto" : String(format: "%.2f", locale: posixLocale, cur)
+          s.setState(key: "viewExposureAuto", value: next ? "true" : "false")
+          s.setState(key: "viewExposureAttr", value: next ? "auto" : String(cur))
           s.setState(key: "viewExposureLabel", value: label)
         }
       case "toneMapping":
@@ -2029,7 +2041,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
       let box = StoreBox(rawStore)
       applySelection(box, selections: [])
       postState(box) { [self] s in
+        let savedViewerExposure = lock.withLock { lastViewerExposure }
         resetViewState(s)
+        if let savedViewerExposure = savedViewerExposure {
+          applyViewerExposure(s, viewer: savedViewerExposure)
+        }
         let defOrbit = readStr(s, "defaultCameraOrbit", "")
         let defTarget = readStr(s, "defaultCameraTarget", "")
         let defFov = readStr(s, "defaultFieldOfView", "")
@@ -4901,12 +4917,13 @@ private final class StudioHostRuntime: @unchecked Sendable {
         loadedDemoId = ""
         loadedDemoSource = ""
       }
+      let viewerCfg = project["viewer"] as? [String: Any]
       if !preserveView {
         resetViewState(s)
         s.setState(key: "viewMood", value: viewerMood)
         s.setState(key: "timeOfDayExpr", value: "")
+        applyViewerExposure(s, viewer: viewerCfg)
       }
-      let viewerCfg = project["viewer"] as? [String: Any]
       if !preserveView || viewerCfg != nil {
         applyViewerAmbientOcclusion(s, viewer: viewerCfg)
       }
@@ -6802,14 +6819,71 @@ private final class StudioHostRuntime: @unchecked Sendable {
     s.setState(key: "viewAmbientOcclusionQuality", value: quality)
   }
 
+  private var lastViewerExposure: [String: Any]? = nil
+
+  private func parsePositiveDecimalBound(_ raw: Any?) -> Double? {
+    if let bv = sidecarFiniteNumber(raw) {
+      return bv > 0 ? bv : nil
+    }
+    if let bs = raw as? String {
+      let s = bs.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !s.isEmpty, s.range(of: #"^(?:\d+(?:\.\d*)?|\.\d+)$"#, options: .regularExpression) != nil,
+            let bv = Double(s), bv.isFinite, bv > 0
+      else { return nil }
+      return bv
+    }
+    return nil
+  }
+
+  private func applyViewerExposure(_ s: StateStore, viewer: [String: Any]?) {
+    guard let viewer = viewer else {
+      lock.withLock { lastViewerExposure = nil }
+      return
+    }
+    var snap: [String: Any] = [:]
+    if let expStr = viewer["exposure"] as? String,
+       expStr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "auto" {
+      snap["exposure"] = "auto"
+      s.setState(key: "viewExposureAuto", value: "true")
+      s.setState(key: "viewExposureAttr", value: "auto")
+      s.setState(key: "viewExposureLabel", value: "Auto")
+    } else if let exp = sidecarFiniteNumber(viewer["exposure"]) {
+      let clamped = max(0.0, exp)
+      snap["exposure"] = clamped
+      s.setState(key: "viewExposureAuto", value: "false")
+      s.setState(key: "viewExposure", value: String(clamped))
+      s.setState(key: "viewExposureAttr", value: String(clamped))
+      s.setState(key: "viewExposureLabel", value: String(format: "%.2f", locale: posixLocale, clamped))
+    }
+    for (k, stateKey) in [
+      ("exposureMin", "viewExposureMin"),
+      ("exposureMax", "viewExposureMax"),
+      ("exposureSpeed", "viewExposureSpeed"),
+    ] {
+      if let bv = parsePositiveDecimalBound(viewer[k]) {
+        snap[k] = bv
+        s.setState(key: stateKey, value: String(bv))
+      } else {
+        s.setState(key: stateKey, value: "")
+      }
+    }
+    lock.withLock { lastViewerExposure = snap.isEmpty ? nil : snap }
+  }
+
   private func resetViewState(_ s: StateStore) {
+    lock.withLock { lastViewerExposure = nil }
     s.setState(key: "autoRotate", value: "false")
     s.setState(key: "viewAmbientOcclusion", value: "off")
     s.setState(key: "viewAmbientOcclusionIntensity", value: "")
     s.setState(key: "viewAmbientOcclusionRadius", value: "")
     s.setState(key: "viewAmbientOcclusionQuality", value: "auto")
     s.setState(key: "viewExposure", value: "1.0")
+    s.setState(key: "viewExposureAuto", value: "false")
+    s.setState(key: "viewExposureAttr", value: "1.0")
     s.setState(key: "viewExposureLabel", value: "1.00")
+    s.setState(key: "viewExposureMin", value: "")
+    s.setState(key: "viewExposureMax", value: "")
+    s.setState(key: "viewExposureSpeed", value: "")
     s.setState(key: "viewToneMapping", value: "neutral")
     s.setState(key: "viewBloom", value: "0")
     s.setState(key: "viewBloomLabel", value: "0.00")
@@ -6954,6 +7028,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
       resetViewState(s)
       clearCameraState(s)
       s.setState(key: "viewExposure", value: "1.15")
+      s.setState(key: "viewExposureAuto", value: "false")
+      s.setState(key: "viewExposureAttr", value: "1.15")
       s.setState(key: "viewExposureLabel", value: "1.15")
       s.setState(key: "viewToneMapping", value: "aces")
       s.setState(key: "modelUrl", value: "")
@@ -7699,13 +7775,17 @@ private final class StudioHostRuntime: @unchecked Sendable {
         "shadowMaps", "shadowIntensity", "shadowSoftness", "shadowMapSize",
         "ambientOcclusion", "ambientOcclusionIntensity", "ambientOcclusionRadius", "ambientOcclusionQuality",
         "screenSpaceContactShadows", "screenSpaceContactShadowDistance", "screenSpaceContactShadowIntensity",
-        "bloomThreshold", "bloomRadius", "daylightLamps", "sky", "skyClouds", "iblNeutrality",
+        "bloomThreshold", "bloomRadius", "exposureMin", "exposureMax", "exposureSpeed", "daylightLamps", "sky", "skyClouds", "iblNeutrality",
         "fog", "mood", "quality", "maxActiveLocalLights", "maxLocalShadowLights",
         "autoOpenDoors", "dragLook", "hoverRing", "collision", "collisionMaxMeshTris",
         "interactDistance", "minFieldOfView", "maxFieldOfView",
       ]
       for k in allowedAttrKeys where !forbidden.contains(k) {
         guard let v = rawViewer[k] else { continue }
+        if k == "exposureMin" || k == "exposureMax" || k == "exposureSpeed" {
+          if let bv = sidecarFiniteNumber(v), bv > 0 { viewer[k] = bv }
+          continue
+        }
         if let str = v as? String {
           let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
           if !trimmed.isEmpty { viewer[k] = trimmed }
@@ -7725,7 +7805,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
         viewer["autoplay"] = n.boolValue
       }
       if let exp = sidecarFiniteNumber(rawViewer["exposure"]) {
-        viewer["exposure"] = exp
+        viewer["exposure"] = max(0.0, exp)
+      } else if let expStr = rawViewer["exposure"] as? String,
+                expStr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "auto" {
+        viewer["exposure"] = "auto"
       }
       if let tm = (rawViewer["toneMapping"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !tm.isEmpty {
         viewer["toneMapping"] = tm
@@ -7802,10 +7885,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       if !maxOrbit.isEmpty { s.setState(key: "maxCameraOrbit", value: maxOrbit) }
     }
     if let viewer = sidecar["viewer"] as? [String: Any] {
-      if let exp = sidecarFiniteNumber(viewer["exposure"]) {
-        s.setState(key: "viewExposure", value: String(exp))
-        s.setState(key: "viewExposureLabel", value: String(format: "%.2f", locale: posixLocale, exp))
-      }
+      applyViewerExposure(s, viewer: viewer)
       let tm = jsonString(viewer["toneMapping"]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
       if tm == "neutral" || tm == "aces" || tm == "agx" || tm == "reinhard" {
         s.setState(key: "viewToneMapping", value: tm)

@@ -141,6 +141,9 @@ const SEG_MINI_ACTIVE = {
   whiteSpace: 'nowrap',
 };
 
+const SLIDER_FULL = {opacity: 1};
+const SLIDER_DIM = {opacity: 0.45};
+
 const DOCK_SEG_BASE = {
   backgroundColor: 'transparent',
   color: '#cbd5e1',
@@ -222,7 +225,12 @@ export default function StudioApp() {
   // View, inspect & XR controls (reactive <ThreeLive> props)
   const [autoRotate, setAutoRotate] = useState(false);
   const [viewExposure, setViewExposure] = useState(1.0);
+  const [viewExposureAuto, setViewExposureAuto] = useState(false);
+  const [viewExposureAttr, setViewExposureAttr] = useState('1.0');
   const [viewExposureLabel, setViewExposureLabel] = useState('1.00');
+  const [viewExposureMin, setViewExposureMin] = useState('');
+  const [viewExposureMax, setViewExposureMax] = useState('');
+  const [viewExposureSpeed, setViewExposureSpeed] = useState('');
   const [viewToneMapping, setViewToneMapping] = useState('neutral');
   const [viewBloom, setViewBloom] = useState(0);
   const [viewBloomLabel, setViewBloomLabel] = useState('0.00');
@@ -1168,15 +1176,27 @@ export default function StudioApp() {
               <VStack style={{gap: '4px', width: '100%'}}>
                 <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
                   <Text style={{fontSize: '12px', fontWeight: '500', color: '#cbd5e1'}}>Exposure</Text>
-                  <Text className="studio-tabular" style={{fontSize: '11px', color: '#94a3b8'}}>
-                    {viewExposureLabel}
-                  </Text>
+                  <HStack style={{gap: '6px', alignItems: 'center'}}>
+                    <Button
+                      id="studio_exposure_auto_btn"
+                      className="studio-btn"
+                      style={viewExposureAuto ? SEG_MINI_ACTIVE : SEG_MINI_BASE}
+                      onClick={() =>
+                        Aether.host('studio.setViewOption', {key: 'exposureAuto', value: !viewExposureAuto})
+                      }>
+                      Auto
+                    </Button>
+                    <Text className="studio-tabular" style={{fontSize: '11px', color: '#94a3b8'}}>
+                      {viewExposureLabel}
+                    </Text>
+                  </HStack>
                 </HStack>
                 <Slider
                   min={0.4}
                   max={2.5}
                   step={0.05}
                   value={viewExposure}
+                  style={viewExposureAuto ? SLIDER_DIM : SLIDER_FULL}
                   aria-label="Exposure"
                   onChange={(e) =>
                     Aether.host('studio.setViewOption', {key: 'exposure', value: Number(e.target.value)})
@@ -1802,7 +1822,10 @@ export default function StudioApp() {
         ar={arAvailable}
         autoplay={false}
         autoRotate={autoRotate}
-        exposure={viewExposure}
+        exposure={viewExposureAttr}
+        exposureMin={viewExposureMin}
+        exposureMax={viewExposureMax}
+        exposureSpeed={viewExposureSpeed}
         toneMapping={viewToneMapping}
         bloom={viewBloom}
         ambientOcclusion={viewAmbientOcclusion}

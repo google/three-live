@@ -402,6 +402,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   override fun clear() {
     if (disposed) return
     cameraLensShift = 0.0f
+    lastSkyProbeNanos = 0L
+    cachedSkyVisibility = 1.0
     envBalancedMaterials.clear()
     lightBaselines.clear()
     baselineBloom = null
@@ -427,6 +429,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
 
   override fun load(glb: ByteBuffer) {
     if (disposed) return
+    lastSkyProbeNanos = 0L
+    cachedSkyVisibility = 1.0
     destroyAsset()
     clearDynamicMeshes()
     orbit.reset()
@@ -528,6 +532,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     if (disposed) return
     this.exposure = if (exposure.isFinite()) exposure.coerceIn(0.05f, 4.0f) else 1.0f
     if (!adaptiveExposureController.enabled) {
+      adaptiveExposureController.setFixedExposure(this.exposure.toDouble())
       val eff = resolveEffectiveExposure(this.exposure, daylightController.evaluate()?.exposure)
       camera.setExposure(16f, 1f / 125f, 100f * eff)
     }

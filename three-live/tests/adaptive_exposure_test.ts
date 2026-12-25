@@ -137,5 +137,16 @@ assert(
 ctrlBright.setMode(1.25);
 assert(!ctrlBright.enabled && ctrlBright.currentExposure === 1.25, 'fixed mode disables auto');
 
+// Float32Array HDR linear readback (isFloat=true) preserves HDR luminance > 1.0
+const hdr = new Float32Array(16 * 4);
+for (let i = 0; i < 16; i++) {
+  hdr[i * 4] = 2.0;
+  hdr[i * 4 + 1] = 2.0;
+  hdr[i * 4 + 2] = 2.0;
+  hdr[i * 4 + 3] = 1.0;
+}
+const hdrLum = computeTrimmedMeanLogLuminance(hdr, true)!;
+assert(approx(hdrLum, 2.0, 1e-3), `HDR Float32Array luminance stays 2.0 (got ${hdrLum.toFixed(4)})`);
+
 console.log(`Adaptive Exposure tests: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

@@ -222,6 +222,9 @@ const VIEWER_ATTR_MAP = {
   screenSpaceContactShadowIntensity: 'screen-space-contact-shadow-intensity',
   bloomThreshold: 'bloom-threshold',
   bloomRadius: 'bloom-radius',
+  exposureMin: 'exposure-min',
+  exposureMax: 'exposure-max',
+  exposureSpeed: 'exposure-speed',
   daylightLamps: 'daylight-lamps',
   sky: 'sky',
   skyClouds: 'sky-clouds',
@@ -386,10 +389,10 @@ function applyViewerAttrs(viewer, el, includeHeavy) {
     }
   }
   for (const [key, attr] of Object.entries(VIEWER_ATTR_MAP)) {
-    // Keep `mood` in VIEWER_ATTR_MAP for sidecar allowlisting, but drive the
-    // `<ThreeLive mood={viewMood}>` binding through state so `onSceneLoaded`
-    // does not strip an active solar mood preset.
-    if (key === 'mood') continue;
+    // Keep `mood` and `exposureMin`/`Max`/`Speed` in VIEWER_ATTR_MAP for sidecar
+    // allowlisting, but drive them via validated state so `onSceneLoaded` cannot
+    // strip an active solar mood preset or write raw non-numeric exposure bounds.
+    if (key === 'mood' || key === 'exposureMin' || key === 'exposureMax' || key === 'exposureSpeed') continue;
     if (!cfg || (!includeHeavy && DEFERRED_QUALITY_KEYS.has(key))) {
       removeAttrIfPresent(target, attr);
       continue;
@@ -434,18 +437,43 @@ function applyViewerAttrs(viewer, el, includeHeavy) {
       removeAttrIfPresent(target, attr);
     }
   }
+  const fmtOptBound = (v) => {
+    if (typeof v === 'number') return Number.isFinite(v) && v > 0 ? String(v) : '';
+    if (typeof v === 'string') {
+      const s = v.trim();
+      if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(s)) return '';
+      const n = Number(s);
+      return Number.isFinite(n) && n > 0 ? String(n) : '';
+    }
+    return '';
+  };
+  const nextExpMin = fmtOptBound(cfg && cfg.exposureMin);
+  const nextExpMax = fmtOptBound(cfg && cfg.exposureMax);
+  const nextExpSpeed = fmtOptBound(cfg && cfg.exposureSpeed);
   const nextAo = normalizeViewerAmbientOcclusion(cfg, includeHeavy);
   batch(() => {
     write('viewAmbientOcclusion', nextAo.mode);
     write('viewAmbientOcclusionIntensity', nextAo.intensity);
     write('viewAmbientOcclusionRadius', nextAo.radius);
     write('viewAmbientOcclusionQuality', nextAo.quality);
+    write('viewExposureMin', nextExpMin);
+    write('viewExposureMax', nextExpMax);
+    write('viewExposureSpeed', nextExpSpeed);
   });
+  if (nextExpMin) setAttrIfChanged(target, 'exposure-min', nextExpMin);
+  else removeAttrIfPresent(target, 'exposure-min');
+  if (nextExpMax) setAttrIfChanged(target, 'exposure-max', nextExpMax);
+  else removeAttrIfPresent(target, 'exposure-max');
+  if (nextExpSpeed) setAttrIfChanged(target, 'exposure-speed', nextExpSpeed);
+  else removeAttrIfPresent(target, 'exposure-speed');
   if (!userTouchedView) {
+    const isAutoExp =
+      cfg && typeof cfg.exposure === 'string' && cfg.exposure.trim().toLowerCase() === 'auto';
     const nextExp =
-      cfg && typeof cfg.exposure === 'number' && Number.isFinite(cfg.exposure)
-        ? cfg.exposure
+      !isAutoExp && cfg && typeof cfg.exposure === 'number' && Number.isFinite(cfg.exposure)
+        ? Math.max(0, cfg.exposure)
         : DEFAULT_VIEW_EXPOSURE;
+    const nextExpAttr = isAutoExp ? 'auto' : String(nextExp);
     const nextTm =
       cfg && typeof cfg.toneMapping === 'string' && cfg.toneMapping.trim()
         ? cfg.toneMapping.trim()
@@ -456,12 +484,14 @@ function applyViewerAttrs(viewer, el, includeHeavy) {
         : 0;
     batch(() => {
       write('viewExposure', nextExp);
-      write('viewExposureLabel', nextExp.toFixed(2));
+      write('viewExposureAuto', Boolean(isAutoExp));
+      write('viewExposureAttr', nextExpAttr);
+      write('viewExposureLabel', isAutoExp ? 'Auto' : nextExp.toFixed(2));
       write('viewToneMapping', nextTm);
       write('viewBloom', nextBloom);
       write('viewBloomLabel', nextBloom.toFixed(2));
     });
-    setAttrIfChanged(target, 'exposure', nextExp);
+    setAttrIfChanged(target, 'exposure', nextExpAttr);
     setAttrIfChanged(target, 'tone-mapping', nextTm);
     if (nextBloom > 0) setAttrIfChanged(target, 'bloom', nextBloom);
     else removeAttrIfPresent(target, 'bloom');
@@ -522,6 +552,13 @@ function resetViewState(reapplyConfig) {
   userTouchedView = false;
   batch(() => {
     write('autoRotate', false);
+    write('viewExposure', DEFAULT_VIEW_EXPOSURE);
+    write('viewExposureAuto', false);
+    write('viewExposureAttr', String(DEFAULT_VIEW_EXPOSURE));
+    write('viewExposureLabel', DEFAULT_VIEW_EXPOSURE.toFixed(2));
+    write('viewExposureMin', '');
+    write('viewExposureMax', '');
+    write('viewExposureSpeed', '');
     write('viewAmbientOcclusion', 'off');
     write('viewAmbientOcclusionIntensity', '');
     write('viewAmbientOcclusionRadius', '');
@@ -545,6 +582,13 @@ function resetViewState(reapplyConfig) {
   });
   if (reapplyConfig) {
     applyViewerAttrs(lastViewerConfig, null, isViewportLoaded(viewportElement()));
+  } else {
+    const vp = viewportElement();
+    if (vp) {
+      removeAttrIfPresent(vp, 'exposure-min');
+      removeAttrIfPresent(vp, 'exposure-max');
+      removeAttrIfPresent(vp, 'exposure-speed');
+    }
   }
 }
 
@@ -795,6 +839,13 @@ function sanitizeSidecarConfig(raw) {
     for (const key of Object.keys(VIEWER_ATTR_MAP)) {
       if (!sidecarHasOwn(rv, key)) continue;
       const v = rv[key];
+      if (key === 'exposureMin' || key === 'exposureMax' || key === 'exposureSpeed') {
+        if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+          viewer[key] = v;
+          vCount++;
+        }
+        continue;
+      }
       if (typeof v === 'string') {
         const trimmed = v.trim();
         if (trimmed) {
@@ -820,9 +871,14 @@ function sanitizeSidecarConfig(raw) {
       viewer.autoplay = rv.autoplay;
       vCount++;
     }
-    if (sidecarHasOwn(rv, 'exposure') && typeof rv.exposure === 'number' && Number.isFinite(rv.exposure)) {
-      viewer.exposure = rv.exposure;
-      vCount++;
+    if (sidecarHasOwn(rv, 'exposure')) {
+      if (typeof rv.exposure === 'number' && Number.isFinite(rv.exposure)) {
+        viewer.exposure = Math.max(0, rv.exposure);
+        vCount++;
+      } else if (typeof rv.exposure === 'string' && rv.exposure.trim().toLowerCase() === 'auto') {
+        viewer.exposure = 'auto';
+        vCount++;
+      }
     }
     if (sidecarHasOwn(rv, 'toneMapping') && typeof rv.toneMapping === 'string') {
       const tm = rv.toneMapping.trim();
@@ -6864,10 +6920,24 @@ export default {
         const clamped = Math.max(0.4, Math.min(2.5, n));
         userTouchedView = true;
         batch(() => {
+          write('viewExposureAuto', false);
           write('viewExposure', clamped);
+          write('viewExposureAttr', String(clamped));
           write('viewExposureLabel', clamped.toFixed(2));
         });
         if (tl) setAttrIfChanged(tl, 'exposure', clamped);
+      } else if (key === 'exposureAuto') {
+        const next = raw === true || raw === 'true' || raw === 1 || raw === '1';
+        const curRaw = Number(read('viewExposure', DEFAULT_VIEW_EXPOSURE));
+        const cur = Number.isFinite(curRaw) ? Math.max(0, curRaw) : DEFAULT_VIEW_EXPOSURE;
+        const nextAttr = next ? 'auto' : String(cur);
+        userTouchedView = true;
+        batch(() => {
+          write('viewExposureAuto', next);
+          write('viewExposureAttr', nextAttr);
+          write('viewExposureLabel', next ? 'Auto' : cur.toFixed(2));
+        });
+        if (tl) setAttrIfChanged(tl, 'exposure', nextAttr);
       } else if (key === 'toneMapping') {
         const s = String(raw || '').trim().toLowerCase();
         if (s !== 'neutral' && s !== 'aces' && s !== 'agx' && s !== 'reinhard') return;

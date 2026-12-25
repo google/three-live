@@ -998,21 +998,15 @@ function sampleAdaptiveExposure(viewer: any, st: LightingViewerState, T: Record<
         .then((pixels: ArrayBufferView | null | undefined) => {
           st.meterAsyncInFlight = false;
           if (viewer.getLightingBridge?.().d?.() || !st.ae.enabled || !pixels) return;
-          let rgba: Uint8Array;
-          if (pixels instanceof Uint8Array) {
-            rgba = pixels;
+          if (pixels instanceof Float32Array) {
+            st.ae.updateFromRgba(pixels, true);
+          } else if (pixels instanceof Uint8Array) {
+            st.ae.updateFromRgba(pixels, false);
           } else if (pixels instanceof Uint8ClampedArray) {
-            rgba = new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength);
-          } else if (pixels instanceof Float32Array) {
-            rgba = st.mp;
-            const n = Math.min(pixels.length, rgba.length);
-            for (let i = 0; i < n; i++) {
-              rgba[i] = Math.max(0, Math.min(255, Math.round(pixels[i] * 255)));
-            }
+            st.ae.updateFromRgba(new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength), false);
           } else {
-            rgba = new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+            return;
           }
-          st.ae.updateFromRgba(rgba, false);
           viewer.requestRender?.();
         })
         .catch(() => {
