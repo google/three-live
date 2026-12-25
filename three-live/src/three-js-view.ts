@@ -9729,7 +9729,7 @@ export class ThreeJsView implements WebSceneRenderer {
       } else if (preCaptureTier > 0) {
         this.planarMirrors?.invalidate?.();
       }
-      this.flushDaylightIbl();
+      this.flushDaylightIbl?.();
       this.render();
       this.captureHold = true;
       return restore;
