@@ -397,6 +397,48 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   }
 
   private var cameraLensShift: Float = 0.0f
+  private val probeIndirectLights = LinkedHashMap<String, IndirectLight>()
+  private var activeReflectionProbeIndex: Int = -1
+  private var activeReflectionProbeId: String? = null
+  /** Invoked whenever [updateActiveReflectionProbe] enters, leaves, or switches rooms. */
+  var onActiveReflectionProbeChanged: ((com.google.threelive.ReflectionProbe?) -> Unit)? = null
+
+  private fun applyActiveIndirectLight() {
+    if (disposed) return
+    val active = activeReflectionProbeId?.let { probeIndirectLights[it] } ?: indirectLight
+    if (active !== indirectLight) active.intensity = indirectLight.intensity
+    scene.indirectLight = active
+  }
+
+  /** Registers or removes a host-supplied [IndirectLight] for a reflection probe id. */
+  fun setReflectionProbeIndirectLight(id: String, light: IndirectLight?) {
+    if (light == null) probeIndirectLights.remove(id) else probeIndirectLights[id] = light
+    if (activeReflectionProbeId == id) applyActiveIndirectLight()
+  }
+
+  /** Removes all registered host-supplied probe [IndirectLight]s without destroying them. */
+  fun clearReflectionProbeIndirectLights() {
+    probeIndirectLights.clear()
+    activeReflectionProbeIndex = -1
+    activeReflectionProbeId = null
+    if (!disposed) scene.indirectLight = indirectLight
+  }
+
+  /** Evaluates the active probe for [cameraPosition] and swaps [scene.indirectLight] when supplied. */
+  fun updateActiveReflectionProbe(
+    probes: List<com.google.threelive.ReflectionProbe>,
+    cameraPosition: FloatArray?,
+  ): com.google.threelive.ReflectionProbe? {
+    val idx = com.google.threelive.ReflectionProbeController.resolveActiveIndex(probes, cameraPosition)
+    val next = if (idx in probes.indices) probes[idx] else null
+    if (idx != activeReflectionProbeIndex || next?.id != activeReflectionProbeId) {
+      activeReflectionProbeIndex = idx
+      activeReflectionProbeId = next?.id
+      applyActiveIndirectLight()
+      onActiveReflectionProbeChanged?.invoke(next)
+    }
+    return next
+  }
 
   /** Immediately clears the loaded scene and dynamic meshes so the viewport renders blank. */
   override fun clear() {
@@ -404,6 +446,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     cameraLensShift = 0.0f
     lastSkyProbeNanos = 0L
     cachedSkyVisibility = 1.0
+    clearReflectionProbeIndirectLights()
     envBalancedMaterials.clear()
     lightBaselines.clear()
     baselineBloom = null
@@ -431,6 +474,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     if (disposed) return
     lastSkyProbeNanos = 0L
     cachedSkyVisibility = 1.0
+    clearReflectionProbeIndirectLights()
     destroyAsset()
     clearDynamicMeshes()
     orbit.reset()
@@ -1459,6 +1503,11 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     disposed = true
     choreographer.removeFrameCallback(frameCallback)
     listener = null
+    onActiveReflectionProbeChanged = null
+    probeIndirectLights.clear()
+    activeReflectionProbeIndex = -1
+    activeReflectionProbeId = null
+    scene.indirectLight = null
     pendingCapture?.second?.invoke(null)
     pendingCapture = null
     pendingPhotoCapture?.second?.invoke(null)
@@ -3481,6 +3530,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       }
       val sceneEnv = sceneIndex?.sceneEnvironmentIntensity ?: 1f
       indirectLight.intensity = AMBIENT_LUX * sceneEnv
+      applyActiveIndirectLight()
       scene.skybox = null
       daylightSkybox?.let { engine.destroySkybox(it) }
       daylightSkybox = null
@@ -3535,6 +3585,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       lm.setIntensity(fillInst, FILL_LUX * (state.hemisphereIntensity / 0.9f))
     }
     indirectLight.intensity = AMBIENT_LUX * state.ambientIntensity
+    applyActiveIndirectLight()
     val existingTex = daylightSkyTexture
     val existingSkybox = daylightSkybox
     if (

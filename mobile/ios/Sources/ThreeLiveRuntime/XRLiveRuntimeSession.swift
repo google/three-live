@@ -866,6 +866,16 @@ public final class XRLiveRuntimeSession {
 
   /// Named camera bookmarks parsed from `scenes[scene].extras.bookmarks`.
   public private(set) var cameraBookmarks: [CameraBookmark] = []
+  /// Per-room reflection probes parsed from `extras.xr.reflectionProbes`.
+  public private(set) var reflectionProbes: [ReflectionProbe] = []
+
+  /// Returns the winning reflection probe for `cameraPosition`, or `nil` outside all probes.
+  public func activeReflectionProbe(cameraPosition: SIMD3<Float>) -> ReflectionProbe? {
+    guard let idx = ReflectionProbeController.resolveActiveIndex(
+      probes: reflectionProbes, cameraPosition: cameraPosition)
+    else { return nil }
+    return reflectionProbes[idx]
+  }
 
   /// Scene-authored camera option defaults parsed from `scenes[scene].extras.threeLive.cameraOptions`.
   public private(set) var sceneCameraOptions: XRSceneCameraOptions?
@@ -1557,6 +1567,7 @@ public final class XRLiveRuntimeSession {
       appendParsedBookmark(bMeta, nodePos, fallbackName)
     }
     cameraBookmarks = parsedBookmarks
+    reflectionProbes = ReflectionProbeController.parseFromGLTF(root)
     if let scenes = XRJSON.array(root["scenes"]), !scenes.isEmpty {
       let rawIdx = XRJSON.number(root["scene"]).flatMap { Int(exactly: $0) } ?? 0
       let sIdx = (rawIdx >= 0 && rawIdx < scenes.count) ? rawIdx : 0

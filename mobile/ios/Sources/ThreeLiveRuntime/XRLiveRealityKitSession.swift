@@ -711,6 +711,30 @@
 
     /// Cross-platform adaptive exposure (eye adaptation) controller.
     public let adaptiveExposureController = AdaptiveExposureController()
+    /// Invoked whenever `updateActiveReflectionProbe(cameraPosition:)` changes rooms.
+    public var onActiveReflectionProbeChanged: ((ReflectionProbe?) -> Void)?
+    private var activeReflectionProbeIndex: Int?
+    private var activeReflectionProbeId: String?
+
+    /// Returns the winning reflection probe for `cameraPosition`, or `nil` outside all probes.
+    public func activeReflectionProbe(cameraPosition: SIMD3<Float>) -> ReflectionProbe? {
+      session.activeReflectionProbe(cameraPosition: cameraPosition)
+    }
+
+    /// Evaluates the active reflection probe for `cameraPosition` and notifies
+    /// `onActiveReflectionProbeChanged` when entering, leaving, or switching rooms.
+    @discardableResult
+    public func updateActiveReflectionProbe(cameraPosition: SIMD3<Float>) -> ReflectionProbe? {
+      let idx = ReflectionProbeController.resolveActiveIndex(
+        probes: session.reflectionProbes, cameraPosition: cameraPosition)
+      let next = idx.map { session.reflectionProbes[$0] }
+      if idx != activeReflectionProbeIndex || next?.id != activeReflectionProbeId {
+        activeReflectionProbeIndex = idx
+        activeReflectionProbeId = next?.id
+        onActiveReflectionProbeChanged?(next)
+      }
+      return next
+    }
     private var lastSkyProbeTime: TimeInterval = 0
     private var cachedSkyVisibility: Double = 1.0
 

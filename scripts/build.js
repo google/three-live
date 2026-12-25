@@ -3153,8 +3153,9 @@ function reportSizes() {
     // adaptive quality, <extra-model>, section-plane, and raw-image) costs
     // ~0.4–0.7 KB gz in bundles that ship every host, in exchange for −12 KB
     // (Tier 1) and −5.7 KB (Tier 3) gz in three-live-viewer.min.js.
-    {name: 'three-live-webgpu.min.js', budgetKb: '450', noMangleBudgetKb: '452', noTerserBudgetKb: '463'},
-    {name: 'three-live.min.js', budgetKb: '500', noMangleBudgetKb: '504', noTerserBudgetKb: '515'},
+    // +1.5 KB gz for per-room reflection probes (`three-live/lighting`; 0 B in `three-live-viewer.min.js`).
+    {name: 'three-live-webgpu.min.js', budgetKb: '452', noMangleBudgetKb: '454', noTerserBudgetKb: '465'},
+    {name: 'three-live.min.js', budgetKb: '502', noMangleBudgetKb: '506', noTerserBudgetKb: '517'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
     {name: 'three-live-kit-mechanical.min.js', budgetKb: '20'},
@@ -3176,7 +3177,7 @@ function reportSizes() {
     {name: 'three-live-sandbox-ai.min.js', budgetKb: '8'},
     {name: 'three-live-sandbox-engine.min.js', budgetKb: '218', noTerserBudgetKb: '222'},
     {name: 'three-live-walkthrough.min.js', budgetKb: '25', noMangleBudgetKb: '26', noTerserBudgetKb: '26'},
-    {name: 'three-live-lighting.min.js', budgetKb: '46', noTerserBudgetKb: '48'},
+    {name: 'three-live-lighting.min.js', budgetKb: '48', noTerserBudgetKb: '50'},
     {name: 'three-live-meshopt.min.js', budgetKb: '12'},
     {name: 'three-live-mirrors.min.js', budgetKb: '17', noTerserBudgetKb: '19'},
     {name: 'three-live-postprocessing.min.js', budgetKb: '7'},
@@ -3192,9 +3193,9 @@ function reportSizes() {
     {name: 'three-live-tsl.min.js', budgetKb: '40'},
     // Viewer Slim Tier 3: +0.35 KB gz for the 5 shared-registry host wrappers
     // (main had 0.13 KB headroom at 649.87 KB gz).
-    {name: 'three-live-full.min.js', budgetKb: '651', noMangleBudgetKb: '654', noTerserBudgetKb: '673'},
-    // +0.1 KB gz for honoring `extras.shadow.receive === false` on Web (main had 0.1 KB headroom).
-    {name: 'three-live-full-webgpu.min.js', budgetKb: '767', noMangleBudgetKb: '772', noTerserBudgetKb: '792'},
+    // +1.5 KB gz for per-room reflection probes (`three-live/lighting`; 0 B in `three-live-viewer.min.js`).
+    {name: 'three-live-full.min.js', budgetKb: '653', noMangleBudgetKb: '656', noTerserBudgetKb: '675'},
+    {name: 'three-live-full-webgpu.min.js', budgetKb: '769', noMangleBudgetKb: '774', noTerserBudgetKb: '794'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '405'},
     {name: 'three-live-xr.min.js', budgetKb: '46', noTerserBudgetKb: '48'},
     {name: 'three-live-xr-sensors.min.js', budgetKb: '10'},

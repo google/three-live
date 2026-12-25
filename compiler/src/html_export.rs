@@ -1623,7 +1623,7 @@ fn is_truthy_extra(v: &serde_json::Value) -> bool {
 }
 
 fn obj_has_lighting_keys(obj: &serde_json::Map<String, serde_json::Value>) -> bool {
-    ["moods", "fog", "sky", "solar", "lighting"]
+    ["moods", "fog", "sky", "solar", "lighting", "reflectionProbes"]
         .iter()
         .any(|k| obj.get(*k).is_some_and(is_truthy_extra))
 }

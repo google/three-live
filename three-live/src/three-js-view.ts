@@ -8296,6 +8296,7 @@ export class ThreeJsView implements WebSceneRenderer {
       am: () => this.activeMoodRaw,
       setAm: (val: string | number | MoodPresetInput | null) => { this.activeMoodRaw = val; },
       es: () => this.dlEnvScale,
+      ed: () => this.envDielec,
       em: () => this.exposureModeRaw,
       ac: () => this.adaptiveExposureCfg,
       setExp: (val: number) => { this.exposure = val; },

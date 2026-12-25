@@ -183,6 +183,7 @@ const EXTRA_SCENE_ASSET_XR_KEYS: &[&str] = &[
     "maxActiveLocalLights",
     "maxLocalShadowLights",
     "quality",
+    "reflectionProbes",
     "solarEvent",
     "solar_event",
     "walkthrough",
@@ -941,6 +942,168 @@ fn validate_moods_field(
     }
 }
 
+fn validate_reflection_probes(
+    rp: &Value,
+    label: &str,
+    diags: &mut Vec<Diagnostic>,
+    count: &mut usize,
+) {
+    if let Some(s) = rp.as_str() {
+        if !s.trim().eq_ignore_ascii_case("auto") {
+            push_capped(
+                diags,
+                count,
+                MAX_SCHEMA_DIAGS,
+                diag(
+                    "TL202",
+                    "warning",
+                    format!("Invalid extras.xr.reflectionProbes string {:?} on '{}'.", s, label),
+                    Some(label.to_string()),
+                    Some("Expected \"auto\" or an array of up to 32 reflection probe objects."),
+                ),
+            );
+        }
+        return;
+    }
+    let Some(arr) = rp.as_array() else {
+        push_capped(
+            diags,
+            count,
+            MAX_SCHEMA_DIAGS,
+            diag(
+                "TL202",
+                "warning",
+                format!("extras.xr.reflectionProbes on '{}' must be \"auto\" or an array.", label),
+                Some(label.to_string()),
+                Some("Provide \"auto\" or an array of probe objects with position: [x, y, z]."),
+            ),
+        );
+        return;
+    };
+    if arr.len() > crate::reflection_probe::MAX_REFLECTION_PROBES {
+        push_capped(
+            diags,
+            count,
+            MAX_SCHEMA_DIAGS,
+            diag(
+                "TL202",
+                "warning",
+                format!(
+                    "extras.xr.reflectionProbes on '{}' has {} entries (max {}).",
+                    label,
+                    arr.len(),
+                    crate::reflection_probe::MAX_REFLECTION_PROBES
+                ),
+                Some(label.to_string()),
+                Some("Keep at most 32 reflection probes; extra entries are ignored at runtime."),
+            ),
+        );
+    }
+    for (i, item) in arr.iter().take(crate::reflection_probe::MAX_REFLECTION_PROBES).enumerate() {
+        let Some(obj) = item.as_object() else {
+            push_capped(
+                diags,
+                count,
+                MAX_SCHEMA_DIAGS,
+                diag(
+                    "TL202",
+                    "warning",
+                    format!("extras.xr.reflectionProbes[{}] on '{}' must be an object.", i, label),
+                    Some(label.to_string()),
+                    Some("Each probe needs { position: [x, y, z], bounds?, radius?, resolution?, update?, priority?, id? }."),
+                ),
+            );
+            continue;
+        };
+        if !obj.get("position").is_some_and(is_finite_vec3) {
+            push_capped(
+                diags,
+                count,
+                MAX_SCHEMA_DIAGS,
+                diag(
+                    "TL202",
+                    "warning",
+                    format!("extras.xr.reflectionProbes[{}].position on '{}' must be a finite [x, y, z] array.", i, label),
+                    Some(label.to_string()),
+                    None::<&str>,
+                ),
+            );
+        }
+        if let Some(b) = obj.get("bounds").filter(|v| !v.is_null()) {
+            let ok = b.as_object().is_some_and(|bo| {
+                bo.get("min").is_some_and(is_finite_vec3)
+                    && bo.get("max").is_some_and(is_finite_vec3)
+            });
+            if !ok {
+                push_capped(
+                    diags,
+                    count,
+                    MAX_SCHEMA_DIAGS,
+                    diag(
+                        "TL202",
+                        "warning",
+                        format!("extras.xr.reflectionProbes[{}].bounds on '{}' must have finite min and max [x, y, z] arrays.", i, label),
+                        Some(label.to_string()),
+                        None::<&str>,
+                    ),
+                );
+            }
+        }
+        if let Some(r) = obj.get("radius").filter(|v| !v.is_null()) {
+            if !r.as_f64().is_some_and(|v| v.is_finite() && v > 0.0) {
+                push_capped(
+                    diags,
+                    count,
+                    MAX_SCHEMA_DIAGS,
+                    diag(
+                        "TL202",
+                        "warning",
+                        format!("extras.xr.reflectionProbes[{}].radius on '{}' must be a positive finite number.", i, label),
+                        Some(label.to_string()),
+                        None::<&str>,
+                    ),
+                );
+            }
+        }
+        if let Some(res) = obj.get("resolution").filter(|v| !v.is_null()) {
+            if !res.as_f64().is_some_and(|v| v.is_finite() && (32.0..=256.0).contains(&v)) {
+                push_capped(
+                    diags,
+                    count,
+                    MAX_SCHEMA_DIAGS,
+                    diag(
+                        "TL202",
+                        "warning",
+                        format!("extras.xr.reflectionProbes[{}].resolution on '{}' should be between 32 and 256 (clamped at runtime).", i, label),
+                        Some(label.to_string()),
+                        None::<&str>,
+                    ),
+                );
+            }
+        }
+        if let Some(u) = obj.get("update").filter(|v| !v.is_null()) {
+            let ok = u
+                .as_str()
+                .map(str::trim)
+                .is_some_and(|s| s.eq_ignore_ascii_case("once") || s.eq_ignore_ascii_case("mood"));
+            if !ok {
+                push_capped(
+                    diags,
+                    count,
+                    MAX_SCHEMA_DIAGS,
+                    diag(
+                        "TL202",
+                        "warning",
+                        format!("extras.xr.reflectionProbes[{}].update on '{}' must be \"once\" or \"mood\".", i, label),
+                        Some(label.to_string()),
+                        None::<&str>,
+                    ),
+                );
+            }
+        }
+    }
+}
+
 fn validate_scene_level_xr(
     xr_val: &Value,
     label: &str,
@@ -991,6 +1154,9 @@ fn validate_scene_level_xr(
                 closest.map(|c| format!("Replace '{}' with '{}'.", key, c)),
             ),
         );
+    }
+    if let Some(rp) = obj.get("reflectionProbes").filter(|v| !v.is_null()) {
+        validate_reflection_probes(rp, label, diags, count);
     }
     if let Some(fog) = obj.get("fog") {
         if !is_fog_suppressed(fog)

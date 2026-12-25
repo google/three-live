@@ -4628,6 +4628,28 @@
       }
     },
     {
+      "id": "runtime:reflection-probes",
+      "category": "runtime",
+      "name": "Per-room reflection probes (extras.xr.reflectionProbes: explicit AABB/radial array or \"auto\" from bookmarks)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/reflection_probes_test.ts",
+          "notes": "Camera-room active probe baked on demand via PMREMGenerator.fromScene(scene, 0.04, 0.08, 100, {size, position}) inside three-live/lighting (0 B in lean three-live-viewer.min.js; note Three.js 0.187 PMREMGenerator.fromScene enforces MIN_SIZE=256 so Web captures at 256 minimum while clamping schema resolution to {32,64,128,256}, and LRU-caches up to 12 targets). Preserves studio envDielec and daylight PMREM env scale (0.45x), re-centers the daylight sky dome during capture, avoids redundant double-bakes while pmremPending is set, and disposes cached targets on clear/dispose. Also validated by Rust glb_validate and auto-detected by html_export."
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/ReflectionProbeControllerTests.swift",
+          "notes": "Parsing and deterministic active-probe resolution via ReflectionProbeController / XRLiveRuntimeSession.activeReflectionProbe(cameraPosition:) (plus XRLiveRealityKitSession.updateActiveReflectionProbe and onActiveReflectionProbeChanged callback). RealityKit lacks a runtime offscreen cubemap-to-EnvironmentResource capture API, so runtime IBL stays on the scene environment unless a host supplies per-probe updates."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/ReflectionProbeControllerTest.kt",
+          "notes": "Parsing and deterministic active-probe resolution via ReflectionProbeController / XRLiveRuntimeSession.activeReflectionProbe(cameraPosition:). ThreeLiveFilamentRenderer exposes setReflectionProbeIndirectLight / clearReflectionProbeIndirectLights / updateActiveReflectionProbe / onActiveReflectionProbeChanged for host-supplied IndirectLight swapping (Filament 1.75.1 android-filament lacks runtime offscreen cubemap-to-PMREM prefiltering), falling back to the global IndirectLight."
+        }
+      }
+    },
+    {
       "id": "ext:MOZ_lightmap",
       "category": "gltf-extension",
       "name": "MOZ_lightmap (TEXCOORD_1 baked indirect lightmaps, extensionsUsed-only) and optional extras.xr.lightMapMoods mood swapping",
