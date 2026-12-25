@@ -2523,3 +2523,260 @@ test('decompressMeshoptGlb repacks EXT_meshopt_compression bufferViews into buff
     null,
   );
 });
+
+test('cycles_render.py expands EXT_mesh_gpu_instancing with shared mesh datablocks and validates accessors', () => {
+  const scriptPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cycles_render.py');
+  const tmpDir = makeTempDir();
+  try {
+    const pyCheck = `
+import importlib.util, json, math, os, struct, sys
+
+spec = importlib.util.spec_from_file_location('cycles_render', sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+class Vec(tuple):
+    def __new__(cls, v): return super().__new__(cls, (float(v[0]), float(v[1]), float(v[2])))
+
+class Quat(tuple):
+    # Blender Quaternion takes (w, x, y, z).
+    def __new__(cls, v): return super().__new__(cls, (float(v[0]), float(v[1]), float(v[2]), float(v[3])))
+
+class Mat:
+    def __init__(self, rows):
+        self.r = [[float(x) for x in row] for row in rows]
+    def __matmul__(self, o):
+        return Mat([[sum(self.r[i][k] * o.r[k][j] for k in range(4)) for j in range(4)] for i in range(4)])
+    def apply_pt(self, p):
+        x, y, z = p
+        return (
+            self.r[0][0]*x + self.r[0][1]*y + self.r[0][2]*z + self.r[0][3],
+            self.r[1][0]*x + self.r[1][1]*y + self.r[1][2]*z + self.r[1][3],
+            self.r[2][0]*x + self.r[2][1]*y + self.r[2][2]*z + self.r[2][3],
+        )
+    @staticmethod
+    def Identity(n):
+        return Mat([[1.0 if i == j else 0.0 for j in range(n)] for i in range(n)])
+    @staticmethod
+    def LocRotScale(t, q, s):
+        w, x, y, z = q
+        sx, sy, sz = s
+        tx, ty, tz = t
+        return Mat([
+            [(1 - 2*(y*y + z*z))*sx, 2*(x*y - z*w)*sy, 2*(x*z + y*w)*sz, tx],
+            [2*(x*y + z*w)*sx, (1 - 2*(x*x + z*z))*sy, 2*(y*z - x*w)*sz, ty],
+            [2*(x*z - y*w)*sx, 2*(y*z + x*w)*sy, (1 - 2*(x*x + y*y))*sz, tz],
+            [0.0, 0.0, 0.0, 1.0],
+        ])
+
+class FakeMesh:
+    def __init__(self, name):
+        self.name = name
+        self.materials = []
+        self.loops = []
+    def from_pydata(self, v, e, f):
+        self.verts = v
+        self.faces = f
+    def update(self): pass
+
+class FakeObj:
+    def __init__(self, name, data):
+        self.name = name
+        self.data = data
+        self.matrix_world = Mat.Identity(4)
+
+def make_bpy():
+    created_meshes = []
+    linked = []
+    class _CollObjs:
+        def link(self, o): linked.append(o)
+    class _Meshes:
+        def new(self, n):
+            m = FakeMesh(n)
+            created_meshes.append(m)
+            return m
+    class _Objects:
+        def new(self, n, d): return FakeObj(n, d)
+    class _Bpy: pass
+    b = _Bpy()
+    b.context = type('_Ctx', (), {'scene': type('_Sc', (), {'collection': type('_C', (), {'objects': _CollObjs()})()})()})()
+    b.data = type('_Data', (), {'meshes': _Meshes(), 'objects': _Objects()})()
+    return b, created_meshes, linked
+
+def write_glb(path, gltf, bin_data=b''):
+    jb = json.dumps(gltf).encode('utf-8')
+    jb += b' ' * ((4 - len(jb) % 4) % 4)
+    bb = bin_data + b'\\x00' * ((4 - len(bin_data) % 4) % 4)
+    total = 12 + 8 + len(jb) + (8 + len(bb) if bb else 0)
+    with open(path, 'wb') as f:
+        f.write(struct.pack('<III', 0x46546C67, 2, total))
+        f.write(struct.pack('<II', len(jb), 0x4E4F534A) + jb)
+        if bb:
+            f.write(struct.pack('<II', len(bb), 0x004E4942) + bb)
+
+def close3(a, b, tol=1e-3):
+    assert all(abs(x - y) <= tol for x, y in zip(a, b)), f'{a} != {b}'
+
+tmp = sys.argv[2]
+verts = struct.pack('<9f', 0,0,0, 1,0,0, 0,1,0)
+# 3 instances: (1,2,3) identity; (4,0,0) +90deg Y rot (SHORT normalized) scale (2,1,1); (0,5,0) zero-quat fallback
+t_bytes = struct.pack('<9f', 1,2,3, 4,0,0, 0,5,0)
+s90 = round(math.sin(math.pi / 4.0) * 32767)
+r_bytes = struct.pack('<12h', 0,0,0,32767, 0,s90,0,s90, 0,0,0,0)
+s_bytes = struct.pack('<9f', 1,1,1, 2,1,1, 1,3,1)
+# 1 byte-normalized rotation instance (-90deg Y rot) with default scale
+sb = round(math.sin(math.pi / 4.0) * 127)
+t1_bytes = struct.pack('<3f', 0,0,2)
+r1_bytes = struct.pack('<4b', 0,-sb,0,sb)
+blob = verts + t_bytes + r_bytes + s_bytes + t1_bytes + r1_bytes
+off = 0
+def slice_bv(n):
+    global off
+    bv = {'buffer': 0, 'byteOffset': off, 'byteLength': n}
+    off += n
+    return bv
+bvs = [slice_bv(len(x)) for x in (verts, t_bytes, r_bytes, s_bytes, t1_bytes, r1_bytes)]
+gltf = {
+    'asset': {'version': '2.0'},
+    'extensionsUsed': ['EXT_mesh_gpu_instancing'],
+    'scene': 0,
+    'scenes': [{'nodes': [0, 3]}],
+    'nodes': [
+        {'name': 'Parent', 'translation': [10, 0, 0], 'children': [1]},
+        {
+            'name': 'Window',
+            'mesh': 0,
+            'children': [2],
+            'extensions': {'EXT_mesh_gpu_instancing': {'attributes': {'TRANSLATION': 1, 'ROTATION': 2, 'SCALE': 3}}},
+        },
+        {'name': 'ChildMarker', 'mesh': 1, 'translation': [0, 1, 0]},
+        {
+            'name': 'ByteRot',
+            'mesh': 1,
+            'extensions': {'EXT_mesh_gpu_instancing': {'attributes': {'TRANSLATION': 4, 'ROTATION': 5}}},
+        },
+    ],
+    'meshes': [
+        {'primitives': [{'attributes': {'POSITION': 0}}, {'attributes': {'POSITION': 0}}]},
+        {'primitives': [{'attributes': {'POSITION': 0}}]},
+    ],
+    'accessors': [
+        {'bufferView': 0, 'componentType': 5126, 'count': 3, 'type': 'VEC3'},
+        {'bufferView': 1, 'componentType': 5126, 'count': 3, 'type': 'VEC3'},
+        {'bufferView': 2, 'componentType': 5122, 'count': 3, 'type': 'VEC4', 'normalized': True},
+        {'bufferView': 3, 'componentType': 5126, 'count': 3, 'type': 'VEC3'},
+        {'bufferView': 4, 'componentType': 5126, 'count': 1, 'type': 'VEC3'},
+        {'bufferView': 5, 'componentType': 5120, 'count': 1, 'type': 'VEC4', 'normalized': True},
+    ],
+    'bufferViews': bvs,
+}
+p = os.path.join(tmp, 'inst.glb')
+write_glb(p, gltf, blob)
+bpy, meshes, linked = make_bpy()
+mod._import_glb_stdlib(bpy, Mat, Quat, Vec, p, tmp)
+
+# 2 prims * 3 instances + 1 child (not multiplied) + 1 byte-rot instance = 8 objects, 4 mesh datablocks
+assert len(linked) == 8, f'expected 8 objects, got {len(linked)}'
+assert len(meshes) == 4, f'expected 4 mesh datablocks, got {len(meshes)}'
+by_name = {o.name: o for o in linked}
+assert by_name['Window_0_inst_0'].data is by_name['Window_0_inst_1'].data is by_name['Window_0_inst_2'].data
+assert by_name['Window_1_inst_0'].data is by_name['Window_1_inst_2'].data
+assert by_name['Window_0_inst_0'].data is not by_name['Window_1_inst_0'].data
+# Parent (10,0,0) + (1,2,3) -> glTF (11,2,3) -> Blender y_to_z (11,-3,2)
+close3(by_name['Window_0_inst_0'].matrix_world.apply_pt((0,0,0)), (11.0, -3.0, 2.0))
+# Local (1,0,0) scaled (2,1,1) -> (2,0,0), rotated +90deg around Y -> (0,0,-2), + (14,0,0) -> (14,0,-2) -> Blender (14,2,0)
+close3(by_name['Window_0_inst_1'].matrix_world.apply_pt((1,0,0)), (14.0, 2.0, 0.0))
+# Zero-quat falls back to identity, scale (1,3,1) on (0,1,0) -> (0,3,0), + (10,5,0) -> Blender (10,0,8)
+close3(by_name['Window_0_inst_2'].matrix_world.apply_pt((0,1,0)), (10.0, 0.0, 8.0))
+# Child stays at parent (10,0,0) + (0,1,0) -> Blender (10,0,1)
+close3(by_name['ChildMarker_0'].matrix_world.apply_pt((0,0,0)), (10.0, 0.0, 1.0))
+# ByteRot: (1,0,0) rotated -90deg around Y -> (0,0,1), + (0,0,2) -> (0,0,3) -> Blender (0,-3,0)
+close3(by_name['ByteRot_0_inst_0'].matrix_world.apply_pt((1,0,0)), (0.0, -3.0, 0.0))
+
+# count == 0 spawns 0 objects and allocates 0 mesh datablocks
+zero_glb = os.path.join(tmp, 'zero.glb')
+write_glb(zero_glb, {
+    'asset': {'version': '2.0'}, 'scene': 0, 'scenes': [{'nodes': [0]}],
+    'nodes': [{'name': 'Empty', 'mesh': 0, 'extensions': {'EXT_mesh_gpu_instancing': {'attributes': {'TRANSLATION': 1}}}}],
+    'meshes': [{'primitives': [{'attributes': {'POSITION': 0}}]}],
+    'accessors': [
+        {'bufferView': 0, 'componentType': 5126, 'count': 3, 'type': 'VEC3'},
+        {'componentType': 5126, 'count': 0, 'type': 'VEC3'},
+    ],
+    'bufferViews': [{'buffer': 0, 'byteOffset': 0, 'byteLength': len(verts)}],
+}, verts)
+bpy0, meshes0, linked0 = make_bpy()
+mod._import_glb_stdlib(bpy0, Mat, Quat, Vec, zero_glb, tmp)
+assert len(linked0) == 0 and len(meshes0) == 0
+
+def expect_bad(fname, inst_ext, extra_accs, extra_bvs, data, needle):
+    bp = os.path.join(tmp, fname)
+    write_glb(bp, {
+        'asset': {'version': '2.0'}, 'scene': 0, 'scenes': [{'nodes': [0]}],
+        'nodes': [{'mesh': 0, 'extensions': {'EXT_mesh_gpu_instancing': inst_ext}}],
+        'meshes': [{'primitives': [{'attributes': {'POSITION': 0}}]}],
+        'accessors': [{'bufferView': 0, 'componentType': 5126, 'count': 3, 'type': 'VEC3'}] + extra_accs,
+        'bufferViews': [{'buffer': 0, 'byteOffset': 0, 'byteLength': len(verts)}] + extra_bvs,
+    }, verts + data)
+    bb, _, _ = make_bpy()
+    try:
+        mod._import_glb_stdlib(bb, Mat, Quat, Vec, bp, tmp)
+    except RuntimeError as exc:
+        assert needle in str(exc), f'{fname}: expected {needle!r} in {exc!r}'
+        return
+    raise AssertionError(f'{fname}: expected RuntimeError containing {needle!r}')
+
+expect_bad('null_ext.glb', None, [], [], b'', 'malformed EXT_mesh_gpu_instancing')
+expect_bad('empty_attrs.glb', {'attributes': {}}, [], [], b'', 'non-empty')
+expect_bad('bad_acc.glb', {'attributes': {'TRANSLATION': 99}}, [], [], b'', 'invalid EXT_mesh_gpu_instancing')
+expect_bad('mismatch.glb', {'attributes': {'TRANSLATION': 1, 'SCALE': 2}},
+    [{'componentType': 5126, 'count': 2, 'type': 'VEC3'}, {'componentType': 5126, 'count': 1, 'type': 'VEC3'}],
+    [], b'', 'mismatched')
+expect_bad('custom_mismatch.glb', {'attributes': {'TRANSLATION': 1, '_ID': 2}},
+    [{'componentType': 5126, 'count': 2, 'type': 'VEC3'}, {'componentType': 5125, 'count': 3, 'type': 'SCALAR'}],
+    [], b'', 'mismatched')
+expect_bad('vec2_t.glb', {'attributes': {'TRANSLATION': 1}},
+    [{'componentType': 5126, 'count': 1, 'type': 'VEC2'}], [], b'', 'FLOAT VEC3')
+expect_bad('unnorm_rot.glb', {'attributes': {'ROTATION': 1}},
+    [{'componentType': 5122, 'count': 1, 'type': 'VEC4'}], [], b'', 'normalized BYTE/SHORT')
+expect_bad('nan_t.glb', {'attributes': {'TRANSLATION': 1}},
+    [{'bufferView': 1, 'componentType': 5126, 'count': 1, 'type': 'VEC3'}],
+    [{'buffer': 0, 'byteOffset': len(verts), 'byteLength': 12}], struct.pack('<3f', float('nan'), 0, 0), 'non-finite')
+expect_bad('huge_cnt.glb', {'attributes': {'TRANSLATION': 1}},
+    [{'componentType': 5126, 'count': 999999, 'type': 'VEC3'}], [], b'', 'max instance object limit')
+expect_bad('norm_t.glb', {'attributes': {'TRANSLATION': 1}},
+    [{'componentType': 5126, 'count': 1, 'type': 'VEC3', 'normalized': True}], [], b'', 'FLOAT VEC3')
+expect_bad('norm_zero.glb', {'attributes': {'TRANSLATION': 1}},
+    [{'componentType': 5126, 'count': 1, 'type': 'VEC3', 'normalized': 0}], [], b'', 'FLOAT VEC3')
+expect_bad('norm_frot.glb', {'attributes': {'ROTATION': 1}},
+    [{'componentType': 5126, 'count': 1, 'type': 'VEC4', 'normalized': True}], [], b'', 'normalized BYTE/SHORT')
+expect_bad('bool_acc.glb', {'attributes': {'TRANSLATION': True}}, [], [], b'', 'invalid EXT_mesh_gpu_instancing')
+
+# Empty primitives do not materialize instance matrices, and duplicate scene node refs are visited once.
+lrs_calls = 0
+_orig_lrs = Mat.LocRotScale
+def _counted_lrs(t, q, s):
+    global lrs_calls
+    lrs_calls += 1
+    return _orig_lrs(t, q, s)
+Mat.LocRotScale = staticmethod(_counted_lrs)
+empty_prim_glb = os.path.join(tmp, 'empty_prim.glb')
+write_glb(empty_prim_glb, {
+    'asset': {'version': '2.0'}, 'scene': 0, 'scenes': [{'nodes': [0, 0, 0, 0, 0]}],
+    'nodes': [{'name': 'X' * 5000, 'mesh': 0, 'extensions': {'EXT_mesh_gpu_instancing': {'attributes': {'TRANSLATION': 0}}}}],
+    'meshes': [{'primitives': []}],
+    'accessors': [{'componentType': 5126, 'count': 200000, 'type': 'VEC3'}],
+}, b'')
+bpy_e, meshes_e, linked_e = make_bpy()
+mod._import_glb_stdlib(bpy_e, Mat, Quat, Vec, empty_prim_glb, tmp)
+Mat.LocRotScale = staticmethod(_orig_lrs)
+assert len(linked_e) == 0 and lrs_calls == 1, f'expected lazy skip + single visit (1 node LocRotScale), got linked={len(linked_e)} lrs={lrs_calls}'
+print('OK')
+`;
+    const r = spawnSync('python3', ['-c', pyCheck, scriptPath, tmpDir], {encoding: 'utf8'});
+    assert.equal(r.status, 0, `python3 instancing check failed:\n${r.stderr}\n${r.stdout}`);
+    assert.equal(r.stdout.trim(), 'OK');
+  } finally {
+    fs.rmSync(tmpDir, {recursive: true, force: true});
+  }
+});
