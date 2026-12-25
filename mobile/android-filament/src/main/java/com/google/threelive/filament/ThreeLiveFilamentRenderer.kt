@@ -3509,6 +3509,18 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     return slot.effectiveLightMap(mood = mood, daylight = state, lampsMode = mode)
   }
 
+  /**
+   * Resolves the optional additive `extras.xr.lightMapElectric` entry modulated with
+   * [LightMapRole.ELECTRIC] under [daylightController]'s continuous solar state.
+   * Parity with `XRLiveRealityKitSession.effectiveElectricLightMap(forMaterial:)`.
+   */
+  fun effectiveElectricLightMap(materialIndex: Int): LightMapMoodEntry? {
+    val slot = sceneIndex?.materialTextureSlots?.getOrNull(materialIndex) ?: return null
+    val state = daylightController.evaluate()
+    val mode = daylightController.activeMood?.daylightLamps ?: daylightController.daylightLamps
+    return slot.effectiveElectricLightMap(daylight = state, lampsMode = mode)
+  }
+
   /** Applies the current `DaylightController` solar/sky state to Filament lights and IBL. */
   fun applyDaylight() {
     if (disposed) return

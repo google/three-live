@@ -2383,6 +2383,7 @@ const CANONICAL_XR_KEYS: ReadonlySet<string> = new Set([
   'emissivePeak',
   'targetMesh',
   'planarMirror',
+  'lightMapElectric',
   'lightMapMoods',
   'lightMapRole',
   'light_map_role',

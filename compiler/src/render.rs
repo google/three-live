@@ -1695,6 +1695,7 @@ fn render_viewport_impl(
         emissive: Option<DecodedTexture>,
         occlusion: Option<DecodedTexture>,
         lightmap: Option<(DecodedTexture, u32, f32)>,
+        lightmap_electric: Option<(DecodedTexture, u32, f32)>,
         tsl: Option<crate::tsl::ValidatedTslGraph>,
     }
     let default_mat = Material3D::default();
@@ -1714,6 +1715,10 @@ fn render_viewport_impl(
             lightmap: m
                 .resolve_lightmap(None)
                 .and_then(|(uri, tc, inten)| decode_png_data_uri(uri).map(|t| (t, tc, inten))),
+            lightmap_electric: m.lightmap_electric.as_ref().and_then(|e| {
+                let inten = if e.intensity.is_finite() { e.intensity.max(0.0) } else { 1.0 };
+                decode_png_data_uri(&e.texture).map(|t| (t, e.tex_coord, inten))
+            }),
             tsl: m.tsl.as_ref().and_then(|v| crate::tsl::validate_tsl_graph(v, &m.name).ok()),
         })
         .collect();
@@ -1905,6 +1910,7 @@ fn render_viewport_impl(
                 let has_pbr_maps = has_tsl_frag
                     || ((has_uvs || has_uvs1)
                         && (maps.lightmap.is_some()
+                            || maps.lightmap_electric.is_some()
                             || maps.metallic_roughness.is_some()
                             || maps.normal.is_some()
                             || maps.emissive.is_some()
@@ -2563,7 +2569,7 @@ fn render_viewport_impl(
                                             }
                                         }
                                         let tsl_wrote_color = active_mat_pair.1;
-                                        let lightmap_irradiance = maps.lightmap.as_ref().map(
+                                        let mut lightmap_irradiance = maps.lightmap.as_ref().map(
                                             |(lm_tex, lm_tc, lm_int)| {
                                                 let s = lm_tex.sample_srgb(uv_for(*lm_tc));
                                                 [
@@ -2573,6 +2579,22 @@ fn render_viewport_impl(
                                                 ]
                                             },
                                         );
+                                        if let Some((el_tex, el_tc, el_int)) =
+                                            maps.lightmap_electric.as_ref()
+                                        {
+                                            let s = el_tex.sample_srgb(uv_for(*el_tc));
+                                            let add = [
+                                                (s[0] as f32 / 255.0).powf(2.2) * *el_int,
+                                                (s[1] as f32 / 255.0).powf(2.2) * *el_int,
+                                                (s[2] as f32 / 255.0).powf(2.2) * *el_int,
+                                            ];
+                                            lightmap_irradiance = Some(match lightmap_irradiance {
+                                                Some(b) => {
+                                                    [b[0] + add[0], b[1] + add[1], b[2] + add[2]]
+                                                }
+                                                None => add,
+                                            });
+                                        }
                                         let mut shaded = shade_pbr_ext(
                                             wp,
                                             n,

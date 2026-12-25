@@ -269,6 +269,8 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
   public var lightMapRole: XRLightMapRole
   public var lightMapMoods: [String: XRTextureState]
   public var lightMapMoodBindings: [String: XRLightMapBinding]
+  /// Optional additive electric lightmap (`extras.xr.lightMapElectric`), modulated with `.electric`.
+  public var lightMapElectric: XRLightMapBinding?
   /// Validated deferred procedural preset recipe (`extras.xr.material` with `deferred: true`), if any.
   public var deferredProceduralRecipe: XRDeferredProceduralRecipe?
 
@@ -279,7 +281,8 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
     lightMapMoods: [String: XRTextureState] = [:],
     lightMapMoodBindings: [String: XRLightMapBinding] = [:],
     deferredProceduralRecipe: XRDeferredProceduralRecipe? = nil,
-    lightMapRole: XRLightMapRole = .combined
+    lightMapRole: XRLightMapRole = .combined,
+    lightMapElectric: XRLightMapBinding? = nil
   ) {
     self.slots = slots
     self.lightMapIntensity = lightMapIntensity.isFinite ? max(0.0, lightMapIntensity) : 1.0
@@ -287,6 +290,7 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
     self.lightMapRole = lightMapRole
     self.lightMapMoods = lightMapMoods
     self.lightMapMoodBindings = lightMapMoodBindings
+    self.lightMapElectric = lightMapElectric
     self.deferredProceduralRecipe = deferredProceduralRecipe
   }
 
@@ -349,6 +353,32 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
     binding.intensity = DaylightController.computeEffectiveLightmapIntensity(
       baseIntensity: binding.intensity,
       role: binding.role,
+      skyAmbientFactor: Double(state.skyAmbientFactor),
+      autoLampFactor: Double(state.autoLampFactor),
+      daylightLampsMode: lampsMode,
+      moodScale: Double(state.lightMapIntensityScale)
+    )
+    return binding
+  }
+
+  /// Resolves the optional additive `extras.xr.lightMapElectric` binding modulated with
+  /// `.electric` under a continuous `DaylightState`.
+  /// Returns the unscaled binding (sanitized, role = `.electric`) when `daylight` is `nil`.
+  public func effectiveElectricLightMap(
+    daylight: DaylightState?,
+    lampsMode: DaylightLampsMode = .auto
+  ) -> XRLightMapBinding? {
+    guard let raw = lightMapElectric else { return nil }
+    var binding = XRLightMapBinding(
+      texture: raw.texture,
+      texCoord: max(0, raw.texCoord),
+      intensity: raw.intensity.isFinite ? max(0.0, raw.intensity) : 1.0,
+      role: .electric
+    )
+    guard let state = daylight else { return binding }
+    binding.intensity = DaylightController.computeEffectiveLightmapIntensity(
+      baseIntensity: binding.intensity,
+      role: .electric,
       skyAmbientFactor: Double(state.skyAmbientFactor),
       autoLampFactor: Double(state.autoLampFactor),
       daylightLampsMode: lampsMode,
@@ -588,6 +618,22 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
               )
               count += 1
             }
+          }
+          if let elDef = XRJSON.object(xr["lightMapElectric"]),
+            let elTex = parseSlot(elDef, defaultTexCoord: defaultLmTc)
+          {
+            let intensity: Double
+            if let rawInt = XRJSON.number(elDef["intensity"]), rawInt.isFinite {
+              intensity = max(0.0, rawInt)
+            } else {
+              intensity = 1.0
+            }
+            matSlots.lightMapElectric = XRLightMapBinding(
+              texture: elTex,
+              texCoord: elTex.texCoord,
+              intensity: intensity,
+              role: .electric
+            )
           }
         }
         matSlots.deferredProceduralRecipe = XRDeferredProceduralRecipe.parse(

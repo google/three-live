@@ -1667,12 +1667,17 @@ fn extras_has_lightmap_moods(extras: &serde_json::Value) -> bool {
             })
         })
     };
-    if obj.get("lightMapMoods").is_some_and(has_valid_mood) {
+    if obj.get("lightMapMoods").is_some_and(has_valid_mood)
+        || obj.get("lightMapElectric").is_some_and(serde_json::Value::is_object)
+    {
         return true;
     }
-    ["xr", "threeLive"]
-        .iter()
-        .any(|sub| obj.get(*sub).and_then(|v| v.get("lightMapMoods")).is_some_and(has_valid_mood))
+    ["xr", "threeLive"].iter().any(|sub| {
+        obj.get(*sub).is_some_and(|v| {
+            v.get("lightMapMoods").is_some_and(has_valid_mood)
+                || v.get("lightMapElectric").is_some_and(serde_json::Value::is_object)
+        })
+    })
 }
 
 fn is_enabled_walkthrough_extra(v: &serde_json::Value) -> bool {
@@ -2934,6 +2939,7 @@ mod tests {
             r#"{"asset":{"version":"2.0"},"extensionsUsed":["MOZ_lightmap"]}"#,
             r#"{"asset":{"version":"2.0"},"materials":[{"extensions":{"MOZ_lightmap":{"index":0}}}]}"#,
             r#"{"asset":{"version":"2.0"},"materials":[{"extras":{"xr":{"lightMapMoods":{"dusk":{"index":1}}}}}]}"#,
+            r#"{"asset":{"version":"2.0"},"materials":[{"extras":{"xr":{"lightMapElectric":{"index":1}}}}]}"#,
         ] {
             let f = inspect_glb_features(&make_minimal_glb(json));
             assert!(f.uses_lighting && !f.uses_animation_ext, "lightmap not detected: {json}");

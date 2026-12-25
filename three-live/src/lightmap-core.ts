@@ -49,15 +49,15 @@ export function lightmapMoodEntries(raw: unknown): Array<[string, any]> {
     : [];
 }
 
-/** Resolves a `MOZ_lightmap` `texCoord`, preferring `KHR_texture_transform.texCoord`, then `texCoord`, else `1` when `uv1` exists (`0` otherwise). */
+/** Resolves a `MOZ_lightmap` `texCoord`, preferring `KHR_texture_transform.texCoord`, then `texCoord`, else `1` when `uv1` exists (`0` otherwise). Clamped to `[0, 7]`. */
 export function resolveLightmapTexCoord(
   def: {texCoord?: unknown; extensions?: {KHR_texture_transform?: {texCoord?: unknown}}} | null | undefined,
   hasUv1: boolean,
 ): number {
   const xt = def?.extensions?.KHR_texture_transform?.texCoord;
-  if (typeof xt === 'number' && Number.isInteger(xt) && xt >= 0) return xt;
+  if (typeof xt === 'number' && Number.isSafeInteger(xt) && xt >= 0) return Math.min(xt, 7);
   const tc = def?.texCoord;
-  return typeof tc === 'number' && Number.isInteger(tc) && tc >= 0 ? tc : hasUv1 ? 1 : 0;
+  return typeof tc === 'number' && Number.isSafeInteger(tc) && tc >= 0 ? Math.min(tc, 7) : hasUv1 ? 1 : 0;
 }
 
 /** Resolves a `MOZ_lightmap` `intensity` clamped to finite `>= 0` (default `1`). */

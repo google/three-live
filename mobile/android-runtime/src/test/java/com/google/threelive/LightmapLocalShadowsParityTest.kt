@@ -436,7 +436,7 @@ class LightmapLocalShadowsParityTest {
           "materials": [{
             "name": "AssetMat",
             "extensions": {"MOZ_lightmap": {"index": 0, "texCoord": 1, "intensity": 1.2}},
-            "extras": {"xr": {"lightMapMoods": {"dusk": {"index": $duskIndex, "texCoord": 1, "intensity": 0.7}}}}
+            "extras": {"xr": {"lightMapMoods": {"dusk": {"index": $duskIndex, "texCoord": 1, "intensity": 0.7}}, "lightMapElectric": {"index": 1, "texCoord": 1, "intensity": 0.6}}}
           }],
           "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1, "TEXCOORD_1": 2}, "material": 0}]}],
           "nodes": [{"name": "PropRoot", "mesh": 0}],
@@ -457,10 +457,63 @@ class LightmapLocalShadowsParityTest {
     val splicedSession = XRLiveRuntimeSession.fromGlb(ByteBuffer.wrap(res.glb))
     assertEquals("assetDay", splicedSession.activeLightMap(1)?.texture?.name)
     assertEquals("assetDusk", splicedSession.activeLightMap(1, "dusk")?.texture?.name)
+    assertEquals("assetDusk", splicedSession.effectiveElectricLightMap(1)?.texture?.name)
 
     val badAsset = makeAssetGlb(99)
     val badRes = AssetResolver.resolve(baseGlb) { _, _ -> badAsset }
     assertEquals(0, badRes.resolved.size)
     assertEquals("ASSET_INVALID_GLB", badRes.diagnostics.firstOrNull()?.code)
+  }
+
+  @Test
+  fun testDualAdditiveLightMapElectricParsingAndModulation() {
+    val json =
+      """{
+        "asset": {"version": "2.0"},
+        "images": [{"uri": "sky.png"}, {"uri": "elec.png"}],
+        "textures": [{"name": "lmSky", "source": 0}, {"name": "lmElec", "source": 1}],
+        "materials": [
+          {
+            "name": "DualWall",
+            "extensions": {"MOZ_lightmap": {"index": 0, "texCoord": 1, "intensity": 1.4}},
+            "extras": {
+              "xr": {
+                "lightMapRole": "sky-ambient",
+                "lightMapElectric": {"index": 1, "texCoord": 1, "intensity": 0.9}
+              }
+            }
+          },
+          {
+            "name": "ElecOnly",
+            "extras": {"xr": {"lightMapElectric": {"index": 1}}}
+          }
+        ],
+        "meshes": [
+          {"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1, "TEXCOORD_1": 2}, "material": 0}]},
+          {"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "material": 1}]}
+        ],
+        "accessors": [{}, {}, {}]
+      }"""
+    val session = XRLiveRuntimeSession.fromGlb(packGlb(json))
+    val dualEl = session.effectiveElectricLightMap(0)!!
+    assertEquals("lmElec", dualEl.texture.name)
+    assertEquals(1, dualEl.texCoord)
+    assertEquals(0.9, dualEl.intensity, 1e-6)
+    assertEquals(LightMapRole.ELECTRIC, dualEl.role)
+    val elecOnly = session.effectiveElectricLightMap(1)!!
+    assertEquals(0, elecOnly.texCoord)
+    assertEquals(1.0, elecOnly.intensity, 1e-6)
+
+    val noon = DaylightController.evaluateDaylightState(12.0, 145.0)
+    val night = DaylightController.evaluateDaylightState(22.5, 145.0)
+    val elNoon = session.effectiveElectricLightMap(0, noon, DaylightLampsMode.AUTO)!!
+    val elNight = session.effectiveElectricLightMap(0, night, DaylightLampsMode.AUTO)!!
+    val elNightOff = session.effectiveElectricLightMap(0, night, DaylightLampsMode.OFF)!!
+    assertEquals(true, elNoon.intensity < 0.05)
+    assertEquals(0.9, elNight.intensity, 0.05)
+    assertEquals(0.0, elNightOff.intensity, 1e-6)
+
+    val copy = session.materialTextureSlots(0)!!.copy()
+    assertEquals("lmElec", copy.lightMapElectric?.texture?.name)
   }
 }

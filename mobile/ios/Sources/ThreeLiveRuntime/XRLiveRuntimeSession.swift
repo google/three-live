@@ -3040,6 +3040,18 @@ public final class XRLiveRuntimeSession {
       forMood: mood, daylight: daylight, lampsMode: lampsMode)
   }
 
+  /// Resolves the optional additive `extras.xr.lightMapElectric` binding for `materialIndex`
+  /// modulated with `.electric` under `daylight`.
+  public func effectiveElectricLightMap(
+    forMaterial materialIndex: Int,
+    daylight: DaylightState?,
+    lampsMode: DaylightLampsMode = .auto
+  ) -> XRLightMapBinding? {
+    guard materialIndex >= 0, materialIndex < materialSlots.count else { return nil }
+    return materialSlots[materialIndex].effectiveElectricLightMap(
+      daylight: daylight, lampsMode: lampsMode)
+  }
+
   /// Materializes all pending `deferredProceduralRecipes` using `synthesizer` (e.g. backed by
   /// `ThreeLiveKernels.generateMaterialPreset`), deduplicating synthesis by canonical `memoKey` up
   /// to `XRDeferredProceduralRecipe.maxDeferredRecipes`, restoring pre-fallback PBR factors, and

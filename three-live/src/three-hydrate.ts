@@ -28,6 +28,7 @@ import {
   parseLightMapRole,
   resolveLightmapIntensity,
   resolveLightmapTexCoord,
+  setElectricLightMapIntensity,
   setLightMapMoodRecord,
 } from './lightmap-shadows';
 import {getSharedRegistry} from './plugin';
@@ -587,6 +588,17 @@ export function hydrateGLBDataToThree(
       const mt = getTexture(mDef, true, tc);
       if (mt) resolvedLmMoods[mName] = {map: mt, intensity: resolveLightmapIntensity(mDef, lmIntensity), texCoord: tc};
     }
+    const gmXr = gm.extras?.xr;
+    const elDef =
+      gmXr && typeof gmXr === 'object' && Object.prototype.hasOwnProperty.call(gmXr, 'lightMapElectric')
+        ? gmXr.lightMapElectric
+        : undefined;
+    let electricLm: LightMapMoodBinding | undefined;
+    if (elDef && typeof elDef === 'object' && !Array.isArray(elDef) && Object.prototype.hasOwnProperty.call(elDef, 'index')) {
+      const elTc = resolveLightmapTexCoord(elDef, hasUv1);
+      const elTex = getTexture(elDef, true, elTc);
+      if (elTex) electricLm = {map: elTex, intensity: resolveLightmapIntensity(elDef, 1), texCoord: elTc};
+    }
 
     if (usePhysical) {
       const cc = ext.KHR_materials_clearcoat;
@@ -625,12 +637,16 @@ export function hydrateGLBDataToThree(
     const lmRole = parseLightMapRole(
       gm.extras?.xr?.lightMapRole ?? gm.extras?.xr?.light_map_role,
     );
-    if (lightMap || hasLmMoods) {
+    if (lightMap || hasLmMoods || electricLm) {
       setLightMapMoodRecord(mat, {
         base: {map: lightMap ?? null, intensity: lmIntensity, texCoord: lmTc},
         moods: resolvedLmMoods,
         ...(lmRole !== 'combined' ? {role: lmRole} : {}),
+        ...(electricLm ? {electric: electricLm} : {}),
       });
+      if (electricLm) {
+        setElectricLightMapIntensity(mat, electricLm, electricLm.intensity);
+      }
     }
     materials.push(mat);
     ownedMaterials.push(mat);
@@ -782,7 +798,7 @@ export function hydrateGLBDataToThree(
           mat = origMat.clone();
           mat.vertexColors = true;
           const lmRec = getLightMapMoodRecord(origMat);
-          if (lmRec) setLightMapMoodRecord(mat, lmRec);
+          if (lmRec) setLightMapMoodRecord(mat, lmRec, origMat);
           ownedMaterials.push(mat);
         }
         const mode = prim.mode ?? 4;

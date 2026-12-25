@@ -1387,6 +1387,9 @@ mod html_lint {
                     uris.insert(mood_entry.texture.as_str());
                 }
             }
+            if let Some(el) = m.lightmap_electric.as_ref().filter(|e| !e.texture.is_empty()) {
+                uris.insert(el.texture.as_str());
+            }
         }
         uris.len()
     }

@@ -745,14 +745,28 @@ fn validate_extras_lightmap_moods(extras: &Value, n_tex: usize) -> bool {
                 })
         })
     };
+    let check_single = |v: &Value| -> bool {
+        v.as_object()
+            .is_none_or(|eo| !eo.contains_key("index") || check_opt_idx(eo.get("index"), n_tex))
+    };
     if let Some(lm) = obj.get("lightMapMoods") {
         if !check_mood_map(lm) {
+            return false;
+        }
+    }
+    if let Some(le) = obj.get("lightMapElectric") {
+        if !check_single(le) {
             return false;
         }
     }
     for ns in ["xr", "threeLive"] {
         if let Some(lm) = obj.get(ns).and_then(|v| v.get("lightMapMoods")) {
             if !check_mood_map(lm) {
+                return false;
+            }
+        }
+        if let Some(le) = obj.get(ns).and_then(|v| v.get("lightMapElectric")) {
+            if !check_single(le) {
                 return false;
             }
         }
@@ -3081,9 +3095,17 @@ fn shift_extras_lightmap_moods(extras: &mut Value, tex_base: usize) -> Result<()
     if let Some(lm) = obj.get_mut("lightMapMoods") {
         shift_mood_map(lm)?;
     }
+    if let Some(le) = obj.get_mut("lightMapElectric").and_then(Value::as_object_mut) {
+        shift_u64_field(le, "index", tex_base)?;
+    }
     for ns in ["xr", "threeLive"] {
-        if let Some(lm) = obj.get_mut(ns).and_then(|v| v.get_mut("lightMapMoods")) {
-            shift_mood_map(lm)?;
+        if let Some(sub) = obj.get_mut(ns) {
+            if let Some(lm) = sub.get_mut("lightMapMoods") {
+                shift_mood_map(lm)?;
+            }
+            if let Some(le) = sub.get_mut("lightMapElectric").and_then(Value::as_object_mut) {
+                shift_u64_field(le, "index", tex_base)?;
+            }
         }
     }
     Ok(())

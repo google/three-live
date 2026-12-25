@@ -251,7 +251,8 @@ pub fn classify_gltf_image_roles(gltf: &Value) -> Vec<TextureRole> {
             | "lightmap"
             | "lightMaps"
             | "lightmaps"
-            | "lightMapMoods" => Some(TextureRole::DataSrgb),
+            | "lightMapMoods"
+            | "lightMapElectric" => Some(TextureRole::DataSrgb),
             "aoMap" => Some(TextureRole::Data),
             _ if k.ends_with("Lightmap") || k.ends_with("lightmap") || k.ends_with("LightMap") => {
                 Some(TextureRole::DataSrgb)
@@ -2091,6 +2092,12 @@ mod tests {
         );
 
         // P0-3 & P1-5: pre-existing KHR_texture_basisu fallback & unreferenced image are preserved
+        let elec_gltf = serde_json::json!({
+            "images": [{"uri": "e.png"}],
+            "textures": [{"source": 0}],
+            "materials": [{"extras": {"xr": {"lightMapElectric": {"index": 0}}}}]
+        });
+        assert_eq!(classify_gltf_image_roles(&elec_gltf), vec![TextureRole::DataSrgb]);
         // untouched and do not clobber authored extension or emit unused extensionsRequired.
         let mut big_rgba = vec![0u8; 32 * 32 * 4];
         for (i, px) in big_rgba.chunks_exact_mut(4).enumerate() {

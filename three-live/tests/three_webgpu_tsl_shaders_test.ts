@@ -20,6 +20,10 @@
  */
 
 import * as THREE from 'three';
+import {
+  getElectricLightMapState,
+  setElectricLightMapIntensity,
+} from '../src/lightmap-shadows';
 import {getSharedRegistry} from '../src/plugin';
 import {THREE as AuthorTHREE} from '../src/three-author';
 import {tslPlugin} from '../src/tsl';
@@ -489,6 +493,52 @@ async function testWebGPURasterizeTexture(): Promise<void> {
     fakeRenderer.toneMapping === 4 && fakeRenderer.toneMappingExposure === 1.5,
     'rasterizeTexture restores renderer toneMapping & exposure',
   );
+}
+
+// 9. Dual additive lightMapElectric NodeMaterial / MeshBasicNodeMaterial setupLightMap patch
+{
+  const sky = new THREE.Texture();
+  sky.channel = 1;
+  const elec = new THREE.Texture();
+  elec.channel = 1;
+  const stdMat = new THREE.MeshStandardMaterial({lightMap: sky, lightMapIntensity: 1.0});
+  setElectricLightMapIntensity(stdMat, {map: elec, intensity: 0.6, texCoord: 1}, 0.6);
+  // Converted NodeMaterial sharing userData (mirrors NodeLibrary.fromMaterial).
+  const stdNode = new (THREE as unknown as {MeshStandardNodeMaterial: new () => THREE.Material & {lightMap: THREE.Texture | null; setupLightMap(b: unknown): unknown; setupObserver(b: unknown): {hasNode: boolean}}}).MeshStandardNodeMaterial();
+  stdNode.userData = stdMat.userData;
+  stdNode.lightMap = sky;
+  const builder1: {material: unknown; objectSpecific: boolean} = {material: stdNode, objectSpecific: false};
+  const irr = stdNode.setupLightMap(builder1) as {isLightingNode?: boolean; node?: {op?: string}; constructor?: {type?: string}} | null;
+  assert(Boolean(irr && irr.isLightingNode && irr.constructor?.type === 'IrradianceNode'), 'NodeMaterial setupLightMap wraps dual electric into IrradianceNode');
+  assert(irr?.node?.op === '+', 'NodeMaterial IrradianceNode adds electric node to materialLightMap');
+  assert(builder1.objectSpecific === true, 'setupLightMap marks builder.objectSpecific to prevent nodeBuilderCache aliasing');
+  const st = getElectricLightMapState(stdNode)!;
+  assert(Boolean(st?.tslInt && st?.tslTex), 'setupLightMap populates live tslInt and tslTex handles');
+  assert(st.tslTex.updateMatrix === true, 'WebGPU tslTex enables updateMatrix for KHR_texture_transform');
+  setElectricLightMapIntensity(stdMat, {map: elec, intensity: 0.6, texCoord: 1}, 0.2);
+  assert(Math.abs(st.tslInt.value - 0.2) < 1e-6, 'setElectricLightMapIntensity updates WebGPU tslInt uniform in place');
+
+  // setupObserver sets obs.hasNode = true so objectGroup uniforms refresh on static meshes.
+  const obs = stdNode.setupObserver({material: stdNode, object: {isSkinnedMesh: false}, context: {}});
+  assert(obs.hasNode === true, 'setupObserver sets hasNode=true for dual-lightmap material');
+
+  // MeshBasicNodeMaterial.prototype.setupLightMap must also be patched (not skipped via inherited Symbol).
+  const basicNode = new (THREE as unknown as {MeshBasicNodeMaterial: new () => THREE.Material & {lightMap: THREE.Texture | null; setupLightMap(b: unknown): unknown}}).MeshBasicNodeMaterial();
+  basicNode.userData = stdMat.userData;
+  basicNode.lightMap = sky;
+  const builderBasic: {material: unknown; objectSpecific: boolean} = {material: basicNode, objectSpecific: false};
+  const bIrr = basicNode.setupLightMap(builderBasic) as {isLightingNode?: boolean; lightMapNode?: {op?: string}; constructor?: {type?: string}} | null;
+  assert(Boolean(bIrr && bIrr.isLightingNode && bIrr.constructor?.type === 'BasicLightMapNode'), 'MeshBasicNodeMaterial setupLightMap wraps dual electric into BasicLightMapNode');
+  assert(bIrr?.lightMapNode?.op === '+', 'MeshBasicNodeMaterial BasicLightMapNode actually adds electric node');
+  assert(builderBasic.objectSpecific === true, 'MeshBasicNodeMaterial marks builder.objectSpecific');
+
+  // Plain material without electric lightmap leaves builder.objectSpecific false.
+  const plainNode = new (THREE as unknown as {MeshStandardNodeMaterial: new () => THREE.Material & {lightMap: THREE.Texture | null; setupLightMap(b: unknown): unknown}}).MeshStandardNodeMaterial();
+  plainNode.lightMap = sky;
+  const builderPlain = {material: plainNode, objectSpecific: false};
+  const pIrr = plainNode.setupLightMap(builderPlain) as {node?: {op?: string}} | null;
+  assert(pIrr?.node?.op !== '+', 'plain NodeMaterial lightMap is untouched');
+  assert(builderPlain.objectSpecific === false, 'plain NodeMaterial keeps builder.objectSpecific=false');
 }
 
 testWebGPURasterizeTexture()

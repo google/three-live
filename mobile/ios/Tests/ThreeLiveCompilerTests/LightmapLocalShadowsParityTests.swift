@@ -418,7 +418,7 @@ final class LightmapLocalShadowsParityTests: XCTestCase {
             [
               "name": "AssetMat",
               "extensions": ["MOZ_lightmap": ["index": 0, "texCoord": 1, "intensity": 1.2]],
-              "extras": ["xr": ["lightMapMoods": ["dusk": ["index": duskIndex, "texCoord": 1, "intensity": 0.7]]]],
+              "extras": ["xr": ["lightMapMoods": ["dusk": ["index": duskIndex, "texCoord": 1, "intensity": 0.7]], "lightMapElectric": ["index": 1, "texCoord": 1, "intensity": 0.6]]],
             ],
           ],
           "meshes": [
@@ -441,10 +441,61 @@ final class LightmapLocalShadowsParityTests: XCTestCase {
     let splicedSession = XRLiveRuntimeSession(gltf: outJson)
     XCTAssertEqual(splicedSession.activeLightMap(forMaterial: 1)?.texture.name, "assetDay")
     XCTAssertEqual(splicedSession.activeLightMap(forMaterial: 1, mood: "dusk")?.texture.name, "assetDusk")
+    XCTAssertEqual(splicedSession.effectiveElectricLightMap(forMaterial: 1, daylight: nil)?.texture.name, "assetDusk")
 
     let badAsset = try makeAssetGlb(duskIndex: 99)
     let badRes = AssetResolver.resolve(sceneGlb: baseGlb) { _, _ in badAsset }
     XCTAssertTrue(badRes.resolved.isEmpty)
     XCTAssertEqual(badRes.diagnostics.first?.code, "ASSET_INVALID_GLB")
+  }
+
+  func testDualAdditiveLightMapElectricParsingAndModulation() throws {
+    let gltf: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "images": [["uri": "sky.png"], ["uri": "elec.png"]],
+      "textures": [["name": "lmSky", "source": 0], ["name": "lmElec", "source": 1]],
+      "materials": [
+        [
+          "name": "DualWall",
+          "extensions": ["MOZ_lightmap": ["index": 0, "texCoord": 1, "intensity": 1.4]],
+          "extras": [
+            "xr": [
+              "lightMapRole": "sky-ambient",
+              "lightMapElectric": ["index": 1, "texCoord": 1, "intensity": 0.9],
+            ],
+          ],
+        ],
+        [
+          "name": "ElecOnly",
+          "extras": ["xr": ["lightMapElectric": ["index": 1]]],
+        ],
+      ],
+      "meshes": [
+        ["primitives": [["attributes": ["POSITION": 0, "TEXCOORD_0": 1, "TEXCOORD_1": 2], "material": 0]]],
+        ["primitives": [["attributes": ["POSITION": 0, "TEXCOORD_0": 1], "material": 1]]],
+      ],
+      "accessors": [[:], [:], [:]],
+    ]
+    let session = XRLiveRuntimeSession(gltf: gltf)
+    let dualEl = try XCTUnwrap(session.effectiveElectricLightMap(forMaterial: 0, daylight: nil))
+    XCTAssertEqual(dualEl.texture.name, "lmElec")
+    XCTAssertEqual(dualEl.texCoord, 1)
+    XCTAssertEqual(dualEl.intensity, 0.9, accuracy: 1e-6)
+    XCTAssertEqual(dualEl.role, .electric)
+    let elecOnly = try XCTUnwrap(session.effectiveElectricLightMap(forMaterial: 1, daylight: nil))
+    XCTAssertEqual(elecOnly.texCoord, 0)
+    XCTAssertEqual(elecOnly.intensity, 1.0, accuracy: 1e-6)
+
+    let noon = DaylightController.evaluateDaylightState(hour: 12.0, sunAzimuthDeg: 145.0)
+    let night = DaylightController.evaluateDaylightState(hour: 22.5, sunAzimuthDeg: 145.0)
+    let elNoon = try XCTUnwrap(
+      session.effectiveElectricLightMap(forMaterial: 0, daylight: noon, lampsMode: .auto))
+    let elNight = try XCTUnwrap(
+      session.effectiveElectricLightMap(forMaterial: 0, daylight: night, lampsMode: .auto))
+    let elNightOff = try XCTUnwrap(
+      session.effectiveElectricLightMap(forMaterial: 0, daylight: night, lampsMode: .off))
+    XCTAssertLessThan(elNoon.intensity, 0.05)
+    XCTAssertEqual(elNight.intensity, 0.9, accuracy: 0.05)
+    XCTAssertEqual(elNightOff.intensity, 0.0, accuracy: 1e-6)
   }
 }
