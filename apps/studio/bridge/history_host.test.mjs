@@ -1586,16 +1586,24 @@ test('Closed Bridge + active Demo isolates Edit, Direct Edit, Restore, Undo, Con
     keydownHandler({key: 'Escape', defaultPrevented: false});
     assert.equal(h.state.get('drawerOpen'), false, 'idle Escape must still close drawer');
 
-    // 4b. Keyboard shortcuts I/E/Cmd+K do not open empty drawer on zero state (!hasModel)
+    // 4b. Keyboard shortcuts on zero state (!hasModel): I is ignored; E and Cmd+K open Create -> Prompt (never empty Edit drawer)
     h.state.set('hasModel', false);
     h.state.set('drawerOpen', false);
+    h.state.set('createModalOpen', false);
     const noopEv = (extra) => ({defaultPrevented: false, preventDefault() {}, target: {tagName: 'BODY'}, ...extra});
     keydownHandler(noopEv({key: 'i'}));
     assert.equal(h.state.get('drawerOpen'), false, 'I must not open Inspect drawer on zero state');
+    assert.equal(h.state.get('createModalOpen'), false, 'I must not open Create modal on zero state');
     keydownHandler(noopEv({key: 'e'}));
     assert.equal(h.state.get('drawerOpen'), false, 'E must not open Edit drawer on zero state');
+    assert.equal(h.state.get('createModalOpen'), true, 'E opens Create modal on zero state');
+    assert.equal(h.state.get('createTab'), 'prompt', 'E opens Create modal on Prompt tab');
+    h.state.set('createModalOpen', false);
     keydownHandler(noopEv({key: 'k', metaKey: true}));
     assert.equal(h.state.get('drawerOpen'), false, 'Cmd+K must not open Edit drawer on zero state');
+    assert.equal(h.state.get('createModalOpen'), true, 'Cmd+K opens Create modal on zero state');
+    assert.equal(h.state.get('createTab'), 'prompt', 'Cmd+K opens Create modal on Prompt tab');
+    h.state.set('createModalOpen', false);
     // When a model is loaded, shortcuts open and toggle the drawer normally.
     h.state.set('hasModel', true);
     keydownHandler(noopEv({key: 'i'}));
@@ -2449,6 +2457,234 @@ test('PR 3 audit regressions: blob picker, scene replacement, providers, cancell
     URL.revokeObjectURL = origRevoke;
     if (prevFileReader === undefined) delete globalThis.FileReader;
     else globalThis.FileReader = prevFileReader;
+    h.cleanup();
+  }
+});
+
+test('Studio Create Prompt tab: text-to-3D from zero state (Direct API, Architecture skill, Bridge, rollback, 3-platform parity)', async () => {
+  // 1. index.tsx renders Prompt tab, workflow toggle, starter chips, and Create tile routes to prompt tab
+  const indexSrc = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'index.tsx'), 'utf8');
+  for (const token of [
+    'studio_create_tab_prompt',
+    'studio_create_prompt_input',
+    'studio_create_prompt_workflow_general',
+    'studio_create_prompt_workflow_arch',
+    'studio_create_prompt_chip_table',
+    'studio_create_prompt_chip_lantern',
+    'studio_create_prompt_chip_adu',
+    'studio_create_prompt_connect_ai_btn',
+    'studio_create_prompt_submit_btn',
+    'studio.setCreatePromptWorkflow',
+    'studio.submitCreateFromPrompt',
+  ]) {
+    assert.ok(indexSrc.includes(token), `index.tsx missing ${token}`);
+  }
+  assert.match(
+    indexSrc,
+    /id="studio_create_tile"[\s\S]{0,400}studio\.openCreateDialog',\s*\{intent:\s*'create',\s*tab:\s*'prompt'\}/,
+    'zero-state Create tile should open Create dialog on Prompt tab',
+  );
+
+  // 2. Web host: offline gating, AI settings auto-close, Direct API text-to-3D with compile repair + visual refinement,
+  //    Architecture skill injection, rollback on compile failure, and Bridge routing
+  const archSkillPath = path.resolve(STUDIO_ROOT, '..', '..', 'skills', 'three-live-architecture', 'SKILL.md');
+  const archSkillText = fs.readFileSync(archSkillPath, 'utf8');
+  const llmRequests = [];
+  const bridgeEdits = [];
+  let nextLlmHandler = null;
+  const winListeners = [];
+
+  const h = await createWebHostHarness({
+    fetchWrapper: async (url, init) => {
+      const u = String(url);
+      if (u.includes('skills/three-live-architecture.md')) {
+        return {ok: true, status: 200, text: async () => archSkillText};
+      }
+      if (u.includes('generativelanguage.googleapis.com')) {
+        const body = JSON.parse(String(init.body || '{}'));
+        llmRequests.push(body);
+        if (nextLlmHandler) return await nextLlmHandler(body, llmRequests.length);
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({candidates: [{content: {parts: [{text: '```js\nconst m = 1;\n```'}]}}]}),
+        };
+      }
+      if (u.endsWith('/edit') && init && init.method === 'POST') {
+        const body = JSON.parse(String(init.body || '{}'));
+        bridgeEdits.push(body);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({streamUrl: '/events/test-run'}),
+        };
+      }
+      return {ok: false, status: 404, text: async () => '', json: async () => ({})};
+    },
+  });
+
+  const origWinAdd = globalThis.window.addEventListener;
+  globalThis.window.addEventListener = (type, fn) => {
+    winListeners.push({type, fn});
+    if (origWinAdd) origWinAdd.call(globalThis.window, type, fn);
+  };
+  const viewer = globalThis.document.querySelector('three-live');
+  const executedCodes = [];
+  let failNextExecute = false;
+  viewer.executeScript = async (code) => {
+    const s = String(code);
+    executedCodes.push(s);
+    if (failNextExecute) {
+      failNextExecute = false;
+      throw new Error('SyntaxError: unexpected token');
+    }
+    return {ok: true};
+  };
+  viewer.toDataURL = () => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  viewer.shadowRoot = null;
+
+  try {
+    await h.hosts['studio.init'].run({});
+    h.state.set('hasModel', false);
+    h.state.set('backendMode', 'offline');
+
+    // Offline state blocks submit and surfaces clear error; Connect AI opens modal with create-prompt context
+    h.hosts['studio.openCreateDialog'].run({args: {intent: 'create', tab: 'prompt'}});
+    assert.equal(h.state.get('createModalOpen'), true);
+    assert.equal(h.state.get('createTab'), 'prompt');
+    assert.equal(h.state.get('createPromptMode'), 'offline');
+    assert.equal(h.state.get('createPromptCanSubmit'), false);
+
+    await h.hosts['studio.submitCreateFromPrompt'].run({args: {prompt: '   '}});
+    assert.match(String(h.state.get('createError')), /Describe the 3D scene/i);
+
+    await h.hosts['studio.submitCreateFromPrompt'].run({args: {prompt: 'A brass desk lamp'}});
+    assert.match(String(h.state.get('createError')), /Direct API key or connect a local Bridge/i);
+
+    h.hosts['studio.openCreateAiSettings'].run({args: {mode: '', context: 'create-prompt'}});
+    assert.equal(h.state.get('backendModalOpen'), true);
+    assert.equal(h.state.get('backendModalContext'), 'create-prompt');
+
+    // Saving Direct API settings auto-closes AI modal and enables Prompt tab
+    h.state.set('directProvider', 'gemini');
+    h.state.set('directApiKey', 'test-gemini-key');
+    h.hosts['studio.saveDirectSettings'].run({});
+    assert.equal(h.state.get('backendModalOpen'), false, 'saving Direct settings auto-closes modal for create-prompt');
+    assert.equal(h.state.get('createPromptMode'), 'direct-ok');
+    assert.equal(h.state.get('createPromptCanSubmit'), true);
+
+    // Direct API text-to-3D from zero state: turn 1 text-only -> compile error -> repair -> visual check -> NO_CHANGES
+    llmRequests.length = 0;
+    executedCodes.length = 0;
+    failNextExecute = true;
+    const replies = [
+      '```js\nconst broken = (;\n```',
+      '```js\nconst lamp = new THREE.Group(); scene.add(lamp);\n```',
+      'NO_CHANGES',
+    ];
+    nextLlmHandler = async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({candidates: [{content: {parts: [{text: replies.shift() || 'NO_CHANGES'}]}}]}),
+    });
+
+    await h.hosts['studio.submitCreateFromPrompt'].run({args: {prompt: 'A mid-century walnut coffee table'}});
+    assert.equal(h.state.get('createModalOpen'), false);
+    assert.equal(h.state.get('drawerOpen'), true);
+    assert.equal(h.state.get('activeTab'), 'edit');
+    assert.equal(h.state.get('isEditing'), false);
+    assert.equal(h.state.get('editError'), '');
+    assert.equal(h.state.get('hasModel'), true);
+    assert.equal(h.state.get('entryFile'), 'mid_century_walnut_coffee.js');
+    assert.equal(llmRequests.length, 3, 'initial + repair + visual check');
+    const firstTurnParts = llmRequests[0].contents[0].parts;
+    assert.equal(firstTurnParts.some((p) => p.inlineData), false, 'initial prompt turn must be text-only (no inlineData)');
+    assert.match(firstTurnParts[0].text, /walnut coffee table/i);
+    assert.equal(
+      llmRequests[2].contents[0].parts.some((p) => p.inlineData && p.inlineData.mimeType === 'image/png'),
+      true,
+      'visual pass sends viewport PNG screenshot',
+    );
+    assert.match(
+      llmRequests[2].contents[0].parts.find((p) => p.text).text,
+      /Requested scene:\nA mid-century walnut coffee table/,
+    );
+
+    // Architecture workflow injects three-live-architecture skill into system prompt
+    llmRequests.length = 0;
+    const archReplies = ['```js\nconst adu = new THREE.Group(); scene.add(adu);\n```', 'NO_CHANGES'];
+    nextLlmHandler = async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({candidates: [{content: {parts: [{text: archReplies.shift() || 'NO_CHANGES'}]}}]}),
+    });
+    h.hosts['studio.openCreateDialog'].run({args: {intent: 'create', tab: 'prompt'}});
+    h.hosts['studio.setCreatePromptWorkflow'].run({args: {workflow: 'architecture'}});
+    assert.equal(h.state.get('createPromptWorkflow'), 'architecture');
+    await h.hosts['studio.submitCreateFromPrompt'].run({args: {prompt: 'Modern 8m x 5m cedar ADU'}});
+    const sysText = llmRequests[0].systemInstruction.parts[0].text;
+    assert.ok(sysText.length > 2000, 'Architecture workflow must inject three-live-architecture skill');
+    assert.equal(h.state.get('editError'), '');
+
+    // Compile failure rollback restores zero-state snapshot (hasModel === false)
+    h.hosts['studio.closeProject'].run({});
+    assert.equal(h.state.get('hasModel'), false);
+    const origExec = viewer.executeScript;
+    viewer.executeScript = async () => {
+      throw new Error('ReferenceError: badVar');
+    };
+    nextLlmHandler = async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({candidates: [{content: {parts: [{text: '```js\nbadVar();\n```'}]}}]}),
+    });
+    h.hosts['studio.openCreateDialog'].run({args: {intent: 'create', tab: 'prompt'}});
+    await h.hosts['studio.submitCreateFromPrompt'].run({args: {prompt: 'Broken prompt test'}});
+    assert.equal(h.state.get('hasModel'), false, 'failed prompt build must roll back to zero state');
+    assert.match(String(h.state.get('editError')), /failed to compile/i);
+    viewer.executeScript = origExec;
+
+    // Cmd/Ctrl+Enter inside #studio_create_prompt_input triggers submitCreateFromPrompt
+    const keydownHandler = winListeners.find((l) => l.type === 'keydown')?.fn;
+    assert.ok(keydownHandler);
+    h.hosts['studio.openCreateDialog'].run({args: {intent: 'create', tab: 'prompt'}});
+    h.state.set('backendMode', 'bridge');
+    h.state.set('bridgeConnected', true);
+    h.state.set('bridgeUrl', 'http://127.0.0.1:4310');
+    h.state.set('bridgeAgent', 'claude-code');
+    h.hosts['studio.setCreatePromptWorkflow'].run({args: {workflow: 'architecture'}});
+    assert.equal(h.state.get('createPromptMode'), 'bridge');
+    assert.equal(h.state.get('createPromptCanSubmit'), true);
+
+    keydownHandler({
+      key: 'Enter',
+      metaKey: true,
+      preventDefault() {},
+      target: {id: 'studio_create_prompt_input', tagName: 'TEXTAREA', value: 'Glass pavilion on hillside'},
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(bridgeEdits.length, 1, 'Cmd+Enter in prompt textarea submits to Bridge /edit');
+    assert.equal(bridgeEdits[0].mode, 'full');
+    assert.match(bridgeEdits[0].prompt, /Glass pavilion on hillside/);
+    assert.match(bridgeEdits[0].prompt, /three-live-architecture\/SKILL\.md/);
+    assert.equal(h.state.get('createModalOpen'), false);
+    assert.equal(h.state.get('drawerOpen'), true);
+
+    // 3. Cross-platform parity across Web, Android, and iOS
+    for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
+      const src = fs.readFileSync(hostPath, 'utf8');
+      for (const token of [
+        'studio.setCreatePromptWorkflow',
+        'studio.submitCreateFromPrompt',
+        'isPromptOnly',
+        'createPromptMode',
+        'createPromptCanSubmit',
+        'create-prompt',
+      ]) {
+        assert.ok(src.includes(token), `${path.basename(hostPath)} must implement ${token}`);
+      }
+    }
+  } finally {
     h.cleanup();
   }
 });

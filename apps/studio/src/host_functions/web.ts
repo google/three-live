@@ -70,6 +70,7 @@ let sampleAduReqGen = 0;
 let directMediaJobGen = 0;
 let directMediaAbort = null;
 let submitCreateMediaInFlight = false;
+let submitCreatePromptInFlight = false;
 let suppressDirectMediaCompileToast = false;
 let cachedArchSkillText = null;
 let localVersions = [];
@@ -144,6 +145,24 @@ const DIRECT_MEDIA_SYSTEM_PROMPT =
   'Reply with ONLY a single ```js code block (no prose before or after). ' +
   'Use only pre-defined globals THREE, scene, and camera (plus domain kits THREE.Architecture, THREE.Interior, THREE.Furniture, THREE.Landscape, THREE.Mechanical, THREE.Industrial, THREE.Science, and THREE.ProceduralTexture when appropriate). ' +
   'No imports, require, fetch, DOM, renderer, loaders, or timers. Use right-handed meters (+Y up). Give meshes clean semantic names.';
+
+const DIRECT_PROMPT_SYSTEM_PROMPT =
+  'You create a complete standalone Three.js scene script for Three-Live from the user\'s text description. ' +
+  'Reply with ONLY a single ```js code block (no prose before or after). ' +
+  'Use only pre-defined globals THREE, scene, and camera (plus domain kits THREE.Architecture, THREE.Interior, THREE.Furniture, THREE.Landscape, THREE.Mechanical, THREE.Industrial, THREE.Science, and THREE.ProceduralTexture when appropriate). ' +
+  'No imports, require, fetch, DOM, renderer, loaders, or timers. Use right-handed meters (+Y up) with grounded geometry, cohesive PBR materials, balanced lighting, and clean semantic mesh names.';
+
+function slugFromPrompt(prompt) {
+  const words = String(prompt || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((w) => w && !['a', 'an', 'the', 'of', 'with', 'in', 'on', 'and', 'to', 'for'].includes(w))
+    .slice(0, 4);
+  const slug = words.join('_').slice(0, 28).replace(/_+$/, '');
+  return slug || 'prompt_scene';
+}
 
 const DIRECT_PROVIDER_DEFAULTS = {
   gemini: {
@@ -2745,7 +2764,8 @@ async function connectBridge(rawUrl, silent, skipProject) {
         write('frameAutoError', '');
       }
       const hasRunner = bridgeCapabilities.has('coding-agent') || Boolean(health.agent);
-      if (hasRunner && read('backendModalContext', '') === 'create-media') {
+      const modalCtx = read('backendModalContext', '');
+      if (hasRunner && (modalCtx === 'create-media' || modalCtx === 'create-prompt')) {
         write('backendModalNotice', '');
         write('backendModalContext', '');
         write('backendModalOpen', false);
@@ -4289,21 +4309,27 @@ async function runDirectMediaBuild(cfg, tl, job, prompt) {
   try {
   const items = Array.isArray(job && job.items) ? job.items : [];
   const workflow = job && job.workflow === 'architecture' ? 'architecture' : 'general';
-  if (items.length === 0) throw new Error('No reference files selected');
-  if (items.length > MAX_DIRECT_MEDIA_FILES) {
-    throw new Error('Direct API supports up to ' + MAX_DIRECT_MEDIA_FILES + ' files at once.');
-  }
-  setEditStep('Preparing ' + items.length + ' reference file' + (items.length === 1 ? '' : 's') + '...', 'running');
+  const isPromptOnly = Boolean(job && job.isPromptOnly);
+  const trimmedPrompt = String(prompt || '').trim();
   const mediaParts = [];
-  let totalBytes = 0;
-  for (const it of items) {
-    const part = await prepareDirectMediaPart(it, MAX_DIRECT_MEDIA_TOTAL_BYTES - totalBytes);
-    totalBytes += part.rawBytes;
-    mediaParts.push(part);
+  if (isPromptOnly) {
+    if (!trimmedPrompt) throw new Error('Describe the 3D scene you want to generate first.');
+  } else {
+    if (items.length === 0) throw new Error('No reference files selected');
+    if (items.length > MAX_DIRECT_MEDIA_FILES) {
+      throw new Error('Direct API supports up to ' + MAX_DIRECT_MEDIA_FILES + ' files at once.');
+    }
+    setEditStep('Preparing ' + items.length + ' reference file' + (items.length === 1 ? '' : 's') + '...', 'running');
+    let totalBytes = 0;
+    for (const it of items) {
+      const part = await prepareDirectMediaPart(it, MAX_DIRECT_MEDIA_TOTAL_BYTES - totalBytes);
+      totalBytes += part.rawBytes;
+      mediaParts.push(part);
+    }
+    if (myGen !== directMediaJobGen) return;
   }
-  if (myGen !== directMediaJobGen) return;
 
-  let systemPrompt = DIRECT_MEDIA_SYSTEM_PROMPT;
+  let systemPrompt = isPromptOnly ? DIRECT_PROMPT_SYSTEM_PROMPT : DIRECT_MEDIA_SYSTEM_PROMPT;
   if (workflow === 'architecture') {
     const skillText = await loadArchSkillGuidance();
     if (myGen !== directMediaJobGen) return;
@@ -4315,22 +4341,24 @@ async function runDirectMediaBuild(cfg, tl, job, prompt) {
     }
   }
 
-  const fileList = items.map((e, i) => (i + 1) + '. ' + e.name).join('\n');
-  const initialUserText =
-    'Reference file(s):\n' +
-    fileList +
-    '\n\n' +
-    (prompt || (workflow === 'architecture' ? DEFAULT_ARCH_PROMPT : 'Build a detailed 3D scene matching these reference file(s).'));
+  const initialUserText = isPromptOnly
+    ? trimmedPrompt
+    : 'Reference file(s):\n' +
+      items.map((e, i) => (i + 1) + '. ' + e.name).join('\n') +
+      '\n\n' +
+      (trimmedPrompt || (workflow === 'architecture' ? DEFAULT_ARCH_PROMPT : 'Build a detailed 3D scene matching these reference file(s).'));
 
-  const label =
-    job && job.isSampleAdu
+  const label = isPromptOnly
+    ? slugFromPrompt(trimmedPrompt)
+    : job && job.isSampleAdu
       ? 'pacific_adu'
       : items.length === 1
         ? items[0].name
         : items.length + '_references';
-  const summary =
-    (workflow === 'architecture' ? 'Architecture draft from ' : 'From ') +
-    (items.length === 1 ? items[0].name : items.length + ' files');
+  const summary = isPromptOnly
+    ? (workflow === 'architecture' ? 'Architecture prompt: ' : 'Prompt: ') + trimmedPrompt.slice(0, 56)
+    : (workflow === 'architecture' ? 'Architecture draft from ' : 'From ') +
+      (items.length === 1 ? items[0].name : items.length + ' files');
   const scriptName = label.replace(/\.[^.]+$/, '') + '.js';
 
   const prevSnap = captureSceneSnapshot();
@@ -4410,16 +4438,26 @@ async function runDirectMediaBuild(cfg, tl, job, prompt) {
     const shotB64 = await captureViewportBase64Png(tl, 768);
     if (myGen !== directMediaJobGen) return;
     if (!shotB64) break;
-    const critiqueText =
-      'Visual refinement pass ' +
-      v +
-      ' of ' +
-      DIRECT_MEDIA_VISUAL_TURNS +
-      '. The last attached image is the current rendered 3D viewport for the script below. Compare it carefully against the original reference file(s) for silhouette, proportions, roof/openings, layout, materials, and camera framing.\n' +
-      'If it already matches well with no meaningful fixes needed, reply with ONLY: NO_CHANGES\n' +
-      'Otherwise, reply with ONLY the complete updated ```js code block.\n\nCurrent script:\n```js\n' +
-      bestCode +
-      '\n```';
+    const critiqueText = isPromptOnly
+      ? 'Visual refinement pass ' +
+        v +
+        ' of ' +
+        DIRECT_MEDIA_VISUAL_TURNS +
+        '. The attached image is the current rendered 3D viewport for the script below. Compare it carefully against the requested scene description for silhouette, proportions, key details, materials, lighting, and camera framing.\nRequested scene:\n' +
+        trimmedPrompt +
+        '\n\nIf it already matches well with no meaningful fixes needed, reply with ONLY: NO_CHANGES\n' +
+        'Otherwise, reply with ONLY the complete updated ```js code block.\n\nCurrent script:\n```js\n' +
+        bestCode +
+        '\n```'
+      : 'Visual refinement pass ' +
+        v +
+        ' of ' +
+        DIRECT_MEDIA_VISUAL_TURNS +
+        '. The last attached image is the current rendered 3D viewport for the script below. Compare it carefully against the original reference file(s) for silhouette, proportions, roof/openings, layout, materials, and camera framing.\n' +
+        'If it already matches well with no meaningful fixes needed, reply with ONLY: NO_CHANGES\n' +
+        'Otherwise, reply with ONLY the complete updated ```js code block.\n\nCurrent script:\n```js\n' +
+        bestCode +
+        '\n```';
     setEditStep('Refining scene (' + v + '/' + DIRECT_MEDIA_VISUAL_TURNS + ')...', 'running');
     let vReply = '';
     try {
@@ -4488,7 +4526,11 @@ async function runDirectMediaBuild(cfg, tl, job, prompt) {
     'Generated' + (visualUsed > 0 ? ' (' + visualUsed + ' visual pass' + (visualUsed === 1 ? '' : 'es') + ')' : ''),
     'done',
   );
-  showToast('Generated 3D scene from ' + (items.length === 1 ? items[0].name : items.length + ' reference files'));
+  showToast(
+    isPromptOnly
+      ? 'Generated 3D scene from prompt'
+      : 'Generated 3D scene from ' + (items.length === 1 ? items[0].name : items.length + ' reference files'),
+  );
   } catch (err) {
     if (myGen !== directMediaJobGen || isAbortError(err)) return;
     throw err;
@@ -5009,6 +5051,23 @@ export default {
         }
         if (
           (e.metaKey || e.ctrlKey) &&
+          e.key === 'Enter' &&
+          targetEl &&
+          targetEl.id === 'studio_create_prompt_input' &&
+          read('createModalOpen', false) &&
+          !read('createPromptBusy', false)
+        ) {
+          e.preventDefault();
+          const val = String(targetEl.value !== undefined ? targetEl.value : read('createPromptText', ''));
+          write('createPromptText', val);
+          const fn = aether() && aether().host;
+          if (typeof fn === 'function') {
+            fn('studio.submitCreateFromPrompt', {prompt: val});
+          }
+          return;
+        }
+        if (
+          (e.metaKey || e.ctrlKey) &&
           (e.key === 'Enter' || (e.key && e.key.toLowerCase() === 's')) &&
           targetEl &&
           targetEl.id === 'studio_create_paste_input' &&
@@ -5051,7 +5110,14 @@ export default {
         if ((e.metaKey || e.ctrlKey) && e.key && e.key.toLowerCase() === 'k') {
           const open = Boolean(read('drawerOpen', false));
           const tab = String(read('activeTab', 'edit'));
-          if (!open && !read('hasModel', false)) return;
+          if (!open && !read('hasModel', false)) {
+            if (!read('createModalOpen', false) && !read('backendModalOpen', false)) {
+              e.preventDefault();
+              const fn = aether() && aether().host;
+              if (typeof fn === 'function') fn('studio.openCreateDialog', {intent: 'create', tab: 'prompt'});
+            }
+            return;
+          }
           e.preventDefault();
           if (open && tab === 'edit') {
             write('drawerOpen', false);
@@ -5067,7 +5133,14 @@ export default {
         if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'e' || e.key === 'E')) {
           const open = Boolean(read('drawerOpen', false));
           const tab = String(read('activeTab', 'edit'));
-          if (!open && !read('hasModel', false)) return;
+          if (!open && !read('hasModel', false)) {
+            if (!read('createModalOpen', false) && !read('backendModalOpen', false)) {
+              e.preventDefault();
+              const fn = aether() && aether().host;
+              if (typeof fn === 'function') fn('studio.openCreateDialog', {intent: 'create', tab: 'prompt'});
+            }
+            return;
+          }
           e.preventDefault();
           if (open && tab === 'edit') {
             write('drawerOpen', false);
@@ -5381,7 +5454,9 @@ export default {
       write('backendMode', 'direct');
       savePref('backendMode', 'direct');
       const wasAutoFrame = read('backendModalContext', '') === 'auto-frame';
-      const wasCreateMedia = read('backendModalContext', '') === 'create-media';
+      const wasCreateAi =
+        read('backendModalContext', '') === 'create-media' ||
+        read('backendModalContext', '') === 'create-prompt';
       const directReady = isDirectConfigured(getDirectConfig());
       batch(() => {
         write('backendModalTab', '');
@@ -5393,7 +5468,7 @@ export default {
       if (
         ((read('photoOpen', false) || read('photoMode', false)) && read('photoCanPhotoreal', false)) ||
         (wasAutoFrame && directReady) ||
-        (wasCreateMedia && directReady)
+        (wasCreateAi && directReady)
       ) {
         write('backendModalOpen', false);
       }
@@ -7419,7 +7494,7 @@ export default {
       createMediaEntries = [];
       batch(() => {
         write('createModalIntent', intent === 'replace' ? 'replace' : 'create');
-        write('createTab', tab === 'paste' || tab === 'media' ? tab : 'open');
+        write('createTab', tab === 'prompt' || tab === 'paste' || tab === 'media' ? tab : 'open');
         write('createQueuedFiles', []);
         write('createOpenNotice', '');
         write('createUrl', '');
@@ -7431,6 +7506,9 @@ export default {
         write('createMediaWorkflow', 'general');
         write('createMediaSampleBusy', false);
         write('createMediaBusy', false);
+        write('createPromptText', '');
+        write('createPromptWorkflow', 'general');
+        write('createPromptBusy', false);
         write('historyOpen', false);
         write('layersOpen', false);
         write('sunOpen', false);
@@ -7787,20 +7865,115 @@ export default {
     },
   },
 
+  'studio.setCreatePromptWorkflow': {
+    run: ({args}) => {
+      if (read('createPromptBusy', false)) return;
+      const raw = String((args && args.workflow) || 'general').trim().toLowerCase();
+      write('createPromptWorkflow', raw === 'architecture' ? 'architecture' : 'general');
+      syncCreateMediaCapability();
+    },
+  },
+
   'studio.openCreateAiSettings': {
     run: ({args}) => {
       const mode = String((args && args.mode) || '');
+      const ctx = String((args && args.context) || '') === 'create-prompt' ? 'create-prompt' : 'create-media';
       batch(() => {
         write('photoSettingsOpen', false);
         write('bridgeSetupOpen', mode === 'bridge');
         write('backendModalTab', mode === 'bridge' ? 'bridge' : '');
-        write('backendModalContext', 'create-media');
+        write('backendModalContext', ctx);
         write(
           'backendModalNotice',
-          'Configure a Direct API key for multi-image drafts (plus native PDFs on Gemini/Anthropic) with 2 visual refinement passes, or connect a local Bridge + AI runner for full MCP reconstruction and GLB audits.',
+          ctx === 'create-prompt'
+            ? 'Configure a Direct API key for multi-pass text-to-3D generation with visual refinement, or connect a local Bridge + AI runner for full MCP + GLB builds.'
+            : 'Configure a Direct API key for multi-image drafts (plus native PDFs on Gemini/Anthropic) with 2 visual refinement passes, or connect a local Bridge + AI runner for full MCP reconstruction and GLB audits.',
         );
         write('backendModalOpen', true);
       });
+    },
+  },
+
+  'studio.submitCreateFromPrompt': {
+    run: async ({args}) => {
+      if (submitCreatePromptInFlight || read('createPromptBusy', false)) return;
+      if (read('isEditing', false)) {
+        write('createError', 'An AI build or edit is already running. Wait for it to finish first.');
+        return;
+      }
+      const ta = typeof document !== 'undefined' ? document.getElementById('studio_create_prompt_input') : null;
+      const userPrompt = String(
+        (args && typeof args.prompt === 'string' ? args.prompt : '') ||
+          (ta && typeof ta.value === 'string' ? ta.value : read('createPromptText', '')),
+      ).trim();
+      if (!userPrompt) {
+        write('createError', 'Describe the 3D scene you want to generate first.');
+        return;
+      }
+      syncCreateMediaCapability();
+      const mode = String(read('createPromptMode', 'offline'));
+      if (!read('createPromptCanSubmit', false) || mode === 'offline') {
+        write('createError', 'Configure a Direct API key or connect a local Bridge first.');
+        return;
+      }
+      submitCreatePromptInFlight = true;
+      const workflow = String(read('createPromptWorkflow', 'general')) === 'architecture' ? 'architecture' : 'general';
+      batch(() => {
+        write('createPromptText', userPrompt);
+        write('createPromptBusy', true);
+        write('createError', '');
+      });
+      let pendingRun = null;
+      try {
+        if (mode === 'bridge') {
+          const archNote =
+            workflow === 'architecture'
+              ? '\n\nFollow the architecture authoring workflow in skills/three-live-architecture/SKILL.md (meters, closed dimension chains, world-space door orientation via resolveDoorOrientation, checkPocketCavity, shadow-free glazing, semantic names, and curated bookmarks).'
+              : '';
+          const fullPrompt =
+            'Create a new 3D Three-Live scene from scratch matching the prompt below. Replace the active scene entry cleanly and use the available MCP/validation tools to inspect and verify geometry, proportions, and lighting.' +
+            archNote +
+            '\n\nPrompt: ' +
+            userPrompt;
+          localOverrideSession = false;
+          loadedDemoId = '';
+          loadedDemoSource = '';
+          batch(() => {
+            write('activeDemoId', '');
+            write('createPromptText', '');
+            write('createPromptWorkflow', 'general');
+            write('createPromptBusy', false);
+            write('createModalOpen', false);
+            write('drawerOpen', true);
+            write('activeTab', 'edit');
+          });
+          pendingRun = () => startBridgeEdit(fullPrompt, [], 'full');
+        } else if (mode === 'direct-ok') {
+          pendingImage = null;
+          pendingMediaJob = null;
+          const jobToRun = {items: [], workflow, isSampleAdu: false, isPromptOnly: true};
+          batch(() => {
+            write('directPendingImage', '');
+            write('createPromptText', '');
+            write('createPromptWorkflow', 'general');
+            write('createPromptBusy', false);
+            write('createModalOpen', false);
+            write('drawerOpen', true);
+            write('activeTab', 'edit');
+          });
+          pendingRun = () => runDirectEdit(userPrompt, [], 'full', jobToRun);
+        } else {
+          throw new Error('Configure a Direct API key or connect a local Bridge first.');
+        }
+      } catch (err) {
+        batch(() => {
+          write('createPromptBusy', false);
+          write('createError', (err && err.message) || String(err));
+        });
+      } finally {
+        submitCreatePromptInFlight = false;
+      }
+      if (pendingRun) await pendingRun();
     },
   },
 
@@ -8353,11 +8526,34 @@ function syncCreateMediaCapability() {
       canSubmit = true;
     }
   }
+  let promptMode = 'offline';
+  let promptHint =
+    'Connect a Direct API key (multi-pass text-to-3D with visual refinement) or a local Bridge + AI runner (full MCP + GLB builds).';
+  let promptBtnLabel = 'Generate 3D Scene';
+  let promptCanSubmit = false;
+  if (mode === 'direct' && directReady) {
+    promptMode = 'direct-ok';
+    promptHint =
+      'Uses Direct API for a multi-pass 3D build (compile repair + up to ' +
+      DIRECT_MEDIA_VISUAL_TURNS +
+      ' visual refinement passes). For full MCP + GLB audit builds, connect a local Bridge.';
+    promptBtnLabel = 'Generate 3D Scene';
+    promptCanSubmit = true;
+  } else if (mode !== 'offline' && bridgeHasRunner) {
+    promptMode = 'bridge';
+    promptHint = '';
+    promptBtnLabel = 'Build 3D Scene';
+    promptCanSubmit = true;
+  }
   batch(() => {
     write('createMediaMode', mediaMode);
     write('createMediaHint', hint);
     write('createMediaBtnLabel', btnLabel);
     write('createMediaCanSubmit', canSubmit);
+    write('createPromptMode', promptMode);
+    write('createPromptHint', promptHint);
+    write('createPromptBtnLabel', promptBtnLabel);
+    write('createPromptCanSubmit', promptCanSubmit);
   });
 }
 
@@ -8691,6 +8887,9 @@ function closeCreateDialog() {
     write('createMediaWorkflow', 'general');
     write('createMediaSampleBusy', false);
     write('createMediaBusy', false);
+    write('createPromptText', '');
+    write('createPromptWorkflow', 'general');
+    write('createPromptBusy', false);
     write('createError', '');
   });
 }

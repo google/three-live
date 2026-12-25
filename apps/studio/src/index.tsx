@@ -406,6 +406,13 @@ export default function StudioApp() {
   const [createMediaHint, setCreateMediaHint] = useState('');
   const [createMediaBtnLabel, setCreateMediaBtnLabel] = useState('Build 3D Scene');
   const [createMediaCanSubmit, setCreateMediaCanSubmit] = useState(false);
+  const [createPromptText, setCreatePromptText] = useState('');
+  const [createPromptWorkflow, setCreatePromptWorkflow] = useState('general');
+  const [createPromptBusy, setCreatePromptBusy] = useState(false);
+  const [createPromptMode, setCreatePromptMode] = useState('offline');
+  const [createPromptHint, setCreatePromptHint] = useState('');
+  const [createPromptBtnLabel, setCreatePromptBtnLabel] = useState('Generate 3D Scene');
+  const [createPromptCanSubmit, setCreatePromptCanSubmit] = useState(false);
 
   // Lightweight Scene Script modal state
   const [scriptModalOpen, setScriptModalOpen] = useState(false);
@@ -2399,7 +2406,7 @@ export default function StudioApp() {
                   aria-label="Create or open a 3D scene"
                   style={{width: '176px', minWidth: '176px', display: 'flex', flexDirection: 'column'}}
                   onClick={() =>
-                    Aether.host('studio.openCreateDialog', {intent: 'create', tab: 'open'})
+                    Aether.host('studio.openCreateDialog', {intent: 'create', tab: 'prompt'})
                   }>
                   <Box
                     style={{
@@ -2430,7 +2437,7 @@ export default function StudioApp() {
                       Create
                     </Text>
                     <Text style={{fontSize: '11px', color: '#94a3b8', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis'}}>
-                      File, URL, JS, or image
+                      Prompt, file, JS, or image
                     </Text>
                   </VStack>
                 </Button>
@@ -3706,7 +3713,7 @@ export default function StudioApp() {
         </Box>
       )}
 
-      {/* Create / Replace Scene Modal (3 modes: Open, Paste JS, From Images / PDF) */}
+      {/* Create / Replace Scene Modal (4 modes: Prompt, Open, Paste JS, From Images / PDF) */}
       {createModalOpen && (
         <Box id="studio_create_overlay" className="studio-modal-overlay">
           <Box
@@ -3749,12 +3756,24 @@ export default function StudioApp() {
               }}>
               <HStack className="studio-seg-track" style={{gap: '2px', width: '100%'}}>
                 <Button
+                  id="studio_create_tab_prompt"
+                  className="studio-btn"
+                  disabled={createPromptBusy || createUrlBusy || createPasteBusy || createMediaBusy || createMediaSampleBusy}
+                  style={createTab === 'prompt' ? SEG_ITEM_ACTIVE : SEG_ITEM_BASE}
+                  onClick={() => {
+                    if (createPromptBusy || createUrlBusy || createPasteBusy || createMediaBusy || createMediaSampleBusy) return;
+                    setCreateTab('prompt');
+                    setCreateError('');
+                  }}>
+                  Prompt ✦
+                </Button>
+                <Button
                   id="studio_create_tab_open"
                   className="studio-btn"
-                  disabled={createUrlBusy || createPasteBusy || createMediaBusy || createMediaSampleBusy}
+                  disabled={createPromptBusy || createUrlBusy || createPasteBusy || createMediaBusy || createMediaSampleBusy}
                   style={createTab === 'open' ? SEG_ITEM_ACTIVE : SEG_ITEM_BASE}
                   onClick={() => {
-                    if (createUrlBusy || createPasteBusy || createMediaBusy || createMediaSampleBusy) return;
+                    if (createPromptBusy || createUrlBusy || createPasteBusy || createMediaBusy || createMediaSampleBusy) return;
                     setCreateTab('open');
                     setCreateError('');
                   }}>
@@ -3763,10 +3782,10 @@ export default function StudioApp() {
                 <Button
                   id="studio_create_tab_paste"
                   className="studio-btn"
-                  disabled={createUrlBusy || createPasteBusy || createMediaBusy || createMediaSampleBusy}
+                  disabled={createPromptBusy || createUrlBusy || createPasteBusy || createMediaBusy || createMediaSampleBusy}
                   style={createTab === 'paste' ? SEG_ITEM_ACTIVE : SEG_ITEM_BASE}
                   onClick={() => {
-                    if (createUrlBusy || createPasteBusy || createMediaBusy || createMediaSampleBusy) return;
+                    if (createPromptBusy || createUrlBusy || createPasteBusy || createMediaBusy || createMediaSampleBusy) return;
                     setCreateTab('paste');
                     setCreateError('');
                   }}>
@@ -3775,16 +3794,188 @@ export default function StudioApp() {
                 <Button
                   id="studio_create_tab_media"
                   className="studio-btn"
-                  disabled={createUrlBusy || createPasteBusy || createMediaBusy || createMediaSampleBusy}
+                  disabled={createPromptBusy || createUrlBusy || createPasteBusy || createMediaBusy || createMediaSampleBusy}
                   style={createTab === 'media' ? SEG_ITEM_ACTIVE : SEG_ITEM_BASE}
                   onClick={() => {
-                    if (createUrlBusy || createPasteBusy || createMediaBusy || createMediaSampleBusy) return;
+                    if (createPromptBusy || createUrlBusy || createPasteBusy || createMediaBusy || createMediaSampleBusy) return;
                     setCreateTab('media');
                     setCreateError('');
                   }}>
                   Images / PDF
                 </Button>
               </HStack>
+
+              {/* Mode 0: Prompt (Text-to-3D) */}
+              {createTab === 'prompt' && (
+                <VStack style={{gap: '12px', width: '100%'}}>
+                  <VStack style={{gap: '5px', width: '100%'}}>
+                    <Text style={{fontSize: '12px', fontWeight: '500', color: '#cbd5e1'}}>
+                      Workflow
+                    </Text>
+                    <HStack style={{gap: '6px', flexWrap: 'wrap', alignItems: 'center'}}>
+                      <Button
+                        id="studio_create_prompt_workflow_general"
+                        className="studio-btn"
+                        disabled={createPromptBusy}
+                        style={createPromptWorkflow !== 'architecture' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                        onClick={() => Aether.host('studio.setCreatePromptWorkflow', {workflow: 'general'})}>
+                        General
+                      </Button>
+                      <Button
+                        id="studio_create_prompt_workflow_arch"
+                        className="studio-btn"
+                        disabled={createPromptBusy}
+                        style={createPromptWorkflow === 'architecture' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
+                        onClick={() => Aether.host('studio.setCreatePromptWorkflow', {workflow: 'architecture'})}>
+                        Architecture
+                      </Button>
+                    </HStack>
+                    {createPromptWorkflow === 'architecture' && (
+                      <Text style={{fontSize: '11px', color: '#94a3b8', lineHeight: '1.35'}}>
+                        Applies the three-live-architecture guide (meters, closed dimension chains, door &amp; pocket orientation, shadow-free glazing, solar defaults, bookmarks).
+                      </Text>
+                    )}
+                  </VStack>
+
+                  <VStack style={{gap: '6px', width: '100%'}}>
+                    <Text style={{fontSize: '12px', fontWeight: '500', color: '#cbd5e1'}}>
+                      Describe a 3D scene
+                    </Text>
+                    <textarea
+                      id="studio_create_prompt_input"
+                      className="studio-input studio-textarea"
+                      rows={5}
+                      wrap="soft"
+                      placeholder={
+                        createPromptWorkflow === 'architecture'
+                          ? 'e.g. A single-story 8m × 5m modern cedar ADU with a shed roof, sliding glass terrace door, and warm oak floors'
+                          : 'e.g. A mid-century walnut coffee table with a matte ceramic mug and an open book on a woven rug'
+                      }
+                      value={createPromptText}
+                      onChange={(e) => {
+                        setCreatePromptText(e.target.value);
+                        setCreateError('');
+                      }}
+                      style={{
+                        width: '100%',
+                        minHeight: '110px',
+                        backgroundColor: 'rgba(0, 0, 0, 0.36)',
+                        color: '#f1f5f9',
+                        fontSize: '13px',
+                        lineHeight: '1.45',
+                        padding: '10px 12px',
+                        boxSizing: 'border-box',
+                      }}
+                    />
+                    <HStack style={{gap: '6px', flexWrap: 'wrap', alignItems: 'center', width: '100%'}}>
+                      <Text style={{fontSize: '11px', color: '#64748b'}}>Try:</Text>
+                      <Button
+                        id="studio_create_prompt_chip_table"
+                        className="studio-btn"
+                        disabled={createPromptBusy}
+                        style={CHIP_BTN_BASE}
+                        onClick={() => {
+                          setCreatePromptText('A mid-century walnut coffee table with tapered legs, a matte ceramic espresso cup, and an open hardcover art book on a woven rug.');
+                          setCreateError('');
+                          Aether.host('studio.setCreatePromptWorkflow', {workflow: 'general'});
+                        }}>
+                        Coffee table
+                      </Button>
+                      <Button
+                        id="studio_create_prompt_chip_lantern"
+                        className="studio-btn"
+                        disabled={createPromptBusy}
+                        style={CHIP_BTN_BASE}
+                        onClick={() => {
+                          setCreatePromptText('A carved granite Japanese stone lantern on moss and stepping stones in front of a low bamboo fence, with a warm glowing paper core.');
+                          setCreateError('');
+                          Aether.host('studio.setCreatePromptWorkflow', {workflow: 'general'});
+                        }}>
+                        Garden lantern
+                      </Button>
+                      <Button
+                        id="studio_create_prompt_chip_adu"
+                        className="studio-btn"
+                        disabled={createPromptBusy}
+                        style={CHIP_BTN_BASE}
+                        onClick={() => {
+                          setCreatePromptText('A single-story 8m x 5m modern backyard ADU with vertical cedar siding, shed roof, sliding glass terrace door, kitchen counter, and warm oak floors.');
+                          setCreateError('');
+                          Aether.host('studio.setCreatePromptWorkflow', {workflow: 'architecture'});
+                        }}>
+                        Modern ADU
+                      </Button>
+                    </HStack>
+                  </VStack>
+
+                  {createPromptHint && (
+                    <HStack
+                      style={{
+                        backgroundColor: 'rgba(255, 255, 255, 0.05)',
+                        border: '1px solid rgba(255, 255, 255, 0.11)',
+                        borderRadius: '10px',
+                        padding: '9px 11px',
+                        gap: '10px',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        width: '100%',
+                        boxSizing: 'border-box',
+                      }}>
+                      <Text style={{fontSize: '12px', color: '#cbd5e1', flex: 1, minWidth: '180px', lineHeight: '1.35'}}>
+                        {createPromptHint}
+                      </Text>
+                      {createPromptMode !== 'bridge' && (
+                        <Button
+                          id="studio_create_prompt_connect_ai_btn"
+                          className="studio-btn"
+                          style={CHIP_BTN_ACTIVE}
+                          onClick={() =>
+                            Aether.host('studio.openCreateAiSettings', {
+                              mode: createPromptMode === 'offline' ? '' : 'bridge',
+                              context: 'create-prompt',
+                            })
+                          }>
+                          {createPromptMode === 'offline' ? 'Connect AI…' : 'Connect Bridge →'}
+                        </Button>
+                      )}
+                    </HStack>
+                  )}
+
+                  <HStack style={{justifyContent: 'space-between', alignItems: 'center', gap: '8px', width: '100%'}}>
+                    <Text style={{fontSize: '11px', color: '#64748b'}}>
+                      {createPromptMode === 'bridge'
+                        ? 'Runs on connected Bridge agent (⌘↵ / Ctrl+↵)'
+                        : 'Generates & refines on-device (⌘↵ / Ctrl+↵)'}
+                    </Text>
+                    <Button
+                      id="studio_create_prompt_submit_btn"
+                      className="studio-btn"
+                      disabled={createPromptBusy || !createPromptCanSubmit || !createPromptText}
+                      style={{
+                        backgroundColor:
+                          createPromptBusy || !createPromptCanSubmit || !createPromptText
+                            ? 'rgba(56, 189, 248, 0.2)'
+                            : '#38bdf8',
+                        color:
+                          createPromptBusy || !createPromptCanSubmit || !createPromptText
+                            ? 'rgba(226, 232, 240, 0.55)'
+                            : '#0b1120',
+                        border: 'none',
+                        borderRadius: '9px',
+                        padding: '8px 16px',
+                        fontSize: '12px',
+                        fontWeight: '600',
+                        whiteSpace: 'nowrap',
+                      }}
+                      onClick={() =>
+                        Aether.host('studio.submitCreateFromPrompt', {prompt: createPromptText})
+                      }>
+                      {createPromptBusy ? 'Starting…' : createPromptBtnLabel}
+                    </Button>
+                  </HStack>
+                </VStack>
+              )}
 
               {/* Mode 1: Open (.glb, .gltf, .js, linked assets, or URL) */}
               {createTab === 'open' && (
