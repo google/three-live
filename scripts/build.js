@@ -3156,7 +3156,7 @@ function reportSizes() {
     // +1.5 KB gz for per-room reflection probes + ~1.5 KB gz for dual additive lightmaps
     // (`three-live/lighting`; 0 B in `three-live-viewer.min.js`).
     {name: 'three-live-webgpu.min.js', budgetKb: '454', noMangleBudgetKb: '456', noTerserBudgetKb: '467'},
-    {name: 'three-live.min.js', budgetKb: '504', noMangleBudgetKb: '508', noTerserBudgetKb: '519'},
+    {name: 'three-live.min.js', budgetKb: '505', noMangleBudgetKb: '508', noTerserBudgetKb: '519'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
     {name: 'three-live-kit-mechanical.min.js', budgetKb: '20'},

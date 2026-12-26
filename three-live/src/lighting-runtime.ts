@@ -128,6 +128,7 @@ import type {LightingTraitOptions} from './xr-trait-schema';
 export const ADAPTIVE_EXPOSURE_METER_INTERVAL_MS = 250;
 /** Minimum interval / settle debounce (ms) between PMREM IBL rebakes during live scrubbing. */
 export const DAYLIGHT_PMREM_SCRUB_INTERVAL_MS = 150;
+const PROBE_SETTLE_MS = 120;
 /**
  * Web daylight rig radiometric calibration factors.
  *
@@ -247,6 +248,8 @@ interface LightingViewerState {
   probeGlobalEnv: any | null;
   probeDirty: boolean;
   probeBaking: boolean;
+  prDef: boolean;
+  prTmr: ReturnType<typeof setTimeout> | null;
 }
 
 const viewerStates = /*#__PURE__*/ new WeakMap<object, LightingViewerState>();
@@ -311,6 +314,8 @@ function getState(viewer: object): LightingViewerState {
       probeGlobalEnv: null,
       probeDirty: false,
       probeBaking: false,
+      prDef: false,
+      prTmr: null,
     };
     viewerStates.set(viewer, st);
   }
@@ -1375,7 +1380,8 @@ function runDaylightPmremBake(viewer: any, st: LightingViewerState, T: Record<st
       applyDaylightRigIntensities(viewer, st, st.lastState, c);
     }
     invalidateMeter(st);
-    const appliedProbe = st.probeIdx >= 0 ? stepReflectionProbes(viewer, st, T, true) : false;
+    const appliedProbe =
+      st.probeIdx >= 0 && !isCamMoving(viewer) && stepReflectionProbes(viewer, st, T, true);
     if (prevEnv && viewer.scene.environment === prevEnv.texture) {
       viewer.scene.environment = nextEnv.texture;
       viewer.environmentTexture = nextEnv.texture;
@@ -1397,7 +1403,22 @@ function runDaylightPmremBake(viewer: any, st: LightingViewerState, T: Record<st
 const MAX_CACHED_PROBE_TARGETS = 12;
 
 // tslint:disable-next-line:no-any
+const isCamMoving = (v: any): boolean => !v?.inCapture && Boolean(v?.getLightingBridge?.()?.cm?.());
+// tslint:disable-next-line:no-any
+const isMeterPaused = (v: any, st: LightingViewerState, m = isCamMoving(v)): boolean =>
+  Boolean(v?.getAdaptiveQualityState?.()?.pauseExposureMeter) || (st.hasMetered && m);
+
+function clrPrTmr(st: LightingViewerState): void {
+  if (st.prTmr !== null) {
+    clearTimeout(st.prTmr);
+    st.prTmr = null;
+  }
+}
+
+// tslint:disable-next-line:no-any
 function clearProbeCache(viewer: any, st: LightingViewerState, restore = true): void {
+  clrPrTmr(st);
+  st.prDef = false;
   const active = st.probeIdx >= 0 ? st.probeCache.get(st.probeIdx) : undefined;
   let restored = false;
   if (restore && active && viewer?.scene && viewer.scene.environment === active.tgt?.texture) {
@@ -1457,6 +1478,8 @@ function stepReflectionProbes(viewer: any, st: LightingViewerState, T?: Record<s
     const wasActive = st.probeIdx >= 0;
     st.probeIdx = -1;
     st.probeDirty = false;
+    clrPrTmr(st);
+    st.prDef = false;
     if (wasActive) {
       viewer.scene.environment = globalEnv;
       viewer.environmentTexture = globalEnv;
@@ -1550,6 +1573,8 @@ function stepReflectionProbes(viewer: any, st: LightingViewerState, T?: Record<s
   }
   st.probeIdx = nextIdx;
   st.probeDirty = false;
+  clrPrTmr(st);
+  st.prDef = false;
   viewer.scene.environment = cached.tgt.texture;
   viewer.environmentTexture = cached.tgt.texture;
   c.applyEnv(dielec, c.es());
@@ -1993,23 +2018,41 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
   needsAdaptiveExposureFrame(viewer) {
     const st = viewerStates.get(viewer);
     if (!st || !st.ae.enabled) return false;
-    const pauseMeter = Boolean(viewer?.getAdaptiveQualityState?.()?.pauseExposureMeter);
     return (
       !st.ae.settled ||
       hasPendingPbo(st) ||
-      (!pauseMeter && (!st.hasMetered || computeMeterSignature(viewer, st) !== st.lastMeterSig))
+      (!isMeterPaused(viewer, st) && (!st.hasMetered || computeMeterSignature(viewer, st) !== st.lastMeterSig))
     );
   },
 
   stepAdaptiveExposure(viewer, dt, T) {
     const st = viewerStates.get(viewer);
     if (!st) return;
+    const moving = isCamMoving(viewer);
     if (st.probes.length) {
-      stepReflectionProbes(viewer, st, T, true);
+      if (viewer?.inCapture || (!moving && !st.prDef)) {
+        stepReflectionProbes(viewer, st, T, true);
+      } else if (moving) {
+        st.prDef = true;
+        clrPrTmr(st);
+      } else {
+        const cp = viewer.camera?.position;
+        const envOk = st.probeIdx < 0 || viewer.scene?.environment === st.probeCache.get(st.probeIdx)?.tgt?.texture;
+        if (envOk && !st.probeDirty && (cp ? resolveActiveReflectionProbe(st.probes, [cp.x, cp.y, cp.z]) : -1) === st.probeIdx) {
+          st.prDef = false;
+          clrPrTmr(st);
+        } else if (st.prTmr === null) {
+          st.prTmr = setTimeout(() => {
+            st.prTmr = null;
+            st.prDef = false;
+            if (!viewer.getLightingBridge?.()?.d?.()) viewer.requestRender?.();
+          }, PROBE_SETTLE_MS);
+        }
+      }
     }
     if (!st.ae.enabled) return;
     const nowMs = nowTimestampMs();
-    const pauseMeter = Boolean(viewer?.getAdaptiveQualityState?.()?.pauseExposureMeter);
+    const pauseMeter = isMeterPaused(viewer, st, moving);
     const sig = computeMeterSignature(viewer, st);
     const pendingPbo = hasPendingPbo(st);
     const needsSample =
@@ -2670,6 +2713,8 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
       runDaylightPmremBake(viewer, st, three);
     }
     if (three && st.probes.length) {
+      clrPrTmr(st);
+      st.prDef = false;
       stepReflectionProbes(viewer, st, three, false);
     }
   },

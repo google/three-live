@@ -261,6 +261,59 @@ async function run(): Promise<void> {
       `dusk mood applies exposure=1.15 (got ${(view as any).renderer.toneMappingExposure})`,
     );
 
+    // Swapping between two PMREM envMaps with the same mapping/type must not bump
+    // material.version (needsUpdate = true), while changing mapping/type or detaching does.
+    {
+      const pmremA = new THREE.Texture();
+      pmremA.mapping = 306 as THREE.Mapping; // CubeUVReflectionMapping
+      const pmremB = new THREE.Texture();
+      pmremB.mapping = 306 as THREE.Mapping; // CubeUVReflectionMapping
+      const equirect = new THREE.Texture();
+      equirect.mapping = 303 as THREE.Mapping; // EquirectangularReflectionMapping
+      const prevSceneEnv = (view as any).scene.environment;
+      const applyEnv = (tex: THREE.Texture | null, detach = false) => {
+        (view as any).scene.environment = tex;
+        (view as any).getLightingBridge().applyEnv(null, 1.0, detach, 0.25);
+      };
+      applyEnv(pmremA);
+      const vAfterA = loadedGlass.version;
+      assert(loadedGlass.envMap === pmremA, 'glass envMap bound to pmremA');
+      applyEnv(pmremB);
+      assert(
+        loadedGlass.envMap === pmremB && loadedGlass.version === vAfterA,
+        `same-mapping PMREM swap avoids needsUpdate (v ${vAfterA} -> ${loadedGlass.version})`,
+      );
+      applyEnv(equirect);
+      assert(
+        loadedGlass.envMap === equirect && loadedGlass.version === vAfterA + 1,
+        `mapping change triggers needsUpdate (v ${vAfterA} -> ${loadedGlass.version})`,
+      );
+      const vAfterEq = loadedGlass.version;
+      const cubeEq = new THREE.CubeTexture();
+      cubeEq.mapping = 303 as THREE.Mapping;
+      applyEnv(cubeEq);
+      assert(
+        loadedGlass.envMap === cubeEq && loadedGlass.version === vAfterEq + 1,
+        `isCubeTexture flip triggers needsUpdate (v ${vAfterEq} -> ${loadedGlass.version})`,
+      );
+      const vAfterCube = loadedGlass.version;
+      applyEnv(null, true);
+      assert(
+        loadedGlass.envMap === null && loadedGlass.version === vAfterCube + 1,
+        `detach triggers needsUpdate (v ${vAfterCube} -> ${loadedGlass.version})`,
+      );
+      const vAfterDetach = loadedGlass.version;
+      applyEnv(prevSceneEnv);
+      assert(
+        loadedGlass.envMap === prevSceneEnv && loadedGlass.version === vAfterDetach + 1,
+        `null -> texture attach triggers needsUpdate (v ${vAfterDetach} -> ${loadedGlass.version})`,
+      );
+      pmremA.dispose();
+      pmremB.dispose();
+      equirect.dispose();
+      cubeEq.dispose();
+    }
+
     // Turning mood off restores original decay, intensity, and exposure cleanly
     view.setMood('off');
     assert(

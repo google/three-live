@@ -3442,32 +3442,24 @@ export class ThreeJsView implements WebSceneRenderer {
     return moved;
   }
 
-  private isCurrentlyInteracting(cameraMoved = false): boolean {
-    if (
-      this.dragging ||
-      this.targetGoal ||
-      cameraMoved ||
-      (this.autoRotatedThisFrame && this.autoRotate)
-    ) {
-      return true;
-    }
-    if (
+  private isCameraMoving(includePlugins = true): boolean {
+    return (
+      Boolean(this.dragging || this.targetGoal) ||
       Math.abs(this.targetTheta - this.currTheta) > 1e-4 ||
       Math.abs(this.targetPhi - this.currPhi) > 1e-4 ||
-      Math.abs(this.targetDistance - this.currDistance) > 1e-4
-    ) {
-      return true;
-    }
-    if (
+      Math.abs(this.targetDistance - this.currDistance) > 1e-4 ||
+      (includePlugins && getRegisteredPlugins().some((p) => Boolean(p.isInteracting?.(this))))
+    );
+  }
+
+  private isCurrentlyInteracting(cameraMoved = false): boolean {
+    return (
+      this.isCameraMoving() ||
+      cameraMoved ||
+      Boolean(this.autoRotatedThisFrame && this.autoRotate) ||
       (this.hasAnyMixer() && (this.playingAnimation || this.hasRunningClampedAnim())) ||
-      (this.pointerAnimPlayer && this.playingAnimation)
-    ) {
-      return true;
-    }
-    for (const p of getRegisteredPlugins()) {
-      if (p.isInteracting?.(this)) return true;
-    }
-    return false;
+      Boolean(this.pointerAnimPlayer && this.playingAnimation)
+    );
   }
 
   /**
@@ -4620,14 +4612,7 @@ export class ThreeJsView implements WebSceneRenderer {
    */
   public shouldContinueLoop(nowMs?: number): boolean {
     if (this.destroyed || this.paused || this.cancelPendingCompile) return false;
-    if (this.renderDirty || this.dragging || this.xrSessionActive || this.targetGoal) {
-      return true;
-    }
-    if (
-      Math.abs(this.targetTheta - this.currTheta) > 1e-4 ||
-      Math.abs(this.targetPhi - this.currPhi) > 1e-4 ||
-      Math.abs(this.targetDistance - this.currDistance) > 1e-4
-    ) {
+    if (this.renderDirty || this.xrSessionActive || this.isCameraMoving(false)) {
       return true;
     }
     if (this.hasAnyMixer() && (this.playingAnimation || this.hasRunningClampedAnim())) return true;
@@ -8320,6 +8305,7 @@ export class ThreeJsView implements WebSceneRenderer {
         this.applyShadowMapSize(light, size);
       },
       invMirrors: () => { this.planarMirrors?.invalidate(); },
+      cm: () => this.isCameraMoving(),
       si: () => this.shInvs,
       reapply: () => {
         this.applyDaylight();
@@ -8855,9 +8841,22 @@ export class ThreeJsView implements WebSceneRenderer {
           )
         : null;
       if (target !== null && envTex) {
-        if (std.envMap !== envTex) {
+        const prevEnv = std.envMap;
+        if (prevEnv !== envTex) {
           std.envMap = envTex;
-          std.needsUpdate = true;
+          // Both WebGLRenderer (envMap identity check) and WebGPURenderer
+          // (EnvironmentNode.updateBefore + NodeMaterialObserver) observe
+          // texture-only swaps without forcing material.version / custom
+          // program-cache-key invalidation when presence, cube-vs-2D type, and
+          // mapping stay unchanged.
+          if (
+            !prevEnv ||
+            !(prevEnv as {isCubeTexture?: boolean}).isCubeTexture !==
+              !(envTex as {isCubeTexture?: boolean}).isCubeTexture ||
+            prevEnv.mapping !== envTex.mapping
+          ) {
+            std.needsUpdate = true;
+          }
         }
         ud.__tlOwnedEnvMap = true;
         std.envMapIntensity = target;
@@ -9730,6 +9729,7 @@ export class ThreeJsView implements WebSceneRenderer {
       } else if (preCaptureTier > 0) {
         this.planarMirrors?.invalidate?.();
       }
+      this.flushDaylightIbl?.();
       this.render();
       this.captureHold = true;
       return restore;
