@@ -4846,6 +4846,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.disposeEnvCaches();
     if (this.scene) {
       this.scene.environment = null;
+      this.syncSceneEnvNode();
       if (this.scene.background === this.skyboxTexture) this.scene.background = null;
     }
     this.environmentTexture = null;
@@ -8737,6 +8738,7 @@ export class ThreeJsView implements WebSceneRenderer {
     if (!this.customEnvTarget && !this.hasCustomEnv) {
       this.scene.environment = this.getActiveDefaultEnvTexture();
       this.environmentTexture = this.scene.environment;
+      this.syncSceneEnvNode();
     }
     // ThreeLiveConvert serializes Three.js's default `scene.environmentIntensity = 1`
     // even when untouched. Treat only non-default values as explicit overrides.
@@ -8804,6 +8806,20 @@ export class ThreeJsView implements WebSceneRenderer {
    * `scene.environmentIntensity`. Pass `detachAll = true` (or clear
    * `scene.environment`) to detach all owned bindings cleanly.
    */
+  private syncSceneEnvNode(): void {
+    if (
+      HAS_WEBGPU &&
+      this.scene &&
+      (this.isWebGPURenderer ||
+        (this.renderer as {isWebGPURenderer?: boolean} | null)?.isWebGPURenderer)
+    ) {
+      getSharedRegistry().webgpuNodeShaderProvider?.syncSceneEnvironmentNode?.(
+        this.scene,
+        this.scene.environment ?? null,
+      );
+    }
+  }
+
   private applyDefaultEnvBalance(
     dielecEnv: number | null,
     daylightScale: number | null = null,
@@ -8811,6 +8827,7 @@ export class ThreeJsView implements WebSceneRenderer {
     glassEnvAttenuation: number = this.dlGlassAtten,
   ): void {
     this.envDielec = detachAll ? null : dielecEnv;
+    this.syncSceneEnvNode();
     const envTex = detachAll ? null : (this.scene.environment ?? null);
     const seen = new Set<THREE.Material>();
     const visit = (mat: THREE.Material | null | undefined) => {
@@ -9310,6 +9327,7 @@ export class ThreeJsView implements WebSceneRenderer {
       const dlOn = this.isDaylightOn();
       if (!this.customEnvTarget && !this.hasCustomEnv && !dlOn) {
         this.scene.environment = this.getActiveDefaultEnvTexture();
+        this.syncSceneEnvNode();
         if (this.meshObjects.length > 0 || vPr5(this).em.length > 0) {
           this.applyDaylight();
         }
@@ -9335,6 +9353,7 @@ export class ThreeJsView implements WebSceneRenderer {
       if (!this.customEnvTarget && !this.hasCustomEnv && !this.isDaylightOn()) {
         this.scene.environment = null;
         this.environmentTexture = null;
+        this.syncSceneEnvNode();
       }
       this.pmremGenerator = null;
       try {
@@ -9379,13 +9398,21 @@ export class ThreeJsView implements WebSceneRenderer {
   private disposeEnvCaches(): void {
     const curEnv = this.customEnvTarget;
     this.customEnvTarget = null;
+    if (curEnv && this.scene?.environment === curEnv.texture) {
+      this.scene.environment = null;
+      this.environmentTexture = null;
+      this.syncSceneEnvNode();
+    }
     if (curEnv && !this.envPmremCache?.hasValue(curEnv)) curEnv.dispose();
     this.envPmremCache?.clear();
     this.disposeGroundedSkybox();
     const curSky = this.customSkyboxTexture;
     this.customSkyboxTexture = null;
     this.customSkyboxKey = null;
-    if (this.scene?.environment === curSky) this.scene.environment = null;
+    if (this.scene?.environment === curSky) {
+      this.scene.environment = null;
+      this.syncSceneEnvNode();
+    }
     if (curSky && !this.skyboxTexCache?.hasValue(curSky)) curSky.dispose();
     this.skyboxTexCache?.clear();
   }
@@ -9403,6 +9430,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.customEnvTarget = rt;
     this.scene.environment = rt.texture;
     this.environmentTexture = rt.texture;
+    this.syncSceneEnvNode();
     this.applyDaylight();
     this.disposeUncachedEnvTarget(prev);
   }
@@ -9434,6 +9462,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.customEnvTarget = null;
     this.scene.environment = tex;
     this.environmentTexture = tex;
+    this.syncSceneEnvNode();
     this.applyDaylight();
     this.disposeUncachedEnvTarget(prevCustom);
   }
@@ -9448,6 +9477,7 @@ export class ThreeJsView implements WebSceneRenderer {
         : null;
     this.scene.environment = dlEnvTex ?? this.getActiveDefaultEnvTexture();
     this.environmentTexture = this.scene.environment;
+    this.syncSceneEnvNode();
     this.applyDaylight();
     this.disposeUncachedEnvTarget(prevCustom);
   }

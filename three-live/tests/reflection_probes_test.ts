@@ -350,5 +350,91 @@ assert(envApplied > 0 && lastDielec === 0.56, `applyEnv notified and preserved e
   }
 }
 
+// Probe bake passes a camera-like object (not raw Vector3) to localLightPool.update and restores
+// viewer.camera; clearProbeCache restores env via applyEnv before disposing cached probe targets.
+{
+  const order: string[] = [];
+  const poolCalls: Array<{hasPos: boolean; x?: number; commit?: boolean}> = [];
+  const globalTex = {id: 'g_order', mapping: 306};
+  const cam = {position: {x: 1, y: 1.5, z: 1}, isMainCam: true};
+  const ordViewer = {
+    gltf: {
+      scene: 0,
+      scenes: [{extras: {xr: {reflectionProbes: [{id: 'p0', position: [1, 1.5, 1], radius: 4}]}}}],
+    },
+    camera: cam,
+    scene: {environment: globalTex, background: null, traverse() {}},
+    environmentTexture: globalTex,
+    renderer: {},
+    localLightPool: {
+      update(c: {position?: {x: number}; getWorldPosition?: unknown}, commit?: boolean) {
+        if (!c?.position && !c?.getWorldPosition) throw new TypeError('expected camera-like object with position');
+        poolCalls.push({hasPos: Boolean(c.position), x: c.position?.x, commit});
+      },
+    },
+    requestRender() {},
+    getActiveDefaultEnvTexture: () => globalTex,
+    getLightingBridge: () => ({
+      d: () => false,
+      ce: () => false,
+      he: () => false,
+      ed: () => null,
+      es: () => 1,
+      applyEnv: () => { order.push('applyEnv'); },
+      invMirrors: () => {},
+      pg: () => ({
+        fromScene: () => ({
+          texture: {id: 'p0_tex', mapping: 306},
+          dispose: () => { order.push('dispose'); },
+        }),
+      }),
+      sl: () => [],
+      sf: () => [],
+      td: () => null,
+      tr: () => null,
+      sa: () => 145,
+      dl: () => 'auto',
+      sc: () => ({}),
+      am: () => null,
+      em: () => 1,
+      ac: () => null,
+      mo: () => [],
+      no: () => [],
+      cs: () => false,
+      gr: () => null,
+      oe: () => new Map(),
+      setTd() {},
+      setTr() {},
+      setSa() {},
+      setDl() {},
+      setAm() {},
+      setExp() {},
+      setMoodExp() {},
+      setStudioVis() {},
+      setDlEnv() {},
+      applyExp() {},
+      applySms() {},
+      cm: () => null,
+      si: () => 0,
+      reapply() {},
+    }),
+  };
+  const ordT = {
+    Vector3: class { constructor(public x: number, public y: number, public z: number) {} },
+  };
+  host.onLoadModel(ordViewer, {traverse() {}}, ordT);
+  host.stepAdaptiveExposure(ordViewer, 0.016, ordT);
+  assert(
+    poolCalls.length === 2 && poolCalls[0].hasPos && poolCalls[0].x === 1 && poolCalls[0].commit === false && poolCalls[1].commit === false,
+    `probe bake passes camera-like probe pos & restores main camera with commitHysteresis=false (got ${JSON.stringify(poolCalls)})`,
+  );
+  assert((ordViewer.scene.environment as {id: string}).id === 'p0_tex', 'probe texture applied after localLightPool.update');
+  order.length = 0;
+  host.onClearScene(ordViewer);
+  const applyIdx = order.indexOf('applyEnv');
+  const dispIdx = order.indexOf('dispose');
+  assert(applyIdx >= 0 && dispIdx > applyIdx, `clearProbeCache calls applyEnv before disposing probe target (order=${JSON.stringify(order)})`);
+}
+
 console.log(`Reflection Probe tests: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

@@ -154,6 +154,133 @@ async function run(): Promise<void> {
     assert(elecOnlyMat.lightMap?.channel === 0, 'electric-only without TEXCOORD_1 defaults to channel 0');
     assertClose(elecOnlyMat.lightMapIntensity, 1.0, 1e-6, 'electric-only default intensity is 1.0');
     assert(getLightMapMoodRecord(badMat) === undefined, 'out-of-range electric index ignored');
+    // Shared normalized lightmap Texture clones across materials & mood entries
+    // (prevents WebGPURenderer from allocating one GPUTexture per material clone).
+    const rawShared = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
+    rawShared.channel = 0;
+    rawShared.colorSpace = THREE.NoColorSpace;
+    let cloneCalls = 0;
+    const origClone = rawShared.clone.bind(rawShared);
+    rawShared.clone = () => {
+      cloneCalls++;
+      return origClone();
+    };
+    const mA = new THREE.MeshStandardMaterial({name: 'SharedA'});
+    const mB = new THREE.MeshStandardMaterial({name: 'SharedB'});
+    const mCh0 = new THREE.MeshStandardMaterial({name: 'SharedCh0'});
+    const sAssoc = new Map<unknown, {materials: number}>([
+      [mA, {materials: 0}],
+      [mB, {materials: 1}],
+      [mCh0, {materials: 2}],
+    ]);
+    const sParser = {
+      json: {
+        textures: [{source: 0}],
+        materials: [
+          {
+            extensions: {MOZ_lightmap: {index: 0, texCoord: 1}},
+            extras: {xr: {lightMapMoods: {dusk: {index: 0, texCoord: 1}, night: {index: 0, texCoord: 1}}}},
+          },
+          {
+            extensions: {MOZ_lightmap: {index: 0, texCoord: 1}},
+            extras: {xr: {lightMapElectric: {index: 0, texCoord: 1}}},
+          },
+          {
+            extensions: {MOZ_lightmap: {index: 0, texCoord: 0}},
+          },
+        ],
+        meshes: [
+          {primitives: [{attributes: {POSITION: 0, TEXCOORD_1: 1}, material: 0}]},
+          {primitives: [{attributes: {POSITION: 0, TEXCOORD_1: 1}, material: 1}]},
+          {primitives: [{attributes: {POSITION: 0}, material: 2}]},
+        ],
+      },
+      associations: sAssoc,
+      getDependency: () => Promise.resolve(rawShared),
+    };
+    const sPlugin = createMozLightmapGltfPlugin(THREE)(sParser);
+    const smpA: Record<string, unknown> = {};
+    const smpB: Record<string, unknown> = {};
+    const smp0: Record<string, unknown> = {};
+    await Promise.all([
+      sPlugin.extendMaterialParams(0, smpA),
+      sPlugin.extendMaterialParams(1, smpB),
+      sPlugin.extendMaterialParams(2, smp0),
+    ]);
+    mA.lightMap = smpA.lightMap as THREE.Texture;
+    mB.lightMap = smpB.lightMap as THREE.Texture;
+    mCh0.lightMap = smp0.lightMap as THREE.Texture;
+    await sPlugin.afterRoot({
+      scene: {traverse: (fn: (o: {material: THREE.Material}) => void) => { fn({material: mA}); fn({material: mB}); fn({material: mCh0}); }},
+    });
+    const sRecA = getLightMapMoodRecord(mA)!;
+    const sRecB = getLightMapMoodRecord(mB)!;
+    const sRec0 = getLightMapMoodRecord(mCh0)!;
+    assert(cloneCalls === 2, `raw lightmap cloned once per (index, texCoord), got ${cloneCalls}`);
+    assert(sRecA.base.map !== rawShared && sRecA.base.map === sRecB.base.map, 'materials share normalized channel-1 clone');
+    assert(sRecA.moods.dusk.map === sRecA.base.map && sRecA.moods.night.map === sRecA.base.map, 'mood entries share normalized clone');
+    assert(sRecB.electric?.map === sRecA.base.map, 'electric entry shares normalized clone');
+    assert(sRec0.base.map !== sRecA.base.map && sRec0.base.map?.channel === 0, 'distinct texCoord gets distinct clone');
+    assert(rawShared.channel === 0 && rawShared.colorSpace === THREE.NoColorSpace, 'raw texture untouched');
+
+    // KHR_texture_transform cache canonicalization: identity & {texCoord} coalesce, null/NaN skip cache, rejected promise evicted.
+    let xtCalls = 0;
+    let failFirst = true;
+    const rawXt = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1, THREE.RGBAFormat);
+    rawXt.channel = 0;
+    rawXt.colorSpace = THREE.NoColorSpace;
+    const xtParser = {
+      json: {
+        textures: [{source: 0}],
+        materials: [
+          {extensions: {MOZ_lightmap: {index: 0, texCoord: 1}}},
+          {extensions: {MOZ_lightmap: {index: 0, texCoord: 1}}},
+          {extensions: {MOZ_lightmap: {index: 0, texCoord: 1, extensions: {KHR_texture_transform: {offset: [0, -0], rotation: 0, scale: [1, 1], texCoord: 1}}}}},
+          {extensions: {MOZ_lightmap: {index: 0, texCoord: 1, extensions: {KHR_texture_transform: {offset: [0.5, 0]}}}}},
+          {extensions: {MOZ_lightmap: {index: 0, texCoord: 1, extensions: {KHR_texture_transform: {offset: [0.5, 0], texCoord: 1}}}}},
+          {extensions: {MOZ_lightmap: {index: 0, texCoord: 1, extensions: {KHR_texture_transform: {rotation: Number.NaN}}}}},
+          {extensions: {MOZ_lightmap: {index: 0, texCoord: 1, extensions: {KHR_texture_transform: {offset: null}}}}},
+        ],
+        meshes: Array.from({length: 7}, (_, i) => ({primitives: [{attributes: {POSITION: 0, TEXCOORD_1: 1}, material: i}]})),
+      },
+      extensions: {
+        KHR_texture_transform: {
+          extendTexture: (t: THREE.Texture) => {
+            xtCalls++;
+            return t.clone();
+          },
+        },
+      },
+      associations: new Map(),
+      getDependency: () => {
+        if (failFirst) {
+          failFirst = false;
+          return Promise.reject(new Error('transient'));
+        }
+        return Promise.resolve(rawXt);
+      },
+    };
+    const xtPlugin = createMozLightmapGltfPlugin(THREE)(xtParser);
+    const p0: Record<string, unknown> = {};
+    await xtPlugin.extendMaterialParams(0, p0);
+    assert(p0.lightMap === undefined, 'transient rejected texture load yields no lightMap');
+    const p0Retry: Record<string, unknown> = {};
+    const pId: Record<string, unknown> = {};
+    const pOffA: Record<string, unknown> = {};
+    const pOffB: Record<string, unknown> = {};
+    const pNan: Record<string, unknown> = {};
+    const pNull: Record<string, unknown> = {};
+    await xtPlugin.extendMaterialParams(1, p0Retry);
+    await xtPlugin.extendMaterialParams(2, pId);
+    await xtPlugin.extendMaterialParams(3, pOffA);
+    await xtPlugin.extendMaterialParams(4, pOffB);
+    await xtPlugin.extendMaterialParams(5, pNan);
+    await xtPlugin.extendMaterialParams(6, pNull);
+    assert(Boolean(p0Retry.lightMap), 'rejected load promise is evicted so retry succeeds');
+    assert(p0Retry.lightMap === pId.lightMap, 'identity KHR_texture_transform coalesces with plain lightmap key');
+    assert(pOffA.lightMap === pOffB.lightMap && pOffA.lightMap !== p0Retry.lightMap, 'identical offset transforms share cache entry regardless of redundant texCoord');
+    assert(pNan.lightMap !== pNull.lightMap && pNan.lightMap !== p0Retry.lightMap && pNull.lightMap !== p0Retry.lightMap, 'NaN/null transform fields bypass cache without colliding');
+    assert(xtCalls === 3, `extendTexture invoked once for shared offset + twice for uncached NaN/null (got ${xtCalls})`);
   }
 
   // 2. WebGL2 onBeforeCompile injection (PBR shared UV, separate UV, transform, MeshBasicMaterial, chaining)
@@ -335,12 +462,22 @@ async function run(): Promise<void> {
     setElectricLightMapIntensity(uMat, {map: pElec, intensity: 0.5, texCoord: 1}, 0.5);
     assert(uMat.version > vBefore, 'UV-mode flip on same texCoord triggers needsUpdate');
 
-    // Clearing electric binding in dual mode clears tslTex and bumps mat.version.
-    const stU = getElectricLightMapState(uMat)!;
-    stU.tslTex = {fake: true};
+    // Swapping binding.map with a different filter/type/channel/mapping bumps mat.version on same texCoord.
+    const pElecNear = makeTex('pElecNear', 1);
+    pElecNear.minFilter = THREE.NearestFilter;
+    const vBeforeFilter = uMat.version;
+    setElectricLightMapIntensity(uMat, {map: pElecNear, intensity: 0.5, texCoord: 1}, 0.5);
+    assert(uMat.version > vBeforeFilter, 'sampler filter change on same texCoord triggers needsUpdate');
+    setElectricLightMapIntensity(uMat, {map: pElec, intensity: 0.5, texCoord: 1}, 0.5);
+
+    // Clearing electric binding in dual mode clears tlElecLm and bumps mat.version.
+    assert((uMat as unknown as {tlElecLm?: unknown}).tlElecLm === pElec, 'dual electric sets tlElecLm for WebGPU sampler cache key');
     const vBeforeClear = uMat.version;
     setElectricLightMapIntensity(uMat, null, 0);
-    assert(stU.tslTex === undefined && uMat.version > vBeforeClear, 'clearing dual electric clears tslTex and triggers needsUpdate');
+    assert(
+      !('tlElecLm' in uMat) && uMat.version > vBeforeClear,
+      'clearing dual electric deletes tlElecLm and triggers needsUpdate',
+    );
 
     // Unbounded / NaN texCoord clamped safely (no invalid GLSL identifier).
     assert(resolveLightmapTexCoord({texCoord: 1e21}, true) === 1, 'non-safe integer texCoord rejected');

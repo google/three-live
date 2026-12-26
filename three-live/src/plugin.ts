@@ -1268,6 +1268,7 @@ export interface WebGPUNodeShaderProvider {
       encSrgb: boolean,
     ) => HTMLCanvasElement | null,
   ): Promise<HTMLCanvasElement | null> | null;
+  syncSceneEnvironmentNode?(scene: unknown, envTex: unknown): void;
 }
 
 /** Hydrated native `three/tsl` `MeshStandardNodeMaterial` with live uniforms. */

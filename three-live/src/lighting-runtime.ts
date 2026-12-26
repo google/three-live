@@ -1420,12 +1420,12 @@ function clearProbeCache(viewer: any, st: LightingViewerState, restore = true): 
   clrPrTmr(st);
   st.prDef = false;
   const active = st.probeIdx >= 0 ? st.probeCache.get(st.probeIdx) : undefined;
-  let restored = false;
   if (restore && active && viewer?.scene && viewer.scene.environment === active.tgt?.texture) {
     const fb = st.envTgt?.texture ?? st.probeGlobalEnv ?? viewer.getActiveDefaultEnvTexture?.() ?? null;
     viewer.scene.environment = fb;
     viewer.environmentTexture = fb;
-    restored = true;
+    const c = viewer.getLightingBridge?.();
+    if (c && !c.d()) c.applyEnv(c.ed?.() ?? null, c.es());
   }
   for (const entry of st.probeCache.values()) {
     try {
@@ -1436,10 +1436,6 @@ function clearProbeCache(viewer: any, st: LightingViewerState, restore = true): 
   }
   st.probeCache.clear();
   st.probeIdx = -1;
-  if (restored) {
-    const c = viewer.getLightingBridge?.();
-    if (c && !c.d()) c.applyEnv(c.ed?.() ?? null, c.es());
-  }
 }
 
 // tslint:disable-next-line:no-any
@@ -1521,7 +1517,7 @@ function stepReflectionProbes(viewer: any, st: LightingViewerState, T?: Record<s
         dome.position.set(pos.x, pos.y, pos.z);
         dome.updateMatrixWorld?.(true);
       }
-      viewer.localLightPool?.update?.(pos);
+      viewer.localLightPool?.update?.({position: pos, matrixWorldAutoUpdate: false}, false);
       restoreShadows = renderer ? suspendShadowUpdates(viewer.scene, renderer, false) : null;
       const nextTgt = pg.fromScene(viewer.scene, 0.04, 0.08, 100, {
         size: probe.resolution,
@@ -1552,6 +1548,9 @@ function stepReflectionProbes(viewer: any, st: LightingViewerState, T?: Record<s
       if (dome?.position && typeof prevDomeX === 'number') {
         dome.position.set(prevDomeX, prevDomeY, prevDomeZ);
         dome.updateMatrixWorld?.(true);
+      }
+      if (viewer.camera) {
+        try { viewer.localLightPool?.update?.(viewer.camera, false); } catch {}
       }
       viewer.scene.background = prevBg;
       if (renderer) {

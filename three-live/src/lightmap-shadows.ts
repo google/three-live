@@ -120,12 +120,6 @@ export interface ElectricLightMapState {
   readonly uInt: {value: number};
   // tslint:disable-next-line:no-any
   readonly uMat: {value: any};
-  /** Lazily populated WebGPU TSL node references (mutated in place). */
-  // tslint:disable-next-line:no-any
-  tslTex?: any;
-  tslTexTc?: number;
-  // tslint:disable-next-line:no-any
-  tslInt?: any;
   lastSep?: boolean;
   patched: boolean;
 }
@@ -319,9 +313,7 @@ export function setElectricLightMapIntensity(
   if (!binding?.map) {
     state.uMap.value = null;
     state.uInt.value = 0;
-    if (state.tslInt) state.tslInt.value = 0;
-    state.tslTex = undefined;
-    state.tslTexTc = undefined;
+    if ('tlElecLm' in mat) delete mat.tlElecLm;
     state.lastSep = undefined;
     if (state.direct && mat.lightMap === prevMap) {
       mat.lightMap = null;
@@ -340,7 +332,7 @@ export function setElectricLightMapIntensity(
     state.direct = true;
     state.uMap.value = binding.map;
     state.uInt.value = 0;
-    if (state.tslInt) state.tslInt.value = 0;
+    if ('tlElecLm' in mat) delete mat.tlElecLm;
     mat.lightMap = binding.map;
     mat.lightMapIntensity = safeInt;
     if (mapChg || !prevDirect) mat.needsUpdate = true;
@@ -349,14 +341,35 @@ export function setElectricLightMapIntensity(
   state.direct = false;
   state.uMap.value = binding.map;
   state.uInt.value = safeInt;
-  if (state.tslTex && state.tslTex.value !== binding.map) state.tslTex.value = binding.map;
-  if (state.tslInt) state.tslInt.value = safeInt;
+  // Expose the active electric lightmap on the material so WebGPU's
+  // RenderObject.getMaterialCacheKey() separates distinct sampler/filter states
+  // while still sharing NodeBuilderStates across identical-sampler materials.
+  mat.tlElecLm = binding.map;
   const prevSep = state.lastSep;
   const nextSep = needsSeparateElectricUv(mat, binding);
   state.lastSep = nextSep;
   const wasPatched = state.patched;
   ensureElectricShaderPatch(mat, state);
-  if (wasPatched && (prevDirect || clampElectricTc(prevTc) !== clampElectricTc(binding.texCoord) || (prevSep !== undefined && prevSep !== nextSep))) {
+  const texLayoutChanged = Boolean(
+    prevMap &&
+      prevMap !== binding.map &&
+      (prevMap.minFilter !== binding.map.minFilter ||
+        prevMap.magFilter !== binding.map.magFilter ||
+        prevMap.wrapS !== binding.map.wrapS ||
+        prevMap.wrapT !== binding.map.wrapT ||
+        prevMap.wrapR !== binding.map.wrapR ||
+        prevMap.type !== binding.map.type ||
+        Boolean(prevMap.normalized) !== Boolean(binding.map.normalized) ||
+        prevMap.channel !== binding.map.channel ||
+        prevMap.mapping !== binding.map.mapping),
+  );
+  if (
+    wasPatched &&
+    (prevDirect ||
+      clampElectricTc(prevTc) !== clampElectricTc(binding.texCoord) ||
+      (prevSep !== undefined && prevSep !== nextSep) ||
+      texLayoutChanged)
+  ) {
     mat.needsUpdate = true;
   }
 }
@@ -552,14 +565,48 @@ export function createMozLightmapGltfPlugin(THREE: {SRGBColorSpace?: string}) {
   return (parser: any) => {
     const promises = new Map<number, Promise<LightMapMoodRecord | null>>();
     const resolved = new Map<number, LightMapMoodRecord | null>();
+    // Share normalized `(index, texCoord, transform)` lightmap Texture clones across
+    // materials and mood entries. Three.js r187 WebGPURenderer allocates one GPUTexture
+    // (+ mipmaps) per distinct Texture instance rather than per Texture.source, so
+    // cloning per material duplicates large 2K atlases into gigabytes of VRAM.
+    // tslint:disable-next-line:no-any
+    const texCache = new Map<string, Promise<any>>();
     const texCount = Array.isArray(parser?.json?.textures) ? parser.json.textures.length : 0;
     const isValidTexIdx = (v: unknown): v is number =>
       typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < texCount;
+
+    const isFin = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+    const isVec2 = (v: unknown): v is [number, number] =>
+      Array.isArray(v) && v.length === 2 && isFin(v[0]) && isFin(v[1]);
 
     // tslint:disable-next-line:no-any
     const loadTex = (def: any, tc: number): Promise<any> => {
       if (!isValidTexIdx(def?.index)) return Promise.resolve(null);
       const xform = def.extensions?.KHR_texture_transform;
+      let cacheKey: string | null = xform === undefined ? `${def.index}:${tc}` : null;
+      if (xform && typeof xform === 'object' && !Array.isArray(xform)) {
+        const ks = Object.keys(xform);
+        if (ks.every((k) => k === 'offset' || k === 'rotation' || k === 'scale' || k === 'texCoord')) {
+          const {offset, rotation, scale} = xform;
+          if (
+            (offset === undefined || isVec2(offset)) &&
+            (rotation === undefined || isFin(rotation)) &&
+            (scale === undefined || isVec2(scale))
+          ) {
+            const ox = offset ? offset[0] || 0 : 0;
+            const oy = offset ? offset[1] || 0 : 0;
+            const rot = rotation ? rotation || 0 : 0;
+            const sx = scale ? scale[0] || 0 : 1;
+            const sy = scale ? scale[1] || 0 : 1;
+            cacheKey =
+              ox === 0 && oy === 0 && rot === 0 && sx === 1 && sy === 1
+                ? `${def.index}:${tc}`
+                : `${def.index}:${tc}:${ox},${oy},${rot},${sx},${sy}`;
+          }
+        }
+      }
+      const hit = cacheKey !== null ? texCache.get(cacheKey) : undefined;
+      if (hit) return hit;
       const fetchRaw =
         typeof parser.getDependency === 'function'
           ? Promise.resolve(parser.getDependency('texture', def.index)).then((raw) => {
@@ -590,7 +637,18 @@ export function createMozLightmapGltfPlugin(THREE: {SRGBColorSpace?: string}) {
                 return t;
               })
             : Promise.resolve(null);
-      return fetchRaw.catch(() => null);
+      const req = fetchRaw.then(
+        (t) => {
+          if (!t && cacheKey !== null) texCache.delete(cacheKey);
+          return t;
+        },
+        () => {
+          if (cacheKey !== null) texCache.delete(cacheKey);
+          return null;
+        },
+      );
+      if (cacheKey !== null) texCache.set(cacheKey, req);
+      return req;
     };
 
     const loadRecord = (mi: number): Promise<LightMapMoodRecord | null> | null => {
