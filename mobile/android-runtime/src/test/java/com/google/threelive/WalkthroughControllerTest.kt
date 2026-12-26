@@ -591,7 +591,7 @@ class WalkthroughControllerTest {
       )
     )
     wt.teleportTo(0.0, 0.0, 0.0, yawDeg = 0.0, pitchDeg = 0.0)
-    assertTrue(wt.goToBookmark("Far", instant = false, duration = 1.0))
+    assertTrue(wt.goToBookmark("Far", duration = 1.0))
     wt.step(0.1)
     val xMidBookmark = wt.pose.x
     wt.setKeyDown("ArrowLeft", true)

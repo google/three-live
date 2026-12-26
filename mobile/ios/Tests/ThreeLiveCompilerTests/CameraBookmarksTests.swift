@@ -48,14 +48,14 @@ final class CameraBookmarksTests: XCTestCase {
     let wt = WalkthroughController(session: session)
     XCTAssertEqual(wt.getBookmarks().count, 2)
 
-    // Instant jump by case-insensitive name.
-    XCTAssertTrue(wt.goToBookmark(named: "entry", instant: true))
+    // Instant jump by default by case-insensitive name.
+    XCTAssertTrue(wt.goToBookmark(named: "entry"))
     XCTAssertEqual(wt.activeBookmarkIndex, 0)
     XCTAssertEqual(wt.pose.position.z, 5.0, accuracy: 1e-5)
     XCTAssertEqual(wt.pose.pitchDeg, -5.0, accuracy: 1e-5)
 
     // Smooth glide by index interpolates position, yaw, and pitch.
-    XCTAssertTrue(wt.goToBookmark(at: 1, instant: false, duration: 0.4))
+    XCTAssertTrue(wt.goToBookmark(at: 1, duration: 0.4))
     XCTAssertEqual(wt.activeBookmarkIndex, 1)
     for _ in 0..<6 { wt.step(dt: 0.1) }
     XCTAssertEqual(wt.pose.position.x, 4.0, accuracy: 1e-3)
@@ -70,7 +70,7 @@ final class CameraBookmarksTests: XCTestCase {
     // Programmatic setBookmarks replaces list.
     wt.setBookmarks([CameraBookmark(name: "Roof", position: SIMD3<Double>(0, 6, 0), yawDeg: 180)])
     XCTAssertEqual(wt.getBookmarks().map(\.name), ["Roof"])
-    XCTAssertTrue(wt.goToBookmark(named: "Roof", instant: true))
+    XCTAssertTrue(wt.goToBookmark(named: "Roof"))
     XCTAssertEqual(wt.pose.position.y, 6.0, accuracy: 1e-5)
   }
 
@@ -229,7 +229,7 @@ final class CameraBookmarksTests: XCTestCase {
     wtBookmark.setBookmarks([
       CameraBookmark(name: "Spot", position: SIMD3<Double>(0, 0, 5), yawDeg: 135, pitchDeg: -8)
     ])
-    XCTAssertTrue(wtBookmark.goToBookmark(named: "Spot", instant: true))
+    XCTAssertTrue(wtBookmark.goToBookmark(named: "Spot"))
     wtBookmark.setNavigationMode(.orbit)
     wtBookmark.setNavigationMode(.walkthrough, fromOrbit: orbit)
     XCTAssertEqual(wtBookmark.pose.yawDeg, 135.0, accuracy: 1e-5)
@@ -255,7 +255,7 @@ final class CameraBookmarksTests: XCTestCase {
       CameraBookmark(name: "First", position: SIMD3<Double>(2, 0, 4), yawDeg: 45, pitchDeg: -5),
       CameraBookmark(name: "Second", position: SIMD3<Double>(0, 0, 5), yawDeg: 90, pitchDeg: 0),
     ])
-    XCTAssertTrue(wtCut.goToBookmark(named: "Second", instant: false, duration: 0.4))
+    XCTAssertTrue(wtCut.goToBookmark(named: "Second", duration: 0.4))
     XCTAssertEqual(wtCut.mode, .walkthrough)
     XCTAssertEqual(wtCut.pose.position.z, 5.0, accuracy: 1e-5)
     XCTAssertEqual(wtCut.pose.yawDeg, 90.0, accuracy: 1e-5)
@@ -273,7 +273,7 @@ final class CameraBookmarksTests: XCTestCase {
     wtHostBridge.seedFromOrbit(orbit, includePitch: false)
     XCTAssertEqual(wtHostBridge.pose.yawDeg, 45.0, accuracy: 1e-5)
     XCTAssertEqual(wtHostBridge.pose.pitchDeg, -5.0, accuracy: 1e-5)
-    XCTAssertTrue(wtHostBridge.goToBookmark(named: "First", instant: false, duration: 0.4))
+    XCTAssertTrue(wtHostBridge.goToBookmark(named: "First", duration: 0.4))
     wtHostBridge.step(dt: 0.1)
     XCTAssertEqual(wtHostBridge.pose.position.x, 2.0, accuracy: 1e-5)
     XCTAssertEqual(wtHostBridge.pose.position.z, 4.0, accuracy: 1e-5)
@@ -307,13 +307,44 @@ final class CameraBookmarksTests: XCTestCase {
       position: SIMD3<Double>(2, 0, 0)
     )!
     wt.setBookmarks([shifted, neutral])
-    XCTAssertTrue(wt.goToBookmark(named: "Shifted", instant: true))
+    XCTAssertTrue(wt.goToBookmark(named: "Shifted"))
     XCTAssertEqual(wt.walkFov, 27.0, accuracy: 1e-6)
     XCTAssertEqual(wt.lensShift, 0.18, accuracy: 1e-6)
     XCTAssertEqual(shifts.last ?? -1, 0.18, accuracy: 1e-6)
     XCTAssertEqual((fovs.last ?? nil) ?? -1, 27.0, accuracy: 1e-6)
-    XCTAssertTrue(wt.goToBookmark(named: "Neutral", instant: true))
+    XCTAssertTrue(wt.goToBookmark(named: "Neutral"))
     XCTAssertEqual(wt.lensShift, 0.0, accuracy: 1e-6)
     XCTAssertEqual(shifts.last ?? -1, 0.0, accuracy: 1e-6)
+  }
+
+  func testBookmarkDurationDefaultsToInstantAndClampsPositiveValues() {
+    let wt = WalkthroughController()
+    wt.setBookmarks([
+      CameraBookmark(name: "A", position: SIMD3<Double>(0, 0, 0), yawDeg: 0, pitchDeg: 0),
+      CameraBookmark(name: "B", position: SIMD3<Double>(4, 0, 0), yawDeg: 0, pitchDeg: 0),
+    ])
+    XCTAssertTrue(wt.goToBookmark(named: "A"))
+    // Already in walkthrough: omitted, <= 0, and non-finite durations cut immediately.
+    XCTAssertTrue(wt.goToBookmark(named: "B"))
+    XCTAssertEqual(wt.pose.position.x, 4.0, accuracy: 1e-5)
+    for dur in [0.0, -0.5, Double.nan, Double.infinity, -Double.infinity] {
+      XCTAssertTrue(wt.goToBookmark(named: "A"))
+      XCTAssertTrue(wt.goToBookmark(named: "B", duration: dur))
+      XCTAssertEqual(wt.pose.position.x, 4.0, accuracy: 1e-5, "duration=\(dur) should cut immediately")
+    }
+    // Positive values clamp to [0.05, 4.0].
+    XCTAssertTrue(wt.goToBookmark(named: "A"))
+    XCTAssertTrue(wt.goToBookmark(named: "B", duration: 0.01))
+    wt.step(dt: 0.025)
+    XCTAssertTrue(wt.pose.position.x > 0.0 && wt.pose.position.x < 4.0, "tiny duration 0.01 should clamp to 0.05 (x=\(wt.pose.position.x))")
+    wt.step(dt: 0.03)
+    XCTAssertEqual(wt.pose.position.x, 4.0, accuracy: 1e-4)
+
+    XCTAssertTrue(wt.goToBookmark(named: "A"))
+    XCTAssertTrue(wt.goToBookmark(named: "B", duration: 10.0))
+    for _ in 0..<40 { wt.step(dt: 0.05) }
+    XCTAssertTrue(wt.pose.position.x >= 3.4 && wt.pose.position.x <= 3.6, "large duration 10 should clamp to 4.0 (2s ease-out x=\(wt.pose.position.x))")
+    for _ in 0..<41 { wt.step(dt: 0.05) }
+    XCTAssertEqual(wt.pose.position.x, 4.0, accuracy: 1e-4)
   }
 }

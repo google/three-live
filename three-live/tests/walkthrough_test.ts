@@ -1298,13 +1298,13 @@ check(
       `bookmarks-ui sets --tl-bottom-inset on mount root (got ${hostCssVars.get('--tl-bottom-inset')})`,
     );
 
-    // Jump instantaneously to Front Approach (yaw=350)
+    // Jump instantaneously by default to Front Approach (yaw=350)
     check(
-      host.goToBookmark!('Front Approach', {instant: true}) === true &&
+      host.goToBookmark!('Front Approach') === true &&
         Math.abs(ctrl.getPose().position[2] - 8) < 1e-4 &&
         ctrl.getPose().yawDeg === 350 &&
         events.some((e) => e.type === 'bookmark-change' && e.detail.bookmark.name === 'Front Approach'),
-      'goToBookmark(name, {instant: true}) moves pose and emits bookmark-change',
+      'goToBookmark(name) cuts immediately by default and emits bookmark-change',
     );
 
     // Smoothly transition to Kitchen (yaw=10): shortest-arc yaw goes 350 -> 360 -> 370 (NOT backward through 180!)
@@ -1324,6 +1324,36 @@ check(
         Math.abs(endPose.pitchDeg + 4) < 1e-3,
       `goToBookmark interpolates shortest yaw arc (350->370, mid=${midYaw.toFixed(1)}deg) and lands cleanly at Kitchen`,
     );
+
+    // Already in walkthrough mode: omitted, <= 0, and non-finite durations cut immediately.
+    check(
+      host.goToBookmark!('Front Approach') === true &&
+        Math.abs(ctrl.getPose().position[2] - 8) < 1e-4 &&
+        !(ctrl as any).bookmarkTransition,
+      'goToBookmark in walkthrough mode cuts immediately when duration is omitted',
+    );
+    for (const badDur of [0, -0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      host.goToBookmark!('Kitchen', {duration: badDur});
+      check(
+        Math.abs(ctrl.getPose().position[0] - 3) < 1e-4 && !(ctrl as any).bookmarkTransition,
+        `goToBookmark cuts immediately for duration=${String(badDur)}`,
+      );
+      host.goToBookmark!('Front Approach');
+    }
+    // Positive durations clamp to [0.05, 4.0].
+    host.goToBookmark!('Kitchen', {duration: 0.01});
+    walkthroughPlugin.onUpdate!(viewer, 0.025);
+    const tinyMidX = ctrl.getPose().position[0];
+    check(tinyMidX > 0 && tinyMidX < 3, `tiny positive duration 0.01 clamps to 0.05 (midX=${tinyMidX.toFixed(3)})`);
+    walkthroughPlugin.onUpdate!(viewer, 0.03);
+    check(Math.abs(ctrl.getPose().position[0] - 3) < 1e-4, 'clamped 0.05s glide completes after 0.055s');
+    host.goToBookmark!('Front Approach');
+    host.goToBookmark!('Kitchen', {duration: 10});
+    for (let i = 0; i < 40; i++) walkthroughPlugin.onUpdate!(viewer, 0.05);
+    const hugeMidX = ctrl.getPose().position[0];
+    check(hugeMidX > 2.5 && hugeMidX < 2.75, `large duration 10 clamps to 4.0 (2s ease-out midX=${hugeMidX.toFixed(3)})`);
+    for (let i = 0; i < 41; i++) walkthroughPlugin.onUpdate!(viewer, 0.05);
+    check(Math.abs(ctrl.getPose().position[0] - 3) < 1e-4, 'clamped 4.0s glide completes after 4.05s');
 
     walkthroughPlugin.onElementDisconnected!(host);
     check(barRemoved, 'bookmarks-ui pill bar removes itself cleanly on disconnect');
@@ -3057,7 +3087,7 @@ check(
     // Selecting bookmark 12 centers via barEl.scrollTo({left, behavior: 'smooth'}) without calling outer scrollIntoView
     scrollToCalls.length = 0;
     scrollIntoViewCalled = false;
-    host.goToBookmark!(12, {instant: true});
+    host.goToBookmark!(12);
     const expectedLeft = 12 * 96 - (420 - 90) * 0.5;
     check(
       !scrollIntoViewCalled &&
@@ -3070,7 +3100,7 @@ check(
     // Fallback when scrollTo is unavailable sets scrollLeft directly
     delete barEl.scrollTo;
     barEl.scrollLeft = 0;
-    host.goToBookmark!(5, {instant: true});
+    host.goToBookmark!(5);
     const expectedLeft5 = 5 * 96 - (420 - 90) * 0.5;
     check(
       !scrollIntoViewCalled && barEl.scrollLeft === expectedLeft5,
@@ -3310,7 +3340,7 @@ check(
   dynHost.host.setBookmarks!([
     {name: 'Desk', eyePosition: [0, 2.65, 3], target: [0, 2.65, 0]},
   ]);
-  dynHost.host.goToBookmark!('Desk', {instant: true});
+  dynHost.host.goToBookmark!('Desk');
   check(
     Math.abs(dynHost.host.getBookmarks!()[0].position[1] - 1.0) < 1e-6,
     'setBookmarks() uses default 1.65m eye-height initially (footY=1.0)',

@@ -377,19 +377,25 @@ public final class WalkthroughController {
     }
   }
 
-  /// Navigates to a named camera bookmark (case-insensitive). Returns `false` if not found.
+  /// Navigates to a named camera bookmark (case-insensitive). Cuts immediately
+  /// when `duration` is `<= 0` or non-finite (default `0.0`); positive values
+  /// glide for `duration` seconds clamped to `[0.05, 4.0]`. Returns `false` if
+  /// not found.
   @discardableResult
-  public func goToBookmark(named name: String, instant: Bool = false, duration: Double = 0.6) -> Bool {
+  public func goToBookmark(named name: String, duration: Double = 0.0) -> Bool {
     let needle = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     guard let idx = bookmarks.firstIndex(where: { $0.name.lowercased() == needle }) else {
       return false
     }
-    return goToBookmark(at: idx, instant: instant, duration: duration)
+    return goToBookmark(at: idx, duration: duration)
   }
 
-  /// Navigates to a camera bookmark by 0-based index. Returns `false` if out of range.
+  /// Navigates to a camera bookmark by 0-based index. Cuts immediately when
+  /// `duration` is `<= 0` or non-finite (default `0.0`); positive values glide
+  /// for `duration` seconds clamped to `[0.05, 4.0]`. Returns `false` if out of
+  /// range.
   @discardableResult
-  public func goToBookmark(at index: Int, instant: Bool = false, duration: Double = 0.6) -> Bool {
+  public func goToBookmark(at index: Int, duration: Double = 0.0) -> Bool {
     guard index >= 0, index < bookmarks.count else { return false }
     let bm = bookmarks[index]
     activeBookmarkIndex = index
@@ -401,7 +407,9 @@ public final class WalkthroughController {
       && pose.position.z == bm.position.z
       && (bm.yawDeg == nil || pose.yawDeg == bm.yawDeg)
       && (bm.pitchDeg == nil || pose.pitchDeg == bm.pitchDeg)
-    if instant || enteringFromOrbit || !hasInitializedPose || samePose {
+    let clampedDuration =
+      (duration.isFinite && duration > 0.0) ? max(0.05, min(4.0, duration)) : 0.0
+    if clampedDuration <= 0.0 || enteringFromOrbit || !hasInitializedPose || samePose {
       teleportTo(
         x: bm.position.x,
         y: bm.position.y,
@@ -418,7 +426,7 @@ public final class WalkthroughController {
       glideStartPitch = pose.pitchDeg
       glideTargetPitch = bm.pitchDeg
       glideElapsed = 0
-      glideDuration = max(0.05, duration.isFinite ? duration : 0.6)
+      glideDuration = clampedDuration
       glideActive = true
       glideIsBookmark = true
       floorRing.active = false

@@ -573,7 +573,7 @@ final class WalkthroughControllerTests: XCTestCase {
     // 4. Turning cancels bookmark transition while preserving tap-to-glide
     wt.setBookmarks([CameraBookmark(name: "Far", position: SIMD3<Double>(6, 0, 0), yawDeg: 90, pitchDeg: 10)])
     wt.teleportTo(x: 0, y: 0, z: 0, yawDeg: 0, pitchDeg: 0)
-    XCTAssertTrue(wt.goToBookmark(named: "Far", instant: false, duration: 1.0))
+    XCTAssertTrue(wt.goToBookmark(named: "Far", duration: 1.0))
     wt.step(dt: 0.1)
     let xMidBookmark = wt.pose.position.x
     wt.setKeyDown("ArrowLeft", true)

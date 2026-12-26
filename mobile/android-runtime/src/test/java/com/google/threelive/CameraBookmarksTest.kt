@@ -65,14 +65,14 @@ class CameraBookmarksTest {
     val wt = WalkthroughController(session)
     assertEquals(2, wt.getBookmarks().size)
 
-    // Instant jump by case-insensitive name.
-    assertTrue(wt.goToBookmark("entry", instant = true))
+    // Instant jump by default by case-insensitive name.
+    assertTrue(wt.goToBookmark("entry"))
     assertEquals(0, wt.activeBookmarkIndex)
     assertEquals(5.0, wt.pose.z, 1e-5)
     assertEquals(-5.0, wt.pose.pitchDeg, 1e-5)
 
     // Smooth glide by index interpolates position, yaw, and pitch.
-    assertTrue(wt.goToBookmark(1, instant = false, duration = 0.4))
+    assertTrue(wt.goToBookmark(1, duration = 0.4))
     assertEquals(1, wt.activeBookmarkIndex)
     repeat(6) { wt.step(0.1) }
     assertEquals(4.0, wt.pose.x, 1e-3)
@@ -87,7 +87,7 @@ class CameraBookmarksTest {
     // Programmatic setBookmarks replaces list.
     wt.setBookmarks(listOf(XRLiveRuntimeSession.CameraBookmark("Roof", 0.0, 6.0, 0.0, 180.0, null)))
     assertEquals(listOf("Roof"), wt.getBookmarks().map { it.name })
-    assertTrue(wt.goToBookmark("Roof", instant = true))
+    assertTrue(wt.goToBookmark("Roof"))
     assertEquals(6.0, wt.pose.y, 1e-5)
   }
 
@@ -253,7 +253,7 @@ class CameraBookmarksTest {
     wtBookmark.setBookmarks(
       listOf(XRLiveRuntimeSession.CameraBookmark("Spot", 0.0, 0.0, 5.0, 135.0, -8.0))
     )
-    assertTrue(wtBookmark.goToBookmark("Spot", instant = true))
+    assertTrue(wtBookmark.goToBookmark("Spot"))
     wtBookmark.setNavigationMode(WalkthroughNavigationMode.ORBIT)
     wtBookmark.setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH, fromOrbit = orbit)
     assertEquals(135.0, wtBookmark.pose.yawDeg, 1e-5)
@@ -283,7 +283,7 @@ class CameraBookmarksTest {
         XRLiveRuntimeSession.CameraBookmark("Second", 0.0, 0.0, 5.0, 90.0, 0.0),
       )
     )
-    assertTrue(wtCut.goToBookmark("Second", instant = false, duration = 0.4))
+    assertTrue(wtCut.goToBookmark("Second", duration = 0.4))
     assertEquals(WalkthroughNavigationMode.WALKTHROUGH, wtCut.mode)
     assertEquals(5.0, wtCut.pose.z, 1e-5)
     assertEquals(90.0, wtCut.pose.yawDeg, 1e-5)
@@ -302,7 +302,7 @@ class CameraBookmarksTest {
     wtHostBridge.seedFromOrbit(orbit, includePitch = false)
     assertEquals(45.0, wtHostBridge.pose.yawDeg, 1e-5)
     assertEquals(-5.0, wtHostBridge.pose.pitchDeg, 1e-5)
-    assertTrue(wtHostBridge.goToBookmark("First", instant = false, duration = 0.4))
+    assertTrue(wtHostBridge.goToBookmark("First", duration = 0.4))
     wtHostBridge.step(0.1)
     assertEquals(2.0, wtHostBridge.pose.x, 1e-5)
     assertEquals(4.0, wtHostBridge.pose.z, 1e-5)
@@ -341,13 +341,47 @@ class CameraBookmarksTest {
         )!!,
       )
     )
-    assertEquals(true, wt.goToBookmark("Shifted", instant = true))
+    assertEquals(true, wt.goToBookmark("Shifted"))
     assertEquals(27.0, wt.walkFov, 1e-6)
     assertEquals(0.18, wt.lensShift, 1e-6)
     assertEquals(0.18, shifts.last(), 1e-6)
     assertEquals(27.0, fovs.last()!!, 1e-6)
-    assertEquals(true, wt.goToBookmark("Neutral", instant = true))
+    assertEquals(true, wt.goToBookmark("Neutral"))
     assertEquals(0.0, wt.lensShift, 1e-6)
     assertEquals(0.0, shifts.last(), 1e-6)
+  }
+
+  @Test
+  fun bookmarkDurationDefaultsToInstantAndClampsPositiveValues() {
+    val wt = WalkthroughController()
+    wt.setBookmarks(
+      listOf(
+        XRLiveRuntimeSession.CameraBookmark("A", 0.0, 0.0, 0.0, 0.0, 0.0),
+        XRLiveRuntimeSession.CameraBookmark("B", 4.0, 0.0, 0.0, 0.0, 0.0),
+      )
+    )
+    assertTrue(wt.goToBookmark("A"))
+    // Already in walkthrough: omitted, <= 0, and non-finite durations cut immediately.
+    assertTrue(wt.goToBookmark("B"))
+    assertEquals(4.0, wt.pose.x, 1e-5)
+    for (dur in listOf(0.0, -0.5, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY)) {
+      assertTrue(wt.goToBookmark("A"))
+      assertTrue(wt.goToBookmark("B", duration = dur))
+      assertEquals("duration=$dur should cut immediately", 4.0, wt.pose.x, 1e-5)
+    }
+    // Positive values clamp to [0.05, 4.0].
+    assertTrue(wt.goToBookmark("A"))
+    assertTrue(wt.goToBookmark("B", duration = 0.01))
+    wt.step(0.025)
+    assertTrue("tiny duration 0.01 should clamp to 0.05 (x=${wt.pose.x})", wt.pose.x > 0.0 && wt.pose.x < 4.0)
+    wt.step(0.03)
+    assertEquals(4.0, wt.pose.x, 1e-4)
+
+    assertTrue(wt.goToBookmark("A"))
+    assertTrue(wt.goToBookmark("B", duration = 10.0))
+    repeat(40) { wt.step(0.05) }
+    assertTrue("large duration 10 should clamp to 4.0 (2s ease-out x=${wt.pose.x})", wt.pose.x in 3.4..3.6)
+    repeat(41) { wt.step(0.05) }
+    assertEquals(4.0, wt.pose.x, 1e-4)
   }
 }
