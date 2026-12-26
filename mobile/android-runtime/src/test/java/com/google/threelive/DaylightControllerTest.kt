@@ -485,6 +485,17 @@ class DaylightControllerTest {
     assertEquals(0.8, reduction, 1e-6)
     val lifted = DaylightController.neutralizeSkyRgb(0.1, 0.1, 0.12, 0.5, 0.4, true, 1.0)
     assertTrue(lifted[0] > 0.25)
+    val gKeep = DaylightController.neutralizeSkyRgb(0.33, 0.31, 0.29, 0.85, 0.0, true, 1.0)
+    assertEquals(0.33, gKeep[0], 1e-6)
+    assertEquals(0.31, gKeep[1], 1e-6)
+    assertEquals(0.29, gKeep[2], 1e-6)
+    val gLiftOut = DaylightController.neutralizeSkyRgb(0.33, 0.31, 0.29, 0.85, 0.35, true, 1.0)
+    assertTrue(gLiftOut[1] > 0.31)
+    assertEquals(0.33 / 0.29, gLiftOut[0] / gLiftOut[2], 1e-6)
+    val gMid = DaylightController.neutralizeSkyRgb(0.32, 0.58, 0.92, 0.8, 0.0, true, 0.5)
+    assertEquals(0.4, 1.0 - kotlin.math.abs(gMid[0] - gMid[2]) / kotlin.math.abs(0.32 - 0.92), 1e-6)
+    val gBlack = DaylightController.neutralizeSkyRgb(0.0, 0.0, 0.0, 0.8, 0.4, true, 1.0)
+    assertEquals(0.22, gBlack[0], 1e-6)
 
     // Distance fog parsing & factor
     assertNull(DaylightController.parseFog("none"))

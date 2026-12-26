@@ -2604,7 +2604,9 @@ public final class DaylightController {
   }
 
   /// Desaturates linear RGB sky radiance toward Rec. 709 luminance by `neutrality` (`0..1`)
-  /// and optionally lifts ground hemisphere samples toward warm-neutral bounce (`0..0.5`).
+  /// while preserving ground-hemisphere hue (scaled by `1 - groundFactor` across the horizon
+  /// blend when `isGround` is true), and lifts dark ground samples by `groundLift` (`0..0.5`)
+  /// without stripping their hue.
   public static func neutralizeSkyRGB(
     r: Double,
     g: Double,
@@ -2616,17 +2618,25 @@ public final class DaylightController {
   ) -> SIMD3<Double> {
     let n = neutrality.isFinite ? clamp01(neutrality) : 0.0
     let gl = groundLift.isFinite ? max(0.0, min(0.5, groundLift)) : 0.0
+    let gf = (isGround && groundFactor.isFinite) ? clamp01(groundFactor) : 0.0
+    let sn = n * (1.0 - gf)
     let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
-    var or = r + (luma - r) * n
-    var og = g + (luma - g) * n
-    var ob = b + (luma - b) * n
-    if isGround && gl > 0.0 {
-      let amt = gl * (groundFactor.isFinite ? clamp01(groundFactor) : 0.0)
+    var or = r + (luma - r) * sn
+    var og = g + (luma - g) * sn
+    var ob = b + (luma - b) * sn
+    if gf > 0.0 && gl > 0.0 {
+      let amt = gl * gf
       let baseL = max(0.55, luma)
-      let warm = 0.02 * (1.0 - n)
-      or += (baseL * (1.0 + warm) - or) * amt
-      og += (baseL - og) * amt
-      ob += (baseL * (1.0 - warm) - ob) * amt
+      if luma > 1e-6 {
+        let s = 1.0 + (baseL / luma - 1.0) * amt
+        or *= s
+        og *= s
+        ob *= s
+      } else {
+        or += (baseL - or) * amt
+        og += (baseL - og) * amt
+        ob += (baseL - ob) * amt
+      }
     }
     return SIMD3<Double>(or, og, ob)
   }
