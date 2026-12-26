@@ -2234,7 +2234,12 @@ export function parseSolarFromXR(xrRaw: unknown): SolarOptions | null {
   };
 }
 
-/** Desaturates linear RGB sky radiance toward luma by `neutrality` (`0..1`) and lifts ground (`0..0.5`). */
+/**
+ * Desaturates linear RGB sky radiance toward Rec. 709 luma by `neutrality`
+ * (`0..1`) while preserving ground-hemisphere hue (scaled by `1 - groundFactor`
+ * across the horizon blend when `isGround` is true), and lifts dark ground
+ * samples by `groundLift` (`0..0.5`) without stripping their hue.
+ */
 export function neutralizeSkyRgb(
   r: number,
   g: number,
@@ -2246,15 +2251,23 @@ export function neutralizeSkyRgb(
 ): [number, number, number] {
   const n = fin(neutrality) ? clamp01(neutrality) : 0;
   const gl = fin(groundLift) ? cl(groundLift, 0, 0.5) : 0;
+  const gf = isGround && fin(groundFactor) ? clamp01(groundFactor) : 0;
+  const sn = n * (1 - gf);
   const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  let [or, og, ob] = [r + (l - r) * n, g + (l - g) * n, b + (l - b) * n];
-  if (isGround && gl > 0) {
-    const a = gl * (fin(groundFactor) ? clamp01(groundFactor) : 0);
+  let [or, og, ob] = [r + (l - r) * sn, g + (l - g) * sn, b + (l - b) * sn];
+  if (gf > 0 && gl > 0) {
+    const a = gl * gf;
     const bl = Math.max(0.55, l);
-    const w = 0.02 * (1 - n);
-    or += (bl * (1 + w) - or) * a;
-    og += (bl - og) * a;
-    ob += (bl * (1 - w) - ob) * a;
+    if (l > 1e-6) {
+      const s = 1 + (bl / l - 1) * a;
+      or *= s;
+      og *= s;
+      ob *= s;
+    } else {
+      or += (bl - or) * a;
+      og += (bl - og) * a;
+      ob += (bl - ob) * a;
+    }
   }
   return [or, og, ob];
 }

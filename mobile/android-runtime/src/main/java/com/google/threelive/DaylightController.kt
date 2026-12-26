@@ -2583,8 +2583,10 @@ class DaylightController {
     }
 
     /**
-     * Desaturates linear RGB sky radiance toward Rec. 709 luma by [neutrality] (`0..1`) and
-     * optionally lifts ground-hemisphere samples toward warm-neutral bounce (`0..0.5`).
+     * Desaturates linear RGB sky radiance toward Rec. 709 luma by [neutrality] (`0..1`) while
+     * preserving ground-hemisphere hue (scaled by `1 - groundFactor` across the horizon blend when
+     * [isGround] is true), and lifts dark ground samples by [groundLift] (`0..0.5`) without
+     * stripping their hue.
      */
     fun neutralizeSkyRgb(
       r: Double,
@@ -2597,17 +2599,25 @@ class DaylightController {
     ): DoubleArray {
       val n = if (neutrality.isFinite()) clamp01(neutrality) else 0.0
       val gl = if (groundLift.isFinite()) max(0.0, min(0.5, groundLift)) else 0.0
+      val gf = if (isGround && groundFactor.isFinite()) clamp01(groundFactor) else 0.0
+      val sn = n * (1.0 - gf)
       val luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
-      var or = r + (luma - r) * n
-      var og = g + (luma - g) * n
-      var ob = b + (luma - b) * n
-      if (isGround && gl > 0.0) {
-        val amt = gl * (if (groundFactor.isFinite()) clamp01(groundFactor) else 0.0)
+      var or = r + (luma - r) * sn
+      var og = g + (luma - g) * sn
+      var ob = b + (luma - b) * sn
+      if (gf > 0.0 && gl > 0.0) {
+        val amt = gl * gf
         val baseL = max(0.55, luma)
-        val warm = 0.02 * (1.0 - n)
-        or += (baseL * (1.0 + warm) - or) * amt
-        og += (baseL - og) * amt
-        ob += (baseL * (1.0 - warm) - ob) * amt
+        if (luma > 1e-6) {
+          val s = 1.0 + (baseL / luma - 1.0) * amt
+          or *= s
+          og *= s
+          ob *= s
+        } else {
+          or += (baseL - or) * amt
+          og += (baseL - og) * amt
+          ob += (baseL - ob) * amt
+        }
       }
       return doubleArrayOf(or, og, ob)
     }

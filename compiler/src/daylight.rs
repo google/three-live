@@ -335,8 +335,9 @@ pub fn compute_solar_position(opts: &SolarOptions, time_of_day: f64) -> SolarPos
 }
 
 /// Desaturates linear RGB sky radiance toward Rec. 709 luma by `neutrality` (`0..=1`)
-/// and optionally lifts ground hemisphere samples toward a warm-neutral bounce by
-/// `ground_lift` (`0..=0.5`, scaled by `ground_factor` in `0..=1`).
+/// while preserving ground-hemisphere hue (scaled by `1.0 - ground_factor` across the
+/// horizon blend when `is_ground` is true), and lifts dark ground samples by
+/// `ground_lift` (`0..=0.5`, scaled by `ground_factor` in `0..=1`) without stripping hue.
 pub fn neutralize_sky_rgb(
     r: f64,
     g: f64,
@@ -348,17 +349,26 @@ pub fn neutralize_sky_rgb(
 ) -> [f64; 3] {
     let n = if neutrality.is_finite() { neutrality.clamp(0.0, 1.0) } else { 0.0 };
     let gl = if ground_lift.is_finite() { ground_lift.clamp(0.0, 0.5) } else { 0.0 };
+    let gf =
+        if is_ground && ground_factor.is_finite() { ground_factor.clamp(0.0, 1.0) } else { 0.0 };
+    let sn = n * (1.0 - gf);
     let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    let mut or = r + (luma - r) * n;
-    let mut og = g + (luma - g) * n;
-    let mut ob = b + (luma - b) * n;
-    if is_ground && gl > 0.0 {
-        let amt = gl * if ground_factor.is_finite() { ground_factor.clamp(0.0, 1.0) } else { 0.0 };
+    let mut or = r + (luma - r) * sn;
+    let mut og = g + (luma - g) * sn;
+    let mut ob = b + (luma - b) * sn;
+    if gf > 0.0 && gl > 0.0 {
+        let amt = gl * gf;
         let base_l = luma.max(0.55);
-        let warm = 0.02 * (1.0 - n);
-        or += (base_l * (1.0 + warm) - or) * amt;
-        og += (base_l - og) * amt;
-        ob += (base_l * (1.0 - warm) - ob) * amt;
+        if luma > 1e-6 {
+            let s = 1.0 + (base_l / luma - 1.0) * amt;
+            or *= s;
+            og *= s;
+            ob *= s;
+        } else {
+            or += (base_l - or) * amt;
+            og += (base_l - og) * amt;
+            ob += (base_l - ob) * amt;
+        }
     }
     [or, og, ob]
 }
@@ -2863,6 +2873,22 @@ mod tests {
 
         let lifted = neutralize_sky_rgb(0.10, 0.10, 0.12, 0.5, 0.4, true, 1.0);
         assert!(lifted[0] > 0.25 && lifted[1] > 0.25 && lifted[2] > 0.25);
+
+        let g_keep = neutralize_sky_rgb(0.33, 0.31, 0.29, 0.85, 0.0, true, 1.0);
+        assert!((g_keep[0] - 0.33).abs() < 1e-6);
+        assert!((g_keep[1] - 0.31).abs() < 1e-6);
+        assert!((g_keep[2] - 0.29).abs() < 1e-6);
+
+        let g_lift = neutralize_sky_rgb(0.33, 0.31, 0.29, 0.85, 0.35, true, 1.0);
+        assert!(g_lift[1] > 0.31);
+        assert!((g_lift[0] / g_lift[2] - 0.33 / 0.29).abs() < 1e-6);
+
+        let g_mid = neutralize_sky_rgb(0.32, 0.58, 0.92, 0.8, 0.0, true, 0.5);
+        let mid_red = 1.0 - (g_mid[0] - g_mid[2]).abs() / (0.32_f64 - 0.92).abs();
+        assert!((mid_red - 0.4).abs() < 1e-6);
+
+        let g_black = neutralize_sky_rgb(0.0, 0.0, 0.0, 0.8, 0.4, true, 1.0);
+        assert!((g_black[0] - 0.22).abs() < 1e-6);
     }
 
     #[test]

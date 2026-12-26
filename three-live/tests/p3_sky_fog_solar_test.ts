@@ -221,6 +221,28 @@ async function run(): Promise<void> {
     const linReduction = 1 - Math.abs(nr[0] - nr[2]) / Math.abs(0.32 - 0.92);
     assert(approx(linReduction, 0.8, 1e-6), `neutralizeSkyRgb(0.8) cuts |R-B| by 80% (${linReduction})`);
 
+    // Ground hemisphere preserves hue (no desaturation at groundFactor=1, smooth horizon taper, proportional lift)
+    const gKeep = neutralizeSkyRgb(0.33, 0.31, 0.29, 0.85, 0, true, 1);
+    assert(
+      approx(gKeep[0], 0.33, 1e-6) && approx(gKeep[1], 0.31, 1e-6) && approx(gKeep[2], 0.29, 1e-6),
+      `neutralizeSkyRgb preserves full ground RGB hue (${gKeep.join(',')})`,
+    );
+    const gLiftOut = neutralizeSkyRgb(0.33, 0.31, 0.29, 0.85, 0.35, true, 1);
+    assert(
+      gLiftOut[1] > 0.31 && approx(gLiftOut[0] / gLiftOut[2], 0.33 / 0.29, 1e-6),
+      `neutralizeSkyRgb lifts ground luminance while preserving R/B hue (${gLiftOut.join(',')})`,
+    );
+    const gMid = neutralizeSkyRgb(0.32, 0.58, 0.92, 0.8, 0, true, 0.5);
+    assert(
+      approx(1 - Math.abs(gMid[0] - gMid[2]) / Math.abs(0.32 - 0.92), 0.4, 1e-6),
+      'neutralizeSkyRgb tapers sky desaturation smoothly across horizon groundFactor=0.5',
+    );
+    const gBlack = neutralizeSkyRgb(0, 0, 0, 0.8, 0.4, true, 1);
+    assert(
+      approx(gBlack[0], 0.22, 1e-6) && approx(gBlack[1], 0.22, 1e-6) && approx(gBlack[2], 0.22, 1e-6),
+      `neutralizeSkyRgb lifts zero-luma ground safely (${gBlack.join(',')})`,
+    );
+
     const vivid = renderEquirectangularSkyRGBA({
       width: 64,
       height: 32,

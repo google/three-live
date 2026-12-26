@@ -399,6 +399,21 @@ final class DaylightControllerTests: XCTestCase {
     let lifted = DaylightController.neutralizeSkyRGB(
       r: 0.1, g: 0.1, b: 0.12, neutrality: 0.5, groundLift: 0.4, isGround: true, groundFactor: 1.0)
     XCTAssertGreaterThan(lifted.x, 0.25)
+    let gKeep = DaylightController.neutralizeSkyRGB(
+      r: 0.33, g: 0.31, b: 0.29, neutrality: 0.85, groundLift: 0.0, isGround: true, groundFactor: 1.0)
+    XCTAssertEqual(gKeep.x, 0.33, accuracy: 1e-6)
+    XCTAssertEqual(gKeep.y, 0.31, accuracy: 1e-6)
+    XCTAssertEqual(gKeep.z, 0.29, accuracy: 1e-6)
+    let gLiftOut = DaylightController.neutralizeSkyRGB(
+      r: 0.33, g: 0.31, b: 0.29, neutrality: 0.85, groundLift: 0.35, isGround: true, groundFactor: 1.0)
+    XCTAssertGreaterThan(gLiftOut.y, 0.31)
+    XCTAssertEqual(gLiftOut.x / gLiftOut.z, 0.33 / 0.29, accuracy: 1e-6)
+    let gMid = DaylightController.neutralizeSkyRGB(
+      r: 0.32, g: 0.58, b: 0.92, neutrality: 0.8, groundLift: 0.0, isGround: true, groundFactor: 0.5)
+    XCTAssertEqual(1.0 - abs(gMid.x - gMid.z) / abs(0.32 - 0.92), 0.4, accuracy: 1e-6)
+    let gBlack = DaylightController.neutralizeSkyRGB(
+      r: 0.0, g: 0.0, b: 0.0, neutrality: 0.8, groundLift: 0.4, isGround: true, groundFactor: 1.0)
+    XCTAssertEqual(gBlack.x, 0.22, accuracy: 1e-6)
 
     // Distance fog parsing & factor
     XCTAssertNil(DaylightController.parseFog("none"))
