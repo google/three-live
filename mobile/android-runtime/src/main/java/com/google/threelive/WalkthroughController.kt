@@ -320,18 +320,28 @@ constructor(
     }
   }
 
-  /** Navigates to a named camera bookmark (case-insensitive). Returns `false` if not found. */
+  /**
+   * Navigates to a named camera bookmark (case-insensitive). Cuts immediately
+   * when `duration` is `<= 0` or non-finite (default `0.0`); positive values
+   * glide for `duration` seconds clamped to `[0.05, 4.0]`. Returns `false` if
+   * not found.
+   */
   @JvmOverloads
-  fun goToBookmark(name: String, instant: Boolean = false, duration: Double = 0.6): Boolean {
+  fun goToBookmark(name: String, duration: Double = 0.0): Boolean {
     val needle = name.trim().lowercase(Locale.US)
     val idx = bookmarks.indexOfFirst { it.name.lowercase(Locale.US) == needle }
     if (idx < 0) return false
-    return goToBookmark(idx, instant, duration)
+    return goToBookmark(idx, duration)
   }
 
-  /** Navigates to a camera bookmark by 0-based index. Returns `false` if out of range. */
+  /**
+   * Navigates to a camera bookmark by 0-based index. Cuts immediately when
+   * `duration` is `<= 0` or non-finite (default `0.0`); positive values glide
+   * for `duration` seconds clamped to `[0.05, 4.0]`. Returns `false` if out of
+   * range.
+   */
   @JvmOverloads
-  fun goToBookmark(index: Int, instant: Boolean = false, duration: Double = 0.6): Boolean {
+  fun goToBookmark(index: Int, duration: Double = 0.0): Boolean {
     if (index !in bookmarks.indices) return false
     val bm = bookmarks[index]
     activeBookmarkIndex = index
@@ -343,7 +353,9 @@ constructor(
         pose.z == bm.z &&
         (bm.yawDeg == null || pose.yawDeg == bm.yawDeg) &&
         (bm.pitchDeg == null || pose.pitchDeg == bm.pitchDeg)
-    if (instant || enteringFromOrbit || !hasInitializedPose || samePose) {
+    val clampedDuration =
+      if (duration.isFinite() && duration > 0.0) duration.coerceIn(0.05, 4.0) else 0.0
+    if (clampedDuration <= 0.0 || enteringFromOrbit || !hasInitializedPose || samePose) {
       teleportTo(bm.x, bm.y, bm.z, bm.yawDeg, bm.pitchDeg)
       if (enteringFromOrbit) setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH)
     } else {
@@ -358,7 +370,7 @@ constructor(
       glideStartPitch = pose.pitchDeg
       glideTargetPitch = bm.pitchDeg
       glideElapsed = 0.0
-      glideDuration = max(0.05, if (duration.isFinite()) duration else 0.6)
+      glideDuration = clampedDuration
       glideActive = true
       glideIsBookmark = true
       floorRing.active = false

@@ -152,7 +152,7 @@ export interface WalkthroughHostElement extends HTMLElement {
   setBookmarks?: (bookmarks: readonly WalkthroughBookmarkInput[]) => void;
   goToBookmark?: (
     nameOrIndex: string | number,
-    options?: {instant?: boolean; duration?: number},
+    options?: {duration?: number},
   ) => boolean;
   teleportTo?: (
     x: number,
@@ -276,7 +276,8 @@ const PLAYER_RADIUS = 0.28;
 const HEAD_CLEARANCE = 0.12;
 const MIN_AUTO_CROUCH_HEADROOM = 0.85;
 const GLIDE_DURATION = 0.35;
-const BOOKMARK_DURATION = 0.65;
+const BOOKMARK_MIN_DURATION = 0.05;
+const BOOKMARK_MAX_DURATION = 4;
 const DEFAULT_WALK_SPEED = 1.2;
 // Vertical FOV. 70° (~102° horizontal at 16:9) shows the floor ~2.4 m ahead at
 // a 1.65 m eye height, so small rooms read naturally without pitching down.
@@ -2685,9 +2686,14 @@ export class WalkthroughController {
     this.renderBookmarksUi();
   }
 
+  /**
+   * Navigates to a named or 0-based indexed camera bookmark. Cuts immediately
+   * by default (when `duration` is omitted, non-finite, or `<= 0`); pass a
+   * positive `duration` in seconds (clamped to `[0.05, 4]`) to glide.
+   */
   public goToBookmark(
     nameOrIndex: string | number,
-    options?: {instant?: boolean; duration?: number},
+    options?: {duration?: number},
   ): boolean {
     let idx = -1;
     if (typeof nameOrIndex === 'number') {
@@ -2704,9 +2710,11 @@ export class WalkthroughController {
     const fromOrbit = this.mode === 'orbit';
     const targetYaw = bm.yawDeg ?? this.yawDeg;
     const targetPitch = bm.pitchDeg ?? this.pitchDeg;
-    const dur = options?.instant
-      ? 0
-      : Math.max(0.05, Math.min(4, Number(options?.duration) || BOOKMARK_DURATION));
+    const rawDur = options?.duration;
+    const dur =
+      typeof rawDur === 'number' && Number.isFinite(rawDur) && rawDur > 0
+        ? Math.max(BOOKMARK_MIN_DURATION, Math.min(BOOKMARK_MAX_DURATION, rawDur))
+        : 0;
     const jump =
       dur <= 0 ||
       fromOrbit ||

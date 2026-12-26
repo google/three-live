@@ -815,7 +815,9 @@ and `KHR_interactivity` door/drawer/elevator interaction:
     -   Define named viewpoints in `scene.userData.bookmarks` (exported to
         `scenes[0].extras.bookmarks`, surfaced as clickable pills with
         `bookmarks-ui` and via `el.getBookmarks()` / `el.setBookmarks()` /
-        `el.goToBookmark(nameOrIndex)`), or attach `node.userData.bookmark` to
+        `el.goToBookmark(nameOrIndex, {duration})`, which cuts immediately by
+        default and accepts an optional positive `duration` in seconds clamped
+        to `[0.05, 4]` for a smooth glide), or attach `node.userData.bookmark` to
         inherit a node's world position.
     -   `position: [x, y, z]` is **foot / floor height** in meters (camera eye
         sits at `y + eyeHeight`, default `1.65 m`). Use `eyePosition: [ex, ey, ez]`
