@@ -20,10 +20,7 @@
  */
 
 import * as THREE from 'three';
-import {
-  getElectricLightMapState,
-  setElectricLightMapIntensity,
-} from '../src/lightmap-shadows';
+import {setElectricLightMapIntensity} from '../src/lightmap-shadows';
 import {getSharedRegistry} from '../src/plugin';
 import {THREE as AuthorTHREE} from '../src/three-author';
 import {tslPlugin} from '../src/tsl';
@@ -508,15 +505,69 @@ async function testWebGPURasterizeTexture(): Promise<void> {
   stdNode.userData = stdMat.userData;
   stdNode.lightMap = sky;
   const builder1: {material: unknown; objectSpecific: boolean} = {material: stdNode, objectSpecific: false};
-  const irr = stdNode.setupLightMap(builder1) as {isLightingNode?: boolean; node?: {op?: string}; constructor?: {type?: string}} | null;
+  const irr = stdNode.setupLightMap(builder1) as {
+    isLightingNode?: boolean;
+    node?: {
+      op?: string;
+      bNode?: {
+        aNode?: {node?: {updateReference(s: unknown): unknown; updateValue(): void; setup(b: unknown): {uvNode?: unknown; updateMatrix?: boolean; value?: unknown}}};
+        bNode?: {updateReference(s: unknown): unknown; updateValue(): void; setup(b: unknown): {value?: number}};
+      };
+    };
+    constructor?: {type?: string};
+  } | null;
   assert(Boolean(irr && irr.isLightingNode && irr.constructor?.type === 'IrradianceNode'), 'NodeMaterial setupLightMap wraps dual electric into IrradianceNode');
   assert(irr?.node?.op === '+', 'NodeMaterial IrradianceNode adds electric node to materialLightMap');
-  assert(builder1.objectSpecific === true, 'setupLightMap marks builder.objectSpecific to prevent nodeBuilderCache aliasing');
-  const st = getElectricLightMapState(stdNode)!;
-  assert(Boolean(st?.tslInt && st?.tslTex), 'setupLightMap populates live tslInt and tslTex handles');
-  assert(st.tslTex.updateMatrix === true, 'WebGPU tslTex enables updateMatrix for KHR_texture_transform');
+  assert(builder1.objectSpecific === false, 'setupLightMap keeps builder.objectSpecific=false so dual-lightmap meshes share nodeBuilderCache');
+
+  // Second distinct dual-lightmap material shares the exact same MaterialReferenceNodes
+  // while resolving its own distinct texture & intensity per draw.
+  const elecB = new THREE.Texture();
+  elecB.channel = 1;
+  const stdMatB = new THREE.MeshStandardMaterial({lightMap: sky, lightMapIntensity: 1.0});
+  setElectricLightMapIntensity(stdMatB, {map: elecB, intensity: 0.9, texCoord: 1}, 0.9);
+  const stdNodeB = new (THREE as unknown as {MeshStandardNodeMaterial: new () => THREE.Material & {lightMap: THREE.Texture | null; setupLightMap(b: unknown): unknown}}).MeshStandardNodeMaterial();
+  stdNodeB.userData = stdMatB.userData;
+  stdNodeB.lightMap = sky;
+  const builder2 = {material: stdNodeB, objectSpecific: false};
+  const irrB = stdNodeB.setupLightMap(builder2) as typeof irr;
+  const texRefA = irr?.node?.bNode?.aNode?.node;
+  const intRefA = irr?.node?.bNode?.bNode;
+  const texRefB = irrB?.node?.bNode?.aNode?.node;
+  const intRefB = irrB?.node?.bNode?.bNode;
+  assert(Boolean(texRefA && texRefA === texRefB), 'distinct dual-lightmap materials share one electric texture ReferenceNode');
+  assert(Boolean(intRefA && intRefA === intRefB), 'distinct dual-lightmap materials share one electric intensity ReferenceNode');
+  texRefA!.updateReference({material: stdNode});
+  const texNode = texRefA!.setup({}) as {uvNode?: unknown; updateMatrix?: boolean; value?: unknown; mergeable?: boolean};
+  assert(texNode.value === elec && texNode.updateMatrix === true, 'shared electric texture ref resolves matA and enables updateMatrix');
+  assert(texNode.mergeable === false, 'shared electric texture node disables mergeable to prevent aliasing with lightMap');
+  texRefA!.updateReference({material: stdNodeB});
+  texRefA!.updateValue();
+  assert(texNode.value === elecB, 'shared electric texture ref switches cleanly to matB');
+  // Cleared or direct-mode material falls back to a valid non-null 1x1 black DataTexture and 0 intensity.
+  const directMat = new THREE.MeshStandardMaterial();
+  setElectricLightMapIntensity(directMat, {map: elec, intensity: 0.7, texCoord: 1}, 0.7);
+  const directNode = new (THREE as unknown as {MeshStandardNodeMaterial: new () => THREE.Material}).MeshStandardNodeMaterial();
+  directNode.userData = directMat.userData;
+  texRefA!.updateReference({material: directNode});
+  texRefA!.updateValue();
+  assert(texNode.value instanceof THREE.DataTexture && texNode.value !== elec, 'direct-mode electric ref resolves to non-null fallback DataTexture');
+  intRefA!.updateReference({material: directNode});
+  const intNode = intRefA!.setup({}) as {value?: number};
+  assert(intNode.value === 0, 'direct-mode electric intensity ref resolves to 0');
+  const clearedNode = new (THREE as unknown as {MeshStandardNodeMaterial: new () => THREE.Material}).MeshStandardNodeMaterial();
+  texRefA!.updateReference({material: clearedNode});
+  texRefA!.updateValue();
+  assert(texNode.value instanceof THREE.DataTexture, 'cleared electric ref resolves to non-null fallback DataTexture');
+  intRefA!.updateReference({material: stdNode});
+  intRefA!.updateValue();
+  assert(Math.abs((intNode.value ?? 0) - 0.6) < 1e-6, 'shared electric intensity ref resolves matA');
   setElectricLightMapIntensity(stdMat, {map: elec, intensity: 0.6, texCoord: 1}, 0.2);
-  assert(Math.abs(st.tslInt.value - 0.2) < 1e-6, 'setElectricLightMapIntensity updates WebGPU tslInt uniform in place');
+  intRefA!.updateValue();
+  assert(Math.abs((intNode.value ?? 0) - 0.2) < 1e-6, 'setElectricLightMapIntensity updates resolved intensity in place');
+  intRefA!.updateReference({material: stdNodeB});
+  intRefA!.updateValue();
+  assert(Math.abs((intNode.value ?? 0) - 0.9) < 1e-6, 'matB intensity stays isolated from matA');
 
   // setupObserver sets obs.hasNode = true so objectGroup uniforms refresh on static meshes.
   const obs = stdNode.setupObserver({material: stdNode, object: {isSkinnedMesh: false}, context: {}});
@@ -530,7 +581,7 @@ async function testWebGPURasterizeTexture(): Promise<void> {
   const bIrr = basicNode.setupLightMap(builderBasic) as {isLightingNode?: boolean; lightMapNode?: {op?: string}; constructor?: {type?: string}} | null;
   assert(Boolean(bIrr && bIrr.isLightingNode && bIrr.constructor?.type === 'BasicLightMapNode'), 'MeshBasicNodeMaterial setupLightMap wraps dual electric into BasicLightMapNode');
   assert(bIrr?.lightMapNode?.op === '+', 'MeshBasicNodeMaterial BasicLightMapNode actually adds electric node');
-  assert(builderBasic.objectSpecific === true, 'MeshBasicNodeMaterial marks builder.objectSpecific');
+  assert(builderBasic.objectSpecific === false, 'MeshBasicNodeMaterial keeps builder.objectSpecific=false');
 
   // Plain material without electric lightmap leaves builder.objectSpecific false.
   const plainNode = new (THREE as unknown as {MeshStandardNodeMaterial: new () => THREE.Material & {lightMap: THREE.Texture | null; setupLightMap(b: unknown): unknown}}).MeshStandardNodeMaterial();
@@ -539,6 +590,108 @@ async function testWebGPURasterizeTexture(): Promise<void> {
   const pIrr = plainNode.setupLightMap(builderPlain) as {node?: {op?: string}} | null;
   assert(pIrr?.node?.op !== '+', 'plain NodeMaterial lightMap is untouched');
   assert(builderPlain.objectSpecific === false, 'plain NodeMaterial keeps builder.objectSpecific=false');
+}
+
+// 10. syncSceneEnvironmentNode reuses one persistent environmentNode across compatible PMREM swaps
+{
+  const provider = createWebGPUNodeShaderProvider();
+  const sync = provider.syncSceneEnvironmentNode!;
+  const scene = new THREE.Scene() as THREE.Scene & {environmentNode?: {id: number; value?: unknown; isCubeTextureNode?: boolean} | null};
+  const makePmrem = (isCube = true) => {
+    const t = (isCube ? new THREE.CubeTexture() : new THREE.Texture()) as THREE.Texture & {
+      isPMREMTexture?: boolean;
+      mipmaps: Array<{width: number; height: number}>;
+    };
+    t.isPMREMTexture = true;
+    t.mipmaps = [{width: 64, height: 64}];
+    return t;
+  };
+  const t1 = makePmrem(true);
+  const t2 = makePmrem(true);
+  sync(scene, t1);
+  const node1 = scene.environmentNode;
+  assert(Boolean(node1 && node1.isCubeTextureNode && node1.value === t1), 'syncSceneEnvironmentNode binds CubeTextureNode for cube PMREM');
+  // NodeMaterialObserver.needsRefresh forces FULL once per RenderObject (including static meshes) on env swap.
+  const THREEAny = THREE as unknown as {
+    NodeMaterialObserver: {prototype: {needsRefresh: (ro: unknown, nf: unknown) => number}};
+    RenderObjectRefreshType: {NONE: number; FULL: number};
+  };
+  const fakeObs = Object.create(THREEAny.NodeMaterialObserver.prototype) as {
+    hasNode: boolean; hasAnimation: boolean; renderId: number;
+    hasDynamicInstancing: () => boolean; firstInitialization: () => boolean; needsVelocity: () => boolean;
+    getRenderObjectData: () => Record<string, unknown>; getOutputTarget: () => unknown;
+    needsRefresh: (ro: unknown, nf: unknown) => number;
+  };
+  fakeObs.hasNode = false;
+  fakeObs.hasAnimation = false;
+  fakeObs.renderId = 1;
+  fakeObs.hasDynamicInstancing = () => false;
+  fakeObs.firstInitialization = () => false;
+  fakeObs.needsVelocity = () => false;
+  const roData = {outputTarget: null, attributesDisposeVersion: 0};
+  fakeObs.getRenderObjectData = () => roData;
+  fakeObs.getOutputTarget = () => null;
+  const staticRo = {
+    scene,
+    material: {envMap: null, userData: {}},
+    object: {static: true},
+    bundle: null,
+    _geometries: {attributes: {disposeVersion: 0}},
+  };
+  const explicitEnvRo = {
+    scene,
+    material: {envMap: new THREE.Texture(), userData: {}},
+    object: {static: true},
+    bundle: null,
+    _geometries: {attributes: {disposeVersion: 0}},
+  };
+  const nf = {renderId: 1, renderer: {}};
+  fakeObs.needsRefresh(staticRo, nf);
+  fakeObs.needsRefresh(explicitEnvRo, nf);
+  assert(fakeObs.needsRefresh(staticRo, nf) === THREEAny.RenderObjectRefreshType.NONE, 'unchanged env epoch returns NONE for static mesh');
+  sync(scene, t2);
+  assert(scene.environmentNode === node1 && node1!.value === t2, 'compatible cube PMREM swap reuses same environmentNode (preserving id)');
+  assert(fakeObs.needsRefresh(staticRo, nf) === THREEAny.RenderObjectRefreshType.FULL, 'env swap forces FULL refresh for static mesh once');
+  assert(fakeObs.needsRefresh(staticRo, nf) === THREEAny.RenderObjectRefreshType.NONE, 'subsequent frame after env swap returns NONE for static mesh');
+  assert(fakeObs.needsRefresh(explicitEnvRo, nf) === THREEAny.RenderObjectRefreshType.NONE, 'explicit non-owned material.envMap is not forced to FULL on scene env swap');
+  // Disposing the active PMREM texture detaches the owned node cleanly; disposing a previous one does not.
+  t1.dispose();
+  assert(scene.environmentNode === node1, 'disposing replaced PMREM texture leaves active owned node intact');
+  t2.dispose();
+  assert(scene.environmentNode === null, 'disposing active PMREM texture detaches owned environmentNode');
+  // Re-bind and verify non-PMREM & empty-mipmap PMREM clear owned node (delegating to NodeManager.updateEnvironment).
+  const t3 = makePmrem(true);
+  sync(scene, t3);
+  const node3 = scene.environmentNode;
+  const tNonPmrem = new THREE.Texture();
+  sync(scene, tNonPmrem);
+  assert(scene.environmentNode === null, 'non-PMREM texture clears owned environmentNode');
+  sync(scene, t3);
+  const tEmptyMips = new THREE.CubeTexture() as THREE.CubeTexture & {isPMREMTexture?: boolean};
+  tEmptyMips.isPMREMTexture = true;
+  tEmptyMips.mipmaps = [];
+  sync(scene, tEmptyMips);
+  assert(scene.environmentNode === null, 'PMREM with empty mipmaps clears owned environmentNode');
+  // Incompatible PMREM (normalized mismatch or 2D PMREM) replaces owned node.
+  sync(scene, t3);
+  const t3Node = scene.environmentNode;
+  const t2dPmrem = makePmrem(false);
+  sync(scene, t2dPmrem);
+  assert(scene.environmentNode !== t3Node && !scene.environmentNode?.isCubeTextureNode && scene.environmentNode?.value === t2dPmrem, 'incompatible 2D PMREM replaces environmentNode');
+  const t2dNode = scene.environmentNode;
+  const t2dNorm = makePmrem(false) as THREE.Texture & {normalized?: boolean};
+  t2dNorm.normalized = true;
+  sync(scene, t2dNorm);
+  assert(scene.environmentNode !== t2dNode && scene.environmentNode?.value === t2dNorm, 'normalized mismatch replaces environmentNode');
+  sync(scene, null);
+  assert(scene.environmentNode === null, 'syncSceneEnvironmentNode(null) clears owned environmentNode');
+  const userNode = {id: 999999, isNode: true};
+  scene.environmentNode = userNode;
+  sync(scene, t3);
+  assert(scene.environmentNode === userNode, 'syncSceneEnvironmentNode never overwrites caller-supplied environmentNode');
+  sync(scene, null);
+  assert(scene.environmentNode === userNode, 'syncSceneEnvironmentNode(null) preserves caller-supplied environmentNode');
+  void node3;
 }
 
 testWebGPURasterizeTexture()

@@ -3155,7 +3155,8 @@ function reportSizes() {
     // (Tier 1) and −5.7 KB (Tier 3) gz in three-live-viewer.min.js.
     // +1.5 KB gz for per-room reflection probes + ~1.5 KB gz for dual additive lightmaps
     // (`three-live/lighting`; 0 B in `three-live-viewer.min.js`).
-    {name: 'three-live-webgpu.min.js', budgetKb: '454', noMangleBudgetKb: '456', noTerserBudgetKb: '467'},
+    // +1.5 KB gz for persistent WebGPU scene.environmentNode, observer epoch hook, & shared dual-lightmap refs.
+    {name: 'three-live-webgpu.min.js', budgetKb: '456', noMangleBudgetKb: '458', noTerserBudgetKb: '469'},
     {name: 'three-live.min.js', budgetKb: '505', noMangleBudgetKb: '508', noTerserBudgetKb: '519'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
@@ -3196,8 +3197,9 @@ function reportSizes() {
     // (main had 0.13 KB headroom at 649.87 KB gz).
     // +1.5 KB gz for per-room reflection probes + ~1.5 KB gz for dual additive lightmaps
     // (`three-live/lighting`; 0 B in `three-live-viewer.min.js`).
-    {name: 'three-live-full.min.js', budgetKb: '655', noMangleBudgetKb: '658', noTerserBudgetKb: '677'},
-    {name: 'three-live-full-webgpu.min.js', budgetKb: '771', noMangleBudgetKb: '776', noTerserBudgetKb: '796'},
+    // +0.3 KB gz in full (lightmap clone deduplication + probe pool camera fix) and +1.5 KB gz in full-webgpu.
+    {name: 'three-live-full.min.js', budgetKb: '656', noMangleBudgetKb: '659', noTerserBudgetKb: '678'},
+    {name: 'three-live-full-webgpu.min.js', budgetKb: '773', noMangleBudgetKb: '778', noTerserBudgetKb: '798'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '406'},
     {name: 'three-live-xr.min.js', budgetKb: '46', noTerserBudgetKb: '48'},
     {name: 'three-live-xr-sensors.min.js', budgetKb: '10'},

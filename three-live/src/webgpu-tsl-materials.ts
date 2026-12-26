@@ -32,6 +32,7 @@ import {
   BufferGeometry,
   Color,
   CustomBlending,
+  DataTexture,
   DoubleSide,
   FrontSide,
   IrradianceNode,
@@ -42,10 +43,13 @@ import {
   NoBlending,
   NoToneMapping,
   NodeMaterial,
+  NodeMaterialObserver,
   OneFactor,
   OneMinusSrcAlphaFactor,
   OrthographicCamera,
+  RenderObjectRefreshType,
   RenderTarget,
+  RGBAFormat,
   Scene,
   SRGBColorSpace,
   Texture,
@@ -580,6 +584,47 @@ function rasterizeTexture(
 
 const DUAL_LM_PATCH_KEY = Symbol.for('three-live.webgpuDualLightMapPatched');
 const DUAL_LM_OBS_KEY = Symbol.for('three-live.webgpuDualLightMapObsPatched');
+const ENV_OBS_PATCH_KEY = Symbol.for('three-live.webgpuEnvObsPatched');
+
+const sceneEnvEpochs = /*#__PURE__*/ new WeakMap<object, number>();
+const roEnvEpochs = /*#__PURE__*/ new WeakMap<object, number>();
+
+function bumpSceneEnvEpoch(scene: object): void {
+  sceneEnvEpochs.set(scene, (sceneEnvEpochs.get(scene) ?? 0) + 1);
+}
+
+/**
+ * Ensures `NodeMaterialObserver.needsRefresh` returns `FULL` once per
+ * `RenderObject` (including static meshes and render bundles) after an owned
+ * persistent `scene.environmentNode` swaps its backing PMREM texture. Without
+ * this, `NodeMaterialObserver.equals` only compares `scene.environment._version`
+ * (and skips static meshes), leaving `GPUBindGroup`s bound to stale or disposed
+ * `GPUTexture`s.
+ */
+function installSceneEnvObserverHook(): void {
+  // tslint:disable-next-line:no-any
+  const proto = (NodeMaterialObserver as any)?.prototype;
+  if (!proto || typeof proto.needsRefresh !== 'function' || Object.prototype.hasOwnProperty.call(proto, ENV_OBS_PATCH_KEY)) {
+    return;
+  }
+  const orig = proto.needsRefresh;
+  // tslint:disable-next-line:no-any
+  proto.needsRefresh = function (renderObject: any, nodeFrame: any) {
+    const scene = renderObject?.scene;
+    const epoch = scene ? sceneEnvEpochs.get(scene) : undefined;
+    let staleEnv = false;
+    if (epoch !== undefined && renderObject && roEnvEpochs.get(renderObject) !== epoch) {
+      roEnvEpochs.set(renderObject, epoch);
+      const mat = renderObject.material;
+      if (!mat || mat.envMap == null || mat.userData?.__tlOwnedEnvMap) {
+        staleEnv = true;
+      }
+    }
+    const res = orig.call(this, renderObject, nodeFrame);
+    return staleEnv && res !== RenderObjectRefreshType.FULL ? RenderObjectRefreshType.FULL : res;
+  };
+  proto[ENV_OBS_PATCH_KEY] = true;
+}
 
 // tslint:disable-next-line:no-any
 function resolveDualLightMapState(mat: any) {
@@ -587,12 +632,74 @@ function resolveDualLightMapState(mat: any) {
   return getter(mat);
 }
 
+// Shared per-material TSL reference nodes so every dual-lightmap mesh shares
+// cached NodeBuilderStates & WGSL pipelines instead of forcing objectSpecific=true.
+const EMPTY_ELEC_STATE = Object.freeze({intensity: 0});
+let fallbackElecBinding: {readonly map: DataTexture} | null = null;
+function getFallbackElecBinding(): {readonly map: DataTexture} {
+  if (!fallbackElecBinding) {
+    const tex = new DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1, RGBAFormat);
+    tex.needsUpdate = true;
+    fallbackElecBinding = Object.freeze({map: tex});
+  }
+  return fallbackElecBinding;
+}
+// tslint:disable-next-line:no-any
+let sharedElecIntRef: any = null;
+// tslint:disable-next-line:no-any
+const sharedElecTexRefs: Array<any> = [];
+
+// tslint:disable-next-line:no-any
+function getSharedElecIntRef(): any {
+  if (!sharedElecIntRef) {
+    const ref = TSL.materialReference('intensity', 'float');
+    // tslint:disable-next-line:no-any
+    ref.updateReference = (state: any) => {
+      const st = resolveDualLightMapState(state?.material);
+      return (ref.reference = st && !st.direct ? st : EMPTY_ELEC_STATE);
+    };
+    sharedElecIntRef = ref;
+  }
+  return sharedElecIntRef;
+}
+
+// tslint:disable-next-line:no-any
+function getSharedElecTexRef(tc: number): any {
+  let ref = sharedElecTexRefs[tc];
+  if (!ref) {
+    ref = TSL.materialReference('map', 'texture');
+    // tslint:disable-next-line:no-any
+    ref.updateReference = (state: any) => {
+      const st = resolveDualLightMapState(state?.material);
+      return (ref.reference = st && !st.direct && st.binding?.map ? st.binding : getFallbackElecBinding());
+    };
+    const origSetup = ref.setup.bind(ref);
+    // tslint:disable-next-line:no-any
+    ref.setup = (builder: any) => {
+      const node = origSetup(builder);
+      if (node) {
+        // Prevent TextureNode.getUniformHash() from merging this slot with lightMap
+        // when the first compiled material happens to share the same Texture uuid.
+        node.mergeable = false;
+        if (!node.uvNode) {
+          node.uvNode = TSL.uv(tc);
+          // Explicit uvNode defaults updateMatrix to false in Three.js r187; opt in for KHR_texture_transform.
+          node.setUpdateMatrix?.(true);
+        }
+      }
+      return node;
+    };
+    sharedElecTexRefs[tc] = ref;
+  }
+  return ref;
+}
+
 /**
  * Wraps `NodeMaterial.prototype.setupLightMap`, `MeshBasicNodeMaterial.prototype.setupLightMap`,
  * and `NodeMaterial.prototype.setupObserver` once so dual additive `extras.xr.lightMapElectric`
- * maps sum into WebGPU `IrradianceNode` / `BasicLightMapNode` using live shared uniform nodes,
- * respect `KHR_texture_transform`, never alias across distinct materials in `nodeBuilderCache`,
- * and refresh `objectGroup` uniforms even when no built-in `refreshUniforms` property changes.
+ * maps sum into WebGPU `IrradianceNode` / `BasicLightMapNode` using shared `MaterialReferenceNode`s
+ * (keeping `nodeBuilderCache` sharing enabled across all dual-lightmap meshes), respect
+ * `KHR_texture_transform`, and refresh `objectGroup` uniforms on static meshes.
  */
 export function installWebGPUDualLightMap(): void {
   const hasOwn = Object.prototype.hasOwnProperty;
@@ -605,19 +712,9 @@ export function installWebGPUDualLightMap(): void {
       const baseNode = orig.call(this, builder);
       const st = resolveDualLightMapState(builder?.material) ?? resolveDualLightMapState(this);
       if (!st || st.direct || !st.binding?.map) return baseNode;
-      // Prevent NodeManager's nodeBuilderCache from aliasing distinct dual-lightmap materials
-      // that share the same material type and customProgramCacheKey.
-      if (builder) builder.objectSpecific = true;
-      if (!st.tslInt) st.tslInt = TSL.uniform(st.intensity);
-      else st.tslInt.value = st.intensity;
       const rawTc = st.binding.texCoord;
       const tc = typeof rawTc === 'number' && Number.isSafeInteger(rawTc) && rawTc >= 0 ? Math.min(rawTc, 7) : 0;
-      if (!st.tslTex || st.tslTex.value !== st.binding.map || st.tslTexTc !== tc) {
-        // Explicit uvNode defaults updateMatrix to false in Three.js r187; opt in for KHR_texture_transform.
-        st.tslTex = TSL.texture(st.binding.map, TSL.uv(tc)).setUpdateMatrix(true);
-        st.tslTexTc = tc;
-      }
-      const elecNode = st.tslTex.rgb.mul(st.tslInt);
+      const elecNode = getSharedElecTexRef(tc).rgb.mul(getSharedElecIntRef());
       if (isBasic) {
         return baseNode && 'lightMapNode' in baseNode && baseNode.lightMapNode
           ? new BasicLightMapNode(baseNode.lightMapNode.add(elecNode))
@@ -648,8 +745,105 @@ export function installWebGPUDualLightMap(): void {
   }
 }
 
+interface OwnedEnvEntry {
+  // tslint:disable-next-line:no-any
+  node: any;
+  // tslint:disable-next-line:no-any
+  tex: any;
+  onDispose: () => void;
+}
+
+const ownedEnvNodes = /*#__PURE__*/ new WeakMap<object, OwnedEnvEntry>();
+
+// tslint:disable-next-line:no-any
+function hasPmremMipmaps(tex: any): boolean {
+  if (!tex || !tex.isTexture || tex.isPMREMTexture !== true) return false;
+  const mips = tex.isCompressedCubeTexture ? tex.image?.[0]?.mipmaps : tex.mipmaps;
+  return Array.isArray(mips) && mips.length > 0;
+}
+
+// tslint:disable-next-line:no-any
+function clearOwnedEnvEntry(scene: any, entry: OwnedEnvEntry): void {
+  ownedEnvNodes.delete(scene);
+  entry.tex?.removeEventListener?.('dispose', entry.onDispose);
+  if (scene.environmentNode === entry.node) scene.environmentNode = null;
+  entry.node.dispose?.();
+  bumpSceneEnvEpoch(scene);
+}
+
+/**
+ * Keeps a single persistent `scene.environmentNode` (`TextureNode` / `CubeTextureNode`)
+ * per scene across compatible pre-filtered PMREM `scene.environment` swaps (such as
+ * switching between cached PMREM reflection probes and the global sky PMREM). Without
+ * this, `NodeManager.updateEnvironment` allocates a fresh node per texture whose `id`
+ * is hashed by `TextureNode.customCacheKey()`, invalidating every `RenderObject` in
+ * the scene on every probe toggle. Non-PMREM textures (or PMREMs without mipmaps) are
+ * left to Three.js's built-in `NodeManager.updateEnvironment` so internal
+ * `PMREMGenerator` instances are not leaked. Never overwrites a caller-supplied
+ * `environmentNode`.
+ */
+// tslint:disable-next-line:no-any
+export function syncSceneEnvironmentNode(scene: any, envTex: any): void {
+  if (!scene || typeof scene !== 'object') return;
+  installSceneEnvObserverHook();
+  const owned = ownedEnvNodes.get(scene);
+  if (scene.environmentNode && scene.environmentNode !== owned?.node) return;
+  if (!hasPmremMipmaps(envTex)) {
+    if (owned) clearOwnedEnvEntry(scene, owned);
+    return;
+  }
+  const cur = owned?.node?.value;
+  const isCube = Boolean(envTex.isCubeTexture);
+  if (
+    owned &&
+    cur &&
+    Boolean(owned.node.isCubeTextureNode) === isCube &&
+    cur.mapping === envTex.mapping &&
+    cur.type === envTex.type &&
+    cur.format === envTex.format &&
+    cur.colorSpace === envTex.colorSpace &&
+    cur.minFilter === envTex.minFilter &&
+    cur.magFilter === envTex.magFilter &&
+    Boolean(cur.normalized) === Boolean(envTex.normalized) &&
+    cur.internalFormat === envTex.internalFormat &&
+    Boolean(cur.isCompressedCubeTexture) === Boolean(envTex.isCompressedCubeTexture) &&
+    Boolean(cur.isArrayTexture) === Boolean(envTex.isArrayTexture) &&
+    Boolean(cur.isDepthTexture) === Boolean(envTex.isDepthTexture) &&
+    Boolean(cur.isVideoTexture) === Boolean(envTex.isVideoTexture) &&
+    Boolean(cur.isExternalTexture) === Boolean(envTex.isExternalTexture)
+  ) {
+    if (cur !== envTex) {
+      owned.tex?.removeEventListener?.('dispose', owned.onDispose);
+      owned.tex = envTex;
+      owned.node.value = envTex;
+      envTex.addEventListener?.('dispose', owned.onDispose);
+      bumpSceneEnvEpoch(scene);
+    }
+    if (scene.environmentNode !== owned.node) scene.environmentNode = owned.node;
+    return;
+  }
+  if (owned) {
+    owned.tex?.removeEventListener?.('dispose', owned.onDispose);
+  }
+  const next = isCube ? TSL.cubeTexture(envTex) : TSL.texture(envTex);
+  const entry: OwnedEnvEntry = {
+    node: next,
+    tex: envTex,
+    onDispose: () => {
+      const active = ownedEnvNodes.get(scene);
+      if (active === entry) clearOwnedEnvEntry(scene, entry);
+    },
+  };
+  ownedEnvNodes.set(scene, entry);
+  envTex.addEventListener?.('dispose', entry.onDispose);
+  scene.environmentNode = next;
+  if (owned) owned.node.dispose?.();
+  bumpSceneEnvEpoch(scene);
+}
+
 export function createWebGPUNodeShaderProvider(): WebGPUNodeShaderProvider {
   installWebGPUDualLightMap();
+  installSceneEnvObserverHook();
   return {
     createContactShadowMaterials,
     createOutlineMaterial,
@@ -657,5 +851,6 @@ export function createWebGPUNodeShaderProvider(): WebGPUNodeShaderProvider {
     createPlanarMirrorMaterial,
     createPlanarMirrorFallbackMaterial,
     rasterizeTexture,
+    syncSceneEnvironmentNode,
   };
 }
