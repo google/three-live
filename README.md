@@ -112,6 +112,11 @@ $ npx three-live-cli --engine node --limits-profile web --asset-dir ./assets val
 $ claude mcp add three-live -- npx -y -p three-live three-live-cli --engine node --limits-profile web --asset-dir ./assets mcp
 ```
 
+For [Rovo CLI](https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta),
+run `rovo mcp` to edit `~/.rovo/mcp.json`. Copy the `three-live` entry from
+[`.mcp.json`](.mcp.json) into `mcpServers` and add `"transport": "stdio"`
+inside that entry. Use `/mcp` in Rovo CLI to check the available tools.
+
 *   **Built-in MCP tools:** `three_live_validate`, `three_live_render` (with
     optional `reference` silhouette diff & IoU), `three_live_convert`,
     `three_live_list_assets` (discovers approved GLBs in operator `--asset-dir` /
