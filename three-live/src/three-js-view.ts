@@ -8587,6 +8587,18 @@ export class ThreeJsView implements WebSceneRenderer {
         ud.__tlAuthoredShadowMapSize = pow2Req;
         this.applyShadowMapSize(l, Math.min(pow2Req, this.resolveShadowMapSize(pow2Req)));
         l.shadow.bias = Number.isFinite(sh?.bias) ? sh.bias : -0.0005;
+        const nb = posNum(sh?.normalBias ?? sh?.normal_bias);
+        if (nb) l.shadow.normalBias = Math.min(MAX_EXPLICIT_SHADOW_NORMAL_BIAS, nb);
+        // Three.js `PointLightShadow` defaults to `far = 500` and (unlike `SpotLightShadow`)
+        // never syncs `camera.far` from `light.distance`, pulling distant scene geometry into
+        // every cube face and wasting depth precision.
+        const range = posNum((l as unknown as {distance?: number}).distance);
+        const sc = l.shadow.camera as THREE.PerspectiveCamera | undefined;
+        if (l.isPointLight && range && sc && typeof sc.far === 'number') {
+          sc.far = range;
+          if (sc.near >= range) sc.near = Math.max(0.05, range * 0.25);
+          sc.updateProjectionMatrix?.();
+        }
         l.shadow.radius = f.radius;
         l.shadow.blurSamples = f.blurSamples;
       }
@@ -8674,19 +8686,32 @@ export class ThreeJsView implements WebSceneRenderer {
     if (
       !force &&
       prev &&
-      (cam[0] - prev[0]) ** 2 + (cam[1] - prev[1]) ** 2 + (cam[2] - prev[2]) ** 2 <= 0.01 &&
-      list.every((l) => !l.castShadow || (l.intensity > 0 && isVis(l)))
+      (cam[0] - prev[0]) ** 2 + (cam[1] - prev[1]) ** 2 + (cam[2] - prev[2]) ** 2 <= 0.01
     ) {
-      return;
+      let hasDimCaster = false;
+      let hasLitIdle = false;
+      let ok = true;
+      for (const l of list) {
+        const lit = posNum(l.intensity);
+        if (l.castShadow) {
+          if (!cap || !isVis(l)) { ok = false; break; }
+          if (!lit) hasDimCaster = true;
+        } else if (lit && isVis(l)) {
+          hasLitIdle = true;
+        }
+      }
+      if (ok && !(hasDimCaster && hasLitIdle)) return;
     }
     this.lastLocalShadowCamPos = cam;
     const active = new Set<number>();
     if (cap > 0) {
       const tmp = this.localShadowTmpPos;
       const cands: LocalShadowLightCandidate[] = [];
+      const dimmed: number[] = [];
       for (let i = 0; i < list.length; i++) {
         const l = list[i]!;
-        if (!posNum(l.intensity) || !isVis(l)) continue;
+        if (!isVis(l)) continue;
+        if (!posNum(l.intensity)) { dimmed.push(i); continue; }
         const p = l.getWorldPosition(tmp);
         cands.push({
           id: i,
@@ -8702,6 +8727,15 @@ export class ThreeJsView implements WebSceneRenderer {
       for (const id of select ? select(cands, cam, cap) : cands.slice(0, cap).map((c) => c.id)) {
         active.add(id);
       }
+      // Keep unused slots warm on dimmed-but-visible lights so `daylight-lamps="auto"`
+      // transitions don't flip `NUM_*_LIGHT_SHADOWS` and stall on shader recompiles.
+      if (active.size < cap && dimmed.length) {
+        dimmed.sort((a, b) => Number(list[b]!.castShadow) - Number(list[a]!.castShadow) || a - b);
+        for (const id of dimmed) {
+          active.add(id);
+          if (active.size >= cap) break;
+        }
+      }
     }
     const canDisposeMap =
       !HAS_WEBGPU ||
@@ -8711,6 +8745,11 @@ export class ThreeJsView implements WebSceneRenderer {
     for (let i = 0; i < list.length; i++) {
       const l = list[i]!;
       const on = active.has(i);
+      if (on && !posNum(l.intensity) && l.shadow) {
+        const s = l.shadow as ShadowLike;
+        if (s.map == null || s.needsUpdate) s.__tlStale = true;
+        s.autoUpdate = s.needsUpdate = false;
+      }
       if (l.castShadow === on) continue;
       l.castShadow = on;
       changed = true;

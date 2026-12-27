@@ -13,6 +13,8 @@ export interface ShadowLike {
   autoUpdate?: boolean;
   needsUpdate?: boolean;
   map?: unknown;
+  /** True when a dimmed light missed a bake/invalidation and must bake on next wake. */
+  __tlStale?: boolean;
 }
 
 export interface LightWithShadowLike {
@@ -38,6 +40,7 @@ export function lockLightShadow(
   if (was) s.autoUpdate = false;
   if (dirty || was) {
     s.needsUpdate = true;
+    s.__tlStale = false;
     return true;
   }
   return false;
@@ -49,11 +52,16 @@ export function syncSceneStaticShadows(
   dirty: boolean,
   extra?: ReadonlyArray<LightWithShadowLike | null | undefined>,
 ): void {
-  const f = (o: LightWithShadowLike | null | undefined) =>
-    o?.shadow &&
-    (o.intensity != null && o.intensity <= 0
-      ? (o.shadow.autoUpdate = o.shadow.needsUpdate = false)
-      : lockLightShadow(o, dirty));
+  const f = (o: LightWithShadowLike | null | undefined) => {
+    const s = o?.shadow;
+    if (!s) return;
+    if (o.intensity != null && o.intensity <= 0) {
+      if (dirty || s.map == null || s.needsUpdate) s.__tlStale = true;
+      s.autoUpdate = s.needsUpdate = false;
+    } else {
+      lockLightShadow(o, dirty);
+    }
+  };
   scene?.traverse?.((o) => {
     if (o.isLight) f(o);
   });

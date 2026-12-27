@@ -726,6 +726,71 @@ async function run(): Promise<void> {
       assertEq(hiddenLight.castShadow, false, 'hidden ancestor light excluded and castShadow=false');
       assertEq(zeroLight.castShadow, false, 'zero-intensity light excluded and castShadow=false');
       assertEq(liveLight.castShadow, true, 'live visible light selected despite farther distance');
+
+      // When spare slots exist (cap > lit), dimmed-but-visible lights stay warm (castShadow=true)
+      // with autoUpdate/needsUpdate=false so day/dusk transitions don't recompile shadow shaders,
+      // while hidden lights stay false and cap overflow prefers already-active dimmed lights.
+      v2.maxLocalShadowLights = 2;
+      (ThreeJsView.prototype as any).updateLocalShadowLights.call(v2, true);
+      assertEq(hiddenLight.castShadow, false, 'hidden ancestor light stays false with spare slot');
+      assertEq(liveLight.castShadow, true, 'live light keeps slot when cap increases');
+      assertEq(zeroLight.castShadow, true, 'dimmed visible light warms unused shadow slot');
+      assertEq(zeroLight.shadow.autoUpdate, false, 'warm dimmed slot disables shadow.autoUpdate');
+      assertEq(zeroLight.shadow.needsUpdate, false, 'warm dimmed slot does not dirty shadow.needsUpdate');
+
+      // Dimming the last lit light keeps its slot & WebGL shadow map without invalidation thrash.
+      let mapDisposed = 0;
+      let v2Invalidations = 0;
+      (liveLight.shadow as any).map = {dispose: () => mapDisposed++};
+      v2.invalidateShadowMap = () => { v2Invalidations++; };
+      liveLight.intensity = 0;
+      (ThreeJsView.prototype as any).updateLocalShadowLights.call(v2, true);
+      assertEq(liveLight.castShadow, true, 'dimmed light keeps castShadow=true when within cap');
+      assertEq(mapDisposed, 0, 'dimmed light keeping warm slot does not dispose WebGL shadow map');
+      assertEq(v2Invalidations, 0, 'keeping same active set does not invalidate shadow map');
+      // Still camera with dimmed warm casters and no idle lit lights skips re-selection.
+      (ThreeJsView.prototype as any).updateLocalShadowLights.call(v2, false);
+      assertEq(v2Invalidations, 0, 'warm dimmed casters do not trigger per-frame re-selection');
+
+      // When dimmed lights exceed cap, already-active casters are preserved before inactive ones.
+      const extraDim = new THREE.PointLight(0xffffff, 0, 0);
+      extraDim.position.set(0.1, 0, 0);
+      extraDim.castShadow = false;
+      v2.localShadowLights = [extraDim, zeroLight, liveLight];
+      v2.maxLocalShadowLights = 2;
+      (ThreeJsView.prototype as any).updateLocalShadowLights.call(v2, true);
+      assertEq(extraDim.castShadow, false, 'inactive dimmed light does not evict warm active casters');
+      assertEq(zeroLight.castShadow, true, 'active dimmed caster 1 stays warm');
+      assertEq(liveLight.castShadow, true, 'active dimmed caster 2 stays warm');
+    }
+
+    // Local shadow light `normalBias` / `normal_bias` forwarding & clamping (parity with Android/iOS/Rust).
+    {
+      const r3 = new THREE.Group();
+      const ptCamel = new THREE.PointLight(0xffffff, 5, 6.5);
+      ptCamel.userData = {shadow: {cast: true, bias: -0.002, normalBias: 0.02}};
+      const ptSnake = new THREE.SpotLight(0xffffff, 5, 0);
+      ptSnake.userData = {shadow: {cast: true, normal_bias: 0.9}};
+      const ptDefault = new THREE.PointLight(0xffffff, 5, 0);
+      ptDefault.userData = {shadow: {cast: true, normalBias: 0}};
+      const ptTiny = new THREE.PointLight(0xffffff, 5, 0.3);
+      ptTiny.userData = {shadow: {cast: true}};
+      r3.add(ptCamel, ptSnake, ptDefault, ptTiny);
+      const v3: any = {
+        ...mockView,
+        sceneLightEntries: [],
+        localShadowLights: [],
+        resolveShadowMapSize: (base: number) => base,
+        applyShadowMapSize: () => {},
+      };
+      (ThreeJsView.prototype as any).collectSceneLights.call(v3, r3);
+      assertEq(ptCamel.shadow.bias, -0.002, 'local shadow bias forwarded');
+      assertEq(ptCamel.shadow.normalBias, 0.02, 'local shadow normalBias forwarded');
+      assertEq(ptCamel.shadow.camera.far, 6.5, 'PointLight shadow camera.far synced to light.distance');
+      assertEq(ptSnake.shadow.normalBias, 0.2, 'local shadow normal_bias clamped to 0.2');
+      assertEq(ptDefault.shadow.normalBias, 0, 'local shadow normalBias=0 leaves Three.js default');
+      assertEq(ptDefault.shadow.camera.far, 500, 'unbounded PointLight keeps default shadow camera.far');
+      assert(ptTiny.shadow.camera.far === 0.3 && ptTiny.shadow.camera.near < 0.3, 'tiny-range PointLight clamps shadow near < far');
     }
 
     // <three-live max-local-shadow-lights="2"> observedAttributes + attributeChangedCallback + property

@@ -616,8 +616,9 @@ async function run(): Promise<void> {
     view.dispose();
   }
 
-  // 7. WebGL2 parity preserved: below-horizon dusk/night still hides sun, clears castShadow,
-  //    zeroes intensity, and does NOT dirty renderer.shadowMap.needsUpdate!
+  // 7. WebGL2 parity with WebGPU: below-horizon dusk/night keeps sun.visible & castShadow invariant
+  //    (so NUM_DIR_LIGHTS / NUM_DIR_LIGHT_SHADOWS don't trigger synchronous PBR shader recompiles)
+  //    while zeroing intensity and keeping sun.shadow & renderer.shadowMap clean (zero bakes).
   {
     const view = new ThreeJsView(makeMockHost(), makeMockCanvas(), {autoStart: false} as any);
     const mock = makeReusablePmrem(256);
@@ -638,16 +639,17 @@ async function run(): Promise<void> {
       renderer.shadowMap.needsUpdate = false;
       view.setTimeOfDay(tod);
       assert(
-        sun.visible === false &&
-          sun.castShadow === false &&
+        sun.visible === true &&
+          sun.castShadow === true &&
           sun.intensity === 0 &&
+          sun.shadow.autoUpdate === false &&
           sun.shadow.needsUpdate === false &&
           renderer.shadowMap.needsUpdate === false,
-        `WebGL2 ${tod}: preserves PR #408 hidden/non-shadow-casting sun and skips wasted shadowMap.needsUpdate`,
+        `WebGL2 ${tod}: keeps sun.visible & castShadow invariant with zero intensity and zero shadow bakes`,
       );
     }
 
-    // Returning to daytime re-enables sun, castShadow, and dirties shadow map.
+    // Returning to daytime keeps sun visible/casting, restores intensity, and dirties shadow map.
     renderer.shadowMap.needsUpdate = false;
     view.setTimeOfDay(8);
     assert(
@@ -656,7 +658,7 @@ async function run(): Promise<void> {
         sun.intensity > 0 &&
         sun.shadow.needsUpdate === true &&
         renderer.shadowMap.needsUpdate === true,
-      'WebGL2 sunrise re-enables visible shadow-casting sun and marks shadow map dirty',
+      'WebGL2 sunrise re-enables sun intensity and marks shadow map dirty',
     );
     view.dispose();
   }
@@ -716,6 +718,87 @@ async function run(): Promise<void> {
         lampDir.shadow.needsUpdate === true &&
         renderer.shadowMap.needsUpdate === true,
       'deactivateDaylight() restoring authored shadow-casting light from 0 -> >0 re-dirties its shadow map',
+    );
+    view.dispose();
+  }
+
+  // 9. Local shadow-casting PointLight with spare slot keeps castShadow=true across midday/dusk
+  //    (so LightsNode / WebGL NUM_POINT_LIGHT_SHADOWS stays invariant without shader recompiles),
+  //    stays clean at midday, and re-dirties its shadow map when waking 0 -> >0 at dusk.
+  {
+    const {view, renderer} = makeFakeWebGpuView();
+    renderer.shadowMap.enabled = true;
+    const mock = makeReusablePmrem(256);
+    (view as any).pmremGenerator = mock.pmrem;
+    const scene = (view as any).scene as THREE.Scene;
+
+    const lampPt = new THREE.PointLight(0xffddaa, 1.5, 7);
+    lampPt.name = 'PendantPoint';
+    lampPt.castShadow = true;
+    lampPt.userData = {xr: {lighting: {role: 'interior'}}};
+    scene.add(lampPt);
+    (view as any).localShadowLights = [lampPt];
+    (view as any).maxLocalShadowLights = 4;
+    (view as any).sceneLightEntries = [
+      {
+        light: lampPt,
+        originalIntensity: 1.5,
+        originalDecay: 2,
+        trait: {role: 'interior', duskThreshold: 6, fadeWidth: 10, emissivePeak: 0},
+      },
+    ];
+
+    const lightsNode = new LightsNode();
+    const lightsKey = () => {
+      lightsNode.setLights(collectVisibleLights(scene));
+      return lightsNode.getCacheKey(true);
+    };
+
+    view.setSkyConfig({sky: 'atmospheric'});
+    view.setTimeOfDay(12);
+    const dayKey = lightsKey();
+    assert(
+      lampPt.intensity === 0 &&
+        lampPt.castShadow === true &&
+        lampPt.shadow.autoUpdate === false &&
+        lampPt.shadow.needsUpdate === false,
+      `midday auto-lamp PointLight keeps castShadow=true (warm slot) with clean static shadow (i=${lampPt.intensity} c=${lampPt.castShadow} au=${lampPt.shadow.autoUpdate} nu=${lampPt.shadow.needsUpdate} smEn=${renderer.shadowMap.enabled})`,
+    );
+
+    // Simulate first WebGPU frame allocating shadow.map WITHOUT baking while still dimmed:
+    // waking at night MUST still dirty the shadow map because __tlStale was recorded.
+    (lampPt.shadow as any).map = {dispose() {}};
+    renderer.shadowMap.needsUpdate = false;
+    view.setTimeOfDay('night');
+    const nightKey = lightsKey();
+    assert(
+      lampPt.intensity > 0 &&
+        lampPt.castShadow === true &&
+        nightKey === dayKey &&
+        lampPt.shadow.needsUpdate === true &&
+        renderer.shadowMap.needsUpdate === true,
+      `waking local PointLight 0 -> >0 at night keeps castShadow=true and LightsNode key unchanged (${nightKey} === ${dayKey}) while re-dirtying shadow map`,
+    );
+
+    // Once baked (needsUpdate cleared) and cycled night -> midday -> night with no invalidation,
+    // skip redundant re-bake; an invalidateShadowMap() while dimmed MUST trigger a re-bake on wake.
+    lampPt.shadow.needsUpdate = false;
+    view.setTimeOfDay(12);
+    renderer.shadowMap.needsUpdate = false;
+    view.setTimeOfDay('night');
+    assert(
+      lampPt.intensity > 0 &&
+        lampPt.shadow.needsUpdate === false &&
+        renderer.shadowMap.needsUpdate === false,
+      'baked warm local PointLight skips redundant re-bake across clean night -> day -> night',
+    );
+    view.setTimeOfDay(12);
+    view.invalidateShadowMap();
+    renderer.shadowMap.needsUpdate = false;
+    view.setTimeOfDay('night');
+    assert(
+      lampPt.shadow.needsUpdate === true && renderer.shadowMap.needsUpdate === true,
+      'warm local PointLight invalidated while dimmed re-bakes on next wake',
     );
     view.dispose();
   }

@@ -477,7 +477,13 @@ function restoreLightBaselines(viewer: any, st: LightingViewerState): void {
     if (base.decay !== null) {
       lightObj.decay = base.decay;
     }
-    if (prevInt <= 0 && base.intensity > 0 && lightObj.castShadow && lightObj.shadow) {
+    if (
+      prevInt <= 0 &&
+      base.intensity > 0 &&
+      lightObj.castShadow &&
+      lightObj.shadow &&
+      (lightObj.shadow.map == null || lightObj.shadow.__tlStale)
+    ) {
       lockLightShadow(lightObj, true);
       dirtyRendererShadows(viewer);
     }
@@ -1297,10 +1303,13 @@ function applyDaylightRigIntensities(viewer: any, st: LightingViewerState, state
   const hasEnv = Boolean(viewer.scene?.environment);
   if (st.sun) {
     const sunActive = isDirectionalSunActive(state.sunIntensity);
-    const sunVis = isWebGpuViewer(viewer) || sunActive;
-    st.sun.visible = sunVis;
+    // Keep visibility & castShadow invariant across horizon crossings on both
+    // WebGPU and WebGL2 so NUM_DIR_LIGHTS / NUM_DIR_LIGHT_SHADOWS (and
+    // LightsNode cache keys) don't trigger synchronous PBR shader recompiles;
+    // syncSunShadow() keeps autoUpdate/needsUpdate false when !sunActive.
+    st.sun.visible = true;
     st.sun.intensity = sunActive ? state.sunIntensity * WEB_DAYLIGHT_SUN_SCALE : 0;
-    st.sun.castShadow = Boolean(viewer.renderer?.shadowMap?.enabled) && sunVis;
+    st.sun.castShadow = Boolean(viewer.renderer?.shadowMap?.enabled);
   }
   if (st.hemi) {
     st.hemi.intensity =
@@ -2545,7 +2554,13 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
       );
       const prevInt = lightObj.intensity;
       lightObj.intensity = resolved.intensity;
-      if (prevInt <= 0 && resolved.intensity > 0 && lightObj.castShadow && lightObj.shadow) {
+      if (
+        prevInt <= 0 &&
+        resolved.intensity > 0 &&
+        lightObj.castShadow &&
+        lightObj.shadow &&
+        (lightObj.shadow.map == null || lightObj.shadow.__tlStale)
+      ) {
         lockLightShadow(lightObj, true);
         dirtyRendererShadows(viewer);
       }
@@ -2626,13 +2641,11 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     const sun = st?.sun;
     if (!sun) return;
     const sunActive = Boolean(st.lastState && isDirectionalSunActive(st.lastState.sunIntensity));
-    const webgpu = isWebGpuViewer(viewer);
-    const sunVis = webgpu || sunActive;
-    sun.visible = sunVis;
-    sun.castShadow = enabled && sunVis;
+    sun.visible = true;
+    sun.castShadow = enabled;
     sun.shadow.radius = radius;
     sun.shadow.blurSamples = blurSamples;
-    if (shaderDirty && sun.shadow.map && !webgpu) {
+    if (shaderDirty && sun.shadow.map && !isWebGpuViewer(viewer)) {
       sun.shadow.map.dispose();
       sun.shadow.map = null;
     }
