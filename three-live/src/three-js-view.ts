@@ -8308,12 +8308,7 @@ export class ThreeJsView implements WebSceneRenderer {
       invMirrors: () => { this.planarMirrors?.invalidate(); },
       cm: () => this.isCameraMoving(),
       si: () => this.shInvs,
-      reapply: () => {
-        this.applyDaylight();
-        this.applyLightMapMoods();
-        this.applyEffectiveExposure();
-        this.requestRender();
-      },
+      reapply: () => this.refreshLighting(),
     };
     return this.lightingBridge;
   }
@@ -8384,26 +8379,30 @@ export class ThreeJsView implements WebSceneRenderer {
     return this.toneMappingMode;
   }
 
+  private refreshLighting(mood?: unknown): void {
+    this.applyDaylight();
+    this.applyLightMapMoods(mood);
+    this.applyEffectiveExposure();
+    this.requestRender();
+  }
+
+  private isMoodOff(v: unknown): boolean {
+    return (
+      v == null ||
+      (typeof v === 'string' && ['', 'off', 'none', 'false'].includes(v.trim().toLowerCase()))
+    );
+  }
+
   public setTimeOfDay(value: string | number | null): void {
     if (getSharedRegistry().lightingRuntimeHost?.isSyncingControls?.(this)) return;
     this.timeOfDayRaw = value;
     const host = this.ensureLightingRuntimeSynced(true);
     if (host) {
       host.setTimeOfDay(this, value, HOST_THREE);
-    } else if (
-      value === null ||
-      value === undefined ||
-      (typeof value === 'string' &&
-        ['', 'off', 'none', 'false'].includes(value.trim().toLowerCase()))
-    ) {
-      this.timeOfDay = null;
-      this.activeMoodRaw = null;
-      this.activeMoodExposure = null;
+    } else if (this.isMoodOff(value)) {
+      this.timeOfDay = this.activeMoodRaw = this.activeMoodExposure = null;
     }
-    this.applyDaylight();
-    this.applyLightMapMoods(value);
-    this.applyEffectiveExposure();
-    this.requestRender();
+    this.refreshLighting(value);
   }
 
   public getTimeOfDay(): number | null {
@@ -8417,32 +8416,23 @@ export class ThreeJsView implements WebSceneRenderer {
    * `MoodPresetInput` object, or `'off'`/`null` to restore authored lighting).
    */
   public setMood(value: string | number | MoodPresetInput | null): void {
-    const isOff =
-      value === null ||
-      value === undefined ||
-      (typeof value === 'string' &&
-        ['', 'off', 'none', 'false'].includes(value.trim().toLowerCase()));
+    const isOff = this.isMoodOff(value);
     this.activeMoodRaw = isOff ? null : value;
     this.timeOfDayRaw = null;
     const host = this.ensureLightingRuntimeSynced(true);
     if (host) {
-      host.setMood(this, isOff ? null : value, HOST_THREE);
+      host.setMood(this, value, HOST_THREE);
     } else if (isOff) {
-      this.timeOfDay = null;
-      this.activeMoodExposure = null;
+      this.timeOfDay = this.activeMoodExposure = null;
     }
-    this.applyDaylight();
-    this.applyLightMapMoods(value);
-    this.applyEffectiveExposure();
-    this.requestRender();
+    this.refreshLighting(value);
   }
 
   public getMood(): string | null {
     const host = this.ensureLightingRuntimeSynced();
     if (host) return host.getMood(this);
     if (typeof this.activeMoodRaw === 'string') {
-      const t = this.activeMoodRaw.trim();
-      return t && !['off', 'none', 'false'].includes(t.toLowerCase()) ? t : null;
+      return this.isMoodOff(this.activeMoodRaw) ? null : this.activeMoodRaw.trim();
     }
     return this.activeMoodRaw !== null ? 'custom' : null;
   }
@@ -8505,10 +8495,7 @@ export class ThreeJsView implements WebSceneRenderer {
       else if (b in patch && !(a in patch)) delete next[a];
     }
     this.skyCfg = next;
-    this.applyDaylight();
-    this.applyLightMapMoods();
-    this.applyEffectiveExposure();
-    this.requestRender();
+    this.refreshLighting();
   }
 
   public setDaylightControls(value: string | boolean | null): void {

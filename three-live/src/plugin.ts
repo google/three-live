@@ -958,7 +958,7 @@ export interface LightingRuntimeHost {
   setScrubbing?(viewer: any, active: boolean, three?: Record<string, any>): void;
   // tslint:disable-next-line:no-any
   flushIbl?(viewer: any, three?: Record<string, any>): void;
-  /** Infers solar `lightMapMoods` candidates for numeric-hour inputs, or `undefined` to parse normally. */
+  /** Infers solar `lightMapMoods` candidates for empty/numeric inputs, or `undefined` to parse normally. */
   // tslint:disable-next-line:no-any
   lm?(viewer: any, mood: unknown): readonly string[] | undefined;
   // tslint:disable-next-line:no-any

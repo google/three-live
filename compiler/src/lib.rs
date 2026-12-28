@@ -104,8 +104,9 @@ mod boa_api {
     use std::cell::RefCell;
 
     pub use crate::daylight::{
-        apply_daylight_to_scene, compute_effective_lightmap_intensity, compute_solar_position,
-        day_of_year_from_iso, evaluate_daylight_state, evaluate_daylight_state_with_mood,
+        apply_daylight_to_scene, apply_lightmap_mood_to_scene,
+        compute_effective_lightmap_intensity, compute_solar_position, day_of_year_from_iso,
+        evaluate_daylight_state, evaluate_daylight_state_with_mood,
         evaluate_daylight_state_with_solar, evaluate_lamp_factor, evaluate_material_env_intensity,
         evaluate_sky_dome_color, evaluate_solar_elevation_lighting, fog_factor,
         infer_solar_lightmap_moods, is_directional_sun_active, is_solar_event_name,

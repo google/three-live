@@ -465,11 +465,12 @@ export function resolveActiveLightMapBinding(
   rec: LightMapMoodRecord,
   mood: LightMapMoodInput,
 ): LightMapMoodBinding {
+  if (!rec.moods) return rec.base;
   let ks: string[] | undefined;
   for (const item of Array.isArray(mood) ? mood : [mood]) {
     const key = typeof item === 'string' ? item.trim() : '';
     const low = key.toLowerCase();
-    if (!key || low === 'off' || low === 'none' || low === 'false' || !rec.moods) continue;
+    if (!key || ['off', 'none', 'false'].includes(low)) continue;
     if (Object.prototype.hasOwnProperty.call(rec.moods, key)) return rec.moods[key]!;
     const hit = (ks ??= Object.keys(rec.moods).sort()).find((k) => k.toLowerCase() === low);
     if (hit) return rec.moods[hit]!;

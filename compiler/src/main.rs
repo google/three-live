@@ -2390,12 +2390,19 @@ fn run(command: Commands) {
             if let Some(ref m) = mood {
                 let m_trim = m.trim().to_ascii_lowercase();
                 if !m_trim.is_empty() && !matches!(m_trim.as_str(), "off" | "none" | "false") {
-                    if let Some((lit_scene, _)) = three_live_compiler::apply_daylight_to_scene(
-                        &scene,
-                        m,
-                        sun_azimuth,
-                        lamps_mode,
-                    ) {
+                    if let Some((mut lit_scene, state)) =
+                        three_live_compiler::apply_daylight_to_scene(
+                            &scene,
+                            m,
+                            sun_azimuth,
+                            lamps_mode,
+                        )
+                    {
+                        three_live_compiler::apply_lightmap_mood_to_scene(
+                            &mut lit_scene,
+                            Some(m),
+                            Some(&state),
+                        );
                         scene = lit_scene;
                     } else {
                         eprintln!(
@@ -2584,12 +2591,19 @@ fn run(command: Commands) {
                                 apply_explode(&mut s, factor, &explode_mode, explode_scale);
                             }
                             if let Some(ref m) = mood {
-                                if let Some((lit, _)) = three_live_compiler::apply_daylight_to_scene(
-                                    &s,
-                                    m,
-                                    sun_azimuth,
-                                    lamps_mode,
-                                ) {
+                                if let Some((mut lit, state)) =
+                                    three_live_compiler::apply_daylight_to_scene(
+                                        &s,
+                                        m,
+                                        sun_azimuth,
+                                        lamps_mode,
+                                    )
+                                {
+                                    three_live_compiler::apply_lightmap_mood_to_scene(
+                                        &mut lit,
+                                        Some(m),
+                                        Some(&state),
+                                    );
                                     s = lit;
                                 }
                             }

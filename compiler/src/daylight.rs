@@ -1344,6 +1344,40 @@ pub fn infer_solar_lightmap_moods(elevation_deg: f32, hour: f32) -> &'static [&'
     }
 }
 
+/// Applies each material's resolved `lightmap_moods` binding (inferring solar candidates from
+/// `state` via [`infer_solar_lightmap_moods`] when `mood` is `None`, empty, or numeric) onto its
+/// active `lightmap_texture` / `lightmap_tex_coord` / `lightmap_intensity`.
+/// Returns `true` if any material changed.
+pub fn apply_lightmap_mood_to_scene(
+    scene: &mut SceneGraph,
+    mood: Option<&str>,
+    state: Option<&DaylightState>,
+) -> bool {
+    let candidates: &[&str] = match state {
+        Some(st) => infer_solar_lightmap_moods(st.elevation_deg as f32, st.hour as f32),
+        None => &[],
+    };
+    let mut changed = false;
+    for m in &mut scene.materials {
+        if m.lightmap_moods.is_empty() {
+            continue;
+        }
+        if let Some((uri, tc, inten)) = m.resolve_lightmap_with_candidates(mood, candidates) {
+            let uri_owned = uri.to_string();
+            if m.lightmap_texture.as_deref() != Some(uri_owned.as_str())
+                || m.lightmap_tex_coord != tc
+                || (m.lightmap_intensity - inten).abs() > 1e-6
+            {
+                m.lightmap_texture = Some(uri_owned);
+                m.lightmap_tex_coord = tc;
+                m.lightmap_intensity = inten;
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 /// Returns the canonical symbolic solar event key if `raw` names a known solar event.
 pub fn is_solar_event_name(raw: &str) -> Option<&'static str> {
     let norm = normalize_mood_key(raw);
@@ -3654,6 +3688,69 @@ mod tests {
             infer_solar_lightmap_moods(-10.0, 23.0),
             &["night", "midnight", "dusk", "blue-hour"]
         );
+
+        // apply_lightmap_mood_to_scene & render_scene_rgba_filtered wire solar inference for numeric/empty moods.
+        let mut lm_scene = crate::scene::SceneGraph::default();
+        let mut lm_moods = std::collections::BTreeMap::new();
+        lm_moods.insert(
+            "dusk".to_string(),
+            crate::scene::LightMapMood3D {
+                texture: "data:image/png;base64,DUSK".into(),
+                tex_coord: 1,
+                intensity: 3.76,
+            },
+        );
+        lm_moods.insert(
+            "night".to_string(),
+            crate::scene::LightMapMood3D {
+                texture: "data:image/png;base64,NIGHT".into(),
+                tex_coord: 1,
+                intensity: 3.57,
+            },
+        );
+        lm_scene.materials.push(crate::scene::Material3D {
+            name: "Stucco".into(),
+            lightmap_texture: Some("data:image/png;base64,DAY".into()),
+            lightmap_tex_coord: 1,
+            lightmap_intensity: 3.88,
+            lightmap_role: LightMapRole::Combined,
+            lightmap_moods: lm_moods,
+            ..Default::default()
+        });
+        let (mut s23, st23) =
+            apply_daylight_to_scene(&lm_scene, "23", 145.0, DaylightLampsMode::Auto).unwrap();
+        assert!(apply_lightmap_mood_to_scene(&mut s23, Some("23"), Some(&st23)));
+        assert_eq!(
+            s23.materials[0].lightmap_texture.as_deref(),
+            Some("data:image/png;base64,NIGHT")
+        );
+        assert!((s23.materials[0].lightmap_intensity - 3.57).abs() < 1e-4);
+
+        let mut s_none = lm_scene.clone();
+        assert!(apply_lightmap_mood_to_scene(&mut s_none, None, Some(&st23)));
+        assert_eq!(
+            s_none.materials[0].lightmap_texture.as_deref(),
+            Some("data:image/png;base64,NIGHT")
+        );
+
+        let mut s_off = lm_scene.clone();
+        assert!(!apply_lightmap_mood_to_scene(&mut s_off, Some("off"), Some(&st23)));
+        assert_eq!(
+            s_off.materials[0].lightmap_texture.as_deref(),
+            Some("data:image/png;base64,DAY")
+        );
+
+        let mut s_unlisted = lm_scene.clone();
+        assert!(!apply_lightmap_mood_to_scene(&mut s_unlisted, Some("unlisted"), Some(&st23)));
+        assert_eq!(
+            s_unlisted.materials[0].lightmap_texture.as_deref(),
+            Some("data:image/png;base64,DAY")
+        );
+
+        let (mut s12, st12) =
+            apply_daylight_to_scene(&lm_scene, "12", 145.0, DaylightLampsMode::Auto).unwrap();
+        assert!(!apply_lightmap_mood_to_scene(&mut s12, Some("12"), Some(&st12)));
+        assert_eq!(s12.materials[0].lightmap_texture.as_deref(), Some("data:image/png;base64,DAY"));
 
         // Dual additive lightmap_electric is modulated independently with LightMapRole::Electric.
         let mut scene = crate::scene::SceneGraph::default();

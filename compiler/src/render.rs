@@ -2985,31 +2985,14 @@ pub fn render_scene_rgba_filtered(
         )
     });
     let base_scene = mood_owned.as_ref().map(|(s, _)| s).unwrap_or(scene);
+    let solar_state = mood_owned.as_ref().map(|(_, st)| st);
     let lm_mood_owned = opts.mood.as_deref().and_then(|mood_name| {
         if !base_scene.materials.iter().any(|m| !m.lightmap_moods.is_empty()) {
             return None;
         }
         let mut cloned = base_scene.clone();
-        let mut changed = false;
-        for m in &mut cloned.materials {
-            if let Some((uri, tc, inten)) = m.resolve_lightmap(Some(mood_name)) {
-                let uri_owned = uri.to_string();
-                if m.lightmap_texture.as_deref() != Some(uri_owned.as_str())
-                    || m.lightmap_tex_coord != tc
-                    || (m.lightmap_intensity - inten).abs() > 1e-6
-                {
-                    m.lightmap_texture = Some(uri_owned);
-                    m.lightmap_tex_coord = tc;
-                    m.lightmap_intensity = inten;
-                    changed = true;
-                }
-            }
-        }
-        if changed {
-            Some(cloned)
-        } else {
-            None
-        }
+        crate::daylight::apply_lightmap_mood_to_scene(&mut cloned, Some(mood_name), solar_state)
+            .then_some(cloned)
     });
     let pre_cap_scene = lm_mood_owned.as_ref().unwrap_or(base_scene);
     let capped_owned = opts.max_active_local_lights.and_then(|cap| {

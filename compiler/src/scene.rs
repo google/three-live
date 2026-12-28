@@ -585,22 +585,46 @@ fn is_default_half(v: &f32) -> bool {
 }
 
 impl Material3D {
+    fn lookup_lightmap_mood(&self, key: &str) -> Option<(&str, u32, f32)> {
+        let lower = key.to_ascii_lowercase();
+        let entry = self.lightmap_moods.get(key).or_else(|| {
+            self.lightmap_moods
+                .iter()
+                .find(|(k, _)| k.to_ascii_lowercase() == lower)
+                .map(|(_, v)| v)
+        })?;
+        let intensity = if entry.intensity.is_finite() { entry.intensity.max(0.0) } else { 1.0 };
+        Some((entry.texture.as_str(), entry.tex_coord, intensity))
+    }
+
     /// Resolves the active `(texture_uri, tex_coord, intensity)` for `mood`, falling back to
     /// the base `MOZ_lightmap` when `mood` is `None`/empty/`off` or unlisted in `lightmap_moods`.
     pub fn resolve_lightmap(&self, mood: Option<&str>) -> Option<(&str, u32, f32)> {
-        if let Some(raw) = mood {
-            let key = raw.trim();
-            let lower = key.to_ascii_lowercase();
-            if !key.is_empty() && !matches!(lower.as_str(), "off" | "none" | "false") {
-                if let Some(entry) = self.lightmap_moods.get(key).or_else(|| {
-                    self.lightmap_moods
-                        .iter()
-                        .find(|(k, _)| k.to_ascii_lowercase() == lower)
-                        .map(|(_, v)| v)
-                }) {
-                    let intensity =
-                        if entry.intensity.is_finite() { entry.intensity.max(0.0) } else { 1.0 };
-                    return Some((entry.texture.as_str(), entry.tex_coord, intensity));
+        self.resolve_lightmap_with_candidates(mood, &[])
+    }
+
+    /// Resolves the active `(texture_uri, tex_coord, intensity)` for `mood`, checking prioritized
+    /// solar-phase `candidates` when `mood` is `None`, empty, or a finite numeric hour (excluding
+    /// explicit `"off"`/`"none"`/`"false"` and named moods) before falling back to base.
+    pub fn resolve_lightmap_with_candidates(
+        &self,
+        mood: Option<&str>,
+        candidates: &[&str],
+    ) -> Option<(&str, u32, f32)> {
+        let key = mood.map(str::trim).unwrap_or("");
+        let lower = key.to_ascii_lowercase();
+        if !matches!(lower.as_str(), "off" | "none" | "false") {
+            let is_numeric = !key.is_empty() && key.parse::<f64>().is_ok_and(f64::is_finite);
+            if key.is_empty() || is_numeric {
+                for &cand in candidates {
+                    if let Some(hit) = self.lookup_lightmap_mood(cand) {
+                        return Some(hit);
+                    }
+                }
+            }
+            if !key.is_empty() {
+                if let Some(hit) = self.lookup_lightmap_mood(key) {
+                    return Some(hit);
                 }
             }
         }

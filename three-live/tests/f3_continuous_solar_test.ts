@@ -2162,6 +2162,28 @@ class MockEl {
     gl.view.setSkyConfig({solarDate: '2026-12-28'});
     assert(stuccoMat.lightMap === duskTex && Math.abs(stuccoMat.lightMapIntensity - 3.7608) < 1e-4, '17.5 on Dec 28 swaps to dusk lightmap on setSkyConfig');
 
+    // Embedded sceneSolar.timeOfDay = 23 with null/empty mood infers night; explicit 'off' stays base across setSkyConfig/reapply.
+    const lmHost = getSharedRegistry().lightingRuntimeHost!;
+    (gl.view as unknown as {gltf?: unknown}).gltf = {
+      asset: {extras: {xr: {solar: {latitude: 37.846, longitude: -122.248, tzOffsetHours: -8, date: '2026-12-28', timeOfDay: 23}}}},
+    };
+    gl.view.setMood(null);
+    lmHost.onLoadModel(gl.view, lmRoot, {resolveActiveLightMapBinding, getLightMapMoodRecord});
+    gl.view.getLightingBridge().reapply();
+    assert(stuccoMat.lightMap === nightTex && Math.abs(stuccoMat.lightMapIntensity - 3.5728) < 1e-4, 'embedded sceneSolar.timeOfDay=23 with null mood infers night lightmap');
+    gl.view.setMood('');
+    assert(stuccoMat.lightMap === nightTex, 'empty mood "" under active embedded solar still infers night lightmap');
+    gl.view.setMood('off');
+    assert(stuccoMat.lightMap === dayTex, 'setMood("off") restores base day lightmap under embedded sceneSolar');
+    gl.view.setSkyConfig({clouds: 0.25});
+    assert(stuccoMat.lightMap === dayTex, 'setSkyConfig after setMood("off") does not re-infer night lightmap');
+    gl.view.getLightingBridge().reapply();
+    assert(stuccoMat.lightMap === dayTex, 'reapply after setMood("off") does not re-infer night lightmap');
+    gl.view.setTimeOfDay('23');
+    assert(stuccoMat.lightMap === nightTex, 'setTimeOfDay("23") after setMood("off") re-enables solar inference');
+    (gl.view as unknown as {gltf?: unknown}).gltf = undefined;
+    lmHost.onClearScene(gl.view);
+
     gl.view.setTimeOfDay('off');
     gl.view.dispose();
   }
