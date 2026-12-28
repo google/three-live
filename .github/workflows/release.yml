@@ -549,28 +549,16 @@ jobs:
           npm run build
 
       - name: Publish three-live monorepo packages
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          if [ -n "${NPM_TOKEN:-}" ]; then
-            npm config set //registry.npmjs.org/:_authToken "${NPM_TOKEN}"
-          else
-            npm install -g npm@latest || true
-          fi
+          set -euo pipefail
+          npm install -g npm@latest
           for ws in three-live; do
             pkg_version="$(node -p "require('./${ws}/package.json').version")"
             if npm view "${ws}@${pkg_version}" version >/dev/null 2>&1; then
               echo "::notice::${ws}@${pkg_version} is already published on npm; skipping."
               continue
             fi
-            if [ -n "${NPM_TOKEN:-}" ]; then
-              npm publish --workspace="${ws}" --access public --provenance || npm publish --workspace="${ws}" --access public
-            else
-              npm publish --workspace="${ws}" --access public --provenance || {
-                echo "::notice::npm OIDC Trusted Publishing failed for ${ws}@${pkg_version}."
-                exit 0
-              }
-            fi
+            npm publish --workspace="${ws}" --access public --provenance
           done
 
   publish-mcp-registry:
