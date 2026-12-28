@@ -221,7 +221,12 @@ async function main() {
     process.stderr.write(`[three-live-cli] Failed to spawn ${binPath}: ${result.error.message}\n`);
     process.exit(1);
   }
-  process.exit(result.status ?? 0);
+  if (result.signal) {
+    const signalNumber = os.constants.signals[result.signal];
+    process.stderr.write(`[three-live-cli] CLI terminated by ${result.signal}.\n`);
+    process.exit(signalNumber === undefined ? 1 : 128 + signalNumber);
+  }
+  process.exit(result.status ?? 1);
 }
 
 if (require.main === module) {
