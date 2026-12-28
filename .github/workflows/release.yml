@@ -565,6 +565,7 @@ jobs:
     name: Publish Official MCP Registry
     runs-on: ubuntu-latest
     needs: [publish-npm]
+    if: always() && (needs.publish-npm.result == 'success' || (github.event_name == 'workflow_dispatch' && needs.publish-npm.result == 'skipped'))
     permissions:
       contents: read
       id-token: write
@@ -574,17 +575,49 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Wait for npm package propagation
+        run: |
+          set -euo pipefail
+          VERSION="$(python3 -c 'import json; print(json.load(open("server.json"))["version"])')"
+          URL="https://registry.npmjs.org/three-live/${VERSION}"
+          for i in $(seq 1 40); do
+            HTTP_CODE="$(curl -sS -o /dev/null -w '%{http_code}' "${URL}" || echo "000")"
+            if [ "${HTTP_CODE}" = "200" ]; then
+              echo "three-live@${VERSION} is live on npm."
+              exit 0
+            fi
+            echo "Attempt ${i}/40: three-live@${VERSION} not live on npm yet (HTTP ${HTTP_CODE}); waiting 15s..."
+            if [ "${i}" -lt 40 ]; then
+              sleep 15
+            fi
+          done
+          echo "::error::Timed out waiting for three-live@${VERSION} to appear on npm."
+          exit 1
+
       - name: Install mcp-publisher and publish server.json via GitHub OIDC
         run: |
+          set -euo pipefail
           curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" | tar -xz mcp-publisher
           ./mcp-publisher validate server.json
           ./mcp-publisher login github-oidc
-          ./mcp-publisher publish server.json || echo "::notice::server.json version may already be published on the Official MCP Registry."
+          if OUTPUT="$(./mcp-publisher publish server.json 2>&1)"; then
+            echo "${OUTPUT}"
+          else
+            echo "${OUTPUT}"
+            if echo "${OUTPUT}" | grep -qiE 'already (exists|published)|duplicate'; then
+              echo "::notice::server.json version is already published on the Official MCP Registry."
+            else
+              exit 1
+            fi
+          fi
 
   publish-crates:
     name: Publish Crates.io
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -606,18 +639,21 @@ jobs:
         with:
           toolchain: stable
 
+      - name: Authenticate with crates.io (OIDC Trusted Publishing)
+        id: crates-auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
       - name: Cargo Publish
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token }}
         run: |
-          if [ -z "${CARGO_REGISTRY_TOKEN:-}" ]; then
-            echo "::notice::CRATES_IO_TOKEN secret is not configured yet; skipping crates.io publish."
+          set -euo pipefail
+          pkg_version="$(python3 -c 'import tomllib; print(tomllib.load(open("compiler/Cargo.toml", "rb"))["package"]["version"])')"
+          if curl -fsS -H "User-Agent: three-live-release" "https://crates.io/api/v1/crates/three-live-compiler/${pkg_version}" >/dev/null 2>&1; then
+            echo "::notice::three-live-compiler@${pkg_version} is already published on crates.io; skipping."
             exit 0
           fi
-          cargo publish --manifest-path compiler/Cargo.toml --allow-dirty || {
-            echo "::notice::cargo publish exited non-zero (version may already be published on crates.io)."
-            exit 0
-          }
+          cargo publish --manifest-path compiler/Cargo.toml --allow-dirty
 
   # The SHA-256 of a release artifact cannot be known until the artifact exists, so the
   # manifest committed on the tag is necessarily stale. This pins the real values and moves
