@@ -59,7 +59,7 @@ publishing {
     register<MavenPublication>("release") {
       groupId = "com.google.threelive"
       artifactId = "hands-androidxr"
-      version = "2.0.1"
+      version = "2.1.0"
       afterEvaluate { from(components["release"]) }
 
       pom {

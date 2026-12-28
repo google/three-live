@@ -22,6 +22,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 --------------------------------------------------------------------------------
 
+## [2.1.0] - 2026-12-28
+
+### Breaking Changes
+
+- **`goToBookmark` defaults to instant cut & drops `instant` parameter (Web, Android, iOS):** Aligned `goToBookmark` across Web, Android, and iOS on a single `duration` knob whose default is `0` (instant cut rather than a straight-line glide, avoiding wall/floor clipping and delayed reflection-probe/exposure settling). Positive finite durations glide clamped to `[0.05, 4.0]` seconds; omitted, non-finite, or `<= 0` durations cut immediately. Removed the redundant `instant` option on Web and `instant` parameter on Android/iOS `WalkthroughController.goToBookmark` (#490).
+
+### Added
+
+- **Screen-space directional contact shadows (WebGL2 & WebGPU):** Added opt-in `screen-space-contact-shadows` / `screenSpaceContactShadows` ray-marched contact shadow pass over GTAO depth across WebGL2 and WebGPU, tightened auto-AO radius caps, and wired Studio AO parity (#453, #454).
+- **Per-room reflection probes, dual additive lightmaps & solar lightmap mood inference (Web, Rust, Android, iOS):** Added cross-platform `extras.xr.reflectionProbes` parallax-corrected per-room IBL probes (#483), dual additive `extras.xr.lightMapElectric` lightmaps separating sky-ambient and electric lighting (#484), and shared solar-elevation `lightMapMoods` inference when scrubbing numeric `time-of-day` (#495).
+- **Vertical lens shift, cutaway toggle, hidden meshes & bookmark optics (Web, Android, iOS, Studio):** Added architectural vertical lens shift, cutaway toggling, Layers hide/unhide & solo restoration, hidden-mesh state, and bookmark optics across Web, Android, iOS, and Studio (#448, #458).
+- **Opt-in `three-live/extra-model` & `three-live/full-webgpu` bundles:** Shipped standalone opt-in `three-live/extra-model` plugin with isolated parity specs (#474) and the `three-live/full-webgpu` single bundle with deferred pixel-ratio sync and live renderer-switch rehydration (#425, #426).
+- **Three-Live Studio (Web, Android, iOS & Local Bridge):**
+  - **Photo Live Viewfinder, AI Photoreal Render & local Blender Cycles stills:** Added Live Viewfinder photo mode with 4:3 / 3:4 framing, 1-click AI Auto-frame, deterministic Frame popover with lens presets & Auto tilt-to-shift Level 90°, AI Photoreal Render with split-compare & post-render tweaks, and on-demand Blender Cycles still rendering via the local bridge (#441, #447, #456, #457, #459, #460, #461, #463, #485, #486, #487).
+  - **Create/Replace workflow & zero-state text-to-3D Prompt tab:** Added the unified Create tile & 3-mode Create/Replace dialog including the **Prompt ✦** tab for text-to-3D from zero state, multi-image/PDF Direct API builds, Scene Script modal, visual zero-state demo gallery, and hidden zero-state dock (#451, #467, #470, #477, #478).
+  - **Standalone `.studio.json` sidecars, deep links & History/Undo:** Auto-load `<stem>.studio.json` (and optional `?config=`) for standalone URLs across Web/Android/iOS, wired `exposure="auto"` and sidecar bounds, added URL deep links, and replaced the versions strip with History dropdown + parent-aware Undo (#433, #440, #462, #475, #481).
+  - **Bridge, agent tooling & mobile Studio parity:** Wired Tier 1 no-recompile fast-patch routing, Antigravity runner, PNA CORS, live file watch, MCP camera/capture relay, and native iOS/Android Studio host functions (#415, #416, #432, #435, #437, #445, #457).
+- **Architecture skill & verification views:** Added the layered `three-live-architecture` skill, Pacific ADU sample sheets, `checkPocketCavity`, shadow-free glazing split, `back`/`left`/`sectionBox` CLI views, and indoor/outdoor wall material audit (#468, #469, #482).
+
+### Performance
+
+- **Lighting, exposure & GPU efficiency:** Eliminated WebGPU daylight pipeline rebuilds and Dusk shader recompiles / redundant local shadow bakes (#414, #492), deferred reflection probes and exposure metering during camera motion (#488), deduped WebGPU lightmap clones & reused persistent env nodes with fixed probe light-pooling (#489), added perceptual & lit-volume-aware `LocalLightPool` scoring across all 4 platforms (#431), and kept quarter-res AO at adaptive Tiers 2–3 with smooth intensity ramps (#428).
+- **Viewer Slim Tier 3:** Moved LRU cache, adaptive quality, extra-model, section-plane, and raw-image behind registry hosts to keep `three-live-viewer` lean (#466).
+
+### Fixed
+
+- **Daylight, solar moods & procedural materials (Web, Rust, Android, iOS):** Preserved explicit `timeOfDayEvent` / `time_of_day_event` alongside numeric `timeOfDay` in all four mood parsers (#479), skipped `glassEnvAttenuation` for opaque metals with explicit `envMapIntensity` (#480), preserved ground-hemisphere hue in `neutralizeSkyRgb` (#491), and calibrated default relief across 18 procedural presets (#417).
+- **WebGPU, mobile & export fidelity:** Fixed WebGPU HDR bloom targets, section caps, selection/outline parity, and async canvas readback (#434, #439, #455, #472); fixed iOS/Android `OrbitCameraState` reset on scene switch, Tape Measure picking/overlays, and Explode leader bounds (#438, #442, #446); fixed repeated camera attribute writes (#473), USDZ `ThreeEngine.generateUSDZ` guards & `exportToGltf` ArrayBuffer normalization (#464, #465), missing kit catalog thumbnails (#424), and Android `shareLink` executor (#471).
+- **Release pipeline & docs:** Switched npm and crates.io publishing to OIDC Trusted Publishing and waited for npm propagation before Official MCP Registry publish (#494, #496); consolidated examples into zero-Aether quickstarts & Studio and cleaned up stale `<xr-live>` references (#418, #422, #423, #429).
+
+--------------------------------------------------------------------------------
+
 ## [2.0.1] - 2026-12-20
 
 ### Changed
