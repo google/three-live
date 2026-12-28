@@ -106,16 +106,15 @@ async function main(): Promise<void> {
   } catch {
     hasPrivMangle = false;
   }
-  // Ratcheted with `three-live-viewer.min.js` after Viewer Slim Tier 3 (moved
-  // resource-lru-cache, adaptive-quality, extra-model, section-plane, and
-  // raw-image behind shared-registry hosts while keeping glbToUSDZ; 118.2 KB gz).
+  // Ratcheted with `three-live-viewer.min.js` after Viewer Slim Tier 3 (118.2 KB gz)
+  // + ~0.8 KB gz for Orbit keyboard pan/dolly (WASD+Q/E), modifier guard, & focus routing (119.8 KB gz).
   const bundlerBudgetKb = hasTerser
     ? hasPrivMangle
-      ? 119
-      : 122
+      ? 121
+      : 124
     : hasPrivMangle
-      ? 123
-      : 126;
+      ? 125
+      : 128;
   assert(
     gzKb < bundlerBudgetKb,
     `three-live-viewer.bundler.mjs is ultra-lean (< ${bundlerBudgetKb} KB gz, got ${gzKb.toFixed(1)} KB gz)`,

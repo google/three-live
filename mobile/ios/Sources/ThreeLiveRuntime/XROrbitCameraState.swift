@@ -1154,6 +1154,7 @@ public struct XROrbitKeyboardController: Sendable {
 @available(iOS 13.4, tvOS 13.4, *)
 extension XROrbitKeyboardController {
   /// Maps a UIKit `UIKey` (iPadOS / Mac Catalyst hardware keyboard) to a canonical Orbit key code.
+  @MainActor
   public static func keyCode(for key: UIKey) -> String? {
     switch key.keyCode {
     case .keyboardW: return "KeyW"

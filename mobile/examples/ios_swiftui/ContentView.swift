@@ -175,8 +175,8 @@
     let onTapNode: (String) -> Void
 
     final class KeyboardARView: ARView {
-      var onPresses: ((Set<UIPress>, Bool) -> Bool)?
-      var onFocusLost: (() -> Void)?
+      var onPresses: (@MainActor (Set<UIPress>, Bool) -> Bool)?
+      var onFocusLost: (@MainActor () -> Void)?
 
       override var canBecomeFirstResponder: Bool { true }
 
