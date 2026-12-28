@@ -99,6 +99,13 @@ jobs:
               # Pure documentation / repo metadata: no build suites needed.
               *.md|docs/*|LICENSE|.gitignore|.gitattributes|.github/*)
                 ;;
+              # Studio bridge test referenced by docs/parity.json (checked by parity_manifest_test.ts).
+              apps/studio/bridge/camera_framing.test.mjs)
+                JS=true
+                ;;
+              # Isolated Studio app & bridge are validated by .github/workflows/studio.yml.
+              apps/studio/*)
+                ;;
               # Rust JNI / C header files also affect Android + Swift wrappers.
               compiler/src/jni.rs|compiler/include/*)
                 RUST=true; ANDROID=true; SWIFT=true
