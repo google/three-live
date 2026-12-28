@@ -748,13 +748,27 @@ function runProcess(command, args, opts) {
         : 0;
     const signal = opts && opts.signal ? opts.signal : null;
     const useProcessGroup = process.platform !== 'win32' && (timeoutMs > 0 || Boolean(signal));
-    const child = spawn(command, args, {
-      cwd: opts.cwd,
-      env: opts.env,
-      shell: Boolean(opts.shell),
-      detached: useProcessGroup,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
+    let child;
+    try {
+      child = spawn(command, args, {
+        cwd: opts.cwd,
+        env: opts.env,
+        shell: Boolean(opts.shell),
+        detached: useProcessGroup,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      resolve({
+        code: 1,
+        stdout: '',
+        stderr: msg.slice(-MAX_PROCESS_OUTPUT_BYTES),
+        error: err,
+        timedOut: false,
+        aborted: Boolean(signal && signal.aborted),
+      });
+      return;
+    }
     let stdout = '';
     let stderr = '';
     let outBuf = '';

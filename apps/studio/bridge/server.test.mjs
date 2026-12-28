@@ -2780,3 +2780,43 @@ print('OK')
     fs.rmSync(tmpDir, {recursive: true, force: true});
   }
 });
+
+test('runProcess handles synchronous spawn throws as controlled failures instead of HTTP 500', async () => {
+  const projectDir = makeTempDir();
+  fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0'}}));
+  const srv = await startServer({
+    projectDir,
+    model: 'model.glb',
+    // A NUL byte in the command triggers a synchronous ERR_INVALID_ARG_VALUE from child_process.spawn on all OSes.
+    blenderBin: 'invalid\0blender',
+    photorealCmd: 'invalid\0photoreal',
+  });
+  try {
+    const rCycles = await fetch(srv.baseUrl + '/project/render-cycles', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({position: [0, 1.6, 4], target: [0, 1.0, 0]}),
+    });
+    assert.equal(rCycles.status, 502);
+    const cyclesBody = await rCycles.json();
+    assert.equal(cyclesBody.ok, false);
+    assert.match(cyclesBody.error, /^Cycles render failed:/);
+
+    const rPhoto = await fetch(srv.baseUrl + '/project/photoreal', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        imageBase64:
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ZkAAAAASUVORK5CYII=',
+        prompt: 'warm daylight render',
+      }),
+    });
+    assert.equal(rPhoto.status, 502);
+    const photoBody = await rPhoto.json();
+    assert.equal(photoBody.ok, false);
+    assert.match(photoBody.error, /^Photoreal command failed:/);
+  } finally {
+    await srv.close();
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});
