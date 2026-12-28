@@ -1332,7 +1332,11 @@ pub fn infer_solar_lightmap_moods(elevation_deg: f32, hour: f32) -> &'static [&'
             &["dusk", "blue-hour-evening", "blue-hour", "twilight", "night"]
         }
     } else if elevation_deg <= 1.0 {
-        if am { &["sunrise", "dawn", "dusk"] } else { &["sunset", "dusk"] }
+        if am {
+            &["sunrise", "dawn", "dusk"]
+        } else {
+            &["sunset", "dusk"]
+        }
     } else if am {
         &["golden-hour-morning", "golden-hour", "sunrise"]
     } else {
