@@ -6,13 +6,33 @@
 
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
+import fs from 'node:fs';
 import {constants} from 'node:os';
+import path from 'node:path';
 import {test} from 'node:test';
+
+function findRepoRoot(): string {
+  let dir = __dirname;
+  for (let i = 0; i < 8; i++) {
+    if (
+      fs.existsSync(path.join(dir, 'package.json')) &&
+      fs.existsSync(path.join(dir, 'bin', 'three-live-cli.js'))
+    ) {
+      return dir;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return process.cwd();
+}
+
+const LAUNCHER_PATH = path.join(findRepoRoot(), 'bin', 'three-live-cli.js');
 
 function runLauncher(childCode: string) {
   const result = spawnSync(
     process.execPath,
-    ['bin/three-live-cli.js', '-e', childCode],
+    [LAUNCHER_PATH, '-e', childCode],
     {
       encoding: 'utf8',
       env: {...process.env, THREE_LIVE_CLI_BIN: process.execPath},
