@@ -853,6 +853,17 @@ export {parseMaxLocalShadowLights};
 
 const pluginObservedAttrs = new Set<string>();
 const connectedThreeLiveElements = new Set<ThreeLiveElement>();
+const orbitHandledKeyEvents = new WeakSet<Event>();
+const ORBIT_MODAL_SEL = 'dialog[open],[role="dialog"],[aria-modal="true"]';
+const ORBIT_WIDGET_ROLE_RE =
+  /^(?:slider|tab|menu|listbox|option|combobox|spinbutton|tree|grid|radio)/;
+
+function orbitHoldKey(e: KeyboardEvent): string | null {
+  const m =
+    /^Key([WSADQE])$/.exec((e as {code?: string}).code || '') ||
+    /^([wsadqe])$/i.exec(String(e.key || ''));
+  return m ? m[1].toLowerCase() : null;
+}
 
 function wirePluginForElement(plugin: ThreeLivePlugin): void {
   if (plugin.observedAttributes?.length) {
@@ -1661,6 +1672,15 @@ export class ThreeLiveElement extends BaseElement {
   private isConnectedEl = false;
   private posterForcedVisible = false;
   private onKeyDownBound: ((e: KeyboardEvent) => void) | null = null;
+  private onWinKeyDownBound: ((e: KeyboardEvent) => void) | null = null;
+  private onWinKeyUpBound: ((e: KeyboardEvent) => void) | null = null;
+  private onWinBlurBound: (() => void) | null = null;
+  private onNavChangeBound: (() => void) | null = null;
+  private orbitKeysDown = new Set<string>();
+  private orbitKeyShift = false;
+  private orbitKeyAlt = false;
+  private orbitKeyRaf: number | null = null;
+  private orbitKeyLastMs = 0;
   private onInteractionRevealBound: ((e: Event) => void) | null = null;
 
   public getLoadedModel():
@@ -1966,13 +1986,26 @@ export class ThreeLiveElement extends BaseElement {
     this.clearRestoreSnapshots();
     getWebGLContextBudgetManager().release(this.getPoolClient());
     this.unbindInteractionReveal();
+    this.clearOrbitKeys();
     if (this.onKeyDownBound && typeof this.removeEventListener === 'function') {
       this.removeEventListener('keydown', this.onKeyDownBound);
+      if (this.onNavChangeBound) {
+        this.removeEventListener('three-navigation-change', this.onNavChangeBound);
+      }
       for (const t of ['pointerdown', 'wheel', 'keydown']) {
         this.removeEventListener(t, this.onUserInteractionBound!);
       }
     }
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      if (this.onWinKeyDownBound) window.removeEventListener('keydown', this.onWinKeyDownBound);
+      if (this.onWinKeyUpBound) window.removeEventListener('keyup', this.onWinKeyUpBound);
+      if (this.onWinBlurBound) window.removeEventListener('blur', this.onWinBlurBound);
+    }
     this.onKeyDownBound = null;
+    this.onWinKeyDownBound = null;
+    this.onWinKeyUpBound = null;
+    this.onWinBlurBound = null;
+    this.onNavChangeBound = null;
     if (this.promptTimer) clearTimeout(this.promptTimer);
     this.promptTimer = null;
     this.schemaEl?.remove();
@@ -2327,6 +2360,7 @@ export class ThreeLiveElement extends BaseElement {
         const interactive = this.hasAttribute('camera-controls')
           ? this.cameraControls
           : (this._sceneCameraOptions?.cameraControls ?? this.cameraControls);
+        if (!interactive) this.clearOrbitKeys();
         v?.setInteractive?.(interactive);
         this.syncTouchAction();
         this.syncAccessibility();
@@ -4713,8 +4747,21 @@ export class ThreeLiveElement extends BaseElement {
       this.uiRoot.appendChild?.(sr);
     }
     if (!this.onKeyDownBound && typeof this.addEventListener === 'function') {
-      this.onKeyDownBound = (e: KeyboardEvent) => this.handleKeyDown(e);
+      this.onKeyDownBound = (e: KeyboardEvent) => this.handleKeyDown(e, false);
       this.addEventListener('keydown', this.onKeyDownBound);
+      this.onNavChangeBound = () => {
+        const nav = (this as any).getNavigationMode?.();
+        if (nav && nav !== 'orbit') this.clearOrbitKeys();
+      };
+      this.addEventListener('three-navigation-change', this.onNavChangeBound);
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        this.onWinKeyDownBound = (e: KeyboardEvent) => this.handleKeyDown(e, true);
+        this.onWinKeyUpBound = (e: KeyboardEvent) => this.handleKeyUp(e);
+        this.onWinBlurBound = () => this.clearOrbitKeys();
+        window.addEventListener('keydown', this.onWinKeyDownBound);
+        window.addEventListener('keyup', this.onWinKeyUpBound);
+        window.addEventListener('blur', this.onWinBlurBound);
+      }
       // Any user input on the element dismisses the interaction prompt.
       const dismiss = (this.onUserInteractionBound = () => {
         if (this.interactSource) this.interactSource = 'user-interaction';
@@ -4801,27 +4848,140 @@ export class ThreeLiveElement extends BaseElement {
     }
   }
 
-  private handleKeyDown(e: KeyboardEvent): void {
+  private clearOrbitKeys(): void {
+    this.orbitKeysDown?.clear();
+    this.orbitKeyShift = false;
+    this.orbitKeyAlt = false;
+    this.orbitKeyLastMs = 0;
+    if (this.orbitKeyRaf !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.orbitKeyRaf);
+    }
+    this.orbitKeyRaf = null;
+  }
+
+  private startOrbitKeyLoop(): void {
+    if (this.orbitKeyRaf !== null || typeof requestAnimationFrame !== 'function') {
+      return;
+    }
+    this.orbitKeyLastMs =
+      typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const tick = (now: number) => {
+      this.orbitKeyRaf = null;
+      if (!this.orbitKeysDown?.size) {
+        this.orbitKeyLastMs = 0;
+        return;
+      }
+      const ts = Number.isFinite(now) ? now : Date.now();
+      const dt = this.orbitKeyLastMs > 0 ? Math.min(0.1, Math.max(0, (ts - this.orbitKeyLastMs) / 1000)) : 1 / 60;
+      this.orbitKeyLastMs = ts;
+      if (!this.stepOrbitKeys(dt > 0 ? dt : 1 / 60)) return;
+      if (this.orbitKeysDown?.size) {
+        this.orbitKeyRaf = requestAnimationFrame(tick);
+      }
+    };
+    this.orbitKeyRaf = requestAnimationFrame(tick);
+  }
+
+  private stepOrbitKeys(dtSec: number): boolean {
+    const k = this.orbitKeysDown;
+    if (!k?.size) return false;
+    const nav = (this as any).getNavigationMode?.();
+    if (
+      !this.getEffectiveCameraControls() ||
+      !this.viewer ||
+      (this.viewer as any).isInteractive?.() === false ||
+      (nav && nav !== 'orbit')
+    ) {
+      this.clearOrbitKeys();
+      return false;
+    }
+    let pr = +k.has('d') - +k.has('a');
+    let pu = +k.has('e') - +k.has('q');
+    const di = +k.has('w') - +k.has('s');
+    if (pr && pu) {
+      const inv = 1 / Math.hypot(pr, pu);
+      pr *= inv;
+      pu *= inv;
+    }
+    const mult = this.orbitKeyShift ? 2.5 : this.orbitKeyAlt ? 0.35 : 1;
+    const dt = Math.min(0.1, Math.max(0, dtSec));
+    const v = this.viewer as WebSceneRenderer & {
+      canvas?: {clientHeight?: number; height?: number};
+    };
+    if (!this.getEffectiveDisablePan() && (pr || pu)) {
+      const h = v.canvas?.clientHeight || v.canvas?.height || 150;
+      const px = 0.35 * h * mult * dt;
+      v.pan?.(-pr * px, pu * px);
+    }
+    if (!this.getEffectiveDisableZoom() && di) {
+      v.nudgeCamera?.(0, 0, Math.exp(-di * mult * 0.9 * dt));
+    }
+    return true;
+  }
+
+  private handleKeyUp(e: KeyboardEvent): void {
+    if (e.key === 'Shift') this.orbitKeyShift = Boolean(e.shiftKey);
+    if (e.key === 'Alt') this.orbitKeyAlt = Boolean(e.altKey);
+    const hk = orbitHoldKey(e);
+    if (hk && this.orbitKeysDown?.delete(hk) && !this.orbitKeysDown.size) {
+      this.clearOrbitKeys();
+    }
+  }
+
+  private handleKeyDown(e: KeyboardEvent, fromWindow = false): void {
+    if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey) return;
     const target =
       ((typeof e.composedPath === 'function' ? e.composedPath()[0] : null) as HTMLElement | null) ??
       (e.target as HTMLElement | null);
+    if (orbitHandledKeyEvents.has(e)) return;
+    if (fromWindow) {
+      if (
+        connectedThreeLiveElements.size !== 1 ||
+        !this.isRevealed ||
+        !this.isInViewport
+      ) {
+        return;
+      }
+      if (
+        typeof document !== 'undefined' &&
+        typeof document.querySelector === 'function' &&
+        document.querySelector(ORBIT_MODAL_SEL)
+      ) {
+        return;
+      }
+    }
     if (target && target !== (this as unknown as HTMLElement)) {
       const tag = String((target as any).tagName || '').toUpperCase();
       if (
         tag === 'INPUT' ||
         tag === 'TEXTAREA' ||
         tag === 'SELECT' ||
-        (target as any).isContentEditable
+        (target as any).isContentEditable ||
+        (fromWindow &&
+          typeof (target as any).closest === 'function' &&
+          Boolean((target as any).closest(ORBIT_MODAL_SEL)))
+      ) {
+        return;
+      }
+      if (
+        fromWindow &&
+        /^(?:Arrow|Home$|Page(?:Up|Down)$)/.test(String(e.key || '')) &&
+        ORBIT_WIDGET_ROLE_RE.test(
+          (target as Element).closest?.('[role]')?.getAttribute?.('role') || '',
+        )
       ) {
         return;
       }
     }
 
     if (
+      !fromWindow &&
+      !e.altKey &&
       !this.isRevealed &&
       this.reveal === 'interaction' &&
       (e.key === 'Enter' || e.key === ' ')
     ) {
+      orbitHandledKeyEvents.add(e);
       e.preventDefault?.();
       this.dismissPoster();
       return;
@@ -4834,33 +4994,53 @@ export class ThreeLiveElement extends BaseElement {
       (this.viewer as any).isInteractive?.() === false ||
       (nav && nav !== 'orbit')
     ) {
+      if (nav && nav !== 'orbit') this.clearOrbitKeys?.();
       return;
     }
-    // `<model-viewer>`: shift+arrows pan 10px (`<three-live>`: fine orbit).
-    if (e.shiftKey && this.isModelViewerTag && !this.getEffectiveDisablePan()) {
-      let dx = 0;
-      let dy = 0;
-      switch (e.key) {
-        case 'ArrowUp':
-          dy = -10;
-          break;
-        case 'ArrowDown':
-          dy = 10;
-          break;
-        case 'ArrowLeft':
-          dx = -10;
-          break;
-        case 'ArrowRight':
-          dx = 10;
-          break;
-      }
-      if (dx || dy) {
-        e.preventDefault?.();
-        this.viewer.pan?.(dx, dy);
+
+    if (e.key === 'Shift') {
+      this.orbitKeyShift = true;
+      return;
+    }
+    if (e.key === 'Alt') {
+      this.orbitKeyAlt = true;
+      return;
+    }
+
+    const hk = orbitHoldKey(e);
+    if (hk) {
+      const isDolly = hk === 'w' || hk === 's';
+      if (isDolly ? this.getEffectiveDisableZoom() : this.getEffectiveDisablePan()) {
         return;
       }
+      orbitHandledKeyEvents.add(e);
+      e.preventDefault?.();
+      this.orbitKeyShift = Boolean(e.shiftKey);
+      this.orbitKeyAlt = Boolean(e.altKey);
+      const keys = (this.orbitKeysDown ??= new Set<string>());
+      keys.add(hk);
+      this.startOrbitKeyLoop?.();
+      return;
     }
-    const fine = Boolean(e.shiftKey);
+
+    const isArrow =
+      e.key === 'ArrowUp' ||
+      e.key === 'ArrowDown' ||
+      e.key === 'ArrowLeft' ||
+      e.key === 'ArrowRight';
+    if (isArrow && e.shiftKey) {
+      if (e.altKey || this.getEffectiveDisablePan()) return;
+      const dx = e.key === 'ArrowLeft' ? -10 : e.key === 'ArrowRight' ? 10 : 0;
+      const dy = e.key === 'ArrowUp' ? -10 : e.key === 'ArrowDown' ? 10 : 0;
+      orbitHandledKeyEvents.add(e);
+      e.preventDefault?.();
+      this.viewer.pan?.(dx, dy);
+      return;
+    }
+
+    if (!isArrow && e.altKey) return;
+
+    const fine = isArrow && Boolean(e.altKey);
     const dTheta = fine ? 5 : 15;
     const dPhi = fine ? 3 : 10;
 
@@ -4881,12 +5061,20 @@ export class ThreeLiveElement extends BaseElement {
       case '+':
       case '=':
       case 'PageUp':
-        this.viewer.nudgeCamera?.(0, 0, 0.88);
+        if (this.getEffectiveDisableZoom()) {
+          handled = false;
+        } else {
+          this.viewer.nudgeCamera?.(0, 0, 0.88);
+        }
         break;
       case '-':
       case '_':
       case 'PageDown':
-        this.viewer.nudgeCamera?.(0, 0, 1.12);
+        if (this.getEffectiveDisableZoom()) {
+          handled = false;
+        } else {
+          this.viewer.nudgeCamera?.(0, 0, 1.12);
+        }
         break;
       case 'Home':
       case 'r':
@@ -4898,6 +5086,7 @@ export class ThreeLiveElement extends BaseElement {
     }
 
     if (handled) {
+      orbitHandledKeyEvents.add(e);
       e.preventDefault?.();
       this.announceCameraOrientation();
     }
@@ -5576,7 +5765,9 @@ export class ThreeLiveElement extends BaseElement {
   private syncLifecyclePause(): void {
     const docHidden =
       typeof document !== 'undefined' && document.visibilityState === 'hidden';
-    this.viewer?.setPaused?.(!this.isInViewport || docHidden);
+    const paused = !this.isInViewport || docHidden;
+    if (paused) this.clearOrbitKeys();
+    this.viewer?.setPaused?.(paused);
   }
 
   private setupVisibilityListener(): void {

@@ -443,14 +443,16 @@ async function run(): Promise<void> {
       assert(!prevented, 'contextmenu allowed with disable-pan');
       el.disconnectedCallback();
 
-      // Keyboard: shift+arrows pan on <model-viewer>, fine-orbit on <three-live>.
+      // Keyboard: shift+arrows pan on both <model-viewer> and <three-live>; alt+arrows fine-orbit.
       const mv = await mount({src: '/box.glb', 'camera-controls': '', 'camera-target': '0m 0m 0m'}, 'model-viewer');
       (mv as any).handleKeyDown({key: 'ArrowRight', shiftKey: true, target: mv, preventDefault() {}});
       assert(mv.getCameraTarget().x !== 0, 'model-viewer: shift+ArrowRight pans');
       const tl = await mount({src: '/box.glb', 'camera-controls': '', 'camera-target': '0m 0m 0m'});
       const th0 = (tl.viewer as any).targetTheta;
       (tl as any).handleKeyDown({key: 'ArrowRight', shiftKey: true, target: tl, preventDefault() {}});
-      assert(tl.getCameraTarget().x === 0 && (tl.viewer as any).targetTheta !== th0, 'three-live: shift+ArrowRight still fine-orbits');
+      assert(tl.getCameraTarget().x !== 0 && (tl.viewer as any).targetTheta === th0, 'three-live: shift+ArrowRight pans');
+      (tl as any).handleKeyDown({key: 'ArrowRight', altKey: true, target: tl, preventDefault() {}});
+      assert((tl.viewer as any).targetTheta !== th0, 'three-live: alt+ArrowRight fine-orbits');
       tl.disconnectedCallback();
 
       // Tap to recenter (model-viewer only): hit -> target eases to the hit point.

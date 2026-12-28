@@ -5199,29 +5199,6 @@ export default {
           }
           return;
         }
-        if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'e' || e.key === 'E')) {
-          const open = Boolean(read('drawerOpen', false));
-          const tab = String(read('activeTab', 'edit'));
-          if (!open && !read('hasModel', false)) {
-            if (!read('createModalOpen', false) && !read('backendModalOpen', false)) {
-              e.preventDefault();
-              const fn = aether() && aether().host;
-              if (typeof fn === 'function') fn('studio.openCreateDialog', {intent: 'create', tab: 'prompt'});
-            }
-            return;
-          }
-          e.preventDefault();
-          if (open && tab === 'edit') {
-            write('drawerOpen', false);
-            clearSelection();
-          } else {
-            batch(() => {
-              write('drawerOpen', true);
-              write('activeTab', 'edit');
-            });
-          }
-          return;
-        }
         if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'i' || e.key === 'I')) {
           const open = Boolean(read('drawerOpen', false));
           const tab = String(read('activeTab', 'edit'));
@@ -5269,6 +5246,26 @@ export default {
             });
           }
           else if (read('drawerOpen', false)) write('drawerOpen', false);
+          return;
+        }
+        if (
+          !typing &&
+          !e.metaKey &&
+          !e.ctrlKey &&
+          (read('backendModalOpen', false) ||
+            read('scriptModalOpen', false) ||
+            read('createModalOpen', false) ||
+            read('photoOpen', false) ||
+            read('frameSaveOpen', false))
+        ) {
+          const k = String(e.key || '');
+          const c = String(e.code || '');
+          if (
+            /^Key[WASDQER]$/.test(c) ||
+            /^(?:[wasdqerWASDQER+\-=_]|Arrow|Home$|Page(?:Up|Down)$)/.test(k)
+          ) {
+            if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+          }
         }
       });
 

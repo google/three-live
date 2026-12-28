@@ -1586,7 +1586,7 @@ test('Closed Bridge + active Demo isolates Edit, Direct Edit, Restore, Undo, Con
     keydownHandler({key: 'Escape', defaultPrevented: false});
     assert.equal(h.state.get('drawerOpen'), false, 'idle Escape must still close drawer');
 
-    // 4b. Keyboard shortcuts on zero state (!hasModel): I is ignored; E and Cmd+K open Create -> Prompt (never empty Edit drawer)
+    // 4b. Keyboard shortcuts: bare E is removed (reserved for Orbit pan up / Walk interact); Cmd/Ctrl+K and I work
     h.state.set('hasModel', false);
     h.state.set('drawerOpen', false);
     h.state.set('createModalOpen', false);
@@ -1595,17 +1595,28 @@ test('Closed Bridge + active Demo isolates Edit, Direct Edit, Restore, Undo, Con
     assert.equal(h.state.get('drawerOpen'), false, 'I must not open Inspect drawer on zero state');
     assert.equal(h.state.get('createModalOpen'), false, 'I must not open Create modal on zero state');
     keydownHandler(noopEv({key: 'e'}));
-    assert.equal(h.state.get('drawerOpen'), false, 'E must not open Edit drawer on zero state');
-    assert.equal(h.state.get('createModalOpen'), true, 'E opens Create modal on zero state');
-    assert.equal(h.state.get('createTab'), 'prompt', 'E opens Create modal on Prompt tab');
-    h.state.set('createModalOpen', false);
+    assert.equal(h.state.get('drawerOpen'), false, 'bare E must not open Edit drawer on zero state');
+    assert.equal(h.state.get('createModalOpen'), false, 'bare E must not open Create modal on zero state');
+    keydownHandler(noopEv({key: 'E', shiftKey: true}));
+    assert.equal(h.state.get('drawerOpen'), false, 'Shift+E must not open Edit drawer on zero state');
+    assert.equal(h.state.get('createModalOpen'), false, 'Shift+E must not open Create modal on zero state');
     keydownHandler(noopEv({key: 'k', metaKey: true}));
     assert.equal(h.state.get('drawerOpen'), false, 'Cmd+K must not open Edit drawer on zero state');
     assert.equal(h.state.get('createModalOpen'), true, 'Cmd+K opens Create modal on zero state');
     assert.equal(h.state.get('createTab'), 'prompt', 'Cmd+K opens Create modal on Prompt tab');
+    // When a Studio modal is open, non-typing Orbit keys stop propagation so background 3D doesn't move.
+    let stopped = false;
+    keydownHandler(noopEv({key: 'w', code: 'KeyW', stopImmediatePropagation() { stopped = true; }}));
+    assert.equal(stopped, true, 'open Studio modal blocks Orbit keys from reaching background viewport');
     h.state.set('createModalOpen', false);
-    // When a model is loaded, shortcuts open and toggle the drawer normally.
+    // When a model is loaded, bare E stays free for Orbit/Walk while Cmd/Ctrl+K and I toggle the drawer.
     h.state.set('hasModel', true);
+    keydownHandler(noopEv({key: 'e'}));
+    assert.equal(h.state.get('drawerOpen'), false, 'bare E must not open Edit drawer when model is loaded');
+    keydownHandler(noopEv({key: 'k', ctrlKey: true}));
+    assert.equal(h.state.get('drawerOpen'), true, 'Ctrl+K opens Edit drawer when model is loaded');
+    assert.equal(h.state.get('activeTab'), 'edit');
+    h.state.set('drawerOpen', false);
     keydownHandler(noopEv({key: 'i'}));
     assert.equal(h.state.get('drawerOpen'), true);
     assert.equal(h.state.get('activeTab'), 'inspect');

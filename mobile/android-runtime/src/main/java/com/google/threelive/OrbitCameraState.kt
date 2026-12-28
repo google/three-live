@@ -20,6 +20,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -691,6 +692,69 @@ class OrbitCameraState {
   }
 
   /**
+   * Incrementally orbits/zooms the target camera (matching Web `ThreeJsView.nudgeCamera` and iOS
+   * `XROrbitCameraState.nudgeOrbit`). [dPhiDeg] is a polar-angle delta from +Y (negative pitches
+   * higher above the horizon). Respects [interactive] and [disableZoom].
+   */
+  @JvmOverloads
+  fun nudgeOrbit(
+    dThetaDeg: Double,
+    dPhiDeg: Double,
+    distanceScale: Double = 1.0,
+    nowMs: Long,
+  ) {
+    if (!interactive) return
+    var moved = false
+    if (dThetaDeg.isFinite() && dThetaDeg != 0.0) {
+      targetTheta = clampTheta(targetTheta + Math.toRadians(dThetaDeg))
+      moved = true
+    }
+    if (dPhiDeg.isFinite() && dPhiDeg != 0.0) {
+      // `phi` is elevation (90° − polar), so decreasing polar raises elevation.
+      targetPhi = clampPhi(targetPhi - Math.toRadians(dPhiDeg))
+      moved = true
+    }
+    if (!disableZoom && distanceScale.isFinite() && distanceScale > 0.0 && distanceScale != 1.0) {
+      targetDistance = clampDistance(targetDistance * distanceScale)
+      moved = true
+    }
+    if (moved) lastInteractionMs = nowMs
+  }
+
+  /**
+   * Advances smooth Orbit keyboard pan ([panRight] +1 = right, [panUp] +1 = up) and multiplicative
+   * dolly ([dollyIn] +1 = closer) for [dtSeconds] seconds. Respects [interactive], [disablePan],
+   * [disableZoom], and orbit bounds/limits.
+   */
+  @JvmOverloads
+  fun stepKeyboardOrbit(
+    panRight: Double,
+    panUp: Double,
+    dollyIn: Double,
+    dtSeconds: Double,
+    viewHeightPx: Double = 600.0,
+    nowMs: Long,
+  ): Boolean {
+    if (!interactive || !dtSeconds.isFinite() || dtSeconds <= 0.0) return false
+    val dt = dtSeconds.coerceAtMost(0.1)
+    var moved = false
+    val pr = if (panRight.isFinite()) panRight else 0.0
+    val pu = if (panUp.isFinite()) panUp else 0.0
+    if (!disablePan && followTarget == null && (pr != 0.0 || pu != 0.0)) {
+      val h = if (viewHeightPx.isFinite() && viewHeightPx > 0.0) viewHeightPx else 150.0
+      val px = KEYBOARD_PAN_VIEW_FRAC_PER_SEC * h * dt
+      pan(-pr * px, pu * px, h, nowMs)
+      moved = true
+    }
+    if (!disableZoom && dollyIn.isFinite() && dollyIn != 0.0) {
+      targetDistance = clampDistance(targetDistance * exp(-dollyIn * KEYBOARD_DOLLY_RATE_PER_SEC * dt))
+      lastInteractionMs = nowMs
+      moved = true
+    }
+    return moved
+  }
+
+  /**
    * `<model-viewer>` pan (two-finger drag): moves the target by a screen drag of [dxPx], [dyPx] in a
    * view [viewHeightPx] tall, clamped to the bounding sphere. No-op with [disablePan] or without
    * camera controls.
@@ -1212,5 +1276,278 @@ class OrbitCameraState {
     }
 
     private val NUMBER_PREFIX = Regex("^[+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?")
+
+    /** Smooth Orbit keyboard pan speed as a fraction of viewport height per second. */
+    const val KEYBOARD_PAN_VIEW_FRAC_PER_SEC = 0.35
+    /** Smooth Orbit keyboard multiplicative dolly rate per second (`exp(±rate * dt)`). */
+    const val KEYBOARD_DOLLY_RATE_PER_SEC = 0.9
+    /** Speed multiplier when Shift is held during Orbit keyboard pan/dolly. */
+    const val KEYBOARD_SHIFT_BOOST = 2.5
+    /** Precision multiplier when Alt is held during Orbit keyboard pan/dolly. */
+    const val KEYBOARD_ALT_PRECISION = 0.35
+  }
+}
+
+/**
+ * Pure-Kotlin Orbit mode hardware-keyboard controller matching Web `<three-live>` and iOS
+ * `XROrbitKeyboardController` (`WASD + Q/E` smooth pan/dolly, `Shift+Arrows` pan, `Arrows` /
+ * `Alt+Arrows` orbit, `+/-`/`PageUp`/`PageDown` zoom, `R`/`Home` reset) while ignoring
+ * `Meta`/`Ctrl` modifier combos.
+ */
+class OrbitKeyboardController {
+  private val keysDown = HashSet<String>()
+  private var shiftHeld = false
+  private var altHeld = false
+
+  val hasHeldKeys: Boolean
+    get() = keysDown.isNotEmpty()
+
+  /** Clears all held keys and modifier state (call on focus loss or mode switch). */
+  fun clearKeys() {
+    keysDown.clear()
+    shiftHeld = false
+    altHeld = false
+  }
+
+  /**
+   * Processes a Web `KeyboardEvent.code` or key name press/release. Returns `true` if handled.
+   * Always ignores `ctrl` / `meta` modifier combos on key-down.
+   */
+  @JvmOverloads
+  fun handleKey(
+    code: String,
+    down: Boolean,
+    shift: Boolean = false,
+    alt: Boolean = false,
+    ctrl: Boolean = false,
+    meta: Boolean = false,
+    orbit: OrbitCameraState,
+    viewHeightPx: Double = 600.0,
+    nowMs: Long,
+  ): Boolean {
+    val k = canonicalCode(code)
+    if (k.isEmpty()) return false
+    if (!down) {
+      if (k == "shift") shiftHeld = shift
+      if (k == "alt") altHeld = alt
+      if (isHoldKey(k)) {
+        val removed = keysDown.remove(k)
+        if (keysDown.isEmpty()) {
+          shiftHeld = false
+          altHeld = false
+        }
+        return removed
+      }
+      return false
+    }
+
+    if (ctrl || meta) return false
+    if (!orbit.interactive) {
+      clearKeys()
+      return false
+    }
+
+    if (k == "shift") {
+      shiftHeld = true
+      return false
+    }
+    if (k == "alt") {
+      altHeld = true
+      return false
+    }
+
+    if (isHoldKey(k)) {
+      val isDolly = k == "w" || k == "s"
+      if (if (isDolly) orbit.disableZoom else orbit.disablePan) return false
+      shiftHeld = shift
+      altHeld = alt
+      keysDown.add(k)
+      return true
+    }
+
+    val isArrow =
+      k == "arrowleft" || k == "arrowright" || k == "arrowup" || k == "arrowdown"
+    if (isArrow && shift) {
+      if (alt || orbit.disablePan) return false
+      val dx = if (k == "arrowleft") -10.0 else if (k == "arrowright") 10.0 else 0.0
+      val dy = if (k == "arrowup") -10.0 else if (k == "arrowdown") 10.0 else 0.0
+      orbit.pan(dx, dy, viewHeightPx, nowMs)
+      return true
+    }
+
+    if (!isArrow && alt) return false
+
+    val dTheta = if (isArrow && alt) 5.0 else 15.0
+    val dPhi = if (isArrow && alt) 3.0 else 10.0
+    return when (k) {
+      "arrowleft" -> {
+        orbit.nudgeOrbit(-dTheta, 0.0, 1.0, nowMs)
+        true
+      }
+      "arrowright" -> {
+        orbit.nudgeOrbit(dTheta, 0.0, 1.0, nowMs)
+        true
+      }
+      "arrowup" -> {
+        orbit.nudgeOrbit(0.0, -dPhi, 1.0, nowMs)
+        true
+      }
+      "arrowdown" -> {
+        orbit.nudgeOrbit(0.0, dPhi, 1.0, nowMs)
+        true
+      }
+      "zoomin" -> {
+        if (orbit.disableZoom) return false
+        orbit.nudgeOrbit(0.0, 0.0, 0.88, nowMs)
+        true
+      }
+      "zoomout" -> {
+        if (orbit.disableZoom) return false
+        orbit.nudgeOrbit(0.0, 0.0, 1.12, nowMs)
+        true
+      }
+      "home",
+      "r" -> {
+        orbit.resetCamera()
+        orbit.touch(nowMs)
+        true
+      }
+      else -> false
+    }
+  }
+
+  /** Processes an Android `KeyEvent.KEYCODE_*` integer without requiring Android framework stubs. */
+  @JvmOverloads
+  fun handleAndroidKeyCode(
+    keyCode: Int,
+    down: Boolean,
+    shift: Boolean = false,
+    alt: Boolean = false,
+    ctrl: Boolean = false,
+    meta: Boolean = false,
+    orbit: OrbitCameraState,
+    viewHeightPx: Double = 600.0,
+    nowMs: Long,
+  ): Boolean {
+    val code = androidKeyCodeToWebCode(keyCode) ?: return false
+    return handleKey(code, down, shift, alt, ctrl, meta, orbit, viewHeightPx, nowMs)
+  }
+
+  /** Advances held `WASD + Q/E` Orbit pan/dolly smoothly for [dtSeconds] seconds. */
+  @JvmOverloads
+  fun step(
+    dtSeconds: Double,
+    orbit: OrbitCameraState,
+    viewHeightPx: Double = 600.0,
+    nowMs: Long,
+  ): Boolean {
+    if (!orbit.interactive) {
+      clearKeys()
+      return false
+    }
+    if (keysDown.isEmpty()) return false
+    var panRight = (if (keysDown.contains("d")) 1.0 else 0.0) - (if (keysDown.contains("a")) 1.0 else 0.0)
+    var panUp = (if (keysDown.contains("e")) 1.0 else 0.0) - (if (keysDown.contains("q")) 1.0 else 0.0)
+    val dollyIn = (if (keysDown.contains("w")) 1.0 else 0.0) - (if (keysDown.contains("s")) 1.0 else 0.0)
+    if (panRight != 0.0 && panUp != 0.0) {
+      val inv = 1.0 / hypot(panRight, panUp)
+      panRight *= inv
+      panUp *= inv
+    }
+    val mult =
+      when {
+        shiftHeld -> OrbitCameraState.KEYBOARD_SHIFT_BOOST
+        altHeld -> OrbitCameraState.KEYBOARD_ALT_PRECISION
+        else -> 1.0
+      }
+    return orbit.stepKeyboardOrbit(
+      panRight = panRight * mult,
+      panUp = panUp * mult,
+      dollyIn = dollyIn * mult,
+      dtSeconds = dtSeconds,
+      viewHeightPx = viewHeightPx,
+      nowMs = nowMs,
+    )
+  }
+
+  companion object {
+    // Verified Android KeyEvent.KEYCODE_* constants (API 1+, android-35/android.jar).
+    const val KEYCODE_DPAD_UP = 19
+    const val KEYCODE_DPAD_DOWN = 20
+    const val KEYCODE_DPAD_LEFT = 21
+    const val KEYCODE_DPAD_RIGHT = 22
+    const val KEYCODE_A = 29
+    const val KEYCODE_D = 32
+    const val KEYCODE_E = 33
+    const val KEYCODE_Q = 45
+    const val KEYCODE_R = 46
+    const val KEYCODE_S = 47
+    const val KEYCODE_W = 51
+    const val KEYCODE_ALT_LEFT = 57
+    const val KEYCODE_ALT_RIGHT = 58
+    const val KEYCODE_SHIFT_LEFT = 59
+    const val KEYCODE_SHIFT_RIGHT = 60
+    const val KEYCODE_MINUS = 69
+    const val KEYCODE_EQUALS = 70
+    const val KEYCODE_PLUS = 81
+    const val KEYCODE_PAGE_UP = 92
+    const val KEYCODE_PAGE_DOWN = 93
+    const val KEYCODE_MOVE_HOME = 122
+    const val KEYCODE_NUMPAD_SUBTRACT = 156
+    const val KEYCODE_NUMPAD_ADD = 157
+
+    @JvmStatic
+    fun androidKeyCodeToWebCode(keyCode: Int): String? =
+      when (keyCode) {
+        KEYCODE_W -> "KeyW"
+        KEYCODE_S -> "KeyS"
+        KEYCODE_A -> "KeyA"
+        KEYCODE_D -> "KeyD"
+        KEYCODE_Q -> "KeyQ"
+        KEYCODE_E -> "KeyE"
+        KEYCODE_R -> "KeyR"
+        KEYCODE_DPAD_LEFT -> "ArrowLeft"
+        KEYCODE_DPAD_RIGHT -> "ArrowRight"
+        KEYCODE_DPAD_UP -> "ArrowUp"
+        KEYCODE_DPAD_DOWN -> "ArrowDown"
+        KEYCODE_PLUS,
+        KEYCODE_EQUALS,
+        KEYCODE_NUMPAD_ADD -> "Equal"
+        KEYCODE_MINUS,
+        KEYCODE_NUMPAD_SUBTRACT -> "Minus"
+        KEYCODE_PAGE_UP -> "PageUp"
+        KEYCODE_PAGE_DOWN -> "PageDown"
+        KEYCODE_MOVE_HOME -> "Home"
+        KEYCODE_SHIFT_LEFT,
+        KEYCODE_SHIFT_RIGHT -> "ShiftLeft"
+        KEYCODE_ALT_LEFT,
+        KEYCODE_ALT_RIGHT -> "AltLeft"
+        else -> null
+      }
+
+    @JvmStatic
+    fun canonicalCode(raw: String): String =
+      when (raw.trim().lowercase()) {
+        "keyw", "w" -> "w"
+        "keys", "s" -> "s"
+        "keya", "a" -> "a"
+        "keyd", "d" -> "d"
+        "keyq", "q" -> "q"
+        "keye", "e" -> "e"
+        "keyr", "r" -> "r"
+        "shiftleft", "shiftright", "shift" -> "shift"
+        "altleft", "altright", "alt" -> "alt"
+        "arrowleft" -> "arrowleft"
+        "arrowright" -> "arrowright"
+        "arrowup" -> "arrowup"
+        "arrowdown" -> "arrowdown"
+        "+", "=", "equal", "numpadadd", "pageup" -> "zoomin"
+        "-", "_", "minus", "numpadsubtract", "pagedown" -> "zoomout"
+        "home" -> "home"
+        else -> ""
+      }
+
+    private fun isHoldKey(k: String): Boolean =
+      k == "w" || k == "s" || k == "a" || k == "d" || k == "q" || k == "e"
   }
 }

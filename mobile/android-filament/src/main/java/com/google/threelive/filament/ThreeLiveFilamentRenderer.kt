@@ -28,6 +28,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.Choreographer
 import android.view.GestureDetector
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.SurfaceHolder
@@ -73,6 +74,7 @@ import com.google.threelive.MaterialPickResult
 import com.google.threelive.MaterialPicker
 import com.google.threelive.MiniJson
 import com.google.threelive.OrbitCameraState
+import com.google.threelive.OrbitKeyboardController
 import com.google.threelive.PlanarMirrorOccluderCullMode
 import com.google.threelive.SplatParser
 import com.google.threelive.ThreeLiveCameraOptions
@@ -104,6 +106,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
 
   /** The orbit camera model (exposed for hosts that drive the camera themselves). */
   val orbit: OrbitCameraState = OrbitCameraState()
+  val orbitKeyboard: OrbitKeyboardController = OrbitKeyboardController()
 
   /** Uniform scale multiplier applied to the loaded glTF model root (e.g. for AR scale presets). */
   var modelScale: Float = 1.0f
@@ -390,10 +393,37 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         }
       }
     )
+    sv.isFocusable = true
+    sv.isFocusableInTouchMode = true
     sv.setOnTouchListener(TouchHandler(context))
     sv.setOnHoverListener(HoverHandler())
+    sv.setOnKeyListener { _, _, ev -> handleKeyEvent(ev) }
+    sv.onFocusChangeListener = View.OnFocusChangeListener { _, hasFocus ->
+      if (!hasFocus) orbitKeyboard.clearKeys()
+    }
     surfaceView = sv
     return sv
+  }
+
+  /**
+   * Handles hardware-keyboard Orbit camera shortcuts (`WASD + Q/E`, `Shift+DPAD`, `DPAD`, `+/-`,
+   * `R`/`Home`) while ignoring `Meta`/`Ctrl` modifier combos.
+   */
+  fun handleKeyEvent(event: KeyEvent): Boolean {
+    if (disposed) return false
+    val action = event.action
+    if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) return false
+    return orbitKeyboard.handleAndroidKeyCode(
+      keyCode = event.keyCode,
+      down = action == KeyEvent.ACTION_DOWN,
+      shift = event.isShiftPressed,
+      alt = event.isAltPressed,
+      ctrl = event.isCtrlPressed,
+      meta = event.isMetaPressed,
+      orbit = orbit,
+      viewHeightPx = viewportHeight.toDouble(),
+      nowMs = SystemClock.uptimeMillis(),
+    )
   }
 
   private var cameraLensShift: Float = 0.0f
@@ -1501,6 +1531,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   override fun dispose() {
     if (disposed) return
     disposed = true
+    orbitKeyboard.clearKeys()
     choreographer.removeFrameCallback(frameCallback)
     listener = null
     onActiveReflectionProbeChanged = null
@@ -1908,7 +1939,9 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     val dt = if (lastFrameNanos == 0L) 0.0 else (frameTimeNanos - lastFrameNanos) / 1e9
     lastFrameNanos = frameTimeNanos
 
-    orbit.step(dt, SystemClock.uptimeMillis(), pointerDown)?.let { listener?.onCameraChange(it) }
+    val nowMs = SystemClock.uptimeMillis()
+    orbitKeyboard.step(dt, orbit, viewportHeight.toDouble(), nowMs)
+    orbit.step(dt, nowMs, pointerDown)?.let { listener?.onCameraChange(it) }
     asset?.let { a ->
       val tm = engine.transformManager
       val ri = tm.getInstance(a.root)
@@ -3309,6 +3342,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       gestures.onTouchEvent(event)
       when (event.actionMasked) {
         MotionEvent.ACTION_DOWN -> {
+          if (!v.hasFocus()) v.requestFocus()
           pointerDown = true
           lastX = event.x
           lastY = event.y

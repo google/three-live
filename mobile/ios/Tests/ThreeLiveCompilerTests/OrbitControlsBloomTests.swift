@@ -151,4 +151,149 @@ final class OrbitControlsBloomTests: XCTestCase {
       }
     }
   }
+
+  func testOrbitKeyboardPanDollyAndModifierGuard() {
+    var cam = XROrbitCameraState()
+    cam.setBounds(center: SIMD3<Double>(0, 0, 0), radius: 10.0)
+    cam.apply(XRCameraOptions(cameraOrbit: "0deg 90deg 6m", cameraControls: true))
+    cam.snap()
+
+    var kb = XROrbitKeyboardController()
+
+    // W dollies closer, S dollies farther
+    let dist0 = cam.distance
+    XCTAssertTrue(kb.handleKey("KeyW", down: true, orbit: &cam, viewHeight: 600, now: 1.0))
+    XCTAssertTrue(kb.step(dt: 0.1, orbit: &cam, viewHeight: 600, now: 1.1))
+    cam.snap()
+    let distAfterW = cam.distance
+    XCTAssertLessThan(distAfterW, dist0 - 0.1)
+    XCTAssertTrue(kb.handleKey("KeyW", down: false, orbit: &cam, viewHeight: 600, now: 1.2))
+    XCTAssertFalse(kb.hasHeldKeys)
+
+    XCTAssertTrue(kb.handleKey("KeyS", down: true, orbit: &cam, viewHeight: 600, now: 1.3))
+    XCTAssertTrue(kb.step(dt: 0.1, orbit: &cam, viewHeight: 600, now: 1.4))
+    cam.snap()
+    XCTAssertGreaterThan(cam.distance, distAfterW + 0.1)
+    kb.handleKey("KeyS", down: false, orbit: &cam, viewHeight: 600, now: 1.5)
+
+    // D/A pan +X/-X, E/Q pan +Y/-Y
+    kb.handleKey("KeyD", down: true, orbit: &cam, viewHeight: 600, now: 2.0)
+    kb.step(dt: 0.1, orbit: &cam, viewHeight: 600, now: 2.1)
+    let xAfterD = cam.target.x
+    XCTAssertGreaterThan(xAfterD, 0.05)
+    kb.handleKey("KeyD", down: false, orbit: &cam, viewHeight: 600, now: 2.2)
+
+    kb.handleKey("KeyA", down: true, orbit: &cam, viewHeight: 600, now: 2.3)
+    kb.step(dt: 0.1, orbit: &cam, viewHeight: 600, now: 2.4)
+    kb.step(dt: 0.1, orbit: &cam, viewHeight: 600, now: 2.5)
+    XCTAssertLessThan(cam.target.x, xAfterD - 0.05)
+    kb.handleKey("KeyA", down: false, orbit: &cam, viewHeight: 600, now: 2.6)
+
+    kb.handleKey("KeyE", down: true, orbit: &cam, viewHeight: 600, now: 2.7)
+    kb.step(dt: 0.1, orbit: &cam, viewHeight: 600, now: 2.8)
+    let yAfterE = cam.target.y
+    XCTAssertGreaterThan(yAfterE, 0.05)
+    kb.handleKey("KeyE", down: false, orbit: &cam, viewHeight: 600, now: 2.9)
+
+    kb.handleKey("KeyQ", down: true, orbit: &cam, viewHeight: 600, now: 3.0)
+    kb.step(dt: 0.1, orbit: &cam, viewHeight: 600, now: 3.1)
+    kb.step(dt: 0.1, orbit: &cam, viewHeight: 600, now: 3.2)
+    XCTAssertLessThan(cam.target.y, yAfterE - 0.05)
+    kb.handleKey("KeyQ", down: false, orbit: &cam, viewHeight: 600, now: 3.3)
+
+    // Shift boosts speed (2.5x) and Alt slows precision (0.35x)
+    cam.resetCamera()
+    cam.snap()
+    let baseDist = cam.distance
+    kb.handleKey("KeyW", down: true, orbit: &cam, viewHeight: 600, now: 4.0)
+    kb.step(dt: 0.05, orbit: &cam, viewHeight: 600, now: 4.05)
+    cam.snap()
+    let normalRatio = cam.distance / baseDist
+    kb.clearKeys()
+
+    cam.resetCamera()
+    cam.snap()
+    kb.handleKey("KeyW", down: true, shift: true, orbit: &cam, viewHeight: 600, now: 4.1)
+    kb.step(dt: 0.05, orbit: &cam, viewHeight: 600, now: 4.15)
+    cam.snap()
+    let shiftRatio = cam.distance / baseDist
+    kb.clearKeys()
+    XCTAssertLessThan(shiftRatio, normalRatio)
+
+    cam.resetCamera()
+    cam.snap()
+    kb.handleKey("KeyW", down: true, alt: true, orbit: &cam, viewHeight: 600, now: 4.2)
+    kb.step(dt: 0.05, orbit: &cam, viewHeight: 600, now: 4.25)
+    cam.snap()
+    let altRatio = cam.distance / baseDist
+    kb.clearKeys()
+    XCTAssertGreaterThan(altRatio, normalRatio)
+    XCTAssertLessThan(altRatio, 1.0)
+
+    // Arrows orbit (+/-15 deg), Alt+Arrows fine-orbit (+/-5 deg), Shift+Arrows pan
+    cam.resetCamera()
+    cam.snap()
+    let th0 = cam.theta
+    XCTAssertTrue(kb.handleKey("ArrowRight", down: true, orbit: &cam, viewHeight: 600, now: 5.0))
+    cam.snap()
+    XCTAssertEqual((cam.theta - th0) * 180 / .pi, 15.0, accuracy: 0.1)
+
+    XCTAssertTrue(
+      kb.handleKey("ArrowLeft", down: true, alt: true, orbit: &cam, viewHeight: 600, now: 5.1))
+    cam.snap()
+    XCTAssertEqual((cam.theta - th0) * 180 / .pi, 10.0, accuracy: 0.1)
+
+    let thBeforeShift = cam.theta
+    let txBeforeShift = cam.target.x
+    XCTAssertTrue(
+      kb.handleKey("ArrowRight", down: true, shift: true, orbit: &cam, viewHeight: 600, now: 5.2))
+    cam.snap()
+    XCTAssertEqual(cam.theta, thBeforeShift, accuracy: 1e-6)
+    XCTAssertNotEqual(cam.target.x, txBeforeShift)
+
+    // Command (meta) / Control / Alt+R combos are strictly ignored (e.g. Cmd+Shift+R)
+    let thSnap = cam.theta
+    let distSnap = cam.distance
+    XCTAssertFalse(
+      kb.handleKey(
+        "KeyR", down: true, shift: true, meta: true, orbit: &cam, viewHeight: 600, now: 6.0))
+    XCTAssertFalse(
+      kb.handleKey("KeyR", down: true, ctrl: true, orbit: &cam, viewHeight: 600, now: 6.1))
+    XCTAssertFalse(
+      kb.handleKey("KeyR", down: true, alt: true, orbit: &cam, viewHeight: 600, now: 6.2))
+    XCTAssertFalse(
+      kb.handleKey("Equal", down: true, meta: true, orbit: &cam, viewHeight: 600, now: 6.3))
+    XCTAssertFalse(
+      kb.handleKey("KeyW", down: true, meta: true, orbit: &cam, viewHeight: 600, now: 6.4))
+    cam.snap()
+    XCTAssertEqual(cam.theta, thSnap, accuracy: 1e-6)
+    XCTAssertEqual(cam.distance, distSnap, accuracy: 1e-6)
+    XCTAssertFalse(kb.hasHeldKeys)
+
+    // Bare R resets camera
+    XCTAssertTrue(kb.handleKey("KeyR", down: true, orbit: &cam, viewHeight: 600, now: 6.5))
+    cam.snap()
+    XCTAssertEqual(cam.theta, 0.0, accuracy: 1e-4)
+
+    // disablePan & disableZoom enforcement
+    cam.apply(XRCameraOptions(cameraOrbit: "0deg 90deg 6m", cameraControls: true, disablePan: true))
+    XCTAssertFalse(kb.handleKey("KeyD", down: true, orbit: &cam, viewHeight: 600, now: 7.0))
+    XCTAssertFalse(
+      kb.handleKey("ArrowRight", down: true, shift: true, orbit: &cam, viewHeight: 600, now: 7.1))
+
+    cam.apply(
+      XRCameraOptions(
+        cameraOrbit: "0deg 90deg 6m",
+        cameraControls: true,
+        disablePan: false,
+        disableZoom: true
+      ))
+    cam.snap()
+    let distLocked = cam.distance
+    XCTAssertFalse(kb.handleKey("KeyW", down: true, orbit: &cam, viewHeight: 600, now: 7.2))
+    XCTAssertFalse(kb.handleKey("Equal", down: true, orbit: &cam, viewHeight: 600, now: 7.3))
+    cam.nudgeOrbit(dThetaDeg: 0, dPhiDeg: 0, distanceScale: 0.5, now: 7.4)
+    cam.snap()
+    XCTAssertEqual(cam.distance, distLocked, accuracy: 1e-6)
+  }
 }

@@ -396,7 +396,8 @@ async function run(): Promise<void> {
       'ArrowRight orbits camera by +15 degrees',
     );
 
-    // Shift+ArrowLeft (-5deg fine step)
+    // Shift+ArrowLeft pans screen-space (theta unchanged, target shifts)
+    const targetBeforeShift = el.getCameraTarget();
     el.dispatchEvent({
       type: 'keydown',
       key: 'ArrowLeft',
@@ -405,10 +406,31 @@ async function run(): Promise<void> {
       preventDefault: () => {},
     });
     view.jumpCameraToGoal();
+    const orbitAfterShift = view.getCameraOrbit();
+    const targetAfterShift = el.getCameraTarget();
+    assert(
+      Math.abs(orbitAfterShift.theta - orbitRight.theta) < 1e-5 &&
+        Math.hypot(
+          targetAfterShift.x - targetBeforeShift.x,
+          targetAfterShift.y - targetBeforeShift.y,
+          targetAfterShift.z - targetBeforeShift.z,
+        ) > 1e-4,
+      'Shift+ArrowLeft pans camera target without orbiting theta',
+    );
+
+    // Alt+ArrowLeft (-5deg fine step)
+    el.dispatchEvent({
+      type: 'keydown',
+      key: 'ArrowLeft',
+      altKey: true,
+      target: el,
+      preventDefault: () => {},
+    });
+    view.jumpCameraToGoal();
     const orbitFine = view.getCameraOrbit();
     assert(
       Math.abs((orbitFine.theta - orbitRight.theta) * (180 / Math.PI) + 5) < 0.1,
-      'Shift+ArrowLeft orbits camera by -5 degrees',
+      'Alt+ArrowLeft orbits camera by -5 degrees',
     );
 
     // '+' zooms in by 12%
@@ -418,6 +440,41 @@ async function run(): Promise<void> {
     assert(
       orbitZoom.radius < orbitFine.radius * 0.92,
       '"+" key zooms camera closer',
+    );
+
+    // Modifier-key combos (Cmd+Shift+R, Cmd+R, Ctrl+R, Cmd+=, Cmd+ArrowLeft, Cmd+W, Alt+R) are ignored!
+    const snapBeforeMod = {
+      orbit: view.getCameraOrbit(),
+      target: el.getCameraTarget(),
+    };
+    for (const ev of [
+      {key: 'R', code: 'KeyR', metaKey: true, shiftKey: true},
+      {key: 'r', code: 'KeyR', metaKey: true},
+      {key: 'r', code: 'KeyR', ctrlKey: true},
+      {key: '=', code: 'Equal', metaKey: true},
+      {key: 'ArrowLeft', code: 'ArrowLeft', metaKey: true},
+      {key: 'w', code: 'KeyW', metaKey: true},
+      {key: 'r', code: 'KeyR', altKey: true},
+    ]) {
+      let modPrevented = false;
+      el.dispatchEvent({
+        type: 'keydown',
+        target: el,
+        preventDefault: () => {
+          modPrevented = true;
+        },
+        ...ev,
+      });
+      assert(!modPrevented, `modifier combo ${JSON.stringify(ev)} must not call preventDefault`);
+    }
+    view.jumpCameraToGoal();
+    const afterModOrbit = view.getCameraOrbit();
+    const afterModTarget = el.getCameraTarget();
+    assert(
+      Math.abs(afterModOrbit.theta - snapBeforeMod.orbit.theta) < 1e-6 &&
+        Math.abs(afterModOrbit.radius - snapBeforeMod.orbit.radius) < 1e-6 &&
+        Math.abs(afterModTarget.x - snapBeforeMod.target.x) < 1e-6,
+      'Cmd/Ctrl/Alt+R modifier combos leave camera orbit and target untouched',
     );
 
     // Events inside child <input> are ignored!
@@ -533,6 +590,241 @@ async function run(): Promise<void> {
     );
 
     view.dispose();
+  }
+
+  // 6. Orbit WASD + Q/E smooth pan/dolly, Shift/Alt scaling, disable-pan/zoom, blur/mode cleanup & single-viewer window routing
+  {
+    const prevWin = (globalThis as any).window;
+    const prevRaf = (globalThis as any).requestAnimationFrame;
+    const prevCancelRaf = (globalThis as any).cancelAnimationFrame;
+    const prevDocQuery = (globalThis as any).document.querySelector;
+    const winListeners = new Map<string, Function[]>();
+    let rafId = 0;
+    const rafQueue = new Map<number, (ts: number) => void>();
+    let modalPresent = false;
+    (globalThis as any).document.querySelector = (sel: string) =>
+      modalPresent && sel.includes('dialog') ? {tagName: 'DIV'} : null;
+    (globalThis as any).window = {
+      addEventListener: (type: string, fn: Function) => {
+        const list = winListeners.get(type) ?? [];
+        list.push(fn);
+        winListeners.set(type, list);
+      },
+      removeEventListener: (type: string, fn: Function) => {
+        const list = winListeners.get(type);
+        if (list) winListeners.set(type, list.filter((f) => f !== fn));
+      },
+      dispatch: (type: string, payload: Record<string, unknown> = {}) => {
+        const ev = {type, preventDefault: () => {}, ...payload};
+        for (const fn of [...(winListeners.get(type) ?? [])]) fn(ev);
+        return ev;
+      },
+    };
+    (globalThis as any).requestAnimationFrame = (cb: (ts: number) => void) => {
+      const id = ++rafId;
+      rafQueue.set(id, cb);
+      return id;
+    };
+    (globalThis as any).cancelAnimationFrame = (id: number) => {
+      rafQueue.delete(id);
+    };
+    const flushRaf = (ts: number) => {
+      const entries = [...rafQueue.entries()];
+      rafQueue.clear();
+      for (const [, cb] of entries) cb(ts);
+    };
+
+    try {
+      const el = new MockThreeLiveHost();
+      el.attrs.set('camera-controls', '');
+      el.connectedCallback();
+      const view = el.viewer!;
+      (view as any).bounds = {center: [0, 0, 0], radius: 10};
+      view.setInitialCamera(0, 90, 6);
+      view.jumpCameraToGoal();
+      let nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const stepMs = (ms: number) => {
+        nowMs += ms;
+        flushRaf(nowMs);
+        view.jumpCameraToGoal();
+      };
+
+      // W dollies in, S dollies out
+      const r0 = view.getCameraOrbit().radius;
+      let wPrev = false;
+      el.dispatchEvent({type: 'keydown', code: 'KeyW', key: 'w', target: el, preventDefault: () => (wPrev = true)});
+      stepMs(50);
+      stepMs(50);
+      const rAfterW = view.getCameraOrbit().radius;
+      assert(wPrev && rAfterW < r0 - 0.1, `W dollies camera closer (${r0} -> ${rAfterW})`);
+      (globalThis as any).window.dispatch('keyup', {code: 'KeyW', key: 'w'});
+      assert((el as any).orbitKeyRaf === null, 'releasing W stops Orbit key rAF loop');
+      stepMs(50);
+      assert(Math.abs(view.getCameraOrbit().radius - rAfterW) < 1e-6, 'camera stays still after releasing W');
+
+      el.dispatchEvent({type: 'keydown', code: 'KeyS', key: 's', target: el, preventDefault: () => {}});
+      stepMs(50);
+      stepMs(50);
+      const rAfterS = view.getCameraOrbit().radius;
+      assert(rAfterS > rAfterW + 0.1, `S dollies camera farther (${rAfterW} -> ${rAfterS})`);
+      (globalThis as any).window.dispatch('keyup', {code: 'KeyS', key: 's'});
+
+      // D pans +X (screen right at theta=0), A pans -X, E pans +Y, Q pans -Y
+      el.dispatchEvent({type: 'keydown', code: 'KeyD', key: 'd', target: el, preventDefault: () => {}});
+      stepMs(50);
+      const tD = el.getCameraTarget();
+      assert(tD.x > 0.05, `D pans target +X (got ${tD.x})`);
+      (globalThis as any).window.dispatch('keyup', {code: 'KeyD', key: 'd'});
+
+      el.dispatchEvent({type: 'keydown', code: 'KeyA', key: 'a', target: el, preventDefault: () => {}});
+      stepMs(50);
+      stepMs(50);
+      const tA = el.getCameraTarget();
+      assert(tA.x < tD.x - 0.05, `A pans target -X (${tD.x} -> ${tA.x})`);
+      (globalThis as any).window.dispatch('keyup', {code: 'KeyA', key: 'a'});
+
+      el.dispatchEvent({type: 'keydown', code: 'KeyE', key: 'e', target: el, preventDefault: () => {}});
+      stepMs(50);
+      const tE = el.getCameraTarget();
+      assert(tE.y > 0.05, `E pans target +Y (got ${tE.y})`);
+      (globalThis as any).window.dispatch('keyup', {code: 'KeyE', key: 'e'});
+
+      el.dispatchEvent({type: 'keydown', code: 'KeyQ', key: 'q', target: el, preventDefault: () => {}});
+      stepMs(50);
+      stepMs(50);
+      const tQ = el.getCameraTarget();
+      assert(tQ.y < tE.y - 0.05, `Q pans target -Y (${tE.y} -> ${tQ.y})`);
+      (globalThis as any).window.dispatch('keyup', {code: 'KeyQ', key: 'q'});
+
+      // Shift boost (2.5x) and Alt precision (0.35x, including macOS Option+W -> '∑')
+      view.setInitialCamera(0, 90, 6);
+      view.jumpCameraToGoal();
+      const baseR = view.getCameraOrbit().radius;
+      el.dispatchEvent({type: 'keydown', code: 'KeyW', key: 'w', target: el, preventDefault: () => {}});
+      stepMs(50);
+      const normalRatio = view.getCameraOrbit().radius / baseR;
+      (globalThis as any).window.dispatch('keyup', {code: 'KeyW', key: 'w'});
+
+      view.setInitialCamera(0, 90, 6);
+      view.jumpCameraToGoal();
+      el.dispatchEvent({type: 'keydown', code: 'KeyW', key: 'W', shiftKey: true, target: el, preventDefault: () => {}});
+      stepMs(50);
+      const shiftRatio = view.getCameraOrbit().radius / baseR;
+      (globalThis as any).window.dispatch('keyup', {code: 'KeyW', key: 'w', shiftKey: false});
+      assert(shiftRatio < normalRatio, `Shift+W dollies faster than bare W (${shiftRatio} vs ${normalRatio})`);
+
+      view.setInitialCamera(0, 90, 6);
+      view.jumpCameraToGoal();
+      el.dispatchEvent({type: 'keydown', code: 'KeyW', key: '∑', altKey: true, target: el, preventDefault: () => {}});
+      stepMs(50);
+      const altRatio = view.getCameraOrbit().radius / baseR;
+      (globalThis as any).window.dispatch('keyup', {code: 'KeyW', key: 'w', altKey: false});
+      assert(
+        altRatio < 1 && altRatio > normalRatio && (el as any).orbitKeyRaf === null,
+        `Alt+W (macOS key='∑') dollies at fine 0.35x speed and releases cleanly by code (${altRatio} vs ${normalRatio})`,
+      );
+
+      // disable-pan blocks A/D/Q/E and Shift+ArrowRight while W still works
+      el.setAttribute('disable-pan', '');
+      const tBeforeDP = el.getCameraTarget();
+      let dpPrev = false;
+      el.dispatchEvent({type: 'keydown', code: 'KeyD', key: 'd', target: el, preventDefault: () => (dpPrev = true)});
+      el.dispatchEvent({type: 'keydown', key: 'ArrowRight', shiftKey: true, target: el, preventDefault: () => (dpPrev = true)});
+      stepMs(50);
+      assert(
+        !dpPrev && el.getCameraTarget().x === tBeforeDP.x,
+        'disable-pan ignores D and Shift+ArrowRight without preventDefault',
+      );
+      el.removeAttribute('disable-pan');
+
+      // disable-zoom blocks W/S and +/- while D still works
+      el.setAttribute('disable-zoom', '');
+      const rBeforeDZ = view.getCameraOrbit().radius;
+      let dzPrev = false;
+      el.dispatchEvent({type: 'keydown', code: 'KeyW', key: 'w', target: el, preventDefault: () => (dzPrev = true)});
+      el.dispatchEvent({type: 'keydown', key: '+', target: el, preventDefault: () => (dzPrev = true)});
+      stepMs(50);
+      assert(
+        !dzPrev && Math.abs(view.getCameraOrbit().radius - rBeforeDZ) < 1e-6,
+        'disable-zoom ignores W and + without preventDefault',
+      );
+      el.removeAttribute('disable-zoom');
+
+      // blur clears held keys so nothing sticks
+      el.dispatchEvent({type: 'keydown', code: 'KeyD', key: 'd', target: el, preventDefault: () => {}});
+      assert((el as any).orbitKeyRaf !== null, 'D starts Orbit rAF loop');
+      (globalThis as any).window.dispatch('blur');
+      assert((el as any).orbitKeyRaf === null, 'window blur clears held Orbit keys and cancels rAF');
+
+      // Single-viewer window fallback works from dock <button>, respects modals/sliders, and disables with 2 viewers
+      const tBeforeWin = el.getCameraTarget();
+      let btnPrev = false;
+      (globalThis as any).window.dispatch('keydown', {
+        code: 'KeyD',
+        key: 'd',
+        target: {tagName: 'BUTTON', closest: () => null},
+        preventDefault: () => (btnPrev = true),
+      });
+      stepMs(50);
+      assert(btnPrev && el.getCameraTarget().x > tBeforeWin.x, 'single-viewer window fallback handles Orbit keys from dock <button>');
+      (globalThis as any).window.dispatch('keyup', {code: 'KeyD', key: 'd'});
+
+      // Active modal blocks window fallback
+      modalPresent = true;
+      let modalPrev = false;
+      (globalThis as any).window.dispatch('keydown', {
+        code: 'KeyD',
+        key: 'd',
+        target: {tagName: 'BUTTON', closest: () => null},
+        preventDefault: () => (modalPrev = true),
+      });
+      assert(!modalPrev, 'window fallback ignores Orbit keys when an open modal dialog is present');
+      modalPresent = false;
+
+      // Slider widget keeps Arrow keys
+      let sliderPrev = false;
+      (globalThis as any).window.dispatch('keydown', {
+        key: 'ArrowRight',
+        target: {
+          tagName: 'DIV',
+          closest: (s: string) =>
+            s === '[role]' ? {getAttribute: () => 'slider'} : null,
+        },
+        preventDefault: () => (sliderPrev = true),
+      });
+      assert(!sliderPrev, 'window fallback yields ArrowRight to focused [role="slider"]');
+
+      // Multi-viewer page disables window fallback
+      const el2 = new MockThreeLiveHost();
+      el2.attrs.set('camera-controls', '');
+      el2.connectedCallback();
+      let multiPrev = false;
+      (globalThis as any).window.dispatch('keydown', {
+        code: 'KeyD',
+        key: 'd',
+        target: {tagName: 'BUTTON', closest: () => null},
+        preventDefault: () => (multiPrev = true),
+      });
+      assert(!multiPrev, 'window fallback stays off when multiple <three-live> elements are connected');
+      el2.disconnectedCallback();
+
+      // Switching to walkthrough clears held keys and yields all keys to WalkthroughController
+      el.dispatchEvent({type: 'keydown', code: 'KeyW', key: 'w', target: el, preventDefault: () => {}});
+      (el as any).getNavigationMode = () => 'walkthrough';
+      el.dispatchEvent({type: 'three-navigation-change', detail: {mode: 'walkthrough'}});
+      assert((el as any).orbitKeyRaf === null, 'switching to walkthrough clears held Orbit keys');
+      let wtPrev = false;
+      el.dispatchEvent({type: 'keydown', code: 'KeyW', key: 'w', target: el, preventDefault: () => (wtPrev = true)});
+      el.dispatchEvent({type: 'keydown', key: 'ArrowRight', target: el, preventDefault: () => (wtPrev = true)});
+      assert(!wtPrev, 'focused <three-live navigation="walkthrough"> yields keys to WalkthroughController');
+
+      el.disconnectedCallback();
+    } finally {
+      (globalThis as any).window = prevWin;
+      (globalThis as any).requestAnimationFrame = prevRaf;
+      (globalThis as any).cancelAnimationFrame = prevCancelRaf;
+      (globalThis as any).document.querySelector = prevDocQuery;
+    }
   }
 
   console.log(`=== Reveal / Touch / A11y tests: ${passed} passed, ${failed} failed ===`);

@@ -174,11 +174,41 @@
     let runtimeSession: XRLiveRealityKitSession?
     let onTapNode: (String) -> Void
 
+    final class KeyboardARView: ARView {
+      var onPresses: ((Set<UIPress>, Bool) -> Bool)?
+      var onFocusLost: (() -> Void)?
+
+      override var canBecomeFirstResponder: Bool { true }
+
+      override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if onPresses?(presses, true) != true {
+          super.pressesBegan(presses, with: event)
+        }
+      }
+
+      override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if onPresses?(presses, false) != true {
+          super.pressesEnded(presses, with: event)
+        }
+      }
+
+      override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        onFocusLost?()
+        super.pressesCancelled(presses, with: event)
+      }
+
+      override func resignFirstResponder() -> Bool {
+        onFocusLost?()
+        return super.resignFirstResponder()
+      }
+    }
+
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
       weak var arView: ARView?
       let camera = PerspectiveCamera()
       let pivot = Entity()
       var orbit = XROrbitCameraState()
+      var orbitKeyboard = XROrbitKeyboardController()
       var session: XRLiveRealityKitSession?
       var onTapNode: ((String) -> Void)?
       var isDragging = false
@@ -200,6 +230,7 @@
 
       @MainActor @objc func handleTap(_ r: UITapGestureRecognizer) {
         guard r.state == .ended, let view = arView else { return }
+        if !view.isFirstResponder { _ = view.becomeFirstResponder() }
         orbit.touch(now: ProcessInfo.processInfo.systemUptime)
         if let hit = view.hitTest(r.location(in: view), query: .nearest, mask: .all).first {
           _ = session?.handleTap(on: hit.entity, hitPoint: hit.position)
@@ -238,10 +269,23 @@
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> ARView {
-      let view = ARView(frame: .zero, cameraMode: .nonAR, automaticallyConfigureSession: false)
+      let view = KeyboardARView(frame: .zero, cameraMode: .nonAR, automaticallyConfigureSession: false)
       view.environment.background = .color(UIColor(red: 0.043, green: 0.071, blue: 0.125, alpha: 1))
       XRLiveRealityKitSession.configureStudioEnvironment(of: view)
       let c = context.coordinator
+      view.onPresses = { [weak c, weak view] presses, down in
+        guard let c, let view else { return false }
+        return c.orbitKeyboard.handlePresses(
+          presses,
+          down: down,
+          orbit: &c.orbit,
+          viewHeight: Double(view.bounds.height),
+          now: ProcessInfo.processInfo.systemUptime
+        )
+      }
+      view.onFocusLost = { [weak c] in
+        c?.orbitKeyboard.clearKeys()
+      }
       let camAnchor = AnchorEntity(world: .zero); camAnchor.addChild(c.camera)
       let modelAnchor = AnchorEntity(world: .zero); modelAnchor.addChild(c.pivot)
       view.scene.addAnchor(camAnchor); view.scene.addAnchor(modelAnchor)
@@ -251,10 +295,13 @@
       view.addGestureRecognizer(UITapGestureRecognizer(target: c, action: #selector(Coordinator.handleTap(_:))))
       view.addGestureRecognizer(pan); view.addGestureRecognizer(pinch)
       c.arView = view
-      c.updateSub = view.scene.subscribe(to: SceneEvents.Update.self) { [weak c] ev in
+      c.updateSub = view.scene.subscribe(to: SceneEvents.Update.self) { [weak c, weak view] ev in
         guard let c else { return }
         let dt = min(max(ev.deltaTime, 0), 0.1)
-        _ = c.orbit.step(dt: dt, now: ProcessInfo.processInfo.systemUptime, pointerDown: c.isDragging)
+        let now = ProcessInfo.processInfo.systemUptime
+        let vh = Double(view?.bounds.height ?? 600)
+        _ = c.orbitKeyboard.step(dt: dt, orbit: &c.orbit, viewHeight: vh, now: now)
+        _ = c.orbit.step(dt: dt, now: now, pointerDown: c.isDragging)
         c.applyCamera()
         c.session?.step(dt: dt)
       }

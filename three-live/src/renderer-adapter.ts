@@ -118,6 +118,8 @@ export interface WebSceneRenderer {
   clearTarget(): void;
   fitCameraToBounds(fill?: number): void;
   computeFitDistance(fill?: number): number;
+  pan?(dx: number, dy: number): void;
+  nudgeCamera?(dThetaDeg: number, dPhiDeg: number, distanceScale?: number): void;
   resetCamera(): void;
   jumpCameraToGoal(): void;
   setFieldOfView(fovDeg: number): void;

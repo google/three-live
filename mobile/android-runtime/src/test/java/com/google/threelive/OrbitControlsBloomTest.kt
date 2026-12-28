@@ -174,4 +174,274 @@ class OrbitControlsBloomTest {
     assertNull(index.sceneCameraOptions)
     assertNull(index.sceneBloom)
   }
+
+  @Test
+  fun orbitKeyboardPanDollyAndModifierGuard() {
+    val cam = OrbitCameraState()
+    cam.setBounds(doubleArrayOf(0.0, 0.0, 0.0), 10.0)
+    cam.applyOptions(ThreeLiveCameraOptions(cameraOrbit = "0deg 90deg 6m", cameraControls = true))
+    cam.snap()
+
+    val kb = OrbitKeyboardController()
+
+    // W dollies closer, S dollies farther via Android KEYCODE_*
+    val dist0 = cam.distance
+    assertTrue(
+      kb.handleAndroidKeyCode(
+        OrbitKeyboardController.KEYCODE_W,
+        down = true,
+        orbit = cam,
+        viewHeightPx = 600.0,
+        nowMs = 1000L,
+      )
+    )
+    assertTrue(kb.step(0.1, cam, 600.0, nowMs = 1100L))
+    cam.snap()
+    val distAfterW = cam.distance
+    assertTrue("W dollies camera closer ($dist0 -> $distAfterW)", distAfterW < dist0 - 0.1)
+    assertTrue(
+      kb.handleAndroidKeyCode(
+        OrbitKeyboardController.KEYCODE_W,
+        down = false,
+        orbit = cam,
+        viewHeightPx = 600.0,
+        nowMs = 1200L,
+      )
+    )
+    assertFalse(kb.hasHeldKeys)
+
+    assertTrue(
+      kb.handleAndroidKeyCode(
+        OrbitKeyboardController.KEYCODE_S,
+        down = true,
+        orbit = cam,
+        viewHeightPx = 600.0,
+        nowMs = 1300L,
+      )
+    )
+    assertTrue(kb.step(0.1, cam, 600.0, nowMs = 1400L))
+    cam.snap()
+    assertTrue("S dollies camera farther", cam.distance > distAfterW + 0.1)
+    kb.handleAndroidKeyCode(
+      OrbitKeyboardController.KEYCODE_S,
+      down = false,
+      orbit = cam,
+      nowMs = 1500L,
+    )
+
+    // D/A pan +X/-X, E/Q pan +Y/-Y
+    kb.handleAndroidKeyCode(OrbitKeyboardController.KEYCODE_D, down = true, orbit = cam, nowMs = 2000L)
+    kb.step(0.1, cam, 600.0, nowMs = 2100L)
+    val xAfterD = cam.target()[0]
+    assertTrue("D pans target +X (got $xAfterD)", xAfterD > 0.05)
+    kb.handleAndroidKeyCode(OrbitKeyboardController.KEYCODE_D, down = false, orbit = cam, nowMs = 2200L)
+
+    kb.handleAndroidKeyCode(OrbitKeyboardController.KEYCODE_A, down = true, orbit = cam, nowMs = 2300L)
+    kb.step(0.1, cam, 600.0, nowMs = 2400L)
+    kb.step(0.1, cam, 600.0, nowMs = 2500L)
+    assertTrue("A pans target -X", cam.target()[0] < xAfterD - 0.05)
+    kb.handleAndroidKeyCode(OrbitKeyboardController.KEYCODE_A, down = false, orbit = cam, nowMs = 2600L)
+
+    kb.handleAndroidKeyCode(OrbitKeyboardController.KEYCODE_E, down = true, orbit = cam, nowMs = 2700L)
+    kb.step(0.1, cam, 600.0, nowMs = 2800L)
+    val yAfterE = cam.target()[1]
+    assertTrue("E pans target +Y (got $yAfterE)", yAfterE > 0.05)
+    kb.handleAndroidKeyCode(OrbitKeyboardController.KEYCODE_E, down = false, orbit = cam, nowMs = 2900L)
+
+    kb.handleAndroidKeyCode(OrbitKeyboardController.KEYCODE_Q, down = true, orbit = cam, nowMs = 3000L)
+    kb.step(0.1, cam, 600.0, nowMs = 3100L)
+    kb.step(0.1, cam, 600.0, nowMs = 3200L)
+    assertTrue("Q pans target -Y", cam.target()[1] < yAfterE - 0.05)
+    kb.handleAndroidKeyCode(OrbitKeyboardController.KEYCODE_Q, down = false, orbit = cam, nowMs = 3300L)
+
+    // Shift boosts speed (2.5x) and Alt slows precision (0.35x)
+    cam.resetCamera()
+    cam.snap()
+    val baseDist = cam.distance
+    kb.handleAndroidKeyCode(OrbitKeyboardController.KEYCODE_W, down = true, orbit = cam, nowMs = 4000L)
+    kb.step(0.05, cam, 600.0, nowMs = 4050L)
+    cam.snap()
+    val normalRatio = cam.distance / baseDist
+    kb.clearKeys()
+
+    cam.resetCamera()
+    cam.snap()
+    kb.handleAndroidKeyCode(
+      OrbitKeyboardController.KEYCODE_W,
+      down = true,
+      shift = true,
+      orbit = cam,
+      nowMs = 4100L,
+    )
+    kb.step(0.05, cam, 600.0, nowMs = 4150L)
+    cam.snap()
+    val shiftRatio = cam.distance / baseDist
+    kb.clearKeys()
+    assertTrue("Shift+W dollies faster than bare W", shiftRatio < normalRatio)
+
+    cam.resetCamera()
+    cam.snap()
+    kb.handleAndroidKeyCode(
+      OrbitKeyboardController.KEYCODE_W,
+      down = true,
+      alt = true,
+      orbit = cam,
+      nowMs = 4200L,
+    )
+    kb.step(0.05, cam, 600.0, nowMs = 4250L)
+    cam.snap()
+    val altRatio = cam.distance / baseDist
+    kb.clearKeys()
+    assertTrue("Alt+W dollies slower than bare W", altRatio > normalRatio && altRatio < 1.0)
+
+    // DPAD arrows orbit (+/-15 deg), Alt+DPAD fine-orbits (+/-5 deg), Shift+DPAD pans
+    cam.resetCamera()
+    cam.snap()
+    val th0 = cam.theta
+    assertTrue(
+      kb.handleAndroidKeyCode(
+        OrbitKeyboardController.KEYCODE_DPAD_RIGHT,
+        down = true,
+        orbit = cam,
+        nowMs = 5000L,
+      )
+    )
+    cam.snap()
+    assertEquals(15.0, Math.toDegrees(cam.theta - th0), 0.1)
+
+    assertTrue(
+      kb.handleAndroidKeyCode(
+        OrbitKeyboardController.KEYCODE_DPAD_LEFT,
+        down = true,
+        alt = true,
+        orbit = cam,
+        nowMs = 5100L,
+      )
+    )
+    cam.snap()
+    assertEquals(10.0, Math.toDegrees(cam.theta - th0), 0.1)
+
+    val thBeforeShift = cam.theta
+    val txBeforeShift = cam.target()[0]
+    assertTrue(
+      kb.handleAndroidKeyCode(
+        OrbitKeyboardController.KEYCODE_DPAD_RIGHT,
+        down = true,
+        shift = true,
+        orbit = cam,
+        nowMs = 5200L,
+      )
+    )
+    cam.snap()
+    assertEquals(thBeforeShift, cam.theta, 1e-6)
+    assertTrue("Shift+DPAD_RIGHT pans target", cam.target()[0] != txBeforeShift)
+
+    // Meta / Ctrl / Alt+R combos are strictly ignored (e.g. Meta+Shift+R)
+    val thSnap = cam.theta
+    val distSnap = cam.distance
+    assertFalse(
+      kb.handleAndroidKeyCode(
+        OrbitKeyboardController.KEYCODE_R,
+        down = true,
+        shift = true,
+        meta = true,
+        orbit = cam,
+        nowMs = 6000L,
+      )
+    )
+    assertFalse(
+      kb.handleAndroidKeyCode(
+        OrbitKeyboardController.KEYCODE_R,
+        down = true,
+        ctrl = true,
+        orbit = cam,
+        nowMs = 6100L,
+      )
+    )
+    assertFalse(
+      kb.handleAndroidKeyCode(
+        OrbitKeyboardController.KEYCODE_R,
+        down = true,
+        alt = true,
+        orbit = cam,
+        nowMs = 6200L,
+      )
+    )
+    assertFalse(
+      kb.handleAndroidKeyCode(
+        OrbitKeyboardController.KEYCODE_EQUALS,
+        down = true,
+        meta = true,
+        orbit = cam,
+        nowMs = 6300L,
+      )
+    )
+    assertFalse(
+      kb.handleAndroidKeyCode(
+        OrbitKeyboardController.KEYCODE_W,
+        down = true,
+        meta = true,
+        orbit = cam,
+        nowMs = 6400L,
+      )
+    )
+    cam.snap()
+    assertEquals(thSnap, cam.theta, 1e-6)
+    assertEquals(distSnap, cam.distance, 1e-6)
+    assertFalse(kb.hasHeldKeys)
+
+    // Bare R resets camera
+    assertTrue(
+      kb.handleAndroidKeyCode(
+        OrbitKeyboardController.KEYCODE_R,
+        down = true,
+        orbit = cam,
+        nowMs = 6500L,
+      )
+    )
+    cam.snap()
+    assertEquals(0.0, cam.theta, 1e-4)
+
+    // disablePan & disableZoom enforcement
+    cam.applyOptions(
+      ThreeLiveCameraOptions(cameraOrbit = "0deg 90deg 6m", cameraControls = true, disablePan = true)
+    )
+    assertFalse(
+      kb.handleAndroidKeyCode(OrbitKeyboardController.KEYCODE_D, down = true, orbit = cam, nowMs = 7000L)
+    )
+    assertFalse(
+      kb.handleAndroidKeyCode(
+        OrbitKeyboardController.KEYCODE_DPAD_RIGHT,
+        down = true,
+        shift = true,
+        orbit = cam,
+        nowMs = 7100L,
+      )
+    )
+
+    cam.applyOptions(
+      ThreeLiveCameraOptions(
+        cameraOrbit = "0deg 90deg 6m",
+        cameraControls = true,
+        disablePan = false,
+        disableZoom = true,
+      )
+    )
+    cam.snap()
+    val distLocked = cam.distance
+    assertFalse(
+      kb.handleAndroidKeyCode(OrbitKeyboardController.KEYCODE_W, down = true, orbit = cam, nowMs = 7200L)
+    )
+    assertFalse(
+      kb.handleAndroidKeyCode(
+        OrbitKeyboardController.KEYCODE_EQUALS,
+        down = true,
+        orbit = cam,
+        nowMs = 7300L,
+      )
+    )
+    cam.nudgeOrbit(0.0, 0.0, 0.5, nowMs = 7400L)
+    cam.snap()
+    assertEquals(distLocked, cam.distance, 1e-6)
+  }
 }

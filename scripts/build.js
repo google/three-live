@@ -3147,7 +3147,8 @@ function reportSizes() {
     // Strictly below the <model-viewer> 284.3 KB gz ceiling (enforced below
     // without integer rounding). Raising it needs an explicit "viewer budget"
     // note in the PR; `node scripts/viewer-size-report.mjs` shows per-module bytes.
-    {name: 'three-live-viewer.min.js', budgetKb: '280', noMangleBudgetKb: '282', noTerserBudgetKb: '289'},
+    // +0.7 KB gz for Orbit keyboard WASD+Q/E smooth pan/dolly, Shift+Arrows pan, modifier guard, & single-viewer focus routing (280.4 KB gz, still 3.9 KB below 284.3 KB <model-viewer> ceiling).
+    {name: 'three-live-viewer.min.js', budgetKb: '281', noMangleBudgetKb: '283', noTerserBudgetKb: '290'},
     // Viewer Slim Tier 1 & Tier 3: the plugin-host seam (registry hooks for the
     // animated USD writer, KHR_animation_pointer, MOZ_lightmap, resource LRU,
     // adaptive quality, <extra-model>, section-plane, and raw-image) costs
@@ -3156,8 +3157,9 @@ function reportSizes() {
     // +1.5 KB gz for per-room reflection probes + ~1.5 KB gz for dual additive lightmaps
     // (`three-live/lighting`; 0 B in `three-live-viewer.min.js`).
     // +1.5 KB gz for persistent WebGPU scene.environmentNode, observer epoch hook, & shared dual-lightmap refs.
-    {name: 'three-live-webgpu.min.js', budgetKb: '456', noMangleBudgetKb: '458', noTerserBudgetKb: '469'},
-    {name: 'three-live.min.js', budgetKb: '505', noMangleBudgetKb: '508', noTerserBudgetKb: '519'},
+    // +0.7 KB gz for Orbit keyboard pan/dolly & modifier guard.
+    {name: 'three-live-webgpu.min.js', budgetKb: '457', noMangleBudgetKb: '459', noTerserBudgetKb: '470'},
+    {name: 'three-live.min.js', budgetKb: '507', noMangleBudgetKb: '510', noTerserBudgetKb: '521'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
     {name: 'three-live-kit-mechanical.min.js', budgetKb: '20'},
@@ -3198,8 +3200,9 @@ function reportSizes() {
     // +1.5 KB gz for per-room reflection probes + ~1.5 KB gz for dual additive lightmaps
     // (`three-live/lighting`; 0 B in `three-live-viewer.min.js`).
     // +0.3 KB gz in full (lightmap clone deduplication + probe pool camera fix) and +1.5 KB gz in full-webgpu.
-    {name: 'three-live-full.min.js', budgetKb: '656', noMangleBudgetKb: '659', noTerserBudgetKb: '678'},
-    {name: 'three-live-full-webgpu.min.js', budgetKb: '773', noMangleBudgetKb: '778', noTerserBudgetKb: '798'},
+    // +0.7 KB gz for Orbit keyboard pan/dolly & modifier guard.
+    {name: 'three-live-full.min.js', budgetKb: '657', noMangleBudgetKb: '660', noTerserBudgetKb: '679'},
+    {name: 'three-live-full-webgpu.min.js', budgetKb: '774', noMangleBudgetKb: '779', noTerserBudgetKb: '799'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '406'},
     {name: 'three-live-xr.min.js', budgetKb: '46', noTerserBudgetKb: '48'},
     {name: 'three-live-xr-sensors.min.js', budgetKb: '10'},

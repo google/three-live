@@ -5715,13 +5715,17 @@ export class ThreeJsView implements WebSceneRenderer {
     distanceScale = 1,
   ): void {
     const k = Math.PI / 180;
+    let moved = false;
     if (dThetaDeg) {
       this.targetTheta = this.clampTheta(this.targetTheta + dThetaDeg * k);
+      moved = true;
     }
     if (dPhiDeg) {
       this.targetPhi = this.clampPhi(this.targetPhi + dPhiDeg * k);
+      moved = true;
     }
     if (
+      !this.disableZoom &&
       distanceScale !== 1 &&
       Number.isFinite(distanceScale) &&
       distanceScale > 0
@@ -5730,7 +5734,11 @@ export class ThreeJsView implements WebSceneRenderer {
         this.targetDistance * distanceScale,
       );
       this.userAdjustedDistance = true;
+      moved = true;
     }
+    if (!moved) return;
+    this.inputSource = 'user-interaction';
+    this.pendingCameraChangeSource = 'user-interaction';
     this.lastInteractTime =
       typeof performance !== 'undefined' ? performance.now() : Date.now();
     this.clearAutoRotateWakeTimer();

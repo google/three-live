@@ -21,6 +21,9 @@
 
 import Foundation
 import simd
+#if canImport(UIKit) && !os(watchOS)
+import UIKit
+#endif
 
 /// Camera options using the `<three-live>` attribute grammar. `nil` keeps the default. Orbit `phi`
 /// is the polar angle from +Y (`90deg` = level), like `<model-viewer>`.
@@ -296,6 +299,14 @@ public struct XROrbitCameraState: Sendable {
   public static let defaultMinFieldOfViewDeg = 12.0
   /// `<model-viewer>` rotation-per-second `auto` (DEFAULT_ROTATION_SPEED), rad/s.
   public static let defaultRotationSpeed = Double.pi / 32
+  /// Smooth Orbit keyboard pan speed as a fraction of viewport height per second (matches Web/Android).
+  public static let keyboardPanViewFractionPerSecond = 0.35
+  /// Smooth Orbit keyboard multiplicative dolly rate per second (`exp(±rate * dt)`).
+  public static let keyboardDollyRatePerSecond = 0.9
+  /// Speed multiplier when Shift is held during Orbit keyboard pan/dolly.
+  public static let keyboardShiftBoost = 2.5
+  /// Precision multiplier when Alt/Option is held during Orbit keyboard pan/dolly.
+  public static let keyboardAltPrecision = 0.35
   /// Fixed framing distance for `distanceMode == "absolute"`.
   static let absoluteDistance = 3.0
 
@@ -580,6 +591,65 @@ public struct XROrbitCameraState: Sendable {
 
   /// Marks an interaction (pauses auto-rotate for its delay).
   public mutating func touch(now: TimeInterval) { lastInteraction = now }
+
+  /// Incrementally orbits/zooms the target camera (matching Web `ThreeJsView.nudgeCamera`).
+  /// `dPhiDeg` is a polar-angle delta from +Y (negative pitches higher above the horizon).
+  /// Respects `interactive` and `disableZoom`.
+  public mutating func nudgeOrbit(
+    dThetaDeg: Double,
+    dPhiDeg: Double,
+    distanceScale: Double = 1.0,
+    now: TimeInterval
+  ) {
+    guard interactive else { return }
+    var moved = false
+    if dThetaDeg.isFinite, dThetaDeg != 0 {
+      targetTheta = clampTheta(targetTheta + dThetaDeg * .pi / 180)
+      moved = true
+    }
+    if dPhiDeg.isFinite, dPhiDeg != 0 {
+      // `phi` is elevation (90° − polar), so decreasing polar raises elevation.
+      targetPhi = clampPhi(targetPhi - dPhiDeg * .pi / 180)
+      moved = true
+    }
+    if !disableZoom, distanceScale.isFinite, distanceScale > 0, distanceScale != 1 {
+      targetDistance = clampDistance(targetDistance * distanceScale)
+      moved = true
+    }
+    if moved { lastInteraction = now }
+  }
+
+  /// Advances smooth Orbit keyboard pan (`panRight` +1 = right, `panUp` +1 = up) and
+  /// multiplicative dolly (`dollyIn` +1 = closer) for `dt` seconds. Respects `interactive`,
+  /// `disablePan`, `disableZoom`, and orbit bounds/limits.
+  @discardableResult
+  public mutating func stepKeyboardOrbit(
+    panRight: Double,
+    panUp: Double,
+    dollyIn: Double,
+    dt: TimeInterval,
+    viewHeight: Double = 600,
+    now: TimeInterval
+  ) -> Bool {
+    guard interactive, dt.isFinite, dt > 0 else { return false }
+    let d = min(0.1, dt)
+    var moved = false
+    let pr = panRight.isFinite ? panRight : 0
+    let pu = panUp.isFinite ? panUp : 0
+    if !disablePan, followTarget == nil, (pr != 0 || pu != 0) {
+      let h = (viewHeight.isFinite && viewHeight > 0) ? viewHeight : 150
+      let px = Self.keyboardPanViewFractionPerSecond * h * d
+      pan(dx: -pr * px, dy: pu * px, viewHeight: h, now: now)
+      moved = true
+    }
+    if !disableZoom, dollyIn.isFinite, dollyIn != 0 {
+      targetDistance = clampDistance(
+        targetDistance * exp(-dollyIn * Self.keyboardDollyRatePerSecond * d))
+      lastInteraction = now
+      moved = true
+    }
+    return moved
+  }
 
   /// `<model-viewer>` pan (two-finger drag): moves the target by a screen drag of `dx`, `dy`
   /// points in a view `viewHeight` points tall, clamped to the bounding sphere. No-op with
@@ -898,3 +968,245 @@ public struct XROrbitCameraState: Sendable {
     return n * .pi / 180
   }
 }
+
+/// Platform-neutral Orbit mode hardware-keyboard controller matching Web `<three-live>`
+/// (`WASD + Q/E` smooth pan/dolly, `Shift+Arrows` pan, `Arrows` / `Alt+Arrows` orbit,
+/// `+/-`/`PageUp`/`PageDown` zoom, `R`/`Home` reset) while ignoring `Command`/`Control` combos.
+public struct XROrbitKeyboardController: Sendable {
+  private var keysDown = Set<String>()
+  private var shiftHeld = false
+  private var altHeld = false
+
+  public var hasHeldKeys: Bool { !keysDown.isEmpty }
+
+  public init() {}
+
+  /// Clears all held keys and modifier state (call on focus loss or mode switch).
+  public mutating func clearKeys() {
+    keysDown.removeAll()
+    shiftHeld = false
+    altHeld = false
+  }
+
+  /// Canonicalizes a Web `KeyboardEvent.code` or key name into an Orbit key token.
+  public static func canonicalCode(_ raw: String) -> String {
+    let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    switch lower {
+    case "keyw", "w": return "w"
+    case "keys", "s": return "s"
+    case "keya", "a": return "a"
+    case "keyd", "d": return "d"
+    case "keyq", "q": return "q"
+    case "keye", "e": return "e"
+    case "keyr", "r": return "r"
+    case "shiftleft", "shiftright", "shift": return "shift"
+    case "altleft", "altright", "alt": return "alt"
+    case "arrowleft": return "arrowleft"
+    case "arrowright": return "arrowright"
+    case "arrowup": return "arrowup"
+    case "arrowdown": return "arrowdown"
+    case "+", "=", "equal", "numpadadd", "pageup": return "zoomin"
+    case "-", "_", "minus", "numpadsubtract", "pagedown": return "zoomout"
+    case "home": return "home"
+    default: return ""
+    }
+  }
+
+  private static func isHoldKey(_ k: String) -> Bool {
+    k == "w" || k == "s" || k == "a" || k == "d" || k == "q" || k == "e"
+  }
+
+  /// Processes a key press or release. Returns `true` if handled by Orbit camera controls.
+  /// Always ignores `ctrl` / `meta` (Command) modifier combos on key-down.
+  @discardableResult
+  public mutating func handleKey(
+    _ code: String,
+    down: Bool,
+    shift: Bool = false,
+    alt: Bool = false,
+    ctrl: Bool = false,
+    meta: Bool = false,
+    orbit: inout XROrbitCameraState,
+    viewHeight: Double = 600,
+    now: TimeInterval
+  ) -> Bool {
+    let k = Self.canonicalCode(code)
+    guard !k.isEmpty else { return false }
+    if !down {
+      if k == "shift" { shiftHeld = shift }
+      if k == "alt" { altHeld = alt }
+      if Self.isHoldKey(k) {
+        let removed = keysDown.remove(k) != nil
+        if keysDown.isEmpty {
+          shiftHeld = false
+          altHeld = false
+        }
+        return removed
+      }
+      return false
+    }
+
+    guard !ctrl, !meta else { return false }
+    guard orbit.interactive else {
+      clearKeys()
+      return false
+    }
+
+    if k == "shift" {
+      shiftHeld = true
+      return false
+    }
+    if k == "alt" {
+      altHeld = true
+      return false
+    }
+
+    if Self.isHoldKey(k) {
+      let isDolly = (k == "w" || k == "s")
+      if isDolly ? orbit.disableZoom : orbit.disablePan { return false }
+      shiftHeld = shift
+      altHeld = alt
+      keysDown.insert(k)
+      return true
+    }
+
+    let isArrow =
+      k == "arrowleft" || k == "arrowright" || k == "arrowup" || k == "arrowdown"
+    if isArrow && shift {
+      guard !alt, !orbit.disablePan else { return false }
+      let dx = k == "arrowleft" ? -10.0 : (k == "arrowright" ? 10.0 : 0.0)
+      let dy = k == "arrowup" ? -10.0 : (k == "arrowdown" ? 10.0 : 0.0)
+      orbit.pan(dx: dx, dy: dy, viewHeight: viewHeight, now: now)
+      return true
+    }
+
+    if !isArrow && alt { return false }
+
+    let dTheta = (isArrow && alt) ? 5.0 : 15.0
+    let dPhi = (isArrow && alt) ? 3.0 : 10.0
+    switch k {
+    case "arrowleft":
+      orbit.nudgeOrbit(dThetaDeg: -dTheta, dPhiDeg: 0, distanceScale: 1, now: now)
+      return true
+    case "arrowright":
+      orbit.nudgeOrbit(dThetaDeg: dTheta, dPhiDeg: 0, distanceScale: 1, now: now)
+      return true
+    case "arrowup":
+      orbit.nudgeOrbit(dThetaDeg: 0, dPhiDeg: -dPhi, distanceScale: 1, now: now)
+      return true
+    case "arrowdown":
+      orbit.nudgeOrbit(dThetaDeg: 0, dPhiDeg: dPhi, distanceScale: 1, now: now)
+      return true
+    case "zoomin":
+      guard !orbit.disableZoom else { return false }
+      orbit.nudgeOrbit(dThetaDeg: 0, dPhiDeg: 0, distanceScale: 0.88, now: now)
+      return true
+    case "zoomout":
+      guard !orbit.disableZoom else { return false }
+      orbit.nudgeOrbit(dThetaDeg: 0, dPhiDeg: 0, distanceScale: 1.12, now: now)
+      return true
+    case "home", "r":
+      orbit.resetCamera()
+      orbit.touch(now: now)
+      return true
+    default:
+      return false
+    }
+  }
+
+  /// Advances held `WASD + Q/E` Orbit pan/dolly smoothly for `dt` seconds.
+  @discardableResult
+  public mutating func step(
+    dt: TimeInterval,
+    orbit: inout XROrbitCameraState,
+    viewHeight: Double = 600,
+    now: TimeInterval
+  ) -> Bool {
+    guard orbit.interactive else {
+      clearKeys()
+      return false
+    }
+    guard !keysDown.isEmpty else { return false }
+    var panRight = (keysDown.contains("d") ? 1.0 : 0.0) - (keysDown.contains("a") ? 1.0 : 0.0)
+    var panUp = (keysDown.contains("e") ? 1.0 : 0.0) - (keysDown.contains("q") ? 1.0 : 0.0)
+    let dollyIn = (keysDown.contains("w") ? 1.0 : 0.0) - (keysDown.contains("s") ? 1.0 : 0.0)
+    if panRight != 0 && panUp != 0 {
+      let inv = 1.0 / hypot(panRight, panUp)
+      panRight *= inv
+      panUp *= inv
+    }
+    let mult =
+      shiftHeld
+      ? XROrbitCameraState.keyboardShiftBoost
+      : (altHeld ? XROrbitCameraState.keyboardAltPrecision : 1.0)
+    return orbit.stepKeyboardOrbit(
+      panRight: panRight * mult,
+      panUp: panUp * mult,
+      dollyIn: dollyIn * mult,
+      dt: dt,
+      viewHeight: viewHeight,
+      now: now
+    )
+  }
+}
+
+#if canImport(UIKit) && !os(watchOS)
+@available(iOS 13.4, tvOS 13.4, *)
+extension XROrbitKeyboardController {
+  /// Maps a UIKit `UIKey` (iPadOS / Mac Catalyst hardware keyboard) to a canonical Orbit key code.
+  public static func keyCode(for key: UIKey) -> String? {
+    switch key.keyCode {
+    case .keyboardW: return "KeyW"
+    case .keyboardS: return "KeyS"
+    case .keyboardA: return "KeyA"
+    case .keyboardD: return "KeyD"
+    case .keyboardQ: return "KeyQ"
+    case .keyboardE: return "KeyE"
+    case .keyboardR: return "KeyR"
+    case .keyboardLeftArrow: return "ArrowLeft"
+    case .keyboardRightArrow: return "ArrowRight"
+    case .keyboardUpArrow: return "ArrowUp"
+    case .keyboardDownArrow: return "ArrowDown"
+    case .keyboardEqualSign, .keypadPlus: return "Equal"
+    case .keyboardHyphen, .keypadHyphen: return "Minus"
+    case .keyboardPageUp: return "PageUp"
+    case .keyboardPageDown: return "PageDown"
+    case .keyboardHome: return "Home"
+    case .keyboardLeftShift, .keyboardRightShift: return "ShiftLeft"
+    case .keyboardLeftAlt, .keyboardRightAlt: return "AltLeft"
+    default: return nil
+    }
+  }
+
+  /// Processes UIKit `pressesBegan`/`pressesEnded` for iPadOS / Mac Catalyst Orbit camera views.
+  @MainActor
+  @discardableResult
+  public mutating func handlePresses(
+    _ presses: Set<UIPress>,
+    down: Bool,
+    orbit: inout XROrbitCameraState,
+    viewHeight: Double,
+    now: TimeInterval
+  ) -> Bool {
+    var anyHandled = false
+    for press in presses {
+      guard let key = press.key, let code = Self.keyCode(for: key) else { continue }
+      let flags = key.modifierFlags
+      if handleKey(
+        code,
+        down: down,
+        shift: flags.contains(.shift),
+        alt: flags.contains(.alternate),
+        ctrl: flags.contains(.control),
+        meta: flags.contains(.command),
+        orbit: &orbit,
+        viewHeight: viewHeight,
+        now: now
+      ) {
+        anyHandled = true
+      }
+    }
+    return anyHandled
+  }
+}
+#endif
