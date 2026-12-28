@@ -108,7 +108,7 @@ mod boa_api {
         day_of_year_from_iso, evaluate_daylight_state, evaluate_daylight_state_with_mood,
         evaluate_daylight_state_with_solar, evaluate_lamp_factor, evaluate_material_env_intensity,
         evaluate_sky_dome_color, evaluate_solar_elevation_lighting, fog_factor,
-        is_directional_sun_active, is_solar_event_name, kelvin_to_linear_rgb, neutralize_sky_rgb,
+        infer_solar_lightmap_moods, is_directional_sun_active, is_solar_event_name, kelvin_to_linear_rgb, neutralize_sky_rgb,
         normalize_lighting_role, parse_bloom_from_xr, parse_fog_from_xr, parse_fog_spec,
         parse_light_mood_overrides, parse_light_mood_overrides_from_xr, parse_light_role_from_xr,
         parse_lighting_from_xr, parse_lightmap_role, parse_mood_bloom_override, parse_mood_catalog,

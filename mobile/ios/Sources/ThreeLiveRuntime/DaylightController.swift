@@ -1285,6 +1285,28 @@ public final class DaylightController {
     }
   }
 
+  /// Returns prioritized `extras.xr.lightMapMoods` candidate keys for a continuous solar state
+  /// (`elevationDeg`, `hour`), or `[]` during full daylight (`> 8°`) so the base `MOZ_lightmap`
+  /// stays bound. Mirrors `daylight.ts::inferSolarLightMapMoods`.
+  public static func inferSolarLightMapMoods(elevationDeg: Double, hour: Double) -> [String] {
+    guard elevationDeg.isFinite, elevationDeg <= 8.0 else { return [] }
+    let am = wrap24(hour.isFinite ? hour : 12.0) < 12.0
+    if elevationDeg <= -10.0 {
+      return ["night", "midnight", "dusk", "blue-hour"]
+    }
+    if elevationDeg <= -4.0 {
+      return am
+        ? ["dawn", "blue-hour-morning", "blue-hour", "dusk", "night"]
+        : ["dusk", "blue-hour-evening", "blue-hour", "twilight", "night"]
+    }
+    if elevationDeg <= 1.0 {
+      return am ? ["sunrise", "dawn", "dusk"] : ["sunset", "dusk"]
+    }
+    return am
+      ? ["golden-hour-morning", "golden-hour", "sunrise"]
+      : ["golden-hour-evening", "golden-hour", "sunset"]
+  }
+
   public static func parseTimeOfDay(_ raw: String?, solar: XRSolarOptions? = nil) -> Double? {
     guard let raw = raw else { return nil }
     let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

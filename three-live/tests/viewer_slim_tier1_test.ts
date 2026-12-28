@@ -460,6 +460,7 @@ async function run(): Promise<void> {
       render: () => {},
       applyTextureAnisotropy: () => {},
       registerLightMapTextures: proto.registerLightMapTextures,
+      applyLightMapMoods: proto.applyLightMapMoods,
       syncLightMapsForRoot: proto.syncLightMapsForRoot,
       updateLocalShadowLights: proto.updateLocalShadowLights,
       kickDeferredProcedural: () => Promise.resolve(0),

@@ -917,6 +917,71 @@ class DaylightControllerTest {
     assertEquals(1.5 * 0.06, skyNight.intensity, 1e-4)
     assertEquals(1.2, elecNight.intensity, 1e-4)
 
+    // 7b. Solar lightMapMoods inference on numeric/empty mood with active DaylightState
+    assertEquals(emptyList<String>(), DaylightController.inferSolarLightMapMoods(Double.NaN, 23.0))
+    assertEquals(emptyList<String>(), DaylightController.inferSolarLightMapMoods(8.01, 18.0))
+    assertEquals(
+      listOf("golden-hour-morning", "golden-hour", "sunrise"),
+      DaylightController.inferSolarLightMapMoods(8.0, 7.0),
+    )
+    assertEquals(
+      listOf("golden-hour-evening", "golden-hour", "sunset"),
+      DaylightController.inferSolarLightMapMoods(8.0, 17.0),
+    )
+    assertEquals(listOf("sunrise", "dawn", "dusk"), DaylightController.inferSolarLightMapMoods(1.0, 25.0))
+    assertEquals(listOf("sunset", "dusk"), DaylightController.inferSolarLightMapMoods(1.0, -1.0))
+    assertEquals(
+      listOf("dawn", "blue-hour-morning", "blue-hour", "dusk", "night"),
+      DaylightController.inferSolarLightMapMoods(-4.0, 6.0),
+    )
+    assertEquals(
+      listOf("dusk", "blue-hour-evening", "blue-hour", "twilight", "night"),
+      DaylightController.inferSolarLightMapMoods(-4.0, 18.0),
+    )
+    assertEquals(
+      listOf("night", "midnight", "dusk", "blue-hour"),
+      DaylightController.inferSolarLightMapMoods(-10.0, 23.0),
+    )
+    val moodGltf =
+      mapOf<String, Any?>(
+        "images" to listOf(mapOf("uri" to "data:image/png;base64,AA==")),
+        "textures" to listOf(mapOf("name" to "dayLm", "source" to 0), mapOf("name" to "duskLm", "source" to 0), mapOf("name" to "nightLm", "source" to 0)),
+        "materials" to
+          listOf(
+            mapOf(
+              "extensions" to mapOf("MOZ_lightmap" to mapOf("index" to 0, "texCoord" to 1, "intensity" to 3.88)),
+              "extras" to mapOf(
+                "xr" to mapOf(
+                  "lightMapRole" to "combined",
+                  "lightMapMoods" to mapOf(
+                    "dusk" to mapOf("index" to 1, "texCoord" to 1, "intensity" to 3.76),
+                    "night" to mapOf("index" to 2, "texCoord" to 1, "intensity" to 3.57),
+                  ),
+                ),
+              ),
+            ),
+            mapOf(
+              "extensions" to mapOf("MOZ_lightmap" to mapOf("index" to 0, "texCoord" to 1, "intensity" to 1.0)),
+              "extras" to mapOf(
+                "xr" to mapOf(
+                  "lightMapRole" to "combined",
+                  "lightMapMoods" to mapOf("Dusk" to mapOf("index" to 1, "texCoord" to 1, "intensity" to 2.5)),
+                ),
+              ),
+            ),
+          ),
+      )
+    val moodMats = MaterialTextureSlots.parseFromGltf(moodGltf)
+    val noonState = DaylightController.evaluateDaylightState(12.0)
+    assertEquals("nightLm", moodMats[0].effectiveLightMap("23", nightState)?.texture?.name)
+    assertEquals(3.57, moodMats[0].effectiveLightMap("23", nightState)!!.intensity, 1e-4)
+    assertEquals("nightLm", moodMats[0].effectiveLightMap(null, nightState)?.texture?.name)
+    assertEquals("duskLm", moodMats[1].effectiveLightMap("23", nightState)?.texture?.name)
+    assertEquals("dayLm", moodMats[0].effectiveLightMap("12", noonState)?.texture?.name)
+    assertEquals("dayLm", moodMats[0].effectiveLightMap("off", nightState)?.texture?.name)
+    assertEquals("dayLm", moodMats[0].effectiveLightMap("unlisted", nightState)?.texture?.name)
+    assertEquals("duskLm", moodMats[0].effectiveLightMap("dusk", noonState)?.texture?.name)
+
     // 8. P1-6a: Equinox grazing-tangent phantom crossings return null & converged rise is < 0.05 deg
     assertNull(DaylightController.solveSolarEvents(72.4, "2026-03-20").night)
     assertNull(DaylightController.solveSolarEvents(62.4, "2026-04-15").night)

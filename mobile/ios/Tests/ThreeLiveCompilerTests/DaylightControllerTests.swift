@@ -843,6 +843,75 @@ final class DaylightControllerTests: XCTestCase {
     XCTAssertEqual(skyNight.intensity, 1.5 * 0.06, accuracy: 1e-4)
     XCTAssertEqual(elecNight.intensity, 1.2, accuracy: 1e-4)
 
+    // 7b. Solar lightMapMoods inference on numeric/nil mood with active DaylightState
+    XCTAssertEqual(DaylightController.inferSolarLightMapMoods(elevationDeg: .nan, hour: 23.0), [])
+    XCTAssertEqual(DaylightController.inferSolarLightMapMoods(elevationDeg: 8.01, hour: 18.0), [])
+    XCTAssertEqual(
+      DaylightController.inferSolarLightMapMoods(elevationDeg: 8.0, hour: 7.0),
+      ["golden-hour-morning", "golden-hour", "sunrise"])
+    XCTAssertEqual(
+      DaylightController.inferSolarLightMapMoods(elevationDeg: 8.0, hour: 17.0),
+      ["golden-hour-evening", "golden-hour", "sunset"])
+    XCTAssertEqual(
+      DaylightController.inferSolarLightMapMoods(elevationDeg: 1.0, hour: 25.0),
+      ["sunrise", "dawn", "dusk"])
+    XCTAssertEqual(
+      DaylightController.inferSolarLightMapMoods(elevationDeg: 1.0, hour: -1.0),
+      ["sunset", "dusk"])
+    XCTAssertEqual(
+      DaylightController.inferSolarLightMapMoods(elevationDeg: -4.0, hour: 6.0),
+      ["dawn", "blue-hour-morning", "blue-hour", "dusk", "night"])
+    XCTAssertEqual(
+      DaylightController.inferSolarLightMapMoods(elevationDeg: -4.0, hour: 18.0),
+      ["dusk", "blue-hour-evening", "blue-hour", "twilight", "night"])
+    XCTAssertEqual(
+      DaylightController.inferSolarLightMapMoods(elevationDeg: -10.0, hour: 23.0),
+      ["night", "midnight", "dusk", "blue-hour"])
+    let moodGltf: [String: Any] = [
+      "images": [["uri": "data:image/png;base64,AA=="]],
+      "textures": [
+        ["name": "dayLm", "source": 0],
+        ["name": "duskLm", "source": 0],
+        ["name": "nightLm", "source": 0],
+      ],
+      "materials": [
+        [
+          "extensions": ["MOZ_lightmap": ["index": 0, "texCoord": 1, "intensity": 3.88]],
+          "extras": [
+            "xr": [
+              "lightMapRole": "combined",
+              "lightMapMoods": [
+                "dusk": ["index": 1, "texCoord": 1, "intensity": 3.76],
+                "night": ["index": 2, "texCoord": 1, "intensity": 3.57],
+              ],
+            ]
+          ],
+        ],
+        [
+          "extensions": ["MOZ_lightmap": ["index": 0, "texCoord": 1, "intensity": 1.0]],
+          "extras": [
+            "xr": [
+              "lightMapRole": "combined",
+              "lightMapMoods": [
+                "Dusk": ["index": 1, "texCoord": 1, "intensity": 2.5],
+              ],
+            ]
+          ],
+        ],
+      ],
+    ]
+    let moodMats = XRMaterialTextureSlots.parseFromGLTF(moodGltf)
+    let noonState = DaylightController.evaluateDaylightState(hour: 12.0)
+    let nightHit = try XCTUnwrap(moodMats[0].effectiveLightMap(forMood: "23", daylight: nightState))
+    XCTAssertEqual(nightHit.texture.name, "nightLm")
+    XCTAssertEqual(nightHit.intensity, 3.57, accuracy: 1e-4)
+    XCTAssertEqual(moodMats[0].effectiveLightMap(forMood: nil, daylight: nightState)?.texture.name, "nightLm")
+    XCTAssertEqual(moodMats[1].effectiveLightMap(forMood: "23", daylight: nightState)?.texture.name, "duskLm")
+    XCTAssertEqual(moodMats[0].effectiveLightMap(forMood: "12", daylight: noonState)?.texture.name, "dayLm")
+    XCTAssertEqual(moodMats[0].effectiveLightMap(forMood: "off", daylight: nightState)?.texture.name, "dayLm")
+    XCTAssertEqual(moodMats[0].effectiveLightMap(forMood: "unlisted", daylight: nightState)?.texture.name, "dayLm")
+    XCTAssertEqual(moodMats[0].effectiveLightMap(forMood: "dusk", daylight: noonState)?.texture.name, "duskLm")
+
     // 8. P1-6a: Equinox grazing-tangent phantom crossings return nil & converged rise is < 0.05 deg
     XCTAssertNil(DaylightController.solveSolarEvents(latitudeDeg: 72.4, date: "2026-03-20").night)
     XCTAssertNil(DaylightController.solveSolarEvents(latitudeDeg: 62.4, date: "2026-04-15").night)

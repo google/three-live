@@ -201,6 +201,16 @@ class MaterialTextureSlots(
     if (isSafeMoodKey(mood)) _lightMapMoods[mood] = sanitizeMoodEntry(entry)
   }
 
+  private fun lookupLightMapMood(key: String): LightMapMoodEntry? {
+    if (!isSafeMoodKey(key)) return null
+    _lightMapMoods[key]?.let { return sanitizeMoodEntry(it) }
+    val lower = key.lowercase(java.util.Locale.ROOT)
+    return _lightMapMoods.keys
+      .sorted()
+      .firstOrNull { it.lowercase(java.util.Locale.ROOT) == lower }
+      ?.let { hit -> _lightMapMoods[hit]?.let { sanitizeMoodEntry(it) } }
+  }
+
   /**
    * Resolves the active lightmap entry for `mood`, falling back to base `MOZ_lightmap`
    * when `mood` is null, empty, `"off"`, `"none"`, `"false"`, or unlisted.
@@ -208,12 +218,8 @@ class MaterialTextureSlots(
   fun activeLightMap(mood: String? = null): LightMapMoodEntry? {
     val key = mood?.trim().orEmpty()
     val lower = key.lowercase(java.util.Locale.ROOT)
-    if (isSafeMoodKey(key) && lower != "off" && lower != "none" && lower != "false") {
-      _lightMapMoods[key]?.let { return sanitizeMoodEntry(it) }
-      _lightMapMoods.keys
-        .sorted()
-        .firstOrNull { it.lowercase(java.util.Locale.ROOT) == lower }
-        ?.let { hit -> _lightMapMoods[hit]?.let { return sanitizeMoodEntry(it) } }
+    if (key.isNotEmpty() && lower != "off" && lower != "none" && lower != "false") {
+      lookupLightMapMood(key)?.let { return it }
     }
     val base = slots[TextureSlot.LIGHT_MAP] ?: return null
     val safeInt = if (lightMapIntensity.isFinite()) maxOf(0.0, lightMapIntensity) else 1.0
@@ -228,6 +234,9 @@ class MaterialTextureSlots(
   /**
    * Resolves the active lightmap entry modulated by a continuous [DaylightState]
    * (`sky-ambient` / `electric` / `combined` + `lightMapIntensityScale`).
+   * When [daylight] is present and [mood] is null, empty, or a numeric hour (not `"off"`/`"none"`/
+   * `"false"` or an explicit named mood), selects the first matching solar phase candidate from
+   * [DaylightController.inferSolarLightMapMoods].
    * Returns the unscaled active entry when [daylight] is `null`.
    */
   fun effectiveLightMap(
@@ -235,7 +244,18 @@ class MaterialTextureSlots(
     daylight: DaylightState? = null,
     lampsMode: DaylightLampsMode = DaylightLampsMode.AUTO,
   ): LightMapMoodEntry? {
-    val entry = activeLightMap(mood) ?: return null
+    val key = mood?.trim().orEmpty()
+    val lower = key.lowercase(java.util.Locale.ROOT)
+    val isExplicitOff = lower == "off" || lower == "none" || lower == "false"
+    val isNumeric = key.isNotEmpty() && key.toDoubleOrNull()?.isFinite() == true
+    val inferred =
+      if (daylight != null && !isExplicitOff && (key.isEmpty() || isNumeric)) {
+        DaylightController.inferSolarLightMapMoods(daylight.elevationDeg, daylight.hour)
+          .firstNotNullOfOrNull { lookupLightMapMood(it) }
+      } else {
+        null
+      }
+    val entry = inferred ?: activeLightMap(mood) ?: return null
     if (daylight == null) return entry
     val scaled =
       DaylightController.computeEffectiveLightmapIntensity(

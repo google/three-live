@@ -47,6 +47,7 @@ import {
   evaluateSkyDomeColor,
   evaluateSolarElevationLighting,
   hasExplicitLightMoodOverride,
+  inferSolarLightMapMoods,
   isoDateFromDayOfYear,
   isSolarEventName,
   kelvinToLinearRgb,
@@ -71,6 +72,7 @@ import {
 import {parseLightMapRole, tryParseLightMapRole} from '../src/constants';
 import {
   getLightMapMoodRecord,
+  installLightmapShadows,
   resolveActiveLightMapBinding,
   setLightMapMoodRecord,
 } from '../src/lightmap-shadows';
@@ -2070,6 +2072,96 @@ class MockEl {
       1e-4,
       `F3b-3/P1-1 clearing solarLongitude/solarTz clears prior solarLon/solarTzOffset back to solar mean time (got ${gl.view.getTimeOfDay()})`,
     );
+    // Solar lightMapMoods inference on numeric-hour scrubbing + setSkyConfig date transitions.
+    const eqArr = (a: readonly string[], b: readonly string[], msg: string) =>
+      assert(a.length === b.length && a.every((v, i) => v === b[i]), `${msg} (got [${a.join(',')}])`);
+    eqArr(inferSolarLightMapMoods(Number.NaN, 23), [], 'inferSolarLightMapMoods NaN -> []');
+    eqArr(inferSolarLightMapMoods(8.01, 18), [], 'inferSolarLightMapMoods >8 -> []');
+    eqArr(inferSolarLightMapMoods(8, 7), ['golden-hour-morning', 'golden-hour', 'sunrise'], 'inferSolarLightMapMoods +8 AM');
+    eqArr(inferSolarLightMapMoods(8, 17), ['golden-hour-evening', 'golden-hour', 'sunset'], 'inferSolarLightMapMoods +8 PM');
+    eqArr(inferSolarLightMapMoods(1, 25), ['sunrise', 'dawn', 'dusk'], 'inferSolarLightMapMoods +1 wrap24 AM');
+    eqArr(inferSolarLightMapMoods(1, -1), ['sunset', 'dusk'], 'inferSolarLightMapMoods +1 wrap24 PM');
+    eqArr(inferSolarLightMapMoods(-4, 6), ['dawn', 'blue-hour-morning', 'blue-hour', 'dusk', 'night'], 'inferSolarLightMapMoods -4 AM');
+    eqArr(inferSolarLightMapMoods(-4, 18), ['dusk', 'blue-hour-evening', 'blue-hour', 'twilight', 'night'], 'inferSolarLightMapMoods -4 PM');
+    eqArr(inferSolarLightMapMoods(-10, 23), ['night', 'midnight', 'dusk', 'blue-hour'], 'inferSolarLightMapMoods -10 night');
+
+    installLightmapShadows();
+    const dayTex = new THREE.Texture();
+    const duskTex = new THREE.Texture();
+    const nightTex = new THREE.Texture();
+    const stuccoMat = new THREE.MeshStandardMaterial({lightMap: dayTex, lightMapIntensity: 3.882});
+    setLightMapMoodRecord(stuccoMat, {
+      base: {map: dayTex, intensity: 3.882, texCoord: 1},
+      moods: {
+        dusk: {map: duskTex, intensity: 3.7608, texCoord: 1},
+        night: {map: nightTex, intensity: 3.5728, texCoord: 1},
+        dawn: {map: duskTex, intensity: 3.3095, texCoord: 1},
+        'golden-hour-evening': {map: duskTex, intensity: 3.5728, texCoord: 1},
+      },
+      role: 'combined',
+    });
+    const duskOnlyMat = new THREE.MeshStandardMaterial({lightMap: dayTex, lightMapIntensity: 1.0});
+    setLightMapMoodRecord(duskOnlyMat, {
+      base: {map: dayTex, intensity: 1.0, texCoord: 1},
+      moods: {Dusk: {map: duskTex, intensity: 2.5, texCoord: 1}},
+      role: 'combined',
+    });
+    const duskOnlyRec = getLightMapMoodRecord(duskOnlyMat)!;
+    assert(
+      resolveActiveLightMapBinding(duskOnlyRec, ['night', 'dusk']).map === duskTex,
+      'resolveActiveLightMapBinding candidate array matches case-insensitively',
+    );
+    assert(
+      resolveActiveLightMapBinding(duskOnlyRec, 'unlisted').map === dayTex,
+      'resolveActiveLightMapBinding unlisted single mood keeps base',
+    );
+
+    const lmRoot = new THREE.Group();
+    const lmMeshA = new THREE.Mesh(new THREE.BoxGeometry(), stuccoMat);
+    const lmMeshB = new THREE.Mesh(new THREE.BoxGeometry(), duskOnlyMat);
+    lmRoot.add(lmMeshA, lmMeshB);
+    const glPriv = gl.view as unknown as {
+      gltfRoot: THREE.Object3D | null;
+      meshObjects: THREE.Mesh[];
+      syncLightMapsForRoot: (r: THREE.Object3D) => void;
+    };
+    glPriv.gltfRoot = lmRoot;
+    glPriv.meshObjects = [lmMeshA, lmMeshB];
+    gl.view.setSkyConfig({
+      solarDate: '2026-12-28',
+      solarLatitude: 37.846,
+      solarLongitude: -122.248,
+      solarTz: -8,
+    });
+    gl.view.setTimeOfDay(12);
+    assert(stuccoMat.lightMap === dayTex && Math.abs(stuccoMat.lightMapIntensity - 3.882) < 1e-4, 'slider 12 keeps day lightmap');
+    gl.view.setTimeOfDay(23);
+    assert(stuccoMat.lightMap === nightTex && Math.abs(stuccoMat.lightMapIntensity - 3.5728) < 1e-4, 'slider 23 swaps to night lightmap');
+    assert(duskOnlyMat.lightMap === duskTex && Math.abs(duskOnlyMat.lightMapIntensity - 2.5) < 1e-4, 'slider 23 falls back to dusk-only lightmap');
+    gl.view.setTimeOfDay('20.5');
+    assert(stuccoMat.lightMap === nightTex, 'slider "20.5" swaps to night lightmap');
+    gl.view.setTimeOfDay(12);
+    assert(stuccoMat.lightMap === dayTex, 'slider 12 restores day lightmap');
+    gl.view.setMood('dusk');
+    assert(stuccoMat.lightMap === duskTex && Math.abs(stuccoMat.lightMapIntensity - 3.7608) < 1e-4, 'mood "dusk" uses dusk lightmap');
+    gl.view.setMood('23');
+    assert(stuccoMat.lightMap === nightTex && Math.abs(stuccoMat.lightMapIntensity - 3.5728) < 1e-4, 'mood "23" (Studio scrub after preset) swaps to night lightmap');
+    gl.view.setMood(12);
+    assert(stuccoMat.lightMap === dayTex, 'mood 12 restores day lightmap');
+    gl.view.setMood('unlisted');
+    assert(stuccoMat.lightMap === dayTex, 'explicit unlisted mood keeps day lightmap');
+    gl.view.setTimeOfDay('23');
+    glPriv.syncLightMapsForRoot(lmRoot);
+    assert(stuccoMat.lightMap === nightTex, 'syncLightMapsForRoot preserves inferred night lightmap');
+    gl.view.setMood('off');
+    assert(stuccoMat.lightMap === dayTex && Math.abs(stuccoMat.lightMapIntensity - 3.882) < 1e-4, 'mood "off" restores day lightmap');
+    // Season change at 17:30 PST: Oakland Jun 21 (>8°) -> day, Dec 28 (<= -4°) -> dusk.
+    gl.view.setSkyConfig({solarDate: '2026-06-21', solarLatitude: 37.846, solarLongitude: -122.248, solarTz: -8});
+    gl.view.setTimeOfDay('17.5');
+    assert(stuccoMat.lightMap === dayTex, '17.5 on Jun 21 stays on day lightmap');
+    gl.view.setSkyConfig({solarDate: '2026-12-28'});
+    assert(stuccoMat.lightMap === duskTex && Math.abs(stuccoMat.lightMapIntensity - 3.7608) < 1e-4, '17.5 on Dec 28 swaps to dusk lightmap on setSkyConfig');
+
     gl.view.setTimeOfDay('off');
     gl.view.dispose();
   }

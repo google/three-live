@@ -47,6 +47,7 @@ import {
   evaluateLampFactor,
   evaluateSolarElevationLighting,
   hasExplicitLightMoodOverride,
+  inferSolarLightMapMoods,
   isDirectionalSunActive,
   isoDateFromDayOfYear,
   isSolarEventName,
@@ -116,6 +117,7 @@ import {
   type DaylightControlsMode,
   type DaylightControlsSnapshot,
 } from './daylight-controls';
+import {resolveActiveLightMapBinding} from './lightmap-shadows';
 import {
   getSharedRegistry,
   wakeLiveViewers,
@@ -169,7 +171,7 @@ interface ActiveLmParams {
   readonly autoLampFactor: number;
   readonly lampsMode: DaylightLampsMode;
   readonly moodScale: number;
-  readonly moodName: string | null;
+  readonly moodName: string | readonly string[] | null;
 }
 
 interface LightingViewerState {
@@ -584,52 +586,27 @@ function resolveSolarOptions(st: LightingViewerState, sc?: HostSkyConfig): Solar
   };
 }
 
-// tslint:disable-next-line:no-any
-function resolveRecBinding(rec: any, moodName: string | null, T?: Record<string, any> | null): any {
-  if (typeof T?.resolveActiveLightMapBinding === 'function') {
-    return T.resolveActiveLightMapBinding(rec, moodName);
-  }
-  const key = typeof moodName === 'string' ? moodName.trim() : '';
-  const low = key.toLowerCase();
-  if (key && low !== 'off' && low !== 'none' && low !== 'false' && rec.moods) {
-    const ks = Object.keys(rec.moods).sort();
-    const hit = Object.prototype.hasOwnProperty.call(rec.moods, key)
-      ? key
-      : ks.find((k) => k.toLowerCase() === low);
-    if (hit) return rec.moods[hit];
-  }
-  return rec.base;
-}
+const isNumericMood = (v: unknown): boolean =>
+  typeof v === 'number'
+    ? Number.isFinite(v)
+    : typeof v === 'string' && v.trim() !== '' && Number.isFinite(+v);
 
 // tslint:disable-next-line:no-any
-function lightMapRecGetter(three: any): ((m: any) => any) | null {
-  return typeof three?.getLightMapMoodRecord === 'function'
-    ? three.getLightMapMoodRecord
-    : (getSharedRegistry().lightmapShadows?.get ?? null);
-}
+const resolveRecBinding = (rec: any, mood: string | readonly string[] | null, T?: Record<string, any> | null): any =>
+  (T?.resolveActiveLightMapBinding ?? resolveActiveLightMapBinding)(rec, mood);
 
 // tslint:disable-next-line:no-any
-function lightMapElectricSetter(three: any): ((m: any, b: any, i: number) => void) | null {
-  return typeof three?.setElectricLightMapIntensity === 'function'
-    ? three.setElectricLightMapIntensity
-    : (getSharedRegistry().lightmapShadows?.setElectric ?? null);
-}
-
-// tslint:disable-next-line:no-any
-function lightMapElectricGetter(three: any): ((m: any) => any) | null {
-  return typeof three?.getElectricLightMapState === 'function'
-    ? three.getElectricLightMapState
-    : (getSharedRegistry().lightmapShadows?.getElectric ?? null);
-}
+const lmHostFn = (three: any, k: string, r: 'get' | 'setElectric' | 'getElectric'): any =>
+  typeof three?.[k] === 'function' ? three[k] : (getSharedRegistry().lightmapShadows?.[r] ?? null);
 
 // tslint:disable-next-line:no-any
 function applyLightmapModulation(viewer: any, st: LightingViewerState, T?: Record<string, any> | null): void {
   const p = st.lastLmParams;
   if (!p) return;
   const three = T ?? st.lastThree;
-  const getRec = lightMapRecGetter(three);
-  const setElec = lightMapElectricSetter(three);
-  const getElec = lightMapElectricGetter(three);
+  const getRec = lmHostFn(three, 'getLightMapMoodRecord', 'get');
+  const setElec = lmHostFn(three, 'setElectricLightMapIntensity', 'setElectric');
+  const getElec = lmHostFn(three, 'getElectricLightMapState', 'getElectric');
   const ctx = viewer.getLightingBridge();
   const seen = new Set<unknown>();
   for (const mesh of ctx.mo?.() || []) {
@@ -713,9 +690,9 @@ function applyLightmapModulation(viewer: any, st: LightingViewerState, T?: Recor
 // tslint:disable-next-line:no-any
 function restoreLightmapBaselines(st: LightingViewerState, T?: Record<string, any> | null): void {
   const three = T ?? st.lastThree;
-  const getRec = lightMapRecGetter(three);
-  const setElec = lightMapElectricSetter(three);
-  const getElec = lightMapElectricGetter(three);
+  const getRec = lmHostFn(three, 'getLightMapMoodRecord', 'get');
+  const setElec = lmHostFn(three, 'setElectricLightMapIntensity', 'setElectric');
+  const getElec = lmHostFn(three, 'getElectricLightMapState', 'getElectric');
   for (const mat of st.lmTouched) {
     const rec = getRec ? getRec(mat) : undefined;
     const elDirect = Boolean(getElec?.(mat)?.direct);
@@ -2601,11 +2578,12 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     }
 
     const rawTr = ctx.tr();
-    const trMood =
-      typeof rawTr === 'string' && rawTr.trim() && !Number.isFinite(+rawTr.trim())
-        ? rawTr.trim()
-        : null;
-    const lmMoodName = rawTr !== null && rawTr !== undefined ? trMood : activeMoodName;
+    const rawLm = rawTr ?? rawAm;
+    const lmMoodName = isNumericMood(rawLm)
+      ? inferSolarLightMapMoods(state.elevationDeg, state.hour)
+      : rawTr != null
+        ? (typeof rawTr === 'string' && rawTr.trim()) || null
+        : activeMoodName;
     st.lastLmParams = {
       skyAmbientFactor: state.skyAmbientFactor,
       autoLampFactor: state.autoLampFactor,
@@ -2731,6 +2709,13 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     }
   },
 
+  lm(viewer, mood) {
+    const st = viewerStates.get(viewer);
+    return st?.lastState && st.lastLmParams && isNumericMood(mood)
+      ? inferSolarLightMapMoods(st.lastState.elevationDeg, st.lastState.hour)
+      : undefined;
+  },
+
   applyLightMapScale(viewer, T, mood) {
     const st = viewerStates.get(viewer);
     if (st?.lastLmParams && !st.syncingFromControls) {
@@ -2777,6 +2762,7 @@ export {
   formatHourHHMM,
   formatSolarSeason,
   hasExplicitLightMoodOverride,
+  inferSolarLightMapMoods,
   isDirectionalSunActive,
   isoDateFromDayOfYear,
   isSolarEventName,

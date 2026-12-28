@@ -958,8 +958,15 @@ export interface LightingRuntimeHost {
   setScrubbing?(viewer: any, active: boolean, three?: Record<string, any>): void;
   // tslint:disable-next-line:no-any
   flushIbl?(viewer: any, three?: Record<string, any>): void;
+  /** Infers solar `lightMapMoods` candidates for numeric-hour inputs, or `undefined` to parse normally. */
   // tslint:disable-next-line:no-any
-  applyLightMapScale?(viewer: any, three?: Record<string, any>, mood?: string | null): void;
+  lm?(viewer: any, mood: unknown): readonly string[] | undefined;
+  // tslint:disable-next-line:no-any
+  applyLightMapScale?(
+    viewer: any,
+    three?: Record<string, any>,
+    mood?: string | readonly string[] | null,
+  ): void;
 }
 
 /** Minimal runtime interface for `ThreePostProcessingController` across bundles. */

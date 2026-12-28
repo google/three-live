@@ -457,18 +457,21 @@ export function materialHasTexCoord1(gltf: any, materialIndex: number): boolean 
   return false;
 }
 
+/** Mood selector or prioritized candidate list for `MOZ_lightmap` mood lookup. */
+export type LightMapMoodInput = string | readonly string[] | null | undefined;
+
 /** Resolves the active `LightMapMoodBinding` from `rec` for `mood` (or `rec.base`). */
 export function resolveActiveLightMapBinding(
   rec: LightMapMoodRecord,
-  mood: string | null | undefined,
+  mood: LightMapMoodInput,
 ): LightMapMoodBinding {
-  const key = typeof mood === 'string' ? mood.trim() : '';
-  const low = key.toLowerCase();
-  if (key && low !== 'off' && low !== 'none' && low !== 'false') {
-    const ks = Object.keys(rec.moods).sort();
-    const hit = Object.prototype.hasOwnProperty.call(rec.moods, key)
-      ? key
-      : ks.find((k) => k.toLowerCase() === low);
+  let ks: string[] | undefined;
+  for (const item of Array.isArray(mood) ? mood : [mood]) {
+    const key = typeof item === 'string' ? item.trim() : '';
+    const low = key.toLowerCase();
+    if (!key || low === 'off' || low === 'none' || low === 'false' || !rec.moods) continue;
+    if (Object.prototype.hasOwnProperty.call(rec.moods, key)) return rec.moods[key]!;
+    const hit = (ks ??= Object.keys(rec.moods).sort()).find((k) => k.toLowerCase() === low);
     if (hit) return rec.moods[hit]!;
   }
   return rec.base;
@@ -476,7 +479,7 @@ export function resolveActiveLightMapBinding(
 
 /** Swaps `mat.lightMap` / `mat.lightMapIntensity` to `mood` or restores the base `MOZ_lightmap`. */
 // tslint:disable-next-line:no-any
-export function applyLightMapMoodToMaterial(mat: any, mood: string | null | undefined): boolean {
+export function applyLightMapMoodToMaterial(mat: any, mood: LightMapMoodInput): boolean {
   const rec = getLightMapMoodRecord(mat);
   if (!rec) return false;
   const target = resolveActiveLightMapBinding(rec, mood);
@@ -505,7 +508,7 @@ export function applyLightMapMoodToMaterial(mat: any, mood: string | null | unde
 
 /** Applies a lightmap mood across a collection of materials. */
 // tslint:disable-next-line:no-any
-export function applyLightMapMoodToMaterials(materials: Iterable<any>, mood: string | null | undefined): boolean {
+export function applyLightMapMoodToMaterials(materials: Iterable<any>, mood: LightMapMoodInput): boolean {
   let changed = false;
   for (const m of materials) if (applyLightMapMoodToMaterial(m, mood)) changed = true;
   return changed;

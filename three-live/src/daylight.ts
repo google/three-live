@@ -722,6 +722,34 @@ export function computeEffectiveLightmapIntensity(
 }
 
 /**
+ * Returns prioritized `extras.xr.lightMapMoods` candidate keys for a continuous
+ * solar state (`elevationDeg`, `hour`), or `[]` during full daylight (`> 8°`)
+ * so the base `MOZ_lightmap` stays bound.
+ */
+export function inferSolarLightMapMoods(
+  elevationDeg: number,
+  hour: number,
+): readonly string[] {
+  if (!Number.isFinite(elevationDeg) || elevationDeg > 8) return [];
+  const am = wrap24(Number.isFinite(hour) ? hour : 12) < 12;
+  return (
+    elevationDeg <= -10
+      ? 'night,midnight,dusk,blue-hour'
+      : elevationDeg <= -4
+        ? am
+          ? 'dawn,blue-hour-morning,blue-hour,dusk,night'
+          : 'dusk,blue-hour-evening,blue-hour,twilight,night'
+        : elevationDeg <= 1
+          ? am
+            ? 'sunrise,dawn,dusk'
+            : 'sunset,dusk'
+          : am
+            ? 'golden-hour-morning,golden-hour,sunrise'
+            : 'golden-hour-evening,golden-hour,sunset'
+  ).split(',');
+}
+
+/**
  * Parses `time-of-day` attribute values (`0..24`, named solar events, or `'off'`).
  * When `solar` is provided, symbolic solar events resolve dynamically for that
  * latitude and date via {@link resolveSolarEventTime}.

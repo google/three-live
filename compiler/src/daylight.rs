@@ -1315,6 +1315,31 @@ pub fn compute_effective_lightmap_intensity(
     }
 }
 
+/// Returns prioritized `extras.xr.lightMapMoods` candidate keys for a continuous solar state
+/// (`elevation_deg`, `hour`), or `&[]` during full daylight (`> 8°`) so the base `MOZ_lightmap`
+/// stays bound. Mirrors `daylight.ts::inferSolarLightMapMoods`.
+pub fn infer_solar_lightmap_moods(elevation_deg: f32, hour: f32) -> &'static [&'static str] {
+    if !elevation_deg.is_finite() || elevation_deg > 8.0 {
+        return &[];
+    }
+    let am = (if hour.is_finite() { hour.rem_euclid(24.0) } else { 12.0 }) < 12.0;
+    if elevation_deg <= -10.0 {
+        &["night", "midnight", "dusk", "blue-hour"]
+    } else if elevation_deg <= -4.0 {
+        if am {
+            &["dawn", "blue-hour-morning", "blue-hour", "dusk", "night"]
+        } else {
+            &["dusk", "blue-hour-evening", "blue-hour", "twilight", "night"]
+        }
+    } else if elevation_deg <= 1.0 {
+        if am { &["sunrise", "dawn", "dusk"] } else { &["sunset", "dusk"] }
+    } else if am {
+        &["golden-hour-morning", "golden-hour", "sunrise"]
+    } else {
+        &["golden-hour-evening", "golden-hour", "sunset"]
+    }
+}
+
 /// Returns the canonical symbolic solar event key if `raw` names a known solar event.
 pub fn is_solar_event_name(raw: &str) -> Option<&'static str> {
     let norm = normalize_mood_key(raw);
@@ -3599,6 +3624,31 @@ mod tests {
             ) - 0.6)
                 .abs()
                 < 1e-5
+        );
+
+        assert!(infer_solar_lightmap_moods(f32::NAN, 23.0).is_empty());
+        assert!(infer_solar_lightmap_moods(8.01, 18.0).is_empty());
+        assert_eq!(
+            infer_solar_lightmap_moods(8.0, 7.0),
+            &["golden-hour-morning", "golden-hour", "sunrise"]
+        );
+        assert_eq!(
+            infer_solar_lightmap_moods(8.0, 17.0),
+            &["golden-hour-evening", "golden-hour", "sunset"]
+        );
+        assert_eq!(infer_solar_lightmap_moods(1.0, 25.0), &["sunrise", "dawn", "dusk"]);
+        assert_eq!(infer_solar_lightmap_moods(1.0, -1.0), &["sunset", "dusk"]);
+        assert_eq!(
+            infer_solar_lightmap_moods(-4.0, 6.0),
+            &["dawn", "blue-hour-morning", "blue-hour", "dusk", "night"]
+        );
+        assert_eq!(
+            infer_solar_lightmap_moods(-4.0, 18.0),
+            &["dusk", "blue-hour-evening", "blue-hour", "twilight", "night"]
+        );
+        assert_eq!(
+            infer_solar_lightmap_moods(-10.0, 23.0),
+            &["night", "midnight", "dusk", "blue-hour"]
         );
 
         // Dual additive lightmap_electric is modulated independently with LightMapRole::Electric.

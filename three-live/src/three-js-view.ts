@@ -2467,7 +2467,7 @@ export class ThreeJsView implements WebSceneRenderer {
 
           this.applySectionPlaneFromElement();
           this.registerLightMapTextures(root);
-          this.applyLightMapMoods(this.activeMoodRaw ?? this.timeOfDayRaw);
+          this.applyLightMapMoods();
           this.updateLocalShadowLights(true);
 
           this.modelReady = true;
@@ -8310,6 +8310,7 @@ export class ThreeJsView implements WebSceneRenderer {
       si: () => this.shInvs,
       reapply: () => {
         this.applyDaylight();
+        this.applyLightMapMoods();
         this.applyEffectiveExposure();
         this.requestRender();
       },
@@ -8505,6 +8506,7 @@ export class ThreeJsView implements WebSceneRenderer {
     }
     this.skyCfg = next;
     this.applyDaylight();
+    this.applyLightMapMoods();
     this.applyEffectiveExposure();
     this.requestRender();
   }
@@ -8625,9 +8627,7 @@ export class ThreeJsView implements WebSceneRenderer {
       if (this.destroyed) return;
       if (lm) {
         this.registerLightMapTextures(root);
-        const mood = lm.mood(this.activeMoodRaw ?? this.timeOfDayRaw);
-        root.traverse((o) => { lm.apply(materialsOf(o as THREE.Mesh), mood); });
-        getSharedRegistry().lightingRuntimeHost?.applyLightMapScale?.(this, HOST_THREE, mood);
+        this.applyLightMapMoods(undefined, root);
       }
       this.applyTextureAnisotropy(root);
       if (rerender) {
@@ -8644,12 +8644,14 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   // tslint:disable-next-line:no-any
-  private applyLightMapMoods(mood: any): void {
+  private applyLightMapMoods(mood: any = this.timeOfDayRaw ?? this.activeMoodRaw, root?: THREE.Object3D): void {
     const lm = lmShadows();
-    if (!lm || !this.gltfRoot || !this.meshObjects) return;
-    const name = lm.mood(mood);
-    for (const mesh of this.meshObjects) lm.apply(materialsOf(mesh), name);
-    getSharedRegistry().lightingRuntimeHost?.applyLightMapScale?.(this, HOST_THREE, name);
+    if (!lm || (!root && (!this.gltfRoot || !this.meshObjects))) return;
+    const host = getSharedRegistry().lightingRuntimeHost;
+    const name = host?.lm?.(this, mood) ?? lm.mood(mood);
+    if (root) root.traverse((o) => { lm.apply(materialsOf(o as THREE.Mesh), name); });
+    else for (const mesh of this.meshObjects!) lm.apply(materialsOf(mesh), name);
+    host?.applyLightMapScale?.(this, HOST_THREE, name);
   }
 
   /** Sets the max simultaneous shadow-casting local lights (`0`–`16`, or `null` to inherit preset). */

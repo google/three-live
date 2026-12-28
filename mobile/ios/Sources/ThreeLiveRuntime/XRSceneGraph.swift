@@ -294,9 +294,7 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
     self.deferredProceduralRecipe = deferredProceduralRecipe
   }
 
-  /// Resolves the active lightmap binding for `mood`, falling back to base `MOZ_lightmap`
-  /// when `mood` is `nil`, empty, `"off"`, `"none"`, `"false"`, or unlisted.
-  public func activeLightMap(forMood mood: String?) -> XRLightMapBinding? {
+  private func lookupLightMapMood(_ key: String) -> XRLightMapBinding? {
     func withRole(_ b: XRLightMapBinding) -> XRLightMapBinding {
       XRLightMapBinding(
         texture: b.texture,
@@ -305,30 +303,40 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
         role: b.role != .combined ? b.role : lightMapRole
       )
     }
+    if let exact = lightMapMoodBindings[key] {
+      return withRole(exact)
+    }
+    let lower = key.lowercased()
+    if let ciKey = lightMapMoodBindings.keys.sorted().first(where: { $0.lowercased() == lower }),
+      let ci = lightMapMoodBindings[ciKey]
+    {
+      return withRole(ci)
+    }
+    if let tex = lightMapMoods[key]
+      ?? lightMapMoods.keys.sorted().first(where: { $0.lowercased() == lower }).flatMap({
+        lightMapMoods[$0]
+      })
+    {
+      return XRLightMapBinding(
+        texture: tex,
+        texCoord: lightMapTexCoord,
+        intensity: lightMapIntensity,
+        role: lightMapRole
+      )
+    }
+    return nil
+  }
+
+  /// Resolves the active lightmap binding for `mood`, falling back to base `MOZ_lightmap`
+  /// when `mood` is `nil`, empty, `"off"`, `"none"`, `"false"`, or unlisted.
+  public func activeLightMap(forMood mood: String?) -> XRLightMapBinding? {
     if let raw = mood {
       let key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
       let lower = key.lowercased()
-      if !key.isEmpty && lower != "off" && lower != "none" && lower != "false" {
-        if let exact = lightMapMoodBindings[key] {
-          return withRole(exact)
-        }
-        if let ciKey = lightMapMoodBindings.keys.sorted().first(where: { $0.lowercased() == lower }),
-          let ci = lightMapMoodBindings[ciKey]
-        {
-          return withRole(ci)
-        }
-        if let tex = lightMapMoods[key]
-          ?? lightMapMoods.keys.sorted().first(where: { $0.lowercased() == lower }).flatMap({
-            lightMapMoods[$0]
-          })
-        {
-          return XRLightMapBinding(
-            texture: tex,
-            texCoord: lightMapTexCoord,
-            intensity: lightMapIntensity,
-            role: lightMapRole
-          )
-        }
+      if !key.isEmpty && lower != "off" && lower != "none" && lower != "false",
+        let hit = lookupLightMapMood(key)
+      {
+        return hit
       }
     }
     guard let base = slots[.lightMap] else { return nil }
@@ -342,13 +350,31 @@ public struct XRMaterialTextureSlots: Sendable, Equatable {
 
   /// Resolves the active lightmap binding modulated by a continuous `DaylightState`
   /// (`sky-ambient` / `electric` / `combined` + `lightMapIntensityScale`).
+  /// When `daylight` is present and `mood` is `nil`, empty, or a numeric hour (not `"off"`/
+  /// `"none"`/`"false"` or an explicit named mood), selects the first matching solar phase
+  /// candidate from `DaylightController.inferSolarLightMapMoods`.
   /// Returns the unscaled active binding when `daylight` is `nil`.
   public func effectiveLightMap(
     forMood mood: String?,
     daylight: DaylightState?,
     lampsMode: DaylightLampsMode = .auto
   ) -> XRLightMapBinding? {
-    guard var binding = activeLightMap(forMood: mood) else { return nil }
+    let key = mood?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let lower = key.lowercased()
+    let isExplicitOff = lower == "off" || lower == "none" || lower == "false"
+    let isNumeric = !key.isEmpty && (Double(key)?.isFinite == true)
+    var inferred: XRLightMapBinding? = nil
+    if let state = daylight, !isExplicitOff, key.isEmpty || isNumeric {
+      for candidate in DaylightController.inferSolarLightMapMoods(
+        elevationDeg: state.elevationDeg, hour: state.hour)
+      {
+        if let hit = lookupLightMapMood(candidate) {
+          inferred = hit
+          break
+        }
+      }
+    }
+    guard var binding = inferred ?? activeLightMap(forMood: mood) else { return nil }
     guard let state = daylight else { return binding }
     binding.intensity = DaylightController.computeEffectiveLightmapIntensity(
       baseIntensity: binding.intensity,

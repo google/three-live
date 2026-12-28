@@ -1186,6 +1186,26 @@ class DaylightController {
       }
     }
 
+    /**
+     * Returns prioritized `extras.xr.lightMapMoods` candidate keys for a continuous solar state
+     * (`elevationDeg`, `hour`), or an empty list during full daylight (`> 8°`) so the base
+     * `MOZ_lightmap` stays bound. Mirrors `daylight.ts::inferSolarLightMapMoods`.
+     */
+    fun inferSolarLightMapMoods(elevationDeg: Double, hour: Double): List<String> {
+      if (!elevationDeg.isFinite() || elevationDeg > 8.0) return emptyList()
+      val am = wrap24(if (hour.isFinite()) hour else 12.0) < 12.0
+      return when {
+        elevationDeg <= -10.0 -> listOf("night", "midnight", "dusk", "blue-hour")
+        elevationDeg <= -4.0 ->
+          if (am) listOf("dawn", "blue-hour-morning", "blue-hour", "dusk", "night")
+          else listOf("dusk", "blue-hour-evening", "blue-hour", "twilight", "night")
+        elevationDeg <= 1.0 ->
+          if (am) listOf("sunrise", "dawn", "dusk") else listOf("sunset", "dusk")
+        am -> listOf("golden-hour-morning", "golden-hour", "sunrise")
+        else -> listOf("golden-hour-evening", "golden-hour", "sunset")
+      }
+    }
+
     fun parseTimeOfDay(raw: String?, solar: SolarOptions? = null): Double? {
       if (raw == null) return null
       val s = raw.trim().lowercase(Locale.ROOT)
