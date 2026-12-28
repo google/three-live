@@ -3346,6 +3346,35 @@ class XRLiveRuntimeSessionTest {
     assertEquals(0.0, s.clampedAnimationProgress("GarageMain_sectionalToggle")!!, 1e-4)
   }
 
+  @Test
+  fun defaultMaterialDoubleSidedFollowsGltf2FrontSideSpec() {
+    val json =
+      """
+      {
+        "asset": {"version": "2.0"},
+        "nodes": [
+          {"name": "Omitted", "mesh": 0},
+          {"name": "ExplicitFalse", "mesh": 1},
+          {"name": "ExplicitTrue", "mesh": 2}
+        ],
+        "meshes": [
+          {"primitives": [{"material": 0}]},
+          {"primitives": [{"material": 1}]},
+          {"primitives": [{"material": 2}]}
+        ],
+        "materials": [
+          {"name": "OmittedMat", "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1]}},
+          {"name": "FrontMat", "doubleSided": false},
+          {"name": "DoubleMat", "doubleSided": true}
+        ]
+      }
+      """.trimIndent()
+    val index = GltfSceneIndex.fromGlb(glbOf(json))!!
+    assertFalse("Omitted doubleSided must default to FrontSide (false)", index.isNodeDoubleSided(0))
+    assertFalse("Explicit doubleSided:false must remain false", index.isNodeDoubleSided(1))
+    assertTrue("Explicit doubleSided:true must preserve true", index.isNodeDoubleSided(2))
+  }
+
   private fun glbOf(json: String): ByteBuffer {
     val jsonBytes = json.toByteArray(Charsets.UTF_8)
     val paddedLen = (jsonBytes.size + 3) and -4

@@ -2003,7 +2003,7 @@ if (typeof animate === 'function') { globalThis.animate = animate; }\n\
                                 .get(js_string!("double_sided"), &mut self.context)
                                 .ok()
                                 .and_then(|v| v.as_boolean())
-                                .unwrap_or(true);
+                                .unwrap_or(false);
 
                             let base_color_texture = mat_obj
                                 .get(js_string!("base_color_texture"), &mut self.context)

@@ -1771,7 +1771,7 @@ fn decode_packed_scene_graph(
                 base_color: json_f32_arr(m, "base_color", [1.0, 1.0, 1.0, 1.0]),
                 metallic: m.get("metallic").and_then(Value::as_f64).unwrap_or(0.0) as f32,
                 roughness: m.get("roughness").and_then(Value::as_f64).unwrap_or(0.5) as f32,
-                double_sided: m.get("double_sided").and_then(Value::as_bool).unwrap_or(true),
+                double_sided: m.get("double_sided").and_then(Value::as_bool).unwrap_or(false),
                 base_color_texture: read_capped_string(m, "base_color_texture", lim.max_heap_bytes),
                 base_color_tex_coord: read_tc(m, "base_color_tex_coord"),
                 metallic_roughness_texture: read_capped_string(

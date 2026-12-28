@@ -717,7 +717,7 @@ pub fn read_glb(glb: &[u8]) -> Result<SceneGraph, String> {
                 .unwrap_or([0.8, 0.8, 0.8, 1.0]);
             let mut metallic = pbr["metallicFactor"].as_f64().unwrap_or(0.1) as f32;
             let mut roughness = pbr["roughnessFactor"].as_f64().unwrap_or(0.5) as f32;
-            let double_sided = m["doubleSided"].as_bool().unwrap_or(true);
+            let double_sided = m["doubleSided"].as_bool().unwrap_or(false);
             let mut base_color_texture = resolve_tex_uri(&pbr["baseColorTexture"]);
             let base_color_tex_coord = slot_tex_coord(&pbr["baseColorTexture"]);
             let mut metallic_roughness_texture = resolve_tex_uri(&pbr["metallicRoughnessTexture"]);

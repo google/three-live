@@ -5666,8 +5666,22 @@ fn test_front_side_material_exports_double_sided_false() {
             side: THREE.FrontSide
         });
         const defMat = new THREE.MeshStandardMaterial({
-            name: "DefaultDoubleSided",
+            name: "DefaultFrontSided",
             color: 0xcccccc
+        });
+        const defPhys = new THREE.MeshPhysicalMaterial({
+            name: "DefaultPhysicalFrontSided",
+            color: 0xdddddd
+        });
+        const dblSideMat = new THREE.MeshStandardMaterial({
+            name: "ExplicitDoubleSide",
+            color: 0xaaaaaa,
+            side: THREE.DoubleSide
+        });
+        const dblBoolMat = new THREE.MeshPhysicalMaterial({
+            name: "ExplicitDoubleSidedFlag",
+            color: 0x999999,
+            doubleSided: true
         });
         const c = new THREE.Mesh(new THREE.PlaneGeometry(4, 4), frontMat);
         c.name = "Ceiling";
@@ -5675,18 +5689,63 @@ fn test_front_side_material_exports_double_sided_false() {
         const f = new THREE.Mesh(new THREE.BoxGeometry(4, 0.1, 4), defMat);
         f.name = "Floor";
         scene.add(f);
+        const p = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), defPhys);
+        p.name = "Pillar";
+        scene.add(p);
+        const d1 = new THREE.Mesh(new THREE.PlaneGeometry(1, 2), dblSideMat);
+        d1.name = "Curtain";
+        scene.add(d1);
+        const d2 = new THREE.Mesh(new THREE.PlaneGeometry(1, 2), dblBoolMat);
+        d2.name = "Leaf";
+        scene.add(d2);
     "#;
     let mut engine = three_live_compiler::ThreeEngine::new().unwrap();
     let sg = engine.execute(script).expect("FrontSide scene should compile");
-    assert_eq!(sg.materials.len(), 2);
+    assert_eq!(sg.materials.len(), 5);
     assert!(!sg.materials[0].double_sided, "side: THREE.FrontSide must set double_sided = false");
-    assert!(sg.materials[1].double_sided, "default Material must keep double_sided = true");
+    assert!(
+        !sg.materials[1].double_sided,
+        "default MeshStandardMaterial must set double_sided = false"
+    );
+    assert!(
+        !sg.materials[2].double_sided,
+        "default MeshPhysicalMaterial must set double_sided = false"
+    );
+    assert!(sg.materials[3].double_sided, "side: THREE.DoubleSide must set double_sided = true");
+    assert!(sg.materials[4].double_sided, "doubleSided: true must set double_sided = true");
 
     let glb = three_live_compiler::transcode_three_to_glb(script).unwrap();
     let json_len = u32::from_le_bytes([glb[12], glb[13], glb[14], glb[15]]) as usize;
     let gltf: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
     assert_eq!(gltf["materials"][0]["doubleSided"], serde_json::json!(false));
-    assert_eq!(gltf["materials"][1]["doubleSided"], serde_json::json!(true));
+    assert_eq!(gltf["materials"][1]["doubleSided"], serde_json::json!(false));
+    assert_eq!(gltf["materials"][2]["doubleSided"], serde_json::json!(false));
+    assert_eq!(gltf["materials"][3]["doubleSided"], serde_json::json!(true));
+    assert_eq!(gltf["materials"][4]["doubleSided"], serde_json::json!(true));
+
+    // glTF 2.0 import parity: read_glb must default omitted `doubleSided` to `false`.
+    let mut stripped = gltf.clone();
+    stripped["materials"][1].as_object_mut().unwrap().remove("doubleSided");
+    let mut jbytes = serde_json::to_vec(&stripped).unwrap();
+    while jbytes.len() % 4 != 0 {
+        jbytes.push(b' ');
+    }
+    let bin_offset = 20 + json_len;
+    let mut patched = Vec::new();
+    let total_len = 20 + jbytes.len() + (glb.len() - bin_offset);
+    patched.extend_from_slice(&0x46546C67u32.to_le_bytes());
+    patched.extend_from_slice(&2u32.to_le_bytes());
+    patched.extend_from_slice(&(total_len as u32).to_le_bytes());
+    patched.extend_from_slice(&(jbytes.len() as u32).to_le_bytes());
+    patched.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+    patched.extend_from_slice(&jbytes);
+    patched.extend_from_slice(&glb[bin_offset..]);
+    let loaded = three_live_compiler::glb::read_glb(&patched).expect("read_glb should parse");
+    assert!(
+        !loaded.materials[1].double_sided,
+        "glTF 2.0 read_glb must default omitted doubleSided to false"
+    );
+    assert!(loaded.materials[3].double_sided, "read_glb must preserve doubleSided: true");
 }
 
 #[test]

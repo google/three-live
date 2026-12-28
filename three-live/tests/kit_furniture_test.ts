@@ -789,4 +789,65 @@ test('Phase 1b: base frames use normal [0,-1,0] & up key (never tangent), Frames
   assert.strictEqual(objPlant.material[1].color.getHex(), 0x000000, 'Black 0x000000 bark color must not be dropped as falsy');
 });
 
+test('LampGeometry shades and PlanterGeometry vessels are watertight double-walled shells under FrontSide', () => {
+  const countOpenEdges = (geo: THREE.BufferGeometry): {open: number; vol: number} => {
+    const pos = geo.getAttribute('position')!.array as Float32Array;
+    const idx = geo.getIndex()?.array;
+    const nVert = pos.length / 3;
+    const nTri = (idx ? idx.length : nVert) / 3;
+    const lo = [Infinity, Infinity, Infinity];
+    const hi = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < nVert; i++) {
+      for (let k = 0; k < 3; k++) {
+        const v = pos[i * 3 + k];
+        if (v < lo[k]) lo[k] = v;
+        if (v > hi[k]) hi[k] = v;
+      }
+    }
+    const span = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], 1e-6);
+    const q = 1e5 / span;
+    const vk = new Array<string>(nVert);
+    for (let i = 0; i < nVert; i++) {
+      vk[i] = `${Math.round((pos[i * 3] - lo[0]) * q)},${Math.round((pos[i * 3 + 1] - lo[1]) * q)},${Math.round((pos[i * 3 + 2] - lo[2]) * q)}`;
+    }
+    const dir = new Map<string, number>();
+    let vol6 = 0;
+    for (let t = 0; t < nTri; t++) {
+      const a = idx ? idx[t * 3] : t * 3;
+      const b = idx ? idx[t * 3 + 1] : t * 3 + 1;
+      const c = idx ? idx[t * 3 + 2] : t * 3 + 2;
+      const ax = pos[a * 3], ay = pos[a * 3 + 1], az = pos[a * 3 + 2];
+      const bx = pos[b * 3], by = pos[b * 3 + 1], bz = pos[b * 3 + 2];
+      const cx = pos[c * 3], cy = pos[c * 3 + 1], cz = pos[c * 3 + 2];
+      vol6 += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
+      const ka = vk[a], kb = vk[b], kc = vk[c];
+      if (ka === kb || kb === kc || kc === ka) continue;
+      for (const [u, v] of [[ka, kb], [kb, kc], [kc, ka]]) {
+        const k = `${u}>${v}`;
+        dir.set(k, (dir.get(k) || 0) + 1);
+      }
+    }
+    let open = 0;
+    for (const [k, cnt] of dir) {
+      const [u, v] = k.split('>');
+      const rev = dir.get(`${v}>${u}`) || 0;
+      if (cnt > rev) open += cnt - rev;
+    }
+    return {open, vol: vol6 / 6};
+  };
+
+  for (const shade of ['drum', 'empire', 'dome', 'globe', 'lantern', 'cone', 'cylinder']) {
+    const g = new F.LampGeometry({shade, detail: 'low'});
+    const r = countOpenEdges(g);
+    assert.strictEqual(r.open, 0, `LampGeometry(shade=${shade}) should be watertight (openEdges=${r.open})`);
+    assert.ok(r.vol > 0, `LampGeometry(shade=${shade}) should have positive outward volume (vol=${r.vol})`);
+  }
+  for (const shape of ['cylinder', 'tapered', 'bowl', 'fluted']) {
+    const g = new F.PlanterGeometry({shape, saucer: true, soil: false, detail: 'low'});
+    const r = countOpenEdges(g);
+    assert.strictEqual(r.open, 0, `PlanterGeometry(shape=${shape}, saucer=true, soil=false) should be watertight (openEdges=${r.open})`);
+    assert.ok(r.vol > 0, `PlanterGeometry(shape=${shape}) should have positive outward volume (vol=${r.vol})`);
+  }
+});
+
 console.log(`All ${passed} kit-furniture tests passed!`);

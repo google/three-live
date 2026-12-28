@@ -136,13 +136,13 @@ const syntheticMeshHostImpl: SyntheticMeshHost = {
         ? new T.MeshBasicMaterial({
             color: 0xffffff,
             fog: false,
-            side: prim.doubleSided !== false ? T.DoubleSide : T.FrontSide,
+            side: prim.doubleSided === true ? T.DoubleSide : T.FrontSide,
           })
         : new T.MeshStandardMaterial({
             color: 0xffffff,
             metalness: prim.metallic ?? 0,
             roughness: prim.roughness ?? 0.6,
-            side: prim.doubleSided !== false ? T.DoubleSide : T.FrontSide,
+            side: prim.doubleSided === true ? T.DoubleSide : T.FrontSide,
           });
       if (wantAlwaysOnTop) {
         mat.depthTest = false;

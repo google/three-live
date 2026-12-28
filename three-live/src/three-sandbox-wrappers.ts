@@ -986,15 +986,15 @@ export function installObject3DGuards(): void {
  * - Preserves optional PBR extension fields (`clearcoat`, `clearcoatRoughness`,
  *   `transmission`, `ior`, `thickness`, `iridescence`) when passed by legacy
  *   Three-Live scripts.
- * - Defaults `side` to `DoubleSide` (`doubleSided = true`) unless `side` or
- *   `doubleSided: false` was explicitly passed, matching Three-Live's backface-safe
- *   default while honoring explicit `side: THREE.FrontSide`.
+ * - Defaults `side` to `FrontSide` (`doubleSided = false`), matching Three.js
+ *   and glTF 2.0, while honoring explicit `side: THREE.DoubleSide` or
+ *   `doubleSided: true`.
  * - Tracks `_em` (explicit `emissive`) and `_vcExplicitFalse` (`vertexColors: false`).
  */
 export class SafeMeshStandardMaterial extends RawThree.MeshStandardMaterial {
   public _em = false;
   public _vcExplicitFalse = false;
-  public doubleSided = true;
+  public doubleSided = false;
   public clearcoat?: number;
   public clearcoatRoughness?: number;
   public transmission?: number;
@@ -1005,8 +1005,8 @@ export class SafeMeshStandardMaterial extends RawThree.MeshStandardMaterial {
   constructor(params?: Record<string, any>) {
     if (!params) {
       super();
-      this.side = RawThree.DoubleSide;
-      this.doubleSided = true;
+      this.side = RawThree.FrontSide;
+      this.doubleSided = false;
       return;
     }
     const extra: Record<string, any> = {};
@@ -1036,12 +1036,12 @@ export class SafeMeshStandardMaterial extends RawThree.MeshStandardMaterial {
       this.metalness = 1.0;
     }
     if (params.side === undefined) {
-      if (params.doubleSided === false) {
-        this.side = RawThree.FrontSide;
-        this.doubleSided = false;
-      } else {
+      if (params.doubleSided === true) {
         this.side = RawThree.DoubleSide;
         this.doubleSided = true;
+      } else {
+        this.side = RawThree.FrontSide;
+        this.doubleSided = false;
       }
     } else {
       this.doubleSided = this.side === RawThree.DoubleSide;
@@ -1075,13 +1075,13 @@ export class SafeMeshStandardMaterial extends RawThree.MeshStandardMaterial {
 export class SafeMeshPhysicalMaterial extends RawThree.MeshPhysicalMaterial {
   public _em = false;
   public _vcExplicitFalse = false;
-  public doubleSided = true;
+  public doubleSided = false;
 
   constructor(params?: Record<string, any>) {
     if (!params) {
       super();
-      this.side = RawThree.DoubleSide;
-      this.doubleSided = true;
+      this.side = RawThree.FrontSide;
+      this.doubleSided = false;
       return;
     }
     const physParams: Record<string, any> = {};
@@ -1098,12 +1098,12 @@ export class SafeMeshPhysicalMaterial extends RawThree.MeshPhysicalMaterial {
       this.metalness = 1.0;
     }
     if (params.side === undefined) {
-      if (params.doubleSided === false) {
-        this.side = RawThree.FrontSide;
-        this.doubleSided = false;
-      } else {
+      if (params.doubleSided === true) {
         this.side = RawThree.DoubleSide;
         this.doubleSided = true;
+      } else {
+        this.side = RawThree.FrontSide;
+        this.doubleSided = false;
       }
     } else {
       this.doubleSided = this.side === RawThree.DoubleSide;

@@ -1815,8 +1815,30 @@ async function runThreeViewTests() {
     );
     const defaultMat = new THREE.MeshStandardMaterial({color: 0xcccccc});
     assert(
-      defaultMat.doubleSided === true,
-      'default Material keeps doubleSided === true',
+      defaultMat.doubleSided === false && defaultMat.side === THREE.FrontSide,
+      'default MeshStandardMaterial uses FrontSide (doubleSided === false)',
+    );
+    const defaultPhys = new THREE.MeshPhysicalMaterial({color: 0xdddddd});
+    assert(
+      defaultPhys.doubleSided === false && defaultPhys.side === THREE.FrontSide,
+      'default MeshPhysicalMaterial uses FrontSide (doubleSided === false)',
+    );
+    const doubleMat = new THREE.MeshStandardMaterial({
+      name: 'ExplicitDoubleSided',
+      color: 0xaaaaaa,
+      side: THREE.DoubleSide,
+    });
+    const doubleBoolMat = new THREE.MeshPhysicalMaterial({
+      name: 'ExplicitDoubleSidedBool',
+      color: 0x999999,
+      doubleSided: true,
+    });
+    assert(
+      doubleMat.doubleSided === true &&
+        doubleMat.side === THREE.DoubleSide &&
+        doubleBoolMat.doubleSided === true &&
+        doubleBoolMat.side === THREE.DoubleSide,
+      'explicit side: THREE.DoubleSide and doubleSided: true opt in to doubleSided === true',
     );
 
     const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(5, 5), ceilingMat);
@@ -1849,11 +1871,17 @@ async function runThreeViewTests() {
     bed.position.set(0, 0.325, -0.5);
     roomScene.add(bed);
 
+    const curtain = new THREE.Mesh(new THREE.PlaneGeometry(1, 2), doubleMat);
+    curtain.name = 'Window_Curtain';
+    curtain.position.set(-2.1, 1.0, 0);
+    roomScene.add(curtain);
+
     const roomGlb = parseGLB(roomScene.toGLB());
     assert(
       roomGlb.gltf.materials[0].doubleSided === false &&
-        roomGlb.gltf.materials[1].doubleSided === true,
-      'scene.toGLB() preserves doubleSided: false for FrontSide materials',
+        roomGlb.gltf.materials[1].doubleSided === false &&
+        roomGlb.gltf.materials[2].doubleSided === true,
+      'scene.toGLB() exports doubleSided: false by default and doubleSided: true when explicitly opted in',
     );
 
     const cullCanvas: any = {

@@ -2653,7 +2653,7 @@ function serializeScene(
         metallicFactor: 0.1,
         roughnessFactor: 0.5,
       },
-      doubleSided: true,
+      doubleSided: false,
     });
     materialObjects.push(null);
     return defaultMatIdx;
@@ -3811,7 +3811,7 @@ function serializeScene(
       name: m.name || '',
       pbrMetallicRoughness: pbr,
       doubleSided:
-        m.side !== undefined ? m.side === 2 : Boolean(m.doubleSided ?? true),
+        m.side !== undefined ? m.side === 2 : Boolean(m.doubleSided ?? false),
       ...(isBlend
         ? {alphaMode: 'BLEND'}
         : rawAlphaTest > 0

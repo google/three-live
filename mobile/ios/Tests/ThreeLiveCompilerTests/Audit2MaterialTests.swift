@@ -331,4 +331,29 @@ final class Audit2MaterialTests: XCTestCase {
     XCTAssertFalse(mat1.alphaMask, "OPAQUE material exposes alphaMask == false")
     XCTAssertEqual(mat1.alphaCutoff, 0.5, accuracy: 1e-5)
   }
+
+  func testDefaultMaterialDoubleSidedFollowsGltf2FrontSideSpec() {
+    let gltf: [String: Any] = [
+      "asset": ["version": "2.0"],
+      "nodes": [
+        ["name": "Omitted", "mesh": 0],
+        ["name": "ExplicitFalse", "mesh": 1],
+        ["name": "ExplicitTrue", "mesh": 2],
+      ],
+      "meshes": [
+        ["primitives": [["material": 0]]],
+        ["primitives": [["material": 1]]],
+        ["primitives": [["material": 2]]],
+      ],
+      "materials": [
+        ["name": "OmittedMat", "pbrMetallicRoughness": ["baseColorFactor": [1, 1, 1, 1]]],
+        ["name": "FrontMat", "doubleSided": false],
+        ["name": "DoubleMat", "doubleSided": true],
+      ],
+    ]
+    let session = XRLiveRuntimeSession(gltf: gltf)
+    XCTAssertFalse(session.isNodeDoubleSided(0), "Omitted doubleSided must default to FrontSide (false)")
+    XCTAssertFalse(session.isNodeDoubleSided(1), "Explicit doubleSided:false must remain false")
+    XCTAssertTrue(session.isNodeDoubleSided(2), "Explicit doubleSided:true must preserve true")
+  }
 }

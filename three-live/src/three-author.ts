@@ -2301,7 +2301,7 @@ if (typeof ENABLE_SERVER_EXTRACT !== 'undefined' && ENABLE_SERVER_EXTRACT) {
           double_sided:
             m.side !== undefined
               ? m.side === 2
-              : Boolean(m.doubleSided ?? true),
+              : Boolean(m.doubleSided ?? false),
           alpha_blend: matAlphaBlend,
           alpha_mask: matAlphaMask,
           alpha_cutoff: matAlphaCutoff,

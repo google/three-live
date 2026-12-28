@@ -3871,7 +3871,7 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
             true,
           ),
         );
-        addPart(parts, 'metal', rawCyl(0, vh, 0, 0, stemTopY + 0.06, 0, 0.010, 0.009, 8, false, true));
+        addPart(parts, 'metal', rawCyl(0, vh, 0, 0, stemTopY + 0.06, 0, 0.010, 0.009, 8, true, true));
       } else if (base === 'tripod') {
         const legSpread = mount === 'floor' ? 0.28 : 0.12;
         const apexY = stemTopY * 0.94;
@@ -3883,59 +3883,121 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
       } else if (base === 'block') {
         const bw = clamp(shadeR * 0.72, 0.06, 0.15);
         addBox(parts, 'wood', -bw, bw, 0, Math.min(stemTopY * 0.75, 0.30), -bw, bw);
-        addPart(parts, 'metal', rawCyl(0, Math.min(stemTopY * 0.75, 0.30), 0, 0, stemTopY + 0.06, 0, 0.010, 0.009, 8, false, true));
+        addPart(parts, 'metal', rawCyl(0, Math.min(stemTopY * 0.75, 0.30), 0, 0, stemTopY + 0.06, 0, 0.010, 0.009, 8, true, true));
       } else if (base === 'column') {
         const cr = clamp(shadeR * 0.42, 0.04, 0.10);
         addPart(parts, 'wood', rawCyl(0, 0, 0, 0, 0.03, 0, cr * 1.5, cr * 1.4, segs, true, true));
-        addPart(parts, 'wood', rawCyl(0, 0.03, 0, 0, stemTopY, 0, cr * 0.85, cr * 0.75, segs, false, true));
-        addPart(parts, 'metal', rawCyl(0, stemTopY, 0, 0, stemTopY + 0.06, 0, 0.010, 0.009, 8, false, true));
+        addPart(parts, 'wood', rawCyl(0, 0.03, 0, 0, stemTopY, 0, cr * 0.85, cr * 0.75, segs, true, true));
+        addPart(parts, 'metal', rawCyl(0, stemTopY, 0, 0, stemTopY + 0.06, 0, 0.010, 0.009, 8, true, true));
       } else {
         // weighted-disc
         const br = clamp(shadeR * 0.82, 0.09, 0.22);
         addPart(parts, 'metal', rawCyl(0, 0, 0, 0, 0.022, 0, br, br * 0.92, segs, true, true));
-        addPart(parts, 'metal', rawCyl(0, 0.02, 0, 0, stemTopY + 0.06, 0, 0.013, 0.011, 8, false, true));
+        addPart(parts, 'metal', rawCyl(0, 0.02, 0, 0, stemTopY + 0.06, 0, 0.013, 0.011, 8, true, true));
       }
       sy = stemTopY + shadeR * 0.35;
     }
 
-    // Shade geometry
+    // Shade geometry (double-walled concentric shells with crisp rim creases so outer & inner faces render under FrontSide)
     const shadeH = shade === 'cylinder' ? shadeR * 2.1 : shade === 'lantern' ? shadeR * 1.85 : shadeR * 1.35;
     const shadeY0 = sy - shadeH * 0.45;
     const shadeSlot = shade === 'dome' || shade === 'cone' ? 'metal' : 'shade';
+    const shadeT = clamp(shadeR * 0.03, 0.0025, 0.006);
+    const addHollowLathe = (
+      slot: FurnitureMaterialSlot,
+      cx: number,
+      cy: number,
+      cz: number,
+      outer: ReadonlyArray<readonly [number, number]>,
+      innerUp: ReadonlyArray<readonly [number, number]>,
+      closedTop: boolean,
+    ) => {
+      const innerDown = [...innerUp].reverse();
+      addPart(parts, slot, rawLathe(cx, cy, cz, outer, segs, false, closedTop));
+      addPart(parts, slot, rawLathe(cx, cy, cz, innerDown, segs, closedTop, false));
+      // Bottom rim annulus (inner -> outer: dr > 0 -> -Y normal)
+      addPart(parts, slot, rawLathe(cx, cy, cz, [innerUp[0], outer[0]], segs, false, false));
+      // Top rim annulus when open-topped (outer -> inner: dr < 0 -> +Y normal)
+      if (!closedTop) {
+        addPart(
+          parts,
+          slot,
+          rawLathe(cx, cy, cz, [outer[outer.length - 1], innerUp[innerUp.length - 1]], segs, false, false),
+        );
+      }
+    };
     if (shade === 'globe') {
-      const prof: Array<[number, number]> = [];
       const vSegs = Math.max(8, Math.round(12 * sc));
+      const innerR = Math.max(0.004, shadeR - shadeT);
+      const outer: Array<[number, number]> = [];
+      const inner: Array<[number, number]> = [];
       for (let i = 0; i <= vSegs; i++) {
         const a = -PI * 0.42 + (PI * 0.90 * i) / vSegs;
-        prof.push([Math.max(0.004, Math.cos(a) * shadeR), Math.sin(a) * shadeR]);
+        outer.push([Math.max(0.004, Math.cos(a) * shadeR), Math.sin(a) * shadeR]);
+        inner.push([Math.max(0.002, Math.cos(a) * innerR), Math.sin(a) * innerR]);
       }
-      addPart(parts, 'shade', rawLathe(sx, sy, sz, prof, segs, false, true));
+      addHollowLathe('shade', sx, sy, sz, outer, inner, true);
     } else if (shade === 'lantern') {
       // Ribbed Akari washi lantern silhouette
-      const prof: Array<[number, number]> = [];
+      const outer: Array<[number, number]> = [];
+      const inner: Array<[number, number]> = [];
       const vSegs = Math.max(10, Math.round(14 * sc));
       for (let i = 0; i <= vSegs; i++) {
         const t = i / vSegs;
         const env = Math.sin(t * PI);
         const rib = 1 + 0.04 * Math.sin(t * PI * 8);
-        prof.push([Math.max(shadeR * 0.28, shadeR * (0.35 + 0.65 * env) * rib), (t - 0.5) * shadeH]);
+        const r = Math.max(shadeR * 0.28, shadeR * (0.35 + 0.65 * env) * rib);
+        const y = (t - 0.5) * shadeH;
+        outer.push([r, y]);
+        inner.push([Math.max(0.002, r - shadeT), y]);
       }
-      addPart(parts, 'shade', rawLathe(sx, sy, sz, prof, segs, false, false));
+      addHollowLathe('shade', sx, sy, sz, outer, inner, false);
     } else if (shade === 'dome') {
-      const prof: Array<[number, number]> = [];
       const vSegs = Math.max(6, Math.round(10 * sc));
+      const domeH = shadeR * 0.82;
+      const innerR = Math.max(0.004, shadeR - shadeT);
+      const innerH = Math.max(0.004, domeH - shadeT);
+      const outer: Array<[number, number]> = [];
+      const inner: Array<[number, number]> = [];
       for (let i = 0; i <= vSegs; i++) {
         const a = (PI * 0.5 * i) / vSegs;
-        prof.push([Math.max(0.008, Math.cos(a) * shadeR), Math.sin(a) * shadeR * 0.82]);
+        outer.push([Math.max(0.008, Math.cos(a) * shadeR), Math.sin(a) * domeH]);
+        inner.push([Math.max(0.002, Math.cos(a) * innerR), Math.sin(a) * innerH]);
       }
-      addPart(parts, shadeSlot, rawLathe(sx, sy - shadeR * 0.2, sz, prof, segs, false, true));
+      addHollowLathe(shadeSlot, sx, sy - shadeR * 0.2, sz, outer, inner, true);
     } else if (shade === 'cone') {
-      addPart(parts, shadeSlot, rawCyl(sx, shadeY0, sz, sx, shadeY0 + shadeH * 0.85, sz, shadeR, shadeR * 0.22, segs, false, true));
+      const coneH = shadeH * 0.85;
+      const rTop = shadeR * 0.22;
+      addHollowLathe(
+        shadeSlot,
+        sx,
+        shadeY0,
+        sz,
+        [[shadeR, 0], [rTop, coneH]],
+        [[Math.max(0.002, shadeR - shadeT), 0], [Math.max(0.002, rTop - shadeT), Math.max(0.002, coneH - shadeT)]],
+        true,
+      );
     } else if (shade === 'empire') {
-      addPart(parts, 'shade', rawCyl(sx, shadeY0, sz, sx, shadeY0 + shadeH, sz, shadeR, shadeR * 0.62, segs, false, false));
+      addHollowLathe(
+        'shade',
+        sx,
+        shadeY0,
+        sz,
+        [[shadeR, 0], [shadeR * 0.62, shadeH]],
+        [[Math.max(0.002, shadeR - shadeT), 0], [Math.max(0.002, shadeR * 0.62 - shadeT), shadeH]],
+        false,
+      );
     } else {
       // drum or cylinder
-      addPart(parts, 'shade', rawCyl(sx, shadeY0, sz, sx, shadeY0 + shadeH, sz, shadeR, shadeR * 0.98, segs, false, false));
+      addHollowLathe(
+        'shade',
+        sx,
+        shadeY0,
+        sz,
+        [[shadeR, 0], [shadeR * 0.98, shadeH]],
+        [[Math.max(0.002, shadeR - shadeT), 0], [Math.max(0.002, shadeR * 0.98 - shadeT), shadeH]],
+        false,
+      );
     }
 
     const bulbPos: [number, number, number] = [sx, sy - 0.01, sz];
@@ -4007,7 +4069,7 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
           addBox(parts, 'ceramic', -w * 0.5 - 0.025, w * 0.5 + 0.025, 0, 0.026, -d * 0.5 - 0.025, d * 0.5 + 0.025);
         } else {
           const sr = diam * 0.5 + 0.028;
-          addPart(parts, 'ceramic', rawLathe(0, 0, 0, [[sr * 0.88, 0], [sr, 0.028], [sr - 0.012, 0.028], [sr * 0.84, 0.012]], segs, true, false));
+          addPart(parts, 'ceramic', rawLathe(0, 0, 0, [[sr * 0.88, 0], [sr, 0.028], [sr - 0.012, 0.028], [sr * 0.84, 0.012]], segs, true, true));
         }
       }
 
@@ -4107,7 +4169,7 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
                 [rIn, h],
                 [rIn, soilY - potY0],
               ];
-        addPart(parts, 'ceramic', rawLathe(0, potY0, 0, prof, segs, true, false));
+        addPart(parts, 'ceramic', rawLathe(0, potY0, 0, prof, segs, true, true));
         if (shape === 'fluted') {
           const nFlutes = clamp(Math.round(segs * 0.8), 10, 24);
           for (let i = 0; i < nFlutes; i++) {
@@ -4118,7 +4180,7 @@ export function installFurnitureKit(threeNs: any, reg?: any): Record<string, any
           }
         }
         if (soil) {
-          addPart(parts, 'soil', rawCyl(0, soilY - 0.015, 0, 0, soilY + 0.004, 0, rIn * 0.99, rIn * 0.99, segs, false, true));
+          addPart(parts, 'soil', rawCyl(0, soilY - 0.015, 0, 0, soilY + 0.004, 0, rIn * 0.99, rIn * 0.99, segs, true, true));
         }
       }
 

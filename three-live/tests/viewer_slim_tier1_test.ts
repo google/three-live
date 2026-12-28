@@ -141,18 +141,18 @@ const HOSTS = ['lightmapShadows', 'animationPointer', 'usdzAnimExt'];
 // `origin/main` @ fd838f1a. Byte comparisons only run while the fixture GLB is
 // unchanged (an unrelated `sceneToGLB` change re-baselines the GLB hash).
 const PRE_SPLIT_GOLDENS: Record<string, {glb: string; usda: string; usdz: string}> = {
-  static_scene: {glb: 'd510bd60:12336', usda: '815bc3ef:14068', usdz: 'dad1946b:14431'},
-  skinned_arm: {glb: 'd3a817db:6240', usda: '0655993b:9347', usdz: 'f836afed:9489'},
-  morph_face: {glb: 'e9da9b21:5996', usda: 'a0a1dc17:6840', usdz: '0a362502:6982'},
-  trs_material_vis: {glb: '5b4ba84d:9948', usda: '38b16daf:8434', usdz: 'f8883bb1:8576'},
-  multi_prim: {glb: '88e878e1:2312', usda: 'fbda5a27:3692', usdz: '1e71783e:3834'},
-  instanced: {glb: '06b13ab0:2816', usda: '61d623a7:2930', usdz: '9708705f:3072'},
-  lightmap: {glb: '00a637bc:2132', usda: '8f817a53:1918', usdz: '48c9d706:2522'},
-  lights_rect_point: {glb: '63220edc:3668', usda: '3794470d:2924', usdz: '201bd6ef:3066'},
-  invisible_static: {glb: '8bde4422:4312', usda: '07c8cb26:5151', usdz: '3da8fd90:5293'},
-  skinned_morph_2skins: {glb: '0ef35633:12624', usda: 'a801df76:17324', usdz: 'fa03f62c:17466'},
-  two_clips: {glb: '71513ffb:2856', usda: 'e5d1e5d3:2383', usdz: 'ac28337c:2525'},
-  light_anim: {glb: 'fe7102d5:3368', usda: 'f3bc8148:2005', usdz: '41a598ac:2147'},
+  static_scene: {glb: '3d589bcb:12336', usda: '815bc3ef:14068', usdz: 'dad1946b:14431'},
+  skinned_arm: {glb: 'cf9ea8cc:6244', usda: '0655993b:9347', usdz: 'f836afed:9489'},
+  morph_face: {glb: '87f86277:6000', usda: 'a0a1dc17:6840', usdz: '0a362502:6982'},
+  trs_material_vis: {glb: '09aa27dc:9952', usda: '38b16daf:8434', usdz: 'f8883bb1:8576'},
+  multi_prim: {glb: 'f97b9115:2316', usda: 'fbda5a27:3692', usdz: '1e71783e:3834'},
+  instanced: {glb: '448f6539:2816', usda: '61d623a7:2930', usdz: '9708705f:3072'},
+  lightmap: {glb: '1e3105f5:2132', usda: '8f817a53:1918', usdz: '48c9d706:2522'},
+  lights_rect_point: {glb: 'e92f26bd:3668', usda: '3794470d:2924', usdz: '201bd6ef:3066'},
+  invisible_static: {glb: '92612628:4312', usda: '07c8cb26:5151', usdz: '3da8fd90:5293'},
+  skinned_morph_2skins: {glb: '2640a3db:12624', usda: 'a801df76:17324', usdz: 'fa03f62c:17466'},
+  two_clips: {glb: '054e01ee:2856', usda: 'e5d1e5d3:2383', usdz: 'ac28337c:2525'},
+  light_anim: {glb: '212395a2:3368', usda: 'f3bc8148:2005', usdz: '41a598ac:2147'},
 };
 
 const ANIM_USD_RE = /timeSamples|SkelAnimation|BlendShape|skel:|def SkelRoot|def Skeleton/;

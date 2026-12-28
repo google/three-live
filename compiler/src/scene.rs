@@ -645,7 +645,7 @@ impl Default for Material3D {
             base_color: [0.8, 0.8, 0.8, 1.0],
             metallic: 0.1,
             roughness: 0.5,
-            double_sided: true,
+            double_sided: false,
             base_color_texture: None,
             base_color_tex_coord: 0,
             metallic_roughness_texture: None,
