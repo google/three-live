@@ -982,6 +982,69 @@ class DaylightControllerTest {
     assertEquals("dayLm", moodMats[0].effectiveLightMap("unlisted", nightState)?.texture?.name)
     assertEquals("duskLm", moodMats[0].effectiveLightMap("dusk", noonState)?.texture?.name)
 
+    // Explicit mood="off" / timeOfDay="off" survives pre-load, setSceneMoods, and scene reloads.
+    val offCtrl = DaylightController()
+    val embeddedNightSolar =
+      SolarOptions(
+        latitude = 37.846,
+        longitude = -122.248,
+        date = "2026-12-28",
+        timeOfDay = 23.0,
+        tzOffsetHours = -8.0,
+      )
+    offCtrl.setMood("off")
+    offCtrl.setSceneMoods(DaylightController.parseMoodCatalog(mapOf("dusk" to mapOf("timeOfDay" to 18.25))))
+    offCtrl.setSolarOptions(embeddedNightSolar)
+    assertEquals("off", offCtrl.effectiveLightMapMood())
+    assertEquals(
+      "dayLm",
+      moodMats[0].effectiveLightMap(offCtrl.effectiveLightMapMood(), offCtrl.evaluate())?.texture?.name,
+    )
+    // Scene reload (new setSceneMoods + setSolarOptions) keeps mood="off".
+    offCtrl.setSceneMoods(emptyMap())
+    offCtrl.setSolarOptions(embeddedNightSolar)
+    assertEquals(
+      "dayLm",
+      moodMats[0].effectiveLightMap(offCtrl.effectiveLightMapMood(), offCtrl.evaluate())?.texture?.name,
+    )
+    // Clearing mood with null/"" re-enables embedded solar inference.
+    offCtrl.setMood(null as String?)
+    assertNull(offCtrl.effectiveLightMapMood())
+    assertEquals(
+      "nightLm",
+      moodMats[0].effectiveLightMap(offCtrl.effectiveLightMapMood(), offCtrl.evaluate())?.texture?.name,
+    )
+    // setTimeOfDay("off") also suppresses inference; setTimeOfDay("23") then setTimeOfDay(null) re-enables it.
+    offCtrl.setTimeOfDay("off")
+    assertEquals(
+      "dayLm",
+      moodMats[0].effectiveLightMap(offCtrl.effectiveLightMapMood(), offCtrl.evaluate())?.texture?.name,
+    )
+    offCtrl.setMood("off")
+    offCtrl.setTimeOfDay("23")
+    assertEquals(
+      "nightLm",
+      moodMats[0].effectiveLightMap(offCtrl.effectiveLightMapMood(), offCtrl.evaluate())?.texture?.name,
+    )
+    offCtrl.setTimeOfDay(null as String?)
+    assertNull(offCtrl.effectiveLightMapMood())
+    assertEquals(
+      "nightLm",
+      moodMats[0].effectiveLightMap(offCtrl.effectiveLightMapMood(), offCtrl.evaluate())?.texture?.name,
+    )
+    // Named mood and subsequent numeric time-of-day override match Web parity.
+    offCtrl.setMood("dusk")
+    assertEquals(
+      "duskLm",
+      moodMats[0].effectiveLightMap(offCtrl.effectiveLightMapMood(), offCtrl.evaluate())?.texture?.name,
+    )
+    offCtrl.setTimeOfDay("12")
+    assertEquals(
+      "dayLm",
+      moodMats[0].effectiveLightMap(offCtrl.effectiveLightMapMood(), offCtrl.evaluate())?.texture?.name,
+    )
+    assertEquals("dusk", offCtrl.effectiveLightMapMood("dusk"))
+
     // 8. P1-6a: Equinox grazing-tangent phantom crossings return null & converged rise is < 0.05 deg
     assertNull(DaylightController.solveSolarEvents(72.4, "2026-03-20").night)
     assertNull(DaylightController.solveSolarEvents(62.4, "2026-04-15").night)

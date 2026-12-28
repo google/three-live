@@ -458,6 +458,7 @@ class DaylightController {
   var activeMood: MoodPreset? = null
     private set
   private var activeMoodRaw: String? = null
+  private var timeOfDayRaw: String? = null
   private var _skyOptions: SkyOptions? = null
   val skyOptions: SkyOptions?
     get() = _skyOptions
@@ -479,14 +480,21 @@ class DaylightController {
         _solarOptions?.timeOfDay != null ||
         _solarOptions?.timeOfDayEvent != null
 
+  private fun isExplicitOff(value: String?): Boolean {
+    val lower = value?.trim()?.lowercase(Locale.ROOT) ?: return false
+    return lower == "off" || lower == "none" || lower == "false"
+  }
+
   fun setTimeOfDay(value: String?) {
     val evKey = isSolarEventName(value)
+    timeOfDayRaw = value?.trim()?.takeIf { it.isNotEmpty() }
     timeOfDay = parseTimeOfDay(value, _solarOptions)
     if (timeOfDay == null) {
       activeTimeOfDayEvent = null
       activeMood = null
       activeMoodRaw = null
     } else {
+      if (isExplicitOff(activeMoodRaw)) activeMoodRaw = null
       activeTimeOfDayEvent = evKey
       activeMood = activeMood?.copy(timeOfDay = null, timeOfDayEvent = null)
     }
@@ -503,10 +511,12 @@ class DaylightController {
   fun setTimeOfDay(hour: Double?) {
     activeTimeOfDayEvent = null
     timeOfDay = if (hour == null || !hour.isFinite()) null else wrap24(hour)
+    timeOfDayRaw = timeOfDay?.toString()
     if (timeOfDay == null) {
       activeMood = null
       activeMoodRaw = null
     } else {
+      if (isExplicitOff(activeMoodRaw)) activeMoodRaw = null
       activeMood = activeMood?.copy(timeOfDay = null, timeOfDayEvent = null)
     }
   }
@@ -559,6 +569,7 @@ class DaylightController {
   }
 
   fun setMood(value: String?) {
+    timeOfDayRaw = null
     activeMoodRaw = value
     if (value == null) {
       activeMood = null
@@ -568,7 +579,7 @@ class DaylightController {
     }
     val lower = value.trim().lowercase(Locale.ROOT)
     if (lower.isEmpty() || lower == "off" || lower == "none" || lower == "false") {
-      activeMoodRaw = null
+      activeMoodRaw = if (lower.isEmpty()) null else lower
       activeMood = null
       activeTimeOfDayEvent = null
       timeOfDay = null
@@ -593,6 +604,7 @@ class DaylightController {
   }
 
   fun setMood(preset: MoodPreset?) {
+    timeOfDayRaw = null
     activeMoodRaw = null
     activeMood = preset
     activeTimeOfDayEvent = preset?.timeOfDayEvent
@@ -744,6 +756,19 @@ class DaylightController {
   fun effectiveBloomOptions(baseline: XRBloomTrait?): XRBloomTrait? {
     val mood = activeMood ?: return resolveMoodBloom(baseline, false, null)
     return resolveMoodBloom(baseline, mood.hasBloomOverride || mood.bloom != null, mood.bloom)
+  }
+
+  /**
+   * Effective mood selector for `MOZ_lightmap` (`lightMapMoods`) resolution when a caller omits an
+   * explicit [override]: preserves explicit `"off"`/`"none"`/`"false"` across `setSceneMoods()` and
+   * scene reloads, returns the active mood/time selector when set, or `null` to allow solar-phase
+   * lightmap inference.
+   */
+  fun effectiveLightMapMood(override: String? = null): String? {
+    if (override != null) return override
+    val raw = timeOfDayRaw ?: activeMoodRaw?.trim()
+    if (!raw.isNullOrEmpty() && !raw.startsWith("{")) return raw
+    return activeMood?.name
   }
 
   private fun resolvedActiveMoodName(): String? {

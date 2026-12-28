@@ -586,6 +586,7 @@ public final class DaylightController {
   private var hasExplicitFogOverride: Bool = false
   private var explicitFogOverride: XRFogOverride?
   private var activeMoodRaw: String?
+  private var timeOfDayRaw: String?
 
   /// True whenever daylight is activated via `timeOfDay`, procedural `skyOptions`, or
   /// `solarOptions.timeOfDay`.
@@ -621,14 +622,24 @@ public final class DaylightController {
 
   public init() {}
 
+  private static func isExplicitOff(_ value: String?) -> Bool {
+    guard let lower = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+      return false
+    }
+    return lower == "off" || lower == "none" || lower == "false"
+  }
+
   public func setTimeOfDay(_ value: String?) {
     let evKey = Self.isSolarEventName(value)
+    let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines)
+    timeOfDayRaw = (trimmed?.isEmpty == false) ? trimmed : nil
     timeOfDay = Self.parseTimeOfDay(value, solar: solarOptions)
     if timeOfDay == nil {
       activeTimeOfDayEvent = nil
       activeMood = nil
       activeMoodRaw = nil
     } else {
+      if Self.isExplicitOff(activeMoodRaw) { activeMoodRaw = nil }
       activeTimeOfDayEvent = evKey
       if var m = activeMood {
         m.timeOfDay = nil
@@ -648,11 +659,15 @@ public final class DaylightController {
     activeTimeOfDayEvent = nil
     guard let h = hour, h.isFinite else {
       timeOfDay = nil
+      timeOfDayRaw = nil
       activeMood = nil
       activeMoodRaw = nil
       return
     }
-    timeOfDay = Self.wrap24(h)
+    let wrapped = Self.wrap24(h)
+    timeOfDay = wrapped
+    timeOfDayRaw = String(wrapped)
+    if Self.isExplicitOff(activeMoodRaw) { activeMoodRaw = nil }
     if var m = activeMood {
       m.timeOfDay = nil
       m.timeOfDayEvent = nil
@@ -699,6 +714,7 @@ public final class DaylightController {
   }
 
   public func setMood(_ value: String?) {
+    timeOfDayRaw = nil
     activeMoodRaw = value
     guard let raw = value else {
       activeMood = nil
@@ -708,7 +724,7 @@ public final class DaylightController {
     }
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     if trimmed.isEmpty || trimmed == "off" || trimmed == "none" || trimmed == "false" {
-      activeMoodRaw = nil
+      activeMoodRaw = trimmed.isEmpty ? nil : trimmed
       activeMood = nil
       activeTimeOfDayEvent = nil
       timeOfDay = nil
@@ -735,6 +751,7 @@ public final class DaylightController {
   }
 
   public func setMood(_ preset: MoodPreset?) {
+    timeOfDayRaw = nil
     activeMoodRaw = nil
     guard let preset = preset else {
       activeMood = nil
@@ -884,6 +901,17 @@ public final class DaylightController {
     }
     return Self.resolveMoodBloom(
       baseline, hasOverride: mood.hasBloomOverride, override: mood.bloom)
+  }
+
+  /// Effective mood selector for `MOZ_lightmap` (`lightMapMoods`) resolution when a caller omits
+  /// an explicit `override`: preserves explicit `"off"`/`"none"`/`"false"` across `setSceneMoods`
+  /// and scene reloads, returns the active mood/time selector when set, or `nil` to allow
+  /// solar-phase lightmap inference.
+  public func effectiveLightMapMood(override: String? = nil) -> String? {
+    if let override = override { return override }
+    let raw = timeOfDayRaw ?? activeMoodRaw?.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let r = raw, !r.isEmpty, !r.hasPrefix("{") { return r }
+    return activeMood?.name
   }
 
   private func resolvedActiveMoodName() -> String? {

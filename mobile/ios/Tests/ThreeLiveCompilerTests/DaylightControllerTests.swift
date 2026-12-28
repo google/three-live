@@ -912,6 +912,68 @@ final class DaylightControllerTests: XCTestCase {
     XCTAssertEqual(moodMats[0].effectiveLightMap(forMood: "unlisted", daylight: nightState)?.texture.name, "dayLm")
     XCTAssertEqual(moodMats[0].effectiveLightMap(forMood: "dusk", daylight: noonState)?.texture.name, "duskLm")
 
+    // Explicit mood="off" / timeOfDay="off" survives pre-load, setSceneMoods, and scene reloads.
+    let offCtrl = DaylightController()
+    let embeddedNightSolar = XRSolarOptions(
+      latitude: 37.846,
+      longitude: -122.248,
+      date: "2026-12-28",
+      timeOfDay: 23.0,
+      tzOffsetHours: -8.0
+    )
+    offCtrl.setMood("off")
+    offCtrl.setSceneMoods(DaylightController.parseMoodCatalog(["dusk": ["timeOfDay": 18.25]]))
+    offCtrl.setSolarOptions(embeddedNightSolar)
+    XCTAssertEqual(offCtrl.effectiveLightMapMood(), "off")
+    XCTAssertEqual(
+      moodMats[0].effectiveLightMap(
+        forMood: offCtrl.effectiveLightMapMood(), daylight: offCtrl.evaluate())?.texture.name,
+      "dayLm")
+    // Scene reload (new setSceneMoods + setSolarOptions) keeps mood="off".
+    offCtrl.setSceneMoods([:])
+    offCtrl.setSolarOptions(embeddedNightSolar)
+    XCTAssertEqual(
+      moodMats[0].effectiveLightMap(
+        forMood: offCtrl.effectiveLightMapMood(), daylight: offCtrl.evaluate())?.texture.name,
+      "dayLm")
+    // Clearing mood with nil re-enables embedded solar inference.
+    offCtrl.setMood(nil as String?)
+    XCTAssertNil(offCtrl.effectiveLightMapMood())
+    XCTAssertEqual(
+      moodMats[0].effectiveLightMap(
+        forMood: offCtrl.effectiveLightMapMood(), daylight: offCtrl.evaluate())?.texture.name,
+      "nightLm")
+    // setTimeOfDay("off") also suppresses inference; setTimeOfDay("23") then setTimeOfDay(nil) re-enables it.
+    offCtrl.setTimeOfDay("off")
+    XCTAssertEqual(
+      moodMats[0].effectiveLightMap(
+        forMood: offCtrl.effectiveLightMapMood(), daylight: offCtrl.evaluate())?.texture.name,
+      "dayLm")
+    offCtrl.setMood("off")
+    offCtrl.setTimeOfDay("23")
+    XCTAssertEqual(
+      moodMats[0].effectiveLightMap(
+        forMood: offCtrl.effectiveLightMapMood(), daylight: offCtrl.evaluate())?.texture.name,
+      "nightLm")
+    offCtrl.setTimeOfDay(nil as String?)
+    XCTAssertNil(offCtrl.effectiveLightMapMood())
+    XCTAssertEqual(
+      moodMats[0].effectiveLightMap(
+        forMood: offCtrl.effectiveLightMapMood(), daylight: offCtrl.evaluate())?.texture.name,
+      "nightLm")
+    // Named mood and subsequent numeric time-of-day override match Web parity.
+    offCtrl.setMood("dusk")
+    XCTAssertEqual(
+      moodMats[0].effectiveLightMap(
+        forMood: offCtrl.effectiveLightMapMood(), daylight: offCtrl.evaluate())?.texture.name,
+      "duskLm")
+    offCtrl.setTimeOfDay("12")
+    XCTAssertEqual(
+      moodMats[0].effectiveLightMap(
+        forMood: offCtrl.effectiveLightMapMood(), daylight: offCtrl.evaluate())?.texture.name,
+      "dayLm")
+    XCTAssertEqual(offCtrl.effectiveLightMapMood(override: "dusk"), "dusk")
+
     // 8. P1-6a: Equinox grazing-tangent phantom crossings return nil & converged rise is < 0.05 deg
     XCTAssertNil(DaylightController.solveSolarEvents(latitudeDeg: 72.4, date: "2026-03-20").night)
     XCTAssertNil(DaylightController.solveSolarEvents(latitudeDeg: 62.4, date: "2026-04-15").night)

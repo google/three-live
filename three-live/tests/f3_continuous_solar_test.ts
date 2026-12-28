@@ -1912,7 +1912,13 @@ class MockEl {
 
   // 10e. WebGPU back-to-back synchronous ThreeJsView.render() advances nodeFrame.frameId
   {
-    const makeStubView = (backendType: 'webgpu' | 'webgl2', isWebGPURenderer: boolean, initFrameId: number, bumpOnFirstRender: boolean) => {
+    const makeStubView = (
+      backendType: 'webgpu' | 'webgl2',
+      isWebGPURenderer: boolean,
+      initFrameId: number,
+      bumpOnFirstRender: boolean,
+      extraOpts?: Record<string, unknown>,
+    ) => {
       let updateCalls = 0;
       let firstRenderDone = false;
       const seenFrameIds: number[] = [];
@@ -1955,6 +1961,7 @@ class MockEl {
       const canvas = {width: 320, height: 240, clientWidth: 320, clientHeight: 240, style: {}, addEventListener() {}, removeEventListener() {}, getContext: () => null} as unknown as HTMLCanvasElement;
       const view = new ThreeJsView(container, canvas, {
         autoStart: false,
+        ...extraOpts,
         backendFactory: () => ({
           renderer: fakeRenderer as unknown as THREE.WebGLRenderer,
           backendType,
@@ -2181,8 +2188,65 @@ class MockEl {
     assert(stuccoMat.lightMap === dayTex, 'reapply after setMood("off") does not re-infer night lightmap');
     gl.view.setTimeOfDay('23');
     assert(stuccoMat.lightMap === nightTex, 'setTimeOfDay("23") after setMood("off") re-enables solar inference');
+    // Post-load setMood('off') survives onClearScene -> onLoadModel (src reload).
+    gl.view.setMood('off');
+    assert(stuccoMat.lightMap === dayTex, 'post-load setMood("off") restores dayTex before src reload');
+    lmHost.onClearScene(gl.view);
+    lmHost.onLoadModel(gl.view, lmRoot, {resolveActiveLightMapBinding, getLightMapMoodRecord});
+    gl.view.getLightingBridge().reapply();
+    assert(stuccoMat.lightMap === dayTex && gl.view.getMood() === null, 'post-load setMood("off") stays base dayTex across onClearScene + onLoadModel (src reload)');
+    // Clearing mood (removeAttribute('mood') -> setMood(null)) re-enables embedded solar inference.
+    gl.view.setMood(null);
+    assert(stuccoMat.lightMap === nightTex, 'setMood(null) after src reload re-enables embedded solar inference');
     (gl.view as unknown as {gltf?: unknown}).gltf = undefined;
     lmHost.onClearScene(gl.view);
+
+    // Constructor {mood: 'off'} (declarative <three-live mood="off" src="...">) and pre-load setMood('off') stay base dayTex on load & reload.
+    const nightGltf = {
+      asset: {extras: {xr: {solar: {latitude: 37.846, longitude: -122.248, tzOffsetHours: -8, date: '2026-12-28', timeOfDay: 23}}}},
+    };
+    const bindLmRoot = (v: ThreeJsView) => {
+      const vp = v as unknown as {
+        gltf?: unknown;
+        gltfRoot: THREE.Object3D | null;
+        meshObjects: THREE.Mesh[];
+        applyDaylight: () => void;
+        applyLightMapMoods: () => void;
+      };
+      vp.gltf = nightGltf;
+      vp.gltfRoot = lmRoot;
+      vp.meshObjects = [lmMeshA, lmMeshB];
+      lmHost.onLoadModel(v, lmRoot, {resolveActiveLightMapBinding, getLightMapMoodRecord});
+      vp.applyDaylight();
+      vp.applyLightMapMoods();
+    };
+    const ctorOff = makeStubView('webgl2', false, 1, false, {mood: 'off'});
+    stuccoMat.lightMap = dayTex;
+    bindLmRoot(ctorOff.view);
+    assert(stuccoMat.lightMap === dayTex && ctorOff.view.getMood() === null, 'new ThreeJsView({mood: "off"}) + onLoadModel keeps base dayTex');
+    lmHost.onClearScene(ctorOff.view);
+    bindLmRoot(ctorOff.view);
+    assert(stuccoMat.lightMap === dayTex, 'new ThreeJsView({mood: "off"}) keeps base dayTex across src reload');
+    ctorOff.view.setMood(null);
+    assert(stuccoMat.lightMap === nightTex, 'clearing mood after {mood: "off"} re-enables embedded solar');
+    ctorOff.view.dispose();
+
+    const preOff = makeStubView('webgl2', false, 1, false);
+    preOff.view.setMood('off');
+    stuccoMat.lightMap = dayTex;
+    bindLmRoot(preOff.view);
+    assert(stuccoMat.lightMap === dayTex && preOff.view.getMood() === null, 'pre-load setMood("off") + onLoadModel keeps base dayTex');
+    preOff.view.setTimeOfDay('23');
+    assert(stuccoMat.lightMap === nightTex, 'setTimeOfDay("23") after pre-load setMood("off") enables solar inference');
+    preOff.view.setTimeOfDay(null);
+    assert(stuccoMat.lightMap === nightTex, 'setTimeOfDay(null) after setTimeOfDay("23") does not resurrect stale mood="off"');
+    preOff.view.dispose();
+
+    const ctorOffTod23 = makeStubView('webgl2', false, 1, false, {mood: 'off', timeOfDay: '23'});
+    stuccoMat.lightMap = dayTex;
+    bindLmRoot(ctorOffTod23.view);
+    assert(stuccoMat.lightMap === nightTex, 'new ThreeJsView({mood: "off", timeOfDay: "23"}) honors explicit timeOfDay');
+    ctorOffTod23.view.dispose();
 
     gl.view.setTimeOfDay('off');
     gl.view.dispose();

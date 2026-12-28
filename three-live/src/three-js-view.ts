@@ -8417,7 +8417,8 @@ export class ThreeJsView implements WebSceneRenderer {
    */
   public setMood(value: string | number | MoodPresetInput | null): void {
     const isOff = this.isMoodOff(value);
-    this.activeMoodRaw = isOff ? null : value;
+    this.activeMoodRaw =
+      value == null || (typeof value === 'string' && !value.trim()) ? null : value;
     this.timeOfDayRaw = null;
     const host = this.ensureLightingRuntimeSynced(true);
     if (host) {

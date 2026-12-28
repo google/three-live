@@ -3506,7 +3506,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     val slot = sceneIndex?.materialTextureSlots?.getOrNull(materialIndex) ?: return null
     val state = daylightController.evaluate()
     val mode = daylightController.activeMood?.daylightLamps ?: daylightController.daylightLamps
-    return slot.effectiveLightMap(mood = mood, daylight = state, lampsMode = mode)
+    val effMood = daylightController.effectiveLightMapMood(mood)
+    return slot.effectiveLightMap(mood = effMood, daylight = state, lampsMode = mode)
   }
 
   /**

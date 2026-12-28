@@ -285,8 +285,9 @@
     ) -> XRLightMapBinding? {
       let state = daylightController.evaluate()
       let mode = daylightController.activeMood?.daylightLamps ?? daylightController.daylightLamps
+      let effMood = daylightController.effectiveLightMapMood(override: mood)
       return session.effectiveLightMap(
-        forMaterial: materialIndex, mood: mood, daylight: state, lampsMode: mode)
+        forMaterial: materialIndex, mood: effMood, daylight: state, lampsMode: mode)
     }
 
     /// Resolves the optional additive `extras.xr.lightMapElectric` binding modulated with `.electric`

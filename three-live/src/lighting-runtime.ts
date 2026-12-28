@@ -236,7 +236,6 @@ interface LightingViewerState {
   // tslint:disable-next-line:no-any
   lmTouched: Set<any>;
   lastLmParams: ActiveLmParams | null;
-  lmOff?: boolean;
   baselineBloomCaptured: boolean;
   baselineBloom: ResolvedBloomOptions | null;
   activeBloom: ResolvedBloomOptions | null;
@@ -590,7 +589,6 @@ function resolveSolarOptions(st: LightingViewerState, sc?: HostSkyConfig): Solar
 const inferLm = (st: LightingViewerState, v: unknown): readonly string[] | undefined => {
   const s = st.lastState;
   return s &&
-    !st.lmOff &&
     (v == null || ((typeof v === 'string' || typeof v === 'number') && Number.isFinite(+v)))
     ? inferSolarLightMapMoods(s.elevationDeg, s.hour)
     : undefined;
@@ -1842,15 +1840,14 @@ function resolvePendingMoodAndTime(viewer: any, st: LightingViewerState): void {
   const ctx = viewer.getLightingBridge();
   let rawMood = ctx.am() as string | number | MoodPresetInput | null;
   const rawTr = ctx.tr();
-  st.lmOff = isExplicitOff(rawMood) || isExplicitOff(rawTr);
-  if (isOffValue(rawMood)) {
-    if (rawMood !== null) ctx.setAm(null);
-    st.preset = null;
-    rawMood = null;
-  }
   const solar = resolveSolarOptions(st, ctx.sc?.() as HostSkyConfig | undefined);
   const trEvent = isSolarEventName(rawTr);
   const parsedRawTod = parseTimeOfDay(rawTr, solar);
+  if (isOffValue(rawMood)) {
+    if (rawMood !== null && (!isExplicitOff(rawMood) || parsedRawTod !== null)) ctx.setAm(null);
+    st.preset = null;
+    rawMood = null;
+  }
   if (rawMood !== null) {
     const preset = parseMoodPreset(rawMood, st.moods);
     if (!preset) {
@@ -1933,7 +1930,7 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     st.probes = [];
     st.probeGlobalEnv = null;
     st.probeDirty = false;
-    st.pmremPending = st.scrubbing = st.lmOff = false;
+    st.pmremPending = st.scrubbing = false;
     st.moods = {};
     st.lastState = st.preset = st.sceneSky = st.sceneSolar = st.sceneFog = viewer.daylightSkyOptions = null;
     clearSceneLightCaches(viewer, st);
@@ -2082,13 +2079,13 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     const solar = resolveSolarOptions(st, ctx.sc?.() as HostSkyConfig | undefined);
     const evKey = isSolarEventName(value);
     const parsed = parseTimeOfDay(value, solar);
-    st.lmOff = parsed === null && isExplicitOff(value);
     if (parsed === null) {
       st.preset = st.activeEvent = null;
       ctx.setAm(null);
       ctx.setTd(null);
       ctx.setMoodExp(null);
     } else {
+      if (isExplicitOff(ctx.am())) ctx.setAm(null);
       st.activeEvent = evKey;
       ctx.setTd(parsed);
       if (st.preset) {
@@ -2108,9 +2105,8 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     }
     const ctx = viewer.getLightingBridge();
     const isOff = isOffValue(value);
-    ctx.setAm(isOff ? null : value);
+    ctx.setAm(isOff && !isExplicitOff(value) ? null : value);
     ctx.setTr(null);
-    st.lmOff = isExplicitOff(value);
     if (isOff) {
       st.preset = st.activeEvent = null;
       ctx.setTd(null);
