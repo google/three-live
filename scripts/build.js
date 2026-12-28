@@ -3201,12 +3201,13 @@ function reportSizes() {
     // (`three-live/lighting`; 0 B in `three-live-viewer.min.js`).
     // +0.3 KB gz in full (lightmap clone deduplication + probe pool camera fix) and +1.5 KB gz in full-webgpu.
     // +0.7 KB gz for Orbit keyboard pan/dolly & modifier guard.
-    {name: 'three-live-full.min.js', budgetKb: '657', noMangleBudgetKb: '660', noTerserBudgetKb: '679'},
-    {name: 'three-live-full-webgpu.min.js', budgetKb: '774', noMangleBudgetKb: '779', noTerserBudgetKb: '799'},
+    // +0.6 KB gz for robust batched/instanced solid section caps (opposing-seam cancellation, open-hair peel, corner split).
+    {name: 'three-live-full.min.js', budgetKb: '658', noMangleBudgetKb: '661', noTerserBudgetKb: '680'},
+    {name: 'three-live-full-webgpu.min.js', budgetKb: '775', noMangleBudgetKb: '780', noTerserBudgetKb: '800'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '406'},
     {name: 'three-live-xr.min.js', budgetKb: '46', noTerserBudgetKb: '48'},
     {name: 'three-live-xr-sensors.min.js', budgetKb: '10'},
-    {name: 'three-live-spatial.min.js', budgetKb: '72', noMangleBudgetKb: '73', noTerserBudgetKb: '75'},
+    {name: 'three-live-spatial.min.js', budgetKb: '73', noMangleBudgetKb: '74', noTerserBudgetKb: '76'},
     {name: 'three-live-sim.min.js', budgetKb: '32', noTerserBudgetKb: '33'},
     {name: 'three-live-splat-webgpu.min.js', budgetKb: '14', noTerserBudgetKb: '15'},
   ];

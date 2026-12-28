@@ -2428,6 +2428,75 @@ async function runThreeViewTests() {
       'triangulateWithHoles stops when its work budget runs out',
     );
 
+    // Batched touching boxes of different depths + attached open ceiling tail + corner-touching figure-8 + uniform plane offset.
+    {
+      const mkBox = (cx: number, cy: number, cz: number, sx: number, sy: number, sz: number) => {
+        const g = new THREE.BoxGeometry(sx, sy, sz);
+        const p = Array.from(g.getAttribute('position').array as Float32Array);
+        for (let i = 0; i < p.length; i += 3) {
+          p[i] += cx;
+          p[i + 1] += cy;
+          p[i + 2] += cz;
+        }
+        return {p, idx: Array.from(g.index!.array as Uint16Array)};
+      };
+      const b1 = mkBox(0, 0.5, 0.5, 2, 1, 1);
+      const b2 = mkBox(0, 0.5, 1.5, 4, 1, 1);
+      const pos = [...b1.p];
+      const idx = [...b1.idx];
+      const o2 = pos.length / 3;
+      pos.push(...b2.p);
+      idx.push(...b2.idx.map((v) => v + o2));
+      // Open single-sheet ceiling tail attached at y=1.0, z=2.0..4.0
+      const o3 = pos.length / 3;
+      pos.push(-2, 1, 2, 2, 1, 2, 2, 1, 4, -2, 1, 4);
+      idx.push(o3, o3 + 1, o3 + 2, o3, o3 + 2, o3 + 3);
+      const batchedCap = buildSectionCaps([{positions: pos, indices: idx}], {
+        normal: [1, 0, 0],
+        constant: 0.25,
+      });
+      assert(
+        batchedCap.cappedMeshes === 1 &&
+          Math.abs(triArea(batchedCap, [1, 0, 0]) - 2) < 1e-3,
+        `buildSectionCaps: batched touching boxes + open ceiling tail cap cleanly (area=${triArea(batchedCap, [1, 0, 0]).toFixed(4)})`,
+      );
+
+      // Corner-touching boxes (figure-8 vertex at (0.5, 1, 1)) split cleanly into two disjoint caps.
+      const c1 = mkBox(0, 0.5, 0.5, 2, 1, 1);
+      const c2 = mkBox(0, 1.5, 1.5, 2, 1, 1);
+      const cPos = [...c1.p, ...c2.p];
+      const co = c1.p.length / 3;
+      const cIdx = [...c1.idx, ...c2.idx.map((v) => v + co)];
+      const fig8 = buildSectionCaps([{positions: cPos, indices: cIdx}], {
+        normal: [1, 0, 0],
+        constant: 0.25,
+      });
+      assert(
+        fig8.cappedMeshes === 1 && Math.abs(triArea(fig8, [1, 0, 0]) - 2) < 1e-3,
+        `buildSectionCaps: corner-touching figure-8 boxes split cleanly (area=${triArea(fig8, [1, 0, 0]).toFixed(4)})`,
+      );
+
+      // Uniform scene-level cOff across small (0.5m) and large (20m) meshes.
+      const smallBox = mkBox(0, 0.25, 0, 0.5, 0.5, 0.5);
+      const bigBox = mkBox(10, 10, 0, 20, 20, 2);
+      const mixed = buildSectionCaps(
+        [
+          {positions: smallBox.p, indices: smallBox.idx},
+          {positions: bigBox.p, indices: bigBox.idx},
+        ],
+        {normal: [0, 0, 1], constant: 0.1},
+      );
+      const z0 = mixed.positions[2];
+      let maxDz = 0;
+      for (let i = 2; i < mixed.positions.length; i += 3) {
+        maxDz = Math.max(maxDz, Math.abs(mixed.positions[i] - z0));
+      }
+      assert(
+        mixed.cappedMeshes === 2 && maxDz < 1e-6,
+        `buildSectionCaps: uniform plane offset across mixed mesh spans (maxDz=${maxDz})`,
+      );
+    }
+
     // Parent Group `boundsIgnore`, translucent glass skipping `section-cap-color`, and `pickMesh` section clipping.
     const grpScene = new THREE.Scene();
     const siteGrp = new THREE.Group();

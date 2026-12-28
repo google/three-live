@@ -66,6 +66,7 @@ pub mod resource_cache;
 pub mod scene;
 #[cfg(feature = "boa")]
 pub mod scene_link;
+pub mod section_cap;
 #[cfg(feature = "boa")]
 pub mod semantic_doc;
 #[cfg(all(feature = "boa", feature = "kits"))]

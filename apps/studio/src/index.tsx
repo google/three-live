@@ -244,6 +244,7 @@ export default function StudioApp() {
   const [sectionOffset, setSectionOffset] = useState(0.5);
   const [sectionOffsetLabel, setSectionOffsetLabel] = useState('50%');
   const [sectionFlipped, setSectionFlipped] = useState(false);
+  const [sectionCap, setSectionCap] = useState('solid');
   const [sectionPlane, setSectionPlane] = useState('none');
   const [spatialMeasure, setSpatialMeasure] = useState('none');
   const [measureReadout, setMeasureReadout] = useState('');
@@ -1110,10 +1111,21 @@ export default function StudioApp() {
                   <VStack style={{gap: '4px', width: '100%', paddingTop: '2px'}}>
                     <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
                       <Text style={{fontSize: '11px', color: '#94a3b8'}}>Position</Text>
-                      <HStack style={{gap: '8px', alignItems: 'center'}}>
+                      <HStack style={{gap: '6px', alignItems: 'center'}}>
                         <Text className="studio-tabular" style={{fontSize: '11px', color: '#cbd5e1'}}>
                           {sectionOffsetLabel}
                         </Text>
+                        <Button
+                          className="studio-btn"
+                          style={sectionCap === 'solid' ? SEG_MINI_ACTIVE : CHIP_BTN_BASE}
+                          onClick={() =>
+                            Aether.host('studio.setViewOption', {
+                              key: 'sectionCap',
+                              value: sectionCap === 'solid' ? 'none' : 'solid',
+                            })
+                          }>
+                          Solid cap
+                        </Button>
                         <Button
                           className="studio-btn"
                           style={sectionFlipped ? SEG_MINI_ACTIVE : CHIP_BTN_BASE}
@@ -1842,6 +1854,7 @@ export default function StudioApp() {
         ambientOcclusionQuality={viewAmbientOcclusionQuality}
         explode={explode}
         sectionPlane={sectionPlane}
+        sectionCap={sectionCap}
         spatialMeasure={spatialMeasure}
         measureClearRevision={measureClearRevision}
         xrMode={xrMode}

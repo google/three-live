@@ -1167,6 +1167,13 @@ test('Studio Inspect/Edit UX: sectionFlip, persistent measureReadout, clearMeasu
     h.hosts['studio.setViewOption'].run({args: {key: 'sectionOffset', value: 0.25}});
     assert.equal(h.state.get('sectionPlane'), '-y:1.500');
 
+    h.hosts['studio.setViewOption'].run({args: {key: 'sectionCap', value: 'none'}});
+    assert.equal(h.state.get('sectionCap'), 'none');
+    h.hosts['studio.setViewOption'].run({args: {key: 'sectionCap', value: 'solid'}});
+    assert.equal(h.state.get('sectionCap'), 'solid');
+    h.hosts['studio.setViewOption'].run({args: {key: 'sectionCap', value: 'invalid'}});
+    assert.equal(h.state.get('sectionCap'), 'solid');
+
     h.hosts['studio.setViewOption'].run({args: {key: 'sectionAxis', value: 'none'}});
     assert.equal(h.state.get('sectionFlipped'), false);
     assert.equal(h.state.get('sectionPlane'), 'none');
@@ -1202,11 +1209,13 @@ test('Studio Inspect/Edit UX: sectionFlip, persistent measureReadout, clearMeasu
     // 4. Cross-platform parity across Web, Android, and iOS (reactive measureClearRevision, zero 16ms bounce)
     const indexSrc = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'index.tsx'), 'utf8');
     assert.ok(indexSrc.includes('measureClearRevision={measureClearRevision}'), 'index.tsx must bind measureClearRevision on <ThreeLive>');
+    assert.ok(indexSrc.includes('sectionCap={sectionCap}'), 'index.tsx must bind sectionCap on <ThreeLive>');
     for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
       const src = fs.readFileSync(hostPath, 'utf8');
       for (const token of [
         'sectionFlip',
         'sectionFlipped',
+        'sectionCap',
         'measureReadout',
         'studio.clearMeasure',
         'measureClearRevision',

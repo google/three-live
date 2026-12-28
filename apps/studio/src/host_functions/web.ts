@@ -570,6 +570,7 @@ function resetViewState(reapplyConfig) {
     write('sectionOffset', 0.5);
     write('sectionOffsetLabel', '50%');
     write('sectionFlipped', false);
+    write('sectionCap', 'solid');
     write('sectionPlane', 'none');
     write('spatialMeasure', 'none');
     write('measureReadout', '');
@@ -7019,6 +7020,15 @@ export default {
           write('sectionOffsetLabel', resolved.label);
           write('sectionPlane', resolved.spec);
         });
+      } else if (key === 'sectionCap') {
+        const norm =
+          raw === true || raw === 1
+            ? 'solid'
+            : raw === false || raw === 0
+              ? 'none'
+              : String(raw || '').trim().toLowerCase();
+        if (norm !== 'solid' && norm !== 'none') return;
+        write('sectionCap', norm);
       } else if (key === 'spatialMeasure') {
         const mode = String(raw || 'none').trim().toLowerCase();
         if (mode !== 'none' && mode !== 'bounds' && mode !== 'tape') return;

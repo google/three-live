@@ -43,12 +43,18 @@ data class SectionState(
   val axis: SectionAxis = SectionAxis.NONE,
   val offsetMeters: Double = 0.0,
   val normalized: Double = 0.5,
+  val capMode: SectionCapMode = SectionCapMode.NONE,
+  val capColor: String? = null,
 ) {
   /** Canonical `section-plane` attribute value (`"none"` or `"<axis>:<meters>"`). */
   val sectionPlaneAttribute: String
     get() =
       if (axis == SectionAxis.NONE) "none"
       else String.format(Locale.US, "%s:%.4f", axis.wireName, offsetMeters)
+
+  /** Canonical `section-cap` attribute value (`"solid"` or `"none"`). */
+  val sectionCapAttribute: String
+    get() = capMode.wireName
 }
 
 /**
@@ -90,7 +96,7 @@ class SectionController(
         val (m, n) =
           if (offsetMeters != null) resolveSectionOffset(offsetMeters, lo, hi)
           else resolveSectionOffset(String.format(Locale.US, "%.4f", state.normalized), lo, hi)
-        SectionState(axis = axis, offsetMeters = m, normalized = n)
+        state.copy(axis = axis, offsetMeters = m, normalized = n)
       }
     onChange?.invoke(state, currentPlaneState())
   }
@@ -103,7 +109,7 @@ class SectionController(
       } else {
         val (lo, hi) = axisBounds(axis)
         val (m, n) = resolveSectionOffset(offset, lo, hi)
-        SectionState(axis = axis, offsetMeters = m, normalized = n)
+        state.copy(axis = axis, offsetMeters = m, normalized = n)
       }
     onChange?.invoke(state, currentPlaneState())
   }
@@ -113,13 +119,33 @@ class SectionController(
     setSectionPlane(SectionAxis.NONE)
   }
 
-  /** Applies declarative `section-plane`, `section-axis`, and `section-offset` attribute values. */
+  /** Sets the active `section-cap` mode (`SOLID` or `NONE`) and optional hex `section-cap-color`. */
+  @JvmOverloads
+  fun setSectionCap(mode: SectionCapMode, color: String? = state.capColor) {
+    state = state.copy(capMode = mode, capColor = color)
+    onChange?.invoke(state, currentPlaneState())
+  }
+
+  /** Applies declarative `section-plane`, `section-axis`, `section-offset`, `section-cap`, and `section-cap-color` attributes. */
   @JvmOverloads
   fun syncAttributes(
     sectionPlane: String? = null,
     sectionAxis: String? = null,
     sectionOffset: String? = null,
+    sectionCap: String? = null,
+    sectionCapColor: String? = null,
   ) {
+    if (sectionCap != null) {
+      state = state.copy(capMode = SectionCapMode.parse(sectionCap))
+    }
+    if (sectionCapColor != null) {
+      state =
+        state.copy(
+          capColor =
+            if (SectionCapBuilder.parseSectionCapColor(sectionCapColor) != null) sectionCapColor.trim()
+            else null,
+        )
+    }
     val rawPlane = sectionPlane?.trim()?.lowercase(Locale.US) ?: ""
     val rawAxis = sectionAxis?.trim()?.lowercase(Locale.US) ?: ""
 

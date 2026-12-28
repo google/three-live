@@ -265,7 +265,62 @@ async function run() {
       '__section_cap__ must live directly on scene (outside ClippingGroup) so it is not clipped',
     );
     assert.deepStrictEqual(capObj.material.clippingPlanes, [], 'Cap material must disable clippingPlanes');
+    assert.strictEqual(capObj.material.polygonOffset, true, 'Cap material must enable polygonOffset');
     assert.ok(capObj.material.color.r > 0.9 && capObj.material.color.b < 0.05, 'Cap material should apply section-cap-color');
+
+    // InstancedMesh capping: only instances crossing the section plane get capped.
+    const instScene = new THREE.Scene();
+    const inst = new THREE.InstancedMesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshStandardMaterial({color: 0xdddddd}),
+      3,
+    );
+    inst.name = 'Cabinets';
+    const m4 = new THREE.Matrix4();
+    m4.makeTranslation(0, 0, 0);
+    inst.setMatrixAt(0, m4);
+    m4.makeTranslation(0, 5, 0); // not cut by y:0.1
+    inst.setMatrixAt(1, m4);
+    m4.makeTranslation(3, 0, 0);
+    inst.setMatrixAt(2, m4);
+    instScene.add(inst);
+    const instGlb = parseGLB(instScene.toGLB());
+    await view.loadGLBData(instGlb);
+    attrs.set('section-plane', 'y:0.1');
+    attrs.set('section-cap', 'solid');
+    view.render();
+    const instCap = getSectionCapMesh(view);
+    const instPrim = instCap?.primitives?.[0];
+    assert.ok(instPrim && instPrim.indexCount > 0, 'InstancedMesh section-cap should generate cap triangles');
+    let instArea = 0;
+    const ip = instPrim.positions as Float32Array;
+    const ii = instPrim.indices as Uint32Array;
+    for (let t = 0; t < ii.length; t += 3) {
+      const a = ii[t] * 3;
+      const b = ii[t + 1] * 3;
+      const c = ii[t + 2] * 3;
+      const ux = ip[b] - ip[a];
+      const uz = ip[b + 2] - ip[a + 2];
+      const vx = ip[c] - ip[a];
+      const vz = ip[c + 2] - ip[a + 2];
+      // Cross product Y component for plane normal (0, 1, 0): uz*vx - ux*vz
+      instArea += (uz * vx - ux * vz) * 0.5;
+    }
+    assert.ok(
+      Math.abs(instArea - 2.0) < 1e-3,
+      `InstancedMesh section-cap should cap exactly 2 intersecting 1x1x1 boxes (area=2.0), got ${instArea}`,
+    );
+    const capY0 = ip[1];
+    for (let i = 0; i < ip.length; i += 3) {
+      assert.ok(
+        Math.abs(ip[i + 1] - capY0) < 1e-5,
+        'InstancedMesh cap vertices should share one uniform nudged plane',
+      );
+      assert.ok(
+        (ip[i] >= -0.51 && ip[i] <= 0.51) || (ip[i] >= 2.49 && ip[i] <= 3.51),
+        `Unexpected instanced cap vertex X=${ip[i]}`,
+      );
+    }
 
     // Disabling section-cap removes and disposes the cap mesh
     attrs.set('section-cap', 'none');

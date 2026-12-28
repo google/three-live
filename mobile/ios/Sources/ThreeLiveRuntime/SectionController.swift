@@ -50,16 +50,31 @@ public struct SectionState: Sendable, Equatable {
   public var axis: SectionAxis
   public var offsetMeters: Double
   public var normalized: Double
+  public var capMode: SectionCapMode
+  public var capColor: String?
 
-  public init(axis: SectionAxis = .none, offsetMeters: Double = 0, normalized: Double = 0.5) {
+  public init(
+    axis: SectionAxis = .none,
+    offsetMeters: Double = 0,
+    normalized: Double = 0.5,
+    capMode: SectionCapMode = .none,
+    capColor: String? = nil
+  ) {
     self.axis = axis
     self.offsetMeters = offsetMeters
     self.normalized = normalized
+    self.capMode = capMode
+    self.capColor = capColor
   }
 
   /// Canonical `section-plane` attribute value (`"none"` or `"<axis>:<meters>"`).
   public var sectionPlaneAttribute: String {
     axis == .none ? "none" : String(format: "%@:%.4f", axis.rawValue, offsetMeters)
+  }
+
+  /// Canonical `section-cap` attribute value (`"solid"` or `"none"`).
+  public var sectionCapAttribute: String {
+    capMode.rawValue
   }
 }
 
@@ -197,12 +212,32 @@ public final class SectionController {
     setSectionPlane(.none)
   }
 
-  /// Applies declarative `section-plane`, `section-axis`, and `section-offset` attribute values.
+  /// Sets the active `section-cap` mode and optional hex `section-cap-color`.
+  public func setSectionCap(_ mode: SectionCapMode, color: String? = nil) {
+    state.capMode = mode
+    if let color = color {
+      state.capColor = SectionCapBuilder.parseSectionCapColor(color) != nil ? color.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+    }
+    onChange?(state, currentPlaneState())
+  }
+
+  /// Applies declarative `section-plane`, `section-axis`, `section-offset`, `section-cap`, and `section-cap-color` attributes.
   public func syncAttributes(
     sectionPlane: String? = nil,
     sectionAxis: String? = nil,
-    sectionOffset: String? = nil
+    sectionOffset: String? = nil,
+    sectionCap: String? = nil,
+    sectionCapColor: String? = nil
   ) {
+    if let sectionCap = sectionCap {
+      state.capMode = SectionCapMode.parse(sectionCap)
+    }
+    if let sectionCapColor = sectionCapColor {
+      state.capColor =
+        SectionCapBuilder.parseSectionCapColor(sectionCapColor) != nil
+        ? sectionCapColor.trimmingCharacters(in: .whitespacesAndNewlines)
+        : nil
+    }
     let rawPlane = (sectionPlane ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     let rawAxis = (sectionAxis ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 

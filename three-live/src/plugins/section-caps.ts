@@ -47,9 +47,10 @@ function idOf(o: object): number {
 }
 
 /**
- * Whether a viewer mesh gets a cap: visible, static, opaque scene meshes only.
- * Plugin / gizmo meshes, instanced, skinned, and morphed meshes,
- * `boundsIgnore` context meshes, and `sectionCap: false` opt-outs are skipped.
+ * Whether a viewer mesh gets a cap: visible, static, opaque scene meshes only
+ * (including hardware-instanced meshes). Plugin / gizmo meshes, skinned and
+ * morphed meshes, `boundsIgnore` context meshes, and `sectionCap: false`
+ * opt-outs are skipped.
  */
 export function isSectionCapEligible(mesh: any, gltf: any): boolean {
   const xr = mesh?.extras?.xr ?? mesh?.userData?.xr;
@@ -75,8 +76,6 @@ export function isSectionCapEligible(mesh: any, gltf: any): boolean {
     mesh.extras?.sectionCap === false ||
     mesh.userData?.sectionCap === false ||
     xr?.sectionCap === false ||
-    mesh.instanceMatrices ||
-    obj?.isInstancedMesh ||
     obj?.isSkinnedMesh ||
     (Array.isArray(obj?.morphTargetInfluences) && obj.morphTargetInfluences.length > 0) ||
     objTransparent ||
@@ -85,7 +84,6 @@ export function isSectionCapEligible(mesh: any, gltf: any): boolean {
     mesh.primitives.some(
       (p: any) =>
         !p?.positions ||
-        p.instanceCount !== undefined ||
         p.primitiveDef?.targets?.length ||
         p.alphaMode === 'BLEND' ||
         p.isTransmissive,
@@ -131,28 +129,57 @@ function boxOf(p: ArrayLike<number> & object): number[] {
   return b;
 }
 
-/** Whether the plane (in root space) passes through the mesh's bounds. */
-function planeCutsMesh(mesh: any, n: number[], c: number): boolean {
-  const m = mesh.transform;
+/** Whether the plane (in root space) passes through a transformed local AABB. */
+function planeCutsBox(b: readonly number[], m: ArrayLike<number>, n: number[], c: number): boolean {
   let neg = false;
   let pos = false;
-  for (const prim of mesh.primitives) {
-    const b = boxOf(prim.positions);
-    for (let corner = 0; corner < 8; corner++) {
-      const x = b[corner & 1 ? 3 : 0];
-      const y = b[corner & 2 ? 4 : 1];
-      const z = b[corner & 4 ? 5 : 2];
-      const d =
-        n[0] * (m[0] * x + m[4] * y + m[8] * z + m[12]) +
-        n[1] * (m[1] * x + m[5] * y + m[9] * z + m[13]) +
-        n[2] * (m[2] * x + m[6] * y + m[10] * z + m[14]) -
-        c;
-      if (d < 0) neg = true;
-      else pos = true;
-      if (neg && pos) return true;
-    }
+  for (let corner = 0; corner < 8; corner++) {
+    const x = b[corner & 1 ? 3 : 0];
+    const y = b[corner & 2 ? 4 : 1];
+    const z = b[corner & 4 ? 5 : 2];
+    const d =
+      n[0] * (m[0] * x + m[4] * y + m[8] * z + m[12]) +
+      n[1] * (m[1] * x + m[5] * y + m[9] * z + m[13]) +
+      n[2] * (m[2] * x + m[6] * y + m[10] * z + m[14]) -
+      c;
+    if (d < 0) neg = true;
+    else pos = true;
+    if (neg && pos) return true;
   }
   return false;
+}
+
+/** Whether the plane (in root space) passes through the mesh's bounds. */
+function planeCutsMesh(mesh: any, m: ArrayLike<number>, n: number[], c: number): boolean {
+  for (const prim of mesh.primitives) {
+    if (planeCutsBox(boxOf(prim.positions), m, n, c)) return true;
+  }
+  return false;
+}
+
+function mulMat4Off(a: ArrayLike<number>, b: ArrayLike<number>, o: number, out: Float32Array): void {
+  for (let c = 0; c < 4; c++) {
+    const k = o + c * 4;
+    for (let r = 0; r < 4; r++) {
+      out[c * 4 + r] = a[r] * b[k] + a[4 + r] * b[k + 1] + a[8 + r] * b[k + 2] + a[12 + r] * b[k + 3];
+    }
+  }
+}
+
+/** Returns instance matrix buffer & count for an InstancedMesh, or `null`. */
+function getMeshInstances(
+  mesh: any,
+): {array: ArrayLike<number>; count: number; version: number | undefined} | null {
+  const obj = mesh?.object3d;
+  const im = obj?.isInstancedMesh ? obj.instanceMatrix : null;
+  const arr: ArrayLike<number> | undefined = im?.array ?? mesh?.instanceMatrices;
+  if (!arr || arr.length < 16) return null;
+  const max = (arr.length / 16) | 0;
+  const rawCount = im?.array ? obj.count : mesh.instanceCount;
+  const count = Math.max(0, Math.min(max, typeof rawCount === 'number' ? rawCount : max));
+  return count > 0
+    ? {array: arr, count, version: typeof im?.version === 'number' ? im.version : undefined}
+    : null;
 }
 
 function srgbToLinear(c: number): number {
@@ -199,15 +226,40 @@ export function renderSectionCaps(
   n.forEach(mix);
   mix(c);
   rgb.forEach(mix);
-  const eligible: any[] = [];
+  const eligible: Array<{mesh: any; matrices: Float32Array[] | null}> = [];
+  const tmpMat = new Float32Array(16);
   for (const mesh of viewer.meshes ?? []) {
     if (!isSectionCapEligible(mesh, viewer.gltf)) continue;
     if (isHidden?.(mesh)) continue;
-    if (!planeCutsMesh(mesh, n, c)) continue;
-    eligible.push(mesh);
-    mix(idOf(mesh));
-    for (let k = 0; k < 16; k++) mix(mesh.transform[k]);
-    for (const p of mesh.primitives) mix(idOf(p.positions));
+    const inst = getMeshInstances(mesh);
+    if (inst) {
+      const cutMats: Float32Array[] = [];
+      for (let k = 0; k < inst.count; k++) {
+        mulMat4Off(mesh.transform, inst.array, k * 16, tmpMat);
+        if (planeCutsMesh(mesh, tmpMat, n, c)) {
+          cutMats.push(tmpMat.slice());
+        }
+      }
+      if (cutMats.length === 0) continue;
+      eligible.push({mesh, matrices: cutMats});
+      mix(idOf(mesh));
+      for (let k = 0; k < 16; k++) mix(mesh.transform[k]);
+      mix(inst.count);
+      if (inst.version !== undefined) {
+        mix(inst.version);
+      } else {
+        for (const cm of cutMats) {
+          for (let k = 0; k < 16; k++) mix(cm[k]);
+        }
+      }
+      for (const p of mesh.primitives) mix(idOf(p.positions));
+    } else {
+      if (!planeCutsMesh(mesh, mesh.transform, n, c)) continue;
+      eligible.push({mesh, matrices: null});
+      mix(idOf(mesh));
+      for (let k = 0; k < 16; k++) mix(mesh.transform[k]);
+      for (const p of mesh.primitives) mix(idOf(p.positions));
+    }
   }
   mix(eligible.length);
   const syncMatrix = (m: any) => {
@@ -224,8 +276,10 @@ export function renderSectionCaps(
   }
   release(viewer);
 
-  const sources: SectionCapSource[] = eligible.map((mesh) => {
-    // One source per mesh, so loops may span primitives (multi-material).
+  const sources: SectionCapSource[] = [];
+  for (const {mesh, matrices} of eligible) {
+    // One geometry buffer per mesh, so loops may span primitives (multi-material)
+    // and instanced meshes reuse the same positions/indices across cut instances.
     let vCount = 0;
     let iCount = 0;
     for (const p of mesh.primitives) {
@@ -244,8 +298,14 @@ export function renderSectionCaps(
       }
       vo += len;
     }
-    return {positions, indices, matrix: mesh.transform};
-  });
+    if (matrices) {
+      for (const mat of matrices) {
+        sources.push({positions, indices, matrix: mat});
+      }
+    } else {
+      sources.push({positions, indices, matrix: mesh.transform});
+    }
+  }
   const caps = buildSectionCaps(sources, {normal: n, constant: c});
   let mesh: any = null;
   if (caps.indices.length > 0 && threeNs && viewer.scene) {
@@ -259,6 +319,9 @@ export function renderSectionCaps(
       roughness: 1,
       metalness: 0,
       side: threeNs.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -2,
     });
     mat.clippingPlanes = [];
     const obj = new threeNs.Mesh(geo, mat);

@@ -246,38 +246,165 @@ export function triangulateWithHoles(
 }
 
 /**
- * Chains directed segments (`[fromKey, toKey]`) into closed loops. Returns
- * `null` when any endpoint does not have exactly one outgoing and one incoming
- * segment (an open or non-manifold cut).
+ * Chains directed segments (`[fromKey, toKey]`) into closed simple loops.
+ *
+ * - Cancels exact opposing segment pairs (`a -> b` vs `b -> a`) produced when
+ *   abutting solids in a batched mesh share an internal face.
+ * - Isolates weakly connected components so an open / non-manifold sub-shell
+ *   does not discard watertight components in the same mesh.
+ * - Splits balanced multi-branch corners (`inDeg === outDeg > 1`, e.g. boxes
+ *   touching at a shared edge) using sharpest-interior-turn order when `pts2`
+ *   is supplied.
+ *
+ * Returns `null` when no component yields a closed loop.
  */
 export function chainSegments(
   segs: ReadonlyArray<readonly [string, string]>,
+  pts2?: ReadonlyMap<string, Pt2>,
 ): string[][] | null {
-  const out = new Map<string, string>();
+  const out = new Map<string, Map<string, number>>();
+  const inc = new Map<string, Map<string, number>>();
   const indeg = new Map<string, number>();
+  const outdeg = new Map<string, number>();
+  const bump = (m: Map<string, Map<string, number>>, a: string, b: string, d: number) => {
+    let r = m.get(a);
+    const n = (r?.get(b) ?? 0) + d;
+    if (n <= 0) {
+      r?.delete(b);
+      if (r && r.size === 0) m.delete(a);
+    } else {
+      if (!r) m.set(a, (r = new Map()));
+      r.set(b, n);
+    }
+  };
+  const stepEdge = (a: string, b: string, d: number) => {
+    bump(out, a, b, d);
+    bump(inc, b, a, d);
+    outdeg.set(a, (outdeg.get(a) ?? 0) + d);
+    indeg.set(b, (indeg.get(b) ?? 0) + d);
+  };
   for (const [a, b] of segs) {
     if (a === b) continue;
-    if (out.has(a)) return null;
-    out.set(a, b);
-    indeg.set(b, (indeg.get(b) ?? 0) + 1);
+    if ((out.get(b)?.get(a) ?? 0) > 0) stepEdge(b, a, -1);
+    else stepEdge(a, b, 1);
   }
-  for (const k of out.keys()) if (indeg.get(k) !== 1) return null;
-  if (indeg.size !== out.size) return null;
-  const loops: string[][] = [];
-  const seen = new Set<string>();
-  for (const start of out.keys()) {
-    if (seen.has(start)) continue;
-    const loop: string[] = [];
-    let k = start;
-    while (!seen.has(k)) {
-      seen.add(k);
-      loop.push(k);
-      k = out.get(k)!;
+  if (out.size === 0) return null;
+
+  // Peel dangling open-sheet hairs (inDeg === 0 or outDeg === 0) so an open
+  // ceiling/wall sheet touching a closed box in a batched mesh does not block
+  // the closed box from capping.
+  const q: string[] = [];
+  const inQ = new Set<string>();
+  const enqueue = (v: string) => {
+    if (!inQ.has(v) && ((indeg.get(v) ?? 0) === 0 || (outdeg.get(v) ?? 0) === 0)) {
+      inQ.add(v);
+      q.push(v);
     }
-    if (k !== start) return null;
-    if (loop.length >= 3) loops.push(loop);
+  };
+  for (const v of outdeg.keys()) enqueue(v);
+  for (const v of indeg.keys()) enqueue(v);
+  while (q.length > 0) {
+    const v = q.pop()!;
+    inQ.delete(v);
+    const om = out.get(v);
+    if (om) {
+      for (const [u, c] of [...om]) {
+        stepEdge(v, u, -c);
+        enqueue(u);
+      }
+    }
+    const im = inc.get(v);
+    if (im) {
+      for (const [u, c] of [...im]) {
+        stepEdge(u, v, -c);
+        enqueue(u);
+      }
+    }
   }
-  return loops;
+  if (out.size === 0) return null;
+
+  const pick = (prev: string | null, cur: string, tg: Map<string, number>): string => {
+    const first = tg.keys().next().value!;
+    if (tg.size === 1 || !prev || !pts2) return first;
+    const pP = pts2.get(prev);
+    const pC = pts2.get(cur);
+    if (!pP || !pC) return first;
+    const bx = pP[0] - pC[0];
+    const by = pP[1] - pC[1];
+    if (bx * bx + by * by < 1e-24) return first;
+    let best = first;
+    let bestA = -1;
+    for (const k of tg.keys()) {
+      const pN = pts2.get(k);
+      if (!pN) continue;
+      const dx = pN[0] - pC[0];
+      const dy = pN[1] - pC[1];
+      if (dx * dx + dy * dy < 1e-24) continue;
+      let a = Math.atan2(bx * dy - by * dx, bx * dx + by * dy);
+      if (a <= 0) a += 6.283185307179586;
+      if (a > bestA) {
+        bestA = a;
+        best = k;
+      }
+    }
+    return best;
+  };
+
+  // Partition into weakly connected components; skip unbalanced components.
+  const seen = new Set<string>();
+  const loops: string[][] = [];
+  for (const seed of out.keys()) {
+    if (seen.has(seed)) continue;
+    const comp: string[] = [];
+    const stk: string[] = [seed];
+    seen.add(seed);
+    let ok = true;
+    while (stk.length > 0) {
+      const u = stk.pop()!;
+      comp.push(u);
+      if ((outdeg.get(u) ?? 0) !== (indeg.get(u) ?? 0)) ok = false;
+      for (const m of [out.get(u), inc.get(u)]) {
+        if (!m) continue;
+        for (const v of m.keys()) {
+          if (!seen.has(v)) {
+            seen.add(v);
+            stk.push(v);
+          }
+        }
+      }
+    }
+    if (!ok) continue;
+    for (const start of comp) {
+      while (out.has(start)) {
+        const walk = [start];
+        const pos = new Map<string, number>([[start, 0]]);
+        let prev: string | null = null;
+        let cur = start;
+        let guard = comp.length * 8 + 16;
+        while (guard-- > 0) {
+          const tg = out.get(cur);
+          if (!tg) break;
+          const nxt = pick(prev, cur, tg);
+          stepEdge(cur, nxt, -1);
+          const hit = pos.get(nxt);
+          if (hit !== undefined) {
+            if (walk.length - hit >= 3) loops.push(walk.slice(hit));
+            for (let i = hit + 1; i < walk.length; i++) pos.delete(walk[i]);
+            walk.length = hit + 1;
+            prev = hit > 0 ? walk[hit - 1] : null;
+            cur = nxt;
+            if (hit === 0 && !out.has(cur)) break;
+          } else {
+            pos.set(nxt, walk.length);
+            walk.push(nxt);
+            prev = cur;
+            cur = nxt;
+          }
+        }
+      }
+    }
+  }
+  return loops.length > 0 ? loops : null;
 }
 
 /** Orthonormal `(u, v)` basis of the plane with `u x v = normal`. */
@@ -317,6 +444,7 @@ export function buildSectionCaps(
   const outIdx: number[] = [];
   let capped = 0;
   let skipped = 0;
+  let maxSpan = 0;
   let budget = Math.max(0, maxSourceTriangles);
   const work: WorkBudget = {left: MAX_SECTION_CAP_WORK};
 
@@ -359,6 +487,9 @@ export function buildSectionCaps(
     // the origin), so small parts in large georeferenced scenes still weld.
     const span = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], 1e-9);
     const q = 1e6 / span;
+    const q2 = 2e5 / span;
+    const uRef = lo[0] * bu[0] + lo[1] * bu[1] + lo[2] * bu[2];
+    const vRef = lo[0] * bv[0] + lo[1] * bv[1] + lo[2] * bv[2];
     for (let i = 0; i < vCount; i++) {
       const wx = w[i * 3];
       const wy = w[i * 3 + 1];
@@ -371,18 +502,19 @@ export function buildSectionCaps(
     // Vertices on the plane count as cut away (symbolic perturbation), so
     // every crossing triangle yields exactly one segment.
     const side = (i: number) => d[i] >= 0;
-    const pts = new Map<string, [number, number, number]>();
+    const pts2 = new Map<string, Pt2>();
     const edgePoint = (i: number, j: number): string => {
       const [a, b] = keys[i] < keys[j] ? [i, j] : [j, i];
-      const key = `${keys[a]}|${keys[b]}`;
-      if (!pts.has(key)) {
-        const t = d[a] / (d[a] - d[b]);
-        pts.set(key, [
-          w[a * 3] + (w[b * 3] - w[a * 3]) * t,
-          w[a * 3 + 1] + (w[b * 3 + 1] - w[a * 3 + 1]) * t,
-          w[a * 3 + 2] + (w[b * 3 + 2] - w[a * 3 + 2]) * t,
-        ]);
-      }
+      const t = d[a] / (d[a] - d[b]);
+      const px = w[a * 3] + (w[b * 3] - w[a * 3]) * t;
+      const py = w[a * 3 + 1] + (w[b * 3 + 1] - w[a * 3 + 1]) * t;
+      const pz = w[a * 3 + 2] + (w[b * 3 + 2] - w[a * 3 + 2]) * t;
+      const pu = px * bu[0] + py * bu[1] + pz * bu[2];
+      const pv = px * bv[0] + py * bv[1] + pz * bv[2];
+      // Key by quantized 2D plane coordinates so abutting boxes of different
+      // depths in a batched mesh weld and cancel their shared internal seam.
+      const key = `${Math.round((pu - uRef) * q2)},${Math.round((pv - vRef) * q2)}`;
+      if (!pts2.has(key)) pts2.set(key, [pu, pv]);
       return key;
     };
     const segs: Array<[string, string]> = [];
@@ -415,7 +547,7 @@ export function buildSectionCaps(
       if (enter && exit && enter !== exit) segs.push([enter, exit]);
     }
     if (segs.length === 0) continue;
-    const loops = chainSegments(segs);
+    const loops = chainSegments(segs, pts2);
     if (!loops) {
       skipped++;
       continue;
@@ -427,11 +559,7 @@ export function buildSectionCaps(
       // Planar points; drop consecutive duplicates (plane through vertices).
       const l2: Pt2[] = [];
       for (const k of lk) {
-        const P = pts.get(k)!;
-        const q2: Pt2 = [
-          P[0] * bu[0] + P[1] * bu[1] + P[2] * bu[2],
-          P[0] * bv[0] + P[1] * bv[1] + P[2] * bv[2],
-        ];
+        const q2 = pts2.get(k)!;
         const last = l2[l2.length - 1];
         if (
           !last ||
@@ -486,19 +614,33 @@ export function buildSectionCaps(
       if (!tris.length) continue;
       any = true;
       const base = outPos.length / 3;
-      // Back to 3D on the plane (x * u + y * v + c * n), nudged a hair toward
-      // the removed side so coplanar kept faces cannot z-fight the cap.
-      const cOff = c + span * 1e-5;
+      // Place vertices on the exact plane first; apply a single scene-uniform
+      // nudge after all sources finish so caps from small and large meshes
+      // share one coplanar sheet instead of stepping against each other.
       for (const [x, y] of verts) {
         outPos.push(
-          x * bu[0] + y * bv[0] + cOff * n[0],
-          x * bu[1] + y * bv[1] + cOff * n[1],
-          x * bu[2] + y * bv[2] + cOff * n[2],
+          x * bu[0] + y * bv[0] + c * n[0],
+          x * bu[1] + y * bv[1] + c * n[1],
+          x * bu[2] + y * bv[2] + c * n[2],
         );
       }
       for (const t of tris) outIdx.push(base + t);
     }
-    if (any) capped++;
+    if (any) {
+      capped++;
+      if (span > maxSpan) maxSpan = span;
+    }
+  }
+  if (outPos.length > 0) {
+    const nudge = Math.max(1e-4, Math.min(2e-3, maxSpan * 1e-5));
+    const dx = nudge * n[0];
+    const dy = nudge * n[1];
+    const dz = nudge * n[2];
+    for (let i = 0; i < outPos.length; i += 3) {
+      outPos[i] += dx;
+      outPos[i + 1] += dy;
+      outPos[i + 2] += dz;
+    }
   }
   const normals = new Float32Array(outPos.length);
   for (let i = 0; i < normals.length; i += 3) {

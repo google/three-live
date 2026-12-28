@@ -1833,6 +1833,15 @@ object AppHostFunctions {
             }
           }
         }
+        "sectionCap" -> {
+          val norm =
+            when (raw.trim().lowercase(Locale.US)) {
+              "solid", "true", "1" -> "solid"
+              "none", "false", "0" -> "none"
+              else -> return@register null
+            }
+          postState(store) { it.setState("sectionCap", norm) }
+        }
         "spatialMeasure" -> {
           val mode = raw.trim().lowercase(Locale.US)
           if (mode != "none" && mode != "bounds" && mode != "tape") return@register null
@@ -6246,6 +6255,7 @@ object AppHostFunctions {
     s.setState("sectionOffset", "0.5")
     s.setState("sectionOffsetLabel", "50%")
     s.setState("sectionFlipped", "false")
+    s.setState("sectionCap", "solid")
     s.setState("sectionPlane", "none")
     s.setState("spatialMeasure", "none")
     s.setState("measureReadout", "")

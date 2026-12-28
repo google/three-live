@@ -135,6 +135,103 @@ class LayersAndSectionTest {
     sec.clearSectionPlane()
     assertEquals(SectionAxis.NONE, sec.getSectionPlane().axis)
     assertFalse(sec.currentPlaneState().enabled)
+
+    // SectionCapMode & SectionCapColor sync parity.
+    sec.syncAttributes(sectionPlane = "y:1.0", sectionCap = "solid", sectionCapColor = "#ff5500")
+    assertEquals(SectionCapMode.SOLID, sec.getSectionPlane().capMode)
+    assertEquals("solid", sec.getSectionPlane().sectionCapAttribute)
+    assertEquals("#ff5500", sec.getSectionPlane().capColor)
+    sec.setSectionCap(SectionCapMode.NONE)
+    assertEquals(SectionCapMode.NONE, sec.getSectionPlane().capMode)
+  }
+
+  @Test
+  fun sectionCapBuilderParityBatchedAndInstanced() {
+    fun makeBox(cx: Float, cy: Float, cz: Float, sx: Float, sy: Float, sz: Float): Pair<FloatArray, IntArray> {
+      val hx = sx * 0.5f; val hy = sy * 0.5f; val hz = sz * 0.5f
+      val x0 = cx - hx; val x1 = cx + hx
+      val y0 = cy - hy; val y1 = cy + hy
+      val z0 = cz - hz; val z1 = cz + hz
+      val pos = floatArrayOf(
+        x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1,
+        x1, y0, z0, x0, y0, z0, x0, y1, z0, x1, y1, z0,
+        x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1,
+        x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0,
+        x0, y1, z1, x1, y1, z1, x1, y1, z0, x0, y1, z0,
+        x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1,
+      )
+      val idx = IntArray(36)
+      for (f in 0 until 6) {
+        val b = f * 4
+        idx[f * 6] = b; idx[f * 6 + 1] = b + 1; idx[f * 6 + 2] = b + 2
+        idx[f * 6 + 3] = b; idx[f * 6 + 4] = b + 2; idx[f * 6 + 5] = b + 3
+      }
+      return pos to idx
+    }
+
+    fun capArea(g: SectionCapGeometry, n: DoubleArray): Double {
+      var a = 0.0
+      var t = 0
+      while (t + 2 < g.indices.size) {
+        val i = g.indices[t] * 3; val j = g.indices[t + 1] * 3; val k = g.indices[t + 2] * 3
+        val ux = (g.positions[j] - g.positions[i]).toDouble()
+        val uy = (g.positions[j + 1] - g.positions[i + 1]).toDouble()
+        val uz = (g.positions[j + 2] - g.positions[i + 2]).toDouble()
+        val vx = (g.positions[k] - g.positions[i]).toDouble()
+        val vy = (g.positions[k + 1] - g.positions[i + 1]).toDouble()
+        val vz = (g.positions[k + 2] - g.positions[i + 2]).toDouble()
+        a += ((uy * vz - uz * vy) * n[0] + (uz * vx - ux * vz) * n[1] + (ux * vy - uy * vx) * n[2]) * 0.5
+        t += 3
+      }
+      return a
+    }
+
+    // 1. Batched touching boxes of different depths + attached open sheet tail.
+    val (p1, i1) = makeBox(0f, 0.5f, 0.5f, 2f, 1f, 1f)
+    val (p2, i2) = makeBox(0f, 0.5f, 1.5f, 4f, 1f, 1f)
+    val tailP = floatArrayOf(-2f, 1f, 2f, 2f, 1f, 2f, 2f, 1f, 4f, -2f, 1f, 4f)
+    val pos = FloatArray(p1.size + p2.size + tailP.size)
+    System.arraycopy(p1, 0, pos, 0, p1.size)
+    System.arraycopy(p2, 0, pos, p1.size, p2.size)
+    System.arraycopy(tailP, 0, pos, p1.size + p2.size, tailP.size)
+    val o2 = p1.size / 3
+    val o3 = (p1.size + p2.size) / 3
+    val idx = IntArray(i1.size + i2.size + 6)
+    System.arraycopy(i1, 0, idx, 0, i1.size)
+    for (k in i2.indices) idx[i1.size + k] = i2[k] + o2
+    idx[i1.size + i2.size] = o3; idx[i1.size + i2.size + 1] = o3 + 1; idx[i1.size + i2.size + 2] = o3 + 2
+    idx[i1.size + i2.size + 3] = o3; idx[i1.size + i2.size + 4] = o3 + 2; idx[i1.size + i2.size + 5] = o3 + 3
+
+    val batched =
+      SectionCapBuilder.buildSectionCaps(
+        listOf(SectionCapSource(pos, idx)),
+        SectionCapPlane(doubleArrayOf(1.0, 0.0, 0.0), 0.25),
+      )
+    assertEquals(1, batched.cappedMeshes)
+    assertEquals(2.0, capArea(batched, doubleArrayOf(1.0, 0.0, 0.0)), 1e-3)
+
+    // 2. Instanced boxes cap only intersecting instances on a uniform plane.
+    val (bp, bi) = makeBox(0f, 0f, 0f, 1f, 1f, 1f)
+    val insts =
+      listOf(
+        doubleArrayOf(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0),
+        doubleArrayOf(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 5.0, 0.0, 1.0),
+        doubleArrayOf(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 3.0, 0.0, 0.0, 1.0),
+      )
+    val instCap =
+      SectionCapBuilder.buildSectionCaps(
+        listOf(SectionCapSource(bp, bi, instanceMatrices = insts)),
+        SectionCapPlane(doubleArrayOf(0.0, 1.0, 0.0), 0.1),
+      )
+    assertEquals(2, instCap.cappedMeshes)
+    assertEquals(2.0, capArea(instCap, doubleArrayOf(0.0, 1.0, 0.0)), 1e-3)
+    val y0 = instCap.positions[1]
+    var p = 1
+    while (p < instCap.positions.size) {
+      assertEquals(y0, instCap.positions[p], 1e-5f)
+      p += 3
+    }
+    assertEquals(null, SectionCapBuilder.chainSegments(listOf("a" to "b", "b" to "c")))
   }
 
   /**

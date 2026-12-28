@@ -129,6 +129,98 @@ final class LayersAndSectionTests: XCTestCase {
     sec.clearSectionPlane()
     XCTAssertEqual(sec.getSectionPlane().axis, .none)
     XCTAssertEqual(sec.currentPlaneState().enabled, false)
+
+    // SectionCapMode & SectionCapColor sync parity.
+    sec.syncAttributes(sectionPlane: "y:1.0", sectionCap: "solid", sectionCapColor: "#ff5500")
+    XCTAssertEqual(sec.getSectionPlane().capMode, .solid)
+    XCTAssertEqual(sec.getSectionPlane().sectionCapAttribute, "solid")
+    XCTAssertEqual(sec.getSectionPlane().capColor, "#ff5500")
+    sec.setSectionCap(.none)
+    XCTAssertEqual(sec.getSectionPlane().capMode, .none)
+  }
+
+  func testSectionCapBuilderParityBatchedAndInstanced() {
+    func makeBox(
+      cx: Float, cy: Float, cz: Float, sx: Float, sy: Float, sz: Float
+    ) -> ([Float], [UInt32]) {
+      let hx = sx * 0.5; let hy = sy * 0.5; let hz = sz * 0.5
+      let x0 = cx - hx; let x1 = cx + hx
+      let y0 = cy - hy; let y1 = cy + hy
+      let z0 = cz - hz; let z1 = cz + hz
+      let pos: [Float] = [
+        x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1,
+        x1, y0, z0, x0, y0, z0, x0, y1, z0, x1, y1, z0,
+        x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1,
+        x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0,
+        x0, y1, z1, x1, y1, z1, x1, y1, z0, x0, y1, z0,
+        x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1,
+      ]
+      var idx: [UInt32] = []
+      for f in 0..<UInt32(6) {
+        let b = f * 4
+        idx.append(contentsOf: [b, b + 1, b + 2, b, b + 2, b + 3])
+      }
+      return (pos, idx)
+    }
+
+    func capArea(_ g: SectionCapGeometry, _ n: SIMD3<Double>) -> Double {
+      var a = 0.0
+      var t = 0
+      while t + 2 < g.indices.count {
+        let i = Int(g.indices[t]) * 3
+        let j = Int(g.indices[t + 1]) * 3
+        let k = Int(g.indices[t + 2]) * 3
+        let u = SIMD3<Double>(
+          Double(g.positions[j] - g.positions[i]),
+          Double(g.positions[j + 1] - g.positions[i + 1]),
+          Double(g.positions[j + 2] - g.positions[i + 2])
+        )
+        let v = SIMD3<Double>(
+          Double(g.positions[k] - g.positions[i]),
+          Double(g.positions[k + 1] - g.positions[i + 1]),
+          Double(g.positions[k + 2] - g.positions[i + 2])
+        )
+        a += simd_dot(simd_cross(u, v), n) * 0.5
+        t += 3
+      }
+      return a
+    }
+
+    // 1. Batched touching boxes of different depths + attached open sheet tail.
+    let (p1, i1) = makeBox(cx: 0, cy: 0.5, cz: 0.5, sx: 2, sy: 1, sz: 1)
+    let (p2, i2) = makeBox(cx: 0, cy: 0.5, cz: 1.5, sx: 4, sy: 1, sz: 1)
+    var pos = p1 + p2
+    let o2 = UInt32(p1.count / 3)
+    let o3 = UInt32(pos.count / 3)
+    pos.append(contentsOf: [-2, 1, 2, 2, 1, 2, 2, 1, 4, -2, 1, 4])
+    var idx = i1 + i2.map { $0 + o2 }
+    idx.append(contentsOf: [o3, o3 + 1, o3 + 2, o3, o3 + 2, o3 + 3])
+
+    let batched = SectionCapBuilder.buildSectionCaps(
+      sources: [SectionCapSource(positions: pos, indices: idx)],
+      plane: SectionCapPlane(normal: SIMD3<Double>(1, 0, 0), constant: 0.25)
+    )
+    XCTAssertEqual(batched.cappedMeshes, 1)
+    XCTAssertEqual(capArea(batched, SIMD3<Double>(1, 0, 0)), 2.0, accuracy: 1e-3)
+
+    // 2. Instanced boxes cap only intersecting instances on a uniform plane.
+    let (bp, bi) = makeBox(cx: 0, cy: 0, cz: 0, sx: 1, sy: 1, sz: 1)
+    let insts: [[Double]] = [
+      [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+      [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 5, 0, 1],
+      [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 3, 0, 0, 1],
+    ]
+    let instCap = SectionCapBuilder.buildSectionCaps(
+      sources: [SectionCapSource(positions: bp, indices: bi, instanceMatrices: insts)],
+      plane: SectionCapPlane(normal: SIMD3<Double>(0, 1, 0), constant: 0.1)
+    )
+    XCTAssertEqual(instCap.cappedMeshes, 2)
+    XCTAssertEqual(capArea(instCap, SIMD3<Double>(0, 1, 0)), 2.0, accuracy: 1e-3)
+    let y0 = instCap.positions[1]
+    for p in stride(from: 1, to: instCap.positions.count, by: 3) {
+      XCTAssertEqual(instCap.positions[p], y0, accuracy: 1e-5)
+    }
+    XCTAssertNil(SectionCapBuilder.chainSegments([("a", "b"), ("b", "c")]))
   }
 
   /// P5b cross-platform parity: real Rust `three-live-cli convert --batch-static` glTF JSON

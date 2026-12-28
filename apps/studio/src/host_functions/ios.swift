@@ -1975,6 +1975,17 @@ private final class StudioHostRuntime: @unchecked Sendable {
             s.setState(key: "sectionPlane", value: spec)
           }
         }
+      case "sectionCap":
+        let rawNorm = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let norm: String
+        switch rawNorm {
+        case "solid", "true", "1": norm = "solid"
+        case "none", "false", "0": norm = "none"
+        default: return nil
+        }
+        postState(box) { s in
+          s.setState(key: "sectionCap", value: norm)
+        }
       case "spatialMeasure":
         let mode = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard mode == "none" || mode == "bounds" || mode == "tape" else { return nil }
@@ -7125,6 +7136,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
     s.setState(key: "sectionOffset", value: "0.5")
     s.setState(key: "sectionOffsetLabel", value: "50%")
     s.setState(key: "sectionFlipped", value: "false")
+    s.setState(key: "sectionCap", value: "solid")
     s.setState(key: "sectionPlane", value: "none")
     s.setState(key: "spatialMeasure", value: "none")
     s.setState(key: "measureReadout", value: "")
