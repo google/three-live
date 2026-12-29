@@ -73,7 +73,6 @@ async function createWebHostHarness(opts = {}) {
     .replace(/^import type \{HostFunctions\} from 'aether\/host';\s*$/m, '')
     .replace(/^\}\s*satisfies\s+HostFunctions;\s*$/m, '};');
   const modPath = path.join(tmpDir, 'web_host.mjs');
-  fs.writeFileSync(modPath, jsSrc, 'utf8');
 
   const state = new Map();
   const storage = new Map();
@@ -134,12 +133,14 @@ async function createWebHostHarness(opts = {}) {
     });
   }
 
+  let disposed = false;
   let activeSubOnDelta = null;
   const aetherApi = {
     read(k) {
-      return state.get(k);
+      return disposed ? undefined : state.get(k);
     },
     write(k, v) {
+      if (disposed) return;
       state.set(k, v);
       if (k === 'editRevision') {
         const payload = state.get('editPayload');
@@ -149,6 +150,7 @@ async function createWebHostHarness(opts = {}) {
       }
     },
     batch(fn) {
+      if (disposed) return;
       fn();
     },
     ...(opts.mockSubscribe
@@ -187,18 +189,21 @@ async function createWebHostHarness(opts = {}) {
   const activeTimers = new Set();
   const realSetTimeout = globalThis.setTimeout;
   const realClearTimeout = globalThis.clearTimeout;
-  globalThis.setTimeout = (fn, ms, ...rest) => {
+  const harnessSetTimeout = (fn, ms, ...rest) => {
+    if (disposed) return 0;
     const id = realSetTimeout(() => {
       activeTimers.delete(id);
-      fn(...rest);
+      if (!disposed) fn(...rest);
     }, ms);
     activeTimers.add(id);
     return id;
   };
-  globalThis.clearTimeout = (id) => {
+  const harnessClearTimeout = (id) => {
     activeTimers.delete(id);
     return realClearTimeout(id);
   };
+  globalThis.setTimeout = harnessSetTimeout;
+  globalThis.clearTimeout = harnessClearTimeout;
 
   const realFetch = globalThis.fetch;
   const llmReplies = opts.llmReplies ? opts.llmReplies.slice() : [];
@@ -230,14 +235,12 @@ async function createWebHostHarness(opts = {}) {
     },
   };
 
-  globalThis.window = win;
-  globalThis.location = win.location;
-  globalThis.localStorage = {
+  const localStorageMock = {
     getItem: (k) => (storage.has(k) ? storage.get(k) : null),
     setItem: (k, v) => storage.set(k, String(v)),
     removeItem: (k) => storage.delete(k),
   };
-  globalThis.document = {
+  const doc = {
     querySelector(sel) {
       return sel === 'three-live' ? mockViewer : null;
     },
@@ -251,6 +254,15 @@ async function createWebHostHarness(opts = {}) {
       return {click() {}, remove() {}};
     },
   };
+  const harnessFetch = (url, init) => {
+    if (disposed) return new Promise(() => {});
+    return opts.fetchWrapper ? opts.fetchWrapper(url, init, realFetch) : realFetch(url, init);
+  };
+
+  globalThis.window = win;
+  globalThis.location = win.location;
+  globalThis.localStorage = localStorageMock;
+  globalThis.document = doc;
   globalThis.MutationObserver = class {
     observe() {}
     disconnect() {}
@@ -259,10 +271,33 @@ async function createWebHostHarness(opts = {}) {
     close() {}
   };
   if (opts.fetchWrapper) {
-    globalThis.fetch = (url, init) => opts.fetchWrapper(url, init, realFetch);
+    globalThis.fetch = harnessFetch;
   }
 
-  const mod = await import(pathToFileURL(modPath).href);
+  // Bind per-harness browser globals lexically so any unawaited async work
+  // settling after cleanup() cannot mutate a later test's globalThis.window
+  // or throw ReferenceError: window is not defined.
+  const envKey = `__studioWebHostEnv_${path.basename(tmpDir).replace(/[^a-zA-Z0-9_]/g, '_')}`;
+  globalThis[envKey] = {
+    window: win,
+    document: doc,
+    location: win.location,
+    localStorage: localStorageMock,
+    fetch: harnessFetch,
+    setTimeout: harnessSetTimeout,
+    clearTimeout: harnessClearTimeout,
+  };
+  const envPreamble =
+    `const {window, document, location, localStorage, fetch, setTimeout, clearTimeout} = globalThis.${envKey};\n` +
+    `delete globalThis.${envKey};\n`;
+  fs.writeFileSync(modPath, envPreamble + jsSrc, 'utf8');
+
+  let mod;
+  try {
+    mod = await import(pathToFileURL(modPath).href);
+  } finally {
+    delete globalThis[envKey];
+  }
   hosts = mod.default;
 
   return {
@@ -280,6 +315,7 @@ async function createWebHostHarness(opts = {}) {
       activeSubOnDelta({__studioSseEvent: JSON.stringify(ev)});
     },
     cleanup() {
+      disposed = true;
       for (const id of activeTimers) realClearTimeout(id);
       activeTimers.clear();
       for (const [k, v] of Object.entries(prevGlobals)) {
@@ -816,7 +852,11 @@ test('web.ts studio.openPhotoAiSettings reuses the single AI dialog over Photo P
     h.state.set('backendMode', 'bridge');
     h.state.set('bridgeUrl', srv.baseUrl);
     h.hosts['studio.connect'].run({args: {url: srv.baseUrl}});
-    for (let i = 0; i < 60 && h.state.get('bridgeConnected') !== true; i++) {
+    for (
+      let i = 0;
+      i < 60 && !(h.state.get('bridgeConnected') === true && h.state.get('activeVersionId') === 'v1');
+      i++
+    ) {
       await new Promise((r) => setTimeout(r, 15));
     }
     assert.equal(h.state.get('backendMode'), 'bridge');
@@ -1366,8 +1406,13 @@ test('Studio Project tab & Zero-State UX: closeProject, deduplicated exports, de
     });
     try {
       await h.hosts['studio.init'].run({});
-      await new Promise((r) => setTimeout(r, 10));
+      await waitFor(() => h.state.get('canShareLink') === true && fetchCalls.includes('/project'));
       await h.hosts['studio.connect'].run({args: {url: 'http://127.0.0.1:4310'}});
+      await waitFor(
+        () =>
+          h.state.get('bridgeConnected') === true &&
+          String(h.state.get('toastMessage') || '').startsWith('Connected to '),
+      );
       assert.equal(h.state.get('canShareLink'), true, 'single-file bridge .js should enable Share link');
       assert.equal(h.state.get('files').length, 2);
       assert.equal(h.state.get('refFiles').length, 1);
