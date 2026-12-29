@@ -1663,6 +1663,46 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
     XCTAssertLessThan(translation(s, 3).y, 0.5)
   }
 
+  /// Mirrors `examples/scenes/ballpit.js`: panels are not colliders, and taps toss balls.
+  func testBallpitPanelsDoNotCollideAndTapsToss() {
+    let json = #"""
+      {
+        "nodes": [
+          {"name": "Room_Floor", "mesh": 0, "translation": [0, -0.85, 0]},
+          {"name": "Pedestal_Table", "mesh": 1, "translation": [0, -0.25, 0]},
+          {"name": "Glass_Panel", "mesh": 1, "translation": [1.1, -0.4, 0], "extras": {"xr": {"collider": false}}},
+          {"name": "Ball_1", "mesh": 2, "translation": [1.1, 0.4, 0], "extras": {"xr": {"physics": "dynamic", "grab": true}}}
+        ],
+        "meshes": [
+          {"primitives": [{"attributes": {"POSITION": 0}}]},
+          {"primitives": [{"attributes": {"POSITION": 1}}]},
+          {"primitives": [{"attributes": {"POSITION": 2}}]}
+        ],
+        "accessors": [
+          {"min": [-1.7, -0.04, -1.7], "max": [1.7, 0.04, 1.7]},
+          {"min": [-0.3, -0.04, -0.3], "max": [0.3, 0.04, 0.3]},
+          {"min": [-0.1, -0.1, -0.1], "max": [0.1, 0.1, 0.1]}
+        ]
+      }
+      """#
+    let (s, _) = session(json)
+    let head = XRPose(position: SIMD3<Float>(0, 1.6, 0))
+    func peakAfterTap(_ node: Int) -> Float {
+      s.dispatchSelect(nodeIndex: node)
+      var peak = translation(s, 3).y
+      for _ in 0..<45 {
+        s.step(dt: 1.0 / 60.0, headPose: head)
+        peak = max(peak, translation(s, 3).y)
+      }
+      for _ in 0..<120 { s.step(dt: 1.0 / 60.0, headPose: head) }
+      return peak
+    }
+    for _ in 0..<120 { s.step(dt: 1.0 / 60.0, headPose: head) }
+    XCTAssertEqual(translation(s, 3).y, -0.71, accuracy: 0.03)
+    XCTAssertGreaterThan(peakAfterTap(3), -0.5)
+    XCTAssertGreaterThan(peakAfterTap(1), -0.5)
+  }
+
   func testArSurfaceGeometryAndSceneMatrixAndLocalBounds() {
     let grid = XRArSurfaceGeometry.buildFloorGridGeometry(y: -0.95)
     XCTAssertFalse(grid.positions.isEmpty)

@@ -415,6 +415,101 @@ async function runXRLiveTests() {
     `Phase 2.2c: XRHeightfieldPhysics roomBounds contains sphere within minX=-1.0 wall (got x=${walledPos[0].toFixed(3)})`,
   );
 
+  // Scene physics: floor and props come from the scene's own meshes (iOS/Android parity)
+  {
+    const boxMesh = (name: string, pos: [number, number, number], half: [number, number, number], xr?: any) => {
+      const transform = mat4Create();
+      mat4FromRotationTranslationScale(transform, [0, 0, 0, 1], pos, [1, 1, 1]);
+      const positions = new Float32Array(24);
+      for (let c = 0; c < 8; c++) {
+        for (let k = 0; k < 3; k++) positions[c * 3 + k] = c & (1 << k) ? half[k] : -half[k];
+      }
+      return {name, visible: true, transform, primitives: [{positions}], extras: xr ? {xr} : undefined};
+    };
+    // `half` is chosen so the farthest corner (the body radius) is 0.11 m.
+    const h = 0.11 / Math.sqrt(3);
+    const makeBall = (name: string, pos: [number, number, number]) =>
+      boxMesh(name, pos, [h, h, h], {physics: 'dynamic'});
+    const floorMesh = boxMesh('Room_Floor', [0, -0.85, 0], [1.7, 0.04, 1.7]);
+    const tableMesh = boxMesh('Pedestal_Table', [0, -0.25, 0], [0.65, 0.04, 0.65]);
+    const panelMesh = boxMesh('Panel', [0.9, -0.5, 0], [0.1, 0.4, 1], {collider: false});
+    const run = (p: XRHeightfieldPhysics, meshes: any[], seconds: number, each?: () => void) => {
+      for (let i = 0; i < Math.round(seconds * 60); i++) {
+        p.stepScene(meshes, 1 / 60);
+        each?.();
+      }
+    };
+
+    const onTable = makeBall('B1', [0, 0.6, 0]);
+    const p1 = new XRHeightfieldPhysics();
+    let minY = Infinity;
+    run(p1, [floorMesh, tableMesh, onTable], 1.2, () => {
+      minY = Math.min(minY, extractPosition(onTable.transform)[1]);
+    });
+    assert(
+      Math.abs(minY - (-0.21 + 0.11)) < 0.02,
+      `Scene physics: ball lands on the table's real top, not an invisible plane (min y=${minY.toFixed(3)})`,
+    );
+
+    const beside = makeBall('B2', [1.1, 0.4, 0]);
+    const p2 = new XRHeightfieldPhysics();
+    minY = Infinity;
+    run(p2, [floorMesh, tableMesh, panelMesh, beside], 1.2, () => {
+      minY = Math.min(minY, extractPosition(beside.transform)[1]);
+    });
+    assert(
+      Math.abs(minY - (-0.81 + 0.11)) < 0.02,
+      `Scene physics: ball beside the table reaches the floor and ignores collider:false (min y=${minY.toFixed(3)})`,
+    );
+
+    const a = makeBall('A', [0, 0.85, 0]);
+    const b = makeBall('B', [0.95, 0.85, 0]);
+    const p3 = new XRHeightfieldPhysics();
+    const pair = [floorMesh, tableMesh, a, b];
+    p3.stepScene(pair, 1 / 60);
+    assert(extractPosition(a.transform)[1] > 0.85, 'Scene physics: multi-ball scenes start with an upward toss');
+    let maxX = 0;
+    run(p3, pair, 20, () => {
+      for (const m of [a, b]) {
+        const q = extractPosition(m.transform);
+        maxX = Math.max(maxX, Math.abs(q[0]), Math.abs(q[2]));
+        minY = Math.min(minY, q[1]);
+      }
+    });
+    assert(maxX <= 1.55 && minY >= -0.72, `Scene physics: balls stay in the pit for 20 s (|x|<=${maxX.toFixed(2)})`);
+
+    assert(p3.impulseOnSelect(pair, a) === true, 'Scene physics: tapping a ball is handled');
+    assert(p3.getOrCreateBody(a).velocity[1] >= 3.8, 'Scene physics: tapping a ball tosses it upward');
+    p3.setVelocity(a, 0, 0, 0);
+    p3.setVelocity(b, 0, 0, 0);
+    p3.impulseOnSelect(pair, tableMesh);
+    assert(
+      p3.getOrCreateBody(a).velocity[1] > 3 && p3.getOrCreateBody(b).velocity[1] > 3,
+      'Scene physics: tapping the table tosses every ball',
+    );
+    assert(
+      p3.impulseOnSelect([floorMesh, tableMesh], tableMesh) === false,
+      'Scene physics: taps in scenes without dynamic bodies are ignored',
+    );
+
+    const held = makeBall('Held', [0, 1, 0]);
+    const p4 = new XRHeightfieldPhysics();
+    for (let i = 0; i < 30; i++) p4.stepScene([floorMesh, held], 1 / 60, 0, undefined, () => true);
+    assert(extractPosition(held.transform)[1] === 1, 'Scene physics: a grabbed ball is left to the hand');
+
+    // Plugin wiring: a tap reaches physics, except while the room simulator is active.
+    const tapped: any[] = [];
+    const tapHost = {getAttribute: () => null, hasAttribute: () => false} as any;
+    const tapCtrl = getXRHostController(tapHost);
+    tapCtrl.physics = {stepScene() {}, impulseOnSelect: (_m: any[], hit: any) => tapped.push(hit)};
+    const tapViewer = {container: tapHost, meshes: pair};
+    tapCtrl.simulator.active = false;
+    xrEnginePlugin.onMeshSelect?.(tapViewer, {meshIndex: 2});
+    tapCtrl.simulator.active = true;
+    xrEnginePlugin.onMeshSelect?.(tapViewer, {meshIndex: 2});
+    assert(tapped.length === 1 && tapped[0] === a, 'Scene physics: element taps reach the tapped ball once');
+  }
+
   // =========================================================================
   // Phase 2.3: Procedural 25-Joint Hand Gesture Classifier
   // =========================================================================

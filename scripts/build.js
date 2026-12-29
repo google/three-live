@@ -3206,7 +3206,8 @@ function reportSizes() {
     {name: 'three-live-full-webgpu.min.js', budgetKb: '775', noMangleBudgetKb: '780', noTerserBudgetKb: '800'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '406'},
     {name: 'three-live-xr.min.js', budgetKb: '46', noTerserBudgetKb: '48'},
-    {name: 'three-live-xr-sensors.min.js', budgetKb: '10'},
+    // +0.7 KB gz: XRHeightfieldPhysics extends XRPhysics, which now collides with scene meshes and tosses on tap.
+    {name: 'three-live-xr-sensors.min.js', budgetKb: '11'},
     {name: 'three-live-spatial.min.js', budgetKb: '73', noMangleBudgetKb: '74', noTerserBudgetKb: '76'},
     {name: 'three-live-sim.min.js', budgetKb: '32', noTerserBudgetKb: '33'},
     {name: 'three-live-splat-webgpu.min.js', budgetKb: '14', noTerserBudgetKb: '15'},

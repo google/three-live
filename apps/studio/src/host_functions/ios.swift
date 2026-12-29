@@ -246,7 +246,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
     DemoScene(id: "cad", file: "cad_gears.js", thumb: "thumb-cad.jpg", tag: "CAD · CSG", name: "CAD Gears", description: "CNC-machined planetary gearbox with CSG billet carrier, 16-tooth involute gears, and instanced bolts", aliases: ["cad_gears", "cad-gears"]),
     DemoScene(id: "tsl", file: "holo_tsl.js", thumb: "thumb-tsl.jpg", tag: "Shaders · TSL", name: "Holo TSL", description: "Loop-free TSL node materials with procedural Voronoi alloy core and animated Fresnel energy shield", aliases: ["holo_tsl", "holo-tsl"]),
     DemoScene(id: "instanced", file: "instanced_lattice.js", thumb: "thumb-instanced.jpg", tag: "GPU Instancing", name: "Instanced Lattice", description: "125-instance hardware GPU crystal lattice around a glowing core", aliases: ["instanced_lattice", "instanced-lattice"], featured: false),
-    DemoScene(id: "pagoda", file: "pagoda.js", thumb: "thumb-pagoda.jpg", tag: "Architecture", name: "Pagoda", description: "Traditional five-story timber Japanese pagoda (3.2m tall) with upturned eaves and bronze sorin spire", aliases: []),
+    DemoScene(id: "pagoda", file: "pagoda.js", thumb: "thumb-pagoda.jpg", tag: "Architecture", name: "Pagoda", description: "Traditional five-story timber Japanese pagoda (3.2m tall) with upturned eaves and bronze sorin spire", aliases: [], featured: false),
+    DemoScene(id: "ballpit", file: "ballpit.js", thumb: "thumb-ballpit.jpg", tag: "XR · Physics", name: "Ballpit", description: "Live physics: tap a ball to toss it, or the table to toss them all", aliases: ["xr", "ball-pit"]),
   ]
 
   private let providerDefaults: [String: ProviderDefault] = [

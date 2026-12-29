@@ -43,8 +43,67 @@ export interface XRCameraCollisionContext {
   isAR?: boolean;
 }
 
+type Vec3 = [number, number, number];
+
+interface AabbCollider {
+  min: Vec3;
+  max: Vec3;
+  /** Upright cylinder-like prop (e.g. a pedestal), collided as a disc in plan. */
+  round?: boolean;
+}
+
+interface SceneBounds {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  ceilingY: number;
+}
+
+/** Floor, props, and walls derived from the loaded scene's own meshes. */
+interface SceneEnvironment {
+  floorY: number;
+  colliders: AabbCollider[];
+  walls: SceneBounds;
+}
+
+/** Shared with the iOS and Android runtimes. */
+const SCENE_WALL = 1.55;
+const WIDE_FLOOR_SPAN = 1.8;
+const TAP_RADIUS = 0.85;
+const FOUNTAIN_START_S = 2.2;
+const FOUNTAIN_PERIOD_S = 1.8;
+const GOLDEN_ANGLE = 2.39996;
+
+const isDynamicMesh = (mesh: any): boolean => {
+  if (!mesh) return false;
+  const t = getMeshXRTraits(mesh);
+  return t?.physics === 'dynamic' && !t?.rigidBody;
+};
+
+/** Meshes that move on their own (or by hand) never act as static colliders. */
+const isMovingTrait = (t: any): boolean =>
+  Boolean(
+    t &&
+      (t.orbit ||
+        t.follow ||
+        t.lazyFollow ||
+        t.billboard ||
+        t.grab ||
+        t.grabbable ||
+        t.rigidBody ||
+        (Array.isArray(t.traits) &&
+          t.traits.some((n: unknown) => n === 'grab' || n === 'billboard' || n === 'follow'))),
+  );
+
 export class XRHeightfieldPhysics {
   private bodies = new WeakMap<object, PhysicsBodyState>();
+  private sceneKey: object | null = null;
+  private sceneEnv: SceneEnvironment | null = null;
+  private elapsed = 0;
+  private fountainTimer = 0;
+  private fountainIndex = 0;
+  private settledTime = 0;
   public gravity: [number, number, number] = [0, -9.81, 0];
   public tableCenter: [number, number] = [0, 0];
   public tableRadius = 0.62;
@@ -96,6 +155,181 @@ export class XRHeightfieldPhysics {
   }
 
   /**
+   * Derives the floor, prop colliders, and walls from the scene's static meshes,
+   * matching the iOS and Android runtimes: a mesh wider than 1.8 m on both
+   * horizontal axes is a floor, everything else is a box (or round) prop.
+   */
+  private syncScene(meshes: any[], fallbackFloorY: number): SceneEnvironment | null {
+    const dyn = meshes.filter((m) => m && m.visible !== false && isDynamicMesh(m));
+    if (dyn.length === 0) return null;
+    if (this.sceneEnv && this.sceneKey === dyn[0]) return this.sceneEnv;
+
+    const colliders: AabbCollider[] = [];
+    let wideFloorY: number | null = null;
+    for (const mesh of meshes) {
+      if (!mesh?.transform || isDynamicMesh(mesh)) continue;
+      const t = getMeshXRTraits(mesh) as any;
+      const colliderOnly = t?.collider === 'only';
+      if ((mesh.visible === false && !colliderOnly) || isMovingTrait(t)) continue;
+      if (t?.collider === false || t?.collider === 'false' || t?.collider === 'none') continue;
+      const min: Vec3 = [Infinity, Infinity, Infinity];
+      const max: Vec3 = [-Infinity, -Infinity, -Infinity];
+      const m = mesh.transform as Float32Array;
+      for (const prim of mesh.primitives ?? []) {
+        const p = prim?.positions;
+        if (!p) continue;
+        for (let i = 0; i + 2 < p.length; i += 3) {
+          for (let k = 0; k < 3; k++) {
+            const w = m[k] * p[i] + m[4 + k] * p[i + 1] + m[8 + k] * p[i + 2] + m[12 + k];
+            if (w < min[k]) min[k] = w;
+            if (w > max[k]) max[k] = w;
+          }
+        }
+      }
+      if (!(min[0] <= max[0])) continue;
+      const spanX = max[0] - min[0];
+      const spanZ = max[2] - min[2];
+      if (spanX > WIDE_FLOOR_SPAN && spanZ > WIDE_FLOOR_SPAN) {
+        wideFloorY = wideFloorY === null ? max[1] : Math.max(wideFloorY, max[1]);
+      } else {
+        const round = spanX > 0.25 && spanX < 2.2 && Math.abs(spanX - spanZ) < 0.05;
+        colliders.push({min, max, round});
+      }
+    }
+    const floorY =
+      wideFloorY ?? colliders.reduce((y, c) => Math.min(y, c.max[1]), fallbackFloorY);
+    for (const c of colliders) c.round = c.round && c.max[1] > floorY + 0.12;
+
+    // Never pull in a body the author placed outside the default walls.
+    let wx = SCENE_WALL;
+    let wz = SCENE_WALL;
+    for (const mesh of dyn) {
+      const p = extractPosition(mesh.transform);
+      const r = this.getOrCreateBody(mesh).radius;
+      wx = Math.max(wx, Math.abs(p[0]) + r);
+      wz = Math.max(wz, Math.abs(p[2]) + r);
+    }
+    this.sceneKey = dyn[0];
+    this.sceneEnv = {
+      floorY,
+      colliders,
+      walls: {minX: -wx, maxX: wx, minZ: -wz, maxZ: wz, ceilingY: Infinity},
+    };
+    this.elapsed = this.fountainTimer = this.settledTime = 0;
+    this.fountainIndex = 0;
+    if (dyn.length > 1) {
+      dyn.forEach((mesh, i) => {
+        const v = this.getOrCreateBody(mesh).velocity;
+        if (v[0] || v[1] || v[2]) return;
+        const a = (i / dyn.length) * Math.PI * 2;
+        this.setVelocity(mesh, Math.cos(a) * 0.85, 1.1 + (i % 4) * 0.45, Math.sin(a) * 0.85);
+      });
+    }
+    return this.sceneEnv;
+  }
+
+  /**
+   * Steps a scene against its own floor and props, and keeps multi-body scenes
+   * lively with a periodic toss (matching the iOS and Android runtimes).
+   */
+  public stepScene(
+    meshes: any[],
+    dt: number,
+    fallbackFloorY = 0,
+    onBounce?: (mesh: any, speed: number) => void,
+    isHeld?: (mesh: any) => boolean,
+  ): void {
+    if (!(dt > 0)) return;
+    const env = this.syncScene(meshes, fallbackFloorY);
+    if (!env) return;
+    const free = isHeld ? meshes.filter((m) => !isDynamicMesh(m) || !isHeld(m)) : meshes;
+    this.step(free, dt, undefined, env.floorY, undefined, onBounce, undefined, env);
+
+    const clampedDt = Math.max(0.001, Math.min(0.05, dt));
+    this.elapsed += clampedDt;
+    const dyn = free.filter((m) => m && m.visible !== false && isDynamicMesh(m));
+    if (dyn.length === 0) return;
+    if (dyn.length > 1) {
+      this.fountainTimer += clampedDt;
+      if (this.elapsed >= FOUNTAIN_START_S && this.fountainTimer >= FOUNTAIN_PERIOD_S) {
+        this.fountainTimer = 0;
+        const i = this.fountainIndex++ % dyn.length;
+        const p = extractPosition(dyn[i].transform);
+        const a = i * GOLDEN_ANGLE + this.elapsed;
+        this.setVelocity(
+          dyn[i],
+          -p[0] * 0.8 + Math.cos(a) * 0.45,
+          3.4 + (i % 4) * 0.45,
+          -p[2] * 0.8 + Math.sin(a) * 0.45,
+        );
+      }
+    }
+    const settled = dyn.every((m) => {
+      const v = this.getOrCreateBody(m).velocity;
+      return v[0] * v[0] + v[1] * v[1] + v[2] * v[2] < 0.025;
+    });
+    this.settledTime = settled ? this.settledTime + clampedDt : 0;
+    if (this.settledTime >= FOUNTAIN_PERIOD_S) {
+      this.settledTime = 0;
+      this.tossAll(dyn);
+    }
+  }
+
+  private tossAll(dyn: any[]): void {
+    dyn.forEach((mesh, i) => {
+      const p = extractPosition(mesh.transform);
+      if (dyn.length === 1) {
+        this.setVelocity(mesh, -p[0] * 1.5, 2.8, -p[2] * 1.5);
+        return;
+      }
+      const a = i * GOLDEN_ANGLE;
+      this.setVelocity(
+        mesh,
+        -p[0] * 0.85 + Math.cos(a) * 0.55,
+        3.6 + (i % 5) * 0.38,
+        -p[2] * 0.85 + Math.sin(a) * 0.55,
+      );
+    });
+  }
+
+  /**
+   * Tapping a dynamic body tosses it and nudges its neighbours; tapping anything
+   * else tosses every body. Returns `false` when the scene has none.
+   */
+  public impulseOnSelect(meshes: any[], hitMesh: any): boolean {
+    const dyn = meshes.filter((m) => m && m.visible !== false && isDynamicMesh(m));
+    if (dyn.length === 0) return false;
+    this.settledTime = 0;
+    const idx = dyn.indexOf(hitMesh);
+    if (idx < 0) {
+      this.tossAll(dyn);
+      return true;
+    }
+    const h = extractPosition(hitMesh.transform);
+    const a = idx * GOLDEN_ANGLE + this.elapsed;
+    const vy = this.getOrCreateBody(hitMesh).velocity[1];
+    this.setVelocity(
+      hitMesh,
+      -h[0] * 0.9 + Math.cos(a) * 0.65,
+      Math.max(vy + 3.8, 3.8),
+      -h[2] * 0.9 + Math.sin(a) * 0.65,
+    );
+    for (const other of dyn) {
+      if (other === hitMesh) continue;
+      const p = extractPosition(other.transform);
+      const d: Vec3 = [p[0] - h[0], p[1] - h[1], p[2] - h[2]];
+      const dist = Math.hypot(d[0], d[1], d[2]);
+      if (dist < 0.01 || dist > TAP_RADIUS) continue;
+      const near = 1 - dist / TAP_RADIUS;
+      const v = this.getOrCreateBody(other).velocity;
+      v[0] += (d[0] / dist) * near * 2.2;
+      v[1] += near * 1.6;
+      v[2] += (d[2] / dist) * near * 2.2;
+    }
+    return true;
+  }
+
+  /**
    * Steps all `userData.xr.physics = 'dynamic'` meshes for `dt` seconds.
    */
   public step(
@@ -106,6 +340,7 @@ export class XRHeightfieldPhysics {
     tableY?: number,
     onBounce?: (mesh: any, speed: number) => void,
     xrCameraContext?: XRCameraCollisionContext,
+    env?: SceneEnvironment,
   ): void {
     if (!(dt > 0)) return;
     const clampedDt = Math.max(0.001, Math.min(0.05, dt));
@@ -309,11 +544,24 @@ export class XRHeightfieldPhysics {
         }
       }
 
-      const activeColliders = xrCameraContext?.isAR ? [] : this.colliders;
+      const activeColliders: AabbCollider[] = xrCameraContext?.isAR
+        ? []
+        : env
+          ? env.colliders.concat(this.colliders)
+          : this.colliders;
       for (const box of activeColliders) {
-        const cx = Math.max(box.min[0], Math.min(box.max[0], pos[0]));
+        let cx = Math.max(box.min[0], Math.min(box.max[0], pos[0]));
         const cy = Math.max(box.min[1], Math.min(box.max[1], pos[1]));
-        const cz = Math.max(box.min[2], Math.min(box.max[2], pos[2]));
+        let cz = Math.max(box.min[2], Math.min(box.max[2], pos[2]));
+        if (box.round) {
+          const mx = (box.min[0] + box.max[0]) * 0.5;
+          const mz = (box.min[2] + box.max[2]) * 0.5;
+          const rad = (box.max[0] - box.min[0]) * 0.5;
+          const rd = Math.hypot(pos[0] - mx, pos[2] - mz);
+          const k = rd > rad && rd > 1e-5 ? rad / rd : 1;
+          cx = mx + (pos[0] - mx) * k;
+          cz = mz + (pos[2] - mz) * k;
+        }
         const dx = pos[0] - cx;
         const dy = pos[1] - cy;
         const dz = pos[2] - cz;
@@ -344,6 +592,17 @@ export class XRHeightfieldPhysics {
             if (ny > 0.7 && Math.abs(body.velocity[1]) < 0.08) {
               body.velocity[1] = 0;
             }
+            // Balls at rest on a raised prop roll off instead of piling up.
+            if (
+              env &&
+              ny > 0.7 &&
+              box.max[1] > floorY + 0.12 &&
+              body.velocity[0] ** 2 + body.velocity[2] ** 2 < 0.02
+            ) {
+              const a = dynamicMeshes.length * GOLDEN_ANGLE;
+              body.velocity[0] += Math.cos(a) * 0.35;
+              body.velocity[2] += Math.sin(a) * 0.35;
+            }
             if (Math.abs(vDotN) > 0.2) onBounce?.(mesh, Math.abs(vDotN));
           }
         }
@@ -353,8 +612,8 @@ export class XRHeightfieldPhysics {
         resolvePlaneBounce(floorY);
       }
 
-      if (this.roomBounds) {
-        const b = this.roomBounds;
+      const b = this.roomBounds ?? env?.walls;
+      if (b) {
         if (pos[1] + body.radius > b.ceilingY) {
           const impactSpeed = Math.abs(body.velocity[1]);
           pos[1] = b.ceilingY - body.radius;

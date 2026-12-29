@@ -1734,6 +1734,13 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
   const featured = manifest.filter((d) => d.featured !== false);
   assert.equal(featured.length, 5, 'expected 5 featured demos alongside 1 Create tile');
   assert.equal(manifest.find((d) => d.id === 'instanced')?.featured, false, 'instanced demo should be featured: false');
+  assert.equal(manifest.find((d) => d.id === 'pagoda')?.featured, false, 'pagoda stays linkable but leaves the zero state');
+  assert.ok(featured.some((d) => d.id === 'ballpit'), 'ballpit is the zero-state XR demo');
+  for (const hostPath of [ANDROID_HOST_PATH, IOS_HOST_PATH]) {
+    const lines = fs.readFileSync(hostPath, 'utf8').split('\n').filter((l) => l.includes('DemoScene('));
+    assert.ok(lines.some((l) => l.includes('"ballpit.js"') && !l.includes('featured')), `${path.basename(hostPath)} features ballpit`);
+    assert.match(lines.find((l) => l.includes('"pagoda.js"')) || '', /featured\s*[:=]\s*false/);
+  }
 
   // 2. index.tsx structure: single Close project button (not in Edit), unified SCENE card, Create tile, both modals, onError
   const indexSrc = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'index.tsx'), 'utf8');

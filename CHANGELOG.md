@@ -22,6 +22,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 --------------------------------------------------------------------------------
 
+## [Unreleased]
+
+### Added
+
+- **Ballpit demo in Studio, with scene physics on web:** Outside an XR session, `physics: 'dynamic'` objects on web now land on the scene's own floor and props, and tapping tosses them: tap an object to toss it, or anything else to toss them all. This matches the existing Android and iOS behavior. Ballpit replaces Pagoda on Studio's start screen; Pagoda still opens with `?demo=pagoda`.
+
 ## [2.1.0] - 2026-12-28
 
 ### Breaking Changes

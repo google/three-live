@@ -223,22 +223,53 @@ export class XRHostController {
     const useDepth =
       xrDepth !== 'none' &&
       Boolean(this.host.checkCapability?.('sensors', 'xrDepth', {dedup: true}));
-    this.physics.step(
-      viewer.meshes || [],
-      dt,
-      useDepth ? this.depthManager : undefined,
-      activeFloorY,
-      activeTableY,
-      (_mesh: any, _speed: number) => {
-        if (getBoolAttr(this.host, 'sound-feedback')) {
-          this.audioController.playEarcon('bounce');
-        }
-      },
-      xrCameraContext,
-    );
+    const onBounce = (_mesh: any, _speed: number) => {
+      if (getBoolAttr(this.host, 'sound-feedback')) {
+        this.audioController.playEarcon('bounce');
+      }
+    };
+    if (this.usesScenePhysics(viewer)) {
+      this.physics.stepScene(
+        viewer.meshes || [],
+        dt,
+        activeFloorY,
+        onBounce,
+        (mesh: any) => this.traitSystem.isGrabbing(mesh),
+      );
+    } else {
+      this.physics.step(
+        viewer.meshes || [],
+        dt,
+        useDepth ? this.depthManager : undefined,
+        activeFloorY,
+        activeTableY,
+        onBounce,
+        xrCameraContext,
+      );
+    }
 
     this.transitionController.step(viewer, dt);
     this.audioController.syncSpatialNodes(viewer.meshes || [], headPose);
+  }
+
+  /**
+   * Outside XR sessions and the desktop room simulator (which supply their own
+   * floor and furniture), bodies collide with the scene's own meshes.
+   */
+  private usesScenePhysics(viewer: any): boolean {
+    return (
+      !viewer?.xrSessionActive &&
+      !this.simulator?.active &&
+      typeof this.physics?.stepScene === 'function'
+    );
+  }
+
+  public handleMeshSelect(viewer: any, hit: any): void {
+    if (!this.usesScenePhysics(viewer)) return;
+    const meshes = viewer.meshes || [];
+    if (this.physics.impulseOnSelect(meshes, meshes[hit?.meshIndex])) {
+      viewer.requestRender?.();
+    }
   }
 
   public transitionToVR(options?: XRTransitionOptions, customViewer?: any): void {
@@ -750,6 +781,10 @@ export const xrEnginePlugin: ThreeLivePlugin = {
       isAR: session?.environmentBlendMode !== 'opaque',
       headPositionLocal,
     });
+  },
+
+  onMeshSelect(viewer: any, hit: any): void {
+    resolveXRHost(viewer)?.ctrl.handleMeshSelect(viewer, hit);
   },
 
   onUpdate(viewer: any, dt: number): void {

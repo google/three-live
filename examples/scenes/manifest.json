@@ -61,11 +61,24 @@
   },
   {
     "id": "pagoda",
+    "featured": false,
     "aliases": [],
     "file": "pagoda.js",
     "thumb": "thumb-pagoda.jpg",
     "tag": "Architecture",
     "name": "Pagoda",
     "description": "Traditional five-story timber Japanese pagoda (3.2m tall) with upturned eaves and bronze sorin spire"
+  },
+  {
+    "id": "ballpit",
+    "aliases": [
+      "xr",
+      "ball-pit"
+    ],
+    "file": "ballpit.js",
+    "thumb": "thumb-ballpit.jpg",
+    "tag": "XR · Physics",
+    "name": "Ballpit",
+    "description": "Live physics: tap a ball to toss it, or the table to toss them all"
   }
 ]

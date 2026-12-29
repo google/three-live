@@ -1960,6 +1960,47 @@ class XRLiveRuntimeSessionTest {
     )
   }
 
+  /** Mirrors `examples/scenes/ballpit.js`: panels are not colliders, and taps toss balls. */
+  @Test
+  fun ballpitPanelsDoNotCollideAndTapsToss() {
+    val json =
+      """{
+        "nodes": [
+          {"name": "Room_Floor", "mesh": 0, "translation": [0, -0.85, 0]},
+          {"name": "Pedestal_Table", "mesh": 1, "translation": [0, -0.25, 0]},
+          {"name": "Glass_Panel", "mesh": 1, "translation": [1.1, -0.4, 0], "extras": {"xr": {"collider": false}}},
+          {"name": "Ball_1", "mesh": 2, "translation": [1.1, 0.4, 0], "extras": {"xr": {"physics": "dynamic", "grab": true}}}
+        ],
+        "meshes": [
+          {"primitives": [{"attributes": {"POSITION": 0}}]},
+          {"primitives": [{"attributes": {"POSITION": 1}}]},
+          {"primitives": [{"attributes": {"POSITION": 2}}]}
+        ],
+        "accessors": [
+          {"min": [-1.7, -0.04, -1.7], "max": [1.7, 0.04, 1.7]},
+          {"min": [-0.3, -0.04, -0.3], "max": [0.3, 0.04, 0.3]},
+          {"min": [-0.1, -0.1, -0.1], "max": [0.1, 0.1, 0.1]}
+        ]
+      }"""
+    val s = XRLiveRuntimeSession(json)
+    val head = XRPose(floatArrayOf(0f, 1.6f, 0f))
+    fun ballY() = s.nodeTransform(3)!!.translation[1]
+    fun peakAfterTap(node: Int): Float {
+      s.dispatchSelect(node)
+      var peak = ballY()
+      for (k in 0 until 45) {
+        s.step(1.0 / 60.0, head)
+        peak = Math.max(peak, ballY())
+      }
+      for (k in 0 until 120) s.step(1.0 / 60.0, head)
+      return peak
+    }
+    for (k in 0 until 120) s.step(1.0 / 60.0, head)
+    assertEquals("Ball passes the panel and rests on the floor", -0.71f, ballY(), 0.03f)
+    assertTrue("Tapping the ball tosses it", peakAfterTap(3) > -0.5f)
+    assertTrue("Tapping the table tosses the ball", peakAfterTap(1) > -0.5f)
+  }
+
   /**
    * Golden vectors from the reference meshoptimizer (scalar build); see
    * three-live/tests/meshopt_test.ts.
