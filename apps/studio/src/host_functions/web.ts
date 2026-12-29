@@ -48,6 +48,11 @@ let demoCatalog = [];
 let loadedDemoId = '';
 let loadedDemoSource = '';
 let hashLoadGen = 0;
+const MAX_NAV_SESSION_ENTRIES = 6;
+let navNextId = 1;
+let activeLocalNavId = 0;
+let activeNavKey = '';
+const navSessionCache = new Map();
 let safetyTimer = null;
 let cameraActionRev = 0;
 let lastCameraTarget = '';
@@ -1018,12 +1023,140 @@ function parseStudioUrl() {
   };
 }
 
-function updateStudioUrl(opts) {
-  if (typeof window === 'undefined' || !window.location || !window.location.href || typeof history === 'undefined') return;
+function syncDocumentTitle() {
+  if (typeof document === 'undefined') return;
   try {
+    const hasModel = Boolean(read('hasModel', false));
+    const rawTitle = String(read('title', '') || '').trim();
+    document.title =
+      hasModel && rawTitle && rawTitle !== 'Three-Live Studio'
+        ? rawTitle + ' — Three-Live Studio'
+        : 'Three-Live Studio';
+  } catch {
+    // Ignore read-only document stubs.
+  }
+}
+
+function collectPinnedNavBlobUrls() {
+  const pinned = new Set();
+  for (const entry of navSessionCache.values()) {
+    const urls = entry && entry.snap && Array.isArray(entry.snap.blobUrls) ? entry.snap.blobUrls : [];
+    for (const u of urls) {
+      if (u) pinned.add(u);
+    }
+  }
+  return pinned;
+}
+
+function pruneNavSessionCache() {
+  while (navSessionCache.size > MAX_NAV_SESSION_ENTRIES) {
+    let evictKey = null;
+    for (const k of navSessionCache.keys()) {
+      if (k !== activeLocalNavId) {
+        evictKey = k;
+        break;
+      }
+    }
+    if (evictKey === null) break;
+    const old = navSessionCache.get(evictKey);
+    navSessionCache.delete(evictKey);
+    const oldUrls = old && old.snap && Array.isArray(old.snap.blobUrls) ? old.snap.blobUrls : [];
+    if (oldUrls.length > 0) {
+      const keep = collectPinnedNavBlobUrls();
+      for (const u of activeSceneBlobUrls) keep.add(u);
+      for (const u of oldUrls) {
+        if (u && !keep.has(u)) {
+          try {
+            URL.revokeObjectURL(u);
+          } catch {
+            // Ignore.
+          }
+        }
+      }
+    }
+  }
+}
+
+function refreshCurrentLocalNavSnapshot() {
+  if (activeLocalNavId <= 0 || !read('hasModel', false)) return;
+  if (!navSessionCache.has(activeLocalNavId)) return;
+  const prev = navSessionCache.get(activeLocalNavId);
+  navSessionCache.set(activeLocalNavId, {...prev, snap: captureSceneSnapshot()});
+}
+
+function computeNavKey(parsed, navState) {
+  if (parsed && parsed.hasScene) {
+    return (
+      'url:' +
+      String(parsed.model || '') +
+      '|' +
+      String(parsed.config || '') +
+      '|' +
+      String(parsed.demo || '') +
+      '|' +
+      String(parsed.sceneCode || '')
+    );
+  }
+  if (navState && navState.studioNav === 'scene') {
+    if (navState.kind === 'local' && navState.navId) {
+      return 'local:' + String(navState.navId);
+    }
+    if (navState.kind === 'bridge') {
+      return 'bridge:' + String(navState.bridgeUrl || '');
+    }
+  }
+  return 'home';
+}
+
+function pushLocalNavEntry() {
+  const snap = captureSceneSnapshot();
+  const navId = navNextId++;
+  navSessionCache.set(navId, {kind: 'local', snap});
+  activeLocalNavId = navId;
+  pruneNavSessionCache();
+  updateStudioUrl({
+    clearScene: true,
+    push: true,
+    navState: {
+      studioNav: 'scene',
+      kind: 'local',
+      navId,
+      title: String(read('title', '') || ''),
+    },
+  });
+}
+
+function updateStudioUrl(opts) {
+  const o = opts || {};
+  let navState = o.navState && typeof o.navState === 'object' ? o.navState : null;
+  if (!navState) {
+    if (o.demo) navState = {studioNav: 'scene', kind: 'demo', demo: String(o.demo)};
+    else if (o.model) {
+      navState = {
+        studioNav: 'scene',
+        kind: 'url',
+        model: String(o.model),
+        ...(o.config ? {config: String(o.config)} : {}),
+      };
+    } else if (o.sceneCode) navState = {studioNav: 'scene', kind: 'shared'};
+    else if (o.clearScene) navState = {studioNav: 'home'};
+  }
+  if (!navState || navState.kind !== 'local') {
+    activeLocalNavId = 0;
+  } else if (navState.navId) {
+    activeLocalNavId = navState.navId;
+  }
+  if (typeof window === 'undefined' || !window.location || !window.location.href || typeof history === 'undefined') {
+    syncDocumentTitle();
+    return;
+  }
+  try {
+    const curPath =
+      String(window.location.pathname || '') +
+      String(window.location.search || '') +
+      String(window.location.hash || '');
     const u = new URL(window.location.href);
-    const o = opts || {};
-    if (o.clearScene || o.demo !== undefined || o.model !== undefined) {
+    if (o.clearScene || o.demo !== undefined || o.model !== undefined || o.sceneCode !== undefined) {
       u.searchParams.delete('demo');
       u.searchParams.delete('model');
       u.searchParams.delete('config');
@@ -1035,11 +1168,42 @@ function updateStudioUrl(opts) {
     if (o.demo) u.searchParams.set('demo', String(o.demo));
     if (o.model) u.searchParams.set('model', String(o.model));
     if (o.config) u.searchParams.set('config', String(o.config));
+    if (o.sceneCode) {
+      const hp = new URLSearchParams(String(u.hash || '').replace(/^#/, ''));
+      hp.delete('s');
+      const rest = hp.toString();
+      u.hash = '#' + (rest ? rest + '&' : '') + 's=' + String(o.sceneCode);
+    }
     const next = u.pathname + (u.searchParams.toString() ? '?' + u.searchParams.toString() : '') + u.hash;
-    history.replaceState(null, '', next);
+    const curState = history.state && typeof history.state === 'object' ? history.state : null;
+    let shouldPush = Boolean(o.push);
+    if (shouldPush && next === curPath) {
+      if (navState && navState.studioNav === 'home' && curState && curState.studioNav === 'home') {
+        activeNavKey = 'home';
+        syncDocumentTitle();
+        return;
+      }
+      if (
+        navState &&
+        navState.studioNav === 'scene' &&
+        navState.kind !== 'local' &&
+        curState &&
+        curState.studioNav === 'scene' &&
+        curState.kind === navState.kind
+      ) {
+        shouldPush = false;
+      }
+    }
+    if (shouldPush && typeof history.pushState === 'function') {
+      history.pushState(navState, '', next);
+    } else if (typeof history.replaceState === 'function') {
+      history.replaceState(navState, '', next);
+    }
+    activeNavKey = computeNavKey(parseStudioUrl(), navState);
   } catch {
     // Ignore history errors in opaque/sandboxed origins.
   }
+  syncDocumentTitle();
 }
 
 function hasSceneHash() {
@@ -2613,7 +2777,7 @@ function buildHistoryState(versions, activeVersionId) {
   return {historyItems: items, activeVersionLabel: activeLabel};
 }
 
-function applyProject(project, base, preserveView) {
+function applyProject(project, base, preserveView, navOpts) {
   if (!project || typeof project !== 'object') return;
   const files = (Array.isArray(project.files) ? project.files : []).map((f) => ({
     path: f.path,
@@ -2791,9 +2955,29 @@ function applyProject(project, base, preserveView) {
     }
   });
   updateBackendStatus();
+  const nOpts = navOpts && typeof navOpts === 'object' ? navOpts : {};
+  if (resolvedGlb) {
+    if (nOpts.pushHistory) {
+      updateStudioUrl({
+        clearScene: true,
+        push: true,
+        navState: {studioNav: 'scene', kind: 'bridge', bridgeUrl: base, title: project.title || ''},
+      });
+    } else if (!preserveView && !nOpts.fromHistory && !activeNavKey) {
+      updateStudioUrl({
+        clearScene: false,
+        push: false,
+        navState: {studioNav: 'scene', kind: 'bridge', bridgeUrl: base, title: project.title || ''},
+      });
+    } else {
+      syncDocumentTitle();
+    }
+  } else {
+    syncDocumentTitle();
+  }
 }
 
-async function connectBridge(rawUrl, silent, skipProject) {
+async function connectBridge(rawUrl, silent, skipProject, navOpts) {
   const base = normalizeBaseUrl(rawUrl !== undefined ? rawUrl : read('bridgeUrl', ''));
   write('bridgeUrl', base);
   refreshBridgeSetupUi(undefined, base);
@@ -2846,7 +3030,7 @@ async function connectBridge(rawUrl, silent, skipProject) {
       const pRes = await fetch(apiUrl(base, '/project'), {cache: 'no-store'});
       if (pRes.ok) {
         const project = await pRes.json();
-        applyProject(project, base, false);
+        applyProject(project, base, false, navOpts);
       }
     }
     if (!silent) {
@@ -2970,6 +3154,7 @@ function openLocalScript(name, text, opts) {
     write('bookmarkNames', []);
   });
   updateBackendStatus();
+  syncDocumentTitle();
   const tl = document.querySelector('three-live');
   if (tl && prevInline === text && typeof tl.executeScript === 'function') {
     tl.removeAttribute('src');
@@ -3100,6 +3285,7 @@ function openStandaloneGlb(uri, name, sizeLabel, opts) {
     write('bookmarkNames', []);
   });
   updateBackendStatus();
+  syncDocumentTitle();
 }
 
 async function openModelFromUrl(rawUrl, updateUrl, opts) {
@@ -3124,8 +3310,12 @@ async function openModelFromUrl(rawUrl, updateUrl, opts) {
   const shouldUpdateUrl = Boolean(updateUrl) && (resolved.kind === 'glb' || isSameOrigin);
   const rawConfig = String(o.config || '').trim();
   const urlUpdatePayload = shouldUpdateUrl
-    ? (rawConfig ? {model: String(rawUrl).trim(), config: rawConfig} : {model: String(rawUrl).trim()})
-    : null;
+    ? (rawConfig
+        ? {model: String(rawUrl).trim(), config: rawConfig, push: true}
+        : {model: String(rawUrl).trim(), push: true})
+    : Boolean(updateUrl)
+      ? {clearScene: true, push: true, recordLocalNav: true}
+      : null;
   const loadSidecar = async () => {
     if (rawConfig) {
       let resolvedCfg;
@@ -3151,7 +3341,9 @@ async function openModelFromUrl(rawUrl, updateUrl, opts) {
   if (resolved.kind === 'glb') {
     const prevUrl = String(read('modelUrl', ''));
     if (o.trackPending && prevUrl && resolved.url === prevUrl) {
-      if (urlUpdatePayload) updateStudioUrl(urlUpdatePayload);
+      if (urlUpdatePayload && !urlUpdatePayload.recordLocalNav) {
+        updateStudioUrl({...urlUpdatePayload, push: false});
+      }
       batch(() => {
         write('createUrlBusy', false);
         write('createError', '');
@@ -3162,6 +3354,7 @@ async function openModelFromUrl(rawUrl, updateUrl, opts) {
     }
     const sidecar = await loadSidecar();
     if (gen !== hashLoadGen) return false;
+    refreshCurrentLocalNavSnapshot();
     const prevSnap = o.trackPending ? captureSceneSnapshot() : null;
     if (o.trackPending) {
       beginPendingCompile(
@@ -3178,7 +3371,10 @@ async function openModelFromUrl(rawUrl, updateUrl, opts) {
       keepBlobUrls: Boolean(o.trackPending),
       sidecar,
     });
-    if (urlUpdatePayload && !o.trackPending) updateStudioUrl(urlUpdatePayload);
+    if (urlUpdatePayload && !o.trackPending) {
+      if (urlUpdatePayload.recordLocalNav) pushLocalNavEntry();
+      else updateStudioUrl(urlUpdatePayload);
+    }
     return true;
   }
   try {
@@ -3189,6 +3385,7 @@ async function openModelFromUrl(rawUrl, updateUrl, opts) {
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const code = await res.text();
     if (gen !== hashLoadGen) return false;
+    refreshCurrentLocalNavSnapshot();
     const prevSnap = o.trackPending ? captureSceneSnapshot() : null;
     if (o.trackPending) {
       beginPendingCompile(
@@ -3209,7 +3406,10 @@ async function openModelFromUrl(rawUrl, updateUrl, opts) {
       silentLoading: Boolean(o.silentLoading),
       keepBlobUrls: Boolean(o.trackPending),
     });
-    if (urlUpdatePayload && !o.trackPending) updateStudioUrl(urlUpdatePayload);
+    if (urlUpdatePayload && !o.trackPending) {
+      if (urlUpdatePayload.recordLocalNav) pushLocalNavEntry();
+      else updateStudioUrl(urlUpdatePayload);
+    }
     return true;
   } catch (err) {
     const rawMsg = err && err.message ? err.message : String(err);
@@ -3235,6 +3435,7 @@ async function loadDemoById(id, updateHash) {
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const code = await res.text();
     if (gen !== hashLoadGen) return false;
+    refreshCurrentLocalNavSnapshot();
     openLocalScript(preset.file, code, {
       title: preset.name,
       subtitle: preset.description,
@@ -3242,7 +3443,7 @@ async function loadDemoById(id, updateHash) {
       summary: 'Demo: ' + preset.name,
       viewerConfig: DEMO_VIEWER_CONFIG,
     });
-    if (updateHash) updateStudioUrl({demo: preset.id});
+    if (updateHash) updateStudioUrl({demo: preset.id, push: true});
     showToast('Loaded ' + preset.name);
     return true;
   } catch (err) {
@@ -3364,7 +3565,7 @@ async function uploadOrOpenEntries(entries, opts) {
       if (data && data.project) lastProject = data.project;
     }
     if (lastProject && !o.skipApplyProject) {
-      applyProject(lastProject, base, false);
+      applyProject(lastProject, base, false, {pushHistory: !read('hasModel', false)});
       showToast('Uploaded ' + entries.map((e) => e.name).join(', '));
     }
     return true;
@@ -3378,6 +3579,7 @@ async function uploadOrOpenEntries(entries, opts) {
   // rewrite its relative URIs to local blob URLs before opening.
   const gltfEntry = modelItems.find((e) => isGltfName(e.name));
   if (gltfEntry && entries.length > 1) {
+    refreshCurrentLocalNavSnapshot();
     localOverrideSession = true;
     revokeSceneBlobUrls();
     const assetMap = new Map();
@@ -3425,11 +3627,13 @@ async function uploadOrOpenEntries(entries, opts) {
     openStandaloneGlb(finalUri, String(gltfEntry.name), totalBytes > 0 ? formatBytes(totalBytes) : '', {
       keepBlobUrls: true,
     });
+    pushLocalNavEntry();
     showToast('Opened ' + gltfEntry.name + ' with ' + (entries.length - 1) + ' linked asset(s)');
     return true;
   }
 
   if (modelItems.length > 0) {
+    refreshCurrentLocalNavSnapshot();
     localOverrideSession = true;
     const entry = modelItems[modelItems.length - 1];
     const name = String(entry.name || 'model.glb');
@@ -3438,17 +3642,20 @@ async function uploadOrOpenEntries(entries, opts) {
     if (typeof uri === 'string' && uri.startsWith('blob:')) activeSceneBlobUrls.push(uri);
     const sizeLabel = entry.file && entry.file.size ? formatBytes(entry.file.size) : '';
     openStandaloneGlb(uri, name, sizeLabel, {keepBlobUrls: true});
+    pushLocalNavEntry();
     showToast('Opened ' + name + ' locally');
     return true;
   }
 
   if (jsItems.length > 0) {
+    refreshCurrentLocalNavSnapshot();
     localOverrideSession = true;
     const entry =
       (o.entryName && jsItems.find((e) => e.name === o.entryName)) || pickPrimaryJsEntry(jsItems) || jsItems[0];
     const name = String(entry.name || 'scene.js');
     const text = entry.file ? await entry.file.text() : await (await fetch(entry.uri)).text();
     openLocalScript(name, text, {summary: 'Initial script'});
+    pushLocalNavEntry();
     if (jsItems.length > 1) {
       showToast('Loaded ' + name + ' (multi-file .js imports require a local bridge)');
     } else {
@@ -4282,6 +4489,7 @@ async function captureViewportBase64Png(tl, maxEdge) {
 }
 
 async function prepareViewportForDirectMedia(tl, label, scriptNameOverride) {
+  refreshCurrentLocalNavSnapshot();
   cancelSafetyReveal();
   localOverrideSession = true;
   lastViewerConfig = null;
@@ -4362,13 +4570,13 @@ function finalizeDirectMediaScene(code, label, summary) {
   revokeSceneBlobUrls();
   activeDirectSource = code;
   resetLocalVersions('code', code, summary || 'From ' + label);
-  updateStudioUrl({clearScene: true});
   batch(() => {
     write('directPendingImage', '');
     write('isEditing', false);
     write('isLoadingModel', false);
     write('promptText', '');
   });
+  pushLocalNavEntry();
 }
 
 async function runDirectMediaBuild(cfg, tl, job, prompt) {
@@ -5341,19 +5549,50 @@ export default {
           await Promise.all([manifestPromise, bridgeWait]);
           if (initialUrl.hasScene) {
             await openFromHash();
+            if (read('hasModel', false)) {
+              const initKind = initialUrl.sceneCode ? 'shared' : initialUrl.model ? 'url' : 'demo';
+              const initState = {studioNav: 'scene', kind: initKind};
+              activeNavKey = computeNavKey(initialUrl, initState);
+              try {
+                if (typeof history !== 'undefined' && typeof history.replaceState === 'function') {
+                  const curPath =
+                    String(window.location.pathname || '') +
+                    String(window.location.search || '') +
+                    String(window.location.hash || '');
+                  history.replaceState(initState, '', curPath);
+                }
+              } catch {
+                // Ignore history errors in opaque/sandboxed origins.
+              }
+            }
           }
           if (!read('hasModel', false)) {
             write('isLoadingModel', false);
+            if (!initialUrl.hasScene) {
+              activeNavKey = 'home';
+              try {
+                if (typeof history !== 'undefined' && typeof history.replaceState === 'function') {
+                  const curPath =
+                    String(window.location.pathname || '') +
+                    String(window.location.search || '') +
+                    String(window.location.hash || '');
+                  history.replaceState({studioNav: 'home'}, '', curPath);
+                }
+              } catch {
+                // Ignore history errors in opaque/sandboxed origins.
+              }
+            }
           }
+          syncDocumentTitle();
         } finally {
           write('appReady', true);
         }
       })();
       window.addEventListener('hashchange', () => {
-        void openFromHash();
+        void handleHistoryNavigation(null);
       });
-      window.addEventListener('popstate', () => {
-        void openFromHash();
+      window.addEventListener('popstate', (ev) => {
+        void handleHistoryNavigation(ev && ev.state ? ev.state : null);
       });
       // Re-apply viewer config & disable autoplay as soon as <three-live> materializes.
       const attachViewport = (tl) => {
@@ -7115,135 +7354,16 @@ export default {
 
   'studio.closeProject': {
     run: () => {
-      cancelDirectMediaBuild(true);
-      pendingImage = null;
-      write('directPendingImage', '');
-      cancelSafetyReveal();
-      lastViewerConfig = null;
-      queuedReplayPatches = [];
-      activeBridgePendingPatches = [];
-      localOverrideSession = false;
-      activeDirectSource = '';
-      loadedDemoId = '';
-      frameAutoGen += 1;
-      if (frameAutoAbort) {
-        try {
-          frameAutoAbort.abort();
-        } catch {
-          // Ignore.
-        }
-        frameAutoAbort = null;
-      }
-      frameUndoPose = null;
-      sceneBookmarkNames = [];
-      savedBookmarks = [];
-      write('frameOpen', false);
-      write('frameAutoBusy', false);
-      write('frameAutoStatus', '');
-      write('frameAutoError', '');
-      write('frameHasUndo', false);
-      write('cameraLensShift', 0);
-      write('hiddenMeshList', []);
-      write('hiddenMeshesStr', '');
-      write('savedBookmarkCount', 0);
-      write('viewMood', '');
-      write('timeOfDayExpr', '');
-      userTouchedMood = false;
-      loadedDemoSource = '';
-      localPatchUndoDepth = 0;
-      localVersions = [];
-      clearSelection();
-      clearCameraAttrs();
-      resetViewState(false);
-      revokeSceneBlobUrls();
-      clearPendingCompile();
-      scriptCompileStartedAt = 0;
-      const tl = viewportElement();
-      if (tl) {
-        if (tl.hasAttribute('src')) tl.removeAttribute('src');
-        if (tl.hasAttribute('code')) tl.removeAttribute('code');
-        try {
-          if (typeof tl.clearScene === 'function') tl.clearScene();
-        } catch {
-          // Ignore if viewer not ready.
-        }
-      }
-      updateStudioUrl({clearScene: true});
-      batch(() => {
-        write('appReady', true);
-        write('hasModel', false);
-        write('isLoadingModel', false);
-        write('modelUrl', '');
-        write('inlineCode', '');
-        write('activeDemoId', '');
-        write('title', 'Three-Live Studio');
-        write('subtitle', '');
-        write('entryFile', '');
-        write('modelFile', '');
-        write('modelBytesLabel', '0 B');
-        write('compileMsLabel', '');
-        write('scriptModalOpen', false);
-        write('scriptModalError', '');
-        write('scriptModalDiskChanged', false);
-        write('meshCount', 0);
-        write('triCount', 0);
-        write('drawerOpen', false);
-        write('historyOpen', false);
-        write('layersOpen', false);
-        write('sunOpen', false);
-        write('frameOpen', false);
-        write('frameSaveOpen', false);
-        write('photoMode', false);
-        write('photoOpen', false);
-        lastCameraTarget = '';
-        sceneDefaultTarget = '';
-        lastWalkPitchDeg = NaN;
-        write('defaultCameraOrbit', '');
-        write('defaultCameraTarget', '');
-        write('defaultFieldOfView', '');
-        write('pinnedCameraOrbit', '');
-        write('pinnedCameraTarget', '');
-        write('fieldOfView', '');
-        write('minCameraOrbit', '');
-        write('maxCameraOrbit', '');
-        write('navigation', 'orbit');
-        write('activeBookmark', '');
-        write('viewerBookmarkName', '');
-        write('cameraLensShift', 0);
-        write('hiddenMeshList', []);
-        write('hiddenMeshesStr', '');
-        write('hasSolar', false);
-        write('hasWalkable', false);
-        write('hasBookmarks', false);
-        write('bookmarkNames', []);
-        write('hasChecks', false);
-        write('checksSummary', '');
-        write('checksItems', []);
-        write('files', []);
-        write('refFiles', []);
-        write('sourceFiles', []);
-        write('exportsList', []);
-        write('extraExportsList', []);
-        write('primaryGlbExportUrl', '');
-        write('primaryGlbSizeLabel', '');
-        write('canShareLink', false);
-        write('versions', []);
-        write('historyItems', []);
-        write('activeVersionId', '');
-        write('activeVersionLabel', '');
-        write('canUndo', false);
-        write('explicitLayersFromBridge', false);
-        applyLayerState([], [], '', '');
-      });
-      updateBackendStatus();
+      refreshCurrentLocalNavSnapshot();
+      closeProjectToHome({pushHistory: true});
     },
   },
 
   'studio.reopenBridgeProject': {
     run: () => {
-      updateStudioUrl({clearScene: true});
+      refreshCurrentLocalNavSnapshot();
       const url = String(read('bridgeUrl', ''));
-      void connectBridge(url, false, false);
+      void connectBridge(url, false, false, {pushHistory: true});
     },
   },
 
@@ -7809,8 +7929,12 @@ export default {
           if (sParam) {
             const code = await decodeSceneParam(sParam);
             if (gen !== hashLoadGen) return;
+            refreshCurrentLocalNavSnapshot();
             const prevSnap = captureSceneSnapshot();
-            beginPendingCompile('url', prevSnap, 'shared.js', false);
+            beginPendingCompile('url', prevSnap, 'shared.js', false, '', {
+              sceneCode: sParam,
+              push: true,
+            });
             localOverrideSession = true;
             openLocalScript('shared.js', code, {
               title: 'Shared scene',
@@ -7930,9 +8054,14 @@ export default {
         }
         return;
       }
+      refreshCurrentLocalNavSnapshot();
       const prevSnap = captureSceneSnapshot();
       localOverrideSession = true;
-      beginPendingCompile('paste', prevSnap, filename, false);
+      beginPendingCompile('paste', prevSnap, filename, false, '', {
+        clearScene: true,
+        push: true,
+        recordLocalNav: true,
+      });
       openLocalScript(filename, code, {
         title: filename.replace(/\.m?js$/i, ''),
         summary: 'Pasted script',
@@ -8461,8 +8590,193 @@ export default {
   },
 } satisfies HostFunctions;
 
+function closeProjectToHome(opts) {
+  const o = opts || {};
+  const wasOpen = Boolean(read('hasModel', false) || hasSceneHash());
+  hashLoadGen += 1;
+  cancelDirectMediaBuild(true);
+  pendingImage = null;
+  write('directPendingImage', '');
+  cancelSafetyReveal();
+  lastViewerConfig = null;
+  queuedReplayPatches = [];
+  activeBridgePendingPatches = [];
+  localOverrideSession = false;
+  activeDirectSource = '';
+  loadedDemoId = '';
+  frameAutoGen += 1;
+  if (frameAutoAbort) {
+    try {
+      frameAutoAbort.abort();
+    } catch {
+      // Ignore.
+    }
+    frameAutoAbort = null;
+  }
+  frameUndoPose = null;
+  sceneBookmarkNames = [];
+  savedBookmarks = [];
+  write('frameOpen', false);
+  write('frameAutoBusy', false);
+  write('frameAutoStatus', '');
+  write('frameAutoError', '');
+  write('frameHasUndo', false);
+  write('cameraLensShift', 0);
+  write('hiddenMeshList', []);
+  write('hiddenMeshesStr', '');
+  write('savedBookmarkCount', 0);
+  write('viewMood', '');
+  write('timeOfDayExpr', '');
+  userTouchedMood = false;
+  loadedDemoSource = '';
+  localPatchUndoDepth = 0;
+  localVersions = [];
+  clearSelection();
+  clearCameraAttrs();
+  resetViewState(false);
+  revokeSceneBlobUrls();
+  clearPendingCompile();
+  scriptCompileStartedAt = 0;
+  const tl = viewportElement();
+  if (tl) {
+    if (tl.hasAttribute('src')) tl.removeAttribute('src');
+    if (tl.hasAttribute('code')) tl.removeAttribute('code');
+    try {
+      if (typeof tl.clearScene === 'function') tl.clearScene();
+    } catch {
+      // Ignore if viewer not ready.
+    }
+  }
+  activeLocalNavId = 0;
+  activeNavKey = 'home';
+  batch(() => {
+    write('appReady', true);
+    write('hasModel', false);
+    write('isLoadingModel', false);
+    write('modelUrl', '');
+    write('inlineCode', '');
+    write('activeDemoId', '');
+    write('title', 'Three-Live Studio');
+    write('subtitle', '');
+    write('entryFile', '');
+    write('modelFile', '');
+    write('modelBytesLabel', '0 B');
+    write('compileMsLabel', '');
+    write('createModalOpen', false);
+    write('scriptModalOpen', false);
+    write('scriptModalError', '');
+    write('scriptModalDiskChanged', false);
+    write('meshCount', 0);
+    write('triCount', 0);
+    write('drawerOpen', false);
+    write('historyOpen', false);
+    write('layersOpen', false);
+    write('sunOpen', false);
+    write('frameOpen', false);
+    write('frameSaveOpen', false);
+    write('photoMode', false);
+    write('photoOpen', false);
+    lastCameraTarget = '';
+    sceneDefaultTarget = '';
+    lastWalkPitchDeg = NaN;
+    write('defaultCameraOrbit', '');
+    write('defaultCameraTarget', '');
+    write('defaultFieldOfView', '');
+    write('pinnedCameraOrbit', '');
+    write('pinnedCameraTarget', '');
+    write('fieldOfView', '');
+    write('minCameraOrbit', '');
+    write('maxCameraOrbit', '');
+    write('navigation', 'orbit');
+    write('activeBookmark', '');
+    write('viewerBookmarkName', '');
+    write('cameraLensShift', 0);
+    write('hiddenMeshList', []);
+    write('hiddenMeshesStr', '');
+    write('hasSolar', false);
+    write('hasWalkable', false);
+    write('hasBookmarks', false);
+    write('bookmarkNames', []);
+    write('hasChecks', false);
+    write('checksSummary', '');
+    write('checksItems', []);
+    write('files', []);
+    write('refFiles', []);
+    write('sourceFiles', []);
+    write('exportsList', []);
+    write('extraExportsList', []);
+    write('primaryGlbExportUrl', '');
+    write('primaryGlbSizeLabel', '');
+    write('canShareLink', false);
+    write('versions', []);
+    write('historyItems', []);
+    write('activeVersionId', '');
+    write('activeVersionLabel', '');
+    write('canUndo', false);
+    write('explicitLayersFromBridge', false);
+    applyLayerState([], [], '', '');
+  });
+  updateBackendStatus();
+  if (o.pushHistory && wasOpen) {
+    updateStudioUrl({clearScene: true, push: true, navState: {studioNav: 'home'}});
+  } else if (o.replaceHistory) {
+    updateStudioUrl({clearScene: true, push: false, navState: {studioNav: 'home'}});
+  } else {
+    syncDocumentTitle();
+  }
+}
+
+async function handleHistoryNavigation(stateObj) {
+  const parsed = parseStudioUrl();
+  const navState =
+    stateObj && typeof stateObj === 'object'
+      ? stateObj
+      : typeof history !== 'undefined' && history.state && typeof history.state === 'object'
+        ? history.state
+        : null;
+  const targetKey = computeNavKey(parsed, navState);
+  if (targetKey === activeNavKey) return;
+  refreshCurrentLocalNavSnapshot();
+  clearPendingCompile();
+  if (parsed.hasScene) {
+    activeNavKey = targetKey;
+    activeLocalNavId = 0;
+    await openFromHash();
+    syncDocumentTitle();
+    return;
+  }
+  if (navState && navState.studioNav === 'scene' && navState.kind === 'local' && navState.navId) {
+    const entry = navSessionCache.get(navState.navId);
+    if (entry && entry.snap) {
+      hashLoadGen += 1;
+      activeNavKey = targetKey;
+      activeLocalNavId = navState.navId;
+      restoreSceneSnapshot(entry.snap, {fromHistory: true});
+      syncDocumentTitle();
+      return;
+    }
+    closeProjectToHome({pushHistory: false, replaceHistory: true});
+    showToast('Local model is no longer cached in this tab');
+    return;
+  }
+  if (navState && navState.studioNav === 'scene' && navState.kind === 'bridge') {
+    hashLoadGen += 1;
+    activeNavKey = targetKey;
+    activeLocalNavId = 0;
+    const targetBridge = String(navState.bridgeUrl || read('bridgeUrl', '') || '');
+    const ok = await connectBridge(targetBridge, true, false, {fromHistory: true});
+    if (!ok || !read('hasModel', false)) {
+      closeProjectToHome({pushHistory: false, replaceHistory: false});
+    }
+    return;
+  }
+  closeProjectToHome({pushHistory: false, replaceHistory: false});
+}
+
 function revokeSceneBlobUrls() {
+  const pinned = collectPinnedNavBlobUrls();
   for (const u of activeSceneBlobUrls) {
+    if (pinned.has(u)) continue;
     try {
       URL.revokeObjectURL(u);
     } catch {
@@ -8776,9 +9090,13 @@ function captureSceneSnapshot() {
   };
 }
 
-function restoreSceneSnapshot(snap) {
+function restoreSceneSnapshot(snap, opts) {
   if (!snap) return;
-  const keepSet = new Set(Array.isArray(snap.blobUrls) ? snap.blobUrls : []);
+  const o = opts || {};
+  const keepSet = collectPinnedNavBlobUrls();
+  for (const u of Array.isArray(snap.blobUrls) ? snap.blobUrls : []) {
+    if (u) keepSet.add(u);
+  }
   for (const u of activeSceneBlobUrls) {
     if (!keepSet.has(u)) {
       try {
@@ -8870,8 +9188,31 @@ function restoreSceneSnapshot(snap) {
     write('meshCount', snap.meshCount || 0);
     write('triCount', snap.triCount || 0);
     write('isLoadingModel', false);
+    if (o.fromHistory) {
+      write('createModalOpen', false);
+      write('scriptModalOpen', false);
+      write('drawerOpen', false);
+      write('historyOpen', false);
+      write('layersOpen', false);
+      write('sunOpen', false);
+      write('frameOpen', false);
+      write('frameSaveOpen', false);
+      write('photoMode', false);
+      write('photoOpen', false);
+    }
   });
+  if (o.fromHistory) {
+    const camOrbit = snap.pinnedCameraOrbit || snap.defaultCameraOrbit || '';
+    const camTarget = snap.pinnedCameraTarget || snap.defaultCameraTarget || '';
+    const camFov = snap.fieldOfView || snap.defaultFieldOfView || '';
+    if (camOrbit || camTarget || camFov) {
+      applyCameraAttrs({orbit: camOrbit, target: camTarget, fieldOfView: camFov}, tl);
+    } else {
+      clearCameraAttrs();
+    }
+  }
   updateBackendStatus();
+  syncDocumentTitle();
   if (tl && !snap.hasModel && typeof tl.clearScene === 'function') {
     try { tl.clearScene(); } catch { /* ignore */ }
   }
@@ -8924,9 +9265,10 @@ function completePendingCompile(elapsedLabel) {
   dismissViewportToast();
   if (pc.kind !== 'script' && Array.isArray(pc.prevBlobUrls) && pc.prevBlobUrls.length > 0) {
     const curModelUrl = String(read('modelUrl', ''));
+    const pinned = collectPinnedNavBlobUrls();
     const revoked = new Set();
     for (const u of pc.prevBlobUrls) {
-      if (!u || u === curModelUrl) continue;
+      if (!u || u === curModelUrl || pinned.has(u)) continue;
       revoked.add(u);
       try {
         URL.revokeObjectURL(u);
@@ -8939,7 +9281,11 @@ function completePendingCompile(elapsedLabel) {
     }
   }
   if (pc.pendingUrlUpdate) {
-    updateStudioUrl(pc.pendingUrlUpdate);
+    if (pc.pendingUrlUpdate.recordLocalNav) {
+      pushLocalNavEntry();
+    } else {
+      updateStudioUrl(pc.pendingUrlUpdate);
+    }
   }
   if (pc.kind === 'paste' || pc.kind === 'url') {
     batch(() => {
