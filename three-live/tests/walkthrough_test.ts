@@ -2683,6 +2683,57 @@ check(
     'Returning to orbit restores ThreeLiveElement.handleKeyDown arrow-key orbiting',
   );
 
+  // Open modal dialog suppression: visible <dialog open>/[role="dialog"] blocks Space/C/F/P/W
+  // (no jump/crouch/fly/pointerLock/preventDefault), while hidden [role="dialog"] (display:none) does NOT.
+  focusedEl.setNavigationMode!('walkthrough');
+  const origModalDoc = (globalThis as any).document;
+  let mockDialogs: any[] = [];
+  let pointerLockCalls = 0;
+  focusedViewer.canvas = {
+    requestPointerLock: () => {
+      pointerLockCalls++;
+    },
+  };
+  (globalThis as any).document = {
+    querySelectorAll: (sel: string) => (sel.includes('dialog') ? mockDialogs : []),
+    exitPointerLock: () => {},
+  };
+  try {
+    // 1. Visible open <dialog> suppresses Space, C, F, P, and W without preventDefault
+    mockDialogs = [{tagName: 'DIALOG', style: {}, hasAttribute: () => false}];
+    const spaceEv = makeKeyEv('Space', {key: ' ', target: {tagName: 'BUTTON'}});
+    const crouchEv = makeKeyEv('KeyC', {key: 'c', target: {tagName: 'BUTTON'}});
+    const flyEv = makeKeyEv('KeyF', {key: 'f', target: {tagName: 'BUTTON'}});
+    const lockEv = makeKeyEv('KeyP', {key: 'p', target: {tagName: 'BUTTON'}});
+    const walkEv = makeKeyEv('KeyW', {key: 'w', target: {tagName: 'BUTTON'}});
+    (focusedCtrl as any).onKeyDown(spaceEv);
+    (focusedCtrl as any).onKeyDown(crouchEv);
+    (focusedCtrl as any).onKeyDown(flyEv);
+    (focusedCtrl as any).onKeyDown(lockEv);
+    (focusedCtrl as any).onKeyDown(walkEv);
+    check(
+      spaceEv.defaultPrevented === false &&
+        focusedCtrl.getPose().flying === false &&
+        focusedCtrl.getPose().crouching === false &&
+        pointerLockCalls === 0 &&
+        (focusedCtrl as any).keys.size === 0,
+      'Visible open modal dialog suppresses Walkthrough Space/C/F/P/W without preventDefault',
+    );
+
+    // 2. Always-mounted hidden dialog (display: none) does NOT block Walkthrough keys
+    mockDialogs = [{tagName: 'DIV', style: {display: 'none'}, hasAttribute: () => false}];
+    const flyEv2 = makeKeyEv('KeyF', {key: 'f', target: {tagName: 'BODY'}});
+    (focusedCtrl as any).onKeyDown(flyEv2);
+    check(
+      focusedCtrl.getPose().flying === true,
+      'Hidden display:none [role="dialog"] does not block Walkthrough keys',
+    );
+    focusedCtrl.setFlightMode(false);
+  } finally {
+    if (origModalDoc === undefined) delete (globalThis as any).document;
+    else (globalThis as any).document = origModalDoc;
+  }
+
   walkthroughPlugin.onElementDisconnected!(focusedEl);
   walkthroughPlugin.onElementDisconnected!(host);
 }

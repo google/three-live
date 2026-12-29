@@ -5249,26 +5249,49 @@ export default {
           else if (read('drawerOpen', false)) write('drawerOpen', false);
           return;
         }
-        if (
-          !typing &&
-          !e.metaKey &&
-          !e.ctrlKey &&
-          (read('backendModalOpen', false) ||
-            read('scriptModalOpen', false) ||
-            read('createModalOpen', false) ||
-            read('photoOpen', false) ||
-            read('frameSaveOpen', false))
-        ) {
+      });
+      // Capture-phase modal guard: runs strictly before bubble-phase ThreeLiveElement
+      // and WalkthroughController window listeners regardless of warm-cache script load
+      // order. Stops Orbit + Walkthrough keys without calling preventDefault() so native
+      // modal <button> Space activation continues to work.
+      window.addEventListener(
+        'keydown',
+        (e) => {
+          const target = e.target;
+          const tag = target && target.tagName ? target.tagName.toUpperCase() : '';
+          const typing =
+            tag === 'INPUT' ||
+            tag === 'TEXTAREA' ||
+            tag === 'SELECT' ||
+            Boolean(target && target.isContentEditable);
+          if (
+            typing ||
+            e.metaKey ||
+            !(
+              read('backendModalOpen', false) ||
+              read('scriptModalOpen', false) ||
+              read('createModalOpen', false) ||
+              read('photoOpen', false) ||
+              read('frameSaveOpen', false)
+            )
+          ) {
+            return;
+          }
           const k = String(e.key || '');
           const c = String(e.code || '');
+          if (e.ctrlKey && c !== 'ControlLeft' && c !== 'ControlRight') return;
           if (
-            /^Key[WASDQER]$/.test(c) ||
-            /^(?:[wasdqerWASDQER+\-=_]|Arrow|Home$|Page(?:Up|Down)$)/.test(k)
+            c === 'Space' ||
+            c === 'ControlLeft' ||
+            c === 'ControlRight' ||
+            /^Key[WASDQERCFP]$/.test(c) ||
+            /^(?:[wasdqercfpWASDQERCFP +\-=_]$|Arrow|Home$|Page(?:Up|Down)$)/.test(k)
           ) {
             if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
           }
-        }
-      });
+        },
+        true,
+      );
 
       const initialUrl = parseStudioUrl();
       if (initialUrl.invalidBridge) {

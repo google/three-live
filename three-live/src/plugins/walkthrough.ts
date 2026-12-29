@@ -243,6 +243,42 @@ const BASE_KEY_BINDINGS: WalkthroughKeyBindings = {
   pointerLock: ['KeyP'],
 };
 
+const WALKTHROUGH_MODAL_SEL = 'dialog[open],[role="dialog"],[aria-modal="true"]';
+
+function isVisibleModalEl(el: Element): boolean {
+  const s = (el as HTMLElement).style;
+  if (s && (s.display === 'none' || s.visibility === 'hidden')) return false;
+  if (typeof el.hasAttribute === 'function' && el.hasAttribute('hidden')) return false;
+  if (typeof getComputedStyle === 'function') {
+    try {
+      const cs = getComputedStyle(el);
+      if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+    } catch {
+      // Ignore synthetic/detached test elements.
+    }
+  }
+  return true;
+}
+
+function hasOpenModalDialog(target: HTMLElement | null): boolean {
+  if (target && typeof target.closest === 'function') {
+    const ancestor = target.closest(WALKTHROUGH_MODAL_SEL);
+    if (ancestor && isVisibleModalEl(ancestor)) return true;
+  }
+  if (typeof document !== 'undefined') {
+    if (typeof document.querySelectorAll === 'function') {
+      const list = document.querySelectorAll(WALKTHROUGH_MODAL_SEL);
+      for (let i = 0; i < list.length; i++) {
+        if (isVisibleModalEl(list[i])) return true;
+      }
+    } else if (typeof document.querySelector === 'function') {
+      const m = document.querySelector(WALKTHROUGH_MODAL_SEL);
+      if (m && isVisibleModalEl(m)) return true;
+    }
+  }
+  return false;
+}
+
 const WALKTHROUGH_ACTIONS = Object.keys(
   BASE_KEY_BINDINGS,
 ) as WalkthroughAction[];
@@ -4744,12 +4780,18 @@ export class WalkthroughController {
 
   private readonly onKeyDown = (e: KeyboardEvent): void => {
     if (this.mode === 'orbit' || e.defaultPrevented || e.isComposing) return;
-    const tgt = e.target as HTMLElement | null;
+    const tgt =
+      ((typeof e.composedPath === 'function' ? e.composedPath()[0] : null) as HTMLElement | null) ??
+      (e.target as HTMLElement | null);
     if (
       tgt &&
       (/^(?:INPUT|TEXTAREA|SELECT)$/i.test(String(tgt.tagName || '')) ||
         tgt.isContentEditable)
     ) {
+      return;
+    }
+    if (hasOpenModalDialog(tgt)) {
+      if (this.keys.size) this.keys.clear();
       return;
     }
     if (e.metaKey) return;

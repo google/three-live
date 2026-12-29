@@ -1510,9 +1510,10 @@ test('Closed Bridge + active Demo isolates Edit, Direct Edit, Restore, Undo, Con
     },
   });
   const origWinAdd = globalThis.window.addEventListener;
-  globalThis.window.addEventListener = (type, fn) => {
-    winListeners.push({type, fn});
-    if (origWinAdd) origWinAdd.call(globalThis.window, type, fn);
+  globalThis.window.addEventListener = (type, fn, opts) => {
+    const capture = Boolean(typeof opts === 'object' ? opts?.capture : opts);
+    winListeners.push({type, fn, capture});
+    if (origWinAdd) origWinAdd.call(globalThis.window, type, fn, opts);
   };
   h.mockViewer.addEventListener = (type, fn) => {
     const list = viewerListeners.get(type) || [];
@@ -1580,8 +1581,10 @@ test('Closed Bridge + active Demo isolates Edit, Direct Edit, Restore, Undo, Con
     h.state.set('drawerOpen', true);
     h.state.set('activeTab', 'inspect');
     h.state.set('measureReadout', 'Point 1 set — click second point');
-    const keydownHandler = winListeners.find((l) => l.type === 'keydown')?.fn;
-    assert.ok(keydownHandler, 'studio.init must attach window keydown listener');
+    const keydownHandler = winListeners.find((l) => l.type === 'keydown' && !l.capture)?.fn;
+    const modalCaptureHandler = winListeners.find((l) => l.type === 'keydown' && l.capture)?.fn;
+    assert.ok(keydownHandler, 'studio.init must attach bubble window keydown listener');
+    assert.ok(modalCaptureHandler, 'studio.init must attach capture-phase modal keydown guard');
     keydownHandler({key: 'Escape', defaultPrevented: true});
     assert.equal(h.state.get('drawerOpen'), true, 'defaultPrevented Escape (Tape Measure) must not close Inspect drawer');
 
@@ -1613,11 +1616,73 @@ test('Closed Bridge + active Demo isolates Edit, Direct Edit, Restore, Undo, Con
     assert.equal(h.state.get('drawerOpen'), false, 'Cmd+K must not open Edit drawer on zero state');
     assert.equal(h.state.get('createModalOpen'), true, 'Cmd+K opens Create modal on zero state');
     assert.equal(h.state.get('createTab'), 'prompt', 'Cmd+K opens Create modal on Prompt tab');
-    // When a Studio modal is open, non-typing Orbit keys stop propagation so background 3D doesn't move.
-    let stopped = false;
-    keydownHandler(noopEv({key: 'w', code: 'KeyW', stopImmediatePropagation() { stopped = true; }}));
-    assert.equal(stopped, true, 'open Studio modal blocks Orbit keys from reaching background viewport');
+    // When a Studio modal is open, capture-phase guard blocks BOTH Orbit and Walkthrough keys
+    // without calling preventDefault (preserving native modal <button> Space activation),
+    // regardless of warm-cache listener registration order.
+    for (const ev of [
+      {key: 'w', code: 'KeyW'},
+      {key: 'e', code: 'KeyE'},
+      {key: 'r', code: 'KeyR'},
+      {key: 'ArrowRight', code: 'ArrowRight'},
+      {key: ' ', code: 'Space'},
+      {key: 'c', code: 'KeyC'},
+      {key: 'f', code: 'KeyF'},
+      {key: 'p', code: 'KeyP'},
+      {key: 'Control', code: 'ControlLeft', ctrlKey: true},
+    ]) {
+      let stopped = false;
+      let prevented = false;
+      modalCaptureHandler(
+        noopEv({
+          ...ev,
+          target: {tagName: 'BUTTON'},
+          preventDefault() {
+            prevented = true;
+          },
+          stopImmediatePropagation() {
+            stopped = true;
+          },
+        }),
+      );
+      assert.equal(stopped, true, `capture modal guard must block ${ev.code} while createModalOpen=true`);
+      assert.equal(prevented, false, `capture modal guard must not preventDefault on ${ev.code}`);
+    }
+    // Escape, Enter, F12, Ctrl+C/Cmd+C, and typing inside <input> must NOT be stopped by the modal guard.
+    for (const ev of [
+      {key: 'Escape', code: 'Escape', target: {tagName: 'BUTTON'}},
+      {key: 'Enter', code: 'Enter', target: {tagName: 'BUTTON'}},
+      {key: 'F12', code: 'F12', target: {tagName: 'BUTTON'}},
+      {key: 'c', code: 'KeyC', ctrlKey: true, target: {tagName: 'BUTTON'}},
+      {key: 'c', code: 'KeyC', metaKey: true, target: {tagName: 'BUTTON'}},
+      {key: ' ', code: 'Space', target: {tagName: 'INPUT'}},
+      {key: 'w', code: 'KeyW', target: {tagName: 'TEXTAREA'}},
+    ]) {
+      let stopped = false;
+      modalCaptureHandler(
+        noopEv({
+          ...ev,
+          stopImmediatePropagation() {
+            stopped = true;
+          },
+        }),
+      );
+      assert.equal(stopped, false, `capture modal guard must allow ${ev.code} on ${ev.target.tagName}`);
+    }
     h.state.set('createModalOpen', false);
+    // Once modals are closed, capture guard stays inert so Orbit/Walkthrough keys flow normally.
+    {
+      let stopped = false;
+      modalCaptureHandler(
+        noopEv({
+          key: 'w',
+          code: 'KeyW',
+          stopImmediatePropagation() {
+            stopped = true;
+          },
+        }),
+      );
+      assert.equal(stopped, false, 'capture modal guard must not block viewport keys when modals are closed');
+    }
     // When a model is loaded, bare E stays free for Orbit/Walk while Cmd/Ctrl+K and I toggle the drawer.
     h.state.set('hasModel', true);
     keydownHandler(noopEv({key: 'e'}));
@@ -1709,9 +1774,10 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
     },
   });
   const origWinAdd = globalThis.window.addEventListener;
-  globalThis.window.addEventListener = (type, fn) => {
-    winListeners.push({type, fn});
-    if (origWinAdd) origWinAdd.call(globalThis.window, type, fn);
+  globalThis.window.addEventListener = (type, fn, opts) => {
+    const capture = Boolean(typeof opts === 'object' ? opts?.capture : opts);
+    winListeners.push({type, fn, capture});
+    if (origWinAdd) origWinAdd.call(globalThis.window, type, fn, opts);
   };
   h.state.set('backendMode', 'offline');
   try {
@@ -2544,9 +2610,10 @@ test('Studio Create Prompt tab: text-to-3D from zero state (Direct API, Architec
   });
 
   const origWinAdd = globalThis.window.addEventListener;
-  globalThis.window.addEventListener = (type, fn) => {
-    winListeners.push({type, fn});
-    if (origWinAdd) origWinAdd.call(globalThis.window, type, fn);
+  globalThis.window.addEventListener = (type, fn, opts) => {
+    const capture = Boolean(typeof opts === 'object' ? opts?.capture : opts);
+    winListeners.push({type, fn, capture});
+    if (origWinAdd) origWinAdd.call(globalThis.window, type, fn, opts);
   };
   const viewer = globalThis.document.querySelector('three-live');
   const executedCodes = [];
