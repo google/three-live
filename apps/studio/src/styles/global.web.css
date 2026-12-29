@@ -201,6 +201,12 @@ html, body {
   background: rgba(22, 28, 40, 0.88);
 }
 
+.studio-brand-btn:hover {
+  opacity: 1;
+  border-color: rgba(56, 189, 248, 0.48);
+  background: rgba(22, 28, 40, 0.88);
+}
+
 .studio-btn-danger-subtle:hover {
   background: rgba(239, 68, 68, 0.14);
   border-color: rgba(239, 68, 68, 0.42);

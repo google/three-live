@@ -2022,19 +2022,59 @@ export default function StudioApp() {
 
       {/* Floating HUD Overlay */}
       <Box className="studio-overlay-layer">
-        {/* Top-Left: Layers Chip & Popover (auto-hidden when scene has no layers or in Photo viewfinder) */}
-        {appReady && !photoMode && showLayers && (
-          <VStack
-            id="studio_layers_hud"
-            className="studio-interactive"
+        {/* Top-Left: Three-Live Home Logo Pill + Layers Chip & Popover (hidden in Photo viewfinder) */}
+        {appReady && !photoMode && (
+          <HStack
+            id="studio_top_left_hud"
             style={{
               position: 'fixed',
               top: '14px',
               left: '14px',
               gap: '8px',
               alignItems: 'flex-start',
-              maxWidth: '280px',
+              pointerEvents: 'none',
             }}>
+            <Button
+              id="studio_brand_link"
+              className="studio-pill studio-interactive studio-btn studio-brand-btn"
+              aria-label="Three-Live homepage (opens in new tab)"
+              style={{
+                width: '34px',
+                height: '34px',
+                padding: '0',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+              onClick={() => Aether.host('studio.openUrl', {url: 'https://google.github.io/three-live/'})}>
+              <svg width={20} height={20} viewBox="0 0 64 64" fill="none">
+                <path
+                  d="M32 10L52 21V43L32 54L12 43V21L32 10Z"
+                  stroke="#38bdf8"
+                  strokeWidth="3.5"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M32 10V32M32 32L52 21M32 32L12 21M32 32V54"
+                  stroke="#e2e8f0"
+                  strokeWidth="2.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  opacity="0.88"
+                />
+                <circle cx="32" cy="32" r="4" fill="#38bdf8" />
+              </svg>
+            </Button>
+            {showLayers && (
+              <VStack
+                id="studio_layers_hud"
+                className="studio-interactive"
+                style={{
+                  gap: '8px',
+                  alignItems: 'flex-start',
+                  maxWidth: '280px',
+                }}>
             {soloLayer ? (
               <HStack
                 className="studio-pill"
@@ -2142,7 +2182,7 @@ export default function StudioApp() {
                   padding: '10px',
                   gap: '8px',
                   width: '264px',
-                  maxWidth: '86vw',
+                  maxWidth: '78vw',
                   maxHeight: '58vh',
                   boxSizing: 'border-box',
                 }}>
@@ -2298,7 +2338,9 @@ export default function StudioApp() {
                 </ScrollView>
               </VStack>
             )}
-          </VStack>
+              </VStack>
+            )}
+          </HStack>
         )}
 
         {/* Top-Center: Interactive Project Title Pill (shortcut to Project tab; hidden in zero state or Photo viewfinder) */}

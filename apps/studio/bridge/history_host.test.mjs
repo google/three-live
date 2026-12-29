@@ -1259,12 +1259,32 @@ test('Studio Project tab & Zero-State UX: closeProject, deduplicated exports, de
     'drawer must remain un-gated on hasModel so zero-state AI builds can stream progress',
   );
   assert.ok(indexSrc.includes('studio_title_pill'), 'index.tsx must render interactive #studio_title_pill');
+  assert.match(
+    indexSrc,
+    /\{appReady && !photoMode && \(\s*<HStack\s+id="studio_top_left_hud"[\s\S]*?id="studio_brand_link"[\s\S]*?studio\.openUrl', \{url: 'https:\/\/google\.github\.io\/three-live\/'\}/,
+    'index.tsx must render upper-left #studio_brand_link hidden in photoMode linking to google.github.io/three-live/',
+  );
   assert.ok(indexSrc.includes('studio_close_project_btn'), 'index.tsx must render Close project button');
   assert.ok(!indexSrc.includes('DEMO SCENES'), 'Project tab must not duplicate DEMO SCENES');
 
   // 3. Web host: bridge project deduplicates primary GLB into primaryGlbExportUrl + extraExportsList, closeProject resets cleanly & preserves reopenBridgeTitle
   const h = await createWebHostHarness();
   try {
+    // 3a. studio.openUrl opens https://google.github.io/three-live/ in a new tab with noopener,noreferrer (and mobile hosts register studio.openUrl)
+    const openedUrls = [];
+    const prevOpen = globalThis.window.open;
+    globalThis.window.open = (...args) => openedUrls.push(args);
+    try {
+      h.hosts['studio.openUrl'].run({args: {url: 'https://google.github.io/three-live/'}});
+    } finally {
+      globalThis.window.open = prevOpen;
+    }
+    assert.deepEqual(openedUrls, [['https://google.github.io/three-live/', '_blank', 'noopener,noreferrer']]);
+    for (const hostPath of [ANDROID_HOST_PATH, IOS_HOST_PATH]) {
+      const hostSrc = fs.readFileSync(hostPath, 'utf8');
+      assert.ok(hostSrc.includes('studio.openUrl'), `${path.basename(hostPath)} must register studio.openUrl for brand link parity`);
+    }
+
     h.state.set('bridgeConnected', true);
     h.state.set('hasModel', true);
     h.state.set('title', 'Test Villa');
