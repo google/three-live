@@ -1587,6 +1587,72 @@ mod html_lint {
             .expect_err("OrbitControls.addEventListener should fail with TL111");
             assert!(err_orbit_evt.contains("[TL111]"), "expected TL111, got: {}", err_orbit_evt);
 
+            // Self-contained scene.userData.threeLive round-trip & strict sanitization (Boa)
+            let tl_glb = transcode_three_to_glb(
+                r#"
+                scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()));
+                scene.userData.threeLive = {
+                    title: "  Modern Residence  ",
+                    subtitle: "San Francisco, CA",
+                    buildCmd: "rm -rf /",
+                    photorealApiKey: "sk-secret",
+                    entry: "house.js",
+                    cameraOptions: {
+                        cameraOrbit: "30deg 88.5deg 23.1m",
+                        cameraTarget: "-0.5m 3.2m 3.5m",
+                        fieldOfView: "38deg",
+                        minFieldOfView: "12deg",
+                        maxFieldOfView: "60deg",
+                    },
+                    viewer: {
+                        toneMapping: "aces",
+                        exposure: "auto",
+                        exposureMin: 0.85,
+                        ambientOcclusion: "gtao",
+                        maxActiveLocalLights: 44,
+                        evilKey: "drop",
+                    },
+                };
+                "#,
+            )
+            .expect("scene.userData.threeLive should compile cleanly to GLB");
+            let tl_json_len =
+                u32::from_le_bytes([tl_glb[12], tl_glb[13], tl_glb[14], tl_glb[15]]) as usize;
+            let tl_json = std::str::from_utf8(&tl_glb[20..20 + tl_json_len]).unwrap();
+            assert!(
+                tl_json.contains("\"title\":\"Modern Residence\"")
+                    && tl_json.contains("\"subtitle\":\"San Francisco, CA\"")
+                    && tl_json.contains("\"cameraOrbit\":\"30deg 88.5deg 23.1m\"")
+                    && tl_json.contains("\"fieldOfView\":\"38deg\"")
+                    && tl_json.contains("\"minFieldOfView\":\"12deg\"")
+                    && tl_json.contains("\"maxFieldOfView\":\"60deg\"")
+                    && tl_json.contains("\"toneMapping\":\"aces\"")
+                    && tl_json.contains("\"exposure\":\"auto\"")
+                    && tl_json.contains("\"ambientOcclusion\":\"gtao\"")
+                    && tl_json.contains("\"maxActiveLocalLights\":44"),
+                "GLB must serialize sanitized scenes[0].extras.threeLive, got: {}",
+                tl_json
+            );
+            assert!(
+                !tl_json.contains("buildCmd")
+                    && !tl_json.contains("sk-secret")
+                    && !tl_json.contains("photorealApiKey")
+                    && !tl_json.contains("\"entry\"")
+                    && !tl_json.contains("evilKey"),
+                "GLB must strip disallowed keys from scenes[0].extras.threeLive, got: {}",
+                tl_json
+            );
+            let (tl_scene, tl_diags) = crate::glb_validate::validate_glb_bytes(&tl_glb);
+            assert!(
+                tl_scene.is_some(),
+                "validate_glb_bytes should parse GLB with scenes[0].extras.threeLive"
+            );
+            assert!(
+                tl_diags.is_empty(),
+                "validate_glb_bytes must report no errors/warnings for scenes[0].extras.threeLive, got: {:?}",
+                tl_diags
+            );
+
             // EffectComposer + RenderPass + UnrealBloomPass lowers cleanly to scenes[0].extras.xr.bloom
             let bloom_glb = transcode_three_to_glb(
                 r#"

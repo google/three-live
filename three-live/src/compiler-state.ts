@@ -20,21 +20,19 @@ export interface TrackedMixerAction {
   readonly root: any;
 }
 
-/**
- * Cross-platform scene camera options harvested from `THREE.OrbitControls`
- * and serialized into `scenes[0].extras.threeLive.cameraOptions` (and USDZ
- * root `customData`), matching the `<three-live>` attribute grammar.
- */
-export interface SceneCameraOptionsExtra {
-  cameraTarget?: string;
-  minCameraOrbit?: string;
-  maxCameraOrbit?: string;
-  autoRotate?: boolean;
-  rotationPerSecond?: string;
-  cameraControls?: boolean;
-  disablePan?: boolean;
-  disableZoom?: boolean;
-}
+import type {
+  SceneCameraOptionsExtra,
+  SceneSolarExtra,
+  SceneThreeLiveExtra,
+  SceneViewerExtra,
+} from './scene-three-live';
+
+export type {
+  SceneCameraOptionsExtra,
+  SceneSolarExtra,
+  SceneThreeLiveExtra,
+  SceneViewerExtra,
+};
 
 export interface TrackedOrbitControls {
   // tslint:disable-next-line:no-any

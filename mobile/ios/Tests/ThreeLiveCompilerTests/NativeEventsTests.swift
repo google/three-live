@@ -220,9 +220,12 @@ final class NativeEventsTests: XCTestCase {
     var cam = XROrbitCameraState()
     XCTAssertEqual(cam.minimumFieldOfViewDeg, 12, accuracy: 1e-9)
     XCTAssertEqual(cam.maximumFieldOfViewDeg, 30, accuracy: 1e-9)
-    // Without `max-field-of-view`, a wider `field-of-view` clamps to 30°.
+    // Without explicit `max-field-of-view`, a wider `field-of-view` is honored (not silently clamped to 30°).
     var wide = XROrbitCameraState()
     wide.apply(XRCameraOptions(fieldOfView: "45deg"))
+    XCTAssertEqual(wide.fieldOfViewDeg, 45, accuracy: 1e-9)
+    XCTAssertEqual(wide.maximumFieldOfViewDeg, 45, accuracy: 1e-9)
+    wide.apply(XRCameraOptions(maxFieldOfView: "30deg"))
     XCTAssertEqual(wide.fieldOfViewDeg, 30, accuracy: 1e-9)
     cam.apply(XRCameraOptions(minFieldOfView: "90deg", maxFieldOfView: "100deg"))
     XCTAssertEqual(cam.fieldOfViewDeg, 90, accuracy: 1e-9)

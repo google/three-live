@@ -37,6 +37,14 @@ import {
   parseQualityPreset,
   resolveQualityPresetConfig,
 } from './adaptive-quality-core';
+import {
+  camelToKebabAttr,
+  sanitizeSceneThreeLiveExtra,
+  SCENE_VIEWER_ATTR_KEYS,
+  type SceneCameraOptionsExtra,
+  type SceneThreeLiveExtra,
+  type SceneViewerExtra,
+} from './scene-three-live';
 import {parseSelectedMeshes, serializeSelectedMeshes} from './selected-meshes';
 export {parseMaxActiveLocalLights, parseQualityPreset, resolveQualityPresetConfig};
 export type {
@@ -1611,17 +1619,11 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   private _originalGltfJson: Record<string, any> | null = null;
-  private _sceneCameraOptions: {
-    cameraTarget?: string;
-    minCameraOrbit?: string;
-    maxCameraOrbit?: string;
-    autoRotate?: boolean;
-    rotationPerSecond?: string;
-    cameraControls?: boolean;
-    disablePan?: boolean;
-    disableZoom?: boolean;
-  } | null = null;
+  private _sceneThreeLive: SceneThreeLiveExtra | null = null;
+  private _sceneCameraOptions: SceneCameraOptionsExtra | null = null;
   private _hasSceneCameraDefaults = false;
+  private _sceneViewerAppliedAttrs?: Set<string>;
+  private _applyingSceneViewerAttrs = false;
   private _syncingVariant = false;
   private _assetResolver?: AssetBytesResolver | null;
   private _assetResolverLimits?: AssetResolverLimits | null;
@@ -1682,6 +1684,11 @@ export class ThreeLiveElement extends BaseElement {
   private orbitKeyRaf: number | null = null;
   private orbitKeyLastMs = 0;
   private onInteractionRevealBound: ((e: Event) => void) | null = null;
+
+  /** Sanitized `scenes[active].extras.threeLive` defaults from the loaded model, or `null`. */
+  get sceneThreeLive(): SceneThreeLiveExtra | null {
+    return this._sceneThreeLive;
+  }
 
   public getLoadedModel():
     | GLBData
@@ -2056,6 +2063,9 @@ export class ThreeLiveElement extends BaseElement {
     // Camera attributes match upstream `<model-viewer>` `hasChanged: () => true`
     // so repeating an identical attribute string (e.g. after limit changes or
     // user drag) still re-applies the target camera state.
+    if (!this._applyingSceneViewerAttrs) {
+      this._sceneViewerAppliedAttrs?.delete(name);
+    }
     const isCameraAttr = SCROLL_ATTRS.includes(name);
     if (oldVal === newVal && (!isCameraAttr || newVal === null)) return;
     const v = this.viewer;
@@ -2082,6 +2092,10 @@ export class ThreeLiveElement extends BaseElement {
             this.viewer?.clearScene();
             this.currentModel = null;
             this._originalGltfJson = null;
+            this._sceneThreeLive = null;
+            this._sceneCameraOptions = null;
+            this._hasSceneCameraDefaults = false;
+            this.applySceneViewerDefaults(null);
             this.isModelLoaded = false;
             recordExtras(this, []);
             this.syncModelVisibility();
@@ -3626,17 +3640,36 @@ export class ThreeLiveElement extends BaseElement {
     return this.viewer ? this.viewer.getFieldOfView() : this.clampedFieldOfView();
   }
 
+  private effectiveFovAttr(
+    attr: 'field-of-view' | 'min-field-of-view' | 'max-field-of-view',
+    key: 'fieldOfView' | 'minFieldOfView' | 'maxFieldOfView',
+  ): string | null {
+    const raw = this.getAttr(attr);
+    if (raw !== null && raw.trim() !== '') return raw;
+    return this._sceneCameraOptions?.[key] ?? null;
+  }
+
   /** `min-field-of-view` in degrees (default 12, like `<model-viewer>`). */
   public getMinimumFieldOfView(): number {
-    return this.parseFieldOfView(this.getAttr('min-field-of-view')) ?? DEFAULT_MIN_FOV_DEG;
+    const v = this.parseFieldOfView(
+      this.effectiveFovAttr('min-field-of-view', 'minFieldOfView'),
+    );
+    return v !== undefined ? Math.max(1, Math.min(179, v)) : DEFAULT_MIN_FOV_DEG;
   }
 
   private rawFieldOfView(): number {
-    return this.parseFieldOfView(this.getAttr('field-of-view')) ?? DEFAULT_FOV_DEG;
+    const v = this.parseFieldOfView(
+      this.effectiveFovAttr('field-of-view', 'fieldOfView'),
+    );
+    return v !== undefined ? Math.max(1, Math.min(179, v)) : DEFAULT_FOV_DEG;
   }
 
   private rawMaximumFieldOfView(): number {
-    return this.parseFieldOfView(this.getAttr('max-field-of-view')) ?? DEFAULT_FOV_DEG;
+    const v = this.parseFieldOfView(
+      this.effectiveFovAttr('max-field-of-view', 'maxFieldOfView'),
+    );
+    if (v !== undefined) return Math.max(1, Math.min(179, v));
+    return Math.max(DEFAULT_FOV_DEG, this.rawFieldOfView());
   }
 
   /** `max-field-of-view` in degrees, aspect-adjusted on narrow viewports (default `auto`: 30). */
@@ -4194,23 +4227,42 @@ export class ThreeLiveElement extends BaseElement {
         glbData.gltf.scene < rawScenes.length
           ? glbData.gltf.scene
           : 0;
-      const rawCamOpts =
-        Array.isArray(rawScenes) && rawScenes[activeSceneIdx]?.extras?.threeLive?.cameraOptions
-          ? rawScenes[activeSceneIdx].extras.threeLive.cameraOptions
-          : null;
-      const sceneCamOpts =
-        rawCamOpts && typeof rawCamOpts === 'object' && !Array.isArray(rawCamOpts)
-          ? (rawCamOpts as NonNullable<ThreeLiveElement['_sceneCameraOptions']>)
-          : null;
+      const rawThreeLive = Array.isArray(rawScenes)
+        ? rawScenes[activeSceneIdx]?.extras?.threeLive
+        : undefined;
+      const parsedThreeLive = sanitizeSceneThreeLiveExtra(rawThreeLive);
+      this._sceneThreeLive = parsedThreeLive;
+      let sceneCamOpts: SceneCameraOptionsExtra | null = parsedThreeLive?.cameraOptions
+        ? {...parsedThreeLive.cameraOptions}
+        : null;
+      const vMinFov = parsedThreeLive?.viewer?.minFieldOfView;
+      const vMaxFov = parsedThreeLive?.viewer?.maxFieldOfView;
+      if (
+        (vMinFov !== undefined && !sceneCamOpts?.minFieldOfView) ||
+        (vMaxFov !== undefined && !sceneCamOpts?.maxFieldOfView)
+      ) {
+        sceneCamOpts = {...(sceneCamOpts || {})};
+        if (vMinFov !== undefined && !sceneCamOpts.minFieldOfView) {
+          sceneCamOpts.minFieldOfView = String(vMinFov);
+        }
+        if (vMaxFov !== undefined && !sceneCamOpts.maxFieldOfView) {
+          sceneCamOpts.maxFieldOfView = String(vMaxFov);
+        }
+      }
       this._sceneCameraOptions = sceneCamOpts;
+      const hasNonEmptyAttr = (attr: string): boolean => {
+        const val = this.getAttr(attr);
+        return val !== null && val.trim() !== '';
+      };
       if (sceneCamOpts || this._hasSceneCameraDefaults) {
         this._hasSceneCameraDefaults = Boolean(sceneCamOpts);
         const vExt = this.viewer as unknown as {
           setInitialTarget?: (t: [number, number, number] | null) => void;
           setDisableZoom?: (b: boolean) => void;
           setDisablePan?: (b: boolean) => void;
+          setFramedFieldOfView?: (deg: number) => void;
         };
-        if (!this.hasAttribute('camera-target')) {
+        if (!hasNonEmptyAttr('camera-target')) {
           if (typeof sceneCamOpts?.cameraTarget === 'string') {
             const t = this.parseCameraTarget(sceneCamOpts.cameraTarget);
             if (t) {
@@ -4223,16 +4275,16 @@ export class ThreeLiveElement extends BaseElement {
           }
         }
         if (
-          !this.hasAttribute('min-camera-orbit') ||
-          !this.hasAttribute('max-camera-orbit')
+          !hasNonEmptyAttr('min-camera-orbit') ||
+          !hasNonEmptyAttr('max-camera-orbit')
         ) {
           const min = this.parseOrbitLimit(
-            this.hasAttribute('min-camera-orbit')
+            hasNonEmptyAttr('min-camera-orbit')
               ? this.getAttr('min-camera-orbit')
               : (sceneCamOpts?.minCameraOrbit ?? null),
           );
           const max = this.parseOrbitLimit(
-            this.hasAttribute('max-camera-orbit')
+            hasNonEmptyAttr('max-camera-orbit')
               ? this.getAttr('max-camera-orbit')
               : (sceneCamOpts?.maxCameraOrbit ?? null),
           );
@@ -4245,7 +4297,26 @@ export class ThreeLiveElement extends BaseElement {
             maxDistance: max.distance,
           });
         }
-        if (!this.hasAttribute('camera-orbit')) {
+        if (
+          !hasNonEmptyAttr('min-field-of-view') ||
+          !hasNonEmptyAttr('max-field-of-view') ||
+          !hasNonEmptyAttr('field-of-view')
+        ) {
+          this.viewer.setFieldOfViewLimits?.(
+            this.getMinimumFieldOfView(),
+            this.rawMaximumFieldOfView(),
+          );
+          if (!hasNonEmptyAttr('field-of-view')) {
+            if (vExt.setFramedFieldOfView) {
+              vExt.setFramedFieldOfView(this.rawFieldOfView());
+            } else {
+              this.viewer.setFieldOfView(this.clampedFieldOfView());
+            }
+          } else if (!this.viewer.setFieldOfViewLimits) {
+            this.viewer.setFieldOfView(this.clampedFieldOfView());
+          }
+        }
+        if (!hasNonEmptyAttr('camera-orbit')) {
           this.applyCameraOrbit(sceneCamOpts?.cameraOrbit ?? null);
         }
         if (!this.hasAttribute('auto-rotate')) {
@@ -4285,6 +4356,7 @@ export class ThreeLiveElement extends BaseElement {
         this.syncAccessibility();
         this.scheduleInteractionPrompt();
       }
+      this.applySceneViewerDefaults(parsedThreeLive?.viewer ?? null);
       const targetAttr = this.getAttr('camera-target');
       if (targetAttr && /\bauto\b/i.test(targetAttr)) {
         const t = this.parseCameraTarget(targetAttr);
@@ -4350,14 +4422,19 @@ export class ThreeLiveElement extends BaseElement {
         }
       }
 
+      const threeLiveDetail = this._sceneThreeLive
+        ? {threeLive: this._sceneThreeLive}
+        : {};
       this.fireEvent('load', {
         model: glbData,
         url: typeof model === 'string' ? model : (this.src ?? undefined),
+        ...threeLiveDetail,
       });
       this.fireEvent('environment-change');
       this.fireEvent('three-load', {
         model: glbData,
         source: typeof model === 'string' ? 'src' : 'model',
+        ...threeLiveDetail,
       });
       return glbData;
     } catch (err: any) {
@@ -6006,6 +6083,55 @@ export class ThreeLiveElement extends BaseElement {
       this.arButton.style.display = showAR
         ? 'var(--ar-button-display,flex)'
         : 'none';
+    }
+  }
+
+  private applySceneViewerDefaults(viewer: SceneViewerExtra | null): void {
+    const next = new Map<string, string>();
+    if (viewer) {
+      for (const key of SCENE_VIEWER_ATTR_KEYS) {
+        if (key === 'minFieldOfView' || key === 'maxFieldOfView') continue;
+        const val = viewer[key];
+        if (val !== undefined) next.set(camelToKebabAttr(key), String(val));
+      }
+      if (viewer.exposure !== undefined) next.set('exposure', String(viewer.exposure));
+      if (viewer.toneMapping !== undefined) next.set('tone-mapping', viewer.toneMapping);
+      if (viewer.bloom !== undefined) next.set('bloom', String(viewer.bloom));
+      if (viewer.autoplay !== undefined) next.set('autoplay', viewer.autoplay ? '' : 'false');
+      if (viewer.solar) {
+        if (viewer.solar.latitude !== undefined) {
+          next.set('solar-latitude', String(viewer.solar.latitude));
+        }
+        if (viewer.solar.longitude !== undefined) {
+          next.set('solar-longitude', String(viewer.solar.longitude));
+        }
+        if (viewer.solar.northYawDeg !== undefined) {
+          next.set('north-yaw', String(viewer.solar.northYawDeg));
+        }
+      }
+    }
+    const applied = this._sceneViewerAppliedAttrs;
+    if (next.size === 0 && !applied?.size) return;
+    const tracked = applied ?? (this._sceneViewerAppliedAttrs = new Set<string>());
+    this._applyingSceneViewerAttrs = true;
+    try {
+      for (const attr of Array.from(tracked)) {
+        if (!next.has(attr)) {
+          this.removeAttribute(attr);
+          tracked.delete(attr);
+        }
+      }
+      for (const [attr, val] of next) {
+        const cur = this.getAttr(attr);
+        const hostOwned =
+          !tracked.has(attr) && cur !== null && cur.trim() !== '';
+        if (!hostOwned) {
+          if (cur !== val) this.setAttribute(attr, val);
+          tracked.add(attr);
+        }
+      }
+    } finally {
+      this._applyingSceneViewerAttrs = false;
     }
   }
 

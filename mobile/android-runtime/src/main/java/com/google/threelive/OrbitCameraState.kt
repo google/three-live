@@ -239,16 +239,24 @@ data class ThreeLiveSceneCameraOptions(
   val cameraControls: Boolean? = null,
   val disablePan: Boolean? = null,
   val disableZoom: Boolean? = null,
+  val cameraOrbit: String? = null,
+  val fieldOfView: String? = null,
+  val minFieldOfView: String? = null,
+  val maxFieldOfView: String? = null,
 ) {
   /** Converts scene defaults into standalone [ThreeLiveCameraOptions]. */
   fun toCameraOptions(): ThreeLiveCameraOptions =
     ThreeLiveCameraOptions(
+      cameraOrbit = cameraOrbit,
       cameraTarget = cameraTarget,
       minCameraOrbit = minCameraOrbit,
       maxCameraOrbit = maxCameraOrbit,
+      fieldOfView = fieldOfView,
       cameraControls = cameraControls ?: true,
       autoRotate = autoRotate ?: false,
       rotationPerSecond = rotationPerSecond,
+      minFieldOfView = minFieldOfView,
+      maxFieldOfView = maxFieldOfView,
       disablePan = disablePan ?: false,
       disableZoom = disableZoom ?: false,
     )
@@ -261,18 +269,18 @@ data class ThreeLiveSceneCameraOptions(
   fun applyAsDefaults(host: ThreeLiveCameraOptions?): ThreeLiveCameraOptions {
     if (host == null) return toCameraOptions()
     return ThreeLiveCameraOptions(
-      cameraOrbit = host.cameraOrbit,
+      cameraOrbit = host.cameraOrbit ?: cameraOrbit,
       cameraTarget = host.cameraTarget ?: cameraTarget,
       minCameraOrbit = host.minCameraOrbit ?: minCameraOrbit,
       maxCameraOrbit = host.maxCameraOrbit ?: maxCameraOrbit,
-      fieldOfView = host.fieldOfView,
+      fieldOfView = host.fieldOfView ?: fieldOfView,
       cameraControls = host.explicitCameraControls ?: cameraControls ?: host.cameraControls,
       autoRotate = host.explicitAutoRotate ?: autoRotate ?: host.autoRotate,
       autoRotateDelayMs = host.autoRotateDelayMs,
       rotationPerSecond = host.rotationPerSecond ?: rotationPerSecond,
       distanceMode = host.distanceMode,
-      minFieldOfView = host.minFieldOfView,
-      maxFieldOfView = host.maxFieldOfView,
+      minFieldOfView = host.minFieldOfView ?: minFieldOfView,
+      maxFieldOfView = host.maxFieldOfView ?: maxFieldOfView,
       zoomSensitivity = host.zoomSensitivity,
       orientation = host.orientation,
       scale = host.scale,
@@ -407,6 +415,7 @@ class OrbitCameraState {
   /** Untransformed bounds from [setBounds]; [boundsCenter] / [boundsRadius] include the transform. */
   private var rawBoundsCenter = doubleArrayOf(0.0, 0.0, 0.0)
   private var rawBoundsRadius = 1.0
+  private var hasExplicitMaxFieldOfView = false
 
   private var targetTheta = DEFAULT_THETA
   private var targetPhi = DEFAULT_PHI
@@ -453,6 +462,7 @@ class OrbitCameraState {
     minimumFieldOfViewDeg = DEFAULT_MIN_FOV_DEG
     maximumFieldOfViewDeg = DEFAULT_FOV_DEG
     framedFieldOfViewDeg = DEFAULT_FOV_DEG
+    hasExplicitMaxFieldOfView = false
     zoomSensitivity = 1.0
     distanceMode = "auto"
     interactive = true
@@ -537,9 +547,15 @@ class OrbitCameraState {
       parseFieldOfView(options.minFieldOfView)?.let { minimumFieldOfViewDeg = it.coerceIn(1.0, 179.0) }
     }
     if (options.maxFieldOfView?.trim()?.equals("auto", ignoreCase = true) == true) {
-      maximumFieldOfViewDeg = DEFAULT_FOV_DEG
+      hasExplicitMaxFieldOfView = false
     } else {
-      parseFieldOfView(options.maxFieldOfView)?.let { maximumFieldOfViewDeg = it.coerceIn(1.0, 179.0) }
+      parseFieldOfView(options.maxFieldOfView)?.let {
+        hasExplicitMaxFieldOfView = true
+        maximumFieldOfViewDeg = it.coerceIn(1.0, 179.0)
+      }
+    }
+    if (!hasExplicitMaxFieldOfView) {
+      maximumFieldOfViewDeg = maxOf(DEFAULT_FOV_DEG, framedFieldOfViewDeg)
     }
     maximumFieldOfViewDeg = maxOf(minimumFieldOfViewDeg, maximumFieldOfViewDeg)
     val baseFov = if (fovAuto || parsedFov != null) framedFieldOfViewDeg else fieldOfViewDeg

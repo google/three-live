@@ -296,4 +296,64 @@ final class OrbitControlsBloomTests: XCTestCase {
     cam.snap()
     XCTAssertEqual(cam.distance, distLocked, accuracy: 1e-6)
   }
+
+  func testSceneThreeLiveDefaultsSanitizationAndFovReset() async throws {
+    let script = """
+      scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()));
+      scene.userData.threeLive = {
+        title: "Modern Residence",
+        subtitle: "San Francisco, CA",
+        buildCmd: "rm -rf /",
+        photorealApiKey: "sk-secret",
+        cameraOptions: {
+          cameraOrbit: "30deg 88.5deg 23.1m",
+          cameraTarget: "-0.5m 3.2m 3.5m",
+          fieldOfView: "38deg",
+          minFieldOfView: "12deg",
+          maxFieldOfView: "60deg",
+        },
+        viewer: {
+          toneMapping: "aces",
+          exposure: "auto",
+          ambientOcclusion: "gtao",
+          maxActiveLocalLights: 44,
+          evilKey: "drop",
+        },
+      };
+      """
+    let glb = try await ThreeCompiler.compile(script)
+    let session = try XCTUnwrap(XRLiveRuntimeSession(glbData: glb))
+    let tl = try XCTUnwrap(session.sceneThreeLive)
+    XCTAssertEqual(tl.title, "Modern Residence")
+    XCTAssertEqual(tl.subtitle, "San Francisco, CA")
+    XCTAssertEqual(tl.viewer?["toneMapping"], .string("aces"))
+    XCTAssertEqual(tl.viewer?["exposure"], .string("auto"))
+    XCTAssertEqual(tl.viewer?["ambientOcclusion"], .string("gtao"))
+    XCTAssertEqual(tl.viewer?["maxActiveLocalLights"], .number(44))
+    XCTAssertNil(tl.viewer?["evilKey"])
+
+    let camOpts = try XCTUnwrap(session.sceneCameraOptions)
+    XCTAssertEqual(camOpts.cameraOrbit, "30deg 88.5deg 23.1m")
+    XCTAssertEqual(camOpts.fieldOfView, "38deg")
+    XCTAssertEqual(camOpts.minFieldOfView, "12deg")
+    XCTAssertEqual(camOpts.maxFieldOfView, "60deg")
+
+    var cam = XROrbitCameraState()
+    cam.setBounds(center: SIMD3<Double>(0, 0, 0), radius: 5.0)
+    cam.apply(try XCTUnwrap(session.resolvedCameraOptions()))
+    cam.snap()
+    XCTAssertEqual(cam.fieldOfViewDeg, 38, accuracy: 1e-6)
+    XCTAssertEqual(cam.maximumFieldOfViewDeg, 60, accuracy: 1e-6)
+    cam.zoom(steps: 2.0, now: 1.0)
+    cam.resetCamera()
+    XCTAssertEqual(cam.fieldOfViewDeg, 38, accuracy: 1e-6)
+    XCTAssertEqual(cam.maximumFieldOfViewDeg, 60, accuracy: 1e-6)
+
+    // Host override wins on overlapping fields while inheriting unset scene defaults.
+    let overridden = try XCTUnwrap(
+      session.resolvedCameraOptions(host: XRCameraOptions(fieldOfView: "45deg")))
+    XCTAssertEqual(overridden.fieldOfView, "45deg")
+    XCTAssertEqual(overridden.cameraOrbit, "30deg 88.5deg 23.1m")
+    XCTAssertEqual(overridden.maxFieldOfView, "60deg")
+  }
 }

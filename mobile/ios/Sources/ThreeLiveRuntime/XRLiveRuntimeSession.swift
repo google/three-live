@@ -877,6 +877,37 @@ public final class XRLiveRuntimeSession {
     return reflectionProbes[idx]
   }
 
+  /// Sanitized scalar/solar value inside `scenes[scene].extras.threeLive.viewer`.
+  public enum SceneViewerValue: Sendable, Equatable {
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case solar(latitude: Double?, longitude: Double?, northYawDeg: Double?)
+  }
+
+  /// Sanitized display-safe defaults parsed from `scenes[scene].extras.threeLive`.
+  public struct SceneThreeLiveExtra: Sendable, Equatable {
+    public var title: String?
+    public var subtitle: String?
+    public var cameraOptions: XRSceneCameraOptions?
+    public var viewer: [String: SceneViewerValue]?
+
+    public init(
+      title: String? = nil,
+      subtitle: String? = nil,
+      cameraOptions: XRSceneCameraOptions? = nil,
+      viewer: [String: SceneViewerValue]? = nil
+    ) {
+      self.title = title
+      self.subtitle = subtitle
+      self.cameraOptions = cameraOptions
+      self.viewer = viewer
+    }
+  }
+
+  /// Scene-authored `scenes[scene].extras.threeLive` defaults (strictly allowlisted).
+  public private(set) var sceneThreeLive: SceneThreeLiveExtra?
+
   /// Scene-authored camera option defaults parsed from `scenes[scene].extras.threeLive.cameraOptions`.
   public private(set) var sceneCameraOptions: XRSceneCameraOptions?
 
@@ -1494,27 +1525,131 @@ public final class XRLiveRuntimeSession {
             appendParsedBookmark(raw, nil, nil)
           }
         }
-        if let tlObj = XRJSON.object(sceneExtras["threeLive"]),
-          let rawCamOpts = XRJSON.object(tlObj["cameraOptions"])
-        {
+        if let tlObj = XRJSON.object(sceneExtras["threeLive"]) {
+          let forbidden: Set<String> = ["__proto__", "constructor", "prototype"]
           let trimNonEmpty: (Any?) -> String? = { val in
             guard let s = XRJSON.string(val)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !s.isEmpty
             else { return nil }
             return s
           }
-          let parsed = XRSceneCameraOptions(
-            cameraTarget: trimNonEmpty(rawCamOpts["cameraTarget"]),
-            minCameraOrbit: trimNonEmpty(rawCamOpts["minCameraOrbit"]),
-            maxCameraOrbit: trimNonEmpty(rawCamOpts["maxCameraOrbit"]),
-            autoRotate: XRJSON.bool(rawCamOpts["autoRotate"]),
-            rotationPerSecond: trimNonEmpty(rawCamOpts["rotationPerSecond"]),
-            cameraControls: XRJSON.bool(rawCamOpts["cameraControls"]),
-            disablePan: XRJSON.bool(rawCamOpts["disablePan"]),
-            disableZoom: XRJSON.bool(rawCamOpts["disableZoom"])
-          )
-          if parsed != XRSceneCameraOptions() {
-            sceneCameraOptions = parsed
+          let tlTitle = trimNonEmpty(tlObj["title"]).map { String($0.prefix(120)) }
+          let tlSubtitle = trimNonEmpty(tlObj["subtitle"]).map { String($0.prefix(200)) }
+          var parsedCam: XRSceneCameraOptions? = nil
+          if let rawCamOpts = XRJSON.object(tlObj["cameraOptions"]) {
+            let parsed = XRSceneCameraOptions(
+              cameraOrbit: trimNonEmpty(rawCamOpts["cameraOrbit"]),
+              cameraTarget: trimNonEmpty(rawCamOpts["cameraTarget"]),
+              fieldOfView: trimNonEmpty(rawCamOpts["fieldOfView"]),
+              minFieldOfView: trimNonEmpty(rawCamOpts["minFieldOfView"]),
+              maxFieldOfView: trimNonEmpty(rawCamOpts["maxFieldOfView"]),
+              minCameraOrbit: trimNonEmpty(rawCamOpts["minCameraOrbit"]),
+              maxCameraOrbit: trimNonEmpty(rawCamOpts["maxCameraOrbit"]),
+              autoRotate: XRJSON.bool(rawCamOpts["autoRotate"]),
+              rotationPerSecond: trimNonEmpty(rawCamOpts["rotationPerSecond"]),
+              cameraControls: XRJSON.bool(rawCamOpts["cameraControls"]),
+              disablePan: XRJSON.bool(rawCamOpts["disablePan"]),
+              disableZoom: XRJSON.bool(rawCamOpts["disableZoom"])
+            )
+            if parsed != XRSceneCameraOptions() {
+              parsedCam = parsed
+            }
+          }
+          var parsedViewer: [String: SceneViewerValue] = [:]
+          if let rawViewer = XRJSON.object(tlObj["viewer"]) {
+            let allowedAttrKeys = [
+              "shadowMaps", "shadowIntensity", "shadowSoftness", "shadowMapSize",
+              "ambientOcclusion", "ambientOcclusionIntensity", "ambientOcclusionRadius",
+              "ambientOcclusionQuality", "screenSpaceContactShadows",
+              "screenSpaceContactShadowDistance", "screenSpaceContactShadowIntensity",
+              "bloomThreshold", "bloomRadius", "exposureMin", "exposureMax", "exposureSpeed",
+              "daylightLamps", "sky", "skyClouds", "iblNeutrality", "fog", "mood", "quality",
+              "maxActiveLocalLights", "maxLocalShadowLights", "autoOpenDoors", "dragLook",
+              "hoverRing", "collision", "collisionMaxMeshTris", "interactDistance",
+              "minFieldOfView", "maxFieldOfView",
+            ]
+            let positiveKeys: Set<String> = ["exposureMin", "exposureMax", "exposureSpeed"]
+            for k in allowedAttrKeys where !forbidden.contains(k) {
+              guard let v = rawViewer[k] else { continue }
+              if positiveKeys.contains(k) {
+                if let n = XRJSON.number(v), n.isFinite, n > 0 {
+                  parsedViewer[k] = .number(n)
+                }
+                continue
+              }
+              if let b = XRJSON.bool(v) {
+                parsedViewer[k] = .bool(b)
+              } else if let n = XRJSON.number(v), n.isFinite {
+                parsedViewer[k] = .number(n)
+              } else if let s = trimNonEmpty(v) {
+                parsedViewer[k] = .string(s)
+              }
+            }
+            if let r = trimNonEmpty(rawViewer["renderer"])?.lowercased(),
+              r == "webgl2" || r == "webgpu" || r == "auto"
+            {
+              parsedViewer["renderer"] = .string(r)
+            }
+            if let ap = XRJSON.bool(rawViewer["autoplay"]) {
+              parsedViewer["autoplay"] = .bool(ap)
+            }
+            if let exp = XRJSON.number(rawViewer["exposure"]), exp.isFinite {
+              parsedViewer["exposure"] = .number(max(0.0, exp))
+            } else if let expStr = trimNonEmpty(rawViewer["exposure"])?.lowercased(),
+              expStr == "auto"
+            {
+              parsedViewer["exposure"] = .string("auto")
+            }
+            if let tm = trimNonEmpty(rawViewer["toneMapping"]) {
+              parsedViewer["toneMapping"] = .string(tm)
+            }
+            if let bl = XRJSON.number(rawViewer["bloom"]), bl.isFinite {
+              parsedViewer["bloom"] = .number(bl)
+            }
+            if let rawSolar = XRJSON.object(rawViewer["solar"]) {
+              let lat = XRJSON.number(rawSolar["latitude"]).flatMap { $0.isFinite ? $0 : nil }
+              let lon = XRJSON.number(rawSolar["longitude"]).flatMap { $0.isFinite ? $0 : nil }
+              let yaw = XRJSON.number(rawSolar["northYawDeg"]).flatMap { $0.isFinite ? $0 : nil }
+              if lat != nil || lon != nil || yaw != nil {
+                parsedViewer["solar"] = .solar(latitude: lat, longitude: lon, northYawDeg: yaw)
+              }
+            }
+          }
+          if let minFovVal = parsedViewer["minFieldOfView"], parsedCam?.minFieldOfView == nil {
+            let s: String? = switch minFovVal {
+              case .string(let str): str
+              case .number(let num): String(num)
+              default: nil
+            }
+            if let s {
+              var c = parsedCam ?? XRSceneCameraOptions()
+              c.minFieldOfView = s
+              parsedCam = c
+            }
+          }
+          if let maxFovVal = parsedViewer["maxFieldOfView"], parsedCam?.maxFieldOfView == nil {
+            let s: String? = switch maxFovVal {
+              case .string(let str): str
+              case .number(let num): String(num)
+              default: nil
+            }
+            if let s {
+              var c = parsedCam ?? XRSceneCameraOptions()
+              c.maxFieldOfView = s
+              parsedCam = c
+            }
+          }
+          if let parsedCam {
+            sceneCameraOptions = parsedCam
+          }
+          let viewerOpt = parsedViewer.isEmpty ? nil : parsedViewer
+          if tlTitle != nil || tlSubtitle != nil || parsedCam != nil || viewerOpt != nil {
+            sceneThreeLive = SceneThreeLiveExtra(
+              title: tlTitle,
+              subtitle: tlSubtitle,
+              cameraOptions: parsedCam,
+              viewer: viewerOpt
+            )
           }
         }
         if let xrObj = XRJSON.object(sceneExtras["xr"]),

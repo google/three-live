@@ -23,7 +23,7 @@
  */
 
 export const SIDECAR_MAX_BYTES = 64 * 1024;
-export const SIDECAR_TIMEOUT_MS = 1500;
+export const SIDECAR_TIMEOUT_MS = 8000;
 export const SIDECAR_MAX_TITLE_LEN = 120;
 export const SIDECAR_MAX_SUBTITLE_LEN = 200;
 
@@ -31,6 +31,8 @@ export const SIDECAR_CAMERA_KEYS = Object.freeze([
   'orbit',
   'target',
   'fieldOfView',
+  'minFieldOfView',
+  'maxFieldOfView',
   'minOrbit',
   'maxOrbit',
 ]);
@@ -232,4 +234,31 @@ export function sanitizeSidecarConfig(raw, viewerAttrKeys = SIDECAR_VIEWER_ATTR_
   }
 
   return Object.keys(out).length > 0 ? out : null;
+}
+
+/**
+ * Converts a sanitized/raw `scenes[0].extras.threeLive` object (which uses
+ * `cameraOptions` with `cameraOrbit`/`cameraTarget`/`minCameraOrbit`/
+ * `maxCameraOrbit`) into the canonical sidecar shape (`{title, subtitle,
+ * camera, viewer}`), strictly sanitized via `sanitizeSidecarConfig`.
+ */
+export function sanitizeSceneThreeLiveToSidecar(raw, viewerAttrKeys = SIDECAR_VIEWER_ATTR_KEYS) {
+  if (!isPlainObject(raw)) return null;
+  const adapted = {};
+  if (hasOwn(raw, 'title')) adapted.title = raw.title;
+  if (hasOwn(raw, 'subtitle')) adapted.subtitle = raw.subtitle;
+  if (hasOwn(raw, 'viewer')) adapted.viewer = raw.viewer;
+  if (hasOwn(raw, 'cameraOptions') && isPlainObject(raw.cameraOptions)) {
+    const co = raw.cameraOptions;
+    const cam = {};
+    if (hasOwn(co, 'cameraOrbit')) cam.orbit = co.cameraOrbit;
+    if (hasOwn(co, 'cameraTarget')) cam.target = co.cameraTarget;
+    if (hasOwn(co, 'fieldOfView')) cam.fieldOfView = co.fieldOfView;
+    if (hasOwn(co, 'minFieldOfView')) cam.minFieldOfView = co.minFieldOfView;
+    if (hasOwn(co, 'maxFieldOfView')) cam.maxFieldOfView = co.maxFieldOfView;
+    if (hasOwn(co, 'minCameraOrbit')) cam.minOrbit = co.minCameraOrbit;
+    if (hasOwn(co, 'maxCameraOrbit')) cam.maxOrbit = co.maxCameraOrbit;
+    adapted.camera = cam;
+  }
+  return sanitizeSidecarConfig(adapted, viewerAttrKeys);
 }

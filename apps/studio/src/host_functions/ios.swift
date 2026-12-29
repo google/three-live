@@ -374,6 +374,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private var pendingPhotoOrientation = "landscape"
   private var pendingPhotoAction = ""
   private var lastViewerMood = ""
+  private var lastViewerSolar: [String: Any]? = nil
+  private var activeExplicitSidecar: [String: Any]? = nil
   private var loadedDemoId = ""
   private var loadedDemoSource = ""
   private var toastWorkItem: DispatchWorkItem?
@@ -847,8 +849,19 @@ private final class StudioHostRuntime: @unchecked Sendable {
       let triCount = parseArgInt(call.args["triCount"])
       let hasWalkable = parseArgBool(call.args["hasWalkable"])
       let hasSolar = parseArgBool(call.args["hasSolar"])
+      let threeLiveRaw = (call.args["threeLiveJson"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let threeLiveFallback: [String: Any]? =
+        (!threeLiveRaw.isEmpty && threeLiveRaw != "{}")
+        ? sanitizeSceneThreeLiveToSidecar(parseJsonObject(threeLiveRaw))
+        : nil
 
       postState(box) { [self] s in
+        if let threeLiveFallback {
+          let explicit = self.lock.withLock { self.activeExplicitSidecar }
+          if let merged = mergeSidecarOverGlbDefaults(threeLiveFallback, explicit) {
+            applySidecarState(s, sidecar: merged)
+          }
+        }
         lock.withLock {
           if frameParseTargetMeters(rawSceneTarget) != nil {
             sceneDefaultTarget = rawSceneTarget
@@ -877,10 +890,13 @@ private final class StudioHostRuntime: @unchecked Sendable {
         self.syncBookmarkState(s, sceneList: loadedBms, savedList: activeSaved)
         applyLayerState(s, layers: effectiveLayers, hidden: hidden, solo: soloCur, filter: filter)
         let hadSolar = readBool(s, "hasSolar", false)
+        let fallbackSolar = self.lock.withLock { self.lastViewerSolar }
         if hasSolar, !solarRaw.isEmpty, solarRaw != "{}",
           let solar = parseJsonObject(solarRaw)
         {
           applySolarMeta(s, solar: solar, preserveUserTime: hadSolar)
+        } else if let fallbackSolar, self.sidecarFiniteNumber(fallbackSolar["latitude"]) != nil {
+          applySolarMeta(s, solar: fallbackSolar, preserveUserTime: hadSolar)
         } else if !hadSolar {
           s.setState(key: "hasSolar", value: "false")
           s.setState(key: "timeOfDayExpr", value: "")
@@ -1843,6 +1859,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
         let defOrbit = readStr(s, "defaultCameraOrbit", "")
         let defTarget = readStr(s, "defaultCameraTarget", "")
         let defFov = readStr(s, "defaultFieldOfView", "")
+        let defMinFov = readStr(s, "defaultMinFieldOfView", "")
+        let defMaxFov = readStr(s, "defaultMaxFieldOfView", "")
         s.setState(key: "navigation", value: "orbit")
         s.setState(key: "pinnedCameraOrbit", value: defOrbit)
         s.setState(key: "pinnedCameraTarget", value: defTarget)
@@ -1850,8 +1868,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
           lastCameraTarget = defTarget.isEmpty ? sceneDefaultTarget : defTarget
           lastWalkPitchDeg = .nan
         }
+        s.setState(key: "minFieldOfView", value: defMinFov)
+        s.setState(key: "maxFieldOfView", value: defMaxFov)
         s.setState(key: "fieldOfView", value: defFov)
-        s.setState(key: "maxFieldOfView", value: "")
         s.setState(key: "viewerBookmarkName", value: "")
         s.setState(key: "cameraLensShift", value: "0")
         s.setState(key: "hiddenMeshList", value: "[]")
@@ -2063,6 +2082,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
         let defOrbit = readStr(s, "defaultCameraOrbit", "")
         let defTarget = readStr(s, "defaultCameraTarget", "")
         let defFov = readStr(s, "defaultFieldOfView", "")
+        let defMinFov = readStr(s, "defaultMinFieldOfView", "")
+        let defMaxFov = readStr(s, "defaultMaxFieldOfView", "")
         s.setState(key: "navigation", value: "orbit")
         s.setState(key: "pinnedCameraOrbit", value: defOrbit)
         s.setState(key: "pinnedCameraTarget", value: defTarget)
@@ -2070,8 +2091,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
           lastCameraTarget = defTarget.isEmpty ? sceneDefaultTarget : defTarget
           lastWalkPitchDeg = .nan
         }
+        s.setState(key: "minFieldOfView", value: defMinFov)
+        s.setState(key: "maxFieldOfView", value: defMaxFov)
         s.setState(key: "fieldOfView", value: defFov)
-        s.setState(key: "maxFieldOfView", value: "")
         s.setState(key: "viewerBookmarkName", value: "")
         s.setState(key: "cameraLensShift", value: "0")
         s.setState(key: "hiddenMeshList", value: "[]")
@@ -5163,6 +5185,15 @@ private final class StudioHostRuntime: @unchecked Sendable {
       let viewerCfg = project["viewer"] as? [String: Any]
       if !preserveView {
         resetViewState(s)
+        lock.withLock {
+          activeExplicitSidecar = nil
+          if let vSolar = viewerCfg?["solar"] as? [String: Any],
+             sidecarFiniteNumber(vSolar["latitude"]) != nil {
+            lastViewerSolar = vSolar
+          } else {
+            lastViewerSolar = nil
+          }
+        }
         s.setState(key: "viewMood", value: viewerMood)
         s.setState(key: "timeOfDayExpr", value: "")
         applyViewerExposure(s, viewer: viewerCfg)
@@ -5246,6 +5277,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         let orbit = jsonString(cam?["orbit"])
         let target = jsonString(cam?["target"])
         let fov = jsonString(cam?["fieldOfView"])
+        let (minFov, maxFov) = resolveDefaultFovBounds(cam: cam, viewer: viewerCfg)
         s.setState(key: "defaultCameraOrbit", value: orbit)
         s.setState(key: "defaultCameraTarget", value: target)
         lock.withLock {
@@ -5253,7 +5285,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
           lastCameraTarget = target
           lastWalkPitchDeg = .nan
         }
+        s.setState(key: "defaultMinFieldOfView", value: minFov)
+        s.setState(key: "defaultMaxFieldOfView", value: maxFov)
         s.setState(key: "defaultFieldOfView", value: fov)
+        s.setState(key: "minFieldOfView", value: minFov)
+        s.setState(key: "maxFieldOfView", value: maxFov)
         s.setState(key: "fieldOfView", value: fov)
         s.setState(key: "minCameraOrbit", value: jsonString(cam?["minOrbit"]))
         s.setState(key: "maxCameraOrbit", value: jsonString(cam?["maxOrbit"]))
@@ -7115,7 +7151,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
   }
 
   private func resetViewState(_ s: StateStore) {
-    lock.withLock { lastViewerExposure = nil }
+    lock.withLock {
+      lastViewerExposure = nil
+      lastViewerSolar = nil
+    }
     s.setState(key: "autoRotate", value: "false")
     s.setState(key: "viewAmbientOcclusion", value: "off")
     s.setState(key: "viewAmbientOcclusionIntensity", value: "")
@@ -7233,9 +7272,13 @@ private final class StudioHostRuntime: @unchecked Sendable {
     }
     s.setState(key: "defaultCameraOrbit", value: "")
     s.setState(key: "defaultCameraTarget", value: "")
+    s.setState(key: "defaultMinFieldOfView", value: "")
+    s.setState(key: "defaultMaxFieldOfView", value: "")
     s.setState(key: "defaultFieldOfView", value: "")
     s.setState(key: "pinnedCameraOrbit", value: "")
     s.setState(key: "pinnedCameraTarget", value: "")
+    s.setState(key: "minFieldOfView", value: "")
+    s.setState(key: "maxFieldOfView", value: "")
     s.setState(key: "fieldOfView", value: "")
     s.setState(key: "minCameraOrbit", value: "")
     s.setState(key: "maxCameraOrbit", value: "")
@@ -8012,7 +8055,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
     }
     if let rawCam = raw["camera"] as? [String: Any] {
       var cam: [String: String] = [:]
-      for k in ["orbit", "target", "fieldOfView", "minOrbit", "maxOrbit"] where !forbidden.contains(k) {
+      for k in ["orbit", "target", "fieldOfView", "minFieldOfView", "maxFieldOfView", "minOrbit", "maxOrbit"] where !forbidden.contains(k) {
         if let v = (rawCam[k] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
           cam[k] = v
         }
@@ -8089,8 +8132,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
     let maxBytes = 64 * 1024
     var req = URLRequest(url: url)
     req.httpMethod = "GET"
-    req.timeoutInterval = 1.5
-    req.cachePolicy = .reloadIgnoringLocalCacheData
+    req.timeoutInterval = 8.0
+    req.cachePolicy = isLoopbackUrl(sidecarUrlStr) ? .reloadIgnoringLocalCacheData : .useProtocolCachePolicy
     req.httpShouldHandleCookies = false
     do {
       let (data, response) = try await httpSession.data(for: req)
@@ -8106,9 +8149,151 @@ private final class StudioHostRuntime: @unchecked Sendable {
     }
   }
 
+  private func resolveDefaultFovBounds(cam: [String: Any]?, viewer: [String: Any]?) -> (String, String) {
+    func pick(_ key: String) -> String {
+      let fromCam = jsonString(cam?[key]).trimmingCharacters(in: .whitespacesAndNewlines)
+      if !fromCam.isEmpty { return fromCam }
+      guard let raw = viewer?[key] else { return "" }
+      if let s = raw as? String { return s.trimmingCharacters(in: .whitespacesAndNewlines) }
+      if let n = sidecarFiniteNumber(raw) { return String(n) }
+      return ""
+    }
+    return (pick("minFieldOfView"), pick("maxFieldOfView"))
+  }
+
+  private func sanitizeSceneThreeLiveToSidecar(_ raw: [String: Any]?) -> [String: Any]? {
+    guard let raw else { return nil }
+    var adapted: [String: Any] = [:]
+    if let t = raw["title"] { adapted["title"] = t }
+    if let s = raw["subtitle"] { adapted["subtitle"] = s }
+    if let v = raw["viewer"] { adapted["viewer"] = v }
+    if let co = raw["cameraOptions"] as? [String: Any] {
+      var cam: [String: Any] = [:]
+      if let v = co["cameraOrbit"] { cam["orbit"] = v }
+      if let v = co["cameraTarget"] { cam["target"] = v }
+      if let v = co["fieldOfView"] { cam["fieldOfView"] = v }
+      if let v = co["minFieldOfView"] { cam["minFieldOfView"] = v }
+      if let v = co["maxFieldOfView"] { cam["maxFieldOfView"] = v }
+      if let v = co["minCameraOrbit"] { cam["minOrbit"] = v }
+      if let v = co["maxCameraOrbit"] { cam["maxOrbit"] = v }
+      adapted["camera"] = cam
+    }
+    return sanitizeSidecarConfig(adapted)
+  }
+
+  private func mergeSidecarOverGlbDefaults(_ glbDefaults: [String: Any]?, _ sidecar: [String: Any]?) -> [String: Any]? {
+    guard let glbDefaults else { return sidecar }
+    guard let sidecar else { return glbDefaults }
+    var merged = glbDefaults
+    if let t = sidecar["title"] { merged["title"] = t }
+    if let s = sidecar["subtitle"] { merged["subtitle"] = s }
+    if let sCam = sidecar["camera"] as? [String: String] {
+      var gCam = (merged["camera"] as? [String: String]) ?? [:]
+      for (k, v) in sCam { gCam[k] = v }
+      merged["camera"] = gCam
+    }
+    if let sViewer = sidecar["viewer"] as? [String: Any] {
+      var gViewer = (merged["viewer"] as? [String: Any]) ?? [:]
+      for (k, v) in sViewer { gViewer[k] = v }
+      merged["viewer"] = gViewer
+    }
+    return merged.isEmpty ? nil : merged
+  }
+
+  private func readGlbUInt32LE(_ data: Data, _ offset: Int) -> Int {
+    guard offset >= 0, offset + 4 <= data.count else { return 0 }
+    return Int(data[offset])
+      | (Int(data[offset + 1]) << 8)
+      | (Int(data[offset + 2]) << 16)
+      | (Int(data[offset + 3]) << 24)
+  }
+
+  private func parseGlbThreeLiveFromHeaderData(_ data: Data) -> [String: Any]? {
+    guard data.count >= 20 else { return nil }
+    let magic = readGlbUInt32LE(data, 0)
+    let chunkLen = readGlbUInt32LE(data, 12)
+    let chunkType = readGlbUInt32LE(data, 16)
+    let maxJsonBytes = 4 * 1024 * 1024
+    guard magic == 0x46546C67, chunkType == 0x4E4F534A,
+          chunkLen > 0, chunkLen <= maxJsonBytes,
+          20 + chunkLen <= data.count
+    else { return nil }
+    let jsonData = data.subdata(in: 20..<(20 + chunkLen))
+    guard let root = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+          let scenes = root["scenes"] as? [[String: Any]], !scenes.isEmpty
+    else { return nil }
+    let rawIdx = (root["scene"] as? Int) ?? 0
+    let idx = (rawIdx >= 0 && rawIdx < scenes.count) ? rawIdx : 0
+    guard let extras = scenes[idx]["extras"] as? [String: Any],
+          let tl = extras["threeLive"] as? [String: Any]
+    else { return nil }
+    return sanitizeSceneThreeLiveToSidecar(tl)
+  }
+
+  private func readGlbThreeLiveFromFileUri(_ uriStr: String) -> [String: Any]? {
+    guard let url = URL(string: uriStr), url.isFileURL else { return nil }
+    guard let fh = try? FileHandle(forReadingFrom: url) else { return nil }
+    defer { try? fh.close() }
+    guard let header = try? fh.read(upToCount: 20), header.count == 20 else { return nil }
+    let magic = readGlbUInt32LE(header, 0)
+    let chunkLen = readGlbUInt32LE(header, 12)
+    let chunkType = readGlbUInt32LE(header, 16)
+    let maxJsonBytes = 4 * 1024 * 1024
+    guard magic == 0x46546C67, chunkType == 0x4E4F534A, chunkLen > 0, chunkLen <= maxJsonBytes else {
+      return nil
+    }
+    guard let body = try? fh.read(upToCount: chunkLen), body.count == chunkLen else { return nil }
+    var combined = header
+    combined.append(body)
+    return parseGlbThreeLiveFromHeaderData(combined)
+  }
+
+  private func readGlbThreeLiveFromUrl(_ urlStr: String) async -> [String: Any]? {
+    guard let url = URL(string: urlStr),
+          let scheme = url.scheme?.lowercased(),
+          scheme == "https" || (scheme == "http" && isLoopbackUrl(urlStr))
+    else { return nil }
+    let maxJsonBytes = 4 * 1024 * 1024
+    let initialEnd = 262_143
+    func fetchRange(_ endByte: Int) async -> Data? {
+      var req = URLRequest(url: url)
+      req.httpMethod = "GET"
+      req.timeoutInterval = 8.0
+      req.cachePolicy = isLoopbackUrl(urlStr) ? .reloadIgnoringLocalCacheData : .useProtocolCachePolicy
+      req.httpShouldHandleCookies = false
+      req.setValue("bytes=0-\(endByte)", forHTTPHeaderField: "Range")
+      guard let (data, response) = try? await httpSession.data(for: req),
+            let http = response as? HTTPURLResponse,
+            http.statusCode == 206 || (http.statusCode == 200 && data.count <= 20 + maxJsonBytes)
+      else { return nil }
+      return data
+    }
+    guard let first = await fetchRange(initialEnd), first.count >= 20 else { return nil }
+    if let parsed = parseGlbThreeLiveFromHeaderData(first) { return parsed }
+    let magic = readGlbUInt32LE(first, 0)
+    let chunkLen = readGlbUInt32LE(first, 12)
+    let chunkType = readGlbUInt32LE(first, 16)
+    guard magic == 0x46546C67, chunkType == 0x4E4F534A,
+          chunkLen > first.count - 20, chunkLen <= maxJsonBytes
+    else { return nil }
+    guard let full = await fetchRange(20 + chunkLen - 1) else { return nil }
+    return parseGlbThreeLiveFromHeaderData(full)
+  }
+
   private func applySidecarState(_ s: StateStore, sidecar: [String: Any]?) {
     guard let sidecar else { return }
-    if let cam = sidecar["camera"] as? [String: String] {
+    let cam = sidecar["camera"] as? [String: String]
+    let viewer = sidecar["viewer"] as? [String: Any]
+    let (minFov, maxFov) = resolveDefaultFovBounds(cam: cam, viewer: viewer)
+    if !minFov.isEmpty {
+      s.setState(key: "defaultMinFieldOfView", value: minFov)
+      s.setState(key: "minFieldOfView", value: minFov)
+    }
+    if !maxFov.isEmpty {
+      s.setState(key: "defaultMaxFieldOfView", value: maxFov)
+      s.setState(key: "maxFieldOfView", value: maxFov)
+    }
+    if let cam {
       let orbit = cam["orbit"] ?? ""
       let target = cam["target"] ?? ""
       let fov = cam["fieldOfView"] ?? ""
@@ -8134,7 +8319,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       if !minOrbit.isEmpty { s.setState(key: "minCameraOrbit", value: minOrbit) }
       if !maxOrbit.isEmpty { s.setState(key: "maxCameraOrbit", value: maxOrbit) }
     }
-    if let viewer = sidecar["viewer"] as? [String: Any] {
+    if let viewer {
       applyViewerExposure(s, viewer: viewer)
       let tm = jsonString(viewer["toneMapping"]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
       if tm == "neutral" || tm == "aces" || tm == "agx" || tm == "reinhard" {
@@ -8151,7 +8336,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
       }
       applyViewerAmbientOcclusion(s, viewer: viewer)
       if let solar = viewer["solar"] as? [String: Double] {
-        if let lat = solar["latitude"] { s.setState(key: "solarLatitude", value: String(lat)) }
+        if let lat = solar["latitude"] {
+          lock.withLock { lastViewerSolar = solar }
+          s.setState(key: "solarLatitude", value: String(lat))
+        }
         if let lon = solar["longitude"] { s.setState(key: "solarLongitude", value: String(lon)) }
         if let yaw = solar["northYawDeg"] { s.setState(key: "northYaw", value: String(yaw)) }
       }
@@ -8166,6 +8354,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       loadedDemoId = ""
       loadedDemoSource = ""
       lastViewerMood = ""
+      activeExplicitSidecar = sidecar
       scriptCompileStartedAt = Date().timeIntervalSince1970
     }
     resetLocalVersions(box, kind: "code", code: text, summary: summary)
@@ -8235,19 +8424,23 @@ private final class StudioHostRuntime: @unchecked Sendable {
       loadedDemoId = ""
       loadedDemoSource = ""
       lastViewerMood = ""
+      activeExplicitSidecar = sidecar
       scriptCompileStartedAt = 0
     }
     resetLocalVersions(box, kind: "patch", code: nil, summary: "Initial model")
     applySelection(box, selections: [])
-    let title = (sidecar?["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+    let effectiveSidecar: [String: Any]? = uriStr.lowercased().hasPrefix("file://")
+      ? mergeSidecarOverGlbDefaults(readGlbThreeLiveFromFileUri(uriStr), sidecar)
+      : sidecar
+    let title = (effectiveSidecar?["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
       ?? stripExtension(name, suffixes: [".gltf", ".glb"])
-    let subtitle = (sidecar?["subtitle"] as? String) ?? ""
+    let subtitle = (effectiveSidecar?["subtitle"] as? String) ?? ""
     postState(box) { [self] s in
       resetViewState(s)
       clearCameraState(s)
       s.setState(key: "viewMood", value: "")
       s.setState(key: "timeOfDayExpr", value: "")
-      applySidecarState(s, sidecar: sidecar)
+      applySidecarState(s, sidecar: effectiveSidecar)
       s.setState(key: "inlineCode", value: "")
       s.setState(key: "modelUrl", value: uriStr)
       s.setState(key: "entryFile", value: "")
@@ -8802,10 +8995,13 @@ private final class StudioHostRuntime: @unchecked Sendable {
       } else if lower.hasSuffix(".glb") {
         let sidecar = await fetchModelSidecarConfig(raw)
         guard gen == lock.withLock({ urlLoadGen }) else { return }
+        let glbDefaults = await readGlbThreeLiveFromUrl(raw)
+        guard gen == lock.withLock({ urlLoadGen }) else { return }
+        let mergedConfig = mergeSidecarOverGlbDefaults(glbDefaults, sidecar)
         let prevSnap = captureSceneSnapshot(box.store)
         lock.withLock { localOverrideSession = true }
         beginPendingCompile(box, kind: "url", prev: prevSnap, name: name, pushHistory: false)
-        openLocalModelFile(box, uriStr: raw, name: name, sizeLabel: "", silentLoading: true, sidecar: sidecar)
+        openLocalModelFile(box, uriStr: raw, name: name, sizeLabel: "", silentLoading: true, sidecar: mergedConfig)
       } else if lower.hasSuffix(".js") || lower.hasSuffix(".mjs") {
         let (code, body) = try await httpRequest(method: "GET", urlStr: raw)
         guard (200..<300).contains(code) else { throw StudioError("HTTP \(code)") }

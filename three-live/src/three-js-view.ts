@@ -6003,6 +6003,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.customTarget = this.initialCustomTarget
       ? [...this.initialCustomTarget]
       : null;
+    this.setFramedFieldOfView(this.framedFovDeg);
     this.requestRender();
   }
 

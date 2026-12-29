@@ -259,7 +259,11 @@ class ThreeLiveRendererTest {
   fun controlsDisabledIgnoresInputAndBadValuesAreIgnored() {
     val cam = OrbitCameraState()
     cam.applyOptions(ThreeLiveCameraOptions(cameraControls = false, fieldOfView = "200deg"))
-    // Clamped to the default `max-field-of-view` (the framed 30°, like `<model-viewer>`).
+    // Without an explicit maxFieldOfView, explicit FOV clamps only to the physical 179° ceiling.
+    assertEquals(179.0, cam.fieldOfViewDeg, 1e-9)
+    cam.applyOptions(ThreeLiveCameraOptions(cameraControls = false, fieldOfView = "38deg"))
+    assertEquals(38.0, cam.fieldOfViewDeg, 1e-9)
+    cam.applyOptions(ThreeLiveCameraOptions(cameraControls = false, maxFieldOfView = "30deg"))
     assertEquals(30.0, cam.fieldOfViewDeg, 1e-9)
     cam.setBounds(doubleArrayOf(Double.NaN, 0.0, 0.0), Double.NaN)
     val before = cam.theta

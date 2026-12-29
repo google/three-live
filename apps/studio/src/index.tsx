@@ -209,7 +209,10 @@ export default function StudioApp() {
   const [defaultCameraOrbit, setDefaultCameraOrbit] = useState('');
   const [defaultCameraTarget, setDefaultCameraTarget] = useState('');
   const [defaultFieldOfView, setDefaultFieldOfView] = useState('');
+  const [defaultMinFieldOfView, setDefaultMinFieldOfView] = useState('');
+  const [defaultMaxFieldOfView, setDefaultMaxFieldOfView] = useState('');
   const [fieldOfView, setFieldOfView] = useState('');
+  const [minFieldOfView, setMinFieldOfView] = useState('');
   const [maxFieldOfView, setMaxFieldOfView] = useState('');
   const [cameraLensShift, setCameraLensShift] = useState(0);
   const [cutawayMode, setCutawayMode] = useState('auto');
@@ -1860,8 +1863,9 @@ export default function StudioApp() {
         xrHands={xrHands}
         cameraOrbit={pinnedCameraOrbit}
         cameraTarget={pinnedCameraTarget}
-        fieldOfView={fieldOfView}
+        minFieldOfView={minFieldOfView}
         maxFieldOfView={maxFieldOfView}
+        fieldOfView={fieldOfView}
         cameraLensShift={cameraLensShift}
         cutaway={cutawayMode}
         hiddenMeshes={hiddenMeshesStr}

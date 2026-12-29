@@ -32,7 +32,7 @@ const DEMO_VIEWER_CONFIG = {
 const MAX_LINK_SCRIPT_BYTES = 128 * 1024;
 const MAX_LINK_PAYLOAD_CHARS = 64 * 1024;
 const SIDECAR_MAX_BYTES = 64 * 1024;
-const SIDECAR_TIMEOUT_MS = 1500;
+const SIDECAR_TIMEOUT_MS = 8000;
 const SIDECAR_MAX_TITLE_LEN = 120;
 const SIDECAR_MAX_SUBTITLE_LEN = 200;
 const PUBLIC_STUDIO_URL = 'https://google.github.io/three-live/studio/';
@@ -41,6 +41,10 @@ let activeUnsub = null;
 let toastTimer = null;
 let dragDepth = 0;
 let lastViewerConfig = null;
+let activeExplicitConfig = null;
+let activeExplicitTitle = false;
+let activeExplicitSubtitle = false;
+let activeSceneThreeLiveApplied = false;
 let defaultRendererAttr = null;
 let userTouchedView = false;
 let userTouchedMood = false;
@@ -395,10 +399,19 @@ function applyViewerAttrs(viewer, el, includeHeavy) {
     }
   }
   for (const [key, attr] of Object.entries(VIEWER_ATTR_MAP)) {
-    // Keep `mood` and `exposureMin`/`Max`/`Speed` in VIEWER_ATTR_MAP for sidecar
-    // allowlisting, but drive them via validated state so `onSceneLoaded` cannot
-    // strip an active solar mood preset or write raw non-numeric exposure bounds.
-    if (key === 'mood' || key === 'exposureMin' || key === 'exposureMax' || key === 'exposureSpeed') continue;
+    // Keep `mood`, `exposureMin`/`Max`/`Speed`, and `min/maxFieldOfView` in
+    // VIEWER_ATTR_MAP for sidecar allowlisting, but drive them via validated
+    // state / `applyCameraAttrs` so `onSceneLoaded` cannot strip an active
+    // solar mood preset, write raw non-numeric exposure bounds, or wipe FOV
+    // bounds sourced from `cameraOptions` / Frame lens controls.
+    if (
+      key === 'mood' ||
+      key === 'exposureMin' ||
+      key === 'exposureMax' ||
+      key === 'exposureSpeed' ||
+      key === 'minFieldOfView' ||
+      key === 'maxFieldOfView'
+    ) continue;
     if (!cfg || (!includeHeavy && DEFERRED_QUALITY_KEYS.has(key))) {
       removeAttrIfPresent(target, attr);
       continue;
@@ -991,6 +1004,8 @@ function resetCameraToDefault() {
   const defOrbit = String(read('defaultCameraOrbit', ''));
   const defTarget = String(read('defaultCameraTarget', ''));
   const defFov = String(read('defaultFieldOfView', ''));
+  const defMinFov = String(read('defaultMinFieldOfView', ''));
+  const defMaxFov = String(read('defaultMaxFieldOfView', ''));
   lastCameraTarget = defTarget || sceneDefaultTarget;
   lastWalkPitchDeg = NaN;
   clearSelection();
@@ -998,8 +1013,9 @@ function resetCameraToDefault() {
     write('navigation', 'orbit');
     write('pinnedCameraOrbit', defOrbit);
     write('pinnedCameraTarget', defTarget);
+    write('minFieldOfView', defMinFov);
+    write('maxFieldOfView', defMaxFov);
     write('fieldOfView', defFov);
-    write('maxFieldOfView', '');
     write('viewerBookmarkName', '');
     write('cameraLensShift', 0);
     write('hiddenMeshList', []);
@@ -1010,6 +1026,12 @@ function resetCameraToDefault() {
   });
   const tl = viewportElement();
   syncWebLensShiftAttr(tl, 0);
+  if (tl) {
+    if (defMinFov) setAttrIfChanged(tl, 'min-field-of-view', defMinFov);
+    else removeAttrIfPresent(tl, 'min-field-of-view');
+    if (defMaxFov) setAttrIfChanged(tl, 'max-field-of-view', defMaxFov);
+    else removeAttrIfPresent(tl, 'max-field-of-view');
+  }
   if (tl && typeof tl.resetTurntableRotation === 'function') {
     try {
       tl.resetTurntableRotation(0);
@@ -1017,8 +1039,14 @@ function resetCameraToDefault() {
       // Ignore if viewer not ready.
     }
   }
-  if (defOrbit || defTarget || defFov) {
-    applyCameraAttrs({orbit: defOrbit, target: defTarget, fieldOfView: defFov});
+  if (defOrbit || defTarget || defFov || defMinFov || defMaxFov) {
+    applyCameraAttrs({
+      orbit: defOrbit,
+      target: defTarget,
+      minFieldOfView: defMinFov,
+      maxFieldOfView: defMaxFov,
+      fieldOfView: defFov,
+    });
   }
 }
 
@@ -1169,7 +1197,7 @@ function resolveConfigParamUrl(raw) {
   return u.href;
 }
 
-const SIDECAR_CAMERA_KEYS = ['orbit', 'target', 'fieldOfView', 'minOrbit', 'maxOrbit'];
+const SIDECAR_CAMERA_KEYS = ['orbit', 'target', 'fieldOfView', 'minFieldOfView', 'maxFieldOfView', 'minOrbit', 'maxOrbit'];
 const SIDECAR_SOLAR_KEYS = ['latitude', 'longitude', 'northYawDeg'];
 const SIDECAR_RENDERER_VALUES = new Set(['webgl2', 'webgpu', 'auto']);
 const SIDECAR_FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -1307,6 +1335,145 @@ function sanitizeSidecarConfig(raw) {
   return Object.keys(out).length > 0 ? out : null;
 }
 
+function sanitizeSceneThreeLiveToSidecar(raw) {
+  if (!sidecarIsPlainObject(raw)) return null;
+  const adapted = {};
+  if (sidecarHasOwn(raw, 'title')) adapted.title = raw.title;
+  if (sidecarHasOwn(raw, 'subtitle')) adapted.subtitle = raw.subtitle;
+  if (sidecarHasOwn(raw, 'viewer')) adapted.viewer = raw.viewer;
+  if (sidecarHasOwn(raw, 'cameraOptions') && sidecarIsPlainObject(raw.cameraOptions)) {
+    const co = raw.cameraOptions;
+    const cam = {};
+    if (sidecarHasOwn(co, 'cameraOrbit')) cam.orbit = co.cameraOrbit;
+    if (sidecarHasOwn(co, 'cameraTarget')) cam.target = co.cameraTarget;
+    if (sidecarHasOwn(co, 'fieldOfView')) cam.fieldOfView = co.fieldOfView;
+    if (sidecarHasOwn(co, 'minFieldOfView')) cam.minFieldOfView = co.minFieldOfView;
+    if (sidecarHasOwn(co, 'maxFieldOfView')) cam.maxFieldOfView = co.maxFieldOfView;
+    if (sidecarHasOwn(co, 'minCameraOrbit')) cam.minOrbit = co.minCameraOrbit;
+    if (sidecarHasOwn(co, 'maxCameraOrbit')) cam.maxOrbit = co.maxCameraOrbit;
+    adapted.camera = cam;
+  }
+  return sanitizeSidecarConfig(adapted);
+}
+
+function resolveDefaultFovBounds(cam, viewer) {
+  const minFov =
+    (cam && cam.minFieldOfView) ||
+    (viewer && viewer.minFieldOfView !== undefined && viewer.minFieldOfView !== null
+      ? String(viewer.minFieldOfView)
+      : '');
+  const maxFov =
+    (cam && cam.maxFieldOfView) ||
+    (viewer && viewer.maxFieldOfView !== undefined && viewer.maxFieldOfView !== null
+      ? String(viewer.maxFieldOfView)
+      : '');
+  return {minFov: String(minFov || '').trim(), maxFov: String(maxFov || '').trim()};
+}
+
+function readSceneThreeLiveFromViewport(el, extraJson) {
+  let raw = null;
+  if (el && el.sceneThreeLive && typeof el.sceneThreeLive === 'object') {
+    raw = el.sceneThreeLive;
+  } else if (el) {
+    try {
+      const loaded = typeof el.getLoadedModel === 'function' ? el.getLoadedModel() : el.currentModel;
+      const gltf = loaded && typeof loaded === 'object' ? loaded.gltf : null;
+      const scenes = gltf && Array.isArray(gltf.scenes) ? gltf.scenes : null;
+      const idx =
+        typeof gltf?.scene === 'number' && scenes && gltf.scene >= 0 && gltf.scene < scenes.length
+          ? gltf.scene
+          : 0;
+      const cand = scenes && scenes[idx] && scenes[idx].extras && scenes[idx].extras.threeLive;
+      if (cand && typeof cand === 'object') raw = cand;
+    } catch {
+      // Ignore malformed loaded model handles.
+    }
+  }
+  if (!raw && typeof extraJson === 'string' && extraJson.trim()) {
+    try {
+      const parsed = JSON.parse(extraJson);
+      if (parsed && typeof parsed === 'object') raw = parsed;
+    } catch {
+      // Ignore invalid JSON.
+    }
+  }
+  return sanitizeSceneThreeLiveToSidecar(raw);
+}
+
+function applySceneThreeLiveDefaultsIfNeeded(el, extraJson) {
+  if (activeSceneThreeLiveApplied) return;
+  const target = el || viewportElement();
+  const hasModelHandle = Boolean(
+    target && (target.sceneThreeLive || (typeof target.getLoadedModel === 'function' && target.getLoadedModel())),
+  );
+  if (!isViewportLoaded(target) && !hasModelHandle && !(typeof extraJson === 'string' && extraJson.trim())) {
+    return;
+  }
+  activeSceneThreeLiveApplied = true;
+  const glbCfg = readSceneThreeLiveFromViewport(target, extraJson);
+  if (!glbCfg) return;
+  const exp = activeExplicitConfig && typeof activeExplicitConfig === 'object' ? activeExplicitConfig : {};
+  const expViewer = exp.viewer && typeof exp.viewer === 'object' ? exp.viewer : null;
+  const expCam = exp.camera && typeof exp.camera === 'object' ? exp.camera : null;
+  if (glbCfg.viewer) {
+    lastViewerConfig = {...glbCfg.viewer, ...(expViewer || {})};
+  }
+  const glbCam = glbCfg.camera || null;
+  const glbBounds = resolveDefaultFovBounds(glbCam, glbCfg.viewer || null);
+  const expBounds = resolveDefaultFovBounds(expCam, expViewer);
+  const patchCam = {};
+  let titleChanged = false;
+  batch(() => {
+    if (!activeExplicitTitle && glbCfg.title) {
+      write('title', glbCfg.title);
+      titleChanged = true;
+    }
+    if (!activeExplicitSubtitle && glbCfg.subtitle) {
+      write('subtitle', glbCfg.subtitle);
+    }
+    if (!(expCam && expCam.orbit) && glbCam && glbCam.orbit) {
+      write('defaultCameraOrbit', glbCam.orbit);
+      write('pinnedCameraOrbit', glbCam.orbit);
+      patchCam.orbit = glbCam.orbit;
+    }
+    if (!(expCam && expCam.target) && glbCam && glbCam.target) {
+      sceneDefaultTarget = glbCam.target;
+      lastCameraTarget = glbCam.target;
+      lastWalkPitchDeg = NaN;
+      write('defaultCameraTarget', glbCam.target);
+      write('pinnedCameraTarget', glbCam.target);
+      patchCam.target = glbCam.target;
+    }
+    if (!expBounds.minFov && glbBounds.minFov) {
+      write('defaultMinFieldOfView', glbBounds.minFov);
+      write('minFieldOfView', glbBounds.minFov);
+      patchCam.minFieldOfView = glbBounds.minFov;
+    }
+    if (!expBounds.maxFov && glbBounds.maxFov) {
+      write('defaultMaxFieldOfView', glbBounds.maxFov);
+      write('maxFieldOfView', glbBounds.maxFov);
+      patchCam.maxFieldOfView = glbBounds.maxFov;
+    }
+    if (!(expCam && expCam.fieldOfView) && glbCam && glbCam.fieldOfView) {
+      write('defaultFieldOfView', glbCam.fieldOfView);
+      write('fieldOfView', glbCam.fieldOfView);
+      patchCam.fieldOfView = glbCam.fieldOfView;
+    }
+    if (!(expCam && expCam.minOrbit) && glbCam && glbCam.minOrbit) {
+      write('minCameraOrbit', glbCam.minOrbit);
+      patchCam.minOrbit = glbCam.minOrbit;
+    }
+    if (!(expCam && expCam.maxOrbit) && glbCam && glbCam.maxOrbit) {
+      write('maxCameraOrbit', glbCam.maxOrbit);
+      patchCam.maxOrbit = glbCam.maxOrbit;
+    }
+  });
+  if (Object.keys(patchCam).length > 0) {
+    applyCameraAttrs(patchCam, target);
+  }
+  if (titleChanged) syncDocumentTitle();
+}
+
 async function fetchModelSidecarConfig(sidecarUrl) {
   if (!sidecarUrl) return {ok: false, config: null};
   let timer = null;
@@ -1321,7 +1488,10 @@ async function fetchModelSidecarConfig(sidecarUrl) {
         }
       }, SIDECAR_TIMEOUT_MS);
     }
-    const fetchOpts = {cache: 'no-store', credentials: 'same-origin'};
+    const fetchOpts = {
+      cache: isLoopbackUrl(sidecarUrl) ? 'no-store' : 'no-cache',
+      credentials: 'same-origin',
+    };
     if (controller) fetchOpts.signal = controller.signal;
     const res = await fetch(sidecarUrl, fetchOpts);
     if (!res || !res.ok) return {ok: false, config: null};
@@ -1727,9 +1897,11 @@ function applyCameraAttrs(cam, el) {
   if (!cam || typeof cam !== 'object') return;
   const target = el || viewportElement();
   if (!target) return;
+  if (cam.minFieldOfView) target.setAttribute('min-field-of-view', String(cam.minFieldOfView));
+  if (cam.maxFieldOfView) target.setAttribute('max-field-of-view', String(cam.maxFieldOfView));
+  if (cam.fieldOfView) target.setAttribute('field-of-view', String(cam.fieldOfView));
   if (cam.orbit) target.setAttribute('camera-orbit', String(cam.orbit));
   if (cam.target) target.setAttribute('camera-target', String(cam.target));
-  if (cam.fieldOfView) target.setAttribute('field-of-view', String(cam.fieldOfView));
   if (cam.minOrbit) target.setAttribute('min-camera-orbit', String(cam.minOrbit));
   if (cam.maxOrbit) target.setAttribute('max-camera-orbit', String(cam.maxOrbit));
 }
@@ -3194,8 +3366,18 @@ function applyProject(project, base, preserveView, navOpts) {
   const prevModelUrl = String(read('modelUrl', ''));
   const projCam = project.camera && typeof project.camera === 'object' ? project.camera : null;
   const projViewer = project.viewer && typeof project.viewer === 'object' ? project.viewer : null;
+  const projFovBounds = resolveDefaultFovBounds(projCam, projViewer);
   lastViewerConfig = projViewer;
   if (!preserveView) {
+    activeExplicitConfig = {
+      ...(project.title ? {title: project.title} : {}),
+      ...(project.subtitle ? {subtitle: project.subtitle} : {}),
+      ...(projCam ? {camera: projCam} : {}),
+      ...(projViewer ? {viewer: projViewer} : {}),
+    };
+    activeExplicitTitle = Boolean(project.title);
+    activeExplicitSubtitle = Boolean(project.subtitle);
+    activeSceneThreeLiveApplied = false;
     userTouchedMood = false;
     write('viewMood', '');
     write('timeOfDayExpr', '');
@@ -3218,8 +3400,12 @@ function applyProject(project, base, preserveView, navOpts) {
         (!read('isLoadingModel', false) && tl && typeof tl.getLoadedModel === 'function' && tl.getLoadedModel())),
   );
   applyViewerAttrs(projViewer, tl, alreadyLoaded);
-  if (!preserveView && projCam) {
-    applyCameraAttrs(projCam);
+  if (!preserveView && (projCam || projFovBounds.minFov || projFovBounds.maxFov)) {
+    applyCameraAttrs({
+      ...(projCam || {}),
+      minFieldOfView: projFovBounds.minFov,
+      maxFieldOfView: projFovBounds.maxFov,
+    });
   }
 
   batch(() => {
@@ -3308,7 +3494,11 @@ function applyProject(project, base, preserveView, navOpts) {
       lastWalkPitchDeg = NaN;
       write('defaultCameraOrbit', (projCam && projCam.orbit) || '');
       write('defaultCameraTarget', (projCam && projCam.target) || '');
+      write('defaultMinFieldOfView', projFovBounds.minFov);
+      write('defaultMaxFieldOfView', projFovBounds.maxFov);
       write('defaultFieldOfView', (projCam && projCam.fieldOfView) || '');
+      write('minFieldOfView', projFovBounds.minFov);
+      write('maxFieldOfView', projFovBounds.maxFov);
       write('fieldOfView', (projCam && projCam.fieldOfView) || '');
       write('minCameraOrbit', (projCam && projCam.minOrbit) || '');
       write('maxCameraOrbit', (projCam && projCam.maxOrbit) || '');
@@ -3460,16 +3650,27 @@ function openLocalScript(name, text, opts) {
   const demoId = o.demoId || '';
   const summary = o.summary || 'Initial script';
   const prevInline = String(read('inlineCode', ''));
+  const scFovBounds = resolveDefaultFovBounds(scCam, scViewer || o.viewerConfig || null);
   cancelDirectMediaBuild(true);
   cancelSafetyReveal();
   lastViewerConfig = scViewer || o.viewerConfig || null;
+  activeExplicitConfig = sidecar;
+  activeExplicitTitle = Boolean(o.title || (sidecar && sidecar.title));
+  activeExplicitSubtitle = Boolean((sidecar && sidecar.subtitle) || o.subtitle);
+  activeSceneThreeLiveApplied = false;
   userTouchedMood = false;
   write('viewMood', '');
   write('timeOfDayExpr', '');
   resetViewState(false);
   applyViewerAttrs(lastViewerConfig, null, false);
   clearCameraAttrs();
-  if (scCam) applyCameraAttrs(scCam);
+  if (scCam || scFovBounds.minFov || scFovBounds.maxFov) {
+    applyCameraAttrs({
+      ...(scCam || {}),
+      minFieldOfView: scFovBounds.minFov,
+      maxFieldOfView: scFovBounds.maxFov,
+    });
+  }
   clearSelection();
   // Remove any active GLB `src` BEFORE Aether updates `code` + `scenesrc` in
   // the same batch; otherwise `scenesrc=""` can remove `src` after `code`
@@ -3519,9 +3720,13 @@ function openLocalScript(name, text, opts) {
     lastWalkPitchDeg = NaN;
     write('defaultCameraOrbit', bo);
     write('defaultCameraTarget', bt);
+    write('defaultMinFieldOfView', scFovBounds.minFov);
+    write('defaultMaxFieldOfView', scFovBounds.maxFov);
     write('defaultFieldOfView', bf);
     write('pinnedCameraOrbit', bo);
     write('pinnedCameraTarget', bt);
+    write('minFieldOfView', scFovBounds.minFov);
+    write('maxFieldOfView', scFovBounds.maxFov);
     write('fieldOfView', bf);
     write('minCameraOrbit', (scCam && scCam.minOrbit) || '');
     write('maxCameraOrbit', (scCam && scCam.maxOrbit) || '');
@@ -3581,19 +3786,30 @@ function openStandaloneGlb(uri, name, sizeLabel, opts) {
   const sidecar = o.sidecar && typeof o.sidecar === 'object' ? o.sidecar : null;
   const scCam = sidecar && sidecar.camera && typeof sidecar.camera === 'object' ? sidecar.camera : null;
   const scViewer = sidecar && sidecar.viewer && typeof sidecar.viewer === 'object' ? sidecar.viewer : (o.viewerConfig || null);
+  const scFovBounds = resolveDefaultFovBounds(scCam, scViewer);
   cancelDirectMediaBuild(true);
   if (!o.keepBlobUrls) revokeSceneBlobUrls();
   scriptCompileStartedAt = 0;
   localOverrideSession = true;
   cancelSafetyReveal();
   lastViewerConfig = scViewer;
+  activeExplicitConfig = sidecar || (o.viewerConfig ? {viewer: o.viewerConfig} : null);
+  activeExplicitTitle = Boolean(sidecar && sidecar.title);
+  activeExplicitSubtitle = Boolean(sidecar && sidecar.subtitle);
+  activeSceneThreeLiveApplied = false;
   userTouchedMood = false;
   write('viewMood', '');
   write('timeOfDayExpr', '');
   resetViewState(false);
   applyViewerAttrs(lastViewerConfig, null, false);
   clearCameraAttrs();
-  if (scCam) applyCameraAttrs(scCam);
+  if (scCam || scFovBounds.minFov || scFovBounds.maxFov) {
+    applyCameraAttrs({
+      ...(scCam || {}),
+      minFieldOfView: scFovBounds.minFov,
+      maxFieldOfView: scFovBounds.maxFov,
+    });
+  }
   clearSelection();
   activeDirectSource = '';
   loadedDemoId = '';
@@ -3653,9 +3869,13 @@ function openStandaloneGlb(uri, name, sizeLabel, opts) {
     lastWalkPitchDeg = NaN;
     write('defaultCameraOrbit', bo);
     write('defaultCameraTarget', bt);
+    write('defaultMinFieldOfView', scFovBounds.minFov);
+    write('defaultMaxFieldOfView', scFovBounds.maxFov);
     write('defaultFieldOfView', bf);
     write('pinnedCameraOrbit', bo);
     write('pinnedCameraTarget', bt);
+    write('minFieldOfView', scFovBounds.minFov);
+    write('maxFieldOfView', scFovBounds.maxFov);
     write('fieldOfView', bf);
     write('minCameraOrbit', (scCam && scCam.minOrbit) || '');
     write('maxCameraOrbit', (scCam && scCam.maxOrbit) || '');
@@ -3787,7 +4007,7 @@ async function openModelFromUrl(rawUrl, updateUrl, opts) {
     }
     localOverrideSession = true;
     openLocalScript(resolved.name, code, {
-      title: (sidecar && sidecar.title) || resolved.name.replace(/\.m?js$/i, ''),
+      title: (sidecar && sidecar.title) || undefined,
       summary: 'URL scene',
       viewerConfig: (sidecar && sidecar.viewer) || DEMO_VIEWER_CONFIG,
       sidecar,
@@ -4893,6 +5113,10 @@ async function prepareViewportForDirectMedia(tl, label, scriptNameOverride) {
   lastCameraTarget = '';
   sceneDefaultTarget = '';
   lastWalkPitchDeg = NaN;
+  activeExplicitConfig = null;
+  activeExplicitTitle = false;
+  activeExplicitSubtitle = false;
+  activeSceneThreeLiveApplied = false;
   resetViewState(false);
   applyViewerAttrs(null, null, false);
   clearCameraAttrs();
@@ -4933,9 +5157,13 @@ async function prepareViewportForDirectMedia(tl, label, scriptNameOverride) {
     write('savedBookmarkCount', 0);
     write('defaultCameraOrbit', '');
     write('defaultCameraTarget', '');
+    write('defaultMinFieldOfView', '');
+    write('defaultMaxFieldOfView', '');
     write('defaultFieldOfView', '');
     write('pinnedCameraOrbit', '');
     write('pinnedCameraTarget', '');
+    write('minFieldOfView', '');
+    write('maxFieldOfView', '');
     write('fieldOfView', '');
     write('minCameraOrbit', '');
     write('maxCameraOrbit', '');
@@ -5997,12 +6225,21 @@ export default {
         const defOrbit = String(read('pinnedCameraOrbit', '') || read('defaultCameraOrbit', ''));
         const defTarget = String(read('pinnedCameraTarget', '') || read('defaultCameraTarget', ''));
         const defFov = String(read('fieldOfView', '') || read('defaultFieldOfView', ''));
-        if (defOrbit || defTarget || defFov) {
-          applyCameraAttrs({orbit: defOrbit, target: defTarget, fieldOfView: defFov}, tl);
+        const defMinFov = String(read('minFieldOfView', '') || read('defaultMinFieldOfView', ''));
+        const defMaxFov = String(read('maxFieldOfView', '') || read('defaultMaxFieldOfView', ''));
+        if (defOrbit || defTarget || defFov || defMinFov || defMaxFov) {
+          applyCameraAttrs({
+            orbit: defOrbit,
+            target: defTarget,
+            minFieldOfView: defMinFov,
+            maxFieldOfView: defMaxFov,
+            fieldOfView: defFov,
+          }, tl);
         }
         const finishLoad = () => {
           cancelSafetyReveal();
           const gen = safetyRevealGen;
+          applySceneThreeLiveDefaultsIfNeeded(tl);
           applyViewerAttrs(lastViewerConfig, tl, true);
           if (!(lastViewerConfig && lastViewerConfig.autoplay === true) && typeof tl.pause === 'function') {
             try {
@@ -6528,8 +6765,9 @@ export default {
 
   'studio.onSceneLoaded': {
     run: ({args}) => {
-      applyViewerAttrs(lastViewerConfig, null, true);
       const ev = args || {};
+      applySceneThreeLiveDefaultsIfNeeded(viewportElement(), ev.threeLiveJson);
+      applyViewerAttrs(lastViewerConfig, null, true);
       let layers = [];
       let bookmarks = [];
       let solar = null;
@@ -6592,6 +6830,13 @@ export default {
         }
         if (Boolean(ev.hasSolar) && solar) {
           applySolarMeta(solar, hadSolar);
+        } else if (
+          lastViewerConfig &&
+          lastViewerConfig.solar &&
+          typeof lastViewerConfig.solar.latitude === 'number' &&
+          Number.isFinite(lastViewerConfig.solar.latitude)
+        ) {
+          applySolarMeta(lastViewerConfig.solar, hadSolar);
         } else {
           write('hasSolar', false);
           write('timeOfDayExpr', '');
@@ -9041,6 +9286,11 @@ function closeProjectToHome(opts) {
   loadedDemoSource = '';
   localPatchUndoDepth = 0;
   localVersions = [];
+  lastViewerConfig = null;
+  activeExplicitConfig = null;
+  activeExplicitTitle = false;
+  activeExplicitSubtitle = false;
+  activeSceneThreeLiveApplied = false;
   clearSelection();
   clearCameraAttrs();
   resetViewState(false);
@@ -9091,9 +9341,13 @@ function closeProjectToHome(opts) {
     lastWalkPitchDeg = NaN;
     write('defaultCameraOrbit', '');
     write('defaultCameraTarget', '');
+    write('defaultMinFieldOfView', '');
+    write('defaultMaxFieldOfView', '');
     write('defaultFieldOfView', '');
     write('pinnedCameraOrbit', '');
     write('pinnedCameraTarget', '');
+    write('minFieldOfView', '');
+    write('maxFieldOfView', '');
     write('fieldOfView', '');
     write('minCameraOrbit', '');
     write('maxCameraOrbit', '');
@@ -9442,6 +9696,9 @@ function captureSceneSnapshot() {
     loadedDemoId,
     loadedDemoSource,
     localOverrideSession,
+    activeExplicitConfig,
+    activeExplicitTitle,
+    activeExplicitSubtitle,
     blobUrls: activeSceneBlobUrls.slice(),
     localVersions: localVersions.map((v) => ({...v, patches: cloneArr(v.patches)})),
     localNextVersionId,
@@ -9483,9 +9740,13 @@ function captureSceneSnapshot() {
     layerFilter: String(read('layerFilter', '')),
     defaultCameraOrbit: String(read('defaultCameraOrbit', '')),
     defaultCameraTarget: String(read('defaultCameraTarget', '')),
+    defaultMinFieldOfView: String(read('defaultMinFieldOfView', '')),
+    defaultMaxFieldOfView: String(read('defaultMaxFieldOfView', '')),
     defaultFieldOfView: String(read('defaultFieldOfView', '')),
     pinnedCameraOrbit: String(read('pinnedCameraOrbit', '')),
     pinnedCameraTarget: String(read('pinnedCameraTarget', '')),
+    minFieldOfView: String(read('minFieldOfView', '')),
+    maxFieldOfView: String(read('maxFieldOfView', '')),
     fieldOfView: String(read('fieldOfView', '')),
     minCameraOrbit: String(read('minCameraOrbit', '')),
     maxCameraOrbit: String(read('maxCameraOrbit', '')),
@@ -9533,6 +9794,10 @@ function restoreSceneSnapshot(snap, opts) {
     ? snap.activeBridgePendingPatches.slice()
     : [];
   lastViewerConfig = snap.lastViewerConfig || null;
+  activeExplicitConfig = snap.activeExplicitConfig || null;
+  activeExplicitTitle = Boolean(snap.activeExplicitTitle);
+  activeExplicitSubtitle = Boolean(snap.activeExplicitSubtitle);
+  activeSceneThreeLiveApplied = true;
   userTouchedMood = false;
   write('viewMood', '');
   write('timeOfDayExpr', snap.hasSolar ? String(snap.timeOfDay ?? DEFAULT_TIME_OF_DAY) : '');
@@ -9583,9 +9848,13 @@ function restoreSceneSnapshot(snap, opts) {
     applyLayerState(snap.layerNames || [], snap.hiddenLayerList || [], snap.soloLayer || '', snap.layerFilter || '');
     write('defaultCameraOrbit', snap.defaultCameraOrbit || '');
     write('defaultCameraTarget', snap.defaultCameraTarget || '');
+    write('defaultMinFieldOfView', snap.defaultMinFieldOfView || '');
+    write('defaultMaxFieldOfView', snap.defaultMaxFieldOfView || '');
     write('defaultFieldOfView', snap.defaultFieldOfView || '');
     write('pinnedCameraOrbit', snap.pinnedCameraOrbit || '');
     write('pinnedCameraTarget', snap.pinnedCameraTarget || '');
+    write('minFieldOfView', snap.minFieldOfView || '');
+    write('maxFieldOfView', snap.maxFieldOfView || '');
     write('fieldOfView', snap.fieldOfView || '');
     write('minCameraOrbit', snap.minCameraOrbit || '');
     write('maxCameraOrbit', snap.maxCameraOrbit || '');

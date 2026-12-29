@@ -229,17 +229,53 @@ AETHERUX_DIR=/path/to/aetherux bash apps/studio/build.sh \
   with default empty `--base-path`).
 - **Self-hosted:** serve `apps/studio/dist/` from any static HTTPS server.
 
-### Standalone URL sidecar (`<stem>.studio.json` and `?config=`)
+### Self-contained GLB defaults (`scenes[0].extras.threeLive`) & sidecar overrides (`<stem>.studio.json`, `?config=`)
 
-When opening a standalone `http:`/`https:` model without a live bridge (via
-`?model=./house.glb` or **Open from URL**), Studio automatically probes a
-per-model sidecar by stripping query/hash and replacing the final `.glb`,
-`.gltf`, `.js`, or `.mjs` extension (case-insensitive) with `.studio.json`
-(for example `./house.glb` → `./house.studio.json`,
-`/scenes/villa.glb?v=2` → `/scenes/villa.studio.json`,
-`My%20House.GLB` → `My%20House.studio.json`). `blob:` and `data:` URLs are never
-probed, and Studio does **not** fall back to `<dir>/studio.json` (which remains
-the bridge project default in `bridge/server.mjs`).
+**Recommended (self-contained):** Author display defaults directly on
+`scene.userData.threeLive` in your Three.js script so the compiled `.glb`
+carries its own title, subtitle, initial camera framing, FOV bounds, and viewer
+defaults with **zero external sidecar file** (works across `?model=`,
+drag-and-drop, native iOS/Android share sheets, and standalone `<three-live>`
+embeds). *(Note: on native Android/iOS Studio, `.glb` files and `.glb` URLs
+apply `scenes[0].extras.threeLive` immediately; `.js`/paste/`#s=` script loads
+on native Studio will pick up `threeLiveJson` once the companion AetherUX
+`ThreeLiveView` update lands.)*
+
+```js
+scene.userData.threeLive = {
+  title: 'Modern Residence',
+  subtitle: 'San Francisco, CA',
+  cameraOptions: {
+    cameraOrbit: '30deg 88.5deg 23.1m',
+    cameraTarget: '-0.5m 3.2m 3.5m',
+    fieldOfView: '38deg',
+    minFieldOfView: '12deg',
+    maxFieldOfView: '60deg',
+    minCameraOrbit: 'auto auto 0.2m',
+    maxCameraOrbit: 'auto 165deg 68m',
+  },
+  viewer: {
+    toneMapping: 'aces',
+    exposure: 'auto',
+    shadowMaps: 'auto',
+    ambientOcclusion: 'gtao',
+    daylightLamps: 'auto',
+    mood: 'day',
+  },
+};
+```
+
+**Optional override layer (`<stem>.studio.json` and `?config=`):** When opening
+a standalone `http:`/`https:` model without a live bridge (via
+`?model=./house.glb` or **Open from URL**), Studio also probes a per-model
+sidecar by stripping query/hash and replacing the final `.glb`, `.gltf`, `.js`,
+or `.mjs` extension (case-insensitive) with `.studio.json` (for example
+`./house.glb` → `./house.studio.json`, `/scenes/villa.glb?v=2` →
+`/scenes/villa.studio.json`, `My%20House.GLB` → `My%20House.studio.json`).
+Precedence is **explicit HTML attribute / `?config=` / `<stem>.studio.json` >
+GLB `scenes[0].extras.threeLive` > runtime defaults**. `blob:` and `data:` URLs
+are never probed, and Studio does **not** fall back to `<dir>/studio.json`
+(which remains the bridge project default in `bridge/server.mjs`).
 
 On the web, pass an explicit `?config=./studio.json` query parameter (validated
 with the same `https:` / loopback / same-origin policy as `?model=`, requiring
@@ -247,16 +283,17 @@ with the same `https:` / loopback / same-origin policy as `?model=`, requiring
 `studio.json`. Missing or invalid auto-probed sidecars fail silently; an
 explicit `?config=` that fails to load shows a brief non-fatal toast.
 
-Because sidecars can come from untrusted static URLs (or a copied bridge
-`studio.json`), fetches are capped at **64 KB** and **1500 ms**
-(`cache: 'no-store'`, `credentials: 'same-origin'`), and parsed JSON is strictly
-allowlisted to display-safe fields — dropping all bridge-only keys (`buildCmd`,
-`checkCmd`, `photorealCmd`, `photorealEndpoint`, `photorealApiKey`, `frameCmd`,
-`corsOrigin`, `entry`, `exports`, `assetDir`, `watch`) and prototype keys
-(`__proto__`, `constructor`, `prototype`):
+Because GLB extras and sidecars can come from untrusted static URLs (or a copied
+bridge `studio.json`), sidecar fetches are capped at **64 KB** and **8000 ms**
+(`cache: 'no-cache'` for remote HTTP(S) hosts so repeat visits can revalidate,
+`cache: 'no-store'` for loopback, `credentials: 'same-origin'`), and parsed JSON
+is strictly allowlisted to display-safe fields — dropping all bridge-only keys
+(`buildCmd`, `checkCmd`, `photorealCmd`, `photorealEndpoint`,
+`photorealApiKey`, `frameCmd`, `corsOrigin`, `entry`, `exports`, `assetDir`,
+`watch`) and prototype keys (`__proto__`, `constructor`, `prototype`):
 
 - `title` (≤ 120 chars), `subtitle` (≤ 200 chars)
-- `camera`: `{ orbit, target, fieldOfView, minOrbit, maxOrbit }` (non-empty strings; also populates `defaultCamera*` so **Reset** returns to the sidecar pose)
+- `camera` (or `cameraOptions` inside GLB `scenes[0].extras.threeLive`): `{ orbit, target, fieldOfView, minFieldOfView, maxFieldOfView, minOrbit, maxOrbit }` (non-empty strings; also populates `defaultCamera*` and `defaultMin/MaxFieldOfView` so **Reset** returns to the authored pose and FOV bounds)
 - `viewer`: `VIEWER_ATTR_MAP` keys (`shadowMaps`, `shadowIntensity`, `shadowSoftness`, `shadowMapSize`, `ambientOcclusion*`, `screenSpaceContactShadow*`, `bloomThreshold`, `bloomRadius`, `exposureMin`, `exposureMax`, `exposureSpeed`, `daylightLamps`, `sky`, `skyClouds`, `iblNeutrality`, `fog`, `mood`, `quality`, `maxActiveLocalLights`, `maxLocalShadowLights`, `autoOpenDoors`, `dragLook`, `hoverRing`, `collision`, `collisionMaxMeshTris`, `interactDistance`, `minFieldOfView`, `maxFieldOfView`), plus `renderer` (`webgl2` | `webgpu` | `auto`), `autoplay` (boolean), `exposure` (finite number or `'auto'`), `toneMapping` (string), `bloom` (finite number), and `solar` (`{ latitude, longitude, northYawDeg }` finite numbers).
 
 ## Tests

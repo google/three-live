@@ -57,27 +57,28 @@ Turn 2D architectural drawings (floor plans, elevations, sections, images, or PD
 
 - **Default Orbit framing:** Front-right 3/4 view (`frontTheta + 30°`, nearly level `phi = 82°–88°`, distance `~1.4×` building diagonal, targeting mid-facade height) so vertical edges stay straight.
 - **Bookmarks (`scene.userData.bookmarks`):** Aim for **6–10 concise views** (2–3 exterior + hero rooms). Keep level verticals (`pitchDeg: 0`), interior `eyePosition` at **`1.2–1.35 m`** AFF, exterior at **`1.5–1.7 m`**, and stay `≥ 0.4 m` clear of backing walls/obstructions. When refining a view, **overwrite in place by `name`** instead of appending duplicates (`"Kitchen 2"`).
-- **Minimal `studio.json`** (omit `date`, `timeOfDay`, and `tzOffsetHours` so Studio defaults to today's date, noon, and the viewer's local timezone unless a specific study requires them):
+- **Self-contained defaults (`scene.userData.threeLive`):** Embed `title`, `subtitle`, `cameraOptions` (`cameraOrbit`, `cameraTarget`, `fieldOfView`, `minFieldOfView`, `maxFieldOfView`, `minCameraOrbit`, `maxCameraOrbit`), and allowlisted `viewer` defaults directly on `scene.userData.threeLive` (alongside `scene.userData.xr.solar` — omitting `date`, `timeOfDay`, and `tzOffsetHours` unless a specific study requires them) so the compiled `.glb` is completely self-contained without needing a `.studio.json` sidecar. Keep `studio.json` (or `<stem>.studio.json` / `?config=`) as an optional higher-precedence override layer (for bridge entry/exports or per-deployment tweaks):
 
-```json
-{
-  "title": "Pacific ADU",
-  "entry": "pacific_adu.js",
-  "viewer": {
-    "autoOpenDoors": false,
-    "iblNeutrality": 0.74,
-    "solar": {
-      "latitude": 37.77,
-      "longitude": -122.42,
-      "northYawDeg": 0
-    }
+```js
+scene.userData.threeLive = {
+  title: 'Pacific ADU',
+  subtitle: 'San Francisco, CA',
+  cameraOptions: {
+    cameraOrbit: '30deg 82deg 14m',
+    cameraTarget: '0m 1.7m 0m',
+    fieldOfView: '38deg',
+    minFieldOfView: '12deg',
+    maxFieldOfView: '60deg',
   },
-  "camera": {
-    "orbit": "30deg 82deg 14m",
-    "target": "0m 1.7m 0m",
-    "fieldOfView": "38deg"
-  }
-}
+  viewer: {
+    autoOpenDoors: false,
+    iblNeutrality: 0.74,
+    toneMapping: 'aces',
+    exposure: 'auto',
+    ambientOcclusion: 'gtao',
+    solar: { latitude: 37.77, longitude: -122.42, northYawDeg: 0 },
+  },
+};
 ```
 
 ---

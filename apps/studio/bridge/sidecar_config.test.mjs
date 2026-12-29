@@ -26,6 +26,7 @@ import {
   SIDECAR_TIMEOUT_MS,
   SIDECAR_VIEWER_ATTR_KEYS,
   deriveSidecarUrl,
+  sanitizeSceneThreeLiveToSidecar,
   sanitizeSidecarConfig,
 } from '../src/sidecar_config.mjs';
 
@@ -429,7 +430,7 @@ test('web.ts auto-loads <stem>.studio.json for ?model=, defers heavy attrs, and 
 
     const scCall = h.fetchCalls.find((c) => c.url === 'https://example.github.io/preview/house.studio.json');
     assert.ok(scCall, 'must probe house.studio.json');
-    assert.equal(scCall.init.cache, 'no-store');
+    assert.equal(scCall.init.cache, 'no-cache');
     assert.equal(scCall.init.credentials, 'same-origin');
     assert.equal(
       h.fetchCalls.some((c) => c.url === 'https://example.github.io/preview/studio.json'),
@@ -1036,5 +1037,269 @@ test('web.ts studio.renderCycles preserves photoRenderSource on error, toasts wh
     assert.ok(formatPhotoFilename('House', 'cycles').endsWith('_cycles.png'));
   } finally {
     h.cleanup();
+  }
+});
+
+test('sidecar timeout is 8000 ms across platforms, loopback uses no-store, and viewer allowlists stay in lockstep', async () => {
+  assert.equal(SIDECAR_TIMEOUT_MS, 8000);
+  const webSrc = fs.readFileSync(WEB_HOST_PATH, 'utf8');
+  const androidSrc = fs.readFileSync(ANDROID_HOST_PATH, 'utf8');
+  const iosSrc = fs.readFileSync(IOS_HOST_PATH, 'utf8');
+  assert.ok(webSrc.includes('const SIDECAR_TIMEOUT_MS = 8000;'), 'web.ts timeout must be 8000 ms');
+  assert.ok(androidSrc.includes('val timeoutMs = 8_000'), 'android.kt timeout must be 8000 ms');
+  assert.ok(iosSrc.includes('req.timeoutInterval = 8.0'), 'ios.swift timeout must be 8.0 s');
+
+  for (const [label, src] of [['android.kt', androidSrc], ['ios.swift', iosSrc]]) {
+    for (const token of [
+      'defaultMinFieldOfView',
+      'defaultMaxFieldOfView',
+      'sanitizeSceneThreeLiveToSidecar',
+      'mergeSidecarOverGlbDefaults',
+      'readGlbThreeLiveFromFileUri',
+      'readGlbThreeLiveFromUrl',
+      'lastViewerSolar',
+      'threeLiveJson',
+    ]) {
+      assert.ok(src.includes(token), `${label} must implement ${token}`);
+    }
+  }
+
+  // Loopback sidecar fetch keeps cache: 'no-store'
+  const h = await createSidecarWebHarness({
+    href: 'http://127.0.0.1:4310/?model=./local.glb',
+    onFetch: () => new Response('Not found', {status: 404}),
+  });
+  try {
+    h.hosts['studio.init'].run({});
+    await waitFor(() => h.fetchCalls.some((c) => c.url.endsWith('/local.studio.json')));
+    const call = h.fetchCalls.find((c) => c.url.endsWith('/local.studio.json'));
+    assert.equal(call.init.cache, 'no-store');
+  } finally {
+    h.cleanup();
+  }
+
+  // Lockstep between three-live/src/scene-three-live.ts SCENE_VIEWER_ATTR_KEYS and sidecar_config.mjs
+  const corePath = path.resolve(STUDIO_ROOT, '..', '..', 'three-live', 'src', 'scene-three-live.ts');
+  const coreSrc = fs.readFileSync(corePath, 'utf8');
+  const m = coreSrc.match(/SCENE_VIEWER_ATTR_KEYS[^=]*=\s*'([^']+)'\.split/);
+  assert.ok(m, 'SCENE_VIEWER_ATTR_KEYS must exist in scene-three-live.ts');
+  assert.deepEqual(m[1].split(/\s+/), [...SIDECAR_VIEWER_ATTR_KEYS]);
+
+  // Verify index.tsx binds minFieldOfView & maxFieldOfView before fieldOfView, and server.mjs forwards both
+  const tsxSrc = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'index.tsx'), 'utf8');
+  assert.ok(tsxSrc.includes('minFieldOfView={minFieldOfView}'), 'index.tsx must bind minFieldOfView');
+  assert.ok(tsxSrc.includes('maxFieldOfView={maxFieldOfView}'), 'index.tsx must bind maxFieldOfView');
+  assert.ok(
+    tsxSrc.indexOf('maxFieldOfView={maxFieldOfView}') < tsxSrc.indexOf('fieldOfView={fieldOfView}'),
+    'index.tsx must bind maxFieldOfView before fieldOfView',
+  );
+  const serverSrc = fs.readFileSync(SERVER_PATH, 'utf8');
+  assert.ok(serverSrc.includes('co.minFieldOfView'), 'server.mjs must forward co.minFieldOfView');
+  assert.ok(serverSrc.includes('co.maxFieldOfView'), 'server.mjs must forward co.maxFieldOfView');
+
+  // Verify bridge project FOV bounds (camera.fieldOfView + viewer.maxFieldOfView) sync to state & survive resetView
+  {
+    const hb = await createSidecarWebHarness({
+      href: 'http://127.0.0.1:4310/',
+      onFetch: (u) => {
+        if (u.endsWith('/health')) return new Response(JSON.stringify({ok: true}), {status: 200});
+        if (u.endsWith('/project')) {
+          return new Response(
+            JSON.stringify({
+              title: 'Bridge House',
+              modelFile: 'house.glb',
+              modelUrl: '/project/model.glb',
+              camera: {orbit: '30deg 88deg 20m', fieldOfView: '38deg'},
+              viewer: {minFieldOfView: '15deg', maxFieldOfView: '60deg'},
+            }),
+            {status: 200},
+          );
+        }
+        return new Response('Not found', {status: 404});
+      },
+    });
+    try {
+      hb.hosts['studio.init'].run({});
+      await waitFor(() => hb.state.get('bridgeConnected') === true);
+      assert.equal(hb.state.get('defaultMinFieldOfView'), '15deg');
+      assert.equal(hb.state.get('defaultMaxFieldOfView'), '60deg');
+      assert.equal(hb.state.get('minFieldOfView'), '15deg');
+      assert.equal(hb.state.get('maxFieldOfView'), '60deg');
+      assert.equal(hb.state.get('fieldOfView'), '38deg');
+      assert.equal(hb.mockViewer.getAttribute('max-field-of-view'), '60deg');
+      hb.state.set('maxFieldOfView', '100deg');
+      hb.state.set('fieldOfView', '75deg');
+      await hb.hosts['studio.resetView'].run({});
+      assert.equal(hb.state.get('minFieldOfView'), '15deg');
+      assert.equal(hb.state.get('maxFieldOfView'), '60deg');
+      assert.equal(hb.state.get('fieldOfView'), '38deg');
+      assert.equal(hb.mockViewer.getAttribute('max-field-of-view'), '60deg');
+    } finally {
+      hb.cleanup();
+    }
+  }
+
+  // Verify Android & iOS call resolveDefaultFovBounds in both applyProject and applySidecarState
+  for (const [label, src] of [['android.kt', androidSrc], ['ios.swift', iosSrc]]) {
+    const matches = src.match(/resolveDefaultFovBounds\(/g) || [];
+    assert.ok(matches.length >= 3, `${label} must declare and call resolveDefaultFovBounds in applyProject and applySidecarState`);
+    assert.ok(
+      !src.includes('setState("maxFieldOfView", "")') && !src.includes('setState(key: "maxFieldOfView", value: "")')
+        || (src.match(/setState\((?:key:\s*)?"maxFieldOfView",\s*(?:value:\s*)?""\)/g) || []).length === 1,
+      `${label} should only clear maxFieldOfView in clearCameraState, not resetCamera/resetView`,
+    );
+  }
+});
+
+test('web.ts loads self-contained GLB scenes[0].extras.threeLive, honors sidecar precedence, preserves Reset FOV bounds, and clears on plain GLB', async () => {
+  const glbThreeLive = JSON.parse(`{
+    "__proto__": {"polluted": true},
+    "title": "Modern Residence",
+    "subtitle": "San Francisco, CA",
+    "buildCmd": "rm -rf /",
+    "photorealApiKey": "sk-secret",
+    "entry": "house.js",
+    "cameraOptions": {
+      "cameraOrbit": "30deg 88.5deg 23.1m",
+      "cameraTarget": "-0.5m 3.2m 3.5m",
+      "fieldOfView": "38deg",
+      "minFieldOfView": "12deg",
+      "maxFieldOfView": "60deg",
+      "minCameraOrbit": "auto auto 0.2m",
+      "maxCameraOrbit": "auto 165deg 68m"
+    },
+    "viewer": {
+      "toneMapping": "aces",
+      "exposure": "auto",
+      "exposureMin": 0.85,
+      "exposureMax": 1.4,
+      "bloom": 0.28,
+      "ambientOcclusion": "gtao",
+      "daylightLamps": "auto",
+      "mood": "day",
+      "maxActiveLocalLights": 44,
+      "autoOpenDoors": true,
+      "solar": {"latitude": 37.77, "longitude": -122.42, "northYawDeg": 0},
+      "evilKey": "drop"
+    }
+  }`);
+
+  const sanitized = sanitizeSceneThreeLiveToSidecar(glbThreeLive);
+  assert.equal(({}).polluted, undefined);
+  assert.equal(sanitized.buildCmd, undefined);
+  assert.equal(sanitized.photorealApiKey, undefined);
+  assert.equal(sanitized.entry, undefined);
+  assert.equal(sanitized.viewer.evilKey, undefined);
+  assert.equal(sanitized.camera.orbit, '30deg 88.5deg 23.1m');
+  assert.equal(sanitized.camera.maxFieldOfView, '60deg');
+
+  // 1. Standalone GLB with NO sidecar applies GLB defaults and preserves Reset FOV bounds.
+  {
+    const h = await createSidecarWebHarness({
+      href: 'https://example.github.io/preview/?model=./house.glb',
+      onFetch: () => new Response('Not found', {status: 404}),
+    });
+    try {
+      h.hosts['studio.init'].run({});
+      await waitFor(() => h.state.get('modelUrl') === 'https://example.github.io/preview/house.glb');
+      h.mockViewer.loaded = true;
+      h.mockViewer.sceneThreeLive = glbThreeLive;
+      await h.hosts['studio.onSceneLoaded'].run({args: {}});
+
+      assert.equal(h.state.get('title'), 'Modern Residence');
+      assert.equal(h.state.get('subtitle'), 'San Francisco, CA');
+      assert.equal(h.state.get('defaultCameraOrbit'), '30deg 88.5deg 23.1m');
+      assert.equal(h.state.get('defaultCameraTarget'), '-0.5m 3.2m 3.5m');
+      assert.equal(h.state.get('defaultFieldOfView'), '38deg');
+      assert.equal(h.state.get('defaultMinFieldOfView'), '12deg');
+      assert.equal(h.state.get('defaultMaxFieldOfView'), '60deg');
+      assert.equal(h.state.get('viewToneMapping'), 'aces');
+      assert.equal(h.state.get('viewExposureAuto'), true);
+      assert.equal(h.state.get('viewExposureMin'), '0.85');
+      assert.equal(h.state.get('viewAmbientOcclusion'), 'gtao');
+      assert.equal(h.state.get('viewMood'), 'day');
+      assert.equal(h.state.get('hasSolar'), true, 'standalone viewer.solar enables Sun UI even without ev.hasSolar');
+      assert.equal(h.mockViewer.getAttribute('max-field-of-view'), '60deg');
+      assert.equal(h.mockViewer.getAttribute('min-field-of-view'), '12deg');
+      assert.equal(h.mockViewer.getAttribute('field-of-view'), '38deg');
+      assert.equal(h.mockViewer.getAttribute('max-active-local-lights'), '44');
+      assert.equal(h.mockViewer.getAttribute('evil-key'), null);
+
+      // Simulate Frame lens raising maxFieldOfView to 100deg, then Reset restores 60deg & 38deg.
+      h.state.set('maxFieldOfView', '100deg');
+      h.state.set('fieldOfView', '72deg');
+      h.mockViewer.setAttribute('max-field-of-view', '100deg');
+      h.mockViewer.setAttribute('field-of-view', '72deg');
+      await h.hosts['studio.resetCamera'].run({});
+      assert.equal(h.state.get('maxFieldOfView'), '60deg');
+      assert.equal(h.state.get('minFieldOfView'), '12deg');
+      assert.equal(h.state.get('fieldOfView'), '38deg');
+      assert.equal(h.mockViewer.getAttribute('max-field-of-view'), '60deg');
+      assert.equal(h.mockViewer.getAttribute('field-of-view'), '38deg');
+
+      // Switching to a plain GLB clears all prior GLB-embedded defaults.
+      h.mockViewer.loaded = false;
+      h.mockViewer.sceneThreeLive = null;
+      await h.hosts['studio.openFromUrl'].run({args: {url: 'https://example.github.io/preview/plain.glb'}});
+      h.mockViewer.loaded = true;
+      await h.hosts['studio.onSceneLoaded'].run({args: {}});
+      assert.equal(h.state.get('title'), 'plain');
+      assert.equal(h.state.get('subtitle'), '');
+      assert.equal(h.state.get('defaultCameraOrbit'), '');
+      assert.equal(h.state.get('defaultFieldOfView'), '');
+      assert.equal(h.state.get('defaultMaxFieldOfView'), '');
+      assert.equal(h.state.get('viewToneMapping'), 'neutral');
+      assert.equal(h.state.get('viewExposureAuto'), false);
+      assert.equal(h.state.get('hasSolar'), false, 'plain GLB clears hasSolar');
+      assert.equal(h.mockViewer.getAttribute('max-field-of-view'), null);
+      assert.equal(h.mockViewer.getAttribute('max-active-local-lights'), null);
+    } finally {
+      h.cleanup();
+    }
+  }
+
+  // 2. Sidecar overrides overlapping GLB extras while inheriting unset GLB fields.
+  {
+    const h = await createSidecarWebHarness({
+      href: 'https://example.github.io/preview/?model=./house.glb',
+      onFetch: (u) => {
+        if (u.endsWith('/house.studio.json')) {
+          return new Response(
+            JSON.stringify({
+              title: 'Sidecar Title',
+              camera: {fieldOfView: '42deg'},
+              viewer: {toneMapping: 'agx', maxFieldOfView: '80deg'},
+            }),
+            {status: 200},
+          );
+        }
+        return new Response('Not found', {status: 404});
+      },
+    });
+    try {
+      h.hosts['studio.init'].run({});
+      await waitFor(() => h.state.get('modelUrl') === 'https://example.github.io/preview/house.glb');
+      h.mockViewer.loaded = true;
+      h.mockViewer.sceneThreeLive = glbThreeLive;
+      await h.hosts['studio.onSceneLoaded'].run({args: {}});
+
+      assert.equal(h.state.get('title'), 'Sidecar Title', 'sidecar title wins');
+      assert.equal(h.state.get('subtitle'), 'San Francisco, CA', 'unset subtitle inherits GLB');
+      assert.equal(h.state.get('defaultFieldOfView'), '42deg', 'sidecar FOV wins');
+      assert.equal(h.state.get('defaultMaxFieldOfView'), '80deg', 'sidecar viewer.maxFieldOfView wins');
+      assert.equal(h.state.get('defaultMinFieldOfView'), '12deg', 'unset minFieldOfView inherits GLB');
+      assert.equal(h.state.get('defaultCameraOrbit'), '30deg 88.5deg 23.1m', 'unset orbit inherits GLB');
+      assert.equal(h.state.get('viewToneMapping'), 'agx', 'sidecar toneMapping wins');
+      assert.equal(h.state.get('viewExposureAuto'), true, 'unset exposure inherits GLB');
+      assert.equal(h.state.get('viewAmbientOcclusion'), 'gtao', 'unset AO inherits GLB');
+
+      // Reset preserves sidecar 80deg maxFieldOfView & 42deg FOV.
+      h.state.set('maxFieldOfView', '100deg');
+      await h.hosts['studio.resetCamera'].run({});
+      assert.equal(h.state.get('maxFieldOfView'), '80deg');
+      assert.equal(h.state.get('fieldOfView'), '42deg');
+    } finally {
+      h.cleanup();
+    }
   }
 });
