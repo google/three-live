@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - **Ballpit demo in Studio, with scene physics on web:** Outside an XR session, `physics: 'dynamic'` objects on web now land on the scene's own floor and props, and tapping tosses them: tap an object to toss it, or anything else to toss them all. This matches the existing Android and iOS behavior. Ballpit replaces Pagoda on Studio's start screen; Pagoda still opens with `?demo=pagoda`.
+- **New Studio XR tab:** One main button for your device: View in AR on a phone, Open on your phone (a QR code) on a desktop, and Enter AR or VR on a headset. On desktop, Show in a room places the scene in a living room at real size. The session mode, simulator, and shared room controls are gone from Studio; the `<three-live>` attributes remain.
 
 ### Fixed
 

@@ -2802,3 +2802,73 @@ test('Studio Create Prompt tab: text-to-3D from zero state (Direct API, Architec
     h.cleanup();
   }
 });
+
+test('XR tab: QR codes match the reference encoder, and rooms fit models at real size', () => {
+  const src = fs.readFileSync(WEB_HOST_PATH, 'utf8');
+  const slice = (from, to) => src.slice(src.indexOf(from), src.indexOf(to));
+  const encodeQr = new Function(slice('const QR_ECC_PER_BLOCK', 'function qrDataUrl') + ';return encodeQr;')();
+
+  // The same reference matrix that checks the Rust encoder.
+  const rust = fs.readFileSync(path.join(STUDIO_ROOT, '../../compiler/src/scene_link.rs'), 'utf8');
+  const want = [...rust.match(/URL_V1_MASK2[^=]*= \[([\s\S]*?)\];/)[1].matchAll(/"([#.]+)"/g)].map((m) => m[1]);
+  assert.equal(want.length, 21);
+  assert.deepEqual(encodeQr('https://g.co/x', 2).map((row) => row.map((d) => (d ? '#' : '.')).join('')), want);
+  assert.equal(encodeQr('x'.repeat(1150)).length, 129);
+  assert.equal(encodeQr('x'.repeat(4000)), null, 'too long for a code');
+
+  const {planRoom, ROOM} = new Function(
+    slice('const ROOM = {', 'let roomGlbPromise') + slice('function planRoom', 'function clearRoomPreview') + ';return {planRoom, ROOM};',
+  )();
+  const small = planRoom({min: [-0.2, 1, -0.2], max: [0.2, 1.4, 0.2]});
+  assert.equal(small.clear, false, 'small models go on the coffee table');
+  assert.ok(Math.abs(small.offset[1] + ROOM.table.y - 1) < 1e-9, 'resting on the table top');
+  const large = planRoom({min: [-1.7, -0.9, -1.7], max: [1.7, 0.8, 1.7]});
+  assert.equal(large.clear, true, 'large models get a cleared floor');
+  assert.equal(large.offset[1], -0.9, 'resting on the floor');
+  assert.equal(planRoom({min: [0, 0, 0], max: [12, 3, 9]}), null, 'a house does not fit in a room');
+  assert.equal(planRoom({min: [0, 0, 0], max: [NaN, 1, 1]}), null);
+});
+
+test('XR tab: "Open on your phone" makes a link a phone can open, or says why not', async () => {
+  const h = await createWebHostHarness();
+  try {
+    const drawn = [];
+    globalThis.document.createElement = () => ({
+      getContext: () => ({fillRect: (...a) => drawn.push(a)}),
+      toDataURL: () => 'data:image/png;base64,QR',
+    });
+    globalThis.window.location.hostname = '127.0.0.1';
+    globalThis.window.location.pathname = '/';
+    h.state.set('inlineCode', 'scene.add(new THREE.Mesh());');
+    await h.hosts['studio.openOnPhone'].run({args: {}});
+    assert.equal(h.state.get('phoneQrOpen'), true);
+    assert.equal(h.state.get('phoneQr'), 'data:image/png;base64,QR');
+    assert.ok(drawn.length > 200);
+    await h.hosts['studio.openOnPhone'].run({args: {}});
+    assert.equal(h.state.get('phoneQrOpen'), false, 'a second click hides the code');
+
+    h.state.set('inlineCode', '');
+    await h.hosts['studio.openOnPhone'].run({args: {}});
+    assert.equal(h.state.get('phoneQr'), '');
+    assert.match(h.state.get('phoneQrNote'), /file on your computer/);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('XR tab: one main button per device, and no controls that do nothing', () => {
+  const tsx = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'index.tsx'), 'utf8');
+  for (const gone of ['xrMode', 'xrSimulator', 'sharedRoom']) {
+    for (const file of [tsx, fs.readFileSync(WEB_HOST_PATH, 'utf8'), fs.readFileSync(ANDROID_HOST_PATH, 'utf8'), fs.readFileSync(IOS_HOST_PATH, 'utf8')]) {
+      assert.ok(!file.includes(gone), `${gone} was removed from the XR tab`);
+    }
+  }
+  assert.match(tsx, /xrDevice !== 'desktop' && arAvailable/);
+  // The native hosts never write `xrDevice`, so its default must be a phone.
+  assert.match(tsx, /useState\('phone'\)/);
+  const web = fs.readFileSync(WEB_HOST_PATH, 'utf8');
+  const headset = new RegExp(web.match(/isHeadsetUa = \/(.+?)\/i/)[1], 'i');
+  assert.ok(headset.test('Mozilla/5.0 (X11; Linux x86_64; Quest 3) OculusBrowser/37.0'));
+  assert.ok(!headset.test('Mozilla/5.0 (Linux; Android 16; Pixel 9a) Chrome/143.0 Mobile Safari/537.36'));
+  assert.ok(!headset.test('Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) Safari/604.1'));
+});

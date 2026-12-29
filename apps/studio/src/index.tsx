@@ -41,6 +41,17 @@ const PILL_BTN_ACTIVE = {
   whiteSpace: 'nowrap',
 };
 
+const XR_PRIMARY_BTN = {
+  backgroundColor: '#38bdf8',
+  color: '#0b1120',
+  border: 'none',
+  borderRadius: '10px',
+  padding: '9px 14px',
+  fontSize: '13px',
+  fontWeight: '600',
+  width: '100%',
+};
+
 const CHIP_BTN_BASE = {
   backgroundColor: 'rgba(255, 255, 255, 0.07)',
   color: '#e2e8f0',
@@ -249,13 +260,17 @@ export default function StudioApp() {
   const [spatialMeasure, setSpatialMeasure] = useState('none');
   const [measureReadout, setMeasureReadout] = useState('');
   const [measureClearRevision, setMeasureClearRevision] = useState(0);
-  const [xrMode, setXrMode] = useState('none');
-  const [xrSimulator, setXrSimulator] = useState('none');
+  const [xrDevice, setXrDevice] = useState('phone');
+  const [xrEnterLabel, setXrEnterLabel] = useState('Enter AR');
+  const [headsetOptionsOpen, setHeadsetOptionsOpen] = useState(false);
+  const [phoneQrOpen, setPhoneQrOpen] = useState(false);
+  const [phoneQr, setPhoneQr] = useState('');
+  const [phoneQrNote, setPhoneQrNote] = useState('');
+  const [roomPreview, setRoomPreview] = useState(false);
+  const [roomBusy, setRoomBusy] = useState(false);
+  const [modelSize, setModelSize] = useState('');
   const [xrDepth, setXrDepth] = useState('none');
   const [xrHands, setXrHands] = useState('none');
-  const [sharedRoomInput, setSharedRoomInput] = useState('');
-  const [sharedRoom, setSharedRoom] = useState('false');
-  const [sharedRoomVoice, setSharedRoomVoice] = useState(false);
 
   // Optional solar lighting state (shown only when scene declares hasSolar)
   const [hasSolar, setHasSolar] = useState(false);
@@ -1287,110 +1302,94 @@ export default function StudioApp() {
             boxSizing: 'border-box',
           }}>
           <VStack style={{gap: '12px', width: '100%', boxSizing: 'border-box'}}>
-            {arAvailable && hasModel && (
+            {!hasModel && (
+              <Text style={{fontSize: '12px', color: '#94a3b8'}}>Open a scene to see it in your space.</Text>
+            )}
+
+            {hasModel && xrDevice !== 'desktop' && arAvailable && (
               <Button
+                id="studio_xr_enter_btn"
                 className="studio-btn"
-                style={{
-                  backgroundColor: '#38bdf8',
-                  color: '#0b1120',
-                  border: 'none',
-                  borderRadius: '10px',
-                  padding: '9px 14px',
-                  fontSize: '13px',
-                  fontWeight: '600',
-                  width: '100%',
-                }}
+                style={XR_PRIMARY_BTN}
                 onClick={() => Aether.host('studio.activateAR')}>
-                View in AR
+                {xrDevice === 'headset' ? xrEnterLabel : 'View in AR'}
               </Button>
             )}
 
-            <VStack className="studio-card" style={{gap: '12px', width: '100%'}}>
-              <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8', letterSpacing: '0.04em'}}>
-                SESSION &amp; ENVIRONMENT
-              </Text>
-              <VStack style={{gap: '6px', width: '100%'}}>
-                <Text style={{fontSize: '12px', fontWeight: '500', color: '#cbd5e1'}}>Session mode</Text>
-                <HStack className="studio-seg-track" style={{gap: '2px', width: '100%'}}>
-                  <Button className="studio-btn" style={xrMode === 'none' ? SEG_ITEM_ACTIVE : SEG_ITEM_BASE} onClick={() => setXrMode('none')}>Off</Button>
-                  <Button className="studio-btn" style={xrMode === 'auto' ? SEG_ITEM_ACTIVE : SEG_ITEM_BASE} onClick={() => setXrMode('auto')}>Auto</Button>
-                  <Button className="studio-btn" style={xrMode === 'ar' ? SEG_ITEM_ACTIVE : SEG_ITEM_BASE} onClick={() => setXrMode('ar')}>AR</Button>
-                  <Button className="studio-btn" style={xrMode === 'vr' ? SEG_ITEM_ACTIVE : SEG_ITEM_BASE} onClick={() => setXrMode('vr')}>VR</Button>
-                </HStack>
+            {hasModel && xrDevice === 'desktop' && (
+              <VStack style={{gap: '10px', width: '100%'}}>
+                <Button
+                  id="studio_xr_phone_btn"
+                  className="studio-btn"
+                  style={XR_PRIMARY_BTN}
+                  aria-expanded={phoneQrOpen}
+                  onClick={() => Aether.host('studio.openOnPhone')}>
+                  {phoneQrOpen ? 'Hide code' : 'Open on your phone'}
+                </Button>
+                {phoneQrOpen && (
+                  <VStack id="studio_xr_qr" className="studio-card" style={{gap: '10px', width: '100%', alignItems: 'center'}}>
+                    {phoneQr && (
+                      <Image
+                        src={phoneQr}
+                        alt="QR code that opens this scene in Studio on your phone"
+                        style={{width: '200px', height: '200px', borderRadius: '8px'}}
+                      />
+                    )}
+                    <Text style={{fontSize: '12px', color: '#cbd5e1', lineHeight: '1.45'}}>{phoneQrNote}</Text>
+                  </VStack>
+                )}
               </VStack>
+            )}
 
-              <VStack style={{gap: '6px', width: '100%'}}>
-                <Text style={{fontSize: '12px', fontWeight: '500', color: '#cbd5e1'}}>3D Room simulator</Text>
-                <HStack className="studio-seg-track" style={{gap: '2px', width: '100%'}}>
-                  <Button className="studio-btn" style={xrSimulator === 'none' ? SEG_ITEM_ACTIVE : SEG_ITEM_BASE} onClick={() => setXrSimulator('none')}>Off</Button>
-                  <Button className="studio-btn" style={xrSimulator === 'living-room' ? SEG_ITEM_ACTIVE : SEG_ITEM_BASE} onClick={() => setXrSimulator('living-room')}>Room</Button>
-                  <Button className="studio-btn" style={xrSimulator === 'office' ? SEG_ITEM_ACTIVE : SEG_ITEM_BASE} onClick={() => setXrSimulator('office')}>Office</Button>
-                  <Button className="studio-btn" style={xrSimulator === 'tabletop' ? SEG_ITEM_ACTIVE : SEG_ITEM_BASE} onClick={() => setXrSimulator('tabletop')}>Table</Button>
-                </HStack>
-              </VStack>
-            </VStack>
-
-            <VStack className="studio-card" style={{gap: '12px', width: '100%'}}>
-              <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8', letterSpacing: '0.04em'}}>
-                SPATIAL SENSORS
-              </Text>
-              <VStack style={{gap: '6px', width: '100%'}}>
-                <Text style={{fontSize: '12px', fontWeight: '500', color: '#cbd5e1'}}>Depth</Text>
-                <HStack className="studio-seg-track" style={{gap: '2px', width: '100%'}}>
-                  <Button className="studio-btn" style={xrDepth === 'none' ? SEG_ITEM_ACTIVE : SEG_ITEM_BASE} onClick={() => setXrDepth('none')}>Off</Button>
-                  <Button className="studio-btn" style={xrDepth === 'occlusion' ? SEG_ITEM_ACTIVE : SEG_ITEM_BASE} onClick={() => setXrDepth('occlusion')}>Occlusion</Button>
-                  <Button className="studio-btn" style={xrDepth === 'occlusion-physics' ? SEG_ITEM_ACTIVE : SEG_ITEM_BASE} onClick={() => setXrDepth('occlusion-physics')}>Physics</Button>
-                </HStack>
-              </VStack>
-
-              <VStack style={{gap: '6px', width: '100%'}}>
-                <Text style={{fontSize: '12px', fontWeight: '500', color: '#cbd5e1'}}>Hands</Text>
-                <HStack className="studio-seg-track" style={{gap: '2px', width: '100%'}}>
-                  <Button className="studio-btn" style={xrHands === 'none' ? SEG_ITEM_ACTIVE : SEG_ITEM_BASE} onClick={() => setXrHands('none')}>Off</Button>
-                  <Button className="studio-btn" style={xrHands === 'gestures' ? SEG_ITEM_ACTIVE : SEG_ITEM_BASE} onClick={() => setXrHands('gestures')}>Gestures</Button>
-                  <Button className="studio-btn" style={xrHands === 'joints' ? SEG_ITEM_ACTIVE : SEG_ITEM_BASE} onClick={() => setXrHands('joints')}>Joints</Button>
-                </HStack>
-              </VStack>
-            </VStack>
-
-            <VStack className="studio-card" style={{gap: '10px', width: '100%'}}>
-              <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
-                <Text style={{fontSize: '11px', fontWeight: '600', color: '#94a3b8', letterSpacing: '0.04em'}}>
-                  SHARED ROOM
-                </Text>
-                <HStack style={{gap: '6px', alignItems: 'center'}}>
-                  <Text style={{fontSize: '11px', color: '#94a3b8'}}>Voice</Text>
+            {hasModel && xrDevice === 'desktop' && (
+              <VStack className="studio-card" style={{gap: '6px', width: '100%'}}>
+                <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
+                  <Text style={{fontSize: '12px', fontWeight: '500', color: '#cbd5e1'}}>Show in a room</Text>
                   <Switch
-                    checked={sharedRoomVoice}
-                    aria-label="Shared room voice"
-                    onChange={(e) => setSharedRoomVoice(Boolean(e.target.checked))}
+                    id="studio_xr_room_switch"
+                    checked={roomPreview}
+                    aria-label="Show in a room at real size"
+                    onChange={(e) => Aether.host('studio.setRoomPreview', {on: Boolean(e.target.checked)})}
                   />
                 </HStack>
-              </HStack>
-              <HStack style={{gap: '6px', alignItems: 'center', width: '100%'}}>
-                <Box style={{flex: 1, minWidth: 0}}>
-                  <Input
-                    className="studio-input"
-                    placeholder="Room name or wss://…"
-                    value={sharedRoomInput}
-                    onChange={(e) => setSharedRoomInput(e.target.value)}
-                    style={{padding: '6px 9px', fontSize: '12px'}}
-                  />
-                </Box>
+                <Text className="studio-tabular" style={{fontSize: '11px', color: '#94a3b8'}}>
+                  {roomBusy ? 'Loading the room…' : modelSize ? 'Real size: ' + modelSize : 'See it at real size'}
+                </Text>
+              </VStack>
+            )}
+
+            {hasModel && xrDevice === 'headset' && (
+              <VStack className="studio-card" style={{gap: '10px', width: '100%'}}>
                 <Button
                   className="studio-btn"
-                  style={sharedRoom !== 'false' ? CHIP_BTN_ACTIVE : CHIP_BTN_BASE}
-                  onClick={() => {
-                    if (sharedRoom !== 'false') {
-                      setSharedRoom('false');
-                    } else if (sharedRoomInput) {
-                      setSharedRoom(sharedRoomInput);
-                    }
-                  }}>
-                  {sharedRoom !== 'false' ? 'Leave' : 'Join'}
+                  style={{...CHIP_BTN_BASE, width: '100%'}}
+                  aria-expanded={headsetOptionsOpen}
+                  onClick={() => setHeadsetOptionsOpen(!headsetOptionsOpen)}>
+                  {headsetOptionsOpen ? 'Headset options ▾' : 'Headset options ▸'}
                 </Button>
-              </HStack>
-            </VStack>
+                {headsetOptionsOpen && (
+                  <VStack style={{gap: '10px', width: '100%'}}>
+                    <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
+                      <Text style={{fontSize: '12px', color: '#cbd5e1'}}>Real objects hide the model</Text>
+                      <Switch
+                        checked={xrDepth !== 'none'}
+                        aria-label="Real objects hide the model"
+                        onChange={(e) => setXrDepth(e.target.checked ? 'occlusion' : 'none')}
+                      />
+                    </HStack>
+                    <HStack style={{justifyContent: 'space-between', alignItems: 'center', width: '100%'}}>
+                      <Text style={{fontSize: '12px', color: '#cbd5e1'}}>Hand tracking</Text>
+                      <Switch
+                        checked={xrHands !== 'none'}
+                        aria-label="Hand tracking"
+                        onChange={(e) => setXrHands(e.target.checked ? 'gestures' : 'none')}
+                      />
+                    </HStack>
+                    <Text style={{fontSize: '11px', color: '#94a3b8'}}>Applies the next time you enter.</Text>
+                  </VStack>
+                )}
+              </VStack>
+            )}
           </VStack>
         </ScrollView>
       )}
@@ -1857,12 +1856,8 @@ export default function StudioApp() {
         sectionCap={sectionCap}
         spatialMeasure={spatialMeasure}
         measureClearRevision={measureClearRevision}
-        xrMode={xrMode}
-        xrSimulator={xrSimulator}
         xrDepth={xrDepth}
         xrHands={xrHands}
-        sharedRoom={sharedRoom}
-        sharedRoomVoice={sharedRoomVoice}
         cameraOrbit={pinnedCameraOrbit}
         cameraTarget={pinnedCameraTarget}
         fieldOfView={fieldOfView}

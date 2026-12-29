@@ -6260,13 +6260,8 @@ object AppHostFunctions {
     s.setState("sectionPlane", "none")
     s.setState("spatialMeasure", "none")
     s.setState("measureReadout", "")
-    s.setState("xrMode", "none")
-    s.setState("xrSimulator", "none")
     s.setState("xrDepth", "none")
     s.setState("xrHands", "none")
-    s.setState("sharedRoom", "false")
-    s.setState("sharedRoomInput", "")
-    s.setState("sharedRoomVoice", "false")
   }
 
   private fun copyToClipboard(store: StateStore, text: String, toast: String) {

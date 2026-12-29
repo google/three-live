@@ -7141,13 +7141,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
     s.setState(key: "sectionPlane", value: "none")
     s.setState(key: "spatialMeasure", value: "none")
     s.setState(key: "measureReadout", value: "")
-    s.setState(key: "xrMode", value: "none")
-    s.setState(key: "xrSimulator", value: "none")
     s.setState(key: "xrDepth", value: "none")
     s.setState(key: "xrHands", value: "none")
-    s.setState(key: "sharedRoom", value: "false")
-    s.setState(key: "sharedRoomInput", value: "")
-    s.setState(key: "sharedRoomVoice", value: "false")
   }
 
   private func copyToClipboard(_ box: StoreBox, text: String, toast: String) {
