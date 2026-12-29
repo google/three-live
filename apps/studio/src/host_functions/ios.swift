@@ -148,6 +148,7 @@ private struct SceneSnapshot: Sendable {
   let compileMsLabel: String
   let loadedDemoId: String
   let loadedDemoSource: String
+  let modelConfigUrl: String
   let localOverride: Bool
   let savedLocalVersions: [LocalVersion]
   let savedLocalNextVersion: Int
@@ -378,6 +379,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private var activeExplicitSidecar: [String: Any]? = nil
   private var loadedDemoId = ""
   private var loadedDemoSource = ""
+  private var activeModelConfigUrl = ""
   private var toastWorkItem: DispatchWorkItem?
   private var inMemoryApiKey = ""
   private var inMemoryPhotoApiKey = ""
@@ -2144,6 +2146,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         lastViewerMood = ""
         loadedDemoId = ""
         loadedDemoSource = ""
+        activeModelConfigUrl = ""
         scriptCompileStartedAt = 0
       }
       _ = clearPendingCompile()
@@ -2332,7 +2335,13 @@ private final class StudioHostRuntime: @unchecked Sendable {
         }
         return nil
       }
-      showToast(box, "Share link works for single-file .js scenes and demos (export .glb to share binary models)")
+      let remoteModelUrl = readStr(rawStore, "modelUrl", "")
+      let configUrl = lock.withLock { activeModelConfigUrl }
+      if let remoteShare = buildShareableModelUrl(modelUrl: remoteModelUrl, configUrl: configUrl) {
+        copyToClipboard(box, text: remoteShare, toast: "Copied share link")
+        return nil
+      }
+      showToast(box, "Share link works for single-file .js scenes, demos, and https:// model URLs (export .glb to share local files)")
       return nil
     }
 
@@ -4218,6 +4227,30 @@ private final class StudioHostRuntime: @unchecked Sendable {
     return scheme == "https" || (scheme == "http" && isLoopbackUrl(trimmed))
   }
 
+  private func isShareableRemoteModelUrl(_ raw: String) -> Bool {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let comps = URLComponents(string: trimmed),
+      let scheme = comps.scheme?.lowercased()
+    else { return false }
+    return scheme == "https" && !isLoopbackUrl(trimmed)
+  }
+
+  private func encodeQueryValue(_ value: String) -> String {
+    let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_.!~*'()"))
+    return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+  }
+
+  private func buildShareableModelUrl(modelUrl: String, configUrl: String) -> String? {
+    let trimmed = modelUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard isShareableRemoteModelUrl(trimmed) else { return nil }
+    var url = "\(publicStudioUrl)?model=\(encodeQueryValue(trimmed))"
+    let cfg = configUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    if isShareableRemoteModelUrl(cfg) {
+      url += "&config=\(encodeQueryValue(cfg))"
+    }
+    return url
+  }
+
   private func isDirectReady(_ store: StateStore) -> Bool {
     let provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
     let def = providerDefault(for: provider)
@@ -5181,6 +5214,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         lastViewerMood = viewerMood
         loadedDemoId = ""
         loadedDemoSource = ""
+        activeModelConfigUrl = ""
       }
       let viewerCfg = project["viewer"] as? [String: Any]
       if !preserveView {
@@ -7303,6 +7337,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       lastViewerMood = ""
       loadedDemoId = preset.id
       loadedDemoSource = code
+      activeModelConfigUrl = ""
     }
     resetLocalVersions(box, kind: "code", code: code, summary: "Demo: \(preset.name)")
     applySelection(box, selections: [])
@@ -8123,8 +8158,16 @@ private final class StudioHostRuntime: @unchecked Sendable {
     return out.isEmpty ? nil : out
   }
 
-  private func fetchModelSidecarConfig(_ modelUrl: String) async -> [String: Any]? {
-    guard let sidecarUrlStr = deriveSidecarUrl(modelUrl),
+  private func fetchModelSidecarConfig(_ modelUrl: String, explicitConfigUrl: String? = nil) async -> [String: Any]? {
+    let explicit = explicitConfigUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let resolvedSidecarUrl: String?
+    if !explicit.isEmpty {
+      guard let u = URL(string: explicit), u.path.lowercased().hasSuffix(".json") else { return nil }
+      resolvedSidecarUrl = explicit
+    } else {
+      resolvedSidecarUrl = deriveSidecarUrl(modelUrl)
+    }
+    guard let sidecarUrlStr = resolvedSidecarUrl,
           let url = URL(string: sidecarUrlStr),
           let scheme = url.scheme?.lowercased(),
           scheme == "https" || (scheme == "http" && isLoopbackUrl(sidecarUrlStr))
@@ -8353,6 +8396,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
     lock.withLock {
       loadedDemoId = ""
       loadedDemoSource = ""
+      activeModelConfigUrl = ""
       lastViewerMood = ""
       activeExplicitSidecar = sidecar
       scriptCompileStartedAt = Date().timeIntervalSince1970
@@ -8418,11 +8462,13 @@ private final class StudioHostRuntime: @unchecked Sendable {
 
   private func openLocalModelFile(
     _ box: StoreBox, uriStr: String, name: String, sizeLabel: String, silentLoading: Bool,
-    sidecar: [String: Any]? = nil
+    sidecar: [String: Any]? = nil, configUrl: String = ""
   ) {
+    let trimmedCfg = configUrl.trimmingCharacters(in: .whitespacesAndNewlines)
     lock.withLock {
       loadedDemoId = ""
       loadedDemoSource = ""
+      activeModelConfigUrl = isShareableRemoteModelUrl(trimmedCfg) ? trimmedCfg : ""
       lastViewerMood = ""
       activeExplicitSidecar = sidecar
       scriptCompileStartedAt = 0
@@ -8458,7 +8504,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "extraExportsList", value: "[]")
       s.setState(key: "primaryGlbExportUrl", value: "")
       s.setState(key: "primaryGlbSizeLabel", value: sizeLabel)
-      s.setState(key: "canShareLink", value: "false")
+      s.setState(key: "canShareLink", value: isShareableRemoteModelUrl(uriStr) ? "true" : "false")
       s.setState(key: "explicitLayersFromBridge", value: "false")
       applyLayerState(s, layers: [], hidden: [], solo: "", filter: "")
       s.setState(key: "hasChecks", value: "false")
@@ -8686,7 +8732,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
       (
         loadedDemoId, loadedDemoSource, localOverrideSession,
         localVersions, localNextVersion, localPatchUndoDepth,
-        activeLocalBaseCode, activeLocalPatchJsons, queuedReplayPatchJsons, activeBridgePendingPatchJsons
+        activeLocalBaseCode, activeLocalPatchJsons, queuedReplayPatchJsons,
+        activeBridgePendingPatchJsons, activeModelConfigUrl
       )
     }
     var savedState: [String: String] = [:]
@@ -8708,6 +8755,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       compileMsLabel: readStr(store, "compileMsLabel", ""),
       loadedDemoId: locked.0,
       loadedDemoSource: locked.1,
+      modelConfigUrl: locked.10,
       localOverride: locked.2,
       savedLocalVersions: locked.3,
       savedLocalNextVersion: locked.4,
@@ -8724,6 +8772,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
     lock.withLock {
       loadedDemoId = snap.loadedDemoId
       loadedDemoSource = snap.loadedDemoSource
+      activeModelConfigUrl = snap.modelConfigUrl
       localOverrideSession = snap.localOverride
       localVersions = snap.savedLocalVersions
       localNextVersion = snap.savedLocalNextVersion
@@ -8981,10 +9030,30 @@ private final class StudioHostRuntime: @unchecked Sendable {
           }
         }
       }
-      guard let url = URL(string: raw), let scheme = url.scheme?.lowercased() else {
+      let queryItems = URLComponents(string: raw)?.queryItems
+      let queryDemo = queryItems?.first(where: { $0.name == "demo" })?.value?
+        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let queryModel = queryItems?.first(where: { $0.name == "model" })?.value?
+        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      let explicitConfig = queryItems?.first(where: { $0.name == "config" })?.value?
+        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      if queryModel.isEmpty && !queryDemo.isEmpty {
+        let ok = await loadDemoById(box, id: queryDemo)
+        postState(box) { s in
+          s.setState(key: "createUrlBusy", value: "false")
+          if ok {
+            s.setState(key: "createModalOpen", value: "false")
+          } else {
+            s.setState(key: "createError", value: "Unknown demo \"\(queryDemo)\"")
+          }
+        }
+        return
+      }
+      let targetRaw = queryModel.isEmpty ? raw : queryModel
+      guard let url = URL(string: targetRaw), let scheme = url.scheme?.lowercased() else {
         throw StudioError("Invalid URL")
       }
-      guard scheme == "https" || (scheme == "http" && isLoopbackUrl(raw)) else {
+      guard scheme == "https" || (scheme == "http" && isLoopbackUrl(targetRaw)) else {
         throw StudioError("URL must use https:// or http://localhost")
       }
       let path = url.path
@@ -8993,19 +9062,19 @@ private final class StudioHostRuntime: @unchecked Sendable {
       if lower.hasSuffix(".gltf") {
         throw StudioError("Direct .gltf URLs aren't supported on iOS yet — use .glb or connect a local Bridge.")
       } else if lower.hasSuffix(".glb") {
-        let sidecar = await fetchModelSidecarConfig(raw)
+        let sidecar = await fetchModelSidecarConfig(targetRaw, explicitConfigUrl: explicitConfig)
         guard gen == lock.withLock({ urlLoadGen }) else { return }
-        let glbDefaults = await readGlbThreeLiveFromUrl(raw)
+        let glbDefaults = await readGlbThreeLiveFromUrl(targetRaw)
         guard gen == lock.withLock({ urlLoadGen }) else { return }
         let mergedConfig = mergeSidecarOverGlbDefaults(glbDefaults, sidecar)
         let prevSnap = captureSceneSnapshot(box.store)
         lock.withLock { localOverrideSession = true }
         beginPendingCompile(box, kind: "url", prev: prevSnap, name: name, pushHistory: false)
-        openLocalModelFile(box, uriStr: raw, name: name, sizeLabel: "", silentLoading: true, sidecar: mergedConfig)
+        openLocalModelFile(box, uriStr: targetRaw, name: name, sizeLabel: "", silentLoading: true, sidecar: mergedConfig, configUrl: explicitConfig)
       } else if lower.hasSuffix(".js") || lower.hasSuffix(".mjs") {
-        let (code, body) = try await httpRequest(method: "GET", urlStr: raw)
+        let (code, body) = try await httpRequest(method: "GET", urlStr: targetRaw)
         guard (200..<300).contains(code) else { throw StudioError("HTTP \(code)") }
-        let sidecar = await fetchModelSidecarConfig(raw)
+        let sidecar = await fetchModelSidecarConfig(targetRaw, explicitConfigUrl: explicitConfig)
         guard gen == lock.withLock({ urlLoadGen }) else { return }
         let prevSnap = captureSceneSnapshot(box.store)
         lock.withLock { localOverrideSession = true }

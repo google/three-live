@@ -2901,6 +2901,104 @@ test('XR tab: "Open on your phone" makes a link a phone can open, or says why no
   }
 });
 
+test('Remote https:// GLB URLs support Open on your phone QR, Share link (?model=&config=), and mobile parity', async () => {
+  const remoteGlb = 'https://example.com/models/sample.glb';
+  const remoteCfg = 'https://example.com/models/override.studio.json';
+  const copied = [];
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const prevFetch = globalThis.fetch;
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X)',
+      clipboard: {
+        writeText: async (text) => {
+          copied.push(text);
+        },
+      },
+    },
+  });
+  globalThis.fetch = async (url) => {
+    if (String(url) === remoteCfg) {
+      return {
+        ok: true,
+        status: 200,
+        headers: {get: () => null},
+        text: async () => JSON.stringify({title: 'Sample Cabin', viewer: {shadowMaps: false}}),
+      };
+    }
+    return {ok: false, status: 404, headers: {get: () => null}, text: async () => ''};
+  };
+  const h = await createWebHostHarness();
+  try {
+    const drawn = [];
+    globalThis.document.createElement = () => ({
+      getContext: () => ({fillRect: (...a) => drawn.push(a)}),
+      toDataURL: () => 'data:image/png;base64,QR_REMOTE',
+    });
+    const search = `?model=${encodeURIComponent(remoteGlb)}&config=${encodeURIComponent(remoteCfg)}`;
+    globalThis.window.location.origin = 'https://google.github.io';
+    globalThis.window.location.hostname = 'google.github.io';
+    globalThis.window.location.pathname = '/three-live/studio/';
+    globalThis.window.location.search = search;
+    globalThis.window.location.href = `https://google.github.io/three-live/studio/${search}`;
+    await h.hosts['studio.init'].run({args: {}});
+    await waitFor(() => h.state.get('modelUrl') === remoteGlb && h.state.get('canShareLink') === true);
+    assert.equal(h.state.get('canShareLink'), true, 'public https:// GLB enables Share link');
+
+    await h.hosts['studio.openOnPhone'].run({args: {}});
+    assert.equal(h.state.get('phoneQrOpen'), true);
+    assert.equal(h.state.get('phoneQr'), 'data:image/png;base64,QR_REMOTE');
+    assert.match(h.state.get('phoneQrNote'), /Point your phone camera/);
+    assert.ok(drawn.length > 200);
+    await h.hosts['studio.openOnPhone'].run({args: {}});
+
+    await h.hosts['studio.shareLink'].run({});
+    assert.equal(
+      copied.at(-1),
+      `https://google.github.io/three-live/studio/?model=${encodeURIComponent(remoteGlb)}&config=${encodeURIComponent(remoteCfg)}`,
+    );
+
+    // Switching to a local loopback GLB clears activeModelConfigUrl and disables Share link / phone QR.
+    await h.hosts['studio.openFromUrl'].run({args: {url: 'http://127.0.0.1:4321/local.glb'}});
+    await waitFor(() => h.state.get('modelUrl') === 'http://127.0.0.1:4321/local.glb');
+    await h.hosts['studio.onSceneLoaded'].run({args: {}});
+    assert.equal(h.state.get('canShareLink'), false, 'loopback GLB cannot be shared to a phone');
+    await h.hosts['studio.openOnPhone'].run({args: {}});
+    assert.equal(h.state.get('phoneQr'), '');
+    assert.match(h.state.get('phoneQrNote'), /file on your computer/);
+
+    // Pasting a Studio ?model=... share URL into Open from URL also opens the remote GLB cleanly.
+    const secondGlb = 'https://example.com/models/second.glb';
+    await h.hosts['studio.openFromUrl'].run({
+      args: {url: `https://google.github.io/three-live/studio/?model=${encodeURIComponent(secondGlb)}`},
+    });
+    await waitFor(() => h.state.get('modelUrl') === secondGlb);
+    assert.equal(h.state.get('canShareLink'), true);
+    await h.hosts['studio.shareLink'].run({});
+    assert.equal(
+      copied.at(-1),
+      `https://google.github.io/three-live/studio/?model=${encodeURIComponent(secondGlb)}`,
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc);
+    h.cleanup();
+  }
+
+  for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
+    const src = fs.readFileSync(hostPath, 'utf8');
+    assert.ok(src.includes('isShareableRemoteModelUrl'), `${path.basename(hostPath)} must validate shareable https:// GLB URLs`);
+    assert.ok(src.includes('activeModelConfigUrl'), `${path.basename(hostPath)} must track explicit config URLs across share/snapshot`);
+    assert.ok(src.includes('?model='), `${path.basename(hostPath)} must emit ?model= share links`);
+  }
+  for (const nativePath of [ANDROID_HOST_PATH, IOS_HOST_PATH]) {
+    const src = fs.readFileSync(nativePath, 'utf8');
+    assert.ok(src.includes('buildShareableModelUrl'), `${path.basename(nativePath)} must build ?model= share links in studio.shareLink`);
+    assert.ok(src.includes('explicitConfig'), `${path.basename(nativePath)} must accept Studio ?model=&config= links in openSceneFromUrl`);
+  }
+});
+
 test('XR tab: one main button per device, and no controls that do nothing', () => {
   const tsx = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'index.tsx'), 'utf8');
   for (const gone of ['xrMode', 'xrSimulator', 'sharedRoom']) {

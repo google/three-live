@@ -299,6 +299,7 @@ object AppHostFunctions {
     val compileMsLabel: String,
     val loadedDemoId: String,
     val loadedDemoSource: String,
+    val modelConfigUrl: String = "",
     val localOverride: Boolean,
     val savedLocalVersions: List<LocalVersion>,
     val savedLocalNextVersion: Int,
@@ -388,6 +389,7 @@ object AppHostFunctions {
   @Volatile private var activeExplicitSidecar: JSONObject? = null
   @Volatile private var loadedDemoId = ""
   @Volatile private var loadedDemoSource = ""
+  @Volatile private var activeModelConfigUrl = ""
   private var toastRunnable: Runnable? = null
 
   private lateinit var appContext: Context
@@ -1988,6 +1990,7 @@ object AppHostFunctions {
       lastViewerMood = ""
       loadedDemoId = ""
       loadedDemoSource = ""
+      activeModelConfigUrl = ""
       clearPendingCompile()
       scriptCompileStartedAt.set(0L)
       applySelection(store, JSONArray())
@@ -2149,7 +2152,12 @@ object AppHostFunctions {
         }
         return@register null
       }
-      showToast(store, "Share link works for single-file .js scenes and demos (export .glb to share binary models)")
+      val remoteShare = buildShareableModelUrl(readStr(store, "modelUrl", ""))
+      if (remoteShare != null) {
+        copyToClipboard(store, remoteShare, "Copied share link")
+        return@register null
+      }
+      showToast(store, "Share link works for single-file .js scenes, demos, and https:// model URLs (export .glb to share local files)")
       null
     }
 
@@ -3718,6 +3726,26 @@ object AppHostFunctions {
       }
       .getOrDefault(false)
 
+  private fun isShareableRemoteModelUrl(raw: String): Boolean =
+    runCatching {
+        val u = URL(raw.trim())
+        u.protocol.equals("https", ignoreCase = true) && !isLoopbackUrl(u.toString())
+      }
+      .getOrDefault(false)
+
+  private fun buildShareableModelUrl(modelUrl: String, configUrl: String = activeModelConfigUrl): String? {
+    val trimmed = modelUrl.trim()
+    if (!isShareableRemoteModelUrl(trimmed)) return null
+    val encModel = URLEncoder.encode(trimmed, "UTF-8").replace("+", "%20")
+    val cfg = configUrl.trim()
+    return if (isShareableRemoteModelUrl(cfg)) {
+      val encCfg = URLEncoder.encode(cfg, "UTF-8").replace("+", "%20")
+      "${PUBLIC_STUDIO_URL}?model=$encModel&config=$encCfg"
+    } else {
+      "${PUBLIC_STUDIO_URL}?model=$encModel"
+    }
+  }
+
   private fun isDirectReady(store: StateStore): Boolean {
     val provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
     val def = providerDefaults[provider] ?: providerDefaults.getValue("gemini")
@@ -4529,6 +4557,7 @@ object AppHostFunctions {
       localOverrideSession.set(false)
       loadedDemoId = ""
       loadedDemoSource = ""
+      activeModelConfigUrl = ""
       if (!preserveView) resetViewState(s)
       val viewerCfg = project.optJSONObject("viewer")
       if (!preserveView) {
@@ -6435,6 +6464,7 @@ object AppHostFunctions {
     lastViewerMood = ""
     loadedDemoId = preset.id
     loadedDemoSource = code
+    activeModelConfigUrl = ""
     resetLocalVersions(store, "code", code, "Demo: ${preset.name}")
     applySelection(store, JSONArray())
     val sameCode = readStr(store, "inlineCode", "") == code
@@ -6866,8 +6896,13 @@ object AppHostFunctions {
     return if (out.length() > 0) out else null
   }
 
-  private fun fetchModelSidecarConfig(modelUrl: String): JSONObject? {
-    val sidecarUrl = deriveSidecarUrl(modelUrl) ?: return null
+  private fun fetchModelSidecarConfig(modelUrl: String, explicitConfigUrl: String? = null): JSONObject? {
+    val sidecarUrl =
+      explicitConfigUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { rawCfg ->
+        val path = runCatching { URL(rawCfg).path.lowercase(Locale.US) }.getOrNull() ?: return null
+        if (!path.endsWith(".json")) return null
+        rawCfg
+      } ?: deriveSidecarUrl(modelUrl) ?: return null
     val scheme = runCatching { URL(sidecarUrl).protocol.lowercase(Locale.US) }.getOrNull() ?: return null
     if (scheme != "https" && !(scheme == "http" && isLoopbackUrl(sidecarUrl))) return null
     val maxBytes = 64 * 1024
@@ -7133,6 +7168,7 @@ object AppHostFunctions {
   private fun openLocalScriptFile(store: StateStore, name: String, text: String, summary: String, silentLoading: Boolean, sidecar: JSONObject? = null) {
     loadedDemoId = ""
     loadedDemoSource = ""
+    activeModelConfigUrl = ""
     lastViewerMood = ""
     activeExplicitSidecar = sidecar
     scriptCompileStartedAt.set(System.currentTimeMillis())
@@ -7189,10 +7225,11 @@ object AppHostFunctions {
     }
   }
 
-  private fun openLocalModelFile(store: StateStore, uriStr: String, name: String, sizeLabel: String, silentLoading: Boolean, sidecar: JSONObject? = null) {
+  private fun openLocalModelFile(store: StateStore, uriStr: String, name: String, sizeLabel: String, silentLoading: Boolean, sidecar: JSONObject? = null, configUrl: String = "") {
     scriptCompileStartedAt.set(0L)
     loadedDemoId = ""
     loadedDemoSource = ""
+    activeModelConfigUrl = if (isShareableRemoteModelUrl(configUrl)) configUrl.trim() else ""
     lastViewerMood = ""
     resetLocalVersions(store, "patch", null, "Initial model")
     applySelection(store, JSONArray())
@@ -7226,7 +7263,7 @@ object AppHostFunctions {
       s.setState("extraExportsList", "[]")
       s.setState("primaryGlbExportUrl", "")
       s.setState("primaryGlbSizeLabel", sizeLabel)
-      s.setState("canShareLink", "false")
+      s.setState("canShareLink", isShareableRemoteModelUrl(uriStr).toString())
       s.setState("explicitLayersFromBridge", "false")
       applyLayerState(s, emptyList(), emptyList(), "", "")
       s.setState("hasChecks", "false")
@@ -7444,6 +7481,7 @@ object AppHostFunctions {
       compileMsLabel = readStr(store, "compileMsLabel", ""),
       loadedDemoId = loadedDemoId,
       loadedDemoSource = loadedDemoSource,
+      modelConfigUrl = activeModelConfigUrl,
       localOverride = localOverrideSession.get(),
       savedLocalVersions = savedVers,
       savedLocalNextVersion = localNextVersion.get(),
@@ -7459,6 +7497,7 @@ object AppHostFunctions {
   private fun restoreSceneSnapshot(s: StateStore, snap: SceneSnapshot) {
     loadedDemoId = snap.loadedDemoId
     loadedDemoSource = snap.loadedDemoSource
+    activeModelConfigUrl = snap.modelConfigUrl
     localOverrideSession.set(snap.localOverride)
     synchronized(localVersions) {
       localVersions.clear()
@@ -7697,9 +7736,26 @@ object AppHostFunctions {
             }
           }
         }
-        val uri = Uri.parse(raw)
+        val outerUri = Uri.parse(raw)
+        val queryDemo = outerUri.getQueryParameter("demo")?.trim().orEmpty()
+        val queryModel = outerUri.getQueryParameter("model")?.trim().orEmpty()
+        val explicitConfig = outerUri.getQueryParameter("config")?.trim().orEmpty()
+        if (queryModel.isEmpty() && queryDemo.isNotEmpty()) {
+          val ok = loadDemoById(store, queryDemo)
+          postState(store) { s ->
+            s.setState("createUrlBusy", "false")
+            if (ok) {
+              s.setState("createModalOpen", "false")
+            } else {
+              s.setState("createError", "Unknown demo \"$queryDemo\"")
+            }
+          }
+          return
+        }
+        val targetRaw = if (queryModel.isNotEmpty()) queryModel else raw
+        val uri = Uri.parse(targetRaw)
         val scheme = (uri.scheme ?: "").lowercase(Locale.US)
-        if (scheme != "https" && !(scheme == "http" && isLoopbackUrl(raw))) {
+        if (scheme != "https" && !(scheme == "http" && isLoopbackUrl(targetRaw))) {
           error("URL must use https:// or http://localhost")
         }
         val path = uri.path ?: ""
@@ -7710,20 +7766,20 @@ object AppHostFunctions {
             error("Direct .gltf URLs aren't supported on Android yet — use .glb or connect a local Bridge.")
           }
           lower.endsWith(".glb") -> {
-            val sidecar = fetchModelSidecarConfig(raw)
+            val sidecar = fetchModelSidecarConfig(targetRaw, explicitConfig)
             if (gen != urlLoadGen.get()) return
-            val glbDefaults = readGlbThreeLiveFromUrl(raw)
+            val glbDefaults = readGlbThreeLiveFromUrl(targetRaw)
             if (gen != urlLoadGen.get()) return
             val mergedConfig = mergeSidecarOverGlbDefaults(glbDefaults, sidecar)
             val prevSnap = captureSceneSnapshot(store)
             localOverrideSession.set(true)
             beginPendingCompile(store, "url", prevSnap, name, false)
-            openLocalModelFile(store, raw, name, "", silentLoading = true, sidecar = mergedConfig)
+            openLocalModelFile(store, targetRaw, name, "", silentLoading = true, sidecar = mergedConfig, configUrl = explicitConfig)
           }
           lower.endsWith(".js") || lower.endsWith(".mjs") -> {
-            val (code, body) = httpRequest("GET", raw)
+            val (code, body) = httpRequest("GET", targetRaw)
             if (code !in 200..299) error("HTTP $code")
-            val sidecar = fetchModelSidecarConfig(raw)
+            val sidecar = fetchModelSidecarConfig(targetRaw, explicitConfig)
             if (gen != urlLoadGen.get()) return
             val prevSnap = captureSceneSnapshot(store)
             localOverrideSession.set(true)

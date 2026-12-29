@@ -51,6 +51,7 @@ let userTouchedMood = false;
 let demoCatalog = [];
 let loadedDemoId = '';
 let loadedDemoSource = '';
+let activeModelConfigUrl = '';
 let hashLoadGen = 0;
 const MAX_NAV_SESSION_ENTRIES = 6;
 let navNextId = 1;
@@ -920,6 +921,15 @@ function qrDataUrl(text) {
   return canvas.toDataURL('image/png');
 }
 
+function isShareableRemoteModelUrl(raw) {
+  try {
+    const u = new URL(String(raw || '').trim());
+    return u.protocol === 'https:' && !isLoopbackUrl(u.href);
+  } catch {
+    return false;
+  }
+}
+
 /** A Studio link to `base` that opens the current scene, or `null` when it only exists here. */
 async function buildShareUrl(base) {
   if (
@@ -948,7 +958,15 @@ async function buildShareUrl(base) {
       }
     }
   }
-  if (!code.trim()) return null;
+  if (!code.trim()) {
+    const modelUrl = String(read('modelUrl', '')).trim();
+    if (!isShareableRemoteModelUrl(modelUrl)) return null;
+    let url = base + '?model=' + encodeURIComponent(modelUrl);
+    if (isShareableRemoteModelUrl(activeModelConfigUrl)) {
+      url += '&config=' + encodeURIComponent(activeModelConfigUrl);
+    }
+    return {url, isDemo: false};
+  }
   return {url: base + '#s=' + (await encodeSceneParam(code)), isDemo: false};
 }
 
@@ -3385,6 +3403,7 @@ function applyProject(project, base, preserveView, navOpts) {
   }
   loadedDemoId = '';
   loadedDemoSource = '';
+  activeModelConfigUrl = '';
 
   // Apply base viewer & initial camera attributes before updating modelUrl so
   // <three-live> frames on the very first load; defer heavy shadow/AO/bloom
@@ -3688,6 +3707,7 @@ function openLocalScript(name, text, opts) {
   activeDirectSource = text;
   loadedDemoId = demoId;
   loadedDemoSource = demoId ? text : '';
+  activeModelConfigUrl = '';
   if (!preserveHistory) resetLocalVersions('code', text, summary);
   batch(() => {
     write('modelUrl', '');
@@ -3813,6 +3833,7 @@ function openStandaloneGlb(uri, name, sizeLabel, opts) {
   clearSelection();
   activeDirectSource = '';
   loadedDemoId = '';
+  activeModelConfigUrl = isShareableRemoteModelUrl(o.configUrl) ? String(o.configUrl).trim() : '';
   frameAutoGen += 1;
   if (frameAutoAbort) {
     try {
@@ -3855,7 +3876,7 @@ function openStandaloneGlb(uri, name, sizeLabel, opts) {
     write('extraExportsList', []);
     write('primaryGlbExportUrl', '');
     write('primaryGlbSizeLabel', sizeLabel || '');
-    write('canShareLink', false);
+    write('canShareLink', isShareableRemoteModelUrl(uri));
     write('compileMsLabel', '');
     if (!o.silentLoading) {
       write('isLoadingModel', true);
@@ -3924,6 +3945,7 @@ async function openModelFromUrl(rawUrl, updateUrl, opts) {
     : Boolean(updateUrl)
       ? {clearScene: true, push: true, recordLocalNav: true}
       : null;
+  let resolvedConfigUrl = '';
   const loadSidecar = async () => {
     if (rawConfig) {
       let resolvedCfg;
@@ -3935,6 +3957,7 @@ async function openModelFromUrl(rawUrl, updateUrl, opts) {
         }
         return null;
       }
+      if (isShareableRemoteModelUrl(resolvedCfg)) resolvedConfigUrl = resolvedCfg;
       const r = await fetchModelSidecarConfig(resolvedCfg);
       if (!r.ok && gen === hashLoadGen && !o.silentToast) {
         showToast('Could not load config ' + rawConfig);
@@ -3978,6 +4001,7 @@ async function openModelFromUrl(rawUrl, updateUrl, opts) {
       silentLoading: Boolean(o.silentLoading),
       keepBlobUrls: Boolean(o.trackPending),
       sidecar,
+      configUrl: resolvedConfigUrl,
     });
     if (urlUpdatePayload && !o.trackPending) {
       if (urlUpdatePayload.recordLocalNav) pushLocalNavEntry();
@@ -5106,6 +5130,7 @@ async function prepareViewportForDirectMedia(tl, label, scriptNameOverride) {
   write('timeOfDayExpr', '');
   loadedDemoId = '';
   loadedDemoSource = '';
+  activeModelConfigUrl = '';
   queuedReplayPatches = [];
   activeBridgePendingPatches = [];
   sceneBookmarkNames = [];
@@ -8087,7 +8112,7 @@ export default {
         return;
       }
       if (!link) {
-        showToast('Share link works for single-file .js scenes and demos (export .glb to share binary models)');
+        showToast('Share link works for single-file .js scenes, demos, and https:// model URLs (export .glb to share local files)');
         return;
       }
       try {
@@ -8124,7 +8149,7 @@ export default {
           qr = qrDataUrl(link.url);
           note = qr
             ? 'Point your phone camera at the code, then tap View in AR.'
-            : 'This script is too long for a QR code. Copy the link from the Project tab and send it to your phone.';
+            : 'This scene is too long for a QR code. Copy the link from the Project tab and send it to your phone.';
           if (qr && localPatchUndoDepth > 0) note += ' Fast patches are not included.';
         }
       } catch (err) {
@@ -8578,6 +8603,8 @@ export default {
         const hashIdx = raw.indexOf('#');
         const beforeHash = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
         const beforeHashPath = beforeHash.split('?')[0];
+        let targetRaw = raw;
+        let explicitConfig = '';
         if (hashIdx >= 0 && !/\.(glb|gltf|m?js)$/i.test(beforeHashPath)) {
           const hp = new URLSearchParams(raw.slice(hashIdx + 1));
           const sParam = hp.get('s');
@@ -8618,12 +8645,40 @@ export default {
             return;
           }
         }
-        await openModelFromUrl(raw, true, {
+        const qIdx = beforeHash.indexOf('?');
+        if (qIdx >= 0 && !/\.(glb|gltf|m?js)$/i.test(beforeHashPath)) {
+          const sp = new URLSearchParams(beforeHash.slice(qIdx + 1));
+          const qModel = String(sp.get('model') || '').trim();
+          const qConfig = String(sp.get('config') || '').trim();
+          const qDemo = String(sp.get('demo') || '').trim();
+          if (!qModel && qDemo) {
+            if (demoCatalog.length === 0) await loadDemoManifest();
+            if (gen !== hashLoadGen) return;
+            if (!findDemo(qDemo)) {
+              batch(() => {
+                write('createUrlBusy', false);
+                write('createError', 'Unknown demo "' + qDemo + '"');
+              });
+              return;
+            }
+            const ok = await loadDemoById(qDemo, true);
+            write('createUrlBusy', false);
+            if (ok) write('createModalOpen', false);
+            else write('createError', 'Failed to load demo "' + qDemo + '"');
+            return;
+          }
+          if (qModel) {
+            targetRaw = qModel;
+            explicitConfig = qConfig;
+          }
+        }
+        await openModelFromUrl(targetRaw, true, {
           allowExternalJs: true,
           silentToast: true,
           throwOnError: true,
           silentLoading: true,
           trackPending: true,
+          config: explicitConfig,
         });
       } catch (err) {
         clearPendingCompile();
@@ -9259,6 +9314,7 @@ function closeProjectToHome(opts) {
   localOverrideSession = false;
   activeDirectSource = '';
   loadedDemoId = '';
+  activeModelConfigUrl = '';
   frameAutoGen += 1;
   if (frameAutoAbort) {
     try {
@@ -9695,6 +9751,7 @@ function captureSceneSnapshot() {
     compileMsLabel: String(read('compileMsLabel', '')),
     loadedDemoId,
     loadedDemoSource,
+    activeModelConfigUrl,
     localOverrideSession,
     activeExplicitConfig,
     activeExplicitTitle,
@@ -9781,6 +9838,7 @@ function restoreSceneSnapshot(snap, opts) {
   activeDirectSource = snap.activeDirectSource;
   loadedDemoId = snap.loadedDemoId;
   loadedDemoSource = snap.loadedDemoSource;
+  activeModelConfigUrl = String(snap.activeModelConfigUrl || '');
   localOverrideSession = snap.localOverrideSession;
   localVersions = Array.isArray(snap.localVersions)
     ? snap.localVersions.map((v) => ({...v, patches: Array.isArray(v.patches) ? v.patches.slice() : []}))
