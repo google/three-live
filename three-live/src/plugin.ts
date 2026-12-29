@@ -1140,7 +1140,7 @@ export interface XRViewHost {
     vpW: number,
     vpH: number,
     three: Record<string, any>,
-  ): {renderCam: any; restore: () => void};
+  ): {renderCam: any; renderTarget?: any; restore: () => void};
 }
 
 /** Shared cross-bundle host for desktop Side-by-Side stereo rendering & picking. */

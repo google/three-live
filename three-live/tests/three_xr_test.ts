@@ -599,6 +599,32 @@ async function runXRTests() {
       'WebXRSessionManager.stop() ends session, cleans up reticle, and resumes inline viewer',
     );
 
+    // A WebGPU viewer has no GL context: the element supplies a WebGL viewer
+    // after the session starts, and gets its own renderer back at the end.
+    {
+      const calls: string[] = [];
+      const gpuView: any = {...fakeView, getGLContext: () => null, gl: null};
+      const mgr2 = new WebXRSessionManager();
+      const el: any = {
+        _acquireXRViewer: async () => {
+          calls.push(mgr2.isSessionActive() ? 'acquire-in-session' : 'acquire-early');
+          return fakeView;
+        },
+        _releaseXRViewer: () => calls.push('release'),
+      };
+      baseLayerAssigned = null;
+      await mgr2.start(gpuView, el);
+      assert(
+        calls[0] === 'acquire-in-session' && baseLayerAssigned !== null,
+        'WebXR asks for a WebGL viewer after the session starts, then attaches its layer',
+      );
+      await mgr2.stop();
+      assert(
+        calls.join() === 'acquire-in-session,release',
+        'ending the WebXR session releases the WebGL viewer exactly once',
+      );
+    }
+
     // Verify setup failure calls session.end() so Chrome never stays wedged
     let brokenEnded = false;
     setMockNavigator({

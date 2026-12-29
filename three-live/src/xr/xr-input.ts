@@ -496,6 +496,25 @@ export class XRInputManager {
   }
 
   /**
+   * Handles a tap on a phone screen in AR. Its input source has no gamepad and
+   * exists only while the finger is down, so `processXRFrame` cannot see it.
+   */
+  public handleScreenSelect(viewer: any, event: any, refSpace: any): void {
+    const src = event?.inputSource;
+    if (src?.targetRayMode !== 'screen' || src.gamepad?.buttons?.length) return;
+    const m = event.frame?.getPose?.(src.targetRaySpace, refSpace)?.transform?.matrix;
+    if (!m) return;
+    const len = Math.hypot(m[8], m[9], m[10]) || 1;
+    const hit = raycastGpuMeshes(
+      viewer?.meshes || [],
+      viewer?.modelRootMatrix || null,
+      [m[12], m[13], m[14]],
+      [-m[8] / len, -m[9] / len, -m[10] / len],
+    );
+    if (hit) this.notifyMeshSelectPlugins(viewer, hit);
+  }
+
+  /**
    * Simulates a 6DoF select start/move/end from the Desktop Simulator or programmatic tests.
    */
   public triggerSyntheticSelect(

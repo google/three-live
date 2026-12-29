@@ -253,12 +253,15 @@ export class XRHostController {
   }
 
   /**
-   * Outside XR sessions and the desktop room simulator (which supply their own
-   * floor and furniture), bodies collide with the scene's own meshes.
+   * Bodies collide with the scene's own meshes, in AR as well as on screen. The
+   * room simulator and depth physics supply a floor and furniture instead.
    */
   private usesScenePhysics(viewer: any): boolean {
+    const depthPhysics =
+      viewer?.xrSessionActive &&
+      this.host.getAttribute?.('xr-depth') === 'occlusion-physics';
     return (
-      !viewer?.xrSessionActive &&
+      !depthPhysics &&
       !this.simulator?.active &&
       typeof this.physics?.stepScene === 'function'
     );
@@ -343,30 +346,10 @@ export class XRHostController {
 
     const viewer = this.getViewer();
     if (report.platform === 'webxr' && viewer) {
-      const savedVisibility = new Map<any, boolean>();
-      const hideNames = new Set([
-        'Room_Floor',
-        'Pedestal_Table',
-        'Workbench_Pedestal',
-      ]);
-      for (const m of viewer.meshes || []) {
-        if (m && hideNames.has(m.name)) {
-          savedVisibility.set(m, m.visible !== false);
-          (m as any).visible = false;
-        }
-      }
-      const restoreVisibility = () => {
-        for (const [m, vis] of savedVisibility.entries()) {
-          m.visible = vis;
-        }
-        savedVisibility.clear();
-      };
-
       const sessionManager = new WebXRSessionManager({
         arScale: this.host.arScale,
         arPlacement: this.host.arPlacement,
         onExit: () => {
-          restoreVisibility();
           this.host.activeXRSession = null;
           this.host.dispatchEvent?.(
             new CustomEvent('ar-status', {
@@ -377,7 +360,6 @@ export class XRHostController {
           );
         },
         onError: (err) => {
-          restoreVisibility();
           this.host.activeXRSession = null;
           this.host.dispatchEvent?.(
             new CustomEvent('ar-status', {
@@ -393,7 +375,6 @@ export class XRHostController {
       try {
         await sessionManager.start(viewer, this.host);
       } catch (err) {
-        restoreVisibility();
         this.host.activeXRSession = null;
         throw err;
       }
@@ -411,6 +392,7 @@ export class XRHostController {
 const hostControllers = new WeakMap<object, XRHostController>();
 const liveControllers = new Set<XRHostController>();
 const lastXRFrameTimes = new WeakMap<object, number>();
+const screenSelectSessions = new WeakSet<object>();
 
 onXRExtrasRegistered((provider) => {
   for (const ctrl of liveControllers) {
@@ -720,6 +702,12 @@ export const xrEnginePlugin: ThreeLivePlugin = {
     const host = viewer?.container;
     if (!host || typeof host !== 'object') return;
     const ctrl = getXRHostController(host);
+    if (session && !screenSelectSessions.has(session)) {
+      screenSelectSessions.add(session);
+      session.addEventListener?.('select', (e: any) =>
+        ctrl.inputManager.handleScreenSelect(viewer, e, refSpace),
+      );
+    }
 
     const now =
       typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -816,7 +804,7 @@ export const xrEnginePlugin: ThreeLivePlugin = {
 registerPlugin(xrEnginePlugin);
 
 // Wire built-in AR button (`el.activateAR()`) to delegate to `enterSpatialAR()`
-// so floor/pedestal hiding & mobile/headset AR bridges work seamlessly even
+// so mobile/headset AR bridges work seamlessly even
 // when paired with `three-live-viewer.min.js`.
 {
   const reg = getSharedRegistry();

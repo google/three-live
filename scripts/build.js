@@ -3202,8 +3202,9 @@ function reportSizes() {
     // +0.3 KB gz in full (lightmap clone deduplication + probe pool camera fix) and +1.5 KB gz in full-webgpu.
     // +0.7 KB gz for Orbit keyboard pan/dolly & modifier guard.
     // +0.6 KB gz for robust batched/instanced solid section caps (opposing-seam cancellation, open-hair peel, corner split).
-    {name: 'three-live-full.min.js', budgetKb: '658', noMangleBudgetKb: '661', noTerserBudgetKb: '680'},
-    {name: 'three-live-full-webgpu.min.js', budgetKb: '775', noMangleBudgetKb: '780', noTerserBudgetKb: '800'},
+    // +0.3 KB gz for WebXR rendering into the session's own framebuffer and the WebGL swap during sessions.
+    {name: 'three-live-full.min.js', budgetKb: '659', noMangleBudgetKb: '661', noTerserBudgetKb: '680'},
+    {name: 'three-live-full-webgpu.min.js', budgetKb: '776', noMangleBudgetKb: '780', noTerserBudgetKb: '800'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '406'},
     {name: 'three-live-xr.min.js', budgetKb: '46', noTerserBudgetKb: '48'},
     // +0.7 KB gz: XRHeightfieldPhysics extends XRPhysics, which now collides with scene meshes and tosses on tap.

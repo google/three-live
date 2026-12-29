@@ -28,6 +28,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **Ballpit demo in Studio, with scene physics on web:** Outside an XR session, `physics: 'dynamic'` objects on web now land on the scene's own floor and props, and tapping tosses them: tap an object to toss it, or anything else to toss them all. This matches the existing Android and iOS behavior. Ballpit replaces Pagoda on Studio's start screen; Pagoda still opens with `?demo=pagoda`.
 
+### Fixed
+
+- **WebXR sessions show the scene (Web):** AR and VR sessions now draw into the headset or phone framebuffer; before, every frame went to the page canvas instead. A `renderer="webgpu"` viewer switches to WebGL when a session starts and returns to WebGPU when it ends, so normal viewing stays on WebGPU.
+- **Phone AR touch (Web):** Tapping an object in AR selects it, and only a real drag moves the placed model, following the finger.
+- **Scene physics in AR (Web):** Dynamic objects land on the scene's own floor and props in AR, matching Android and iOS. `xr-depth="occlusion-physics"` still uses the real room.
+
 ## [2.1.0] - 2026-12-28
 
 ### Breaking Changes

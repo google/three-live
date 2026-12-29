@@ -1719,6 +1719,8 @@ export class ThreeLiveElement extends BaseElement {
 
   private visibilityChangeHandler: (() => void) | null = null;
   private evictedByPool = false;
+  /** True while a WebXR session needs WebGL and the element normally uses WebGPU. */
+  private xrNeedsWebGL = false;
   private contextLostSnapshot: ViewerSnapshot | null = null;
   private pendingRestoreSnapshot: ViewerSnapshot | null = null;
   private _poolClient?: WebGLContextClient;
@@ -5316,6 +5318,41 @@ export class ThreeLiveElement extends BaseElement {
     this.bindCanvasContextListeners(fresh);
   }
 
+  /**
+   * Returns a viewer that a WebXR session can draw with. Browsers only accept
+   * WebGL layers for XR, so a WebGPU viewer is swapped for a WebGL one until
+   * `_releaseXRViewer()`. Call it after `requestSession()`: reloading the model
+   * can outlast the tap that allowed the session.
+   */
+  public async _acquireXRViewer(): Promise<ThreeView> {
+    const ready = async () => {
+      // tslint:disable-next-line:no-any
+      await (this.viewer as any)?.backendReadyPromise;
+      return this.viewer?.getGLContext?.() ? this.viewer : null;
+    };
+    let v = await ready();
+    if (!v && this.viewer) {
+      this.xrNeedsWebGL = true;
+      this.evictFromContextPool();
+      this.rehydrateFromContextPool();
+      await this.whenReady(30000);
+      v = await ready();
+    }
+    if (!v) {
+      this._releaseXRViewer();
+      throw new Error('AR and VR need WebGL, which is not available in this browser.');
+    }
+    return v as unknown as ThreeView;
+  }
+
+  /** Returns to the element's normal renderer after `_acquireXRViewer()`. */
+  public _releaseXRViewer(): void {
+    if (!this.xrNeedsWebGL) return;
+    this.xrNeedsWebGL = false;
+    this.evictFromContextPool();
+    this.rehydrateFromContextPool();
+  }
+
   private evictFromContextPool(): void {
     if (!this.viewer || this.evictedByPool) return;
     const saved = this.captureViewerSnapshot();
@@ -5558,7 +5595,7 @@ export class ThreeLiveElement extends BaseElement {
   private resolveRendererFactory(): WebRendererFactory | undefined {
     return this.defaultRendererName === 'legacy-webgl2'
       ? getWebRendererFactory('legacy-webgl2')
-      : (getWebRendererFactory(this.renderer) ??
+      : (getWebRendererFactory(this.xrNeedsWebGL ? 'webgl2' : this.renderer) ??
         getWebRendererFactory(this.defaultRendererName) ??
         getWebRendererFactory('auto'));
   }
