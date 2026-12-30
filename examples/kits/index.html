@@ -19,7 +19,7 @@ limitations under the License.
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Domain Kits Catalog — Three-Live Parametric 3D Parts</title>
+  <title>Domain Kits — Three-Live Parametric 3D Parts</title>
   <link rel="icon" type="image/svg+xml" href="../assets/logo.svg">
   <script src="./catalog-data.js"></script>
   <style>
@@ -931,18 +931,18 @@ limitations under the License.
           <a class="back-link" href="../index.html">&#8592; Hub</a>
           <div class="title-group">
             <h1>
-              Domain Kits Visual Catalog
-              <span class="title-pill" id="total-pill">153 Styles · 57 Constructors</span>
+              Domain Kits
+              <span class="title-pill" id="total-pill">238 Styles · 86 Constructors</span>
             </h1>
           </div>
         </div>
         <div class="brand-actions">
           <div class="view-segmented" role="group" aria-label="Catalog View Mode">
             <button type="button" class="seg-btn active" id="btn-view-styles">
-              All Styles <span class="seg-count" id="seg-styles-count">153</span>
+              All Styles <span class="seg-count" id="seg-styles-count">238</span>
             </button>
             <button type="button" class="seg-btn" id="btn-view-ctors">
-              Constructors <span class="seg-count" id="seg-ctors-count">57</span>
+              Constructors <span class="seg-count" id="seg-ctors-count">86</span>
             </button>
           </div>
           <a class="back-link" href="../studio/index.html">&lt;three-live&gt; Studio &#8599;</a>
@@ -975,7 +975,7 @@ limitations under the License.
         Every geometry below is <strong>watertight 2-manifold</strong>, indexed, UV-mapped, and compiles identically to WebGL2/WebGPU, Android Filament (<code>.glb</code>), and Apple RealityKit (<code>.usdz</code>). Click any card to orbit in live 3D, edit parameters, or export.
       </div>
       <div class="all-kits-badge">
-        All 6 Kits: <code>three-live/kits</code> · <code>three-live-kits.min.js</code>
+        All <span id="all-kits-count">7</span> Kits: <code>three-live/kits</code> · <code>three-live-kits.min.js</code>
       </div>
     </div>
 
@@ -1051,6 +1051,8 @@ limitations under the License.
         `${totalStylesCount} Styles · ${catalog.ITEMS.length} Constructors`;
       document.getElementById('seg-styles-count').textContent = String(totalStylesCount);
       document.getElementById('seg-ctors-count').textContent = String(catalog.ITEMS.length);
+      const allKitsCountEl = document.getElementById('all-kits-count');
+      if (allKitsCountEl) allKitsCountEl.textContent = String(catalog.DOMAINS.length);
 
       function thumbFileFor(slug, vIdx) {
         if (typeof catalog.thumbFile === 'function') {
@@ -1187,7 +1189,7 @@ limitations under the License.
           const stylesGrid = document.createElement('div');
           stylesGrid.className = 'cards-grid styles-grid';
 
-          // 2. Compact 57-Constructors Grid
+          // 2. Compact Constructors Grid
           const ctorsGrid = document.createElement('div');
           ctorsGrid.className = 'cards-grid';
           ctorsGrid.hidden = true;
