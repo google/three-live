@@ -931,9 +931,17 @@ export const geminiLivePlugin: ThreeLivePlugin = {
         cancelHold(state);
       }
     };
+    const onCancel = (e: Event): void => {
+      const state = holdState.get(element);
+      const hand = (e as CustomEvent<SelectDetail>).detail?.hand ?? 'screen';
+      if (!state || state.hand !== hand) return;
+      holdState.delete(element);
+      cancelHold(state);
+    };
     const bound: Array<[string, EventListener]> = [
       ['xr-select-start', onStart],
       ['xr-select-end', onEnd],
+      ['xr-select-cancel', onCancel],
     ];
     for (const [name, fn] of bound) element.addEventListener(name, fn);
     listeners.set(element, bound);

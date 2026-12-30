@@ -422,6 +422,7 @@ export const spatialPaintPlugin: ThreeLivePlugin = {
       ['xr-select-start', onStart],
       ['xr-select-move', onMove],
       ['xr-select-end', onEnd],
+      ['xr-select-cancel', onEnd],
     ];
     for (const [name, fn] of bound) element.addEventListener(name, fn);
     listeners.set(element, bound);

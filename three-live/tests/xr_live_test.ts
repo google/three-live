@@ -1649,6 +1649,141 @@ async function runXRLiveTests() {
     );
   }
 
+  // =========================================================================
+  // Regression #530: End & report grab cancellation when input disappears or session hides
+  // =========================================================================
+  {
+    const cancelEl = new ThreeLiveElement() as any;
+    const cancelCtrl = getXRHostController(cancelEl);
+    const listeners = new Map<string, Array<(e: any) => void>>();
+    const dispatched: Array<{type: string; detail: any}> = [];
+    cancelEl.addEventListener = (type: string, fn: (e: any) => void) => {
+      const list = listeners.get(type) ?? [];
+      list.push(fn);
+      listeners.set(type, list);
+    };
+    cancelEl.dispatchEvent = (ev: any) => {
+      dispatched.push({type: ev.type, detail: ev.detail});
+      for (const fn of listeners.get(ev.type) ?? []) fn(ev);
+      return true;
+    };
+
+    const s = 0.2;
+    const boxPos = new Float32Array([
+      -s, -s, s, s, -s, s, s, s, s, -s, -s, s, s, s, s, -s, s, s,
+      -s, -s, -s, -s, s, -s, s, s, -s, -s, -s, -s, s, s, -s, s, -s, -s,
+    ]);
+    const makeBox = () => {
+      const t = mat4Create();
+      mat4FromRotationTranslationScale(t, [0, 0, 0, 1], [0, 0, -1], [1, 1, 1]);
+      return {
+        name: 'CancelBox',
+        visible: true,
+        transform: t,
+        normalMatrix: new Float32Array(9),
+        primitives: [{positions: boxPos}],
+        userData: {xr: {grab: '1-hand'}},
+      };
+    };
+
+    const box1 = makeBox();
+    const cancelViewer: any = {
+      container: cancelEl,
+      meshes: [box1],
+      xrSessionActive: true,
+    };
+    const handMat = mat4Create();
+    mat4FromRotationTranslationScale(handMat, [0, 0, 0, 1], [0, 0, 0], [1, 1, 1]);
+    const raySpace = {id: 'ctrl-right'};
+    const mkSession = (present: boolean, pressed: boolean, visibilityState = 'visible') => {
+      const sessionListeners = new Map<string, Array<(e: any) => void>>();
+      const session: any = {
+        visibilityState,
+        inputSources: present
+          ? [{handedness: 'right', targetRaySpace: raySpace, gamepad: {buttons: [{pressed}]}}]
+          : [],
+        addEventListener: (t: string, fn: (e: any) => void) => {
+          const list = sessionListeners.get(t) ?? [];
+          list.push(fn);
+          sessionListeners.set(t, list);
+        },
+        emit: (t: string, ev: any = {}) => {
+          for (const fn of sessionListeners.get(t) ?? []) fn({target: session, ...ev});
+        },
+      };
+      return session;
+    };
+    const frame530: any = {
+      getViewerPose: () => ({views: []}),
+      getPose: (sp: unknown) =>
+        sp === raySpace ? {transform: {matrix: handMat}} : null,
+    };
+
+    // Case B1: controller disappears from inputSources while holding -> grab ends + xr-select-cancel('input-lost');
+    // when controller reconnects with trigger released, NO spurious xr-select-end fires.
+    let sess = mkSession(true, true);
+    cancelCtrl.inputManager.processXRFrame(cancelViewer, sess, frame530, {}, false);
+    assert(
+      cancelCtrl.traitSystem.isGrabbing(box1),
+      'Regression #530 (B1): grab active while controller pinching',
+    );
+    dispatched.length = 0;
+    sess.inputSources = [];
+    cancelCtrl.inputManager.processXRFrame(cancelViewer, sess, frame530, {}, false);
+    assert(
+      !cancelCtrl.traitSystem.isGrabbing(box1) &&
+        dispatched.length === 1 &&
+        dispatched[0].type === 'xr-select-cancel' &&
+        dispatched[0].detail.reason === 'input-lost' &&
+        dispatched[0].detail.canceled === true,
+      'Regression #530 (B1): disconnecting controller ends grab and emits xr-select-cancel (input-lost)',
+    );
+    dispatched.length = 0;
+    sess.inputSources = [
+      {handedness: 'right', targetRaySpace: raySpace, gamepad: {buttons: [{pressed: false}]}},
+    ];
+    cancelCtrl.inputManager.processXRFrame(cancelViewer, sess, frame530, {}, false);
+    assert(
+      !dispatched.some((e) => e.type === 'xr-select-end'),
+      'Regression #530 (B1): controller reconnect with released trigger emits no spurious xr-select-end',
+    );
+
+    // Case B2: session visibilityState becomes hidden via visibilitychange event attached by xrEnginePlugin.
+    sess = mkSession(true, true, 'visible');
+    xrEnginePlugin.onXRFrame?.(cancelViewer, sess, frame530, {});
+    assert(
+      cancelCtrl.traitSystem.isGrabbing(box1),
+      'Regression #530 (B2): grab active on visible XR frame',
+    );
+    dispatched.length = 0;
+    sess.visibilityState = 'hidden';
+    sess.emit('visibilitychange');
+    assert(
+      !cancelCtrl.traitSystem.isGrabbing(box1) &&
+        dispatched.length === 1 &&
+        dispatched[0].type === 'xr-select-cancel' &&
+        dispatched[0].detail.reason === 'session-hidden' &&
+        dispatched[0].detail.canceled === true,
+      'Regression #530 (B2): session visibilityState=hidden ends grab and emits xr-select-cancel (session-hidden)',
+    );
+
+    // Session end cancels active grab cleanly too.
+    sess = mkSession(true, true, 'visible');
+    xrEnginePlugin.onXRFrame?.(cancelViewer, sess, frame530, {});
+    dispatched.length = 0;
+    xrEnginePlugin.onXRSessionEnd?.(cancelViewer);
+    assert(
+      !cancelCtrl.traitSystem.isGrabbing(box1) &&
+        dispatched.some(
+          (e) =>
+            e.type === 'xr-select-cancel' &&
+            e.detail.reason === 'session-end' &&
+            e.detail.canceled === true,
+        ),
+      'Regression #530: onXRSessionEnd cancels active grab with xr-select-cancel (session-end)',
+    );
+  }
+
   console.log(`\n🏆 xr-live Test Results: ${passed} Passed, ${failed} Failed.`);
   if (failed > 0) process.exit(1);
 }

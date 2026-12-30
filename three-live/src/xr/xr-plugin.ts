@@ -707,6 +707,14 @@ export const xrEnginePlugin: ThreeLivePlugin = {
       session.addEventListener?.('select', (e: any) =>
         ctrl.inputManager.handleScreenSelect(viewer, e, refSpace),
       );
+      session.addEventListener?.('visibilitychange', () => {
+        if (session.visibilityState === 'hidden') {
+          ctrl.inputManager.cancelActiveSelects(viewer, 'session-hidden');
+        }
+      });
+      session.addEventListener?.('inputsourceschange', (e: any) =>
+        ctrl.inputManager.handleInputSourcesChange(viewer, e),
+      );
     }
 
     const now =
@@ -797,6 +805,7 @@ export const xrEnginePlugin: ThreeLivePlugin = {
       }
     }
     const entry = resolveXRHost(viewer);
+    entry?.ctrl.inputManager?.cancelActiveSelects?.(viewer, 'session-end');
     entry?.ctrl.depthManager?.clearSessionDepth?.(viewer);
   },
 };
