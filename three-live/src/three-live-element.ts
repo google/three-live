@@ -5328,8 +5328,10 @@ export class ThreeLiveElement extends BaseElement {
       return;
     }
     (canvas as any).__tlCtxBound = true;
+    // Releasing a viewer's context fires 'webglcontextlost' later, when `canvas`
+    // may already have been replaced: that loss must not touch the new viewer.
     canvas.addEventListener('webglcontextlost', (e) => {
-      if (this.evictedByPool) return;
+      if (this.evictedByPool || canvas !== this.canvas) return;
       if (typeof e?.preventDefault === 'function') {
         e.preventDefault();
       }
@@ -5340,7 +5342,7 @@ export class ThreeLiveElement extends BaseElement {
       this.fireEvent('three-context-lost', {originalEvent: e});
     });
     canvas.addEventListener('webglcontextrestored', (e) => {
-      if (this.evictedByPool) return;
+      if (this.evictedByPool || canvas !== this.canvas) return;
       this.recoverFromContextRestore(e);
     });
   }

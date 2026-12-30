@@ -300,6 +300,38 @@ async function run(): Promise<void> {
         el0.querySelector('canvas') !== oldCanvas0,
         'rehydration swaps in a fresh <canvas> so WebGL2 is not bound to a lost context',
       );
+
+      // Rebuilding in one step (as leaving AR does) releases the old context, whose
+      // 'webglcontextlost' then arrives late, on the canvas that was replaced.
+      const xrEl = new GridThreeLive();
+      xrEl.connectedCallback();
+      await xrEl.loadModel(glb);
+      const arCanvas = xrEl.querySelector('canvas');
+      const onCanvas: Record<string, (e: unknown) => void> = {};
+      arCanvas.addEventListener = (type: string, fn: (e: unknown) => void) => {
+        onCanvas[type] = fn;
+      };
+      arCanvas.__tlCtxBound = false;
+      const xrInternals = xrEl as unknown as {
+        xrNeedsWebGL: boolean;
+        bindCanvasContextListeners(c: unknown): void;
+      };
+      xrInternals.bindCanvasContextListeners(arCanvas);
+      xrInternals.xrNeedsWebGL = true;
+      xrEl._releaseXRViewer();
+      onCanvas['webglcontextlost']({preventDefault: () => {}});
+      await xrEl.whenReady(2000);
+      assert(
+        xrEl.viewer !== null && !xrEl.viewer.isPaused(),
+        'a late context loss on the replaced canvas does not pause the new viewer',
+      );
+      const rebuilt = xrEl.viewer;
+      onCanvas['webglcontextrestored']({});
+      assert(
+        xrEl.viewer === rebuilt && !xrEl.events.includes('three-context-lost'),
+        'context events from the replaced canvas are ignored',
+      );
+      xrEl.disconnectedCallback();
       assert(
         el0.events.includes('three-context-rehydrated'),
         'rehydrated card 0 dispatched three-context-rehydrated',

@@ -554,8 +554,10 @@ async function run(): Promise<void> {
 
         const viewer4 = el.viewer;
         const origCanvasRef = canvasRef;
-        canvasRef.dispatchEvent({type: 'webglcontextlost', preventDefault: () => {}});
-        canvasRef.dispatchEvent({type: 'webglcontextrestored'});
+        // The evictions above replaced the canvas.
+        const liveCanvas = (el as any).canvas;
+        liveCanvas.dispatchEvent({type: 'webglcontextlost', preventDefault: () => {}});
+        liveCanvas.dispatchEvent({type: 'webglcontextrestored'});
         await waitViewer();
         const newMat = el.model.materials[0];
         const bc = newMat.pbrMetallicRoughness.baseColorFactor;
