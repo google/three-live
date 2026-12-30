@@ -311,6 +311,10 @@
     func updateUIView(_ view: ARView, context: Context) {
       let c = context.coordinator
       c.session = runtimeSession
+      // Lets a tap that just misses a small object still count, and drives head-facing content.
+      runtimeSession?.headPoseProvider = { [weak view] in
+        view.map { XRPose(matrix: $0.cameraTransform.matrix) }
+      }
       c.onTapNode = onTapNode
       guard let entity else { c.pivot.children.removeAll(); return }
       guard c.pivot.children.first !== entity else { return }

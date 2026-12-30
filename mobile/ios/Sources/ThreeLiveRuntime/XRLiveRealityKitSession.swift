@@ -698,10 +698,16 @@
     }
 
     /// Generates collision shapes and input targets for every bound node that a select
-    /// trigger targets, so taps and gaze-pinches can hit them.
+    /// trigger targets, so taps and gaze-pinches can hit them. In scenes with dynamic physics
+    /// that is every mesh that takes taps, because tapping the floor or a table tosses the bodies.
     public func installInputTargets() {
-      for (index, entity) in entitiesByNode
-      where session.isSelectable(index) || session.traits(at: index)?.physics == "dynamic" {
+      let isDynamic = { (index: Int) in self.session.traits(at: index)?.physics == "dynamic" }
+      let hasDynamicPhysics = entitiesByNode.keys.contains(where: isDynamic)
+      for (index, entity) in entitiesByNode {
+        let reacts = session.isSelectable(index) || isDynamic(index)
+        guard
+          reacts || (hasDynamicPhysics && session.hasMesh(at: index) && isPointerTarget(entity))
+        else { continue }
         if !entity.components.has(CollisionComponent.self) {
           entity.generateCollisionShapes(recursive: true)
           // Taps should land on the model, not on its enlarged outline shell.
@@ -716,7 +722,8 @@
           }
         #endif
         #if os(visionOS)
-          entity.components.set(HoverEffectComponent())
+          // Not on a floor or table: only what reacts by itself lights up under the gaze.
+          if reacts { entity.components.set(HoverEffectComponent()) }
         #endif
       }
     }
