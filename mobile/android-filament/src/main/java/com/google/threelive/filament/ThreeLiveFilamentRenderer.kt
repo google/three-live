@@ -2833,6 +2833,17 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       onResult(null)
       return
     }
+    if (arTracker != null) {
+      // Filament's pick also sees the camera picture drawn behind the scene, which hides the model
+      // from it. The ray does not; the pick is still needed for spawned instances.
+      val origin = DoubleArray(3)
+      val dir = DoubleArray(3)
+      ray(xPx, yPx, origin, dir)
+      raycastBounds(origin, dir)?.let {
+        onResult(it)
+        return
+      }
+    }
     // Filament's viewport origin is bottom-left.
     val x = xPx.toInt().coerceIn(0, viewportWidth - 1)
     val y = (viewportHeight - 1 - yPx.toInt()).coerceIn(0, viewportHeight - 1)
@@ -3405,6 +3416,9 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     }
   }
 
+  /** What was under the finger when it landed, and a point far along the ray under it. */
+  private class Tap(val pick: ThreeLivePick?, val rayPoint: FloatArray)
+
   private inner class TouchHandler(context: Context) : View.OnTouchListener {
     private var lastX = 0f
     private var lastY = 0f
@@ -3414,7 +3428,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     private var captured = false
     private var longPressPick: ThreeLivePick? = null
 
-    private val tapPicks = TouchDownPicks<ThreeLivePick>()
+    private val tapPicks = TouchDownPicks<Tap>()
 
     private val scale =
       ScaleGestureDetector(
@@ -3433,14 +3447,21 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         object : GestureDetector.SimpleOnGestureListener() {
           override fun onDown(e: MotionEvent): Boolean {
             val id = tapPicks.begin()
-            pick(e.x, e.y) { hit -> tapPicks.resolve(id, hit) }
+            val origin = DoubleArray(3)
+            val dir = DoubleArray(3)
+            ray(e.x, e.y, origin, dir)
+            val far = FloatArray(3) { (origin[it] + dir[it] * TAP_MISS_DISTANCE).toFloat() }
+            pick(e.x, e.y) { hit -> tapPicks.resolve(id, Tap(hit, far)) }
             return true
           }
 
           override fun onSingleTapUp(e: MotionEvent): Boolean {
             if (captured) return false
             orbit.touch(SystemClock.uptimeMillis())
-            tapPicks.onTap { hit -> hit?.let { listener?.onPick(it) } }
+            tapPicks.onTap { tap ->
+              if (tap?.pick != null) listener?.onPick(tap.pick)
+              else if (tap != null) listener?.onTapMiss(tap.rayPoint)
+            }
             return true
           }
 
@@ -4833,6 +4854,9 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       val mood = moodExposure?.takeIf { it.isFinite() }?.coerceIn(0.1f, 4.0f) ?: 1.0f
       return (host * mood).coerceIn(0.05f, 4.0f)
     }
+
+    /** How far along the ray a tap that hit nothing is reported, in world units. */
+    private const val TAP_MISS_DISTANCE = 100.0
 
     /** Ray through a viewport point for any camera, from its world and projection matrices. */
     internal fun cameraRay(

@@ -260,6 +260,10 @@ class ThreeLiveRuntimeBinding(private val renderer: ThreeLiveSceneRenderer, glb:
         }
       }
 
+      override fun onTapMiss(point: FloatArray) {
+        if (!disposed) session.dispatchTapMiss(point)
+      }
+
       override fun onLongPress(pick: ThreeLivePick, pressed: Boolean) {
         val node = pick.nodeIndex
         if (disposed || node !in 0 until scene.nodeCount) return

@@ -6191,15 +6191,7 @@ public final class XRLiveRuntimeSession {
     depth = 0
     while let c = cur, c >= 0, c < nodes.count, depth < 32 {
       if isDynamic(c) {
-        if var st = physicsStates[c] {
-          let phase = Float(c * 137) * 0.7 + Float(elapsed)
-          let hitPos = st.position
-          st.velocity.x = -hitPos.x * 0.9 + cos(phase) * 0.65
-          st.velocity.y = max(st.velocity.y + 3.8, 3.8)
-          st.velocity.z = -hitPos.z * 0.9 + sin(phase) * 0.65
-          st.sleepTimer = 0
-          physicsStates[c] = st
-        }
+        toss(c)
         return
       }
       cur = parentOf[c]
@@ -6214,6 +6206,27 @@ public final class XRLiveRuntimeSession {
       st.sleepTimer = 0
       physicsStates[nodeIdx] = st
     }
+  }
+
+  private func toss(_ node: Int) {
+    guard var st = physicsStates[node] else { return }
+    let phase = Float(node * 137) * 0.7 + Float(elapsed)
+    let hitPos = st.position
+    st.velocity.x = -hitPos.x * 0.9 + cos(phase) * 0.65
+    st.velocity.y = max(st.velocity.y + 3.8, 3.8)
+    st.velocity.z = -hitPos.z * 0.9 + sin(phase) * 0.65
+    st.sleepTimer = 0
+    physicsStates[node] = st
+  }
+
+  /// A tap that hit no mesh, given as a world-space `point` far along the ray under it. It still
+  /// counts for a dynamic body it only just missed, for example a ball in the air with nothing
+  /// behind it. Returns whether it did.
+  @discardableResult
+  public func dispatchTapMiss(point: SIMD3<Float>) -> Bool {
+    guard let node = bodyNearTouch(point) else { return false }
+    toss(node)
+    return true
   }
 
   /// Remembers where the eye and the bodies are now, for `bodyNearTouch`.

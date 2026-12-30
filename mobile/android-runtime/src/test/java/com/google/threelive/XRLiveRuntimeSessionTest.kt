@@ -2127,6 +2127,32 @@ class XRLiveRuntimeSessionTest {
   }
 
   @Test
+  fun aTapOnABallWithNothingBehindItCounts() {
+    val json =
+      """{
+        "nodes": [
+          {"name": "Ball_1", "mesh": 0, "translation": [0, 0.4, 0], "extras": {"xr": {"physics": "dynamic"}}},
+          {"name": "Ball_2", "mesh": 0, "translation": [-1, 0.4, 0], "extras": {"xr": {"physics": "dynamic"}}}
+        ],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+        "accessors": [{"min": [-0.1, -0.1, -0.1], "max": [0.1, 0.1, 0.1]}]
+      }"""
+    val head = XRPose(floatArrayOf(0f, 0.4f, 3f))
+    fun play(far: FloatArray?): List<Float> {
+      val s = XRLiveRuntimeSession(json)
+      s.step(1.0 / 60.0, head)
+      if (far != null) assertEquals(far[0] == 0f, s.dispatchTapMiss(far))
+      s.step(1.0 / 60.0, head)
+      return listOf(0, 1).map { s.nodeTransform(it)!!.translation[1] }
+    }
+    val still = play(null)
+    val hit = play(floatArrayOf(0f, 0.4f, -97f))
+    assertTrue("the ball is tossed", hit[0] > still[0] + 0.03f)
+    assertEquals("the other is left alone", still[1], hit[1], 1e-5f)
+    assertEquals("a tap on empty space does nothing", still, play(floatArrayOf(60f, 0.4f, -97f)))
+  }
+
+  @Test
   fun aBallHiddenBehindSomethingIsNotTouched() {
     fun near(blockers: Array<DoubleArray>) =
       TouchTargets.bodyNear(

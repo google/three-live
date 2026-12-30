@@ -685,6 +685,9 @@ interface ThreeLiveRendererListener {
   /** A tap selected [pick]. */
   fun onPick(pick: ThreeLivePick) {}
 
+  /** A tap hit nothing. [point] is a world-space point (xyz) far along the ray under it. */
+  fun onTapMiss(point: FloatArray) {}
+
   /** A long press on [pick] began (used for hold-to-ask) or ended ([pressed] = `false`). */
   fun onLongPress(pick: ThreeLivePick, pressed: Boolean) {}
 

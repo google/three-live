@@ -55,6 +55,14 @@ export interface ThreeLivePlugin {
   onClearScene?(viewer: any): void;
   onMeshSelect?(viewer: any, hit: any): void;
   /**
+   * A finger tap hit no mesh. `touchEye` and `dir` are its world-space ray, so
+   * plugins can still accept a small target it just missed.
+   */
+  onTapMiss?(
+    viewer: any,
+    tap: {touchEye: [number, number, number]; dir: [number, number, number]},
+  ): void;
+  /**
    * The desktop pointer (mouse / pen) now hovers glTF node `nodeIndex` (`-1`
    * for empty space or after leaving the canvas). Dispatched by `ThreeJsView`
    * from throttled `pointermove` raycasts, once per change of hovered node.
