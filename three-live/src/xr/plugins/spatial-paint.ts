@@ -247,6 +247,8 @@ interface Stroke {
   readonly builder: TubeStrokeBuilder;
   // tslint:disable-next-line:no-any GPU mesh struct.
   mesh: any;
+  /** Viewer whose mesh list holds `mesh`, so it can be removed without one. */
+  viewer?: PluginViewer;
 }
 
 /** Manages strokes for one element: begin / extend / end, undo, and clear. */
@@ -260,7 +262,8 @@ export class XRSpatialPaintController {
   begin(viewer: PluginViewer, point: readonly number[], hand = 'screen'): void {
     this.end(viewer);
     if (this.strokes.length >= MAX_STROKES) {
-      removeDynamicMesh(viewer, this.strokes.shift()?.mesh);
+      const evicted = this.strokes.shift();
+      removeDynamicMesh(evicted?.viewer ?? viewer, evicted?.mesh);
     }
     const stroke: Stroke = {builder: new TubeStrokeBuilder({radius: this.radius}), mesh: null};
     stroke.builder.addPoint(point);
@@ -283,6 +286,7 @@ export class XRSpatialPaintController {
   }
 
   private rebuild(viewer: PluginViewer, stroke: Stroke): boolean {
+    stroke.viewer = viewer;
     const geometry = stroke.builder.build();
     if (!geometry) return false;
     if (stroke.mesh) {
@@ -326,14 +330,17 @@ export class XRSpatialPaintController {
     this.active = null;
     const index = this.strokes.indexOf(a.stroke);
     if (index >= 0) this.strokes.splice(index, 1);
-    removeDynamicMesh(viewer, a.stroke.mesh);
+    // The viewer is gone by the time some cancels arrive (the element's
+    // view was torn down first); without the stroke's own viewer the mesh
+    // stayed in its list as an orphan no undo/clear could ever remove.
+    removeDynamicMesh(viewer ?? a.stroke.viewer, a.stroke.mesh);
   }
 
   /** Removes the most recent stroke. */
   undo(viewer: PluginViewer | undefined): void {
     const s = this.strokes.pop();
     if (s && this.active?.stroke === s) this.active = null;
-    removeDynamicMesh(viewer, s?.mesh);
+    removeDynamicMesh(viewer ?? s?.viewer, s?.mesh);
   }
 
   /** Removes every stroke. */
@@ -348,6 +355,7 @@ export class XRSpatialPaintController {
   sync(viewer: PluginViewer): void {
     for (const s of this.strokes) {
       if (!s.mesh) continue;
+      s.viewer = viewer;
       reattachDynamicMesh(viewer, s.mesh);
       applyWorldMatrix(viewer, s.mesh);
     }

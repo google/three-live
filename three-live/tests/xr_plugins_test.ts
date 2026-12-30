@@ -1093,6 +1093,24 @@ function testSpatialPaint(): void {
     'cancel discards in-progress stroke',
   );
   assert(ctrl.end(viewer, 'right') === null, 'end after cancel is a no-op');
+  // Canceling after the viewer has gone away still removes the mesh:
+  // otherwise it is orphaned in the viewer's list, beyond undo/clear.
+  ctrl.begin(viewer, [0, 0, 0], 'right');
+  ctrl.extend(viewer, [0.1, 0, 0], 'right', 1);
+  ctrl.extend(viewer, [0.2, 0, 0], 'right', 1);
+  assert(viewer.meshes.length === 1, 'in-progress stroke mesh exists before orphan check');
+  ctrl.cancel(undefined, 'right');
+  assert(
+    viewer.meshes.length === 0 && ctrl.strokes.length === 0,
+    'cancel without a viewer removes the stroke mesh',
+  );
+  // Same for undo/clear without a viewer.
+  ctrl.begin(viewer, [0, 0, 0], 'right');
+  ctrl.extend(viewer, [0.1, 0, 0], 'right', 1);
+  ctrl.extend(viewer, [0.2, 0, 0], 'right', 1);
+  ctrl.end(viewer, 'right');
+  ctrl.clear(undefined);
+  assert(viewer.meshes.length === 0, 'clear without a viewer removes stroke meshes');
 }
 
 function testParticles(): void {

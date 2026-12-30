@@ -2056,6 +2056,61 @@ async function runXRLiveTests() {
         dispatched[0].detail.reason === 'release',
       'Regression #536 (B5): releasing gamepad trigger on hybrid source emits xr-select-end (release)',
     );
+
+    // Case B6: sibling paths of B4. A pinch-owned select must cancel (not
+    // emit a spurious 'release') when hands are disabled mid-pinch, when
+    // `source.hand` disappears mid-pinch, and when a gamepad-started select
+    // is taken over by a pinch whose joints then drop out.
+    const pinchFrame = mkHandFrame({x: 0, y: 0, z: 0}, {x: 0.005, y: 0, z: 0});
+    const expectCancel = (name: string) =>
+      assert(
+        !cancelCtrl.traitSystem.isGrabbing(box1) &&
+          dispatched.length === 1 &&
+          dispatched[0].type === 'xr-select-cancel' &&
+          dispatched[0].detail.reason === 'tracking-lost' &&
+          dispatched[0].detail.canceled === true,
+        name,
+      );
+
+    // B6a: pinch, then allowHands toggles off.
+    mat4FromRotationTranslationScale(box1.transform, [0, 0, 0, 1], [0, 0, -1], [1, 1, 1]);
+    cancelCtrl.inputManager.processXRFrame(cancelViewer, handSess, pinchFrame, {}, true);
+    dispatched.length = 0;
+    cancelCtrl.inputManager.processXRFrame(cancelViewer, handSess, pinchFrame, {}, false);
+    expectCancel(
+      'Regression #545 (B6a): disabling hands mid-pinch emits one xr-select-cancel (tracking-lost)',
+    );
+
+    // B6b: pinch, then source.hand disappears (targetRaySpace stays alive).
+    mat4FromRotationTranslationScale(box1.transform, [0, 0, 0, 1], [0, 0, -1], [1, 1, 1]);
+    cancelCtrl.inputManager.processXRFrame(cancelViewer, handSess, pinchFrame, {}, true);
+    dispatched.length = 0;
+    const noHandSess: any = {
+      visibilityState: 'visible',
+      inputSources: [
+        {
+          handedness: 'right',
+          targetRaySpace: raySpace,
+          gamepad: {buttons: [{pressed: false}]},
+        },
+      ],
+    };
+    cancelCtrl.inputManager.processXRFrame(cancelViewer, noHandSess, pinchFrame, {}, true);
+    expectCancel(
+      'Regression #545 (B6b): losing source.hand mid-pinch emits one xr-select-cancel (tracking-lost)',
+    );
+
+    // B6c: gamepad start (null joints), pinch takes over, joints drop out.
+    mat4FromRotationTranslationScale(box1.transform, [0, 0, 0, 1], [0, 0, -1], [1, 1, 1]);
+    hybridSess.inputSources[0].gamepad.buttons[0].pressed = true;
+    cancelCtrl.inputManager.processXRFrame(cancelViewer, hybridSess, nullJointFrame, {}, true);
+    hybridSess.inputSources[0].gamepad.buttons[0].pressed = false;
+    cancelCtrl.inputManager.processXRFrame(cancelViewer, hybridSess, pinchFrame, {}, true);
+    dispatched.length = 0;
+    cancelCtrl.inputManager.processXRFrame(cancelViewer, hybridSess, nullJointFrame, {}, true);
+    expectCancel(
+      'Regression #545 (B6c): pinch takeover then null joints emits one xr-select-cancel (tracking-lost)',
+    );
   }
 
   console.log(`\n🏆 xr-live Test Results: ${passed} Passed, ${failed} Failed.`);

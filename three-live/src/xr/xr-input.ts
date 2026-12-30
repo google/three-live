@@ -481,7 +481,6 @@ export class XRInputManager {
 
       // Check 25-joint XRHand pinch state (distance between index-finger-tip and thumb-tip)
       let handPinchState: boolean | null = null;
-      let handJointsUntracked = false;
       if (
         allowHands &&
         source.hand &&
@@ -514,11 +513,7 @@ export class XRInputManager {
               : ([0, 0, 0, 1] as [number, number, number, number]);
             poseMat = mat4Create();
             mat4FromRotationTranslationScale(poseMat, quat, midPos, [1, 1, 1]);
-          } else {
-            handJointsUntracked = true;
           }
-        } else {
-          handJointsUntracked = true;
         }
       }
 
@@ -535,14 +530,20 @@ export class XRInputManager {
         continue;
       }
 
+      const gamepadPressed = Boolean(source.gamepad?.buttons?.[0]?.pressed);
       if (
-        handJointsUntracked &&
+        handPinchState === null &&
         this.isPinching[handedness] &&
-        this.isHandPinchSelect[handedness]
+        this.isHandPinchSelect[handedness] &&
+        !gamepadPressed
       ) {
-        // `targetRaySpace` still returned a pose, but index/thumb tip joint poses
-        // dropped out mid-pinch: cancel with `'tracking-lost'` instead of falling
-        // back to `gamepadPressed` (`false`) and emitting a spurious `'release'`.
+        // A pinch-owned select lost its hand input mid-pinch: tip joint poses
+        // dropped out, `source.hand` disappeared, or hands were disabled
+        // (`allowHands` false). The pinch state is unknowable, so cancel with
+        // `'tracking-lost'` instead of falling back to `gamepadPressed`
+        // (`false`) and emitting a spurious `'release'` that commits the
+        // grab/paint stroke. If the gamepad is held, ownership transfers to
+        // it below instead of cancelling.
         this.cancelHandSelect(viewer, handedness, 'tracking-lost');
         continue;
       }
@@ -568,7 +569,6 @@ export class XRInputManager {
       this.handPoses[handedness] = currentPose;
 
       // Determine select active state from either XRHand pinch or Gamepad button 0
-      const gamepadPressed = Boolean(source.gamepad?.buttons?.[0]?.pressed);
       const squeezePressed = Boolean(source.gamepad?.buttons?.[1]?.pressed);
       const isNowSelecting =
         handPinchState !== null ? handPinchState : gamepadPressed;
@@ -602,6 +602,15 @@ export class XRInputManager {
         }
         this.dispatchXREvent('xr-select-start', eventDetail);
       } else if (isNowSelecting && wasSelecting) {
+        // Ownership can move mid-select: a gamepad-started select that the
+        // pinch takes over must cancel if the joints then drop out, and a
+        // pinch-started select held by the gamepad must end as a normal
+        // gamepad release.
+        if (handPinchState === true) {
+          this.isHandPinchSelect[handedness] = true;
+        } else if (handPinchState === null && gamepadPressed) {
+          this.isHandPinchSelect[handedness] = false;
+        }
         this.dispatchXREvent('xr-select-move', eventDetail);
       } else if (!isNowSelecting && wasSelecting) {
         this.isPinching[handedness] = false;
