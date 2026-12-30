@@ -576,11 +576,34 @@ async function runXRLiveTests() {
     assert(
       bodyNearTouch(
         {eye: [0, 0, 10], point: [0.1, 0, 1]},
-        [{center: [0, 0, -2], radius: 0.1}],
+        [{centers: [[0, 0, -2]], radius: 0.1}],
         [{min: [-1, -1, 0], max: [1, 1, 1]}],
       ) === -1,
       'A ball hidden behind something is not touched',
     );
+    {
+      // A finger lands on a fast ball up close, and lifts 80 ms later, when the ball has gone.
+      const fast = [floorMesh, makeBall('F1', [0, 0.4, 0]), makeBall('F2', [-1, 0.4, 0])];
+      const p6 = new XRHeightfieldPhysics();
+      p6.stepScene(fast, 1e-6);
+      p6.setVelocity(fast[1], 3, 0, 0);
+      p6.setVelocity(fast[2], 0, 0, 0);
+      const landed = extractPosition(fast[1].transform);
+      for (let i = 0; i < 5; i++) p6.stepScene(fast, 1 / 60);
+      p6.setVelocity(fast[1], 0, 0, 0);
+      p6.setVelocity(fast[2], 0, 0, 0);
+      const touch = {eye: [0, 0.4, 2] as [number, number, number], point: landed};
+      p6.impulseOnSelect(fast, floorMesh, touch);
+      const up = fast.slice(1).map((m) => p6.getOrCreateBody(m).velocity[1] > 1).join();
+      assert(up === 'true,false', 'A finger tap counts for a ball that was under it when it landed');
+      run(p6, fast, 0.5);
+      for (const m of fast.slice(1)) p6.setVelocity(m, 0, 0, 0);
+      p6.impulseOnSelect(fast, floorMesh, {eye: [0, 0.4, 2], point: [0, 3, 0]});
+      assert(
+        fast.slice(1).every((m) => p6.getOrCreateBody(m).velocity[1] > 1),
+        'Where a ball was half a second ago does not count',
+      );
+    }
     p3.setVelocity(a, 0, 0, 0);
     p3.setVelocity(b, 0, 0, 0);
     p3.impulseOnSelect(pair, tableMesh);

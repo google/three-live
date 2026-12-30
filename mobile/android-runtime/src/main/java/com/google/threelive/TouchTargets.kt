@@ -24,33 +24,44 @@ internal object TouchTargets {
   const val SLOP_RAD = 0.033
 
   /**
-   * Index of the body nearest a tap that hit [point] from [eye], or `-1` when none is within
-   * [SLOP_RAD]. Bodies hidden behind a blocker (min xyz, max xyz) do not count.
+   * How far back a tap looks. It is handled when the finger lifts, but was aimed at what the screen
+   * showed when the finger landed. Up close in AR, a moving body is long gone by then.
+   */
+  const val LOOK_BACK_SEC = 0.25
+
+  /** Where the eye and each body's center (x, y, z in a row) were at one moment. */
+  class Frame(val timeSec: Double, val eye: DoubleArray, val centers: DoubleArray)
+
+  /**
+   * Index of the body that came nearest a tap on [point] in any of [frames], or `-1` when none came
+   * within [SLOP_RAD]. Bodies hidden behind a blocker (min xyz, max xyz) do not count.
    */
   fun bodyNear(
-    eye: DoubleArray,
+    frames: Iterable<Frame>,
     point: DoubleArray,
-    count: Int,
-    center: (Int) -> DoubleArray,
-    radius: (Int) -> Double,
+    radii: DoubleArray,
     blockers: Array<DoubleArray>,
+    accept: (Int) -> Boolean = { true },
   ): Int {
-    val ray = DoubleArray(3) { point[it] - eye[it] }
-    val len = length(ray)
-    if (!(len > 1e-6)) return -1
     var best = -1
     var bestMiss = SLOP_RAD
-    for (i in 0 until count) {
-      val c = center(i)
-      val toBody = DoubleArray(3) { c[it] - eye[it] }
-      val dist = length(toBody)
-      val r = radius(i)
-      if (!(dist > r)) continue
-      val cos = (toBody[0] * ray[0] + toBody[1] * ray[1] + toBody[2] * ray[2]) / (dist * len)
-      val miss = Math.acos(cos.coerceIn(-1.0, 1.0)) - Math.asin(r / dist)
-      if (miss > bestMiss || blockers.any { segmentHitsBox(eye, c, it) }) continue
-      bestMiss = miss
-      best = i
+    for (f in frames) {
+      val eye = f.eye
+      val ray = DoubleArray(3) { point[it] - eye[it] }
+      val len = length(ray)
+      if (!(len > 1e-6)) continue
+      for (i in radii.indices) {
+        if (!accept(i)) continue
+        val c = DoubleArray(3) { f.centers[i * 3 + it] }
+        val toBody = DoubleArray(3) { c[it] - eye[it] }
+        val dist = length(toBody)
+        if (!(dist > radii[i])) continue
+        val cos = (toBody[0] * ray[0] + toBody[1] * ray[1] + toBody[2] * ray[2]) / (dist * len)
+        val miss = Math.acos(cos.coerceIn(-1.0, 1.0)) - Math.asin(radii[i] / dist)
+        if (miss > bestMiss || blockers.any { segmentHitsBox(eye, c, it) }) continue
+        bestMiss = miss
+        best = i
+      }
     }
     return best
   }

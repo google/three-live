@@ -1030,7 +1030,8 @@ public final class XRLiveRuntimeSession {
   private var lodForcedLevels: [Int: Int] = [:]
   private var physicsStates: [Int: PhysicsBodyState] = [:]
   private var staticColliders: [StaticAabb] = []
-  private var lastHeadPosition: SIMD3<Float>?
+  private var touchFrames: [XRTouchTargets.Frame] = []
+  private var touchClock: Double = 0
   private var collidersInitialized = false
   private var physicsDefaultFloorY: Float = -0.85
   private var physicsFountainTimer: Float = 0.0
@@ -4513,7 +4514,6 @@ public final class XRLiveRuntimeSession {
   /// steps lazy follow (`headPose` / `handPoses` in world space) and orbit traits.
   public func step(dt: Double, headPose: XRPose? = nil, handPoses: [XRHand: XRPose] = [:]) {
     if isLifecyclePaused { return }
-    lastHeadPosition = headPose?.position
     if dt.isFinite && dt > 0 && dt <= 0.25 {
       let ms = dt * 1000.0
       perfFrameTimeEmaMs = perfFrameTimeEmaMs == 0.0 ? ms : (perfFrameTimeEmaMs * 0.8 + ms * 0.2)
@@ -5846,6 +5846,7 @@ public final class XRLiveRuntimeSession {
       }
     }
     stepPhysics(dt: stepDt)
+    recordTouchFrame(headPose: headPose, dt: stepDt)
   }
 
   private func readNodeWorldPosition(_ i: Int) -> SIMD3<Float> {
@@ -6215,21 +6216,32 @@ public final class XRLiveRuntimeSession {
     }
   }
 
+  /// Remembers where the eye and the bodies are now, for `bodyNearTouch`.
+  private func recordTouchFrame(headPose: XRPose?, dt: Float) {
+    touchClock += Double(dt)
+    touchFrames.removeAll { touchClock - $0.time > XRTouchTargets.lookBackSeconds }
+    guard let head = headPose?.position, !physicsStates.isEmpty,
+      abs(rootTransform.determinant) > 1e-12
+    else { return }
+    // Physics runs in scene space, before the root transform.
+    let eye = XRSpatialMath.transformPoint(rootTransform.inverse, head)
+    let bodies = physicsStates.map {
+      XRTouchTargets.Body(node: $0.key, center: $0.value.position, radius: $0.value.radius)
+    }
+    touchFrames.append(XRTouchTargets.Frame(time: touchClock, eye: eye, bodies: bodies))
+  }
+
   /// The body a tap at world point `hitPoint` was probably aimed at, if any.
   private func bodyNearTouch(_ hitPoint: SIMD3<Float>?) -> Int? {
-    guard let point = hitPoint, let head = lastHeadPosition else { return nil }
-    guard abs(rootTransform.determinant) > 1e-12 else { return nil }
-    // Physics runs in scene space, before the root transform.
-    let inv = rootTransform.inverse
-    let candidates = physicsStates.keys.sorted().filter {
-      !grabbed.contains($0) && nodes[$0].visible
+    guard let hitPoint, abs(rootTransform.determinant) > 1e-12 else { return nil }
+    let frames = touchFrames.map { frame in
+      XRTouchTargets.Frame(
+        time: frame.time, eye: frame.eye,
+        bodies: frame.bodies.filter { !grabbed.contains($0.node) && nodes[$0.node].visible })
     }
-    let near = XRTouchTargets.bodyNear(
-      eye: XRSpatialMath.transformPoint(inv, head),
-      point: XRSpatialMath.transformPoint(inv, point),
-      bodies: candidates.compactMap { physicsStates[$0].map { ($0.position, $0.radius) } },
+    return XRTouchTargets.bodyNear(
+      frames: frames, point: XRSpatialMath.transformPoint(rootTransform.inverse, hitPoint),
       blockers: staticColliders.map { ($0.min, $0.max) })
-    return near.map { candidates[$0] }
   }
 
   private func fountainLaunchDynamicBodies(_ dynamicIndices: [Int]) {

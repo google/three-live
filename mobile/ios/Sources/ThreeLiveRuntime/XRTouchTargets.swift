@@ -23,28 +23,49 @@ enum XRTouchTargets {
   /// about 24 pt on a phone, half of a 48 pt touch target.
   static let slopRadians: Float = 0.033
 
-  /// Index of the body nearest a tap that hit `point` from `eye`, or `nil` when none is within
-  /// `slopRadians`. Bodies hidden behind a blocker do not count.
+  /// How far back a tap looks. It is handled when the finger lifts, but was aimed at what the
+  /// screen showed when the finger landed. Up close in AR, a moving body is long gone by then.
+  static let lookBackSeconds: Double = 0.25
+
+  struct Body {
+    let node: Int
+    let center: SIMD3<Float>
+    let radius: Float
+  }
+
+  /// Where the eye and the bodies were at one moment.
+  struct Frame {
+    let time: Double
+    let eye: SIMD3<Float>
+    let bodies: [Body]
+  }
+
+  /// Node of the body that came nearest a tap on `point` in any of `frames`, or `nil` when none
+  /// came within `slopRadians`. Bodies hidden behind a blocker do not count.
   static func bodyNear(
-    eye: SIMD3<Float>, point: SIMD3<Float>,
-    bodies: [(center: SIMD3<Float>, radius: Float)],
+    frames: [Frame], point: SIMD3<Float>,
     blockers: [(min: SIMD3<Float>, max: SIMD3<Float>)]
   ) -> Int? {
-    let ray = point - eye
-    let len = simd_length(ray)
-    guard len > 1e-6 else { return nil }
     var best: Int?
     var bestMiss = slopRadians
-    for (i, body) in bodies.enumerated() {
-      let toBody = body.center - eye
-      let dist = simd_length(toBody)
-      guard dist > body.radius else { continue }
-      let cosine = max(-1, min(1, simd_dot(toBody, ray) / (dist * len)))
-      let miss = acosf(cosine) - asinf(body.radius / dist)
-      if miss > bestMiss { continue }
-      if blockers.contains(where: { segmentHitsBox(eye, body.center, $0.min, $0.max) }) { continue }
-      bestMiss = miss
-      best = i
+    for frame in frames {
+      let eye = frame.eye
+      let ray = point - eye
+      let len = simd_length(ray)
+      guard len > 1e-6 else { continue }
+      for body in frame.bodies {
+        let toBody = body.center - eye
+        let dist = simd_length(toBody)
+        guard dist > body.radius else { continue }
+        let cosine = max(-1, min(1, simd_dot(toBody, ray) / (dist * len)))
+        let miss = acosf(cosine) - asinf(body.radius / dist)
+        if miss > bestMiss { continue }
+        if blockers.contains(where: { segmentHitsBox(eye, body.center, $0.min, $0.max) }) {
+          continue
+        }
+        bestMiss = miss
+        best = body.node
+      }
     }
     return best
   }

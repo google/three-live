@@ -2085,15 +2085,54 @@ class XRLiveRuntimeSessionTest {
     }
   }
 
+  /** Up close in AR, a ball that was under the finger when it landed has moved on by the lift. */
+  @Test
+  fun aTapCountsForABallThatWasThereWhenTheFingerLanded() {
+    val json =
+      """{
+        "nodes": [
+          {"name": "Floor", "mesh": 0, "translation": [0, -0.85, 0]},
+          {"name": "Ball_1", "mesh": 1, "translation": [0, 0.4, 0], "extras": {"xr": {"physics": "dynamic"}}},
+          {"name": "Ball_2", "mesh": 1, "translation": [-1.2, 0.4, 0], "extras": {"xr": {"physics": "dynamic"}}}
+        ],
+        "meshes": [
+          {"primitives": [{"attributes": {"POSITION": 0}}]},
+          {"primitives": [{"attributes": {"POSITION": 1}}]}
+        ],
+        "accessors": [
+          {"min": [-1.7, -0.04, -1.7], "max": [1.7, 0.04, 1.7]},
+          {"min": [-0.1, -0.1, -0.1], "max": [0.1, 0.1, 0.1]}
+        ]
+      }"""
+    val head = XRPose(floatArrayOf(0f, 1.4f, 1.5f))
+    /** Ball_1 is tossed, then tapped where it was, [lift] frames after the finger landed. */
+    fun launched(lift: Int): Pair<Boolean, Boolean> {
+      fun play(tap: Boolean): List<Float> {
+        val s = XRLiveRuntimeSession(json)
+        repeat(90) { s.step(1.0 / 60.0, head) }
+        s.dispatchSelect(1)
+        repeat(3) { s.step(1.0 / 60.0, head) }
+        val landed = s.nodeWorldPosition(1)!!
+        repeat(lift) { s.step(1.0 / 60.0, head) }
+        if (tap) s.dispatchSelect(0, landed)
+        s.step(1.0 / 60.0, head)
+        return listOf(1, 2).map { s.nodeTransform(it)!!.translation[1] }
+      }
+      val still = play(false)
+      val tapped = play(true)
+      return (tapped[0] > still[0] + 0.01f) to (tapped[1] > still[1] + 0.01f)
+    }
+    assertEquals("lifted after 80 ms", true to false, launched(5))
+    assertEquals("half a second is too long ago", true to true, launched(30))
+  }
+
   @Test
   fun aBallHiddenBehindSomethingIsNotTouched() {
     fun near(blockers: Array<DoubleArray>) =
       TouchTargets.bodyNear(
-        doubleArrayOf(0.0, 0.0, 10.0),
+        listOf(TouchTargets.Frame(0.0, doubleArrayOf(0.0, 0.0, 10.0), doubleArrayOf(0.0, 0.0, -2.0))),
         doubleArrayOf(0.1, 0.0, 1.0),
-        1,
-        { doubleArrayOf(0.0, 0.0, -2.0) },
-        { 0.1 },
+        doubleArrayOf(0.1),
         blockers,
       )
     assertEquals(0, near(emptyArray()))

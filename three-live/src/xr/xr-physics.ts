@@ -105,12 +105,20 @@ function segmentHitsBox(a: Vec3, b: Vec3, box: {min: Vec3; max: Vec3}): boolean 
 }
 
 /**
- * Index of the body nearest a finger tap, or `-1` when none is within
- * `TOUCH_SLOP_RAD`. Bodies hidden behind a blocker do not count.
+ * How far back a finger tap looks, in seconds. It is handled when the finger lifts,
+ * but was aimed at what the screen showed when the finger landed. Up close in AR, a
+ * moving body is long gone by then.
+ */
+const TOUCH_LOOK_BACK_S = 0.25;
+
+/**
+ * Index of the body that came nearest a finger tap at any of its recent `centers`,
+ * or `-1` when none came within `TOUCH_SLOP_RAD`. Bodies hidden behind a blocker do
+ * not count.
  */
 export function bodyNearTouch(
   touch: TouchRay,
-  bodies: ReadonlyArray<{center: Vec3; radius: number}>,
+  bodies: ReadonlyArray<{centers: readonly Vec3[]; radius: number}>,
   blockers: ReadonlyArray<{min: Vec3; max: Vec3}>,
 ): number {
   const {eye, point} = touch;
@@ -119,15 +127,17 @@ export function bodyNearTouch(
   if (!(len > 1e-6)) return -1;
   let best = -1;
   let bestMiss = TOUCH_SLOP_RAD;
-  bodies.forEach(({center, radius}, i) => {
-    const c = [center[0] - eye[0], center[1] - eye[1], center[2] - eye[2]];
-    const dist = Math.hypot(c[0], c[1], c[2]);
-    if (!(dist > radius)) return;
-    const cos = (c[0] * ray[0] + c[1] * ray[1] + c[2] * ray[2]) / (dist * len);
-    const miss = Math.acos(Math.max(-1, Math.min(1, cos))) - Math.asin(radius / dist);
-    if (miss > bestMiss || blockers.some((b) => segmentHitsBox(eye, center, b))) return;
-    bestMiss = miss;
-    best = i;
+  bodies.forEach(({centers, radius}, i) => {
+    for (const center of centers) {
+      const c = [center[0] - eye[0], center[1] - eye[1], center[2] - eye[2]];
+      const dist = Math.hypot(c[0], c[1], c[2]);
+      if (!(dist > radius)) continue;
+      const cos = (c[0] * ray[0] + c[1] * ray[1] + c[2] * ray[2]) / (dist * len);
+      const miss = Math.acos(Math.max(-1, Math.min(1, cos))) - Math.asin(radius / dist);
+      if (miss > bestMiss || blockers.some((b) => segmentHitsBox(eye, center, b))) continue;
+      bestMiss = miss;
+      best = i;
+    }
   });
   return best;
 }
@@ -161,6 +171,8 @@ export class XRHeightfieldPhysics {
   private fountainTimer = 0;
   private fountainIndex = 0;
   private settledTime = 0;
+  /** Where each body was over the last `TOUCH_LOOK_BACK_S`, for finger taps. */
+  private recent: Array<{time: number; centers: Map<object, Vec3>}> = [];
   public gravity: [number, number, number] = [0, -9.81, 0];
   public tableCenter: [number, number] = [0, 0];
   public tableRadius = 0.62;
@@ -273,6 +285,7 @@ export class XRHeightfieldPhysics {
       walls: {minX: -wx, maxX: wx, minZ: -wz, maxZ: wz, ceilingY: Infinity},
     };
     this.elapsed = this.fountainTimer = this.settledTime = 0;
+    this.recent = [];
     this.fountainIndex = 0;
     if (dyn.length > 1) {
       dyn.forEach((mesh, i) => {
@@ -305,7 +318,12 @@ export class XRHeightfieldPhysics {
     const clampedDt = Math.max(0.001, Math.min(0.05, dt));
     this.elapsed += clampedDt;
     const dyn = free.filter((m) => m && m.visible !== false && isDynamicMesh(m));
+    this.recent = this.recent.filter((f) => this.elapsed - f.time <= TOUCH_LOOK_BACK_S);
     if (dyn.length === 0) return;
+    this.recent.push({
+      time: this.elapsed,
+      centers: new Map(dyn.map((m) => [m, extractPosition(m.transform)])),
+    });
     if (dyn.length > 1) {
       this.fountainTimer += clampedDt;
       if (this.elapsed >= FOUNTAIN_START_S && this.fountainTimer >= FOUNTAIN_PERIOD_S) {
@@ -362,7 +380,13 @@ export class XRHeightfieldPhysics {
     let idx = dyn.indexOf(hitMesh);
     if (idx < 0 && touch) {
       const bodies = dyn.map((m) => ({
-        center: extractPosition(m.transform),
+        centers: [
+          extractPosition(m.transform),
+          ...this.recent.flatMap((f) => {
+            const c = f.centers.get(m);
+            return c ? [c] : [];
+          }),
+        ],
         radius: this.getOrCreateBody(m).radius,
       }));
       idx = bodyNearTouch(touch, bodies, this.sceneEnv?.colliders ?? []);

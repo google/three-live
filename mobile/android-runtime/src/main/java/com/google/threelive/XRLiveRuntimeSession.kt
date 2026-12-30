@@ -782,7 +782,8 @@ class XRLiveRuntimeSession(gltfJson: String) {
   private val staticColliders: Array<DoubleArray>
   private val physicsFloorY: Double
   private var physicsSettledTime = 0.0
-  private var lastHeadPosition: FloatArray? = null
+  private val touchFrames = ArrayDeque<TouchTargets.Frame>()
+  private var touchClock = 0.0
   private var physicsFountainTimer = 0.0
   private var physicsFountainIndex = 0
   private val followStates: Array<FollowState?>
@@ -1630,7 +1631,6 @@ class XRLiveRuntimeSession(gltfJson: String) {
   @JvmOverloads
   fun step(dtSeconds: Double, headPose: XRPose, handPoses: Map<String, XRPose> = emptyMap()) {
     if (isLifecyclePaused) return
-    lastHeadPosition = headPose.position
     if (dtSeconds.isFinite() && dtSeconds > 0.0 && dtSeconds <= 0.25) {
       val ms = dtSeconds * 1000.0
       perfFrameTimeEmaMs = if (perfFrameTimeEmaMs == 0.0) ms else perfFrameTimeEmaMs * 0.8 + ms * 0.2
@@ -1698,6 +1698,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
       }
       if (dynamicBodies.isNotEmpty()) {
         stepPhysics(dt)
+        recordTouchFrame(headPose, dt)
       }
       if (hasAnimatedTsl && dt > 0.0) {
         tslElapsedSec =
@@ -4904,32 +4905,49 @@ class XRLiveRuntimeSession(gltfJson: String) {
     hitBody.velocity[2] = -translation[i * 3 + 2] * 0.9 + Math.sin(angle) * 0.65
   }
 
-  /** The body a tap at world point [hitPoint] was probably aimed at, or `null`. */
-  private fun bodyNearTouch(hitPoint: FloatArray?): PhysicsBody? {
-    val head = lastHeadPosition ?: return null
-    if (hitPoint == null || hitPoint.size < 3 || head.size < 3) return null
-    // Physics runs in scene space, before the root transform.
+  /** Remembers where the eye and the bodies are now, for [bodyNearTouch]. */
+  private fun recordTouchFrame(headPose: XRPose, dt: Double) {
+    touchClock += dt
+    while (touchFrames.isNotEmpty() &&
+      touchClock - touchFrames.first().timeSec > TouchTargets.LOOK_BACK_SEC
+    ) {
+      touchFrames.removeFirst()
+    }
+    if (headPose.position.size < 3) return
+    val eye = worldToScene(headPose.position) ?: return
+    val centers =
+      DoubleArray(dynamicBodies.size * 3) { translation[dynamicBodies[it / 3].nodeIndex * 3 + it % 3] }
+    touchFrames.addLast(TouchTargets.Frame(touchClock, eye, centers))
+  }
+
+  /** Physics runs in scene space, before the root transform. */
+  private fun worldToScene(p: FloatArray): DoubleArray? {
     val inv = DoubleArray(16)
     if (!XRSpatialMath.mat4Invert(root, inv)) return null
-    fun local(p: FloatArray) =
-      XRSpatialMath.transformPoint(
-        inv,
-        p[0].toDouble(),
-        p[1].toDouble(),
-        p[2].toDouble(),
-        DoubleArray(3),
-      )
-    val bodies = dynamicBodies.filter { !grabbed[it.nodeIndex] && isEffectivelyVisible(it.nodeIndex) }
+    return XRSpatialMath.transformPoint(
+      inv,
+      p[0].toDouble(),
+      p[1].toDouble(),
+      p[2].toDouble(),
+      DoubleArray(3),
+    )
+  }
+
+  /** The body a tap at world point [hitPoint] was probably aimed at, or `null`. */
+  private fun bodyNearTouch(hitPoint: FloatArray?): PhysicsBody? {
+    if (hitPoint == null || hitPoint.size < 3) return null
+    val point = worldToScene(hitPoint) ?: return null
     val i =
       TouchTargets.bodyNear(
-        local(head),
-        local(hitPoint),
-        bodies.size,
-        { b -> DoubleArray(3) { translation[bodies[b].nodeIndex * 3 + it] } },
-        { bodies[it].radius },
+        touchFrames,
+        point,
+        DoubleArray(dynamicBodies.size) { dynamicBodies[it].radius },
         staticColliders,
-      )
-    return bodies.getOrNull(i)
+      ) {
+        val node = dynamicBodies[it].nodeIndex
+        !grabbed[node] && isEffectivelyVisible(node)
+      }
+    return dynamicBodies.getOrNull(i)
   }
 
   /** Composes the local+ancestor matrix of node [i] without [rootTransform] into [out]. */
