@@ -14,7 +14,7 @@
 
 export function EmptyGallery({
   backendDotColor, backendStatusLabel, bridgeConnected, demoScenes, openBackendModal,
-  reopenBridgeTitle,
+  reopenBridgeTitle, onLoadDemo, onReopenBridgeProject,
 }) {
   return (
     <VStack
@@ -36,7 +36,7 @@ export function EmptyGallery({
             <Button
               id="studio_reopen_bridge_btn"
               className="studio-btn studio-chip-pill-active"
-              onClick={() => Aether.host('studio.reopenBridgeProject')}>
+              onClick={() => onReopenBridgeProject()}>
               {'Reopen ' + reopenBridgeTitle}
             </Button>
           )}
@@ -94,7 +94,7 @@ export function EmptyGallery({
               key={d.id}
               className="studio-demo-tile studio-tile-card"
               aria-label={'Open ' + d.name + ' demo'}
-              onClick={() => Aether.host('studio.loadDemo', {id: d.id})}>
+              onClick={() => onLoadDemo(d.id)}>
               <Box
                 className="studio-tile-thumb-wrap">
                 {d.thumbUrl && (

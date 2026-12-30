@@ -25,7 +25,6 @@ import {
   rt,
   write,
 } from './state.ts';
-import {pushLocalNavEntry, refreshCurrentLocalNavSnapshot} from './url.ts';
 import {
   base64ToBlob,
   blobToMaxEdgeBase64,
@@ -438,7 +437,7 @@ export async function captureViewportBase64Png(tl, maxEdge) {
 }
 
 export async function prepareViewportForDirectMedia(tl, label, scriptNameOverride) {
-  refreshCurrentLocalNavSnapshot();
+  rt.refreshLocalNav();
   cancelSafetyReveal();
   ctx.localOverrideSession = true;
   ctx.lastViewerConfig = null;
@@ -534,5 +533,5 @@ export function finalizeDirectMediaScene(code, label, summary) {
     write('isLoadingModel', false);
     write('promptText', '');
   });
-  pushLocalNavEntry();
+  rt.captureAndEmitLocalNav();
 }

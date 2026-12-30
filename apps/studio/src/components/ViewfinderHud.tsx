@@ -143,6 +143,7 @@ export function ViewfinderFrameControls({
   cutawayMode, frameAutoBusy, frameAutoError, frameAutoStatus, frameEyeHeight, frameIsLevel,
   frameLensMm, frameOpen, hasModel, hiddenMeshList, isWalking, photoMode, photoOpen,
   popoverBottom, selections, setFrameOpen, onToggleCutaway, onRestoreHiddenMeshes,
+  onHideSelectedMeshes,
 }) {
   const frameHasSelection = selections.length > 0;
   const frameTargetLabel = selections.length > 0 ? selections[selections.length - 1].mesh : '';
@@ -306,7 +307,7 @@ export function ViewfinderFrameControls({
               <Button
                 id="studio_frame_hide_sel_btn"
                 className="studio-btn studio-chip-btn"
-                onClick={() => Aether.host('studio.hideSelectedMeshes')}>
+                onClick={() => onHideSelectedMeshes()}>
                 Hide selected
               </Button>
             )}

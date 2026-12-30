@@ -19,7 +19,13 @@ import path from 'node:path';
 import test from 'node:test';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {readStudioFile, readStudioJsx} from './_test_studio_source.mjs';
-import {readHostSource, stageWebHostModule} from './_test_host_loader.mjs';
+import {
+  attachStudioController,
+  createMockAetherRouter,
+  readHostSource,
+  readSharedLibSource,
+  stageWebHostModule,
+} from './_test_host_loader.mjs';
 import {createBridgeServer, extractGlbSceneSummary} from './server.mjs';
 import {createStudioMcpHandler, MCP_TOOLS} from './mcp.mjs';
 import {computeRestoreHiddenMeshes, computeToggleCutaway} from '../src/lib/view_options.mjs';
@@ -335,10 +341,18 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
     setItem: (k, v) => storage.set(k, String(v)),
     removeItem: (k) => storage.delete(k),
   };
+  let ctrl = null;
   try {
     const mod = await import(pathToFileURL(modPath).href + '?t=' + Date.now());
-    const hosts = mod.default;
-    hosts['studio.onSceneLoaded'].run({args: {hasBookmarks: true, bookmarkNamesJson: '["Kitchen","Living"]'}});
+    const router = createMockAetherRouter({loc: globalThis.window.location, doc: globalThis.document});
+    ctrl = await attachStudioController({
+      staged,
+      aetherApi: aether,
+      rawHosts: mod.default,
+      router,
+    });
+    const hosts = ctrl.hosts;
+    await hosts['studio.onSceneLoaded'].run({args: {hasBookmarks: true, bookmarkNamesJson: '["Kitchen","Living"]'}});
     assert.equal(state.get('viewerBookmarkName'), '');
 
     // 1. Select un-overridden embedded bookmark -> viewerBookmarkName forwards to <ThreeLive>.
@@ -529,7 +543,7 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
     assert.equal(state.get('vfPadX'), '340px');
 
     // Mesh clicks work inside Photo viewfinder even when drawer is on inspect tab.
-    hosts['studio.onMeshClick'].run({args: {mesh: 'pendant_light', nodeIndex: 4, hitX: 0, hitY: 2, hitZ: 0}});
+    await hosts['studio.onMeshClick'].run({args: {mesh: 'pendant_light', nodeIndex: 4, hitX: 0, hitY: 2, hitZ: 0}});
     assert.equal(state.get('selectedMeshes'), 'pendant_light');
 
     // Exit clears photoMode and selection (since drawer is not on edit).
@@ -617,7 +631,7 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
       assert.ok(Math.abs(centerYAtTarget - 3.0) < 0.01);
 
       // Tilted orbit with no target (after closeProject) resets shift to 0 instead of double-shifting.
-      hosts['studio.closeProject'].run({args: {}});
+      await hosts['studio.closeProject'].run({args: {}});
       mockTarget = null;
       state.set('pinnedCameraTarget', '');
       state.set('cameraLensShift', -0.2);
@@ -666,8 +680,8 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
         state.set('pinnedCameraTarget', '');
         state.set('lastCameraOrbit', '');
         state.set('fieldOfView', '53deg');
-        hosts['studio.closeProject'].run({args: {}});
-        hosts['studio.onSceneLoaded'].run({
+        await hosts['studio.closeProject'].run({args: {}});
+        await hosts['studio.onSceneLoaded'].run({
           args: {meshCount: 12, triCount: 240, cameraTarget: '0.0000m 1.5500m 0.0000m'},
         });
         assert.equal(state.get('pinnedCameraTarget'), '');
@@ -720,6 +734,7 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
     globalThis.document = prevDoc;
     globalThis.localStorage = prevLs;
     globalThis.Aether = prevAether;
+    if (ctrl) ctrl.dispose();
     fs.rmSync(tmpDir, {recursive: true, force: true});
   }
 });
@@ -828,7 +843,6 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
       'bridgeSetupOpen',
       'photoOrientation',
       'photoMode',
-      'appReady',
       'aspectRatio',
       'studio.enterPhotoMode',
       'studio.exitPhotoMode',
@@ -845,6 +859,8 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
       assert.ok(src.includes('walkPoseJson'), `${rel} missing walkPoseJson`);
     }
   }
+  const sharedLibSrc = readSharedLibSource(studioDir);
+  assert.ok(sharedLibSrc.includes("'appReady'"), 'shared src/lib/ must manage appReady');
   const webSrc = readHostSource('web', studioDir);
   assert.match(
     webSrc,
@@ -1028,10 +1044,10 @@ test('Phase C lens shift, cutaway, hiddenMeshes & bookmark fovDeg/lensShift pari
       'lastCameraTarget',
       'sceneDefaultTarget',
       'lastWalkPitchDeg',
-      'studio.hideSelectedMeshes',
     ]) {
       assert.ok(src.includes(h), `${rel} missing ${h}`);
     }
+    assert.ok(!src.includes('studio.hideSelectedMeshes'), `${rel} should not register studio.hideSelectedMeshes (moved to src/lib/selection.mjs)`);
     assert.ok(!src.includes('studio.toggleCutaway'), `${rel} should not register studio.toggleCutaway (moved to src/lib/view_options.mjs)`);
     assert.ok(!src.includes('studio.restoreHiddenMeshes'), `${rel} should not register studio.restoreHiddenMeshes (moved to src/lib/view_options.mjs)`);
   }
@@ -1106,92 +1122,83 @@ test('Phase C lens shift, cutaway, hiddenMeshes & bookmark fovDeg/lensShift pari
 });
 
 test('URL deep-link parsing (?demo=, ?model=, ?bridge=, #p=, #s=) and security validation', async () => {
-  const staged = stageWebHostModule({
-    studioRoot: studioDir,
-    prefix: 'studio-url-params-',
-  });
-  const tmpDir = staged.tmpDir;
-  const modPath = path.join(staged.hostDir, 'web', 'url.mjs');
-  const prevWin = globalThis.window;
+  const {parseStudioUrl} = await import('../src/lib/navigation.mjs');
+  const {isAllowedBridgeParam, resolveConfigParamUrl, resolveModelParamUrl} = await import('../src/lib/url_utils.mjs');
+  let curEnv = {href: 'https://example.github.io/three-live/studio/', origin: 'https://example.github.io', pathname: '/three-live/studio/', search: '', hash: ''};
   const setLoc = (href) => {
     const u = new URL(href);
-    globalThis.window = {
-      location: {href: u.href, origin: u.origin, pathname: u.pathname, search: u.search, hash: u.hash},
-    };
+    curEnv = {href: u.href, origin: u.origin, pathname: u.pathname, search: u.search, hash: u.hash};
   };
-  try {
-    setLoc('https://example.github.io/three-live/studio/?demo=espresso&bridge=http://127.0.0.1:4310');
-    const mod = await import(pathToFileURL(modPath).href + '?t=' + Date.now());
-    assert.deepEqual(mod.parseStudioUrl(), {
-      bridge: 'http://127.0.0.1:4310',
-      invalidBridge: false,
-      demo: 'espresso',
-      model: '',
-      config: '',
-      sceneCode: '',
-      hasScene: true,
-    });
+  setLoc('https://example.github.io/three-live/studio/?demo=espresso&bridge=http://127.0.0.1:4310');
+  assert.deepEqual(parseStudioUrl(curEnv), {
+    bridge: 'http://127.0.0.1:4310',
+    invalidBridge: false,
+    demo: 'espresso',
+    model: '',
+    config: '',
+    sceneCode: '',
+    hasScene: true,
+  });
 
-    // Optional ?config= param and validation.
-    setLoc('https://example.github.io/three-live/studio/?model=./house.glb&config=./studio.json');
-    assert.equal(mod.parseStudioUrl().config, './studio.json');
-    assert.equal(
-      mod.resolveConfigParamUrl('./studio.json'),
-      'https://example.github.io/three-live/studio/studio.json',
-    );
-    assert.equal(
-      mod.resolveConfigParamUrl('https://cdn.example.com/shared.json'),
-      'https://cdn.example.com/shared.json',
-    );
-    assert.throws(() => mod.resolveConfigParamUrl('http://evil.example/c.json'), /https:\/\//);
-    assert.throws(() => mod.resolveConfigParamUrl('https://cdn.example.com/c.js'), /Unsupported config URL/);
-    assert.throws(() => mod.resolveConfigParamUrl('javascript:alert(1)'), /https:\/\//);
+  // Optional ?config= param and validation.
+  setLoc('https://example.github.io/three-live/studio/?model=./house.glb&config=./studio.json');
+  assert.equal(parseStudioUrl(curEnv).config, './studio.json');
+  assert.equal(
+    resolveConfigParamUrl('./studio.json', curEnv),
+    'https://example.github.io/three-live/studio/studio.json',
+  );
+  assert.equal(
+    resolveConfigParamUrl('https://cdn.example.com/shared.json', curEnv),
+    'https://cdn.example.com/shared.json',
+  );
+  assert.throws(() => resolveConfigParamUrl('http://evil.example/c.json', curEnv), /https:\/\//);
+  assert.throws(() => resolveConfigParamUrl('https://cdn.example.com/c.js', curEnv), /Unsupported config URL/);
+  assert.throws(() => resolveConfigParamUrl('javascript:alert(1)', curEnv), /https:\/\//);
 
-    // Legacy hash #p= and #s= remain supported.
-    setLoc('https://example.github.io/three-live/studio/#p=living-room');
-    assert.equal(mod.parseStudioUrl().demo, 'living-room');
-    assert.equal(mod.parseStudioUrl().hasScene, true);
-    setLoc('https://example.github.io/three-live/studio/#s=abc123');
-    assert.equal(mod.parseStudioUrl().sceneCode, 'abc123');
-    assert.equal(mod.parseStudioUrl().hasScene, true);
+  // Legacy hash #p= and #s= remain supported.
+  setLoc('https://example.github.io/three-live/studio/#p=living-room');
+  assert.equal(parseStudioUrl(curEnv).demo, 'living-room');
+  assert.equal(parseStudioUrl(curEnv).hasScene, true);
+  setLoc('https://example.github.io/three-live/studio/#s=abc123');
+  assert.equal(parseStudioUrl(curEnv).sceneCode, 'abc123');
+  assert.equal(parseStudioUrl(curEnv).hasScene, true);
 
-    // Invalid bridge schemes are rejected.
-    setLoc('https://example.github.io/three-live/studio/?bridge=javascript:alert(1)');
-    assert.equal(mod.parseStudioUrl().bridge, '');
-    assert.equal(mod.parseStudioUrl().invalidBridge, true);
-    assert.equal(mod.isAllowedBridgeParam('http://evil.example:4310'), false);
-    assert.equal(mod.isAllowedBridgeParam('https://bridge.example.com'), true);
+  // Invalid bridge schemes are rejected.
+  setLoc('https://example.github.io/three-live/studio/?bridge=javascript:alert(1)');
+  assert.equal(parseStudioUrl(curEnv).bridge, '');
+  assert.equal(parseStudioUrl(curEnv).invalidBridge, true);
+  assert.equal(isAllowedBridgeParam('http://evil.example:4310'), false);
+  assert.equal(isAllowedBridgeParam('https://bridge.example.com'), true);
 
-    // ?model= accepts HTTPS .glb/.gltf (with query string) and same-origin relative .glb/.js,
-    // and rejects external .js, non-HTTP(S) schemes, insecure remote HTTP, and unsupported extensions.
-    setLoc('https://example.github.io/three-live/studio/');
-    assert.deepEqual(mod.resolveModelParamUrl('https://cdn.example.com/my%20house.glb?v=2'), {
-      url: 'https://cdn.example.com/my%20house.glb?v=2',
-      kind: 'glb',
-      name: 'my house.glb',
-    });
-    assert.deepEqual(mod.resolveModelParamUrl('./scenes/espresso.js'), {
-      url: 'https://example.github.io/three-live/studio/scenes/espresso.js',
-      kind: 'js',
-      name: 'espresso.js',
-    });
-    assert.throws(() => mod.resolveModelParamUrl('https://evil.example/pwn.js'), /External \.js/);
-    assert.throws(() => mod.resolveModelParamUrl('javascript:alert(1)'), /https:\/\//);
-    assert.throws(() => mod.resolveModelParamUrl('file:///etc/passwd'), /https:\/\//);
-    assert.throws(() => mod.resolveModelParamUrl('http://evil.example/a.glb'), /https:\/\//);
-    assert.throws(() => mod.resolveModelParamUrl('https://cdn.example.com/a.exe'), /Unsupported model URL/);
+  // ?model= accepts HTTPS .glb/.gltf (with query string) and same-origin relative .glb/.js,
+  // and rejects external .js, non-HTTP(S) schemes, insecure remote HTTP, and unsupported extensions.
+  setLoc('https://example.github.io/three-live/studio/');
+  const m1 = resolveModelParamUrl('https://cdn.example.com/my%20house.glb?v=2', {}, curEnv);
+  assert.deepEqual({url: m1.url, kind: m1.kind, name: m1.name}, {
+    url: 'https://cdn.example.com/my%20house.glb?v=2',
+    kind: 'glb',
+    name: 'my house.glb',
+  });
+  const m2 = resolveModelParamUrl('./scenes/espresso.js', {}, curEnv);
+  assert.deepEqual({url: m2.url, kind: m2.kind, name: m2.name}, {
+    url: 'https://example.github.io/three-live/studio/scenes/espresso.js',
+    kind: 'js',
+    name: 'espresso.js',
+  });
+  assert.throws(() => resolveModelParamUrl('https://evil.example/pwn.js', {}, curEnv), /External \.js/);
+  assert.throws(() => resolveModelParamUrl('javascript:alert(1)', {}, curEnv), /https:\/\//);
+  assert.throws(() => resolveModelParamUrl('file:///etc/passwd', {}, curEnv), /https:\/\//);
+  assert.throws(() => resolveModelParamUrl('http://evil.example/a.glb', {}, curEnv), /https:\/\//);
+  assert.throws(() => resolveModelParamUrl('https://cdn.example.com/a.exe', {}, curEnv), /Unsupported model URL/);
 
-    setLoc('http://127.0.0.1:4310/');
-    assert.deepEqual(mod.resolveModelParamUrl('/files/house.glb'), {
-      url: 'http://127.0.0.1:4310/files/house.glb',
-      kind: 'glb',
-      name: 'house.glb',
-    });
-    assert.equal(mod.isAllowedBridgeParam('http://127.0.0.1:4310'), true);
-  } finally {
-    globalThis.window = prevWin;
-    fs.rmSync(tmpDir, {recursive: true, force: true});
-  }
+  setLoc('http://127.0.0.1:4310/');
+  const m3 = resolveModelParamUrl('/files/house.glb', {}, curEnv);
+  assert.deepEqual({url: m3.url, kind: m3.kind, name: m3.name}, {
+    url: 'http://127.0.0.1:4310/files/house.glb',
+    kind: 'glb',
+    name: 'house.glb',
+  });
+  assert.equal(isAllowedBridgeParam('http://127.0.0.1:4310'), true);
 });
 
 test('parseMeters, parseTargetMeters, and tiltToLensShift helpers', () => {

@@ -16,20 +16,16 @@ package com.google.aetherux.app.host
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import com.google.aetherux.adapter.DeviceHardware
 import com.google.aetherux.adapter.PickedFile
-import java.net.HttpURLConnection
+import com.google.aetherux.render.HostFunctionCallback
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
-import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.math.floor
 import org.json.JSONObject
 
 /**
@@ -177,7 +173,6 @@ object AppHostFunctions {
   internal val createMediaEntries = mutableListOf<QueuedCreateEntry>()
   internal val createEntrySeq = AtomicInteger(1)
   internal val pendingCompileSeq = AtomicLong(0L)
-  internal val urlLoadGen = AtomicLong(0L)
   internal val scriptCompileStartedAt = AtomicLong(0L)
   internal val pendingCompile = AtomicReference<PendingCompile?>(null)
   @Volatile internal var pendingDirectImageName: String = ""
@@ -193,17 +188,19 @@ object AppHostFunctions {
   internal val io = Executors.newCachedThreadPool()
   internal val mainHandler = Handler(Looper.getMainLooper())
   internal val initialized = AtomicBoolean(false)
-  internal val activeSseConn = AtomicReference<HttpURLConnection?>(null)
-  internal val activeEventsConn = AtomicReference<HttpURLConnection?>(null)
-  internal val eventsLock = Any()
-  internal val eventsGeneration = AtomicLong(0L)
+  internal val hostEventsLock = Any()
+  internal val pendingHostEvents = mutableListOf<String>()
+  internal var hostEventWaiter: HostFunctionCallback? = null
+  internal val navSnapshots = mutableMapOf<Int, SceneSnapshot>()
+  internal val pendingRawGlbThreeLive = AtomicReference<JSONObject?>(null)
+  @Volatile internal var hostOpenedScene = false
+  @Volatile internal var userTouchedMood = false
+  @Volatile internal var userTouchedView = false
   internal val isRestoringVersion = AtomicBoolean(false)
   @Volatile internal var bridgeCapabilities: Set<String> = emptySet()
   @Volatile internal var bridgePhotorealLabel: String = ""
   @Volatile internal var bridgeCyclesLabel: String = ""
   internal val pendingEdit = AtomicReference<PendingEdit?>(null)
-  internal val activeBridgePatchFuture =
-    AtomicReference<Future<Result<Map<String, String>>>?>(null)
   internal val localPatchUndoDepth = AtomicInteger(0)
   internal val localNextVersion = AtomicInteger(1)
   internal val localVersions = mutableListOf<LocalVersion>()
@@ -211,7 +208,6 @@ object AppHostFunctions {
   internal val activeLocalPatchJsons = mutableListOf<String>()
   internal val queuedReplayPatches = mutableListOf<JSONObject>()
   internal val activeBridgePendingPatches = mutableListOf<String>()
-  internal val replayingPatches = AtomicBoolean(false)
   internal val cameraActionRev = AtomicInteger(0)
   internal val photoRevCounter = AtomicInteger(0)
   internal val frameAutoGen = AtomicInteger(0)
@@ -251,6 +247,7 @@ object AppHostFunctions {
   fun registerAll(app: Context) {
     appContext = app.applicationContext
     prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    registerHostPrimitives()
     registerBootHandlers()
     registerSceneHandlers()
     registerCameraHandlers()

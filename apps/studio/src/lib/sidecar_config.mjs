@@ -22,6 +22,8 @@
  * `exports`, `corsOrigin`, `assetDir`, `watch`) and prototype-pollution keys.
  */
 
+import {parseHttpUrl} from './url_utils.mjs';
+
 export const SIDECAR_MAX_BYTES = 64 * 1024;
 export const SIDECAR_TIMEOUT_MS = 8000;
 export const SIDECAR_MAX_TITLE_LEN = 120;
@@ -106,18 +108,12 @@ export function isPlainObject(val) {
 export function deriveSidecarUrl(modelUrl, baseUrl) {
   const raw = String(modelUrl || '').trim();
   if (!raw) return null;
-  let u;
-  try {
-    u = baseUrl !== undefined ? new URL(raw, baseUrl) : new URL(raw);
-  } catch {
-    return null;
-  }
+  const u = parseHttpUrl(raw, baseUrl);
+  if (!u) return null;
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
   if (!MODEL_EXT_RE.test(u.pathname)) return null;
-  u.search = '';
-  u.hash = '';
-  u.pathname = u.pathname.replace(FINAL_EXT_RE, '.studio.json');
-  return u.href;
+  const nextPath = u.pathname.replace(FINAL_EXT_RE, '.studio.json');
+  return u.origin + nextPath;
 }
 
 /**

@@ -23,6 +23,24 @@ import {
 } from './lib/layers.mjs';
 import {computeSolarDateState} from './lib/solar.mjs';
 import {
+  bootStudio,
+  clearSelection,
+  closeProject,
+  connectBridge,
+  hideSelectedMeshes,
+  loadDemoById,
+  onMeshClick,
+  onSceneError,
+  onSceneLoaded,
+  openFromUrl,
+  removeSelection,
+  reopenBridgeProject,
+  selectBridgeRunner,
+  setBackendMode,
+  setBridgeUrl,
+  setEditSpeedMode,
+} from './lib/studio_runtime.mjs';
+import {
   computeBridgeCommandCopy,
   computeCreateAiSettingsState,
   computeRevertScriptState,
@@ -131,6 +149,13 @@ export default function StudioApp() {
   const [viewToneMapping, setViewToneMapping] = useState('neutral');
   const [viewBloom, setViewBloom] = useState(0);
   const [viewBloomLabel, setViewBloomLabel] = useState('0.00');
+  const [viewBloomThreshold, setViewBloomThreshold] = useState('');
+  const [viewBloomRadius, setViewBloomRadius] = useState('');
+  const [viewDaylightLamps, setViewDaylightLamps] = useState('');
+  const [viewShadowMaps, setViewShadowMaps] = useState('');
+  const [viewShadowMapSize, setViewShadowMapSize] = useState('');
+  const [viewMaxActiveLocalLights, setViewMaxActiveLocalLights] = useState('');
+  const [viewMaxLocalShadowLights, setViewMaxLocalShadowLights] = useState('');
   const [viewAmbientOcclusion, setViewAmbientOcclusion] = useState('off');
   const [viewAmbientOcclusionIntensity, setViewAmbientOcclusionIntensity] = useState('');
   const [viewAmbientOcclusionRadius, setViewAmbientOcclusionRadius] = useState('');
@@ -163,10 +188,10 @@ export default function StudioApp() {
   // Optional solar lighting state (shown only when scene declares hasSolar)
   const [hasSolar, setHasSolar] = useState(false);
   const [solarDate, setSolarDate] = useState('');
-  const [solarLatitude, setSolarLatitude] = useState(0);
-  const [solarLongitude, setSolarLongitude] = useState(0);
+  const [solarLatitude, setSolarLatitude] = useState('');
+  const [solarLongitude, setSolarLongitude] = useState('');
   const [solarTz, setSolarTz] = useState(0);
-  const [northYaw, setNorthYaw] = useState(0);
+  const [northYaw, setNorthYaw] = useState('');
   const [timeOfDay, setTimeOfDay] = useState(12.0);
   const [timeOfDayExpr, setTimeOfDayExpr] = useState('12');
   const [timeOfDayLabel, setTimeOfDayLabel] = useState('12:00');
@@ -340,7 +365,7 @@ export default function StudioApp() {
   const [scriptModalError, setScriptModalError] = useState('');
 
   useEffect(() => {
-    Aether.host('studio.init');
+    bootStudio();
   }, []);
 
   const showWalk = hasWalkable || hasBookmarks;
@@ -370,7 +395,7 @@ export default function StudioApp() {
     setActiveTab(tab);
     setHistoryOpen(false);
     if (tab !== 'edit') {
-      Aether.host('studio.clearSelection');
+      clearSelection();
     }
   };
   const showToast = (msg, ms) => {
@@ -469,6 +494,42 @@ export default function StudioApp() {
           : String(scriptModalCode);
     copyTextWithToast(text, 'Copied script', 'Could not copy script', showToast);
   };
+  const handleConnectBridge = (url) => {
+    connectBridge(url, false);
+  };
+  const handleSetBridgeUrl = (url) => {
+    setBridgeUrl(url);
+  };
+  const handleSelectBridgeRunner = (runner) => {
+    selectBridgeRunner(runner);
+  };
+  const handleSetBackendMode = (mode) => {
+    setBackendMode(mode);
+  };
+  const handleSetEditSpeedMode = (mode) => {
+    setEditSpeedMode(mode);
+  };
+  const handleClearSelection = () => {
+    clearSelection();
+  };
+  const handleRemoveSelection = (mesh) => {
+    removeSelection(mesh);
+  };
+  const handleHideSelectedMeshes = () => {
+    hideSelectedMeshes();
+  };
+  const handleLoadDemo = (id) => {
+    loadDemoById(id, true);
+  };
+  const handleCloseProject = () => {
+    closeProject();
+  };
+  const handleReopenBridgeProject = () => {
+    reopenBridgeProject();
+  };
+  const handleOpenFromUrl = (url) => {
+    openFromUrl(url);
+  };
 
   return (
     <Box className="studio-root">
@@ -491,6 +552,13 @@ export default function StudioApp() {
         exposureSpeed={viewExposureSpeed}
         toneMapping={viewToneMapping}
         bloom={viewBloom}
+        bloomThreshold={viewBloomThreshold}
+        bloomRadius={viewBloomRadius}
+        shadowMaps={viewShadowMaps}
+        shadowMapSize={viewShadowMapSize}
+        daylightLamps={viewDaylightLamps}
+        maxActiveLocalLights={viewMaxActiveLocalLights}
+        maxLocalShadowLights={viewMaxLocalShadowLights}
         ambientOcclusion={viewAmbientOcclusion}
         ambientOcclusionIntensity={viewAmbientOcclusionIntensity}
         ambientOcclusionRadius={viewAmbientOcclusionRadius}
@@ -527,6 +595,9 @@ export default function StudioApp() {
         proceduralTextures="defer"
         timeOfDay={hasSolar ? (timeOfDayExpr || String(timeOfDay)) : ''}
         mood={viewMood}
+        solarLatitude={solarLatitude}
+        solarLongitude={solarLongitude}
+        northYaw={northYaw}
         solarDate={hasSolar ? solarDate : ''}
         solarTz={solarTz}
         editPayload={editPayload}
@@ -534,7 +605,7 @@ export default function StudioApp() {
         photoCaptureOptions={photoCaptureOptions}
         photoCaptureRevision={photoCaptureRevision}
         onSceneLoaded={(e) =>
-          Aether.host('studio.onSceneLoaded', {
+          onSceneLoaded({
             hasWalkable: e.hasWalkable,
             hasBookmarks: e.hasBookmarks,
             bookmarkNamesJson: e.bookmarkNamesJson,
@@ -548,13 +619,13 @@ export default function StudioApp() {
           })
         }
         onError={(e) =>
-          Aether.host('studio.onSceneError', {
+          onSceneError({
             message: e.message,
             stage: e.stage,
           })
         }
         onMeshClick={(e) =>
-          Aether.host('studio.onMeshClick', {
+          onMeshClick({
             mesh: e.mesh,
             nodeIndex: e.nodeIndex,
             hitX: e.hitX,
@@ -646,6 +717,7 @@ export default function StudioApp() {
             backendDotColor={backendDotColor} backendStatusLabel={backendStatusLabel}
             bridgeConnected={bridgeConnected} demoScenes={demoScenes}
             openBackendModal={openBackendModal} reopenBridgeTitle={reopenBridgeTitle}
+            onLoadDemo={handleLoadDemo} onReopenBridgeProject={handleReopenBridgeProject}
           />
         )}
 
@@ -673,6 +745,7 @@ export default function StudioApp() {
           photoMode={photoMode} photoOpen={photoOpen} popoverBottom={popoverBottom}
           selections={selections} setFrameOpen={setFrameOpen}
           onToggleCutaway={handleToggleCutaway} onRestoreHiddenMeshes={handleRestoreHiddenMeshes}
+          onHideSelectedMeshes={handleHideSelectedMeshes}
         />
 
         {!photoOpen && hasSolar && sunOpen && (
@@ -702,6 +775,7 @@ export default function StudioApp() {
             setDrawerOpen={setDrawerOpen} setFrameOpen={setFrameOpen}
             setHistoryOpen={setHistoryOpen} setLayersOpen={setLayersOpen} setSunOpen={setSunOpen}
             setWalkFov={setWalkFov} showWalk={showWalk} sunOpen={sunOpen} walkFov={walkFov}
+            onClearSelection={handleClearSelection}
           />
         )}
       </Box>
@@ -744,6 +818,8 @@ export default function StudioApp() {
             viewExposureAuto={viewExposureAuto} viewExposureLabel={viewExposureLabel}
             viewToneMapping={viewToneMapping} xrDepth={xrDepth} xrDevice={xrDevice}
             xrEnterLabel={xrEnterLabel} xrHands={xrHands} onClearMeasure={handleClearMeasure}
+            onClearSelection={handleClearSelection} onRemoveSelection={handleRemoveSelection}
+            onSetEditSpeedMode={handleSetEditSpeedMode} onCloseProject={handleCloseProject}
           />
         </Box>
       )}
@@ -784,6 +860,8 @@ export default function StudioApp() {
             viewExposureAuto={viewExposureAuto} viewExposureLabel={viewExposureLabel}
             viewToneMapping={viewToneMapping} xrDepth={xrDepth} xrDevice={xrDevice}
             xrEnterLabel={xrEnterLabel} xrHands={xrHands} onClearMeasure={handleClearMeasure}
+            onClearSelection={handleClearSelection} onRemoveSelection={handleRemoveSelection}
+            onSetEditSpeedMode={handleSetEditSpeedMode} onCloseProject={handleCloseProject}
           />
         </Box>
       )}
@@ -844,7 +922,7 @@ export default function StudioApp() {
           setCreateMediaPrompt={setCreateMediaPrompt} setCreatePasteCode={setCreatePasteCode}
           setCreatePasteFilename={setCreatePasteFilename} setCreatePromptText={setCreatePromptText}
           setCreateTab={setCreateTab} setCreateUrl={setCreateUrl}
-          onOpenCreateAiSettings={handleOpenCreateAiSettings}
+          onOpenCreateAiSettings={handleOpenCreateAiSettings} onOpenFromUrl={handleOpenFromUrl}
         />
       )}
 
@@ -883,6 +961,8 @@ export default function StudioApp() {
           setPhotoApiKey={setPhotoApiKey} setPhotoImageModel={setPhotoImageModel}
           setPhotoSettingsOpen={setPhotoSettingsOpen}
           onCopyBridgeCommand={handleCopyBridgeCommand}
+          onConnectBridge={handleConnectBridge} onSelectBridgeRunner={handleSelectBridgeRunner}
+          onSetBackendMode={handleSetBackendMode} onSetBridgeUrl={handleSetBridgeUrl}
         />
       )}
     </Box>

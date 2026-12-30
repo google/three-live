@@ -62,6 +62,7 @@
     }
   },
   "sandbox": {
+    "allow_loopback_http": true,
     "trusted_routes": [
       "index.tsx",
       "error.tsx"

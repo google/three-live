@@ -16,6 +16,7 @@ export function EditTab({
   activeVersionId, activeVersionLabel, canUndo, directPendingImage, editError, editLogs,
   editLogsOpen, editSpeedMode, editSteps, historyItems, historyOpen, isEditing, promptText,
   selections, setEditLogsOpen, setHistoryOpen, setPromptText, versions,
+  onClearSelection, onRemoveSelection, onSetEditSpeedMode,
 }) {
   const historyTriggerLabel = activeVersionLabel
     ? activeVersionLabel
@@ -37,7 +38,7 @@ export function EditTab({
             {selections.length > 0 && (
               <Button
                 className="studio-text-action"
-                onClick={() => Aether.host('studio.clearSelection')}>
+                onClick={() => onClearSelection()}>
                 Clear
               </Button>
             )}
@@ -58,7 +59,7 @@ export function EditTab({
                   <Button
                     className="studio-btn studio-btn-tag-remove-accent"
                     aria-label={'Remove ' + sel.mesh}
-                    onClick={() => Aether.host('studio.removeSelection', {mesh: sel.mesh})}>
+                    onClick={() => onRemoveSelection(sel.mesh)}>
                     ×
                   </Button>
                 </HStack>
@@ -99,17 +100,17 @@ export function EditTab({
             <HStack className="studio-seg-track studio-seg-track-sm">
               <Button
                 className={editSpeedMode === 'auto' ? 'studio-btn studio-seg-mini-active' : 'studio-btn studio-seg-mini'}
-                onClick={() => Aether.host('studio.setEditSpeedMode', {mode: 'auto'})}>
+                onClick={() => onSetEditSpeedMode('auto')}>
                 Auto
               </Button>
               <Button
                 className={editSpeedMode === 'fast' ? 'studio-btn studio-seg-mini-active' : 'studio-btn studio-seg-mini'}
-                onClick={() => Aether.host('studio.setEditSpeedMode', {mode: 'fast'})}>
+                onClick={() => onSetEditSpeedMode('fast')}>
                 Fast
               </Button>
               <Button
                 className={editSpeedMode === 'full' ? 'studio-btn studio-seg-mini-active' : 'studio-btn studio-seg-mini'}
-                onClick={() => Aether.host('studio.setEditSpeedMode', {mode: 'full'})}>
+                onClick={() => onSetEditSpeedMode('full')}>
                 Full
               </Button>
             </HStack>

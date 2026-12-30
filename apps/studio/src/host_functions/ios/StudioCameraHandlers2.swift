@@ -52,32 +52,6 @@ extension StudioHostRuntime {
       return nil
     }
 
-    reg.register("studio.hideSelectedMeshes") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      let sels = parseJsonArray(readStr(rawStore, "selections", "[]"))
-      guard !sels.isEmpty else { return nil }
-      var cur = parseStringArray(readStr(rawStore, "hiddenMeshList", "[]"))
-      var seen = Set(cur)
-      var added = 0
-      for item in sels {
-        let name = ((item as? [String: Any])?["mesh"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !name.isEmpty && seen.insert(name).inserted {
-          cur.append(name)
-          added += 1
-        }
-      }
-      guard added > 0 else { return nil }
-      let encoded = stringifyJson(cur)
-      applySelection(box, selections: [])
-      postState(box) { s in
-        s.setState(key: "hiddenMeshList", value: encoded)
-        s.setState(key: "hiddenMeshesStr", value: encoded)
-      }
-      showToast(box, "Hid \(added) " + (added == 1 ? "mesh" : "meshes"))
-      return nil
-    }
-
     reg.register("studio.resetCamera") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)

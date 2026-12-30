@@ -32,7 +32,8 @@ export function Drawer({
   setHistoryOpen, setPromptText, setSheetDetent, setXrDepth, setXrHands, sheetDetent,
   sourceFiles, spatialMeasure, title, triCount, versions, viewBloom, viewBloomLabel,
   viewExposure, viewExposureAuto, viewExposureLabel, viewToneMapping, xrDepth, xrDevice,
-  xrEnterLabel, xrHands, onClearMeasure,
+  xrEnterLabel, xrHands, onClearMeasure, onClearSelection, onRemoveSelection,
+  onSetEditSpeedMode, onCloseProject,
 }) {
   return (
     <VStack className="studio-drawer-shell">
@@ -66,7 +67,7 @@ export function Drawer({
               onClick={() => {
                 setDrawerOpen(false);
                 setHistoryOpen(false);
-                Aether.host('studio.clearSelection');
+                onClearSelection();
               }}>
               ×
             </Button>
@@ -105,6 +106,8 @@ export function Drawer({
           historyItems={historyItems} historyOpen={historyOpen} isEditing={isEditing}
           promptText={promptText} selections={selections} setEditLogsOpen={setEditLogsOpen}
           setHistoryOpen={setHistoryOpen} setPromptText={setPromptText} versions={versions}
+          onClearSelection={onClearSelection} onRemoveSelection={onRemoveSelection}
+          onSetEditSpeedMode={onSetEditSpeedMode}
         />
       )}
       {activeTab === 'inspect' && (
@@ -137,7 +140,7 @@ export function Drawer({
           modelBytesLabel={modelBytesLabel} modelFile={modelFile}
           primaryGlbSizeLabel={primaryGlbSizeLabel} refFiles={refFiles}
           setChecksExpanded={setChecksExpanded} sourceFiles={sourceFiles} title={title}
-          triCount={triCount}
+          triCount={triCount} onCloseProject={onCloseProject}
         />
       )}
     </VStack>

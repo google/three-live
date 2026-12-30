@@ -30,7 +30,13 @@ import {
   sanitizeSceneThreeLiveToSidecar,
   sanitizeSidecarConfig,
 } from '../src/lib/sidecar_config.mjs';
-import {readHostSource, stageWebHostModule} from './_test_host_loader.mjs';
+import {
+  attachStudioController,
+  createMockAetherRouter,
+  readHostSource,
+  readSharedLibSource,
+  stageWebHostModule,
+} from './_test_host_loader.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -209,8 +215,18 @@ async function createSidecarWebHarness(opts = {}) {
     return new Response('Not found', {status: 404});
   };
 
+  const router = createMockAetherRouter({loc, hist, doc: globalThis.document});
+  aetherApi.router = router;
+
   const mod = await import(pathToFileURL(modPath).href);
-  hosts = mod.default;
+  const ctrl = await attachStudioController({
+    staged,
+    aetherApi,
+    rawHosts: mod.default,
+    router,
+    setHostsRef: (h) => { hosts = h; },
+  });
+  hosts = ctrl.hosts;
 
   return {
     hosts,
@@ -220,6 +236,7 @@ async function createSidecarWebHarness(opts = {}) {
     fetchCalls,
     mockViewer,
     cleanup() {
+      ctrl.dispose();
       for (const id of activeTimers) realClearTimeout(id);
       activeTimers.clear();
       globalThis.setTimeout = prevGlobals.setTimeout;
@@ -697,31 +714,30 @@ test('web.ts handles explicit ?config=, drops stale sidecar on rapid switch, and
 });
 
 test('Web, Android, iOS, bridge server, and README maintain sidecar config parity', () => {
-  const sidecarLibSrc = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'lib', 'sidecar_config.mjs'), 'utf8');
-  for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
-    const rawHost = readHostSource(hostPath === WEB_HOST_PATH ? 'web' : hostPath === ANDROID_HOST_PATH ? 'android' : 'ios', STUDIO_ROOT);
-    const src = hostPath === WEB_HOST_PATH ? rawHost + '\n' + sidecarLibSrc : rawHost;
-    for (const token of [
-      'deriveSidecarUrl',
-      'sanitizeSidecarConfig',
-      'fetchModelSidecarConfig',
-      '.studio.json',
-      '64 * 1024',
-      '__proto__',
-      'constructor',
-      'prototype',
-      'northYawDeg',
-    ]) {
-      assert.ok(src.includes(token), `${path.basename(hostPath)} must implement ${token}`);
-    }
+  const sharedLibSrc = readSharedLibSource(STUDIO_ROOT);
+  for (const token of [
+    'deriveSidecarUrl',
+    'sanitizeSidecarConfig',
+    'fetchModelSidecarConfig',
+    '.studio.json',
+    '64 * 1024',
+    '__proto__',
+    'constructor',
+    'prototype',
+    'northYawDeg',
+    'hashLoadGen',
+    'SIDECAR_TIMEOUT_MS',
+    "credentials: 'same-origin'",
+  ]) {
+    assert.ok(sharedLibSrc.includes(token), `shared src/lib/ must implement ${token}`);
   }
   const androidSrc = readHostSource('android', STUDIO_ROOT);
-  assert.ok(androidSrc.includes('urlLoadGen'), 'android.kt must track urlLoadGen');
-  assert.ok(androidSrc.includes('applySidecarState'), 'android.kt must call applySidecarState');
+  assert.ok(androidSrc.includes('applySidecarState'), 'android host must call applySidecarState');
+  assert.ok(!androidSrc.includes('fetchModelSidecarConfig'), 'android host should no longer duplicate fetchModelSidecarConfig');
   const iosSrc = readHostSource('ios', STUDIO_ROOT);
-  assert.ok(iosSrc.includes('urlLoadGen'), 'ios.swift must track urlLoadGen');
-  assert.ok(iosSrc.includes('applySidecarState'), 'ios.swift must call applySidecarState');
-  assert.ok(iosSrc.includes('httpShouldHandleCookies = false'), 'ios.swift must disable cookies on sidecar fetch');
+  assert.ok(iosSrc.includes('applySidecarState'), 'ios host must call applySidecarState');
+  assert.ok(!iosSrc.includes('fetchModelSidecarConfig'), 'ios host should no longer duplicate fetchModelSidecarConfig');
+  assert.ok(iosSrc.includes('httpShouldHandleCookies = false'), 'ios host must disable cookies on GLB range fetch');
 
   const serverSrc = fs.readFileSync(SERVER_PATH, 'utf8');
   assert.ok(serverSrc.includes(".endsWith('.studio.json')"), 'server.mjs must ignore *.studio.json in watch/hash');
@@ -862,7 +878,7 @@ test('Studio TSX, Web, Android, and iOS maintain solar mood binding parity', () 
   const androidSrc = readHostSource('android', STUDIO_ROOT);
   const openModelIdx = androidSrc.indexOf('internal fun AppHostFunctions.openLocalModelFile');
   assert.notEqual(openModelIdx, -1, 'android host must define openLocalModelFile');
-  const applyScIdx = androidSrc.indexOf('applySidecarState(s, effectiveSidecar)', openModelIdx);
+  const applyScIdx = androidSrc.indexOf('applySidecarState(s, sidecar)', openModelIdx);
   assert.notEqual(applyScIdx, -1, 'android openLocalModelFile must call applySidecarState');
   const clearAfterSc = androidSrc.indexOf('setState("viewMood", "")', applyScIdx);
   assert.ok(clearAfterSc === -1 || clearAfterSc - applyScIdx > 1500, 'android.kt must not wipe sidecar viewMood after applySidecarState');
@@ -953,7 +969,7 @@ test('sidecar and Studio hosts support exposure="auto" and adaptive exposure bou
     assert.ok(tsxSrc.includes(token), `index.tsx must include ${token}`);
   }
   for (const hostPath of [ANDROID_HOST_PATH, IOS_HOST_PATH]) {
-    const src = readHostSource(hostPath === WEB_HOST_PATH ? 'web' : hostPath === ANDROID_HOST_PATH ? 'android' : 'ios', STUDIO_ROOT);
+    const src = readHostSource(hostPath === ANDROID_HOST_PATH ? 'android' : 'ios', STUDIO_ROOT);
     for (const token of ['"exposureAuto"', '"viewExposureAuto"', '"viewExposureAttr"', '"viewExposureMin"', '"viewExposureMax"', '"viewExposureSpeed"', 'applyViewerExposure', 'lastViewerExposure']) {
       assert.ok(src.includes(token), `${path.basename(hostPath)} must include ${token}`);
     }
@@ -1049,21 +1065,23 @@ test('web.ts studio.renderCycles preserves photoRenderSource on error, toasts wh
 
 test('sidecar timeout is 8000 ms across platforms, loopback uses no-store, and viewer allowlists stay in lockstep', async () => {
   assert.equal(SIDECAR_TIMEOUT_MS, 8000);
-  const webSrc = readHostSource('web', STUDIO_ROOT);
+  const sharedLibSrc = readSharedLibSource(STUDIO_ROOT);
   const androidSrc = readHostSource('android', STUDIO_ROOT);
   const iosSrc = readHostSource('ios', STUDIO_ROOT);
-  assert.ok(webSrc.includes('SIDECAR_TIMEOUT_MS'), 'web host must reuse shared SIDECAR_TIMEOUT_MS');
-  assert.ok(androidSrc.includes('val timeoutMs = 8_000'), 'android.kt timeout must be 8000 ms');
-  assert.ok(iosSrc.includes('req.timeoutInterval = 8.0'), 'ios.swift timeout must be 8.0 s');
+  assert.ok(sharedLibSrc.includes('SIDECAR_TIMEOUT_MS'), 'shared src/lib/ must reuse SIDECAR_TIMEOUT_MS');
+  assert.ok(sharedLibSrc.includes('sanitizeSceneThreeLiveToSidecar'), 'shared src/lib/ must implement sanitizeSceneThreeLiveToSidecar');
+  assert.ok(sharedLibSrc.includes('mergeSidecarOverGlbDefaults'), 'shared src/lib/ must implement mergeSidecarOverGlbDefaults');
+  assert.ok(sharedLibSrc.includes('resolveDefaultFovBounds'), 'shared src/lib/ must implement resolveDefaultFovBounds');
 
-  for (const [label, src] of [['android.kt', androidSrc], ['ios.swift', iosSrc]]) {
+  for (const [label, src, rangeFn] of [
+    ['android.kt', androidSrc, 'readGlbThreeLiveFromUrl'],
+    ['ios.swift', iosSrc, 'readGlbThreeLiveJsonFromUrl'],
+  ]) {
     for (const token of [
       'defaultMinFieldOfView',
       'defaultMaxFieldOfView',
-      'sanitizeSceneThreeLiveToSidecar',
-      'mergeSidecarOverGlbDefaults',
       'readGlbThreeLiveFromFileUri',
-      'readGlbThreeLiveFromUrl',
+      rangeFn,
       'lastViewerSolar',
       'threeLiveJson',
     ]) {
@@ -1151,10 +1169,10 @@ test('sidecar timeout is 8000 ms across platforms, loopback uses no-store, and v
     }
   }
 
-  // Verify Android & iOS call resolveDefaultFovBounds in both applyProject and applySidecarState
+  // Verify Android & iOS call resolveDefaultFovBounds in applySidecarState (applyProject is shared in src/lib/)
   for (const [label, src] of [['android.kt', androidSrc], ['ios.swift', iosSrc]]) {
     const matches = src.match(/resolveDefaultFovBounds\(/g) || [];
-    assert.ok(matches.length >= 3, `${label} must declare and call resolveDefaultFovBounds in applyProject and applySidecarState`);
+    assert.ok(matches.length >= 2, `${label} must declare and call resolveDefaultFovBounds in applySidecarState`);
     assert.ok(
       !src.includes('setState("maxFieldOfView", "")') && !src.includes('setState(key: "maxFieldOfView", value: "")')
         || (src.match(/setState\((?:key:\s*)?"maxFieldOfView",\s*(?:value:\s*)?""\)/g) || []).length === 1,
@@ -1402,45 +1420,28 @@ test('Bridge threeLiveJson honors explicit project precedence, one-shot guard on
   assert.ok(iosApplyScMatch[0].includes('key: "title"'), 'ios.swift applySidecarState must set title');
   assert.ok(iosApplyScMatch[0].includes('key: "subtitle"'), 'ios.swift applySidecarState must set subtitle');
 
-  // 2. Both Android and iOS guard studio.onSceneLoaded with activeSceneThreeLiveApplied,
-  //    populate activeExplicitSidecar from project in applyProject (!preserveView),
-  //    and reset activeSceneThreeLiveApplied in scene-open/close paths.
-  for (const [label, src, fnPrefix, closeMarker] of [
-    ['android.kt', androidSrc, 'internal fun AppHostFunctions.', 'HostFunctionRegistry.register("studio.closeProject")'],
-    ['ios.swift', iosSrc, 'func ', 'reg.register("studio.closeProject")'],
+  // 2. Shared project_lifecycle.mjs guards onSceneLoaded with activeSceneThreeLiveApplied,
+  //    and Android/iOS reset activeSceneThreeLiveApplied in scene-open/close/prepareLoad paths.
+  const lifecycleSrc = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'lib', 'project_lifecycle.mjs'), 'utf8');
+  const onLoadedSlice = lifecycleSrc.slice(lifecycleSrc.indexOf('export async function onSceneLoaded'));
+  assert.ok(
+    onLoadedSlice.includes('!sctx.activeSceneThreeLiveApplied') &&
+      onLoadedSlice.indexOf('!sctx.activeSceneThreeLiveApplied') < onLoadedSlice.indexOf('mergeSidecarOverGlbDefaults'),
+    'project_lifecycle.mjs onSceneLoaded must guard mergeSidecarOverGlbDefaults with activeSceneThreeLiveApplied',
+  );
+  for (const [label, src, fnPrefix, prepMarker] of [
+    ['android.kt', androidSrc, 'internal fun AppHostFunctions.', 'registerAsync("studio.host.prepareLoad")'],
+    ['ios.swift', iosSrc, 'func ', 'registerAsync("studio.host.prepareLoad")'],
   ]) {
     assert.ok(src.includes('activeSceneThreeLiveApplied'), `${label} must declare activeSceneThreeLiveApplied`);
-    const onSceneIdx = src.indexOf('studio.onSceneLoaded');
-    const onSceneSlice = src.slice(onSceneIdx, onSceneIdx + 2400);
-    assert.ok(
-      onSceneSlice.includes('activeSceneThreeLiveApplied') &&
-        onSceneSlice.indexOf('activeSceneThreeLiveApplied') < onSceneSlice.indexOf('mergeSidecarOverGlbDefaults'),
-      `${label} studio.onSceneLoaded must guard mergeSidecarOverGlbDefaults with activeSceneThreeLiveApplied`,
-    );
-
-    const applyProjIdx = src.indexOf(`${fnPrefix}applyProject(`);
-    assert.ok(applyProjIdx !== -1, `${label} must define applyProject`);
-    const applyProjSlice = src.slice(applyProjIdx, applyProjIdx + 4500);
-    assert.ok(
-      !applyProjSlice.includes('activeExplicitSidecar = null') &&
-        !applyProjSlice.includes('activeExplicitSidecar = nil'),
-      `${label} applyProject must populate activeExplicitSidecar from project instead of clearing to null/nil`,
-    );
-    assert.ok(
-      applyProjSlice.includes('activeExplicitSidecar =') &&
-        applyProjSlice.includes('activeSceneThreeLiveApplied = false'),
-      `${label} applyProject (!preserveView) must populate activeExplicitSidecar and reset activeSceneThreeLiveApplied`,
-    );
-
     for (const [name, marker] of [
       ['openLocalScriptFile', `${fnPrefix}openLocalScriptFile`],
       ['openLocalModelFile', `${fnPrefix}openLocalModelFile`],
-      ['loadDemoById', `${fnPrefix}loadDemoById(`],
-      ['studio.closeProject', closeMarker],
+      ['studio.host.prepareLoad', prepMarker],
     ]) {
       const fnIdx = src.indexOf(marker);
       assert.ok(fnIdx !== -1, `${label} must contain ${name}`);
-      const fnSlice = src.slice(fnIdx, fnIdx + 1800);
+      const fnSlice = src.slice(fnIdx, fnIdx + 2800);
       assert.ok(
         fnSlice.includes('activeSceneThreeLiveApplied = false'),
         `${label} ${name} must reset activeSceneThreeLiveApplied = false`,

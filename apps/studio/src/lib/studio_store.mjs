@@ -1,0 +1,292 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * Shared state store, host-RPC, and coercion adapter for `src/lib/`
+ * controllers. Injectable in Node unit tests via `setStudioRuntimeAdapter`.
+ */
+
+import {scheduleToast} from './ui_actions.mjs';
+
+let customAdapter = null;
+
+export function setStudioRuntimeAdapter(adapter) {
+  customAdapter = adapter || null;
+}
+
+function getAether() {
+  if (customAdapter && customAdapter.aether) return customAdapter.aether;
+  if (typeof Aether !== 'undefined' && Aether) return Aether;
+  if (typeof window !== 'undefined' && window && window.Aether) return window.Aether;
+  return null;
+}
+
+export function getRouter() {
+  if (customAdapter && customAdapter.router) return customAdapter.router;
+  const a = getAether();
+  return a && a.router ? a.router : null;
+}
+
+export function getFetch() {
+  if (customAdapter && typeof customAdapter.fetch === 'function') return customAdapter.fetch;
+  if (typeof fetch === 'function') return fetch;
+  return null;
+}
+
+export function getSubscribe() {
+  if (customAdapter && typeof customAdapter.subscribe === 'function') return customAdapter.subscribe;
+  const a = getAether();
+  return a && typeof a.subscribe === 'function' ? a.subscribe.bind(a) : null;
+}
+
+export function read(key, fallback) {
+  if (customAdapter && typeof customAdapter.read === 'function') {
+    const v = customAdapter.read(key);
+    return v === undefined ? fallback : v;
+  }
+  const a = getAether();
+  if (!a || typeof a.read !== 'function') return fallback;
+  const v = a.read(key);
+  return v === undefined ? fallback : v;
+}
+
+export function write(key, value) {
+  if (customAdapter && typeof customAdapter.write === 'function') {
+    customAdapter.write(key, value);
+    return;
+  }
+  const a = getAether();
+  if (a && typeof a.write === 'function') {
+    a.write(key, value);
+  }
+}
+
+export function batch(fn) {
+  if (customAdapter && typeof customAdapter.batch === 'function') {
+    customAdapter.batch(fn);
+    return;
+  }
+  const a = getAether();
+  if (a && typeof a.batch === 'function') {
+    a.batch(fn);
+    return;
+  }
+  fn();
+}
+
+export function callHost(name, args) {
+  const payload = args && typeof args === 'object' ? args : {};
+  if (customAdapter && typeof customAdapter.host === 'function') {
+    return Promise.resolve(customAdapter.host(name, payload));
+  }
+  const a = getAether();
+  if (!a || typeof a.host !== 'function') {
+    return Promise.resolve(undefined);
+  }
+  try {
+    return Promise.resolve(a.host(name, payload));
+  } catch (err) {
+    return Promise.reject(err);
+  }
+}
+
+/**
+ * Coerces a `StateStore` scalar to string without losing `"0"` or `"false"`
+ * when Boa parses raw strings via `serde_json::from_str`.
+ */
+export function asStr(val, fallback = '') {
+  if (val === undefined || val === null) return fallback;
+  return String(val);
+}
+
+export function readStr(key, fallback = '') {
+  const v = read(key, undefined);
+  if (v === undefined || v === null) return fallback;
+  return String(v);
+}
+
+export function asBool(val, fallback = false) {
+  if (val === undefined || val === null || val === '') return fallback;
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'number') return val !== 0;
+  const s = String(val).trim().toLowerCase();
+  if (s === 'true' || s === '1') return true;
+  if (s === 'false' || s === '0') return false;
+  return fallback;
+}
+
+export function readBool(key, fallback = false) {
+  return asBool(read(key, undefined), fallback);
+}
+
+export function asNum(val, fallback = 0) {
+  if (val === undefined || val === null || val === '') return fallback;
+  const n = typeof val === 'number' ? val : Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+export function readNum(key, fallback = 0) {
+  return asNum(read(key, undefined), fallback);
+}
+
+export function asArray(val) {
+  if (Array.isArray(val)) return val;
+  if (typeof val === 'string' && val.trim().startsWith('[')) {
+    try {
+      const parsed = JSON.parse(val);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+export function readArray(key) {
+  return asArray(read(key, undefined));
+}
+
+export function nowMs() {
+  if (typeof performance !== 'undefined' && performance && typeof performance.now === 'function') {
+    return performance.now();
+  }
+  return Date.now();
+}
+
+export function showToast(msg, durationMs) {
+  scheduleToast(
+    msg,
+    durationMs,
+    () => readStr('toastMessage', ''),
+    (next) => write('toastMessage', next),
+  );
+}
+
+export function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return Math.round(n) + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / (1024 * 1024)).toFixed(2) + ' MB';
+}
+
+export function savePref(key, value) {
+  void callHost('studio.host.savePref', {key: String(key), value: asStr(value, '')}).catch(() => {});
+}
+
+/**
+ * Shared mutable controller state (never exposed as `export let` so
+ * `aether_bundler`'s snapshot-bound named imports stay coherent).
+ */
+export const sctx = {
+  initialized: false,
+  platform: 'web',
+  origin: '',
+  href: '',
+  baseHref: '',
+  isHostedCrossOrigin: false,
+  defaultBridgeUrl: '',
+  bridgeCapabilities: new Set(),
+  bridgePhotorealLabel: '',
+  bridgeCyclesLabel: '',
+  activeProjectUnsub: null,
+  activeEditUnsub: null,
+  activeBridgePatchWait: null,
+  contextSyncTimer: null,
+  localOverrideSession: false,
+  localPatchUndoDepth: 0,
+  explicitLayersFromBridge: false,
+  lastViewerConfig: null,
+  activeExplicitConfig: null,
+  activeExplicitTitle: false,
+  activeExplicitSubtitle: false,
+  activeSceneThreeLiveApplied: false,
+  userTouchedMood: false,
+  userTouchedView: false,
+  demoCatalog: [],
+  loadedDemoId: '',
+  activeModelConfigUrl: '',
+  hashLoadGen: 0,
+  navNextId: 1,
+  activeLocalNavId: 0,
+  activeNavKey: '',
+  navSessionIds: [],
+  navUnsub: null,
+  sceneBookmarkNames: [],
+  savedBookmarks: [],
+  isReplayingPatches: false,
+  drainingEvents: false,
+  drainingAgain: false,
+  scriptCompileStartedAt: 0,
+};
+
+/** Late-bound cross-module callbacks (prevents circular ES module imports). */
+export const sreg = {};
+
+export function isBridgeProjectActive() {
+  return readBool('bridgeConnected', false) && !readStr('activeDemoId', '').trim() && !sctx.localOverrideSession;
+}
+
+export function resetStudioControllerState() {
+  if (sctx.activeProjectUnsub) {
+    try { sctx.activeProjectUnsub(); } catch { /* ignore */ }
+  }
+  if (sctx.activeEditUnsub) {
+    try { sctx.activeEditUnsub(); } catch { /* ignore */ }
+  }
+  if (sctx.navUnsub) {
+    try { sctx.navUnsub(); } catch { /* ignore */ }
+  }
+  if (sctx.contextSyncTimer !== null && typeof clearTimeout === 'function') {
+    clearTimeout(sctx.contextSyncTimer);
+  }
+  sctx.initialized = false;
+  sctx.platform = 'web';
+  sctx.origin = '';
+  sctx.href = '';
+  sctx.baseHref = '';
+  sctx.isHostedCrossOrigin = false;
+  sctx.defaultBridgeUrl = '';
+  sctx.bridgeCapabilities = new Set();
+  sctx.bridgePhotorealLabel = '';
+  sctx.bridgeCyclesLabel = '';
+  sctx.activeProjectUnsub = null;
+  sctx.activeEditUnsub = null;
+  sctx.activeBridgePatchWait = null;
+  sctx.contextSyncTimer = null;
+  sctx.localOverrideSession = false;
+  sctx.localPatchUndoDepth = 0;
+  sctx.explicitLayersFromBridge = false;
+  sctx.lastViewerConfig = null;
+  sctx.activeExplicitConfig = null;
+  sctx.activeExplicitTitle = false;
+  sctx.activeExplicitSubtitle = false;
+  sctx.activeSceneThreeLiveApplied = false;
+  sctx.userTouchedMood = false;
+  sctx.userTouchedView = false;
+  sctx.demoCatalog = [];
+  sctx.loadedDemoId = '';
+  sctx.activeModelConfigUrl = '';
+  sctx.hashLoadGen = 0;
+  sctx.navNextId = 1;
+  sctx.activeLocalNavId = 0;
+  sctx.activeNavKey = '';
+  sctx.navSessionIds = [];
+  sctx.navUnsub = null;
+  sctx.sceneBookmarkNames = [];
+  sctx.savedBookmarks = [];
+  sctx.isReplayingPatches = false;
+  sctx.drainingEvents = false;
+  sctx.drainingAgain = false;
+  sctx.scriptCompileStartedAt = 0;
+}

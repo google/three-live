@@ -19,7 +19,15 @@ import path from 'node:path';
 import test from 'node:test';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {readStudioFile, readStudioJsx} from './_test_studio_source.mjs';
-import {readHostSource, stageWebHostModule} from './_test_host_loader.mjs';
+import {
+  S4A_HOST_PRIMITIVES,
+  S4A_MIGRATED_HANDLERS,
+  attachStudioController,
+  createMockAetherRouter,
+  readHostSource,
+  readSharedLibSource,
+  stageWebHostModule,
+} from './_test_host_loader.mjs';
 import {
   computeHideAllLayers,
   computeLayerFilter,
@@ -147,6 +155,8 @@ async function createWebHostHarness(opts = {}) {
 
   let disposed = false;
   let activeSubOnDelta = null;
+  let activeSubOnEvent = null;
+  let activeEditSubOnEvent = null;
   const aetherApi = {
     read(k) {
       return disposed ? undefined : state.get(k);
@@ -167,10 +177,18 @@ async function createWebHostHarness(opts = {}) {
     },
     ...(opts.mockSubscribe
       ? {
-          subscribe(_id, subOpts) {
-            activeSubOnDelta = subOpts.onStateDelta;
+          subscribe(first, second) {
+            const subOpts = first && typeof first === 'object' && !Array.isArray(first) ? first : (second || {});
+            const ep = String(subOpts.endpoint || '');
+            if (typeof subOpts.onStateDelta === 'function') activeSubOnDelta = subOpts.onStateDelta;
+            if (typeof subOpts.onEvent === 'function') {
+              if (ep.includes('/edit/')) activeEditSubOnEvent = subOpts.onEvent;
+              else activeSubOnEvent = subOpts.onEvent;
+            }
             return () => {
-              activeSubOnDelta = null;
+              if (activeSubOnDelta === subOpts.onStateDelta) activeSubOnDelta = null;
+              if (activeEditSubOnEvent === subOpts.onEvent) activeEditSubOnEvent = null;
+              if (activeSubOnEvent === subOpts.onEvent) activeSubOnEvent = null;
             };
           },
         }
@@ -315,10 +333,21 @@ async function createWebHostHarness(opts = {}) {
   } finally {
     delete globalThis[envKey];
   }
-  hosts = mod.default;
+  const router = createMockAetherRouter({loc: win.location, doc});
+  aetherApi.router = router;
+  const ctrl = await attachStudioController({
+    staged,
+    aetherApi,
+    rawHosts: mod.default,
+    router,
+    getFetch: () => harnessFetch,
+    setHostsRef: (h) => { hosts = h; },
+  });
+  hosts = ctrl.hosts;
 
   return {
     hosts,
+    rawHosts: mod.default,
     state,
     editLog,
     executedScripts,
@@ -328,11 +357,18 @@ async function createWebHostHarness(opts = {}) {
       undoStack = Array.from({length: n}, (_, i) => ({op: 'stub', i}));
     },
     emitSseEvent: (ev) => {
-      if (!activeSubOnDelta) throw new Error('No active SSE subscriber');
-      activeSubOnDelta({__studioSseEvent: JSON.stringify(ev)});
+      const fn = activeEditSubOnEvent || activeSubOnEvent;
+      if (fn) {
+        fn({event: 'message', data: JSON.stringify(ev)});
+      } else if (activeSubOnDelta) {
+        activeSubOnDelta({__studioSseEvent: JSON.stringify(ev)});
+      } else {
+        throw new Error('No active SSE subscriber');
+      }
     },
     cleanup() {
       disposed = true;
+      ctrl.dispose();
       for (const id of activeTimers) realClearTimeout(id);
       activeTimers.clear();
       for (const [k, v] of Object.entries(prevGlobals)) {
@@ -742,7 +778,7 @@ test('web.ts surfaces Patch replay failed on studio.onSceneLoaded when a queued 
     for (let i = 0; i < 60 && h.state.get('activeVersionId') !== 'v2'; i++) {
       await new Promise((r) => setTimeout(r, 15));
     }
-    h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 1, triCount: 2}});
+    await h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 1, triCount: 2}});
     await waitFor(() => /Patch replay failed/.test(String(h.state.get('editError') || '')));
     assert.match(String(h.state.get('editError')), /Patch replay failed: Unsupported replacement features/);
     assert.match(String(h.state.get('toastMessage')), /Patch replay failed: Unsupported replacement features/);
@@ -769,8 +805,10 @@ test('Web, Android, and iOS host implementations maintain History + Undo + Tier 
     assert.match(src, /parentId/, `${label} must preserve parentId on version entries`);
     assert.match(src, /reportPatchFailure/, `${label} must surface live and replayed Tier 1 patch errors via reportPatchFailure`);
     assert.match(src, /Patch replay failed/, `${label} must surface Patch replay failed errors instead of swallowing them`);
-    assert.match(src, /expectsLivePatch/, `${label} must await viewer receipt on bridge fast-patch ready events`);
   }
+  const sharedLibSrc = readSharedLibSource(STUDIO_ROOT);
+  assert.match(sharedLibSrc, /expectsLivePatch/, 'shared src/lib/ must await viewer receipt on bridge fast-patch ready events');
+  assert.match(sharedLibSrc, /Patch replay failed/, 'shared src/lib/ must surface Patch replay failed errors');
 
   // Ensure none of the platforms destructively pop or truncate localVersions on undo/restore/branch
   assert.doesNotMatch(webSrc, /localVersions\.pop\(/, 'web.ts must not destructively pop localVersions on undo');
@@ -1107,7 +1145,7 @@ test('web.ts Direct OpenAI Photoreal works with default/unkeyed photoProvider, i
 test('Studio Layers host: toggle, solo, exit-solo via row click, hideAll/showAll, filter & 3-platform parity', async () => {
   const h = await createWebHostHarness();
   try {
-    h.hosts['studio.onSceneLoaded'].run({
+    await h.hosts['studio.onSceneLoaded'].run({
       args: {
         layerNamesJson: JSON.stringify(['Floor 1', 'Floor 2', 'Roof']),
         meshCount: 12,
@@ -1269,12 +1307,12 @@ test('Studio Inspect/Edit UX: sectionFlip, persistent measureReadout, clearMeasu
     h.hosts['studio.setViewOption'].run({args: {key: 'spatialMeasure', value: 'none'}});
     h.state.set('drawerOpen', true);
     h.state.set('activeTab', 'edit');
-    h.hosts['studio.onMeshClick'].run({args: {mesh: 'RoofMesh', nodeIndex: 1}});
+    await h.hosts['studio.onMeshClick'].run({args: {mesh: 'RoofMesh', nodeIndex: 1}});
     assert.equal(h.state.get('selections').length, 1);
     assert.equal(h.state.get('selections')[0].mesh, 'RoofMesh');
 
     h.state.set('activeTab', 'inspect');
-    h.hosts['studio.onMeshClick'].run({args: {mesh: 'WallMesh', nodeIndex: 2}});
+    await h.hosts['studio.onMeshClick'].run({args: {mesh: 'WallMesh', nodeIndex: 2}});
     assert.deepEqual(h.state.get('selections'), []);
 
     // 4. Cross-platform parity across Web, Android, and iOS (reactive measureClearRevision, zero 16ms bounce)
@@ -1370,7 +1408,7 @@ test('Studio Project tab & Zero-State UX: closeProject, deduplicated exports, de
     h.state.set('hiddenLayerList', ['Roof']);
     h.state.set('canShareLink', true);
 
-    h.hosts['studio.closeProject'].run({});
+    await h.hosts['studio.closeProject'].run({});
     assert.equal(h.state.get('hasModel'), false);
     assert.equal(h.state.get('modelUrl'), '');
     assert.equal(h.state.get('inlineCode'), '');
@@ -1479,17 +1517,17 @@ test('Studio Project tab & Zero-State UX: closeProject, deduplicated exports, de
     /rm -rf "\$NATIVE_OUT_DIR\/apps\/studio\/android\/app\/src\/main\/assets\/scenes"/,
     'build.sh should clean Android assets/scenes before staging',
   );
+  const sharedLibSrc = readSharedLibSource(STUDIO_ROOT);
+  for (const token of ['export function closeProject', 'export function reopenBridgeProject', 'thumbUrl', 'reopenBridgeTitle']) {
+    assert.ok(sharedLibSrc.includes(token), `shared src/lib/ must implement ${token}`);
+  }
   for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
     const src = readHostByPath(hostPath);
     for (const token of [
-      'studio.closeProject',
-      'studio.reopenBridgeProject',
       'extraExportsList',
       'primaryGlbExportUrl',
       'primaryGlbSizeLabel',
       'canShareLink',
-      'reopenBridgeTitle',
-      'thumbUrl',
       '/files/',
       '.gltf',
     ]) {
@@ -1627,7 +1665,7 @@ test('Closed Bridge + active Demo isolates Edit, Direct Edit, Restore, Undo, Con
     assert.equal(h.state.get('bridgeConnected'), true);
 
     // Close bridge project and open the Espresso demo while bridge stays connected
-    h.hosts['studio.closeProject'].run({});
+    await h.hosts['studio.closeProject'].run({});
     assert.equal(h.state.get('bridgeConnected'), true);
     await h.hosts['studio.loadDemo'].run({args: {id: 'espresso'}});
     assert.equal(
@@ -1892,7 +1930,7 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
     // Deep-linking/loading instanced by id still works
     await h.hosts['studio.loadDemo'].run({args: {id: 'instanced'}});
     assert.equal(h.state.get('activeDemoId'), 'instanced');
-    h.hosts['studio.closeProject'].run({});
+    await h.hosts['studio.closeProject'].run({});
 
     // Paste JS: load starter (zero-state example), compile success, and compile error rollback
     h.hosts['studio.openCreateDialog'].run({args: {intent: 'create', tab: 'paste'}});
@@ -1904,7 +1942,7 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
     await h.hosts['studio.compilePastedScript'].run({args: {code: '// ok v1', filename: 'my_box'}});
     assert.equal(h.state.get('entryFile'), 'my_box.js');
     assert.equal(h.state.get('createPasteBusy'), true);
-    h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 1, triCount: 12}});
+    await h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 1, triCount: 12}});
     assert.equal(h.state.get('createModalOpen'), false);
     assert.equal(h.state.get('createPasteBusy'), false);
     assert.ok(String(h.state.get('compileMsLabel')).length > 0, 'compileMsLabel should populate on scene load');
@@ -1913,7 +1951,7 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
     h.state.set('files', [{path: 'my_box.js', name: 'my_box.js', kind: 'source'}]);
     h.hosts['studio.openCreateDialog'].run({args: {intent: 'replace', tab: 'paste'}});
     await h.hosts['studio.compilePastedScript'].run({args: {code: 'BAD(', filename: 'broken.js'}});
-    h.hosts['studio.onSceneError'].run({args: {message: 'SyntaxError: bad', stage: 'script'}});
+    await h.hosts['studio.onSceneError'].run({args: {message: 'SyntaxError: bad', stage: 'script'}});
     assert.equal(h.state.get('createModalOpen'), true);
     assert.equal(h.state.get('createError'), 'SyntaxError: bad');
     assert.equal(h.state.get('entryFile'), 'my_box.js', 'failed replace paste must restore previous entryFile');
@@ -1927,14 +1965,14 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
     assert.equal(h.state.get('scriptModalOpen'), true);
     assert.equal(h.state.get('scriptModalCode'), '// ok v1');
     await h.hosts['studio.recompileScript'].run({args: {code: 'oops()', path: 'my_box.js'}});
-    h.hosts['studio.onSceneError'].run({args: {message: 'ReferenceError: oops', stage: 'script'}});
+    await h.hosts['studio.onSceneError'].run({args: {message: 'ReferenceError: oops', stage: 'script'}});
     assert.equal(h.state.get('scriptModalOpen'), true);
     assert.equal(h.state.get('scriptModalError'), 'ReferenceError: oops');
     assert.equal(h.state.get('inlineCode'), '// ok v1');
     assert.equal(h.state.get('versions').length, 1, 'failed recompile must not add History version');
 
     await h.hosts['studio.recompileScript'].run({args: {code: '// ok v2', path: 'my_box.js'}});
-    h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 2, triCount: 24}});
+    await h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 2, triCount: 24}});
     assert.equal(h.state.get('scriptModalOpen'), false);
     assert.equal(h.state.get('versions').length, 2, 'successful recompile should push History v2');
     assert.equal(h.state.get('activeVersionId'), 'v2');
@@ -1942,7 +1980,7 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
     // Explicit external .js URL works via Create -> Open
     h.hosts['studio.openCreateDialog'].run({args: {intent: 'replace', tab: 'open'}});
     await h.hosts['studio.openFromUrl'].run({args: {url: 'https://cdn.example.com/remote_scene.js'}});
-    h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 1, triCount: 4}});
+    await h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 1, triCount: 4}});
     assert.equal(h.state.get('entryFile'), 'remote_scene.js');
     assert.equal(h.state.get('createModalOpen'), false);
 
@@ -1969,7 +2007,7 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
     h.hosts['studio.openCreateDialog'].run({args: {intent: 'replace', tab: 'paste'}});
     await h.hosts['studio.compilePastedScript'].run({args: {code: 'ERR(', filename: 'err.js'}});
     assert.equal(revokedBlobs.length, revokedBefore, 'blob URLs must stay alive while replacement compile is pending');
-    h.hosts['studio.onSceneError'].run({args: {message: 'boom', stage: 'script'}});
+    await h.hosts['studio.onSceneError'].run({args: {message: 'boom', stage: 'script'}});
     assert.equal(h.state.get('modelUrl'), activeGltfUrl);
     assert.ok(!revokedBlobs.includes(activeGltfUrl), 'active blob URL must remain unrevoked after rollback');
 
@@ -1982,7 +2020,7 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
 
     // Mode 3 media gating: offline -> blocked; Direct API allows up to 8 images (and native PDF on Gemini/Anthropic),
     // blocks >8 files, >20 MB, and PDF on OpenAI/custom Web
-    h.hosts['studio.closeProject'].run({});
+    await h.hosts['studio.closeProject'].run({});
     const img1 = new File([new Uint8Array([0x89, 0x50])], 'a.png', {type: 'image/png'});
     const img2 = new File([new Uint8Array([0x89, 0x50])], 'b.png', {type: 'image/png'});
     const pdf1 = new File([new Uint8Array([0x25, 0x50])], 'plan.pdf', {type: 'application/pdf'});
@@ -2043,7 +2081,6 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
       'studio.setCreateMediaWorkflow',
       'studio.loadSampleAduDrawings',
       'studio.submitCreateFiles',
-      'studio.openFromUrl',
       'studio.loadStarterScript',
       'studio.compilePastedScript',
       'studio.submitCreateFromMedia',
@@ -2052,7 +2089,7 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
       'studio.downloadScript',
       'studio.reloadScriptFromDisk',
       'studio.recompileScript',
-      'studio.onSceneError',
+      ...S4A_HOST_PRIMITIVES,
     ];
     const removedHosts = [
       'studio.copyBridgeCommand',
@@ -2062,6 +2099,7 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
       'studio.openCreateAiSettings',
       'studio.copyScript',
       'studio.revertScript',
+      ...S4A_MIGRATED_HANDLERS,
     ];
     for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
       const src = readHostByPath(hostPath);
@@ -2069,10 +2107,13 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
         assert.ok(src.includes(fn), `${path.basename(hostPath)} missing ${fn}`);
       }
       for (const removed of removedHosts) {
-        assert.ok(!src.includes(removed), `${path.basename(hostPath)} should not register removed ${removed}`);
+        assert.ok(!src.includes(`'${removed}'`) && !src.includes(`"${removed}"`), `${path.basename(hostPath)} should not register removed ${removed}`);
       }
-      assert.ok(src.includes('featured'), `${path.basename(hostPath)} must filter featured demos`);
+      if (hostPath !== WEB_HOST_PATH) {
+        assert.ok(src.includes('featured'), `${path.basename(hostPath)} must filter featured demos`);
+      }
     }
+    assert.ok(readSharedLibSource(STUDIO_ROOT).includes('featured'), 'shared src/lib/ must filter featured demos');
     const ktSrc = readHostByPath(ANDROID_HOST_PATH);
     const swiftSrc = readHostByPath(IOS_HOST_PATH);
     assert.ok(ktSrc.includes('if (files == null)'), 'android.kt must guard nullable showFilePicker files');
@@ -2374,7 +2415,7 @@ test('PR 3 audit regressions: blob picker, scene replacement, providers, cancell
         modelUrl: h.state.get('modelUrl'),
         inlineCode: h.state.get('inlineCode'),
       };
-      h.hosts['studio.onSceneLoaded'].run({
+      await h.hosts['studio.onSceneLoaded'].run({
         args: {
           layerNamesJson: JSON.stringify(['Shade', 'Base']),
           bookmarkNamesJson: JSON.stringify(['Front', 'Detail']),
@@ -2625,7 +2666,7 @@ test('PR 3 audit regressions: blob picker, scene replacement, providers, cancell
     await pickFiles([{name: 'plan.pdf', file: new File([pdfBuf], 'plan.pdf', {type: 'application/pdf'})}]);
     const buildP = h.hosts['studio.submitCreateFromMedia'].run({args: {prompt: 'Slow build'}});
     await compileStartedP;
-    h.hosts['studio.closeProject'].run({});
+    await h.hosts['studio.closeProject'].run({});
     assert.equal(h.state.get('isEditing'), false, 'closeProject resets isEditing');
     assert.equal(h.state.get('hasModel'), false, 'closeProject clears hasModel');
     releaseCompile();
@@ -2830,7 +2871,7 @@ test('Studio Create Prompt tab: text-to-3D from zero state (Direct API, Architec
     assert.equal(h.state.get('editError'), '');
 
     // Compile failure rollback restores zero-state snapshot (hasModel === false)
-    h.hosts['studio.closeProject'].run({});
+    await h.hosts['studio.closeProject'].run({});
     assert.equal(h.state.get('hasModel'), false);
     const origExec = viewer.executeScript;
     viewer.executeScript = async () => {

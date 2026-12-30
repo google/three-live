@@ -12,12 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {deriveSidecarUrl} from '../../lib/sidecar_config.mjs';
-import {DEMO_VIEWER_CONFIG} from './constants.ts';
-import {beginPendingCompile, captureSceneSnapshot, resetLocalVersions} from './history.ts';
-import {applyProject, loadDemoManifest, openLocalScript} from './project.ts';
+import {resolveDefaultFovBounds} from '../../lib/viewer_state.mjs';
+import {resetLocalVersions} from './history.ts';
+import {applyProject, openLocalScript} from './project.ts';
 import {isShareableRemoteModelUrl} from './qr.ts';
-import {fetchModelSidecarConfig, resolveDefaultFovBounds} from './sidecar.ts';
 import {
   apiUrl,
   batch,
@@ -30,21 +28,9 @@ import {
   write,
 } from './state.ts';
 import {
-  parseStudioUrl,
-  pushLocalNavEntry,
-  refreshCurrentLocalNavSnapshot,
-  resolveConfigParamUrl,
-  resolveModelParamUrl,
-  syncDocumentTitle,
-  updateStudioUrl,
-} from './url.ts';
-import {
-  decodeSceneParam,
-  findDemo,
   formatBytes,
   readFileAsDataUrl,
   revokeSceneBlobUrls,
-  sceneAssetUrl,
 } from './utils.ts';
 import {
   applyCameraAttrs,
@@ -56,7 +42,7 @@ import {
   resetViewState,
 } from './viewport.ts';
 
-function openStandaloneGlb(uri, name, sizeLabel, opts) {
+export function openStandaloneGlb(uri, name, sizeLabel, opts) {
   const o = opts || {};
   const sidecar = o.sidecar && typeof o.sidecar === 'object' ? o.sidecar : null;
   const scCam = sidecar && sidecar.camera && typeof sidecar.camera === 'object' ? sidecar.camera : null;
@@ -72,6 +58,7 @@ function openStandaloneGlb(uri, name, sizeLabel, opts) {
   ctx.activeExplicitTitle = Boolean(sidecar && sidecar.title);
   ctx.activeExplicitSubtitle = Boolean(sidecar && sidecar.subtitle);
   ctx.activeSceneThreeLiveApplied = false;
+  ctx.hostOpenedScene = !o.fromController;
   ctx.userTouchedMood = false;
   write('viewMood', '');
   write('timeOfDayExpr', '');
@@ -163,214 +150,18 @@ function openStandaloneGlb(uri, name, sizeLabel, opts) {
     write('hasChecks', false);
     write('checksSummary', '');
     write('checksItems', []);
+    if (!(ctx.lastViewerConfig && ctx.lastViewerConfig.solar)) {
+      write('solarLatitude', '');
+      write('solarLongitude', '');
+      write('northYaw', '');
+    }
     write('hasSolar', false);
     write('hasWalkable', false);
     write('hasBookmarks', false);
     write('bookmarkNames', []);
   });
   rt.updateBackendStatus();
-  syncDocumentTitle();
-}
-
-export async function openModelFromUrl(rawUrl, updateUrl, opts) {
-  const o = opts || {};
-  let resolved;
-  try {
-    resolved = resolveModelParamUrl(rawUrl, {allowExternalJs: Boolean(o.allowExternalJs)});
-  } catch (err) {
-    const msg = (err && err.message) || 'Invalid model URL';
-    if (!o.silentToast) showToast(msg);
-    if (o.throwOnError) throw new Error(msg);
-    return false;
-  }
-  const gen = ++ctx.hashLoadGen;
-  const pageOrigin = typeof window !== 'undefined' && window.location && window.location.origin ? window.location.origin : '';
-  let isSameOrigin = false;
-  try {
-    isSameOrigin = Boolean(pageOrigin) && pageOrigin !== 'null' && new URL(resolved.url).origin === pageOrigin;
-  } catch {
-    isSameOrigin = false;
-  }
-  const shouldUpdateUrl = Boolean(updateUrl) && (resolved.kind === 'glb' || isSameOrigin);
-  const rawConfig = String(o.config || '').trim();
-  const urlUpdatePayload = shouldUpdateUrl
-    ? (rawConfig
-        ? {model: String(rawUrl).trim(), config: rawConfig, push: true}
-        : {model: String(rawUrl).trim(), push: true})
-    : Boolean(updateUrl)
-      ? {clearScene: true, push: true, recordLocalNav: true}
-      : null;
-  let resolvedConfigUrl = '';
-  const loadSidecar = async () => {
-    if (rawConfig) {
-      let resolvedCfg;
-      try {
-        resolvedCfg = resolveConfigParamUrl(rawConfig);
-      } catch (err) {
-        if (gen === ctx.hashLoadGen && !o.silentToast) {
-          showToast('Ignored config URL: ' + ((err && err.message) || 'invalid'));
-        }
-        return null;
-      }
-      if (isShareableRemoteModelUrl(resolvedCfg)) resolvedConfigUrl = resolvedCfg;
-      const r = await fetchModelSidecarConfig(resolvedCfg);
-      if (!r.ok && gen === ctx.hashLoadGen && !o.silentToast) {
-        showToast('Could not load config ' + rawConfig);
-      }
-      return r.config;
-    }
-    const autoUrl = deriveSidecarUrl(resolved.url);
-    if (!autoUrl) return null;
-    const r = await fetchModelSidecarConfig(autoUrl);
-    return r.config;
-  };
-  if (resolved.kind === 'glb') {
-    const prevUrl = String(read('modelUrl', ''));
-    if (o.trackPending && prevUrl && resolved.url === prevUrl) {
-      if (urlUpdatePayload && !urlUpdatePayload.recordLocalNav) {
-        updateStudioUrl({...urlUpdatePayload, push: false});
-      }
-      batch(() => {
-        write('createUrlBusy', false);
-        write('createError', '');
-        write('createModalOpen', false);
-      });
-      showToast(resolved.name + ' is already open');
-      return true;
-    }
-    const sidecar = await loadSidecar();
-    if (gen !== ctx.hashLoadGen) return false;
-    refreshCurrentLocalNavSnapshot();
-    const prevSnap = o.trackPending ? captureSceneSnapshot() : null;
-    if (o.trackPending) {
-      beginPendingCompile(
-        'url',
-        prevSnap,
-        resolved.name,
-        false,
-        '',
-        urlUpdatePayload,
-      );
-    }
-    openStandaloneGlb(resolved.url, resolved.name, '', {
-      silentLoading: Boolean(o.silentLoading),
-      keepBlobUrls: Boolean(o.trackPending),
-      sidecar,
-      configUrl: resolvedConfigUrl,
-    });
-    if (urlUpdatePayload && !o.trackPending) {
-      if (urlUpdatePayload.recordLocalNav) pushLocalNavEntry();
-      else updateStudioUrl(urlUpdatePayload);
-    }
-    return true;
-  }
-  try {
-    const [res, sidecar] = await Promise.all([
-      fetch(resolved.url, {cache: 'no-store'}),
-      loadSidecar(),
-    ]);
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const code = await res.text();
-    if (gen !== ctx.hashLoadGen) return false;
-    refreshCurrentLocalNavSnapshot();
-    const prevSnap = o.trackPending ? captureSceneSnapshot() : null;
-    if (o.trackPending) {
-      beginPendingCompile(
-        'url',
-        prevSnap,
-        resolved.name,
-        false,
-        '',
-        urlUpdatePayload,
-      );
-    }
-    ctx.localOverrideSession = true;
-    openLocalScript(resolved.name, code, {
-      title: (sidecar && sidecar.title) || undefined,
-      summary: 'URL scene',
-      viewerConfig: (sidecar && sidecar.viewer) || DEMO_VIEWER_CONFIG,
-      sidecar,
-      silentLoading: Boolean(o.silentLoading),
-      keepBlobUrls: Boolean(o.trackPending),
-    });
-    if (urlUpdatePayload && !o.trackPending) {
-      if (urlUpdatePayload.recordLocalNav) pushLocalNavEntry();
-      else updateStudioUrl(urlUpdatePayload);
-    }
-    return true;
-  } catch (err) {
-    const rawMsg = err && err.message ? err.message : String(err);
-    const msg = /failed to fetch|networkerror|load failed/i.test(rawMsg)
-      ? 'Could not fetch ' + resolved.name + ' (network error or CORS blocked)'
-      : 'Failed to load ' + resolved.name + ': ' + rawMsg;
-    if (gen === ctx.hashLoadGen && !o.silentToast) showToast(msg);
-    if (o.throwOnError) throw new Error(msg);
-    return false;
-  }
-}
-
-export async function loadDemoById(id, updateHash) {
-  const preset = findDemo(id);
-  if (!preset) {
-    showToast('Unknown demo "' + String(id || '') + '"');
-    return false;
-  }
-  rt.cancelDirectMediaBuild(true);
-  const gen = ++ctx.hashLoadGen;
-  try {
-    const res = await fetch(sceneAssetUrl(preset.file), {cache: 'no-store'});
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const code = await res.text();
-    if (gen !== ctx.hashLoadGen) return false;
-    refreshCurrentLocalNavSnapshot();
-    openLocalScript(preset.file, code, {
-      title: preset.name,
-      subtitle: preset.description,
-      demoId: preset.id,
-      summary: 'Demo: ' + preset.name,
-      viewerConfig: DEMO_VIEWER_CONFIG,
-    });
-    if (updateHash) updateStudioUrl({demo: preset.id, push: true});
-    showToast('Loaded ' + preset.name);
-    return true;
-  } catch (err) {
-    if (gen === ctx.hashLoadGen) {
-      showToast('Failed to load ' + preset.name + ': ' + (err && err.message ? err.message : String(err)));
-    }
-    return false;
-  }
-}
-
-export async function openFromHash() {
-  const parsed = parseStudioUrl();
-  if (!parsed.hasScene) return false;
-  if (parsed.sceneCode) {
-    const gen = ++ctx.hashLoadGen;
-    try {
-      const code = await decodeSceneParam(parsed.sceneCode);
-      if (gen !== ctx.hashLoadGen) return false;
-      openLocalScript('shared.js', code, {
-        title: 'Shared scene',
-        summary: 'Shared link',
-        viewerConfig: DEMO_VIEWER_CONFIG,
-      });
-      showToast('Loaded shared scene');
-      return true;
-    } catch (err) {
-      if (gen === ctx.hashLoadGen) {
-        showToast('Could not open link: ' + (err && err.message ? err.message : String(err)));
-      }
-      return false;
-    }
-  }
-  if (parsed.model) {
-    return await openModelFromUrl(parsed.model, false, {config: parsed.config});
-  }
-  if (parsed.demo) {
-    if (ctx.demoCatalog.length === 0) await loadDemoManifest();
-    return await loadDemoById(parsed.demo, false);
-  }
-  return false;
+  rt.syncDocumentTitle();
 }
 
 export async function uploadOrOpenEntries(entries, opts) {
@@ -466,7 +257,7 @@ export async function uploadOrOpenEntries(entries, opts) {
   // rewrite its relative URIs to local blob URLs before opening.
   const gltfEntry = modelItems.find((e) => isGltfName(e.name));
   if (gltfEntry && entries.length > 1) {
-    refreshCurrentLocalNavSnapshot();
+    rt.refreshLocalNav();
     ctx.localOverrideSession = true;
     revokeSceneBlobUrls();
     const assetMap = new Map();
@@ -514,13 +305,13 @@ export async function uploadOrOpenEntries(entries, opts) {
     openStandaloneGlb(finalUri, String(gltfEntry.name), totalBytes > 0 ? formatBytes(totalBytes) : '', {
       keepBlobUrls: true,
     });
-    pushLocalNavEntry();
+    rt.captureAndEmitLocalNav();
     showToast('Opened ' + gltfEntry.name + ' with ' + (entries.length - 1) + ' linked asset(s)');
     return true;
   }
 
   if (modelItems.length > 0) {
-    refreshCurrentLocalNavSnapshot();
+    rt.refreshLocalNav();
     ctx.localOverrideSession = true;
     const entry = modelItems[modelItems.length - 1];
     const name = String(entry.name || 'model.glb');
@@ -529,20 +320,20 @@ export async function uploadOrOpenEntries(entries, opts) {
     if (typeof uri === 'string' && uri.startsWith('blob:')) ctx.activeSceneBlobUrls.push(uri);
     const sizeLabel = entry.file && entry.file.size ? formatBytes(entry.file.size) : '';
     openStandaloneGlb(uri, name, sizeLabel, {keepBlobUrls: true});
-    pushLocalNavEntry();
+    rt.captureAndEmitLocalNav();
     showToast('Opened ' + name + ' locally');
     return true;
   }
 
   if (jsItems.length > 0) {
-    refreshCurrentLocalNavSnapshot();
+    rt.refreshLocalNav();
     ctx.localOverrideSession = true;
     const entry =
       (o.entryName && jsItems.find((e) => e.name === o.entryName)) || rt.pickPrimaryJsEntry(jsItems) || jsItems[0];
     const name = String(entry.name || 'scene.js');
     const text = entry.file ? await entry.file.text() : await (await fetch(entry.uri)).text();
     openLocalScript(name, text, {summary: 'Initial script'});
-    pushLocalNavEntry();
+    rt.captureAndEmitLocalNav();
     if (jsItems.length > 1) {
       showToast('Loaded ' + name + ' (multi-file .js imports require a local bridge)');
     } else {

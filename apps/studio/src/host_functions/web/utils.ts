@@ -52,10 +52,6 @@ export function sceneAssetUrl(rel) {
   return studioAssetUrl('scenes/' + rel);
 }
 
-export function hasSceneHash() {
-  return rt.parseStudioUrl().hasScene;
-}
-
 function fromBase64Url(text) {
   if (!/^[A-Za-z0-9_-]*$/.test(text)) throw new Error('Invalid base64url link.');
   const b64 = text.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (text.length % 4)) % 4);

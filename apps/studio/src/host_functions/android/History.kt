@@ -411,9 +411,15 @@ internal val snapshotStateKeys =
     "primaryGlbExportUrl", "primaryGlbSizeLabel",
     "layerNames", "hiddenLayerList", "hiddenLayersStr", "soloLayer", "layerFilter",
     "visibleLayerCount", "hiddenLayerCount", "layerRows", "layersOpen",
-    "hasChecks", "checksSummary", "checksItems", "hasSolar", "hasWalkable",
-    "hasBookmarks", "bookmarkNames", "navigation", "activeBookmark", "viewerBookmarkName",
-    "cameraLensShift", "hiddenMeshList", "hiddenMeshesStr", "meshCount", "triCount",
+    "hasChecks", "checksSummary", "checksItems",
+    "solarLatitude", "solarLongitude", "northYaw", "solarDate", "solarTz",
+    "timeOfDay", "timeOfDayExpr", "timeOfDayLabel",
+    "sunriseHour", "sunsetHour", "sunriseLabel", "sunsetLabel", "hasSolar",
+    "viewMood", "viewBloomThreshold", "viewBloomRadius", "viewDaylightLamps",
+    "viewShadowMaps", "viewShadowMapSize", "viewMaxActiveLocalLights", "viewMaxLocalShadowLights",
+    "hasWalkable", "hasBookmarks", "bookmarkNames", "navigation", "activeBookmark",
+    "viewerBookmarkName", "cameraLensShift", "hiddenMeshList", "hiddenMeshesStr",
+    "meshCount", "triCount",
   )
 
 internal fun AppHostFunctions.captureSceneSnapshot(store: StateStore): SceneSnapshot {
@@ -439,6 +445,8 @@ internal fun AppHostFunctions.captureSceneSnapshot(store: StateStore): SceneSnap
     modelConfigUrl = activeModelConfigUrl,
     localOverride = localOverrideSession.get(),
     explicitLayersFromBridge = explicitLayersFromBridge,
+    lastViewerSolarJson = lastViewerSolar?.toString(),
+    lastViewerMood = lastViewerMood,
     savedLocalVersions = savedVers,
     savedLocalNextVersion = localNextVersion.get(),
     savedLocalPatchUndoDepth = localPatchUndoDepth.get(),
@@ -456,6 +464,8 @@ internal fun AppHostFunctions.restoreSceneSnapshot(s: StateStore, snap: SceneSna
   activeModelConfigUrl = snap.modelConfigUrl
   localOverrideSession.set(snap.localOverride)
   explicitLayersFromBridge = snap.explicitLayersFromBridge
+  lastViewerSolar = snap.lastViewerSolarJson?.let { runCatching { JSONObject(it) }.getOrNull() }
+  lastViewerMood = snap.lastViewerMood
   activeSceneThreeLiveApplied = true
   synchronized(localVersions) {
     localVersions.clear()
@@ -477,8 +487,9 @@ internal fun AppHostFunctions.restoreSceneSnapshot(s: StateStore, snap: SceneSna
     activeBridgePendingPatches.addAll(snap.savedActiveBridgePendingPatches)
   }
   for ((k, v) in snap.stateStrings) {
-    s.setState(k, v)
+    if (k != "hasSolar") s.setState(k, v)
   }
+  snap.stateStrings["hasSolar"]?.let { s.setState("hasSolar", it) }
   s.setState("hasModel", snap.hasModel.toString())
   s.setState("modelUrl", snap.modelUrl)
   s.setState("inlineCode", snap.inlineCode)
@@ -526,18 +537,19 @@ internal fun AppHostFunctions.beginPendingCompile(
   pushHistory: Boolean,
   nextCode: String = "",
   waiter: Pair<CountDownLatch, AtomicReference<String?>>? = null,
+  pendingUrlUpdateJson: String? = null,
 ): Long {
   val token = pendingCompileSeq.incrementAndGet()
   val timeout = Runnable { handleSceneCompileError(store, "Timed out while loading $name", expectedToken = token) }
-  val next = PendingCompile(kind, prev, name, pushHistory, nextCode, timeout, token, waiter)
+  val next = PendingCompile(kind, prev, name, pushHistory, nextCode, pendingUrlUpdateJson, timeout, token, waiter)
   val displaced = pendingCompile.getAndSet(next)
   if (displaced != null) finishPendingCompile(displaced, "Cancelled")
   mainHandler.postDelayed(timeout, 20_000L)
   return token
 }
 
-internal fun AppHostFunctions.completePendingCompileOnMain(s: StateStore, elapsedLabel: String) {
-  val pc = clearPendingCompile(reason = null) ?: return
+internal fun AppHostFunctions.completePendingCompileOnMain(s: StateStore, elapsedLabel: String): String? {
+  val pc = clearPendingCompile(reason = null) ?: return null
   if (pc.kind == "paste" || pc.kind == "url") {
     s.setState("createPasteBusy", "false")
     s.setState("createUrlBusy", "false")
@@ -561,6 +573,7 @@ internal fun AppHostFunctions.completePendingCompileOnMain(s: StateStore, elapse
     s.setState("isLoadingModel", "false")
     showToast(s, "Recompiled ${pc.name.substringAfterLast('/')}" + if (elapsedLabel.isNotEmpty()) " in $elapsedLabel" else "")
   }
+  return pc.pendingUrlUpdateJson
 }
 
 internal fun AppHostFunctions.handleSceneCompileError(store: StateStore, message: String, expectedToken: Long = 0L) {

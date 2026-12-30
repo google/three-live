@@ -32,7 +32,7 @@ import {
 import {runDirectEdit} from './direct_edit.ts';
 import {beginPendingCompile, captureSceneSnapshot, clearPendingCompile} from './history.ts';
 import {cancelDirectMediaBuild} from './llm_client.ts';
-import {loadDemoById, openModelFromUrl, uploadOrOpenEntries} from './project_open.ts';
+import {uploadOrOpenEntries} from './project_open.ts';
 import {applyProject, loadDemoManifest, openLocalScript} from './project.ts';
 import {
   aether,
@@ -42,12 +42,11 @@ import {
   isBridgeProjectActive,
   normalizeBaseUrl,
   read,
+  rt,
   showToast,
   write,
 } from './state.ts';
-import {refreshCurrentLocalNavSnapshot} from './url.ts';
 import {
-  decodeSceneParam,
   entryToBlob,
   findDemo,
   readFileAsDataUrl,
@@ -210,116 +209,6 @@ export const createHandlers = {
       }
     },
   },
-  'studio.openFromUrl': {
-    run: async ({args}) => {
-      if (read('createUrlBusy', false) || read('createPasteBusy', false)) return;
-      const inputEl = typeof document !== 'undefined' ? document.getElementById('studio_create_url_input') : null;
-      const raw = String(
-        (args && args.url) || (inputEl && typeof inputEl.value === 'string' ? inputEl.value : read('createUrl', '')),
-      ).trim();
-      if (!raw) {
-        write('createError', 'Enter a .glb, .gltf, or .js URL');
-        return;
-      }
-      const gen = ++ctx.hashLoadGen;
-      cancelDirectMediaBuild(true);
-      batch(() => {
-        write('createUrl', raw);
-        write('createUrlBusy', true);
-        write('createError', '');
-      });
-      try {
-        // Support pasting Studio #s=z: / #s=b: / #p= share URLs directly
-        // (unless the URL path itself points directly to a model/script file).
-        const hashIdx = raw.indexOf('#');
-        const beforeHash = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
-        const beforeHashPath = beforeHash.split('?')[0];
-        let targetRaw = raw;
-        let explicitConfig = '';
-        if (hashIdx >= 0 && !/\.(glb|gltf|m?js)$/i.test(beforeHashPath)) {
-          const hp = new URLSearchParams(raw.slice(hashIdx + 1));
-          const sParam = hp.get('s');
-          if (sParam) {
-            const code = await decodeSceneParam(sParam);
-            if (gen !== ctx.hashLoadGen) return;
-            refreshCurrentLocalNavSnapshot();
-            const prevSnap = captureSceneSnapshot();
-            beginPendingCompile('url', prevSnap, 'shared.js', false, '', {
-              sceneCode: sParam,
-              push: true,
-            });
-            ctx.localOverrideSession = true;
-            openLocalScript('shared.js', code, {
-              title: 'Shared scene',
-              summary: 'Shared link',
-              viewerConfig: DEMO_VIEWER_CONFIG,
-              silentLoading: true,
-              keepBlobUrls: true,
-            });
-            return;
-          }
-          const pParam = hp.get('p');
-          if (pParam) {
-            if (ctx.demoCatalog.length === 0) await loadDemoManifest();
-            if (gen !== ctx.hashLoadGen) return;
-            if (!findDemo(pParam)) {
-              batch(() => {
-                write('createUrlBusy', false);
-                write('createError', 'Unknown demo "' + pParam + '"');
-              });
-              return;
-            }
-            const ok = await loadDemoById(pParam, true);
-            write('createUrlBusy', false);
-            if (ok) write('createModalOpen', false);
-            else write('createError', 'Failed to load demo "' + pParam + '"');
-            return;
-          }
-        }
-        const qIdx = beforeHash.indexOf('?');
-        if (qIdx >= 0 && !/\.(glb|gltf|m?js)$/i.test(beforeHashPath)) {
-          const sp = new URLSearchParams(beforeHash.slice(qIdx + 1));
-          const qModel = String(sp.get('model') || '').trim();
-          const qConfig = String(sp.get('config') || '').trim();
-          const qDemo = String(sp.get('demo') || '').trim();
-          if (!qModel && qDemo) {
-            if (ctx.demoCatalog.length === 0) await loadDemoManifest();
-            if (gen !== ctx.hashLoadGen) return;
-            if (!findDemo(qDemo)) {
-              batch(() => {
-                write('createUrlBusy', false);
-                write('createError', 'Unknown demo "' + qDemo + '"');
-              });
-              return;
-            }
-            const ok = await loadDemoById(qDemo, true);
-            write('createUrlBusy', false);
-            if (ok) write('createModalOpen', false);
-            else write('createError', 'Failed to load demo "' + qDemo + '"');
-            return;
-          }
-          if (qModel) {
-            targetRaw = qModel;
-            explicitConfig = qConfig;
-          }
-        }
-        await openModelFromUrl(targetRaw, true, {
-          allowExternalJs: true,
-          silentToast: true,
-          throwOnError: true,
-          silentLoading: true,
-          trackPending: true,
-          config: explicitConfig,
-        });
-      } catch (err) {
-        clearPendingCompile();
-        batch(() => {
-          write('createUrlBusy', false);
-          write('createError', (err && err.message) || String(err));
-        });
-      }
-    },
-  },
   'studio.loadStarterScript': {
     run: async () => {
       write('createError', '');
@@ -393,7 +282,7 @@ export const createHandlers = {
         }
         return;
       }
-      refreshCurrentLocalNavSnapshot();
+      rt.refreshLocalNav();
       const prevSnap = captureSceneSnapshot();
       ctx.localOverrideSession = true;
       beginPendingCompile('paste', prevSnap, filename, false, '', {

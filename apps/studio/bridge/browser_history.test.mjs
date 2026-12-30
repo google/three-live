@@ -18,7 +18,11 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {stageWebHostModule} from './_test_host_loader.mjs';
+import {
+  attachStudioController,
+  createMockAetherRouter,
+  stageWebHostModule,
+} from './_test_host_loader.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -278,8 +282,26 @@ async function createBrowserHistoryHarness(opts = {}) {
     return new Response('Not found', {status: 404});
   };
 
+  const router = createMockAetherRouter({
+    loc,
+    hist,
+    doc,
+    addWindowListener: (type, fn) => {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+  });
+  aetherApi.router = router;
+
   const mod = await import(pathToFileURL(modPath).href);
-  hosts = mod.default;
+  const ctrl = await attachStudioController({
+    staged,
+    aetherApi,
+    rawHosts: mod.default,
+    router,
+    setHostsRef: (h) => { hosts = h; },
+  });
+  hosts = ctrl.hosts;
 
   return {
     hosts,
@@ -299,6 +321,7 @@ async function createBrowserHistoryHarness(opts = {}) {
       pickerFiles = files;
     },
     cleanup() {
+      ctrl.dispose();
       for (const id of activeTimers) realClearTimeout(id);
       activeTimers.clear();
       globalThis.setTimeout = prevGlobals.setTimeout;
@@ -408,14 +431,14 @@ test('browser history: Home -> Model A -> Model B, dedup same URL, failed load r
 
     // Open Model A via Create -> URL and complete compile.
     await h.hosts['studio.openFromUrl'].run({args: {url: './house.glb'}});
-    h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 10, triCount: 100}});
+    await h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 10, triCount: 100}});
     assert.equal(h.hist.length, 2);
     assert.equal(h.loc.search, '?model=.%2Fhouse.glb');
     assert.equal(h.doc.title, 'Modern Residence — Three-Live Studio');
 
     // Open Model B via Create -> URL and complete compile.
     await h.hosts['studio.openFromUrl'].run({args: {url: './villa.glb'}});
-    h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 12, triCount: 120}});
+    await h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 12, triCount: 120}});
     assert.equal(h.hist.length, 3);
     assert.equal(h.loc.search, '?model=.%2Fvilla.glb');
     assert.equal(h.doc.title, 'Hillside Villa — Three-Live Studio');
@@ -426,7 +449,7 @@ test('browser history: Home -> Model A -> Model B, dedup same URL, failed load r
 
     // Failed URL load rolls back without pushing a broken history entry.
     await h.hosts['studio.openFromUrl'].run({args: {url: './broken.glb'}});
-    h.hosts['studio.onSceneError'].run({args: {message: 'HTTP 404'}});
+    await h.hosts['studio.onSceneError'].run({args: {message: 'HTTP 404'}});
     assert.equal(h.hist.length, 3);
     assert.equal(h.loc.search, '?model=.%2Fvilla.glb');
     assert.equal(h.doc.title, 'Hillside Villa — Three-Live Studio');
@@ -473,7 +496,7 @@ test('browser history: direct deep link follows standard web behavior (no synthe
     assert.equal(h.doc.title, 'Oakland House — Three-Live Studio');
 
     // Clicking Home pushes a Home entry so Back returns to the model.
-    h.hosts['studio.closeProject'].run({});
+    await h.hosts['studio.closeProject'].run({});
     assert.equal(h.hist.length, 2);
     assert.equal(h.hist.state?.studioNav, 'home');
     assert.equal(h.loc.pathname + h.loc.search, '/asset/3b56/');
@@ -481,7 +504,7 @@ test('browser history: direct deep link follows standard web behavior (no synthe
     assert.equal(h.doc.title, 'Three-Live Studio');
 
     // Clicking Home while already on Home does not push a duplicate entry.
-    h.hosts['studio.closeProject'].run({});
+    await h.hosts['studio.closeProject'].run({});
     assert.equal(h.hist.length, 2);
 
     // Back returns to the deep-linked model; Forward returns to Home.
@@ -522,14 +545,17 @@ test('browser history: local dropped GLB and pasted script support Back/Forward 
     assert.ok(String(localBlob).startsWith('blob:'), 'expected local blob URL');
     assert.equal(h.doc.title, 'custom_house — Three-Live Studio');
 
+    const flushNav = () => new Promise((r) => setTimeout(r, 10));
     // Back to Home preserves the pinned blob URL so Forward can restore it.
     assert.equal(h.hist.back(), true);
+    await flushNav();
     assert.equal(h.state.get('hasModel'), false);
     assert.equal(h.doc.title, 'Three-Live Studio');
     assert.ok(!h.revokedBlobs.includes(localBlob), 'pinned local nav blob URL must not be revoked on Back');
 
     // Forward restores the local GLB without re-uploading.
     assert.equal(h.hist.forward(), true);
+    await flushNav();
     assert.equal(h.state.get('hasModel'), true);
     assert.equal(h.state.get('modelUrl'), localBlob);
     assert.equal(h.doc.title, 'custom_house — Three-Live Studio');
@@ -538,27 +564,32 @@ test('browser history: local dropped GLB and pasted script support Back/Forward 
     await h.hosts['studio.compilePastedScript'].run({
       args: {filename: 'pavilion.js', code: 'scene.add(new THREE.Mesh());'},
     });
-    h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 1, triCount: 12}});
+    await h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 1, triCount: 12}});
     assert.equal(h.hist.length, 3);
     assert.equal(h.state.get('inlineCode'), 'scene.add(new THREE.Mesh());');
     assert.equal(h.doc.title, 'pavilion — Three-Live Studio');
 
     // Back -> local GLB, Back -> Home, Forward x2 -> pasted script.
     assert.equal(h.hist.back(), true);
+    await flushNav();
     assert.equal(h.state.get('modelUrl'), localBlob);
     assert.equal(h.state.get('inlineCode'), '');
     assert.equal(h.doc.title, 'custom_house — Three-Live Studio');
 
     assert.equal(h.hist.back(), true);
+    await flushNav();
     assert.equal(h.state.get('hasModel'), false);
 
     assert.equal(h.hist.forward(), true);
+    await flushNav();
     assert.equal(h.state.get('modelUrl'), localBlob);
     assert.equal(h.hist.forward(), true);
+    await flushNav();
     assert.equal(h.state.get('inlineCode'), 'scene.add(new THREE.Mesh());');
 
     // Stale/evicted local navId (e.g. restored browser tab) falls back cleanly to Home.
     h.hist.navigateExternal('/three-live/studio/', {studioNav: 'scene', kind: 'local', navId: 9999});
+    await flushNav();
     assert.equal(h.state.get('hasModel'), false);
     assert.ok(h.toasts.some((t) => /no longer cached/i.test(t)));
 
@@ -572,10 +603,11 @@ test('browser history: local dropped GLB and pasted script support Back/Forward 
     await h.hosts['studio.openFromUrl'].run({
       args: {url: `https://example.github.io/three-live/studio/#s=b:${b64}`},
     });
-    h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 1, triCount: 12}});
+    await h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 1, triCount: 12}});
     assert.equal(h.loc.hash, `#s=b:${b64}`);
     const beforeBackToasts = h.toasts.length;
     assert.equal(h.hist.back(), true);
+    await flushNav();
     assert.equal(h.state.get('hasModel'), false);
     // Forward triggers both popstate and hashchange; Shared scene toast must only fire once.
     assert.equal(h.hist.forward(), true);

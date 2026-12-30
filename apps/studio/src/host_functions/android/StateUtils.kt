@@ -26,20 +26,14 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
-import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
 import java.util.zip.Deflater
 import java.util.zip.Inflater
-import kotlin.math.PI
-import kotlin.math.acos
-import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sin
-import kotlin.math.tan
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -157,33 +151,6 @@ internal fun AppHostFunctions.isDirectReady(store: StateStore): Boolean {
 internal fun AppHostFunctions.optNullableString(obj: JSONObject, key: String, fallback: String = ""): String =
   if (obj.isNull(key)) fallback else obj.optString(key, fallback)
 
-internal fun AppHostFunctions.normalizeSetupRunner(raw: String): String =
-  when (raw.trim().lowercase(Locale.US)) {
-    "antigravity", "agy" -> "antigravity"
-    "claude-code", "claude" -> "claude-code"
-    "codex" -> "codex"
-    "gemini-cli", "gemini" -> "gemini-cli"
-    "watch" -> "watch"
-    "custom" -> "custom"
-    else -> "antigravity"
-  }
-
-internal fun AppHostFunctions.buildBridgeSetupCmd(runnerRaw: String): String =
-  when (val runner = normalizeSetupRunner(runnerRaw)) {
-    "watch" -> "node apps/studio/bridge/cli.mjs --watch --project ."
-    "custom" -> "node apps/studio/bridge/cli.mjs --runner custom --agent-cmd \"<cmd>\" --project ."
-    else -> "node apps/studio/bridge/cli.mjs --runner $runner --project ."
-  }
-
-internal fun AppHostFunctions.buildBridgeMcpCmd(rawUrl: String): String {
-  val base = normalizeBaseUrl(rawUrl)
-  return if (base.isNotEmpty() && base != DEFAULT_BRIDGE_URL) {
-    "node apps/studio/bridge/cli.mjs mcp --url $base"
-  } else {
-    "node apps/studio/bridge/cli.mjs mcp"
-  }
-}
-
 internal fun AppHostFunctions.applySelection(store: StateStore, selections: JSONArray) {
   val names = mutableListOf<String>()
   for (i in 0 until selections.length()) {
@@ -267,77 +234,8 @@ internal fun AppHostFunctions.formatHour(h: Double): String {
   return String.format(Locale.US, "%02d:%02d", fh, fm)
 }
 
-internal fun AppHostFunctions.computeSunHours(latDeg: Double, lonDeg: Double, tz: Double, isoDate: String): Pair<Double, Double> {
-  val lat = max(-89.0, min(89.0, latDeg))
-  val parts = isoDate.split("-")
-  val doy =
-    if (parts.size == 3) {
-      runCatching { java.time.LocalDate.of(parts[0].toInt(), parts[1].toInt(), parts[2].toInt()).dayOfYear }
-        .getOrDefault(172)
-    } else 172
-  val rad = Math.PI / 180.0
-  val decl = 23.44 * rad * sin((2.0 * Math.PI / 365.0) * (doy - 81))
-  val cosH = max(-1.0, min(1.0, -kotlin.math.tan(lat * rad) * kotlin.math.tan(decl) - 0.0145 / (cos(lat * rad) * cos(decl))))
-  val halfDay = (acos(cosH) / rad) / 15.0
-  val noon = 12.0 + (tz * 15.0 - lonDeg) / 15.0
-  return Pair(max(0.5, min(11.5, noon - halfDay)), max(12.5, min(23.5, noon + halfDay)))
-}
-
-internal fun AppHostFunctions.localIsoDate(): String {
-  val c = Calendar.getInstance()
-  return String.format(
-    Locale.US,
-    "%04d-%02d-%02d",
-    c.get(Calendar.YEAR),
-    c.get(Calendar.MONTH) + 1,
-    c.get(Calendar.DAY_OF_MONTH),
-  )
-}
-
 internal fun AppHostFunctions.localTzOffsetHours(): Double =
   TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 3600000.0
-
-internal fun AppHostFunctions.applySolarMeta(store: StateStore, solar: JSONObject, preserveUserTime: Boolean) {
-  if (!solar.has("latitude")) return
-  val lat = solar.optDouble("latitude", Double.NaN)
-  if (lat.isNaN()) return
-  val lon = solar.optDouble("longitude", 0.0)
-  val fallbackTz =
-    when {
-      solar.has("tzOffsetHours") && !solar.isNull("tzOffsetHours") ->
-        solar.optDouble("tzOffsetHours", localTzOffsetHours())
-      solar.has("tz") && !solar.isNull("tz") -> solar.optDouble("tz", localTzOffsetHours())
-      else -> localTzOffsetHours()
-    }.let { if (it.isFinite()) it else localTzOffsetHours() }
-  val tz = if (preserveUserTime) readDouble(store, "solarTz", fallbackTz) else fallbackTz
-  val north = if (solar.has("northYawDeg")) solar.optDouble("northYawDeg", 0.0) else solar.optDouble("northYaw", 0.0)
-  val authoredDate = if (solar.has("date") && !solar.isNull("date")) solar.optString("date", "").trim() else ""
-  val fallbackDate = authoredDate.ifEmpty { localIsoDate() }
-  val dateStr =
-    if (preserveUserTime) readStr(store, "solarDate", fallbackDate).trim().ifEmpty { fallbackDate }
-    else fallbackDate
-  val rawTod =
-    if (solar.has("timeOfDay") && !solar.isNull("timeOfDay"))
-      solar.optDouble("timeOfDay", DEFAULT_TIME_OF_DAY)
-    else DEFAULT_TIME_OF_DAY
-  val fallbackTod = if (rawTod.isFinite()) rawTod else DEFAULT_TIME_OF_DAY
-  val tod = if (preserveUserTime) readDouble(store, "timeOfDay", fallbackTod) else fallbackTod
-  val (sr, ss) = computeSunHours(lat, lon, tz, dateStr)
-  store.setState("hasSolar", "true")
-  store.setState("solarLatitude", lat.toString())
-  store.setState("solarLongitude", lon.toString())
-  store.setState("solarTz", tz.toString())
-  store.setState("northYaw", north.toString())
-  store.setState("solarDate", dateStr)
-  val prevExpr = if (preserveUserTime) readStr(store, "timeOfDayExpr", "").trim() else ""
-  store.setState("timeOfDay", tod.toString())
-  store.setState("timeOfDayExpr", prevExpr.ifEmpty { tod.toString() })
-  store.setState("timeOfDayLabel", formatHour(tod))
-  store.setState("sunriseHour", sr.toString())
-  store.setState("sunsetHour", ss.toString())
-  store.setState("sunriseLabel", formatHour(sr))
-  store.setState("sunsetLabel", formatHour(ss))
-}
 
 internal fun AppHostFunctions.httpRequest(
   method: String,
@@ -558,6 +456,13 @@ internal fun AppHostFunctions.resetViewState(s: StateStore) {
   s.setState("viewAmbientOcclusionIntensity", "")
   s.setState("viewAmbientOcclusionRadius", "")
   s.setState("viewAmbientOcclusionQuality", "auto")
+  s.setState("viewBloomThreshold", "")
+  s.setState("viewBloomRadius", "")
+  s.setState("viewDaylightLamps", "")
+  s.setState("viewShadowMaps", "")
+  s.setState("viewShadowMapSize", "")
+  s.setState("viewMaxActiveLocalLights", "")
+  s.setState("viewMaxLocalShadowLights", "")
   s.setState("viewExposure", "1.0")
   s.setState("viewExposureAuto", "false")
   s.setState("viewExposureAttr", "1.0")

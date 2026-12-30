@@ -17,7 +17,6 @@ import {DIRECT_PROVIDER_DEFAULTS, STORAGE_PREFIX} from './constants.ts';
 
 export const ctx = {
   initialized: false,
-  activeUnsub: null,
   toastTimer: null,
   dragDepth: 0,
   lastViewerConfig: null,
@@ -25,6 +24,7 @@ export const ctx = {
   activeExplicitTitle: false,
   activeExplicitSubtitle: false,
   activeSceneThreeLiveApplied: false,
+  hostOpenedScene: false,
   explicitLayersFromBridge: false,
   defaultRendererAttr: null,
   userTouchedView: false,
@@ -34,9 +34,8 @@ export const ctx = {
   loadedDemoSource: '',
   activeModelConfigUrl: '',
   hashLoadGen: 0,
-  navNextId: 1,
+  navNextId: 100000,
   activeLocalNavId: 0,
-  activeNavKey: '',
   safetyTimer: null,
   cameraActionRev: 0,
   lastCameraTarget: '',
@@ -52,7 +51,6 @@ export const ctx = {
   lastPointerDown: null,
   lastMeshClickAt: 0,
   pendingEditPromise: null,
-  activeBridgePatchWait: null,
   pendingImage: null,
   pendingMediaJob: null,
   sampleAduReqGen: 0,
@@ -70,7 +68,6 @@ export const ctx = {
   activeDirectSource: '',
   queuedReplayPatches: [],
   activeBridgePendingPatches: [],
-  isReplayingPatches: false,
   photo3dBlob: null,
   photo3dUploadBase64: '',
   photoRealBlob: null,
@@ -88,16 +85,14 @@ export const ctx = {
   scriptModalReqGen: 0,
   roomGlbPromise: null,
   roomPreviewSeq: 0,
-  activeProjectEvents: null,
   bridgeCapabilities: new Set(),
-  contextSyncTimer: null,
   isRestoringVersion: false,
   localOverrideSession: false,
+  pendingHostEvents: [],
+  hostEventWaiter: null,
 };
 
 export const rt = {};
-
-export const navSessionCache = new Map();
 
 export function aether() {
   return window.Aether;
@@ -224,65 +219,6 @@ export function isHostedCrossOrigin() {
   } catch {
     return false;
   }
-}
-
-export function normalizeSetupRunner(raw) {
-  const r = String(raw || '').trim().toLowerCase();
-  if (
-    r === 'antigravity' ||
-    r === 'claude-code' ||
-    r === 'codex' ||
-    r === 'gemini-cli' ||
-    r === 'watch' ||
-    r === 'custom'
-  ) {
-    return r;
-  }
-  if (r === 'agy') return 'antigravity';
-  if (r === 'claude') return 'claude-code';
-  if (r === 'gemini') return 'gemini-cli';
-  return 'antigravity';
-}
-
-function buildBridgeSetupCommands(runnerRaw, bridgeUrlRaw) {
-  const runner = normalizeSetupRunner(runnerRaw);
-  const crossOrigin = isHostedCrossOrigin();
-  const origin = crossOrigin ? window.location.origin : '';
-  const corsFlag = origin ? ' --cors-origin ' + origin : '';
-  let cmd;
-  if (runner === 'watch') {
-    cmd = 'node apps/studio/bridge/cli.mjs --watch --project .' + corsFlag;
-  } else if (runner === 'custom') {
-    cmd = 'node apps/studio/bridge/cli.mjs --runner custom --agent-cmd "<cmd>" --project .' + corsFlag;
-  } else {
-    cmd = 'node apps/studio/bridge/cli.mjs --runner ' + runner + ' --project .' + corsFlag;
-  }
-  const base = normalizeBaseUrl(bridgeUrlRaw || '');
-  const mcpCmd =
-    base && base !== 'http://127.0.0.1:4310'
-      ? 'node apps/studio/bridge/cli.mjs mcp --url ' + base
-      : 'node apps/studio/bridge/cli.mjs mcp';
-  const hint = crossOrigin
-    ? 'Hosted over ' +
-      origin +
-      ': command includes --cors-origin ' +
-      origin +
-      ' (works in Chrome/Edge/Firefox; Safari blocks HTTPS→localhost — use --serve-static).'
-    : '';
-  return {runner, cmd, mcpCmd, hint};
-}
-
-export function refreshBridgeSetupUi(runnerRaw, bridgeUrlRaw) {
-  const info = buildBridgeSetupCommands(
-    runnerRaw !== undefined ? runnerRaw : read('bridgeSetupRunner', 'antigravity'),
-    bridgeUrlRaw !== undefined ? bridgeUrlRaw : read('bridgeUrl', ''),
-  );
-  batch(() => {
-    write('bridgeSetupRunner', info.runner);
-    write('bridgeSetupCmd', info.cmd);
-    write('bridgeMcpCmd', info.mcpCmd);
-    write('bridgeOriginHint', info.hint);
-  });
 }
 
 export function isBridgeProjectActive() {

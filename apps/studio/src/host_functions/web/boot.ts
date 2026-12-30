@@ -12,34 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {formatHour, localTzOffsetHours} from '../../lib/solar.mjs';
-import {connectBridge, scheduleBridgeContextSync} from './bridge.ts';
-import {DEFAULT_TIME_OF_DAY} from './constants.ts';
+import {scheduleBridgeContextSync} from './bridge.ts';
 import {
   closeCreateDialog,
   closeScriptModal,
   handleCreateOpenPicked,
   queueCreateMediaEntries,
 } from './create.ts';
-import {exitPhotoMode, reframePhoto, syncPhotoStageLayout, updateBackendStatus} from './photo.ts';
-import {openFromHash, uploadOrOpenEntries} from './project_open.ts';
-import {loadDemoManifest} from './project.ts';
-import {applySceneThreeLiveDefaultsIfNeeded} from './sidecar.ts';
-import {
-  aether,
-  batch,
-  ctx,
-  isHostedCrossOrigin,
-  loadPref,
-  normalizePhotoProvider,
-  normalizeSetupRunner,
-  read,
-  refreshBridgeSetupUi,
-  showToast,
-  write,
-} from './state.ts';
-import {computeNavKey, handleHistoryNavigation, parseStudioUrl, syncDocumentTitle} from './url.ts';
-import {localIsoDate} from './utils.ts';
+import {exitPhotoMode, reframePhoto, syncPhotoStageLayout} from './photo.ts';
+import {uploadOrOpenEntries} from './project_open.ts';
+import {aether, batch, ctx, read, rt, showToast, write} from './state.ts';
 import {
   applyCameraAttrs,
   applyViewerAttrs,
@@ -49,41 +31,7 @@ import {
   isViewportLoaded,
 } from './viewport.ts';
 
-export const bootHandlers = {
-  'studio.init': {
-    run: () => {
-      if (ctx.initialized) return;
-      ctx.initialized = true;
-
-      const savedUrl = loadPref('bridgeUrl', '');
-      const savedMode = loadPref('backendMode', 'bridge');
-      const savedSetupRunner = normalizeSetupRunner(loadPref('bridgeSetupRunner', 'antigravity'));
-      const crossOriginHost = isHostedCrossOrigin();
-      const initialBridgeUrl = savedUrl || (crossOriginHost ? 'http://127.0.0.1:4310' : '');
-      const isMobileUa = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
-      const isHeadsetUa = /OculusBrowser|Quest|Pico|VisionOS|Android XR/i.test(navigator.userAgent || '');
-      batch(() => {
-        write('bridgeUrl', initialBridgeUrl);
-        write('backendMode', savedMode);
-        write('bridgeSetupRunner', savedSetupRunner);
-        write('directProvider', loadPref('directProvider', 'gemini'));
-        write('directEndpoint', loadPref('directEndpoint', ''));
-        write('directModel', loadPref('directModel', 'gemini-2.5-flash'));
-        write('directImageModel', loadPref('directImageModel', ''));
-        write('directApiKey', loadPref('directApiKey', ''));
-        write('photoProvider', normalizePhotoProvider(loadPref('photoProvider', '')));
-        write('photoImageModel', loadPref('photoImageModel', ''));
-        write('photoApiKey', loadPref('photoApiKey', ''));
-        write('editSpeedMode', loadPref('editSpeedMode', 'auto'));
-        write('arAvailable', isMobileUa);
-        write('xrDevice', isHeadsetUa ? 'headset' : isMobileUa ? 'phone' : 'desktop');
-        write('arPill', true);
-        write('arIsStill', /iPhone|iPad|iPod/i.test(navigator.userAgent || ''));
-        write('solarDate', localIsoDate());
-        write('solarTz', localTzOffsetHours());
-        write('timeOfDayLabel', formatHour(read('timeOfDay', DEFAULT_TIME_OF_DAY)));
-      });
-      refreshBridgeSetupUi(savedSetupRunner, initialBridgeUrl);
+export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
       const enableArIfSupported = () => {
         const tl = document.querySelector('three-live');
         if (tl) tl.setAttribute('ar', '');
@@ -103,8 +51,6 @@ export const bootHandlers = {
           enableArIfSupported();
         });
       }
-      updateBackendStatus();
-      syncPhotoStageLayout(0, 0);
 
       window.addEventListener('resize', () => {
         if (read('photoOpen', false) || read('photoMode', false)) {
@@ -267,8 +213,7 @@ export const bootHandlers = {
           e.preventDefault();
           const val = String(targetEl.value !== undefined ? targetEl.value : read('createUrl', ''));
           write('createUrl', val);
-          const fn = aether() && aether().host;
-          if (typeof fn === 'function') fn('studio.openFromUrl', {url: val});
+          rt.emitHostEvent({type: 'openFromUrl', url: val});
           return;
         }
         if (
@@ -445,99 +390,6 @@ export const bootHandlers = {
         true,
       );
 
-      const initialUrl = parseStudioUrl();
-      if (initialUrl.invalidBridge) {
-        showToast('Ignored invalid bridge URL parameter');
-      }
-      const explicitBridge = Boolean(initialUrl.bridge);
-      // On hosted HTTPS origins (e.g. GitHub Pages) with no previously saved bridgeUrl
-      // and no explicit ?bridge= param, don't auto-probe loopback on first load
-      // (avoids unsolicited Local Network Access prompts).
-      const shouldConnectBridge =
-        explicitBridge || (savedMode !== 'offline' && (!crossOriginHost || Boolean(savedUrl)));
-      const targetBridgeUrl = explicitBridge ? initialUrl.bridge : savedUrl;
-      if (initialUrl.hasScene) {
-        batch(() => {
-          write('isLoadingModel', true);
-          write('loadingLabel', 'Loading scene...');
-        });
-      } else if (explicitBridge) {
-        batch(() => {
-          write('isLoadingModel', true);
-          write('loadingLabel', 'Connecting to bridge...');
-        });
-      }
-      const manifestPromise = loadDemoManifest();
-      const bridgePromise = shouldConnectBridge
-        ? connectBridge(targetBridgeUrl, !explicitBridge, initialUrl.hasScene)
-        : Promise.resolve(false);
-      let bridgeTimer = null;
-      const bridgeWait = shouldConnectBridge
-        ? Promise.race([
-            bridgePromise,
-            new Promise((resolve) => {
-              bridgeTimer = setTimeout(() => {
-                bridgeTimer = null;
-                resolve(false);
-              }, explicitBridge ? 1500 : 600);
-            }),
-          ]).finally(() => {
-            if (bridgeTimer !== null) {
-              clearTimeout(bridgeTimer);
-              bridgeTimer = null;
-            }
-          })
-        : Promise.resolve(false);
-      void (async () => {
-        try {
-          await Promise.all([manifestPromise, bridgeWait]);
-          if (initialUrl.hasScene) {
-            await openFromHash();
-            if (read('hasModel', false)) {
-              const initKind = initialUrl.sceneCode ? 'shared' : initialUrl.model ? 'url' : 'demo';
-              const initState = {studioNav: 'scene', kind: initKind};
-              ctx.activeNavKey = computeNavKey(initialUrl, initState);
-              try {
-                if (typeof history !== 'undefined' && typeof history.replaceState === 'function') {
-                  const curPath =
-                    String(window.location.pathname || '') +
-                    String(window.location.search || '') +
-                    String(window.location.hash || '');
-                  history.replaceState(initState, '', curPath);
-                }
-              } catch {
-                // Ignore history errors in opaque/sandboxed origins.
-              }
-            }
-          }
-          if (!read('hasModel', false)) {
-            write('isLoadingModel', false);
-            if (!initialUrl.hasScene) {
-              ctx.activeNavKey = 'home';
-              try {
-                if (typeof history !== 'undefined' && typeof history.replaceState === 'function') {
-                  const curPath =
-                    String(window.location.pathname || '') +
-                    String(window.location.search || '') +
-                    String(window.location.hash || '');
-                  history.replaceState({studioNav: 'home'}, '', curPath);
-                }
-              } catch {
-                // Ignore history errors in opaque/sandboxed origins.
-              }
-            }
-          }
-          syncDocumentTitle();
-        } finally {
-          write('appReady', true);
-        }
-      })();
-      window.addEventListener('hashchange', () => {
-        void handleHistoryNavigation(null);
-      });
-      window.addEventListener('popstate', (ev) => {
-        void handleHistoryNavigation(ev && ev.state ? ev.state : null);
-      });
       // Re-apply viewer config & disable autoplay as soon as <three-live> materializes.
       const attachViewport = (tl) => {
         if (!tl || tl.__studioAttached) return;
@@ -560,8 +412,7 @@ export const bootHandlers = {
         const finishLoad = () => {
           cancelSafetyReveal();
           const gen = ctx.safetyRevealGen;
-          applySceneThreeLiveDefaultsIfNeeded(tl);
-          applyViewerAttrs(ctx.lastViewerConfig, tl, true);
+          applyViewerAttrs(ctx.lastViewerConfig, tl, true, {preserveSolar: true});
           if (!(ctx.lastViewerConfig && ctx.lastViewerConfig.autoplay === true) && typeof tl.pause === 'function') {
             try {
               tl.pause();
@@ -650,6 +501,4 @@ export const bootHandlers = {
         },
         true,
       );
-    },
-  },
-};
+}

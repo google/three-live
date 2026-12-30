@@ -1,0 +1,593 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * Shared local-bridge HTTP/SSE client and backend settings handlers built on
+ * AetherUX `fetch` and `Aether.subscribe` (`A3`).
+ */
+
+import {
+  normalizeEditSpeedMode,
+  normalizeSetupRunner,
+  refreshBridgeSetupUi,
+} from './bridge_setup.mjs';
+import {
+  asStr,
+  batch,
+  callHost,
+  getFetch,
+  getSubscribe,
+  isBridgeProjectActive,
+  readArray,
+  readBool,
+  readStr,
+  savePref,
+  sctx,
+  showToast,
+  sreg,
+  write,
+} from './studio_store.mjs';
+import {apiUrl, isLoopbackUrl, normalizeBaseUrl} from './url_utils.mjs';
+import {syncBookmarkState} from './viewer_state.mjs';
+
+export function closeProjectEvents() {
+  if (sctx.activeProjectUnsub) {
+    try {
+      sctx.activeProjectUnsub();
+    } catch {
+      // Ignore.
+    }
+    sctx.activeProjectUnsub = null;
+  }
+}
+
+export function closeEditEvents() {
+  if (sctx.activeEditUnsub) {
+    try {
+      sctx.activeEditUnsub();
+    } catch {
+      // Ignore.
+    }
+    sctx.activeEditUnsub = null;
+  }
+}
+
+export function reportPatchFailure(prefix, errMsg) {
+  const msg = asStr(errMsg, '') || 'Fast patch was rejected by viewer';
+  write('editError', prefix + ': ' + msg);
+  showToast(prefix + ': ' + msg);
+}
+
+async function applyGlbOnlyLiveUpdate(ev) {
+  try {
+    if (ev.reason === 'patch' && !ev.rebuilt && ev.patch && typeof ev.patch === 'object') {
+      const r = await callHost('studio.host.dispatchSceneEdit', {
+        patch: {...ev.patch, autoAccept: true},
+      });
+      if (!r || !r.applied) {
+        reportPatchFailure('Patch error', r && r.error);
+      }
+      if (r && typeof r.undoDepth === 'number') sctx.localPatchUndoDepth = r.undoDepth;
+    } else if (ev.reason === 'restore') {
+      while (sctx.localPatchUndoDepth > 0) {
+        const r = await callHost('studio.host.dispatchSceneEdit', {patch: {op: 'undo'}});
+        if (r && typeof r.undoDepth === 'number') sctx.localPatchUndoDepth = r.undoDepth;
+        else sctx.localPatchUndoDepth = Math.max(0, sctx.localPatchUndoDepth - 1);
+        if (!r || !r.applied) break;
+      }
+      const pending =
+        ev.project && Array.isArray(ev.project.pendingPatches) ? ev.project.pendingPatches : [];
+      for (let i = 0; i < pending.length; i++) {
+        const p = pending[i];
+        if (!p || typeof p !== 'object') continue;
+        const r = await callHost('studio.host.dispatchSceneEdit', {
+          patch: {...p, autoAccept: true},
+        });
+        if (r && typeof r.undoDepth === 'number') sctx.localPatchUndoDepth = r.undoDepth;
+        if (!r || !r.applied) {
+          reportPatchFailure('Patch replay failed', r && r.error);
+          break;
+        }
+      }
+    }
+  } catch (err) {
+    reportPatchFailure('Patch error', err && err.message ? err.message : String(err));
+  }
+}
+
+async function handleProjectEvent(ev, base) {
+  if (!ev || typeof ev !== 'object') return;
+  if (ev.type === 'project_updated' && ev.project) {
+    if (readBool('isEditing', false)) return;
+    if (!readBool('hasModel', false) || !isBridgeProjectActive()) return;
+    const meta = await callHost('studio.host.getBridgeContextMeta', {}).catch(() => null);
+    if (meta && (meta.isRestoringVersion || meta.hasPendingCompile)) return;
+    const nextVer = asStr(ev.versionId !== undefined ? ev.versionId : ev.project.activeVersionId, '');
+    const curVer = readStr('activeVersionId', '');
+    const nextUrl = ev.project.glbUrl ? apiUrl(base, ev.project.glbUrl) : '';
+    const curUrl = readStr('modelUrl', '');
+    if (nextVer && nextVer === curVer && nextUrl === curUrl) return;
+    if (typeof sreg.applyProject === 'function') {
+      await sreg.applyProject(ev.project, base, true);
+    }
+    void callHost('studio.host.handleBridgeEvent', {type: 'script_disk_change', base}).catch(() => {});
+    if (curUrl && nextUrl === curUrl) {
+      void applyGlbOnlyLiveUpdate(ev);
+    }
+    const label = asStr(ev.summary, '') || (nextVer ? 'Updated ' + nextVer : 'Scene reloaded');
+    showToast('Live reload · ' + label);
+  } else if (ev.type === 'camera' && ev.camera && typeof ev.camera === 'object') {
+    if (!isBridgeProjectActive() || !readBool('hasModel', false)) return;
+    void callHost('studio.host.handleBridgeEvent', {type: 'camera', camera: ev.camera}).catch(() => {});
+  } else if (ev.type === 'capture_request' && typeof ev.requestId === 'string' && ev.requestId) {
+    if (!isBridgeProjectActive() || !readBool('hasModel', false)) return;
+    void callHost('studio.host.handleBridgeEvent', {
+      type: 'capture_request',
+      base,
+      requestId: ev.requestId,
+      maxDimension: Number(ev.maxDimension) || 768,
+    }).catch(() => {});
+  } else if (ev.type === 'bookmarks' && Array.isArray(ev.savedBookmarks)) {
+    if (!isBridgeProjectActive()) return;
+    batch(() => {
+      syncBookmarkState(sctx.sceneBookmarkNames, ev.savedBookmarks);
+    });
+    void callHost('studio.host.handleBridgeEvent', {
+      type: 'bookmarks',
+      sceneBookmarkNames: sctx.sceneBookmarkNames,
+      savedBookmarks: ev.savedBookmarks,
+    }).catch(() => {});
+  } else if (ev.type === 'watch_error' && ev.message) {
+    showToast('Watch build failed: ' + String(ev.message));
+  }
+}
+
+export function openProjectEvents(base) {
+  closeProjectEvents();
+  if (!sctx.bridgeCapabilities.has('events')) return;
+  const subFn = getSubscribe();
+  if (!subFn) return;
+  const endpoint = apiUrl(base, '/events');
+  try {
+    sctx.activeProjectUnsub = subFn({
+      endpoint,
+      reconnect: true,
+      onEvent: (msg) => {
+        if (!msg || typeof msg.data !== 'string' || !msg.data) return;
+        try {
+          const ev = JSON.parse(msg.data);
+          void handleProjectEvent(ev, base);
+        } catch {
+          // Ignore malformed SSE payload.
+        }
+      },
+      onError: () => {
+        // Auto-reconnect handles transient bridge disconnects.
+      },
+    });
+  } catch {
+    // Ignore if SSE subscribe is unavailable.
+  }
+}
+
+export function scheduleBridgeContextSync() {
+  if (!isBridgeProjectActive() || !readBool('hasModel', false) || !sctx.bridgeCapabilities.has('context')) {
+    return;
+  }
+  if (sctx.contextSyncTimer !== null && typeof clearTimeout === 'function') {
+    clearTimeout(sctx.contextSyncTimer);
+  }
+  sctx.contextSyncTimer = setTimeout(() => {
+    sctx.contextSyncTimer = null;
+    void flushBridgeContextSync();
+  }, 250);
+}
+
+async function flushBridgeContextSync() {
+  if (!isBridgeProjectActive() || !readBool('hasModel', false) || !sctx.bridgeCapabilities.has('context')) {
+    return;
+  }
+  const fetchFn = getFetch();
+  if (!fetchFn) return;
+  const base = normalizeBaseUrl(readStr('bridgeUrl', sctx.defaultBridgeUrl));
+  if (!base && sctx.platform !== 'web') return;
+  const sels = readArray('selections');
+  const selection = sels
+    .map((s) => (typeof s === 'string' ? s : s && (s.mesh != null || s.name != null) ? String(s.mesh != null ? s.mesh : s.name) : ''))
+    .filter(Boolean);
+  const lastSel = sels.length > 0 ? sels[sels.length - 1] : null;
+  const lastHit =
+    lastSel &&
+    typeof lastSel.hitX === 'number' &&
+    typeof lastSel.hitY === 'number' &&
+    typeof lastSel.hitZ === 'number' &&
+    Number.isFinite(lastSel.hitX) &&
+    Number.isFinite(lastSel.hitY) &&
+    Number.isFinite(lastSel.hitZ)
+      ? [lastSel.hitX, lastSel.hitY, lastSel.hitZ]
+      : null;
+  const meta = await callHost('studio.host.getBridgeContextMeta', {}).catch(() => null);
+  const orbit = meta && meta.orbit ? String(meta.orbit) : readStr('lastCameraOrbit', '');
+  const target = meta && meta.target ? String(meta.target) : '';
+  const nav = readStr('navigation', 'orbit');
+  const bm = readStr('activeBookmark', '');
+  const camera =
+    orbit || target || nav || bm
+      ? {
+          ...(orbit ? {orbit} : {}),
+          ...(target ? {target} : {}),
+          ...(nav ? {navigation: nav} : {}),
+          ...(bm ? {bookmark: bm} : {}),
+        }
+      : null;
+  const prompt = readStr('promptText', '');
+  try {
+    await fetchFn(apiUrl(base, '/context'), {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({selection, hitPoint: lastHit, camera, prompt}),
+    });
+  } catch {
+    // Ignore transient context sync failures.
+  }
+}
+
+export async function connectBridge(rawUrl, silent, skipProject, navOpts) {
+  const base = normalizeBaseUrl(rawUrl !== undefined ? rawUrl : readStr('bridgeUrl', sctx.defaultBridgeUrl));
+  write('bridgeUrl', base);
+  refreshBridgeSetupUi(undefined, base);
+  if (!base && sctx.platform !== 'web') {
+    savePref('bridgeUrl', base);
+    return false;
+  }
+  const fetchFn = getFetch();
+  if (!fetchFn) return false;
+  try {
+    const res = await fetchFn(apiUrl(base, '/health'), {cache: 'no-store'});
+    if (!res || !res.ok) throw new Error('HTTP ' + (res ? res.status : 'error'));
+    const health = await res.json();
+    if (!health || health.ok !== true) throw new Error('Unexpected health response');
+    savePref('bridgeUrl', base);
+    const capsList = Array.isArray(health.capabilities)
+      ? health.capabilities.map((c) => asStr(c, '').trim()).filter(Boolean)
+      : [];
+    sctx.bridgeCapabilities = new Set(capsList);
+    sctx.bridgePhotorealLabel =
+      health.photoreal && typeof health.photoreal === 'object'
+        ? asStr(health.photoreal.label || health.photoreal.model || health.photoreal.provider, '').trim()
+        : '';
+    sctx.bridgeCyclesLabel =
+      health.cycles && typeof health.cycles === 'object'
+        ? asStr(health.cycles.label || health.cycles.provider, '').trim()
+        : '';
+    const liveWatch = Boolean(health.watch || sctx.bridgeCapabilities.has('live-watch'));
+    const preserveDirect = Boolean(silent && readStr('backendMode', 'bridge') === 'direct');
+    const agent = health.agent != null ? String(health.agent) : '';
+    batch(() => {
+      write('bridgeConnected', true);
+      write('bridgeAgent', agent);
+      write('bridgeLiveWatch', liveWatch);
+      if (!preserveDirect) write('backendMode', 'bridge');
+      write('bridgeError', '');
+      if (sctx.bridgeCapabilities.has('auto-frame') && readStr('backendModalContext', '') === 'auto-frame') {
+        write('backendModalNotice', '');
+        write('backendModalContext', '');
+        write('frameAutoError', '');
+      }
+      const hasRunner = sctx.bridgeCapabilities.has('coding-agent') || Boolean(agent);
+      const modalCtx = readStr('backendModalContext', '');
+      if (hasRunner && (modalCtx === 'create-media' || modalCtx === 'create-prompt')) {
+        write('backendModalNotice', '');
+        write('backendModalContext', '');
+        write('backendModalOpen', false);
+      }
+    });
+    if (!preserveDirect) savePref('backendMode', 'bridge');
+    void callHost('studio.host.setBridgeMeta', {
+      capabilities: capsList,
+      photorealLabel: sctx.bridgePhotorealLabel,
+      cyclesLabel: sctx.bridgeCyclesLabel,
+    }).catch(() => {});
+    openProjectEvents(base);
+    scheduleBridgeContextSync();
+    if (!skipProject && !readBool('createModalOpen', false)) {
+      const pRes = await fetchFn(apiUrl(base, '/project'), {cache: 'no-store'});
+      if (pRes && pRes.ok) {
+        const project = await pRes.json();
+        if (typeof sreg.applyProject === 'function') {
+          await sreg.applyProject(project, base, false, navOpts);
+        }
+      }
+    }
+    if (!silent) {
+      showToast('Connected to ' + (agent || (liveWatch ? 'Studio Live Watch' : 'Studio bridge')));
+    }
+    return true;
+  } catch (err) {
+    closeProjectEvents();
+    sctx.bridgeCapabilities = new Set();
+    sctx.bridgePhotorealLabel = '';
+    sctx.bridgeCyclesLabel = '';
+    batch(() => {
+      write('bridgeConnected', false);
+      write('bridgeAgent', '');
+      write('bridgeLiveWatch', false);
+      if (!silent) {
+        let msg = 'Could not reach bridge: ' + (err && err.message ? err.message : String(err));
+        if (sctx.isHostedCrossOrigin && Boolean(base) && isLoopbackUrl(base) && sctx.origin) {
+          msg +=
+            '. Make sure the bridge is started with --cors-origin ' +
+            sctx.origin +
+            ' (and allow local network access if prompted).';
+        }
+        write('bridgeError', msg);
+      }
+    });
+    void callHost('studio.host.setBridgeMeta', {
+      capabilities: [],
+      photorealLabel: '',
+      cyclesLabel: '',
+    }).catch(() => {});
+    return false;
+  }
+}
+
+export function setBridgeUrl(raw) {
+  const val = raw !== undefined && raw !== null ? String(raw) : '';
+  write('bridgeUrl', val);
+  refreshBridgeSetupUi(undefined, val);
+}
+
+export function selectBridgeRunner(rawRunner) {
+  const runner = normalizeSetupRunner(rawRunner);
+  savePref('bridgeSetupRunner', runner);
+  refreshBridgeSetupUi(runner);
+}
+
+export function setBackendMode(rawMode) {
+  const mode = asStr(rawMode, '').trim() || 'bridge';
+  write('backendModalTab', '');
+  write('backendMode', mode);
+  savePref('backendMode', mode);
+  if (mode === 'offline') {
+    closeProjectEvents();
+  } else if (mode === 'bridge' && readBool('bridgeConnected', false)) {
+    const base = normalizeBaseUrl(readStr('bridgeUrl', sctx.defaultBridgeUrl));
+    if (base || sctx.platform === 'web') openProjectEvents(base);
+  }
+  void callHost('studio.host.handleBridgeEvent', {type: 'update_backend'}).catch(() => {});
+}
+
+export function setEditSpeedMode(rawMode) {
+  const mode = normalizeEditSpeedMode(rawMode);
+  write('editSpeedMode', mode);
+  savePref('editSpeedMode', mode);
+}
+
+export function handleSseEvent(ev, base) {
+  if (!ev || typeof ev !== 'object') return;
+  const steps = readArray('editSteps').slice();
+  const logs = readArray('editLogs').slice();
+
+  if (ev.type === 'status') {
+    for (let i = 0; i < steps.length; i++) {
+      if (steps[i].status === 'running') steps[i] = {...steps[i], status: 'done'};
+    }
+    steps.push({id: String(ev.seq), message: asStr(ev.message, '') || 'Working...', status: 'running'});
+    write('editSteps', steps);
+  } else if (ev.type === 'log') {
+    logs.push(asStr(ev.line, ''));
+    if (logs.length > 10) logs.splice(0, logs.length - 10);
+    write('editLogs', logs);
+  } else if (ev.type === 'patch' && ev.payload) {
+    let parsedObj = null;
+    try {
+      const parsed = typeof ev.payload === 'string' ? JSON.parse(ev.payload) : {...ev.payload};
+      if (parsed && typeof parsed === 'object') {
+        if (parsed.autoAccept === undefined) parsed.autoAccept = true;
+        parsedObj = parsed;
+      }
+    } catch {
+      parsedObj = null;
+    }
+    if (parsedObj) {
+      sctx.activeBridgePatchWait = callHost('studio.host.dispatchSceneEdit', {patch: parsedObj}).then(
+        (receipt) => ({receipt}),
+        (err) => ({err}),
+      );
+    } else {
+      sctx.activeBridgePatchWait = Promise.resolve({
+        err: new Error('Invalid patch payload from bridge'),
+      });
+    }
+  } else if (ev.type === 'ready') {
+    closeEditEvents();
+    const prevModelUrl = readStr('modelUrl', '');
+    const nextGlbUrl = ev.project && ev.project.glbUrl ? apiUrl(base, ev.project.glbUrl) : '';
+    if (ev.project && typeof sreg.applyProject === 'function') {
+      void sreg.applyProject(ev.project, base, true);
+    }
+    const patchWait = sctx.activeBridgePatchWait;
+    sctx.activeBridgePatchWait = null;
+    const expectsLivePatch =
+      Boolean(patchWait) &&
+      (ev.fastPatch === true || !nextGlbUrl || nextGlbUrl === prevModelUrl);
+    if (expectsLivePatch) {
+      for (let i = 0; i < steps.length; i++) {
+        if (steps[i].status === 'running') steps[i] = {...steps[i], status: 'done'};
+      }
+      steps.push({id: String(ev.seq) + '-apply', message: 'Applying fast patch...', status: 'running'});
+      write('editSteps', steps);
+      void (async () => {
+        const outcome = await patchWait;
+        const curSteps = readArray('editSteps').slice();
+        const receipt = outcome && outcome.receipt;
+        if (receipt && typeof receipt.undoDepth === 'number') {
+          sctx.localPatchUndoDepth = receipt.undoDepth;
+        }
+        if (receipt && receipt.applied) {
+          for (let i = 0; i < curSteps.length; i++) {
+            if (curSteps[i].status === 'running') curSteps[i] = {...curSteps[i], status: 'done'};
+          }
+          curSteps.push({id: String(ev.seq), message: asStr(ev.message, '') || 'Applied fast patch', status: 'done'});
+          batch(() => {
+            write('editSteps', curSteps);
+            write('isEditing', false);
+            write('editError', '');
+            write('promptText', '');
+          });
+          showToast(asStr(ev.message, '') || 'Applied fast patch');
+        } else {
+          const errMsg =
+            (receipt && receipt.error) ||
+            (outcome && outcome.err && outcome.err.message) ||
+            'Fast patch was rejected by viewer';
+          for (let i = 0; i < curSteps.length; i++) {
+            if (curSteps[i].status === 'running') curSteps[i] = {...curSteps[i], status: 'error'};
+          }
+          curSteps.push({id: String(ev.seq), message: 'Patch failed', status: 'error'});
+          batch(() => {
+            write('editSteps', curSteps);
+            write('isEditing', false);
+            write('editError', 'Patch error: ' + errMsg);
+          });
+          showToast('Patch error: ' + errMsg);
+        }
+      })();
+    } else {
+      for (let i = 0; i < steps.length; i++) {
+        if (steps[i].status === 'running') steps[i] = {...steps[i], status: 'done'};
+      }
+      steps.push({id: String(ev.seq), message: asStr(ev.message, '') || 'Updated', status: 'done'});
+      batch(() => {
+        write('editSteps', steps);
+        write('isEditing', false);
+        write('editError', '');
+        write('promptText', '');
+      });
+      showToast(asStr(ev.message, '') || 'Scene updated');
+    }
+  } else if (ev.type === 'error') {
+    sctx.activeBridgePatchWait = null;
+    for (let i = 0; i < steps.length; i++) {
+      if (steps[i].status === 'running') steps[i] = {...steps[i], status: 'error'};
+    }
+    steps.push({id: String(ev.seq), message: 'Failed', status: 'error'});
+    batch(() => {
+      write('editSteps', steps);
+      write('isEditing', false);
+      write('editError', asStr(ev.message, '') || 'Edit failed');
+    });
+    closeEditEvents();
+  }
+}
+
+export async function startBridgeEdit(prompt, selections, mode) {
+  const fetchFn = getFetch();
+  if (!fetchFn) return;
+  const base = normalizeBaseUrl(readStr('bridgeUrl', sctx.defaultBridgeUrl));
+  const sels = Array.isArray(selections) ? selections : [];
+  const first = sels[0] || null;
+  const meta = await callHost('studio.host.getBridgeContextMeta', {}).catch(() => null);
+  const payload = {
+    prompt,
+    selection: sels.map((s) => ({
+      mesh: s.mesh,
+      nodeIndex: s.nodeIndex,
+      hitX: s.hitX,
+      hitY: s.hitY,
+      hitZ: s.hitZ,
+    })),
+    hitPoint: first ? {x: first.hitX, y: first.hitY, z: first.hitZ} : null,
+    camera: {
+      orbit: (meta && meta.orbit) || readStr('lastCameraOrbit', ''),
+      target: (meta && meta.target) || '',
+      navigation: readStr('navigation', 'orbit'),
+      bookmark: readStr('activeBookmark', ''),
+    },
+    mode: mode || 'auto',
+  };
+
+  closeEditEvents();
+  sctx.activeBridgePatchWait = null;
+  batch(() => {
+    write('isEditing', true);
+    write('editError', '');
+    write('editSteps', [{id: '0', message: 'Starting edit...', status: 'running'}]);
+    write('editLogs', []);
+  });
+
+  try {
+    const res = await fetchFn(apiUrl(base, '/edit'), {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error((data && data.error) || 'HTTP ' + res.status);
+    }
+    const streamEndpoint = apiUrl(base, data.streamUrl);
+    let lastSeq = 0;
+    const dispatchRaw = (rawData) => {
+      if (!rawData || typeof rawData !== 'string') return;
+      try {
+        const parsed = JSON.parse(rawData);
+        const ev =
+          parsed && parsed.dynamic_state && typeof parsed.dynamic_state.__studioSseEvent === 'string'
+            ? JSON.parse(parsed.dynamic_state.__studioSseEvent)
+            : parsed;
+        if (ev && typeof ev.seq === 'number') {
+          if (ev.seq <= lastSeq) return;
+          lastSeq = ev.seq;
+        }
+        handleSseEvent(ev, base);
+      } catch {
+        // Ignore malformed SSE payload.
+      }
+    };
+    const subFn = getSubscribe();
+    if (!subFn) {
+      throw new Error('SSE subscribe is unavailable');
+    }
+    sctx.activeEditUnsub = subFn({
+      endpoint: streamEndpoint,
+      reconnect: false,
+      onEvent: (msg) => dispatchRaw(msg && msg.data),
+      onError: (err) => {
+        if (readBool('isEditing', false)) {
+          handleSseEvent(
+            {
+              type: 'error',
+              seq: lastSeq + 1,
+              message: 'Stream disconnected: ' + (err && err.message ? err.message : 'network error'),
+            },
+            base,
+          );
+        }
+      },
+      onClose: () => {
+        if (readBool('isEditing', false) && !sctx.activeBridgePatchWait) {
+          handleSseEvent({type: 'error', seq: lastSeq + 1, message: 'SSE connection lost'}, base);
+        }
+      },
+    });
+  } catch (err) {
+    batch(() => {
+      write('isEditing', false);
+      write('editError', err && err.message ? err.message : String(err));
+      write('editSteps', [{id: 'err', message: 'Failed to start edit', status: 'error'}]);
+    });
+  }
+}

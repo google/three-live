@@ -22,117 +22,9 @@ import android.net.Uri
 import com.google.aetherux.adapter.DeviceHardware
 import com.google.aetherux.adapter.FilePickerOptions
 import com.google.aetherux.render.HostFunctionRegistry
-import java.io.File
-import java.util.Locale
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
 internal fun AppHostFunctions.registerBootHandlers() {
-    HostFunctionRegistry.register("studio.init") { call ->
-      val store = call.stateStore ?: return@register null
-      if (!initialized.compareAndSet(false, true)) return@register null
-      val savedUrl = prefs.getString("bridgeUrl", DEFAULT_BRIDGE_URL) ?: DEFAULT_BRIDGE_URL
-      val savedMode = prefs.getString("backendMode", "bridge") ?: "bridge"
-      val savedSetupRunner = normalizeSetupRunner(prefs.getString("bridgeSetupRunner", "antigravity") ?: "antigravity")
-      postState(store) {
-        it.setState("bridgeUrl", savedUrl)
-        it.setState("backendMode", savedMode)
-        it.setState("bridgeSetupRunner", savedSetupRunner)
-        it.setState("bridgeSetupCmd", buildBridgeSetupCmd(savedSetupRunner))
-        it.setState("bridgeMcpCmd", buildBridgeMcpCmd(savedUrl))
-        it.setState("bridgeOriginHint", "")
-        it.setState("directProvider", prefs.getString("directProvider", "gemini") ?: "gemini")
-        it.setState("directEndpoint", prefs.getString("directEndpoint", "") ?: "")
-        it.setState(
-          "directModel",
-          prefs.getString("directModel", "gemini-2.5-flash") ?: "gemini-2.5-flash",
-        )
-        it.setState("directImageModel", prefs.getString("directImageModel", "") ?: "")
-        it.setState("directApiKey", prefs.getString("directApiKey", "") ?: "")
-        val savedPhotoProv = normalizePhotoProvider(prefs.getString("photoProvider", "") ?: "")
-        it.setState("photoProvider", savedPhotoProv)
-        it.setState("photoImageModel", prefs.getString("photoImageModel", "") ?: "")
-        it.setState("photoApiKey", prefs.getString("photoApiKey", "") ?: "")
-        it.setState("editSpeedMode", prefs.getString("editSpeedMode", "auto") ?: "auto")
-        it.setState("arAvailable", "true")
-        it.setState("photoCanNativeShare", "true")
-        it.setState("solarDate", localIsoDate())
-        it.setState("solarTz", localTzOffsetHours().toString())
-        it.setState("timeOfDayLabel", formatHour(readDouble(it, "timeOfDay", DEFAULT_TIME_OF_DAY)))
-        updateBackendStatus(it)
-        syncPhotoStageLayout(it, 0, 0)
-      }
-      val bridgeLatch = CountDownLatch(if (savedMode != "offline") 1 else 0)
-      if (savedMode != "offline") {
-        io.execute {
-          try {
-            connectBridge(store, savedUrl, silent = true)
-          } finally {
-            bridgeLatch.countDown()
-          }
-        }
-      }
-      io.execute {
-        val demos = loadDemoManifest()
-        runCatching { bridgeLatch.await(600, TimeUnit.MILLISECONDS) }
-        postState(store) {
-          it.setState("demoScenes", serializeDemos(demos.filter { d -> d.featured }))
-          it.setState("appReady", "true")
-          syncCreateMediaCapability(it)
-        }
-      }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.connect") { call ->
-      val store = call.stateStore ?: return@register null
-      val url = call.args["url"] ?: readStr(store, "bridgeUrl", DEFAULT_BRIDGE_URL)
-      io.execute { connectBridge(store, url, silent = false) }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.setBridgeUrl") { call ->
-      val store = call.stateStore ?: return@register null
-      val raw = call.args["url"] ?: ""
-      postState(store) {
-        it.setState("bridgeUrl", raw)
-        it.setState("bridgeMcpCmd", buildBridgeMcpCmd(raw))
-      }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.selectBridgeRunner") { call ->
-      val store = call.stateStore ?: return@register null
-      val runner = normalizeSetupRunner(call.args["runner"] ?: "antigravity")
-      prefs.edit().putString("bridgeSetupRunner", runner).apply()
-      val url = readStr(store, "bridgeUrl", DEFAULT_BRIDGE_URL)
-      postState(store) {
-        it.setState("bridgeSetupRunner", runner)
-        it.setState("bridgeSetupCmd", buildBridgeSetupCmd(runner))
-        it.setState("bridgeMcpCmd", buildBridgeMcpCmd(url))
-      }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.setBackendMode") { call ->
-      val store = call.stateStore ?: return@register null
-      val mode = call.args["mode"]?.ifEmpty { "bridge" } ?: "bridge"
-      prefs.edit().putString("backendMode", mode).apply()
-      if (mode == "offline") {
-        stopProjectEvents()
-      } else if (mode == "bridge" && readBool(store, "bridgeConnected", false)) {
-        val base = normalizeBaseUrl(readStr(store, "bridgeUrl", DEFAULT_BRIDGE_URL))
-        if (base.isNotEmpty()) startProjectEvents(store, base)
-      }
-      postState(store) {
-        it.setState("backendModalTab", "")
-        it.setState("backendMode", mode)
-        updateBackendStatus(it)
-      }
-      null
-    }
-
     HostFunctionRegistry.register("studio.selectDirectProvider") { call ->
       val store = call.stateStore ?: return@register null
       val provider = normalizeProvider(call.args["provider"] ?: "gemini")
@@ -246,15 +138,6 @@ internal fun AppHostFunctions.registerBootHandlers() {
         if (key.isNotEmpty()) "Saved Photo Image AI settings locally"
         else "Cleared dedicated Photo Image AI key",
       )
-      null
-    }
-
-    HostFunctionRegistry.register("studio.setEditSpeedMode") { call ->
-      val store = call.stateStore ?: return@register null
-      val raw = (call.args["mode"] ?: "auto").lowercase(Locale.US)
-      val mode = if (raw == "fast" || raw == "full") raw else "auto"
-      prefs.edit().putString("editSpeedMode", mode).apply()
-      postState(store) { it.setState("editSpeedMode", mode) }
       null
     }
 

@@ -17,11 +17,9 @@ package com.google.aetherux.app.host
 import android.content.Intent
 import android.net.Uri
 import com.google.aetherux.render.HostFunctionRegistry
-import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -29,176 +27,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal fun AppHostFunctions.registerSceneHandlers() {
-    HostFunctionRegistry.register("studio.onSceneLoaded") { call ->
-      val store = call.stateStore ?: return@register null
-      val layers = parseStringArray(call.args["layerNamesJson"]).filterNot { it.startsWith("Batch_") }
-      val bookmarks = parseStringArray(call.args["bookmarkNamesJson"])
-      val rawSceneTarget = (call.args["cameraTarget"] ?: "").trim()
-      val solarJson = call.args["solarMetaJson"]
-      val solar =
-        if (!solarJson.isNullOrBlank() && solarJson != "{}") runCatching { JSONObject(solarJson) }.getOrNull()
-        else null
-      val rawThreeLiveJson = call.args["threeLiveJson"]?.trim().orEmpty()
-      val threeLiveFallback =
-        if (rawThreeLiveJson.isNotEmpty() && rawThreeLiveJson != "{}") {
-          runCatching { sanitizeSceneThreeLiveToSidecar(JSONObject(rawThreeLiveJson)) }.getOrNull()
-        } else null
-      postState(store) { s ->
-        if (!activeSceneThreeLiveApplied) {
-          activeSceneThreeLiveApplied = true
-          if (threeLiveFallback != null) {
-            val merged = mergeSidecarOverGlbDefaults(threeLiveFallback, activeExplicitSidecar)
-            if (merged != null) applySidecarState(s, merged)
-          }
-        }
-        if (frameParseTargetMeters(rawSceneTarget) != null) {
-          sceneDefaultTarget = rawSceneTarget
-          lastCameraTarget = rawSceneTarget
-        }
-        lastWalkPitchDeg = Double.NaN
-        val useBridgeLayers = explicitLayersFromBridge
-        val effectiveLayers =
-          if (useBridgeLayers) parseStringArray(readStr(s, "layerNames", "[]")) else layers
-        val hidden = parseStringArray(readStr(s, "hiddenLayerList", "[]"))
-        val soloCur = readStr(s, "soloLayer", "")
-        val filter = readStr(s, "layerFilter", "")
-        call.args["meshCount"]?.toIntOrNull()?.takeIf { it > 0 }?.let { s.setState("meshCount", it.toString()) }
-        call.args["triCount"]?.toIntOrNull()?.takeIf { it > 0 }?.let { s.setState("triCount", it.toString()) }
-        s.setState("hasWalkable", (call.args["hasWalkable"] == "true").toString())
-        val loadedBms =
-          if (bookmarks.isNotEmpty()) bookmarks
-          else if (isBridgeProjectActive(s)) synchronized(savedBookmarksLock) { sceneBookmarkNames }
-          else emptyList()
-        val activeSaved =
-          if (isBridgeProjectActive(s)) synchronized(savedBookmarksLock) { savedBookmarks }
-          else loadLocalSavedBookmarks(s)
-        s.setState("viewerBookmarkName", "")
-        syncBookmarkState(s, loadedBms, activeSaved)
-        applyLayerState(s, effectiveLayers, hidden, soloCur, filter)
-        val hadSolar = readBool(s, "hasSolar", false)
-        val fallbackSolar = lastViewerSolar
-        if (call.args["hasSolar"] == "true" && solar != null) {
-          applySolarMeta(s, solar, preserveUserTime = hadSolar)
-        } else if (
-          fallbackSolar != null &&
-            (fallbackSolar.opt("latitude") as? Number)?.toDouble()?.isFinite() == true
-        ) {
-          applySolarMeta(s, fallbackSolar, preserveUserTime = hadSolar)
-        } else if (!hadSolar) {
-          s.setState("hasSolar", "false")
-          s.setState("timeOfDayExpr", "")
-          val curMood = readStr(s, "viewMood", "").trim()
-          if (isNumericMood(curMood)) s.setState("viewMood", lastViewerMood)
-        }
-        s.setState("isLoadingModel", "false")
-        val started = scriptCompileStartedAt.getAndSet(0L)
-        val elapsedLabel =
-          if (started > 0L && (readStr(s, "inlineCode", "").isNotEmpty() || pendingCompile.get()?.kind != "url")) {
-            val ms = (System.currentTimeMillis() - started).coerceAtLeast(1L)
-            if (ms >= 1000L) String.format(Locale.US, "%.1f s", ms / 1000.0) else "$ms ms"
-          } else ""
-        if (elapsedLabel.isNotEmpty()) s.setState("compileMsLabel", elapsedLabel)
-        completePendingCompileOnMain(s, elapsedLabel)
-      }
-      val toReplay = synchronized(queuedReplayPatches) {
-        if (queuedReplayPatches.isEmpty()) emptyList()
-        else queuedReplayPatches.toList().also { queuedReplayPatches.clear() }
-      }
-      if (toReplay.isNotEmpty() && replayingPatches.compareAndSet(false, true)) {
-        io.execute {
-          var replayErr: String? = null
-          try {
-            for (patch in toReplay) {
-              val payload = JSONObject(patch.toString()).put("autoAccept", true)
-              val res = runCatching { dispatchSceneEdit(store, payload) }
-              val receipt = res.getOrNull()
-              if (receipt == null || receipt["applied"] != "true") {
-                replayErr =
-                  receipt?.get("error")?.takeIf { it.isNotEmpty() }
-                    ?: res.exceptionOrNull()?.message
-                    ?: "Failed to apply saved patch"
-                break
-              }
-            }
-          } finally {
-            replayingPatches.set(false)
-          }
-          if (!replayErr.isNullOrEmpty()) {
-            reportPatchFailure(store, "Patch replay failed", replayErr)
-          }
-        }
-      }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.onMeshClick") { call ->
-      val store = call.stateStore ?: return@register null
-      if (readStr(store, "spatialMeasure", "none") == "tape") {
-        return@register null
-      }
-      val canSelect =
-        (readBool(store, "drawerOpen", false) && readStr(store, "activeTab", "edit") == "edit") ||
-          readBool(store, "frameOpen", false) ||
-          readBool(store, "photoMode", false)
-      if (!canSelect) {
-        applySelection(store, JSONArray())
-        return@register null
-      }
-      val mesh = call.args["mesh"]?.trim() ?: ""
-      if (mesh.isEmpty()) {
-        applySelection(store, JSONArray())
-        return@register null
-      }
-      val hitX = call.args["hitX"]?.toDoubleOrNull() ?: 0.0
-      val hitY = call.args["hitY"]?.toDoubleOrNull() ?: 0.0
-      val hitZ = call.args["hitZ"]?.toDoubleOrNull() ?: 0.0
-      val hitNX = call.args["hitNX"]?.toDoubleOrNull() ?: 0.0
-      val hitNY = call.args["hitNY"]?.toDoubleOrNull() ?: 0.0
-      val hitNZ = call.args["hitNZ"]?.toDoubleOrNull() ?: 0.0
-      val nodeIndex = call.args["nodeIndex"]?.toIntOrNull() ?: -1
-      val prev = readJsonArray(store, "selections")
-      val next = JSONArray()
-      if (!(prev.length() == 1 && prev.optJSONObject(0)?.optString("mesh") == mesh)) {
-        next.put(
-          JSONObject()
-            .put("mesh", mesh)
-            .put("nodeIndex", nodeIndex)
-            .put("hitX", hitX)
-            .put("hitY", hitY)
-            .put("hitZ", hitZ)
-            .put("hitNX", hitNX)
-            .put("hitNY", hitNY)
-            .put("hitNZ", hitNZ)
-            .put("coordsLabel", String.format(Locale.US, "%.2f, %.2f, %.2f", hitX, hitY, hitZ))
-        )
-      }
-      applySelection(store, next)
-      null
-    }
-
-    HostFunctionRegistry.register("studio.clearSelection") { call ->
-      call.stateStore?.let { applySelection(it, JSONArray()) }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.removeSelection") { call ->
-      val store = call.stateStore ?: return@register null
-      val mesh = call.args["mesh"] ?: return@register null
-      val prev = readJsonArray(store, "selections")
-      val next = JSONArray()
-      for (i in 0 until prev.length()) {
-        val obj = prev.optJSONObject(i) ?: continue
-        if (obj.optString("mesh") != mesh) next.put(obj)
-      }
-      applySelection(store, next)
-      null
-    }
-
     HostFunctionRegistry.register("studio.setTimeOfDay") { call ->
       val store = call.stateStore ?: return@register null
       val raw = call.args["hour"]?.toDoubleOrNull() ?: return@register null
       val h = max(0.0, min(24.0, raw))
       val mood = normalizeSolarMood(call.args["mood"])
+      userTouchedMood = true
+      emitHostEvent(JSONObject().put("type", "syncUserTouched").put("userTouchedMood", true))
       postState(store) {
         val prevMood = readStr(it, "viewMood", "").trim()
         it.setState("timeOfDay", h.toString())
@@ -215,18 +50,14 @@ internal fun AppHostFunctions.registerSceneHandlers() {
       null
     }
 
-    HostFunctionRegistry.register("studio.loadDemo") { call ->
-      val store = call.stateStore ?: return@register null
-      val id = call.args["id"]?.trim()?.takeIf { it.isNotEmpty() } ?: return@register null
-      cancelActiveDirectMediaBuild(store, resetEditing = true)
-      io.execute { loadDemoById(store, id) }
-      null
-    }
-
     HostFunctionRegistry.register("studio.setViewOption") { call ->
       val store = call.stateStore ?: return@register null
       val key = call.args["key"] ?: return@register null
       val raw = call.args["value"] ?: ""
+      if (key in setOf("exposure", "exposureAuto", "toneMapping", "bloom")) {
+        userTouchedView = true
+        emitHostEvent(JSONObject().put("type", "syncUserTouched").put("userTouchedView", true))
+      }
       when (key) {
         "autoRotate" -> {
           val next = raw.equals("true", ignoreCase = true) || raw == "1"
@@ -384,114 +215,6 @@ internal fun AppHostFunctions.registerSceneHandlers() {
         s.setState("frameIsLevel", "false")
         s.setState("cameraResetKey", (readInt(s, "cameraResetKey", 0) + 1).toString())
       }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.closeProject") { call ->
-      val store = call.stateStore ?: return@register null
-      cancelActiveDirectMediaBuild(store, resetEditing = true)
-      pendingDirectImageName = ""
-      pendingDirectImageBytes = null
-      localOverrideSession.set(false)
-      frameAutoGen.incrementAndGet()
-      frameUndoPose.set(null)
-      lastWalkPose.set(null)
-      postState(store) { s ->
-        s.setState("frameOpen", "false")
-        s.setState("frameAutoBusy", "false")
-        s.setState("frameAutoStatus", "")
-        s.setState("frameAutoError", "")
-        s.setState("frameHasUndo", "false")
-        s.setState("cameraLensShift", "0")
-        s.setState("hiddenMeshList", "[]")
-        s.setState("hiddenMeshesStr", "")
-        s.setState("savedBookmarkCount", "0")
-      }
-      synchronized(savedBookmarksLock) {
-        sceneBookmarkNames = emptyList()
-        savedBookmarks = emptyList()
-      }
-      synchronized(queuedReplayPatches) { queuedReplayPatches.clear() }
-      synchronized(activeBridgePendingPatches) { activeBridgePendingPatches.clear() }
-      synchronized(localVersions) {
-        localVersions.clear()
-      }
-      localPatchUndoDepth.set(0)
-      lastViewerMood = ""
-      loadedDemoId = ""
-      loadedDemoSource = ""
-      activeModelConfigUrl = ""
-      activeExplicitSidecar = null
-      activeSceneThreeLiveApplied = false
-      clearPendingCompile()
-      scriptCompileStartedAt.set(0L)
-      applySelection(store, JSONArray())
-      postState(store) { s ->
-        resetViewState(s)
-        clearCameraState(s)
-        s.setState("hasModel", "false")
-        s.setState("isLoadingModel", "false")
-        s.setState("modelUrl", "")
-        s.setState("inlineCode", "")
-        s.setState("compileMsLabel", "")
-        s.setState("scriptModalOpen", "false")
-        s.setState("scriptModalError", "")
-        s.setState("scriptModalDiskChanged", "false")
-        s.setState("activeDemoId", "")
-        s.setState("title", "Three-Live Studio")
-        s.setState("subtitle", "")
-        s.setState("entryFile", "")
-        s.setState("modelFile", "")
-        s.setState("modelBytesLabel", "0 B")
-        s.setState("meshCount", "0")
-        s.setState("triCount", "0")
-        s.setState("drawerOpen", "false")
-        s.setState("historyOpen", "false")
-        s.setState("layersOpen", "false")
-        s.setState("sunOpen", "false")
-        s.setState("frameOpen", "false")
-        s.setState("frameSaveOpen", "false")
-        s.setState("photoMode", "false")
-        s.setState("photoOpen", "false")
-        s.setState("navigation", "orbit")
-        s.setState("activeBookmark", "")
-        s.setState("viewerBookmarkName", "")
-        s.setState("cameraLensShift", "0")
-        s.setState("hiddenMeshList", "[]")
-        s.setState("hiddenMeshesStr", "")
-        s.setState("hasSolar", "false")
-        s.setState("timeOfDayExpr", "")
-        s.setState("viewMood", "")
-        s.setState("hasWalkable", "false")
-        s.setState("hasBookmarks", "false")
-        s.setState("bookmarkNames", "[]")
-        s.setState("hasChecks", "false")
-        s.setState("checksSummary", "")
-        s.setState("checksItems", "[]")
-        s.setState("files", "[]")
-        s.setState("refFiles", "[]")
-        s.setState("sourceFiles", "[]")
-        s.setState("exportsList", "[]")
-        s.setState("extraExportsList", "[]")
-        s.setState("primaryGlbExportUrl", "")
-        s.setState("primaryGlbSizeLabel", "")
-        s.setState("canShareLink", "false")
-        s.setState("versions", "[]")
-        s.setState("historyItems", "[]")
-        s.setState("activeVersionId", "")
-        s.setState("activeVersionLabel", "")
-        s.setState("canUndo", "false")
-        explicitLayersFromBridge = false
-        applyLayerState(s, emptyList(), emptyList(), "", "")
-        updateBackendStatus(s)
-      }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.reopenBridgeProject") { call ->
-      val store = call.stateStore ?: return@register null
-      val url = readStr(store, "bridgeUrl", DEFAULT_BRIDGE_URL)
-      io.execute { connectBridge(store, url, silent = false) }
       null
     }
 

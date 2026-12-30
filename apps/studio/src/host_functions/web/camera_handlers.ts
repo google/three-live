@@ -723,31 +723,6 @@ export const cameraHandlers = {
       if (read('photoOpen', false)) syncPhotoStageLayout();
     },
   },
-  'studio.hideSelectedMeshes': {
-    run: () => {
-      const sels = Array.isArray(read('selections', [])) ? read('selections', []) : [];
-      if (sels.length === 0) return;
-      const cur = Array.isArray(read('hiddenMeshList', [])) ? read('hiddenMeshList', []).slice() : [];
-      const seen = new Set(cur);
-      let added = 0;
-      for (const s of sels) {
-        const name = String((s && s.mesh) || '').trim();
-        if (name && !seen.has(name)) {
-          seen.add(name);
-          cur.push(name);
-          added += 1;
-        }
-      }
-      if (added === 0) return;
-      const encoded = JSON.stringify(cur);
-      clearSelection();
-      batch(() => {
-        write('hiddenMeshList', cur);
-        write('hiddenMeshesStr', encoded);
-      });
-      showToast('Hid ' + added + (added === 1 ? ' mesh' : ' meshes'));
-    },
-  },
   'studio.resetCamera': {
     run: () => {
       resetCameraToDefault();

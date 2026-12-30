@@ -13,10 +13,8 @@
 // limitations under the License.
 
 import {computeLayerState} from '../../lib/layers.mjs';
-import {computeSunHours, formatHour, localTzOffsetHours} from '../../lib/solar.mjs';
 import {
   DEFAULT_SHADOW_INTENSITY,
-  DEFAULT_TIME_OF_DAY,
   DEFAULT_VIEW_EXPOSURE,
   DEFAULT_VIEW_TONE_MAPPING,
   DEFERRED_QUALITY_KEYS,
@@ -24,7 +22,6 @@ import {
 } from './constants.ts';
 import {clearRoomPreview} from './room_preview.ts';
 import {batch, ctx, read, rt, write} from './state.ts';
-import {localIsoDate} from './utils.ts';
 
 export function viewportElement() {
   return document.querySelector('three-live') || document.getElementById('studio_viewport');
@@ -109,9 +106,10 @@ export function activeNamedMood(fallback) {
   return String(fallback || '').trim();
 }
 
-export function applyViewerAttrs(viewer, el, includeHeavy) {
+export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
   const target = el || viewportElement();
   if (!target) return;
+  const o = opts || {};
   const cfg = viewer && typeof viewer === 'object' ? viewer : null;
   const wantAutoplay = Boolean(cfg && cfg.autoplay === true);
   if (wantAutoplay) {
@@ -198,17 +196,21 @@ export function applyViewerAttrs(viewer, el, includeHeavy) {
     const nextMood = cfg && typeof cfg.mood === 'string' ? cfg.mood.trim() : '';
     write('viewMood', nextMood);
   }
-  const s = cfg && cfg.solar && typeof cfg.solar === 'object' ? cfg.solar : null;
-  const solarEntries = [
-    ['solar-latitude', s && s.latitude],
-    ['solar-longitude', s && s.longitude],
-    ['north-yaw', s && s.northYawDeg],
-  ];
-  for (const [attr, val] of solarEntries) {
-    if (typeof val === 'number' && Number.isFinite(val)) {
-      setAttrIfChanged(target, attr, val);
-    } else {
-      removeAttrIfPresent(target, attr);
+  if (!o.preserveSolar) {
+    const s = cfg && cfg.solar && typeof cfg.solar === 'object' ? cfg.solar : null;
+    const solarEntries = [
+      ['solar-latitude', 'solarLatitude', s && s.latitude],
+      ['solar-longitude', 'solarLongitude', s && s.longitude],
+      ['north-yaw', 'northYaw', s && s.northYawDeg],
+    ];
+    for (const [attr, stateKey, val] of solarEntries) {
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        setAttrIfChanged(target, attr, val);
+        write(stateKey, String(val));
+      } else {
+        removeAttrIfPresent(target, attr);
+        if (!read('hasSolar', false)) write(stateKey, '');
+      }
     }
   }
   const fmtOptBound = (v) => {
@@ -225,6 +227,10 @@ export function applyViewerAttrs(viewer, el, includeHeavy) {
   const nextExpMax = fmtOptBound(cfg && cfg.exposureMax);
   const nextExpSpeed = fmtOptBound(cfg && cfg.exposureSpeed);
   const nextAo = normalizeViewerAmbientOcclusion(cfg, includeHeavy);
+  const fmtInt = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? String(Math.round(v)) : '');
+  const fmtNum = (v) => (typeof v === 'number' && Number.isFinite(v) ? String(v) : '');
+  const dlRaw = cfg && typeof cfg.daylightLamps === 'string' ? cfg.daylightLamps.trim().toLowerCase() : '';
+  const smRaw = includeHeavy && cfg && typeof cfg.shadowMaps === 'string' ? cfg.shadowMaps.trim().toLowerCase() : '';
   batch(() => {
     write('viewAmbientOcclusion', nextAo.mode);
     write('viewAmbientOcclusionIntensity', nextAo.intensity);
@@ -233,6 +239,13 @@ export function applyViewerAttrs(viewer, el, includeHeavy) {
     write('viewExposureMin', nextExpMin);
     write('viewExposureMax', nextExpMax);
     write('viewExposureSpeed', nextExpSpeed);
+    write('viewDaylightLamps', dlRaw === 'auto' || dlRaw === 'all-punctual' || dlRaw === 'on' || dlRaw === 'off' ? dlRaw : '');
+    write('viewMaxActiveLocalLights', cfg ? fmtInt(cfg.maxActiveLocalLights) : '');
+    write('viewMaxLocalShadowLights', cfg ? fmtInt(cfg.maxLocalShadowLights) : '');
+    write('viewShadowMaps', smRaw === 'auto' || smRaw === 'pcf' || smRaw === 'off' ? smRaw : '');
+    write('viewShadowMapSize', includeHeavy && cfg ? fmtInt(cfg.shadowMapSize) : '');
+    write('viewBloomThreshold', includeHeavy && cfg ? fmtNum(cfg.bloomThreshold) : '');
+    write('viewBloomRadius', includeHeavy && cfg ? fmtNum(cfg.bloomRadius) : '');
   });
   if (nextExpMin) setAttrIfChanged(target, 'exposure-min', nextExpMin);
   else removeAttrIfPresent(target, 'exposure-min');
@@ -301,6 +314,13 @@ export function resetViewState(reapplyConfig) {
     write('viewAmbientOcclusionIntensity', '');
     write('viewAmbientOcclusionRadius', '');
     write('viewAmbientOcclusionQuality', 'auto');
+    write('viewBloomThreshold', '');
+    write('viewBloomRadius', '');
+    write('viewDaylightLamps', '');
+    write('viewShadowMaps', '');
+    write('viewShadowMapSize', '');
+    write('viewMaxActiveLocalLights', '');
+    write('viewMaxLocalShadowLights', '');
     write('explode', 0);
     write('explodeLabel', '0%');
     write('sectionAxis', 'none');
@@ -532,46 +552,6 @@ export function clearSelection() {
   if (!hadSel && !hadMesh) return false;
   applySelection([]);
   return true;
-}
-
-export function applySolarMeta(solar, preserveUserTime) {
-  if (!solar || typeof solar !== 'object' || typeof solar.latitude !== 'number') {
-    return;
-  }
-  const lat = solar.latitude;
-  const lon = typeof solar.longitude === 'number' ? solar.longitude : 0;
-  const fallbackTz =
-    typeof solar.tzOffsetHours === 'number' && Number.isFinite(solar.tzOffsetHours)
-      ? solar.tzOffsetHours
-      : typeof solar.tz === 'number' && Number.isFinite(solar.tz)
-        ? solar.tz
-        : localTzOffsetHours();
-  const tz = preserveUserTime ? Number(read('solarTz', fallbackTz)) : fallbackTz;
-  const north = typeof solar.northYawDeg === 'number' ? solar.northYawDeg : (typeof solar.northYaw === 'number' ? solar.northYaw : 0);
-  const fallbackDate =
-    typeof solar.date === 'string' && solar.date.trim() ? solar.date.trim() : localIsoDate();
-  const curDate = preserveUserTime ? String(read('solarDate', '') || '').trim() : '';
-  const dateStr = curDate || fallbackDate;
-  const fallbackTod =
-    typeof solar.timeOfDay === 'number' && Number.isFinite(solar.timeOfDay)
-      ? solar.timeOfDay
-      : DEFAULT_TIME_OF_DAY;
-  const tod = preserveUserTime ? Number(read('timeOfDay', fallbackTod)) : fallbackTod;
-  const sun = computeSunHours(lat, lon, tz, dateStr);
-  write('hasSolar', true);
-  write('solarLatitude', lat);
-  write('solarLongitude', lon);
-  write('solarTz', tz);
-  write('northYaw', north);
-  write('solarDate', dateStr);
-  const prevExpr = preserveUserTime ? String(read('timeOfDayExpr', '') || '').trim() : '';
-  write('timeOfDay', tod);
-  write('timeOfDayExpr', prevExpr || String(tod));
-  write('timeOfDayLabel', formatHour(tod));
-  write('sunriseHour', sun.sunrise);
-  write('sunsetHour', sun.sunset);
-  write('sunriseLabel', sun.sunriseLabel);
-  write('sunsetLabel', sun.sunsetLabel);
 }
 
 export function dismissViewportToast() {

@@ -100,7 +100,6 @@ final class StudioHostRuntime: @unchecked Sendable {
   var submitCreatePromptInFlight = false
   var sampleAduReqGen = 0
   var directMediaJobGen = 0
-  var urlLoadGen = 0
   var cachedArchSkillText: String?
 
   let defaultDemoScenes: [DemoScene] = [
@@ -195,15 +194,19 @@ final class StudioHostRuntime: @unchecked Sendable {
     "^(?:scene|root|rootnode|node|mesh|object|group|default|defaultmaterial|material|mat|primitive|unnamed|batch)[\\s_#-]*\\d*$"
   )
 
-  var activeSseTask: Task<Void, Never>?
-  var activeEventsTask: Task<Void, Never>?
-  var eventsGeneration = 0
+  var pendingHostEvents: [String] = []
+  var hostEventWaiter: (id: Int, cont: CheckedContinuation<String, Never>)?
+  var hostEventWaiterSeq = 0
+  var navSnapshots: [Int: SceneSnapshot] = [:]
+  var pendingRawGlbThreeLiveJson: String?
+  var hostOpenedScene = false
+  var userTouchedMood = false
+  var userTouchedView = false
   var isRestoringVersion = false
   var bridgeCapabilities: Set<String> = []
   var bridgePhotorealLabel = ""
   var bridgeCyclesLabel = ""
   var pendingEdit: PendingEdit?
-  var activeBridgePatchTask: Task<Result<[String: String], Error>, Never>?
   var localPatchUndoDepth = 0
   var localNextVersion = 1
   var localVersions: [LocalVersion] = []
@@ -211,7 +214,6 @@ final class StudioHostRuntime: @unchecked Sendable {
   var activeLocalPatchJsons: [String] = []
   var queuedReplayPatchJsons: [String] = []
   var activeBridgePendingPatchJsons: [String] = []
-  var replayingPatches = false
   var cameraActionRev = 0
   var photoRevCounter = 0
   var frameAutoGen = 0
@@ -247,7 +249,6 @@ final class StudioHostRuntime: @unchecked Sendable {
 
   let defaults: UserDefaults
   let httpSession: URLSession
-  let sseSession: URLSession
 
   private init() {
     self.defaults = UserDefaults(suiteName: suiteName) ?? .standard
@@ -255,11 +256,6 @@ final class StudioHostRuntime: @unchecked Sendable {
     httpCfg.timeoutIntervalForRequest = 120
     httpCfg.timeoutIntervalForResource = 660
     self.httpSession = URLSession(configuration: httpCfg)
-
-    let sseCfg = URLSessionConfiguration.default
-    sseCfg.timeoutIntervalForRequest = 600
-    sseCfg.timeoutIntervalForResource = 0
-    self.sseSession = URLSession(configuration: sseCfg)
   }
 
   static func compileRegex(_ pattern: String) -> NSRegularExpression {
@@ -287,6 +283,7 @@ final class StudioHostRuntime: @unchecked Sendable {
 
   func registerAll() {
     let reg = HostFunctionRegistry.shared
+    registerHostPrimitives(reg)
     registerBootHandlers(reg)
     registerSceneHandlers(reg)
     registerCameraHandlers1(reg)

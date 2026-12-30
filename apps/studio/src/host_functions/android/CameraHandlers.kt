@@ -654,31 +654,6 @@ internal fun AppHostFunctions.registerCameraHandlers() {
       null
     }
 
-    HostFunctionRegistry.register("studio.hideSelectedMeshes") { call ->
-      val store = call.stateStore ?: return@register null
-      val sels = readJsonArray(store, "selections")
-      if (sels.length() == 0) return@register null
-      val cur = parseStringArray(readStr(store, "hiddenMeshList", "[]")).toMutableList()
-      val seen = cur.toMutableSet()
-      var added = 0
-      for (i in 0 until sels.length()) {
-        val name = sels.optJSONObject(i)?.optString("mesh", "")?.trim().orEmpty()
-        if (name.isNotEmpty() && seen.add(name)) {
-          cur.add(name)
-          added += 1
-        }
-      }
-      if (added == 0) return@register null
-      val encoded = JSONArray(cur).toString()
-      applySelection(store, JSONArray())
-      postState(store) { s ->
-        s.setState("hiddenMeshList", encoded)
-        s.setState("hiddenMeshesStr", encoded)
-      }
-      showToast(store, "Hid $added " + if (added == 1) "mesh" else "meshes")
-      null
-    }
-
     HostFunctionRegistry.register("studio.resetCamera") { call ->
       val store = call.stateStore ?: return@register null
       applySelection(store, JSONArray())

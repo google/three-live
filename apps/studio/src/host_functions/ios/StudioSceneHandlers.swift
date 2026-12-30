@@ -41,198 +41,14 @@ import aether_client_core_shared
 
 extension StudioHostRuntime {
   func registerSceneHandlers(_ reg: HostFunctionRegistry) {
-    reg.register("studio.onSceneLoaded") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      let layers = parseStringArray(call.args["layerNamesJson"]).filter { !$0.hasPrefix("Batch_") }
-      let bookmarks = parseStringArray(call.args["bookmarkNamesJson"])
-      let rawSceneTarget = (call.args["cameraTarget"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-      let solarRaw = (call.args["solarMetaJson"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-      let meshCount = parseArgInt(call.args["meshCount"])
-      let triCount = parseArgInt(call.args["triCount"])
-      let hasWalkable = parseArgBool(call.args["hasWalkable"])
-      let hasSolar = parseArgBool(call.args["hasSolar"])
-      let threeLiveRaw = (call.args["threeLiveJson"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-      let threeLiveFallback: [String: Any]? =
-        (!threeLiveRaw.isEmpty && threeLiveRaw != "{}")
-        ? sanitizeSceneThreeLiveToSidecar(parseJsonObject(threeLiveRaw))
-        : nil
-
-      postState(box) { [self] s in
-        let (shouldApplyThreeLive, explicit) = self.lock.withLock { () -> (Bool, [String: Any]?) in
-          if self.activeSceneThreeLiveApplied { return (false, nil) }
-          self.activeSceneThreeLiveApplied = true
-          return (true, self.activeExplicitSidecar)
-        }
-        if shouldApplyThreeLive, let threeLiveFallback,
-          let merged = mergeSidecarOverGlbDefaults(threeLiveFallback, explicit)
-        {
-          applySidecarState(s, sidecar: merged)
-        }
-        lock.withLock {
-          if frameParseTargetMeters(rawSceneTarget) != nil {
-            sceneDefaultTarget = rawSceneTarget
-            lastCameraTarget = rawSceneTarget
-          }
-          lastWalkPitchDeg = .nan
-        }
-        let useBridgeLayers = lock.withLock { explicitLayersFromBridge }
-        let effectiveLayers =
-          useBridgeLayers ? parseStringArray(readStr(s, "layerNames", "[]")) : layers
-        let hidden = parseStringArray(readStr(s, "hiddenLayerList", "[]"))
-        let soloCur = readStr(s, "soloLayer", "")
-        let filter = readStr(s, "layerFilter", "")
-        if let mc = meshCount, mc > 0 { s.setState(key: "meshCount", value: String(mc)) }
-        if let tc = triCount, tc > 0 { s.setState(key: "triCount", value: String(tc)) }
-        s.setState(key: "hasWalkable", value: hasWalkable ? "true" : "false")
-        let loadedBms =
-          !bookmarks.isEmpty
-          ? bookmarks
-          : (self.isBridgeProjectActive(s) ? self.lock.withLock { self.sceneBookmarkNames } : [])
-        let activeSaved =
-          self.isBridgeProjectActive(s)
-          ? self.lock.withLock { self.savedBookmarks }
-          : self.loadLocalSavedBookmarks(s)
-        s.setState(key: "viewerBookmarkName", value: "")
-        self.syncBookmarkState(s, sceneList: loadedBms, savedList: activeSaved)
-        applyLayerState(s, layers: effectiveLayers, hidden: hidden, solo: soloCur, filter: filter)
-        let hadSolar = readBool(s, "hasSolar", false)
-        let fallbackSolar = self.lock.withLock { self.lastViewerSolar }
-        if hasSolar, !solarRaw.isEmpty, solarRaw != "{}",
-          let solar = parseJsonObject(solarRaw)
-        {
-          applySolarMeta(s, solar: solar, preserveUserTime: hadSolar)
-        } else if let fallbackSolar, self.sidecarFiniteNumber(fallbackSolar["latitude"]) != nil {
-          applySolarMeta(s, solar: fallbackSolar, preserveUserTime: hadSolar)
-        } else if !hadSolar {
-          s.setState(key: "hasSolar", value: "false")
-          s.setState(key: "timeOfDayExpr", value: "")
-          let curMood = readStr(s, "viewMood", "").trimmingCharacters(in: .whitespacesAndNewlines)
-          if isNumericMood(curMood) {
-            s.setState(key: "viewMood", value: self.lock.withLock { self.lastViewerMood })
-          }
-        }
-        s.setState(key: "isLoadingModel", value: "false")
-        let started = self.lock.withLock { () -> Double in
-          let v = self.scriptCompileStartedAt
-          self.scriptCompileStartedAt = 0
-          return v
-        }
-        let isUrlPending = self.lock.withLock { self.pendingCompile?.kind == "url" }
-        var elapsedLabel = ""
-        if started > 0 && (!readStr(s, "inlineCode", "").isEmpty || !isUrlPending) {
-          let ms = max(1, Int(((Date().timeIntervalSince1970 - started) * 1000.0).rounded()))
-          elapsedLabel = ms >= 1000 ? String(format: "%.1f s", Double(ms) / 1000.0) : "\(ms) ms"
-          s.setState(key: "compileMsLabel", value: elapsedLabel)
-        }
-        self.completePendingCompileOnMain(box, store: s, elapsedLabel: elapsedLabel)
-      }
-
-      let toReplay = lock.withLock { () -> [String] in
-        if queuedReplayPatchJsons.isEmpty || replayingPatches { return [] }
-        replayingPatches = true
-        let copy = queuedReplayPatchJsons
-        queuedReplayPatchJsons.removeAll()
-        return copy
-      }
-      if !toReplay.isEmpty {
-        Task {
-          var replayErr: String?
-          defer { self.lock.withLock { self.replayingPatches = false } }
-          for patchJson in toReplay {
-            guard var obj = self.parseJsonObject(patchJson) else {
-              replayErr = "Invalid saved patch JSON"
-              break
-            }
-            obj["autoAccept"] = true
-            let payloadStr = self.stringifyJson(obj)
-            do {
-              let receipt = try await self.dispatchSceneEdit(box, payloadJson: payloadStr)
-              if !self.parseArgBool(receipt["applied"]) {
-                let err = receipt["error"] ?? ""
-                replayErr = err.isEmpty ? "Failed to apply saved patch" : err
-                break
-              }
-            } catch {
-              replayErr = error.localizedDescription
-              break
-            }
-          }
-          if let err = replayErr, !err.isEmpty {
-            self.reportPatchFailure(box, prefix: "Patch replay failed", message: err)
-          }
-        }
-      }
-      return nil
-    }
-
-    reg.register("studio.onMeshClick") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      if readStr(rawStore, "spatialMeasure", "none") == "tape" {
-        return nil
-      }
-      let canSelect =
-        (readBool(rawStore, "drawerOpen", false) && readStr(rawStore, "activeTab", "edit") == "edit")
-        || readBool(rawStore, "frameOpen", false)
-        || readBool(rawStore, "photoMode", false)
-      if !canSelect {
-        applySelection(box, selections: [])
-        return nil
-      }
-      let mesh = (call.args["mesh"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-      if mesh.isEmpty {
-        applySelection(box, selections: [])
-        return nil
-      }
-      let hitX = sanitizeFinite(Double(call.args["hitX"] ?? "") ?? 0.0)
-      let hitY = sanitizeFinite(Double(call.args["hitY"] ?? "") ?? 0.0)
-      let hitZ = sanitizeFinite(Double(call.args["hitZ"] ?? "") ?? 0.0)
-      let hitNX = sanitizeFinite(Double(call.args["hitNX"] ?? "") ?? 0.0)
-      let hitNY = sanitizeFinite(Double(call.args["hitNY"] ?? "") ?? 0.0)
-      let hitNZ = sanitizeFinite(Double(call.args["hitNZ"] ?? "") ?? 0.0)
-      let nodeIndex = parseArgInt(call.args["nodeIndex"]) ?? -1
-      let prev = parseJsonArray(readStr(rawStore, "selections", "[]"))
-      var next: [[String: Any]] = []
-      let isSameSingle =
-        prev.count == 1 && (prev.first as? [String: Any])?["mesh"] as? String == mesh
-      if !isSameSingle {
-        next.append([
-          "mesh": mesh,
-          "nodeIndex": nodeIndex,
-          "hitX": hitX,
-          "hitY": hitY,
-          "hitZ": hitZ,
-          "hitNX": hitNX,
-          "hitNY": hitNY,
-          "hitNZ": hitNZ,
-          "coordsLabel": String(format: "%.2f, %.2f, %.2f", locale: posixLocale, hitX, hitY, hitZ),
-        ])
-      }
-      applySelection(box, selections: next)
-      return nil
-    }
-
-    reg.register("studio.clearSelection") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      applySelection(StoreBox(rawStore), selections: [])
-      return nil
-    }
-
-    reg.register("studio.removeSelection") { [self] call in
-      guard let rawStore = call.stateStore, let mesh = call.args["mesh"] else { return nil }
-      let prev = parseJsonArray(readStr(rawStore, "selections", "[]"))
-      let next = prev.compactMap { $0 as? [String: Any] }.filter { ($0["mesh"] as? String) != mesh }
-      applySelection(StoreBox(rawStore), selections: next)
-      return nil
-    }
-
     reg.register("studio.setTimeOfDay") { [self] call in
       guard let rawStore = call.stateStore,
         let raw = Double(call.args["hour"] ?? ""), raw.isFinite
       else { return nil }
       let h = max(0.0, min(24.0, raw))
       let mood = normalizeSolarMood(call.args["mood"])
+      lock.withLock { userTouchedMood = true }
+      emitHostEvent(["type": "syncUserTouched", "userTouchedMood": true])
       postState(StoreBox(rawStore)) { [self] s in
         let prevMood = readStr(s, "viewMood", "").trimmingCharacters(in: .whitespacesAndNewlines)
         s.setState(key: "timeOfDay", value: String(h))
@@ -251,20 +67,14 @@ extension StudioHostRuntime {
       return nil
     }
 
-    reg.register("studio.loadDemo") { [self] call in
-      guard let rawStore = call.stateStore,
-        let id = call.args["id"]?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty
-      else { return nil }
-      let box = StoreBox(rawStore)
-      cancelActiveDirectMediaBuild(box, resetEditing: true)
-      Task { await self.loadDemoById(box, id: id) }
-      return nil
-    }
-
     reg.register("studio.setViewOption") { [self] call in
       guard let rawStore = call.stateStore, let key = call.args["key"] else { return nil }
       let raw = call.args["value"] ?? ""
       let box = StoreBox(rawStore)
+      if key == "exposure" || key == "exposureAuto" || key == "toneMapping" || key == "bloom" {
+        lock.withLock { userTouchedView = true }
+        emitHostEvent(["type": "syncUserTouched", "userTouchedView": true])
+      }
       switch key {
       case "autoRotate":
         let next = parseArgBool(raw)
@@ -427,122 +237,6 @@ extension StudioHostRuntime {
         s.setState(key: "frameIsLevel", value: "false")
         s.setState(key: "cameraResetKey", value: String(readInt(s, "cameraResetKey", 0) + 1))
       }
-      return nil
-    }
-
-    reg.register("studio.closeProject") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      cancelActiveDirectMediaBuild(box, resetEditing: true)
-      lock.withLock {
-        pendingDirectImageName = ""
-        pendingDirectImageData = nil
-      }
-      let cancelledFrame = lock.withLock { () -> Task<Void, Never>? in
-        localOverrideSession = false
-        frameAutoGen += 1
-        frameUndoPoseJson = nil
-        lastWalkPoseJson = nil
-        let ft = frameAutoTask
-        frameAutoTask = nil
-        sceneBookmarkNames.removeAll()
-        savedBookmarks.removeAll()
-        return ft
-      }
-      cancelledFrame?.cancel()
-      postState(box) { s in
-        s.setState(key: "frameOpen", value: "false")
-        s.setState(key: "frameAutoBusy", value: "false")
-        s.setState(key: "frameAutoStatus", value: "")
-        s.setState(key: "frameAutoError", value: "")
-        s.setState(key: "frameHasUndo", value: "false")
-        s.setState(key: "cameraLensShift", value: "0")
-        s.setState(key: "hiddenMeshList", value: "[]")
-        s.setState(key: "hiddenMeshesStr", value: "")
-        s.setState(key: "savedBookmarkCount", value: "0")
-      }
-      lock.withLock {
-        queuedReplayPatchJsons.removeAll()
-        activeBridgePendingPatchJsons.removeAll()
-        localVersions.removeAll()
-        localPatchUndoDepth = 0
-        lastViewerMood = ""
-        loadedDemoId = ""
-        loadedDemoSource = ""
-        activeModelConfigUrl = ""
-        activeExplicitSidecar = nil
-        activeSceneThreeLiveApplied = false
-        scriptCompileStartedAt = 0
-      }
-      _ = clearPendingCompile()
-      applySelection(box, selections: [])
-      postState(box) { [self] s in
-        resetViewState(s)
-        clearCameraState(s)
-        s.setState(key: "hasModel", value: "false")
-        s.setState(key: "isLoadingModel", value: "false")
-        s.setState(key: "modelUrl", value: "")
-        s.setState(key: "inlineCode", value: "")
-        s.setState(key: "compileMsLabel", value: "")
-        s.setState(key: "scriptModalOpen", value: "false")
-        s.setState(key: "scriptModalError", value: "")
-        s.setState(key: "scriptModalDiskChanged", value: "false")
-        s.setState(key: "activeDemoId", value: "")
-        s.setState(key: "title", value: "Three-Live Studio")
-        s.setState(key: "subtitle", value: "")
-        s.setState(key: "entryFile", value: "")
-        s.setState(key: "modelFile", value: "")
-        s.setState(key: "modelBytesLabel", value: "0 B")
-        s.setState(key: "meshCount", value: "0")
-        s.setState(key: "triCount", value: "0")
-        s.setState(key: "drawerOpen", value: "false")
-        s.setState(key: "historyOpen", value: "false")
-        s.setState(key: "layersOpen", value: "false")
-        s.setState(key: "sunOpen", value: "false")
-        s.setState(key: "frameOpen", value: "false")
-        s.setState(key: "frameSaveOpen", value: "false")
-        s.setState(key: "photoMode", value: "false")
-        s.setState(key: "photoOpen", value: "false")
-        s.setState(key: "navigation", value: "orbit")
-        s.setState(key: "activeBookmark", value: "")
-        s.setState(key: "viewerBookmarkName", value: "")
-        s.setState(key: "cameraLensShift", value: "0")
-        s.setState(key: "hiddenMeshList", value: "[]")
-        s.setState(key: "hiddenMeshesStr", value: "")
-        s.setState(key: "hasSolar", value: "false")
-        s.setState(key: "timeOfDayExpr", value: "")
-        s.setState(key: "viewMood", value: "")
-        s.setState(key: "hasWalkable", value: "false")
-        s.setState(key: "hasBookmarks", value: "false")
-        s.setState(key: "bookmarkNames", value: "[]")
-        s.setState(key: "hasChecks", value: "false")
-        s.setState(key: "checksSummary", value: "")
-        s.setState(key: "checksItems", value: "[]")
-        s.setState(key: "files", value: "[]")
-        s.setState(key: "refFiles", value: "[]")
-        s.setState(key: "sourceFiles", value: "[]")
-        s.setState(key: "exportsList", value: "[]")
-        s.setState(key: "extraExportsList", value: "[]")
-        s.setState(key: "primaryGlbExportUrl", value: "")
-        s.setState(key: "primaryGlbSizeLabel", value: "")
-        s.setState(key: "canShareLink", value: "false")
-        s.setState(key: "versions", value: "[]")
-        s.setState(key: "historyItems", value: "[]")
-        s.setState(key: "activeVersionId", value: "")
-        s.setState(key: "activeVersionLabel", value: "")
-        s.setState(key: "canUndo", value: "false")
-        lock.withLock { explicitLayersFromBridge = false }
-        applyLayerState(s, layers: [], hidden: [], solo: "", filter: "")
-        updateBackendStatus(s)
-      }
-      return nil
-    }
-
-    reg.register("studio.reopenBridgeProject") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      let url = readStr(rawStore, "bridgeUrl", defaultBridgeUrl)
-      Task { await self.connectBridge(box, rawUrl: url, silent: false) }
       return nil
     }
 

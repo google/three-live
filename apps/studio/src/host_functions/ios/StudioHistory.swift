@@ -457,9 +457,15 @@ extension StudioHostRuntime {
     "primaryGlbExportUrl", "primaryGlbSizeLabel",
     "layerNames", "hiddenLayerList", "hiddenLayersStr", "soloLayer", "layerFilter",
     "visibleLayerCount", "hiddenLayerCount", "layerRows", "layersOpen",
-    "hasChecks", "checksSummary", "checksItems", "hasSolar", "hasWalkable",
-    "hasBookmarks", "bookmarkNames", "navigation", "activeBookmark", "viewerBookmarkName",
-    "cameraLensShift", "hiddenMeshList", "hiddenMeshesStr", "meshCount", "triCount",
+    "hasChecks", "checksSummary", "checksItems",
+    "solarLatitude", "solarLongitude", "northYaw", "solarDate", "solarTz",
+    "timeOfDay", "timeOfDayExpr", "timeOfDayLabel",
+    "sunriseHour", "sunsetHour", "sunriseLabel", "sunsetLabel", "hasSolar",
+    "viewMood", "viewBloomThreshold", "viewBloomRadius", "viewDaylightLamps",
+    "viewShadowMaps", "viewShadowMapSize", "viewMaxActiveLocalLights", "viewMaxLocalShadowLights",
+    "hasWalkable", "hasBookmarks", "bookmarkNames", "navigation", "activeBookmark",
+    "viewerBookmarkName", "cameraLensShift", "hiddenMeshList", "hiddenMeshesStr",
+    "meshCount", "triCount",
   ]
 
   func captureSceneSnapshot(_ store: StateStore) -> SceneSnapshot {
@@ -468,7 +474,8 @@ extension StudioHostRuntime {
         loadedDemoId, loadedDemoSource, localOverrideSession,
         localVersions, localNextVersion, localPatchUndoDepth,
         activeLocalBaseCode, activeLocalPatchJsons, queuedReplayPatchJsons,
-        activeBridgePendingPatchJsons, activeModelConfigUrl, explicitLayersFromBridge
+        activeBridgePendingPatchJsons, activeModelConfigUrl, explicitLayersFromBridge,
+        lastViewerSolar.map { stringifyJson($0) }, lastViewerMood
       )
     }
     var savedState: [String: String] = [:]
@@ -493,6 +500,8 @@ extension StudioHostRuntime {
       modelConfigUrl: locked.10,
       localOverride: locked.2,
       explicitLayersFromBridge: locked.11,
+      lastViewerSolarJson: locked.12,
+      lastViewerMood: locked.13,
       savedLocalVersions: locked.3,
       savedLocalNextVersion: locked.4,
       savedLocalPatchUndoDepth: locked.5,
@@ -511,6 +520,8 @@ extension StudioHostRuntime {
       activeModelConfigUrl = snap.modelConfigUrl
       localOverrideSession = snap.localOverride
       explicitLayersFromBridge = snap.explicitLayersFromBridge
+      lastViewerSolar = snap.lastViewerSolarJson.flatMap { parseJsonObject($0) }
+      lastViewerMood = snap.lastViewerMood
       activeSceneThreeLiveApplied = true
       localVersions = snap.savedLocalVersions
       localNextVersion = snap.savedLocalNextVersion
@@ -520,8 +531,11 @@ extension StudioHostRuntime {
       queuedReplayPatchJsons = snap.savedQueuedReplayPatchJsons
       activeBridgePendingPatchJsons = snap.savedActiveBridgePendingPatchJsons
     }
-    for (k, v) in snap.stateStrings {
+    for (k, v) in snap.stateStrings where k != "hasSolar" {
       s.setState(key: k, value: v)
+    }
+    if let hs = snap.stateStrings["hasSolar"] {
+      s.setState(key: "hasSolar", value: hs)
     }
     s.setState(key: "hasModel", value: snap.hasModel ? "true" : "false")
     s.setState(key: "modelUrl", value: snap.modelUrl)
@@ -565,7 +579,8 @@ extension StudioHostRuntime {
     name: String,
     pushHistory: Bool,
     nextCode: String = "",
-    waiter: CheckedContinuation<String?, Never>? = nil
+    waiter: CheckedContinuation<String?, Never>? = nil,
+    pendingUrlUpdateJson: String? = nil
   ) -> Int {
     let (token, displaced) = lock.withLock { () -> (Int, PendingCompile?) in
       pendingCompileSeq += 1
@@ -578,6 +593,7 @@ extension StudioHostRuntime {
       let old = pendingCompile
       pendingCompile = PendingCompile(
         kind: kind, prev: prev, name: name, pushHistory: pushHistory, nextCode: nextCode,
+        pendingUrlUpdateJson: pendingUrlUpdateJson,
         timeoutTask: timeout, token: tok, directMediaWaiter: waiter
       )
       return (tok, old)
@@ -589,8 +605,9 @@ extension StudioHostRuntime {
     return token
   }
 
-  func completePendingCompileOnMain(_ box: StoreBox, store s: StateStore, elapsedLabel: String) {
-    guard let pc = clearPendingCompile(reason: nil) else { return }
+  @discardableResult
+  func completePendingCompileOnMain(_ box: StoreBox, store s: StateStore, elapsedLabel: String) -> String? {
+    guard let pc = clearPendingCompile(reason: nil) else { return nil }
     if pc.kind == "paste" || pc.kind == "url" {
       s.setState(key: "createPasteBusy", value: "false")
       s.setState(key: "createUrlBusy", value: "false")
@@ -614,6 +631,7 @@ extension StudioHostRuntime {
       s.setState(key: "isLoadingModel", value: "false")
       showToast(box, "Recompiled \(baseName)" + (elapsedLabel.isEmpty ? "" : " in \(elapsedLabel)"))
     }
+    return pc.pendingUrlUpdateJson
   }
 
   func handleSceneCompileError(_ box: StoreBox, message: String, expectedToken: Int = 0) {

@@ -14,8 +14,7 @@
 
 import type {HostFunctions} from 'aether/host';
 
-import {bootHandlers} from './web/boot.ts';
-import {connectBridge, scheduleBridgeContextSync} from './web/bridge.ts';
+import {scheduleBridgeContextSync} from './web/bridge.ts';
 import {syncWebLensShiftAttr} from './web/camera.ts';
 import {cameraHandlers} from './web/camera_handlers.ts';
 import {
@@ -27,44 +26,48 @@ import {
 import {createHandlers} from './web/create_handlers.ts';
 import {editHandlers} from './web/edit_handlers.ts';
 import {captureSceneSnapshot, clearPendingCompile, restoreSceneSnapshot} from './web/history.ts';
+import {
+  captureAndEmitLocalNav,
+  collectPinnedNavBlobUrls,
+  emitHostEvent,
+  hostPrimitiveHandlers,
+  refreshCurrentLocalNavSnapshotSync,
+  syncDocumentTitleDom,
+} from './web/host_primitives.ts';
 import {cancelDirectMediaBuild, dispatchSceneEdit} from './web/llm_client.ts';
 import {harvestVisibleSceneCues, updateBackendStatus} from './web/photo.ts';
 import {photoHandlers} from './web/photo_handlers.ts';
 import {resolveGeminiModelEndpoint} from './web/photoreal.ts';
-import {applyProject, closeProjectToHome} from './web/project.ts';
-import {openFromHash} from './web/project_open.ts';
 import {sceneHandlers} from './web/scene_handlers.ts';
 import {scriptHandlers} from './web/script_handlers.ts';
 import {rt} from './web/state.ts';
-import {collectPinnedNavBlobUrls, parseStudioUrl} from './web/url.ts';
 import {viewportElement} from './web/viewport.ts';
 
 Object.assign(rt, {
-  applyProject,
   cancelDirectMediaBuild,
+  captureAndEmitLocalNav,
+  refreshLocalNav: refreshCurrentLocalNavSnapshotSync,
   captureSceneSnapshot,
   clearPendingCompile,
-  closeProjectToHome,
   collectPinnedNavBlobUrls,
-  connectBridge,
   dispatchSceneEdit,
+  emitHostEvent,
   harvestVisibleSceneCues,
   notifyScriptModalDiskChange,
-  openFromHash,
-  parseStudioUrl,
   pickPrimaryJsEntry,
   queueCreateMediaEntries,
   resolveGeminiModelEndpoint,
   restoreSceneSnapshot,
   scheduleBridgeContextSync,
   syncCreateMediaCapability,
+  syncDocumentTitle: syncDocumentTitleDom,
   syncWebLensShiftAttr,
   updateBackendStatus,
   viewportElement,
 });
 
 export default {
-  ...bootHandlers,
+  ...hostPrimitiveHandlers,
   ...editHandlers,
   ...sceneHandlers,
   ...cameraHandlers,

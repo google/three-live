@@ -20,7 +20,7 @@ export function CreateModal({
   createPromptHint, createPromptMode, createPromptText, createPromptWorkflow, createQueuedFiles,
   createTab, createUrl, createUrlBusy, files, setCreateError, setCreateMediaPrompt,
   setCreatePasteCode, setCreatePasteFilename, setCreatePromptText, setCreateTab, setCreateUrl,
-  onOpenCreateAiSettings,
+  onOpenCreateAiSettings, onOpenFromUrl,
 }) {
   return (
     <Box id="studio_create_overlay" className="studio-modal-overlay">
@@ -307,7 +307,7 @@ export function CreateModal({
                     id="studio_create_url_btn"
                     className={createUrlBusy || !createUrl ? 'studio-btn studio-btn-primary-md studio-btn-primary-md-disabled studio-p-8-14' : 'studio-btn studio-btn-primary-md studio-p-8-14'}
                     disabled={createUrlBusy || !createUrl}
-                    onClick={() => Aether.host('studio.openFromUrl', {url: createUrl})}>
+                    onClick={() => onOpenFromUrl(createUrl)}>
                     {createUrlBusy ? 'Opening…' : 'Open'}
                   </Button>
                 </HStack>

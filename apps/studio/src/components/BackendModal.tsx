@@ -21,6 +21,7 @@ export function BackendModal({
   photoCanPhotoreal, photoImageModel, photoProvider, photoSettingsOpen, setBridgeSetupOpen,
   setDirectApiKey, setDirectEndpoint, setDirectImageModel, setDirectModel, setPhotoApiKey,
   setPhotoImageModel, setPhotoSettingsOpen, onCopyBridgeCommand,
+  onConnectBridge, onSelectBridgeRunner, onSetBackendMode, onSetBridgeUrl,
 }) {
   const activeBackendTab = backendModalTab || backendMode;
   const effectivePhotoProviderUi = photoProvider || (directProvider === 'openai' ? 'openai' : 'gemini');
@@ -63,17 +64,17 @@ export function BackendModal({
         <HStack className="studio-g-6 studio-wrap">
           <Button
             className={activeBackendTab === 'bridge' ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
-            onClick={() => Aether.host('studio.setBackendMode', {mode: 'bridge'})}>
+            onClick={() => onSetBackendMode('bridge')}>
             Local / Remote Bridge
           </Button>
           <Button
             className={activeBackendTab === 'direct' ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
-            onClick={() => Aether.host('studio.setBackendMode', {mode: 'direct'})}>
+            onClick={() => onSetBackendMode('direct')}>
             Direct API
           </Button>
           <Button
             className={activeBackendTab === 'offline' ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
-            onClick={() => Aether.host('studio.setBackendMode', {mode: 'offline'})}>
+            onClick={() => onSetBackendMode('offline')}>
             Offline
           </Button>
         </HStack>
@@ -87,7 +88,7 @@ export function BackendModal({
               className="studio-input"
               placeholder="http://127.0.0.1:4310 (blank = same origin)"
               value={bridgeUrl}
-              onChange={(e) => Aether.host('studio.setBridgeUrl', {url: e.target.value})}
+              onChange={(e) => onSetBridgeUrl(e.target.value)}
             />
             <HStack className="studio-row-between studio-w-full">
               <Text className={bridgeConnected ? 'studio-body-ok' : 'studio-body-muted'}>
@@ -97,7 +98,7 @@ export function BackendModal({
               </Text>
               <Button
                 className="studio-btn studio-btn-primary"
-                onClick={() => Aether.host('studio.connect', {url: bridgeUrl})}>
+                onClick={() => onConnectBridge(bridgeUrl)}>
                 {bridgeConnected ? 'Reconnect' : 'Connect'}
               </Button>
             </HStack>
@@ -152,32 +153,32 @@ export function BackendModal({
               <HStack className="studio-g-4 studio-wrap">
                 <Button
                   className={bridgeSetupRunner === 'antigravity' ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
-                  onClick={() => Aether.host('studio.selectBridgeRunner', {runner: 'antigravity'})}>
+                  onClick={() => onSelectBridgeRunner('antigravity')}>
                   Antigravity
                 </Button>
                 <Button
                   className={bridgeSetupRunner === 'claude-code' ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
-                  onClick={() => Aether.host('studio.selectBridgeRunner', {runner: 'claude-code'})}>
+                  onClick={() => onSelectBridgeRunner('claude-code')}>
                   Claude Code
                 </Button>
                 <Button
                   className={bridgeSetupRunner === 'codex' ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
-                  onClick={() => Aether.host('studio.selectBridgeRunner', {runner: 'codex'})}>
+                  onClick={() => onSelectBridgeRunner('codex')}>
                   Codex
                 </Button>
                 <Button
                   className={bridgeSetupRunner === 'gemini-cli' ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
-                  onClick={() => Aether.host('studio.selectBridgeRunner', {runner: 'gemini-cli'})}>
+                  onClick={() => onSelectBridgeRunner('gemini-cli')}>
                   Gemini CLI
                 </Button>
                 <Button
                   className={bridgeSetupRunner === 'watch' ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
-                  onClick={() => Aether.host('studio.selectBridgeRunner', {runner: 'watch'})}>
+                  onClick={() => onSelectBridgeRunner('watch')}>
                   Watch / MCP
                 </Button>
                 <Button
                   className={bridgeSetupRunner === 'custom' ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
-                  onClick={() => Aether.host('studio.selectBridgeRunner', {runner: 'custom'})}>
+                  onClick={() => onSelectBridgeRunner('custom')}>
                   Custom
                 </Button>
               </HStack>

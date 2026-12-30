@@ -15,12 +15,6 @@
 import {DEFAULT_TIME_OF_DAY} from './constants.ts';
 import {batch, ctx, read, rt, showToast, write} from './state.ts';
 import {
-  collectPinnedNavBlobUrls,
-  pushLocalNavEntry,
-  syncDocumentTitle,
-  updateStudioUrl,
-} from './url.ts';
-import {
   applyCameraAttrs,
   applyLayerState,
   applyViewerAttrs,
@@ -254,6 +248,19 @@ export function captureSceneSnapshot() {
     checksSummary: String(read('checksSummary', '')),
     checksItems: cloneArr(read('checksItems', [])),
     hasSolar: Boolean(read('hasSolar', false)),
+    solarLatitude: read('solarLatitude', '') === '' ? '' : String(read('solarLatitude', '')),
+    solarLongitude: read('solarLongitude', '') === '' ? '' : String(read('solarLongitude', '')),
+    northYaw: read('northYaw', '') === '' ? '' : String(read('northYaw', '')),
+    solarDate: String(read('solarDate', '') || ''),
+    solarTz: Number(read('solarTz', 0)) || 0,
+    timeOfDay: Number(read('timeOfDay', DEFAULT_TIME_OF_DAY)),
+    timeOfDayExpr: String(read('timeOfDayExpr', '') || ''),
+    timeOfDayLabel: String(read('timeOfDayLabel', '12:00') || '12:00'),
+    sunriseHour: Number(read('sunriseHour', 6.0)),
+    sunsetHour: Number(read('sunsetHour', 20.0)),
+    sunriseLabel: String(read('sunriseLabel', '06:00') || '06:00'),
+    sunsetLabel: String(read('sunsetLabel', '20:00') || '20:00'),
+    viewMood: String(read('viewMood', '') || ''),
     hasWalkable: Boolean(read('hasWalkable', false)),
     hasBookmarks: Boolean(read('hasBookmarks', false)),
     bookmarkNames: cloneArr(read('bookmarkNames', [])),
@@ -289,7 +296,7 @@ export function captureSceneSnapshot() {
 export function restoreSceneSnapshot(snap, opts) {
   if (!snap) return;
   const o = opts || {};
-  const keepSet = collectPinnedNavBlobUrls();
+  const keepSet = rt.collectPinnedNavBlobUrls();
   for (const u of Array.isArray(snap.blobUrls) ? snap.blobUrls : []) {
     if (u) keepSet.add(u);
   }
@@ -325,14 +332,13 @@ export function restoreSceneSnapshot(snap, opts) {
   ctx.activeExplicitSubtitle = Boolean(snap.activeExplicitSubtitle);
   ctx.activeSceneThreeLiveApplied = true;
   ctx.userTouchedMood = false;
-  write('viewMood', '');
-  write('timeOfDayExpr', snap.hasSolar ? String(snap.timeOfDay ?? DEFAULT_TIME_OF_DAY) : '');
+  write('viewMood', String(snap.viewMood || ''));
   ctx.lastCameraTarget = snap.lastCameraTarget || '';
   ctx.sceneDefaultTarget = snap.sceneDefaultTarget || '';
   ctx.lastWalkPitchDeg = snap.lastWalkPitchDeg;
   ctx.sceneBookmarkNames = Array.isArray(snap.sceneBookmarkNames) ? snap.sceneBookmarkNames.slice() : [];
   ctx.savedBookmarks = Array.isArray(snap.savedBookmarks) ? snap.savedBookmarks.slice() : [];
-  applyViewerAttrs(ctx.lastViewerConfig, null, false);
+  applyViewerAttrs(ctx.lastViewerConfig, null, false, {preserveSolar: true});
   const tl = viewportElement();
   if (tl) {
     if (!snap.modelUrl && tl.hasAttribute('src')) tl.removeAttribute('src');
@@ -365,6 +371,18 @@ export function restoreSceneSnapshot(snap, opts) {
     write('hasChecks', Boolean(snap.hasChecks));
     write('checksSummary', snap.checksSummary || '');
     write('checksItems', snap.checksItems || []);
+    write('solarLatitude', snap.solarLatitude !== undefined && snap.solarLatitude !== null ? String(snap.solarLatitude) : '');
+    write('solarLongitude', snap.solarLongitude !== undefined && snap.solarLongitude !== null ? String(snap.solarLongitude) : '');
+    write('northYaw', snap.northYaw !== undefined && snap.northYaw !== null ? String(snap.northYaw) : '');
+    if (snap.solarDate !== undefined) write('solarDate', String(snap.solarDate || ''));
+    if (snap.solarTz !== undefined) write('solarTz', Number(snap.solarTz) || 0);
+    if (snap.timeOfDay !== undefined && Number.isFinite(Number(snap.timeOfDay))) write('timeOfDay', Number(snap.timeOfDay));
+    write('timeOfDayExpr', snap.timeOfDayExpr !== undefined ? String(snap.timeOfDayExpr || '') : (snap.hasSolar ? String(snap.timeOfDay ?? DEFAULT_TIME_OF_DAY) : ''));
+    if (snap.timeOfDayLabel !== undefined) write('timeOfDayLabel', String(snap.timeOfDayLabel || '12:00'));
+    if (snap.sunriseHour !== undefined && Number.isFinite(Number(snap.sunriseHour))) write('sunriseHour', Number(snap.sunriseHour));
+    if (snap.sunsetHour !== undefined && Number.isFinite(Number(snap.sunsetHour))) write('sunsetHour', Number(snap.sunsetHour));
+    if (snap.sunriseLabel !== undefined) write('sunriseLabel', String(snap.sunriseLabel || '06:00'));
+    if (snap.sunsetLabel !== undefined) write('sunsetLabel', String(snap.sunsetLabel || '20:00'));
     write('hasSolar', Boolean(snap.hasSolar));
     write('hasWalkable', Boolean(snap.hasWalkable));
     write('hasBookmarks', Boolean(snap.hasBookmarks));
@@ -417,7 +435,7 @@ export function restoreSceneSnapshot(snap, opts) {
     }
   }
   rt.updateBackendStatus();
-  syncDocumentTitle();
+  rt.syncDocumentTitle();
   if (tl && !snap.hasModel && typeof tl.clearScene === 'function') {
     try { tl.clearScene(); } catch { /* ignore */ }
   }
@@ -456,13 +474,13 @@ export function beginPendingCompile(kind, prev, name, pushHistory, nextCode, pen
 
 export function completePendingCompile(elapsedLabel) {
   const pc = ctx.pendingCompile;
-  if (!pc) return;
+  if (!pc) return null;
   clearPendingCompile();
   cancelSafetyReveal();
   dismissViewportToast();
   if (pc.kind !== 'script' && Array.isArray(pc.prevBlobUrls) && pc.prevBlobUrls.length > 0) {
     const curModelUrl = String(read('modelUrl', ''));
-    const pinned = collectPinnedNavBlobUrls();
+    const pinned = rt.collectPinnedNavBlobUrls();
     const revoked = new Set();
     for (const u of pc.prevBlobUrls) {
       if (!u || u === curModelUrl || pinned.has(u)) continue;
@@ -477,13 +495,7 @@ export function completePendingCompile(elapsedLabel) {
       ctx.activeSceneBlobUrls = ctx.activeSceneBlobUrls.filter((u) => !revoked.has(u));
     }
   }
-  if (pc.pendingUrlUpdate) {
-    if (pc.pendingUrlUpdate.recordLocalNav) {
-      pushLocalNavEntry();
-    } else {
-      updateStudioUrl(pc.pendingUrlUpdate);
-    }
-  }
+  const pendingUrlUpdate = pc.pendingUrlUpdate || null;
   if (pc.kind === 'paste' || pc.kind === 'url') {
     batch(() => {
       write('createPasteBusy', false);
@@ -511,6 +523,7 @@ export function completePendingCompile(elapsedLabel) {
     });
     showToast('Recompiled ' + (pc.name.split('/').pop() || pc.name) + (elapsedLabel ? ' in ' + elapsedLabel : ''));
   }
+  return {pendingUrlUpdate};
 }
 
 export function handleSceneCompileError(message) {

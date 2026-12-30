@@ -15,7 +15,7 @@
 export function ProjectTab({
   canShareLink, checksExpanded, checksItems, checksOk, checksSummary, compileMsLabel, entryFile,
   extraExportsList, hasChecks, hasModel, inlineCode, meshCount, modelBytesLabel, modelFile,
-  primaryGlbSizeLabel, refFiles, setChecksExpanded, sourceFiles, title, triCount,
+  primaryGlbSizeLabel, refFiles, setChecksExpanded, sourceFiles, title, triCount, onCloseProject,
 }) {
   const hasScriptSource = Boolean(entryFile || inlineCode);
   const isBridgeScript = Boolean(entryFile && modelFile);
@@ -328,7 +328,7 @@ export function ProjectTab({
             <Button
               id="studio_close_project_btn"
               className="studio-btn-danger-subtle"
-              onClick={() => Aether.host('studio.closeProject')}>
+              onClick={() => onCloseProject()}>
               Close project
             </Button>
           </Box>

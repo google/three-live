@@ -15,7 +15,7 @@
 export function BottomDock({
   activeBookmark, activeTab, bookmarkNames, drawerOpen, hasSolar, isWalking, isWide, photoMode,
   photoOpen, selectDrawerTab, setDrawerOpen, setFrameOpen, setHistoryOpen, setLayersOpen,
-  setSunOpen, setWalkFov, showWalk, sunOpen, walkFov,
+  setSunOpen, setWalkFov, showWalk, sunOpen, walkFov, onClearSelection,
 }) {
   return (
     <HStack
@@ -109,7 +109,7 @@ export function BottomDock({
           if (drawerOpen && activeTab === 'edit') {
             setDrawerOpen(false);
             setHistoryOpen(false);
-            Aether.host('studio.clearSelection');
+            onClearSelection();
           } else {
             setDrawerOpen(true);
             selectDrawerTab('edit');

@@ -14,9 +14,6 @@
 
 import {
   buildCopyPromptText,
-  closeProjectEvents,
-  connectBridge,
-  openProjectEvents,
   reportPatchFailure,
   startBridgeEdit,
 } from './bridge.ts';
@@ -40,9 +37,7 @@ import {
   normalizeBaseUrl,
   normalizeDirectProvider,
   normalizePhotoProvider,
-  normalizeSetupRunner,
   read,
-  refreshBridgeSetupUi,
   savePref,
   showToast,
   write,
@@ -51,40 +46,6 @@ import {writeClipboardText} from './utils.ts';
 import {cancelSafetyReveal} from './viewport.ts';
 
 export const editHandlers = {
-  'studio.connect': {
-    run: ({args}) => {
-      const url = args && args.url !== undefined ? args.url : read('bridgeUrl', '');
-      void connectBridge(url, false);
-    },
-  },
-  'studio.setBridgeUrl': {
-    run: ({args}) => {
-      const raw = args && args.url !== undefined ? String(args.url) : '';
-      write('bridgeUrl', raw);
-      refreshBridgeSetupUi(undefined, raw);
-    },
-  },
-  'studio.selectBridgeRunner': {
-    run: ({args}) => {
-      const runner = normalizeSetupRunner(args && args.runner);
-      savePref('bridgeSetupRunner', runner);
-      refreshBridgeSetupUi(runner);
-    },
-  },
-  'studio.setBackendMode': {
-    run: ({args}) => {
-      const mode = String((args && args.mode) || 'bridge');
-      write('backendModalTab', '');
-      write('backendMode', mode);
-      savePref('backendMode', mode);
-      if (mode === 'offline') {
-        closeProjectEvents();
-      } else if (mode === 'bridge' && read('bridgeConnected', false)) {
-        openProjectEvents(normalizeBaseUrl(read('bridgeUrl', '')));
-      }
-      updateBackendStatus();
-    },
-  },
   'studio.selectDirectProvider': {
     run: ({args}) => {
       const provider = normalizeDirectProvider(args && args.provider);
@@ -179,14 +140,6 @@ export const editHandlers = {
       }
       if (read('photoOpen', false)) syncPhotoStageLayout();
       showToast(key ? 'Saved Photo Image AI settings locally' : 'Cleared dedicated Photo Image AI key');
-    },
-  },
-  'studio.setEditSpeedMode': {
-    run: ({args}) => {
-      const raw = String((args && args.mode) || 'auto').toLowerCase();
-      const mode = raw === 'fast' || raw === 'full' ? raw : 'auto';
-      write('editSpeedMode', mode);
-      savePref('editSpeedMode', mode);
     },
   },
   'studio.clearPendingImage': {

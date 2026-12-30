@@ -270,24 +270,6 @@ extension StudioHostRuntime {
       return nil
     }
 
-    reg.register("studio.openFromUrl") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      let raw = (call.args["url"] ?? readStr(rawStore, "createUrl", "")).trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !raw.isEmpty else {
-        postState(box) { s in s.setState(key: "createError", value: "Enter a .glb, .gltf, or .js URL") }
-        return nil
-      }
-      postState(box) { s in
-        s.setState(key: "createUrl", value: raw)
-        s.setState(key: "createUrlBusy", value: "true")
-        s.setState(key: "createError", value: "")
-      }
-      cancelActiveDirectMediaBuild(box, resetEditing: true)
-      Task { await self.openSceneFromUrl(box, raw: raw) }
-      return nil
-    }
-
     reg.register("studio.loadStarterScript") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
@@ -440,13 +422,6 @@ extension StudioHostRuntime {
         s.setState(key: "scriptModalError", value: "")
       }
       Task { await self.recompileScript(box, target: target, code: code) }
-      return nil
-    }
-
-    reg.register("studio.onSceneError") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let msg = (call.args["message"] ?? "Failed to load scene").trimmingCharacters(in: .whitespacesAndNewlines)
-      handleSceneCompileError(StoreBox(rawStore), message: msg)
       return nil
     }
   }

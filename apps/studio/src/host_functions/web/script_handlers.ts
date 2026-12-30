@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import {closeScriptModal} from './create.ts';
-import {beginPendingCompile, captureSceneSnapshot, handleSceneCompileError} from './history.ts';
+import {beginPendingCompile, captureSceneSnapshot} from './history.ts';
 import {applyProject} from './project.ts';
 import {
   apiUrl,
@@ -203,12 +203,6 @@ export const scriptHandlers = {
         tl.setAttribute('allow-client-scripts', '');
         Promise.resolve(tl.executeScript(code)).catch(() => {});
       }
-    },
-  },
-  'studio.onSceneError': {
-    run: ({args}) => {
-      const msg = String((args && args.message) || 'Failed to load scene').trim();
-      handleSceneCompileError(msg);
     },
   },
 };

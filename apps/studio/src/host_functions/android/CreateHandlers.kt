@@ -232,23 +232,6 @@ internal fun AppHostFunctions.registerCreateHandlers() {
       null
     }
 
-    HostFunctionRegistry.register("studio.openFromUrl") { call ->
-      val store = call.stateStore ?: return@register null
-      val raw = (call.args["url"] ?: readStr(store, "createUrl", "")).trim()
-      if (raw.isEmpty()) {
-        postState(store) { it.setState("createError", "Enter a .glb, .gltf, or .js URL") }
-        return@register null
-      }
-      postState(store) { s ->
-        s.setState("createUrl", raw)
-        s.setState("createUrlBusy", "true")
-        s.setState("createError", "")
-      }
-      cancelActiveDirectMediaBuild(store, resetEditing = true)
-      io.execute { openSceneFromUrl(store, raw) }
-      null
-    }
-
     HostFunctionRegistry.register("studio.loadStarterScript") { call ->
       val store = call.stateStore ?: return@register null
       io.execute {
@@ -387,13 +370,6 @@ internal fun AppHostFunctions.registerCreateHandlers() {
         s.setState("scriptModalError", "")
       }
       io.execute { recompileScript(store, target, code) }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.onSceneError") { call ->
-      val store = call.stateStore ?: return@register null
-      val msg = (call.args["message"] ?: "Failed to load scene").trim()
-      handleSceneCompileError(store, msg)
       null
     }
 }

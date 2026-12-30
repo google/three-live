@@ -139,6 +139,8 @@ struct SceneSnapshot: Sendable {
   let modelConfigUrl: String
   let localOverride: Bool
   let explicitLayersFromBridge: Bool
+  let lastViewerSolarJson: String?
+  let lastViewerMood: String
   let savedLocalVersions: [LocalVersion]
   let savedLocalNextVersion: Int
   let savedLocalPatchUndoDepth: Int
@@ -155,6 +157,7 @@ struct PendingCompile {
   let name: String
   let pushHistory: Bool
   let nextCode: String
+  let pendingUrlUpdateJson: String?
   let timeoutTask: Task<Void, Never>?
   let token: Int
   let directMediaWaiter: CheckedContinuation<String?, Never>?

@@ -351,39 +351,6 @@ extension StudioHostRuntime {
     return true
   }
 
-  func normalizeSetupRunner(_ raw: String) -> String {
-    let r = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    switch r {
-    case "antigravity", "agy": return "antigravity"
-    case "claude-code", "claude": return "claude-code"
-    case "codex": return "codex"
-    case "gemini-cli", "gemini": return "gemini-cli"
-    case "watch": return "watch"
-    case "custom": return "custom"
-    default: return "antigravity"
-    }
-  }
-
-  func buildBridgeSetupCmd(_ runnerRaw: String) -> String {
-    let runner = normalizeSetupRunner(runnerRaw)
-    switch runner {
-    case "watch":
-      return "node apps/studio/bridge/cli.mjs --watch --project ."
-    case "custom":
-      return "node apps/studio/bridge/cli.mjs --runner custom --agent-cmd \"<cmd>\" --project ."
-    default:
-      return "node apps/studio/bridge/cli.mjs --runner \(runner) --project ."
-    }
-  }
-
-  func buildBridgeMcpCmd(_ rawUrl: String) -> String {
-    let base = normalizeBaseUrl(rawUrl)
-    if !base.isEmpty && base != defaultBridgeUrl {
-      return "node apps/studio/bridge/cli.mjs mcp --url \(base)"
-    }
-    return "node apps/studio/bridge/cli.mjs mcp"
-  }
-
   func applySelection(_ box: StoreBox, selections: [[String: Any]]) {
     var names: [String] = []
     for item in selections {
@@ -475,91 +442,8 @@ extension StudioHostRuntime {
     return String(format: "%02d:%02d", locale: posixLocale, fh, fm)
   }
 
-  func computeSunHours(latDeg: Double, lonDeg: Double, tz: Double, isoDate: String) -> (
-    Double, Double
-  ) {
-    let lat = max(-89.0, min(89.0, latDeg))
-    var doy = 172
-    let parts = isoDate.split(separator: "-")
-    if parts.count == 3, let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2]) {
-      var cal = Calendar(identifier: .gregorian)
-      cal.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
-      let comps = DateComponents(year: y, month: m, day: d)
-      if let date = cal.date(from: comps), let ord = cal.ordinality(of: .day, in: .year, for: date) {
-        doy = ord
-      }
-    }
-    let rad = Double.pi / 180.0
-    let decl = 23.44 * rad * sin((2.0 * Double.pi / 365.0) * Double(doy - 81))
-    let cosH = max(
-      -1.0,
-      min(
-        1.0,
-        -tan(lat * rad) * tan(decl) - 0.0145 / (cos(lat * rad) * cos(decl))
-      ))
-    let halfDay = (acos(cosH) / rad) / 15.0
-    let noon = 12.0 + (tz * 15.0 - lonDeg) / 15.0
-    return (max(0.5, min(11.5, noon - halfDay)), max(12.5, min(23.5, noon + halfDay)))
-  }
-
-  func localIsoDate() -> String {
-    let c = Calendar.current.dateComponents([.year, .month, .day], from: Date())
-    return String(
-      format: "%04d-%02d-%02d",
-      locale: posixLocale,
-      c.year ?? 2026,
-      c.month ?? 1,
-      c.day ?? 1)
-  }
-
   func localTzOffsetHours() -> Double {
     Double(TimeZone.current.secondsFromGMT()) / 3600.0
-  }
-
-  func applySolarMeta(_ store: StateStore, solar: [String: Any], preserveUserTime: Bool) {
-    guard solar["latitude"] != nil else { return }
-    let lat = jsonDouble(solar["latitude"], .nan)
-    guard lat.isFinite else { return }
-    let lon = jsonDouble(solar["longitude"], 0.0)
-    let rawTz: Double
-    if let v = solar["tzOffsetHours"], !(v is NSNull) {
-      rawTz = jsonDouble(v, localTzOffsetHours())
-    } else if let v = solar["tz"], !(v is NSNull) {
-      rawTz = jsonDouble(v, localTzOffsetHours())
-    } else {
-      rawTz = localTzOffsetHours()
-    }
-    let fallbackTz = rawTz.isFinite ? rawTz : localTzOffsetHours()
-    let tz = preserveUserTime ? readDouble(store, "solarTz", fallbackTz) : fallbackTz
-    let north =
-      solar["northYawDeg"] != nil
-      ? jsonDouble(solar["northYawDeg"], 0.0) : jsonDouble(solar["northYaw"], 0.0)
-    let solarDate = jsonString(solar["date"], "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let fallbackDate = solarDate.isEmpty ? localIsoDate() : solarDate
-    let curDate = preserveUserTime
-      ? readStr(store, "solarDate", fallbackDate).trimmingCharacters(in: .whitespacesAndNewlines)
-      : fallbackDate
-    let dateStr = curDate.isEmpty ? fallbackDate : curDate
-    let rawTod = (solar["timeOfDay"] is NSNull) ? 12.0 : jsonDouble(solar["timeOfDay"], 12.0)
-    let fallbackTod = rawTod.isFinite ? rawTod : 12.0
-    let tod = preserveUserTime ? readDouble(store, "timeOfDay", fallbackTod) : fallbackTod
-    let (sr, ss) = computeSunHours(latDeg: lat, lonDeg: lon, tz: tz, isoDate: dateStr)
-    store.setState(key: "hasSolar", value: "true")
-    store.setState(key: "solarLatitude", value: String(lat))
-    store.setState(key: "solarLongitude", value: String(lon))
-    store.setState(key: "solarTz", value: String(tz))
-    store.setState(key: "northYaw", value: String(north))
-    store.setState(key: "solarDate", value: dateStr)
-    let prevExpr = preserveUserTime
-      ? readStr(store, "timeOfDayExpr", "").trimmingCharacters(in: .whitespacesAndNewlines)
-      : ""
-    store.setState(key: "timeOfDay", value: String(tod))
-    store.setState(key: "timeOfDayExpr", value: prevExpr.isEmpty ? String(tod) : prevExpr)
-    store.setState(key: "timeOfDayLabel", value: formatHour(tod))
-    store.setState(key: "sunriseHour", value: String(sr))
-    store.setState(key: "sunsetHour", value: String(ss))
-    store.setState(key: "sunriseLabel", value: formatHour(sr))
-    store.setState(key: "sunsetLabel", value: formatHour(ss))
   }
 
   func httpRequest(
