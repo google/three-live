@@ -27,9 +27,9 @@ import PackageDescription
 //
 // The three constants below are rewritten automatically at release time by
 // `scripts/update_spm_binary_target.sh`. Do not edit them by hand.
-let releaseTag = "v2.0.1"
-let releaseChecksum = "8dd5b231fd08cdb629244434385e6ca05887166ec65872b773a4ac39fe7a563b"
-let releaseKernelsChecksum = "92fd07d686aaa149e4ef001804389061a9533dd121e59ce72994676742ba3a2e"
+let releaseTag = "v2.1.0"
+let releaseChecksum = "c7b1bae9a25ee95bc97e6c655c90886024e0377774772fb505953eb2a180fb57"
+let releaseKernelsChecksum = "6eb48b4e4ee38636e8ff8a0a4e926d958c2327a86901df5e27f64c8ecc72d10d"
 
 let packageDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 
