@@ -27,6 +27,8 @@ import {connectBridge, openProjectEvents, scheduleBridgeContextSync, startBridge
 import {MAX_NAV_SESSION_ENTRIES} from '../src/lib/bridge_setup.mjs';
 import {
   clearNavSessionCache,
+  handleHistoryNavigation,
+  parseStudioUrl,
   pushLocalNavEntry,
   subscribeNavigation,
 } from '../src/lib/navigation.mjs';
@@ -34,10 +36,12 @@ import {applyProject, closeProjectToHome, onSceneLoaded} from '../src/lib/projec
 import {fetchModelSidecarConfig, openModelFromUrl} from '../src/lib/scene_open.mjs';
 import {hideSelectedMeshes, onMeshClick, removeSelection} from '../src/lib/selection.mjs';
 import {deriveSidecarUrl} from '../src/lib/sidecar_config.mjs';
+import {bootStudio, startHostEventLoop} from '../src/lib/studio_boot.mjs';
 import {resetStudioControllerState, sctx, setStudioRuntimeAdapter, sreg} from '../src/lib/studio_store.mjs';
 import {
   apiUrl,
   isAllowedBridgeParam,
+  normalizeAllowedBridgeParam,
   normalizeBaseUrl,
   parseHttpUrl,
   resolveConfigParamUrl,
@@ -449,6 +453,8 @@ test('web host drainEvents preserves FIFO, coalesces consecutive syncBridgeConte
   const staged = stageWebHostModule({studioRoot: STUDIO_ROOT, prefix: 'studio-s4a-drain-'});
   const state = new Map();
   const prevWin = globalThis.window;
+  const prevDoc = globalThis.document;
+  globalThis.document = {querySelector: () => null, getElementById: () => null};
   globalThis.window = {
     Aether: {read: (k) => state.get(k), write: (k, v) => state.set(k, v), batch: (fn) => fn()},
     location: {origin: 'http://127.0.0.1:4310', href: 'http://127.0.0.1:4310/', pathname: '/', search: '', hash: ''},
@@ -481,8 +487,317 @@ test('web host drainEvents preserves FIFO, coalesces consecutive syncBridgeConte
     await hosts['studio.host.drainEvents'].run({args: {cancel: true}});
     const cancelled = await waitCancelP;
     assert.equal(cancelled.closed, true);
+
+    // Displaced waiter resolves with closed: true so old loop exits instead of spinning.
+    const waiter1 = hosts['studio.host.drainEvents'].run({args: {wait: true}});
+    const waiter2 = hosts['studio.host.drainEvents'].run({args: {wait: true}});
+    assert.equal((await waiter1).closed, true);
+    emitHostEvent({type: 'syncTitle'});
+    assert.deepEqual((await waiter2).events.map((e) => e.type), ['syncTitle']);
+
+    // Oversized single event (> 240 KB) is dropped without trapping drainEvents.
+    emitHostEvent({type: 'syncUserTouched', pad: 'z'.repeat(245_000)});
+    emitHostEvent({type: 'syncTitle'});
+    const afterBig = await hosts['studio.host.drainEvents'].run({args: {wait: false}});
+    assert.deepEqual(afterBig.events.map((e) => e.type), ['syncTitle']);
+
+    // Queue caps at 256 entries, dropping oldest.
+    for (let i = 0; i < 300; i++) {
+      emitHostEvent({type: 'syncUserTouched', seq: i});
+    }
+    const capped = await hosts['studio.host.drainEvents'].run({args: {wait: false}});
+    assert.equal(capped.events.length, 256);
+    assert.equal(capped.events[0].seq, 44);
+    assert.equal(capped.events[255].seq, 299);
+
+    // Snapshot capture advances ctx.navNextId and preserves all 7 view* keys.
+    const {ctx} = await import(pathToFileURL(path.join(staged.hostDir, 'web', 'state.mjs')).href);
+    state.set('hasModel', true);
+    state.set('viewShadowMaps', 'pcf');
+    state.set('viewShadowMapSize', '2048');
+    state.set('viewBloomThreshold', '0.9');
+    state.set('viewBloomRadius', '0.4');
+    state.set('viewDaylightLamps', 'auto');
+    state.set('viewMaxActiveLocalLights', '8');
+    state.set('viewMaxLocalShadowLights', '2');
+    await hosts['studio.host.snapshot'].run({args: {op: 'capture', navId: 42}});
+    assert.ok(ctx.navNextId >= 43, `expected navNextId >= 43, got ${ctx.navNextId}`);
+    for (const k of [
+      'viewShadowMaps', 'viewShadowMapSize', 'viewBloomThreshold', 'viewBloomRadius',
+      'viewDaylightLamps', 'viewMaxActiveLocalLights', 'viewMaxLocalShadowLights',
+    ]) {
+      state.set(k, '');
+    }
+    await hosts['studio.host.snapshot'].run({args: {op: 'restore', navId: 42}});
+    assert.equal(state.get('viewShadowMaps'), 'pcf');
+    assert.equal(state.get('viewShadowMapSize'), '2048');
+    assert.equal(state.get('viewBloomThreshold'), '0.9');
+    assert.equal(state.get('viewBloomRadius'), '0.4');
+    assert.equal(state.get('viewDaylightLamps'), 'auto');
+    assert.equal(state.get('viewMaxActiveLocalLights'), '8');
+    assert.equal(state.get('viewMaxLocalShadowLights'), '2');
   } finally {
     globalThis.window = prevWin;
+    globalThis.document = prevDoc;
     staged.cleanup();
   }
+});
+
+test('parseAuthority / isAllowedBridgeParam / parseStudioUrl reject userinfo, backslashes, bad ports, and control chars', () => {
+  const {router} = makeInMemoryAdapter();
+  void router;
+  try {
+    const rejected = [
+      'http://evil.com\\@127.0.0.1:4310',
+      'http://user@127.0.0.1:4310',
+      'http://user:pass@127.0.0.1:4310',
+      'http://127.0.0.1:99999',
+      'http://127.0.0.1:0',
+      'http://127.0.0.1:',
+      'http://a:b:4310',
+      'http://127.0.0.1\t:4310',
+      'http://127.0.0.1:4310\n',
+      'http://127.0.0.1:4310\r',
+      'http://evil.com\\foo',
+    ];
+    for (const u of rejected) {
+      assert.equal(isAllowedBridgeParam(u), false, `must reject ${JSON.stringify(u)}`);
+      assert.equal(normalizeAllowedBridgeParam(u), '', `must return '' for ${JSON.stringify(u)}`);
+    }
+    assert.equal(normalizeAllowedBridgeParam('http://127.0.0.1:4310/'), 'http://127.0.0.1:4310');
+    assert.equal(normalizeAllowedBridgeParam('http://127.0.0.1:80/'), 'http://127.0.0.1');
+    assert.equal(normalizeAllowedBridgeParam('http://127.0.0.1:04310'), 'http://127.0.0.1:4310');
+    assert.equal(normalizeAllowedBridgeParam('http://[::1]:4310/'), 'http://[::1]:4310');
+    assert.equal(normalizeAllowedBridgeParam('https://bridge.example.com:443/sub/'), 'https://bridge.example.com/sub');
+
+    const canonical = parseStudioUrl({search: '?bridge=' + encodeURIComponent('http://127.0.0.1:4310/'), hash: ''});
+    assert.equal(canonical.bridge, 'http://127.0.0.1:4310');
+    assert.equal(canonical.invalidBridge, false);
+
+    const defPort = parseStudioUrl({search: '?bridge=' + encodeURIComponent('http://127.0.0.1:80/'), hash: ''});
+    assert.equal(defPort.bridge, 'http://127.0.0.1');
+    assert.equal(defPort.invalidBridge, false);
+
+    const bypass = parseStudioUrl({search: '?bridge=' + encodeURIComponent('http://evil.com\\@127.0.0.1:4310'), hash: ''});
+    assert.equal(bypass.bridge, '');
+    assert.equal(bypass.invalidBridge, true);
+  } finally {
+    setStudioRuntimeAdapter(null);
+  }
+});
+
+test('solar invariants: null/empty northYaw never becomes "0" and native bridge-to-bridge switch clears solar', async () => {
+  const {state} = makeInMemoryAdapter({
+    hostHandlers: {
+      'studio.host.prepareLoad': () => ({alreadyLoaded: false, localPatchUndoDepth: 0}),
+      'studio.host.sceneLoaded': ({phase}) =>
+        phase === 'read' ? {hasViewportModel: true, sceneBookmarkNames: [], savedBookmarks: []} : {queuedReplayPatches: []},
+    },
+  });
+  try {
+    // 1. null and '' northYaw/northYawDeg without latitude stay '' (never '0').
+    for (const solar of [
+      {northYawDeg: null},
+      {northYawDeg: ''},
+      {northYaw: null},
+      {northYaw: ''},
+    ]) {
+      state.set('hasSolar', false);
+      state.set('northYaw', '30');
+      sctx.lastViewerConfig = {solar};
+      sctx.activeSceneThreeLiveApplied = true;
+      await onSceneLoaded({hasSolar: false, meshCount: 1, triCount: 2});
+      assert.equal(state.get('northYaw'), '', `expected '' for ${JSON.stringify(solar)}`);
+      assert.equal(state.get('hasSolar'), false);
+    }
+
+    // 2. Android/iOS switch from solar bridge project to non-solar bridge project WITH glbUrl clears solar.
+    for (const platform of ['android', 'ios']) {
+      sctx.platform = platform;
+      await applyProject(
+        {
+          title: 'Solar House',
+          glbUrl: '/solar.glb',
+          hasSolar: true,
+          solar: {latitude: 37.8, longitude: -122.25, northYawDeg: 15},
+        },
+        'http://127.0.0.1:4310',
+        false,
+      );
+      assert.equal(state.get('hasSolar'), true);
+      assert.equal(state.get('solarLatitude'), '37.8');
+
+      await applyProject(
+        {
+          title: 'Plain Box',
+          glbUrl: '/plain.glb',
+          hasSolar: false,
+        },
+        'http://127.0.0.1:4310',
+        false,
+      );
+      assert.equal(state.get('hasSolar'), false, `${platform}: applyProject must clear hasSolar`);
+      assert.equal(state.get('solarLatitude'), '');
+      assert.equal(state.get('solarLongitude'), '');
+      assert.equal(state.get('northYaw'), '');
+
+      await onSceneLoaded({hasSolar: false, meshCount: 1, triCount: 12});
+      assert.equal(state.get('hasSolar'), false, `${platform}: onSceneLoaded must keep hasSolar false`);
+      assert.equal(state.get('solarLatitude'), '');
+    }
+  } finally {
+    setStudioRuntimeAdapter(null);
+  }
+});
+
+test('startHostEventLoop exits on closed:true, survives per-event throws, retries with backoff, and bootStudio handles realm reset', async () => {
+  const scheduledDelays = [];
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms, ...rest) => {
+    scheduledDelays.push(ms);
+    return realSetTimeout(fn, 1, ...rest);
+  };
+  let calls = 0;
+  let script = [];
+  makeInMemoryAdapter({
+    hostHandlers: {
+      'studio.host.init': () => ({
+        alreadyInitialized: true,
+        platform: 'ios',
+        origin: '',
+        href: '',
+        baseHref: '',
+        isHostedCrossOrigin: false,
+        defaultBridgeUrl: 'http://127.0.0.1:4310',
+      }),
+      'studio.host.drainEvents': async () => {
+        calls += 1;
+        const step = script.shift();
+        if (!step) return {events: [], more: false, closed: true};
+        if (step.reject) throw new Error(step.reject);
+        return step;
+      },
+    },
+  });
+  try {
+    // 1. Displaced waiter (closed: true) exits without re-calling.
+    sctx.initialized = true;
+    script = [{events: [], more: false, closed: true}];
+    startHostEventLoop();
+    await new Promise((r) => realSetTimeout(r, 15));
+    assert.equal(calls, 1);
+    assert.equal(sctx.drainingEvents, false);
+
+    // 2. Per-event exception does not kill loop; transient rejections retry with 500 -> 1000 -> reset 500.
+    calls = 0;
+    scheduledDelays.length = 0;
+    const badProject = {};
+    Object.defineProperty(badProject, 'files', {get() { throw new Error('boom'); }});
+    script = [
+      {events: [{type: 'applyProject', project: badProject}, {type: 'syncUserTouched', userTouchedMood: true}]},
+      {reject: 'transient-1'},
+      {reject: 'transient-2'},
+      {events: [{type: 'syncUserTouched', userTouchedView: true}]},
+      {reject: 'transient-3'},
+      {events: [], more: false, closed: true},
+    ];
+    startHostEventLoop();
+    await new Promise((r) => realSetTimeout(r, 60));
+    assert.equal(sctx.userTouchedMood, true, 'event after throwing event must still dispatch');
+    assert.equal(sctx.userTouchedView, true, 'loop must resume after transient rejections');
+    assert.deepEqual(scheduledDelays, [500, 1000, 500]);
+    assert.equal(sctx.drainingEvents, false);
+
+    // 3. JS realm reset: bootStudio with alreadyInitialized: true still populates metadata and subscribes/starts loop.
+    resetStudioControllerState();
+    calls = 0;
+    script = [{events: [], more: false, closed: true}];
+    await bootStudio();
+    await new Promise((r) => realSetTimeout(r, 15));
+    assert.equal(sctx.platform, 'ios');
+    assert.equal(sctx.booted, true);
+    assert.ok(typeof sctx.navUnsub === 'function', 'must subscribe navigation on realm reset');
+    assert.equal(calls, 1, 'must start host event loop on realm reset');
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    resetStudioControllerState();
+    setStudioRuntimeAdapter(null);
+  }
+});
+
+test('navSessionCache uses true LRU eviction and awaits refreshCurrentLocalNavSnapshot before restore', async () => {
+  const released = [];
+  const opOrder = [];
+  let releaseCapture = null;
+  const {state} = makeInMemoryAdapter({
+    hostHandlers: {
+      'studio.host.snapshot': (args) => {
+        opOrder.push(args.op + (args.navId ? ':' + args.navId : ''));
+        if (args.op === 'capture' && releaseCapture) {
+          const wait = releaseCapture;
+          releaseCapture = null;
+          return wait.then(() => ({ok: true}));
+        }
+        if (args.op === 'restore') return {restored: true};
+        if (args.op === 'release') released.push(...args.ids);
+        return {ok: true};
+      },
+    },
+  });
+  try {
+    state.set('hasModel', true);
+    for (let i = 1; i <= MAX_NAV_SESSION_ENTRIES; i++) {
+      state.set('title', `Scene ${i}`);
+      await pushLocalNavEntry();
+    }
+    assert.equal(released.length, 0);
+
+    // Restore navId 1 with a deferred capture of the current entry to verify ordering AND LRU touch.
+    opOrder.length = 0;
+    let resolveCapture;
+    releaseCapture = new Promise((r) => { resolveCapture = r; });
+    const navP = handleHistoryNavigation(
+      {pathname: '/studio/', search: '', hash: ''},
+      {studioNav: 'scene', kind: 'local', navId: 1},
+    );
+    await new Promise((r) => setTimeout(r, 5));
+    assert.deepEqual(opOrder, [`capture:${MAX_NAV_SESSION_ENTRIES}`], 'must await capture before clearPending/restore');
+    resolveCapture();
+    await navP;
+    assert.deepEqual(opOrder, [`capture:${MAX_NAV_SESSION_ENTRIES}`, 'clearPending', 'restore:1']);
+
+    // Pushing one more entry must evict 2 (now LRU), NOT 1 (touched by restore).
+    state.set('title', 'Scene Next');
+    await pushLocalNavEntry();
+    assert.deepEqual(released, [2]);
+  } finally {
+    setStudioRuntimeAdapter(null);
+  }
+});
+
+test('index.tsx does not shadow imported identifiers with useState setters or local declarations', () => {
+  const src = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'index.tsx'), 'utf8');
+  const imported = new Set();
+  for (const m of src.matchAll(/import\s*\{([^}]+)\}\s*from\s*['"][^'"]+['"]/g)) {
+    for (const part of m[1].split(',')) {
+      const cleaned = part.trim();
+      if (!cleaned) continue;
+      const asMatch = cleaned.match(/^(?:type\s+)?\S+\s+as\s+(\S+)$/);
+      const name = asMatch ? asMatch[1] : cleaned.replace(/^type\s+/, '');
+      if (name) imported.add(name);
+    }
+  }
+  const locals = new Set();
+  for (const m of src.matchAll(/const\s*\[\s*([A-Za-z_$][\w$]*)\s*,\s*([A-Za-z_$][\w$]*)\s*\]\s*=\s*useState/g)) {
+    locals.add(m[1]);
+    locals.add(m[2]);
+  }
+  for (const m of src.matchAll(/^\s*(?:const|let|var|function)\s+([A-Za-z_$][\w$]*)/gm)) {
+    locals.add(m[1]);
+  }
+  const shadowed = [...imported].filter((name) => locals.has(name)).sort();
+  assert.deepEqual(shadowed, [], `index.tsx shadows imported identifiers: ${shadowed.join(', ')}`);
+  assert.ok(src.includes('applyBackendMode(mode)'));
+  assert.ok(src.includes('applyBridgeUrl(url)'));
+  assert.ok(src.includes('applyEditSpeedMode(mode)'));
 });

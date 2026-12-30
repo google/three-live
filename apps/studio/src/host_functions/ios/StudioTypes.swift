@@ -141,6 +141,7 @@ struct SceneSnapshot: Sendable {
   let explicitLayersFromBridge: Bool
   let lastViewerSolarJson: String?
   let lastViewerMood: String
+  let lastViewerConfigJson: String?
   let savedLocalVersions: [LocalVersion]
   let savedLocalNextVersion: Int
   let savedLocalPatchUndoDepth: Int

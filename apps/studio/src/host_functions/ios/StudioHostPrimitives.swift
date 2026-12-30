@@ -24,33 +24,27 @@ private let allowedNonSecretPrefs: Set<String> = [
 ]
 
 private let maxEventBatchBytes = 180_000
+private let maxSingleEventBytes = 240_000
+private let maxPendingHostEvents = 256
 
 extension StudioHostRuntime {
-  func parseCallArgsRaw(_ rawArgsJson: String, _ fallbackArgs: [String: String]) -> [String: Any] {
-    let raw = rawArgsJson.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !raw.isEmpty, let obj = parseJsonObject(raw) { return obj }
-    var out: [String: Any] = [:]
-    for (k, v) in fallbackArgs { out[k] = v }
-    return out
-  }
-
-  func parseCallArgs(_ call: HostFunctionCall) -> [String: Any] {
-    parseCallArgsRaw(call.rawArgsJson, call.args)
-  }
-
-  func popEventBatchLocked() -> String {
+  func popEventBatchLocked() -> (String, Int) {
     var parts: [String] = []
     var totalBytes = 24
     while !pendingHostEvents.isEmpty {
       let next = pendingHostEvents[0]
       let size = next.utf8.count + 2
+      if size > maxSingleEventBytes {
+        pendingHostEvents.removeFirst()
+        continue
+      }
       if !parts.isEmpty && totalBytes + size > maxEventBatchBytes { break }
       pendingHostEvents.removeFirst()
       parts.append(next)
       totalBytes += size
     }
     let more = !pendingHostEvents.isEmpty ? "true" : "false"
-    return "{\"events\":[\(parts.joined(separator: ","))],\"more\":\(more)}"
+    return ("{\"events\":[\(parts.joined(separator: ","))],\"more\":\(more)}", parts.count)
   }
 
   func emitHostEvent(_ ev: [String: Any]) {
@@ -62,10 +56,16 @@ extension StudioHostRuntime {
       {
         return nil
       }
+      while pendingHostEvents.count >= maxPendingHostEvents {
+        pendingHostEvents.removeFirst()
+      }
       pendingHostEvents.append(encoded)
       if let waiter = hostEventWaiter {
-        hostEventWaiter = nil
-        return (waiter.cont, popEventBatchLocked())
+        let (batchJson, count) = popEventBatchLocked()
+        if count > 0 {
+          hostEventWaiter = nil
+          return (waiter.cont, batchJson)
+        }
       }
       return nil
     }
@@ -74,57 +74,22 @@ extension StudioHostRuntime {
     }
   }
 
-  func syncViewerCache(_ viewer: [String: Any]?) {
-    guard let viewer else {
-      lock.withLock {
-        lastViewerMood = ""
-        lastViewerSolar = nil
-        lastViewerExposure = nil
-      }
-      return
-    }
-    let mood = jsonString(viewer["mood"]).trimmingCharacters(in: .whitespacesAndNewlines)
-    let vSolar = (viewer["solar"] as? [String: Any]).flatMap { $0.isEmpty ? nil : $0 }
-    var snap: [String: Any] = [:]
-    if let expStr = viewer["exposure"] as? String,
-      expStr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "auto"
-    {
-      snap["exposure"] = "auto"
-    } else if let exp = sidecarFiniteNumber(viewer["exposure"]) {
-      snap["exposure"] = max(0.0, exp)
-    }
-    for k in ["exposureMin", "exposureMax", "exposureSpeed"] {
-      if let bv = parsePositiveDecimalBound(viewer[k]) {
-        snap[k] = bv
-      }
-    }
-    let expSnap: [String: Any]? = snap.isEmpty ? nil : snap
-    lock.withLock {
-      lastViewerMood = mood
-      lastViewerSolar = vSolar
-      lastViewerExposure = expSnap
-    }
-  }
-
-  func serializeDemosMeta(_ demos: [DemoScene]) -> [[String: Any]] {
-    demos.map { d in
-      [
-        "id": d.id,
-        "file": d.file,
-        "thumb": d.thumb,
-        "tag": d.tag,
-        "name": d.name,
-        "description": d.description,
-        "aliases": d.aliases,
-        "featured": d.featured,
-      ]
-    }
-  }
-
   func registerHostPrimitives(_ reg: HostFunctionRegistry) {
     reg.registerAsync("studio.host.init") { [self] call in
+      let alreadyReply = {
+        HostFunctionReply(
+          resultJson: stringifyJson([
+            "alreadyInitialized": true,
+            "platform": "ios",
+            "origin": "",
+            "href": "",
+            "baseHref": "",
+            "isHostedCrossOrigin": false,
+            "defaultBridgeUrl": defaultBridgeUrl,
+          ]))
+      }
       guard let rawStore = call.stateStore else {
-        return HostFunctionReply(resultJson: "{\"alreadyInitialized\":true}")
+        return alreadyReply()
       }
       let box = StoreBox(rawStore)
       let shouldInit = lock.withLock { () -> Bool in
@@ -133,7 +98,7 @@ extension StudioHostRuntime {
         return true
       }
       guard shouldInit else {
-        return HostFunctionReply(resultJson: "{\"alreadyInitialized\":true}")
+        return alreadyReply()
       }
 
       let savedUrl = prefString("bridgeUrl", defaultBridgeUrl)
@@ -223,7 +188,10 @@ extension StudioHostRuntime {
               return (closedJson, nil)
             }
             if !self.pendingHostEvents.isEmpty || !wait {
-              return (self.popEventBatchLocked(), nil)
+              let (json, count) = self.popEventBatchLocked()
+              if count > 0 || !wait {
+                return (json, nil)
+              }
             }
             let prev = self.hostEventWaiter?.cont
             self.hostEventWaiter = (id: waiterId, cont: cont)
@@ -232,7 +200,7 @@ extension StudioHostRuntime {
           if let immediate {
             cont.resume(returning: immediate)
           } else if let displaced {
-            displaced.resume(returning: "{\"events\":[],\"more\":false,\"closed\":false}")
+            displaced.resume(returning: closedJson)
           }
         }
       } onCancel: {
@@ -408,6 +376,7 @@ extension StudioHostRuntime {
             lastViewerMood = ""
             lastViewerSolar = nil
             lastViewerExposure = nil
+            lastViewerConfigJson = nil
             loadedDemoId = ""
             loadedDemoSource = ""
             activeModelConfigUrl = ""
@@ -503,7 +472,7 @@ extension StudioHostRuntime {
           let args = parseCallArgsRaw(rawArgsJson, fallbackArgs)
           if jsonString(args["phase"]) == "read" {
             let snap = lock.withLock {
-              () -> (String?, Double, String, [String], [[String: Any]], Bool, Bool, Bool, Bool, Bool, [String: Any]?) in
+              () -> (String?, Double, String, [String], [[String: Any]], Bool, Bool, Bool, Bool, Bool, [String: Any]?, String?) in
               let pending = pendingRawGlbThreeLiveJson
               pendingRawGlbThreeLiveJson = nil
               return (
@@ -517,7 +486,8 @@ extension StudioHostRuntime {
                 userTouchedMood,
                 userTouchedView,
                 activeSceneThreeLiveApplied,
-                activeExplicitSidecar
+                activeExplicitSidecar,
+                lastViewerConfigJson
               )
             }
             let rawTlJson = jsonString(args["threeLiveJson"]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -547,7 +517,8 @@ extension StudioHostRuntime {
             ]
             if snap.5 {
               let exp = snap.10
-              out["hostLastViewerConfig"] = (exp?["viewer"] as? [String: Any]) ?? NSNull()
+              let viewerObj = snap.11.flatMap { parseJsonObject($0) } ?? (exp?["viewer"] as? [String: Any])
+              out["hostLastViewerConfig"] = viewerObj ?? NSNull()
               out["hostActiveExplicitConfig"] = exp ?? NSNull()
               let hasTitle = !(jsonString(exp?["title"]).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
               let hasSub = !(jsonString(exp?["subtitle"]).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -623,13 +594,14 @@ extension StudioHostRuntime {
               (
                 activeExplicitSidecar, explicitLayersFromBridge, localOverrideSession,
                 loadedDemoId, activeModelConfigUrl, localPatchUndoDepth,
-                sceneBookmarkNames, savedBookmarks
+                sceneBookmarkNames, savedBookmarks, lastViewerConfigJson
               )
             }
             let exp = state.0
+            let viewerObj = state.8.flatMap { parseJsonObject($0) } ?? (exp?["viewer"] as? [String: Any])
             let payload: [String: Any] = [
               "restored": true,
-              "lastViewerConfig": (exp?["viewer"] as? [String: Any]) ?? NSNull(),
+              "lastViewerConfig": viewerObj ?? NSNull(),
               "activeExplicitConfig": exp ?? NSNull(),
               "activeExplicitTitle": !(jsonString(exp?["title"]).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty),
               "activeExplicitSubtitle": !(jsonString(exp?["subtitle"]).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty),

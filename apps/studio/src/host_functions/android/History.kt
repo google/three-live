@@ -447,6 +447,7 @@ internal fun AppHostFunctions.captureSceneSnapshot(store: StateStore): SceneSnap
     explicitLayersFromBridge = explicitLayersFromBridge,
     lastViewerSolarJson = lastViewerSolar?.toString(),
     lastViewerMood = lastViewerMood,
+    lastViewerConfigJson = lastViewerConfigJson,
     savedLocalVersions = savedVers,
     savedLocalNextVersion = localNextVersion.get(),
     savedLocalPatchUndoDepth = localPatchUndoDepth.get(),
@@ -466,6 +467,7 @@ internal fun AppHostFunctions.restoreSceneSnapshot(s: StateStore, snap: SceneSna
   explicitLayersFromBridge = snap.explicitLayersFromBridge
   lastViewerSolar = snap.lastViewerSolarJson?.let { runCatching { JSONObject(it) }.getOrNull() }
   lastViewerMood = snap.lastViewerMood
+  lastViewerConfigJson = snap.lastViewerConfigJson
   activeSceneThreeLiveApplied = true
   synchronized(localVersions) {
     localVersions.clear()

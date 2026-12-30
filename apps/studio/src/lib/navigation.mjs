@@ -34,7 +34,7 @@ import {
 } from './studio_store.mjs';
 import {
   getQueryParam,
-  isAllowedBridgeParam,
+  normalizeAllowedBridgeParam,
   parseQueryPairs,
   serializeQueryPairs,
 } from './url_utils.mjs';
@@ -67,9 +67,10 @@ export function parseStudioUrl(locOverride) {
   const hashRaw = String(
     locOverride && typeof locOverride.hash === 'string' ? locOverride.hash : env.hash,
   ).replace(/^#/, '');
-  const rawBridge = asStr(getQueryParam(searchRaw, 'bridge'), '').trim();
-  const bridge = rawBridge && isAllowedBridgeParam(rawBridge, env) ? rawBridge : '';
-  const invalidBridge = Boolean(rawBridge) && !bridge;
+  const rawBridge = asStr(getQueryParam(searchRaw, 'bridge'), '');
+  const trimmedBridge = rawBridge.trim();
+  const bridge = rawBridge ? normalizeAllowedBridgeParam(rawBridge, env) : '';
+  const invalidBridge = Boolean(trimmedBridge || rawBridge) && !bridge;
   const demo = asStr(getQueryParam(searchRaw, 'demo') || getQueryParam(hashRaw, 'p'), '').trim();
   const model = asStr(getQueryParam(searchRaw, 'model'), '').trim();
   const config = asStr(getQueryParam(searchRaw, 'config'), '').trim();
@@ -155,12 +156,13 @@ function pruneNavSessionCache() {
 }
 
 export function refreshCurrentLocalNavSnapshot() {
-  if (sctx.activeLocalNavId <= 0 || !readBool('hasModel', false)) return;
-  if (!navSessionCache.has(sctx.activeLocalNavId)) return;
+  if (sctx.activeLocalNavId <= 0 || !readBool('hasModel', false)) return Promise.resolve();
+  if (!navSessionCache.has(sctx.activeLocalNavId)) return Promise.resolve();
   const navId = sctx.activeLocalNavId;
   const prev = navSessionCache.get(navId);
+  navSessionCache.delete(navId);
   navSessionCache.set(navId, {...prev, title: readStr('title', '')});
-  void callHost('studio.host.snapshot', {op: 'capture', navId}).catch(() => {});
+  return callHost('studio.host.snapshot', {op: 'capture', navId}).catch(() => {});
 }
 
 export async function pushLocalNavEntry() {
@@ -174,6 +176,7 @@ export function registerLocalNavEntry(navId) {
   const id = Number(navId);
   if (!Number.isFinite(id) || id <= 0) return;
   if (id >= sctx.navNextId) sctx.navNextId = id + 1;
+  navSessionCache.delete(id);
   navSessionCache.set(id, {kind: 'local', navId: id, title: readStr('title', '')});
   sctx.activeLocalNavId = id;
   pruneNavSessionCache();
@@ -314,7 +317,7 @@ export async function handleHistoryNavigation(locOverride, stateOverride) {
   const targetKey = computeNavKey(parsed, navState);
   if (targetKey === sctx.activeNavKey) return;
 
-  refreshCurrentLocalNavSnapshot();
+  await refreshCurrentLocalNavSnapshot();
   await callHost('studio.host.snapshot', {op: 'clearPending'}).catch(() => {});
 
   if (parsed.hasScene) {
@@ -334,6 +337,11 @@ export async function handleHistoryNavigation(locOverride, stateOverride) {
         fromHistory: true,
       }).catch(() => null);
       if (res && res.restored) {
+        const entry = navSessionCache.get(navState.navId);
+        if (entry) {
+          navSessionCache.delete(navState.navId);
+          navSessionCache.set(navState.navId, entry);
+        }
         sctx.hashLoadGen += 1;
         sctx.activeNavKey = targetKey;
         sctx.activeLocalNavId = navState.navId;

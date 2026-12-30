@@ -96,6 +96,7 @@ internal data class SceneSnapshot(
   val explicitLayersFromBridge: Boolean = false,
   val lastViewerSolarJson: String? = null,
   val lastViewerMood: String = "",
+  val lastViewerConfigJson: String? = null,
   val savedLocalVersions: List<LocalVersion>,
   val savedLocalNextVersion: Int,
   val savedLocalPatchUndoDepth: Int,

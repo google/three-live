@@ -36,9 +36,9 @@ import {
   removeSelection,
   reopenBridgeProject,
   selectBridgeRunner,
-  setBackendMode,
-  setBridgeUrl,
-  setEditSpeedMode,
+  setBackendMode as applyBackendMode,
+  setBridgeUrl as applyBridgeUrl,
+  setEditSpeedMode as applyEditSpeedMode,
 } from './lib/studio_runtime.mjs';
 import {
   computeBridgeCommandCopy,
@@ -498,16 +498,16 @@ export default function StudioApp() {
     connectBridge(url, false);
   };
   const handleSetBridgeUrl = (url) => {
-    setBridgeUrl(url);
+    applyBridgeUrl(url);
   };
   const handleSelectBridgeRunner = (runner) => {
     selectBridgeRunner(runner);
   };
   const handleSetBackendMode = (mode) => {
-    setBackendMode(mode);
+    applyBackendMode(mode);
   };
   const handleSetEditSpeedMode = (mode) => {
-    setEditSpeedMode(mode);
+    applyEditSpeedMode(mode);
   };
   const handleClearSelection = () => {
     clearSelection();

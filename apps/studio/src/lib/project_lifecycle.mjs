@@ -50,6 +50,7 @@ import {
   applyViewerState,
   buildHistoryState,
   clearSolarState,
+  finiteNumOrNull,
   isNumericMood,
   mergeSidecarOverGlbDefaults,
   mergeSolarMeta,
@@ -211,7 +212,7 @@ export async function applyProject(project, base, preserveView, navOpts) {
 
     if (project.hasSolar && project.solar) {
       applySolarMeta(project.solar, Boolean(preserveView));
-    } else if (!preserveView && !resolvedGlb) {
+    } else if (!preserveView) {
       clearSolarState();
     }
 
@@ -498,10 +499,14 @@ export async function onSceneLoaded(rawEv) {
       // Solar coords + hasSolar=true applied.
     } else if (!hadSolar || sctx.platform === 'web') {
       if (mergedSolar && (mergedSolar.northYawDeg !== undefined || mergedSolar.northYaw !== undefined)) {
-        const ny = Number(mergedSolar.northYawDeg !== undefined ? mergedSolar.northYawDeg : mergedSolar.northYaw);
+        const rawNy =
+          mergedSolar.northYawDeg !== undefined && mergedSolar.northYawDeg !== null
+            ? mergedSolar.northYawDeg
+            : mergedSolar.northYaw;
+        const ny = finiteNumOrNull(rawNy);
         write('solarLatitude', '');
         write('solarLongitude', '');
-        write('northYaw', Number.isFinite(ny) ? String(ny) : '');
+        write('northYaw', ny !== null ? String(ny) : '');
         write('timeOfDayExpr', '');
         write('hasSolar', false);
       } else {
@@ -709,12 +714,12 @@ export async function closeProjectToHome(opts) {
 }
 
 export function closeProject() {
-  refreshCurrentLocalNavSnapshot();
-  return closeProjectToHome({pushHistory: true});
+  return refreshCurrentLocalNavSnapshot().then(() => closeProjectToHome({pushHistory: true}));
 }
 
 export function reopenBridgeProject() {
-  refreshCurrentLocalNavSnapshot();
-  const url = readStr('bridgeUrl', sctx.defaultBridgeUrl);
-  return connectBridge(url, false, false, {pushHistory: true});
+  return refreshCurrentLocalNavSnapshot().then(() => {
+    const url = readStr('bridgeUrl', sctx.defaultBridgeUrl);
+    return connectBridge(url, false, false, {pushHistory: true});
+  });
 }

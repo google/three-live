@@ -124,31 +124,40 @@ function normalizeDotSegments(pathname) {
 }
 
 function parseAuthority(authority, protocol) {
-  // Strip userinfo if present (not used for origin/host comparisons).
-  const at = authority.lastIndexOf('@');
-  const hostport = at >= 0 ? authority.slice(at + 1) : authority;
+  // Reject whitespace, backslashes, angle brackets, control chars, and `@`/userinfo
+  // on the full authority before splitting so parser differentials (e.g. `evil\@127.0.0.1`)
+  // and credential-bearing URLs cannot bypass scheme/host checks.
+  if (!authority || /[\s\\<>@\x00-\x1f\x7f]/.test(authority)) return null;
   let hostname = '';
   let port = '';
-  if (hostport.startsWith('[')) {
-    const end = hostport.indexOf(']');
+  if (authority.startsWith('[')) {
+    const end = authority.indexOf(']');
     if (end < 0) return null;
-    hostname = hostport.slice(0, end + 1).toLowerCase();
-    const rest = hostport.slice(end + 1);
+    hostname = authority.slice(0, end + 1).toLowerCase();
+    const rest = authority.slice(end + 1);
     if (rest) {
       if (!rest.startsWith(':')) return null;
       port = rest.slice(1);
+      if (!port) return null;
     }
   } else {
-    const colon = hostport.lastIndexOf(':');
+    const colon = authority.lastIndexOf(':');
     if (colon >= 0) {
-      hostname = hostport.slice(0, colon).toLowerCase();
-      port = hostport.slice(colon + 1);
+      hostname = authority.slice(0, colon).toLowerCase();
+      port = authority.slice(colon + 1);
+      if (!port) return null;
     } else {
-      hostname = hostport.toLowerCase();
+      hostname = authority.toLowerCase();
     }
+    if (hostname.includes(':')) return null;
   }
-  if (!hostname || /[\s\\<>]/.test(hostname)) return null;
-  if (port && !/^\d+$/.test(port)) return null;
+  if (!hostname) return null;
+  if (port) {
+    if (!/^\d{1,5}$/.test(port)) return null;
+    const portNum = Number(port);
+    if (portNum < 1 || portNum > 65535) return null;
+    port = String(portNum);
+  }
   const defaultPort = protocol === 'http:' ? '80' : protocol === 'https:' ? '443' : '';
   const normPort = port === defaultPort ? '' : port;
   const host = normPort ? hostname + ':' + normPort : hostname;
@@ -161,10 +170,11 @@ function parseAuthority(authority, protocol) {
  * `javascript:`, `file:`).
  */
 export function parseHttpUrl(raw, baseUrl) {
-  const s = String(raw == null ? '' : raw).trim();
+  const rawStr = String(raw == null ? '' : raw);
+  // Reject control characters before trimming so leading/trailing tabs/newlines fail.
+  if (/[\x00-\x1f\x7f]/.test(rawStr)) return null;
+  const s = rawStr.trim();
   if (!s) return null;
-  // Reject control characters (matching WHATWG parser failure on raw tabs/newlines).
-  if (/[\x00-\x1f\x7f]/.test(s)) return null;
 
   let m = ABS_URL_RE.exec(s);
   if (m) {
@@ -269,18 +279,30 @@ export function isShareableRemoteModelUrl(raw) {
   return Boolean(u && u.protocol === 'https:' && !isLoopbackUrl(u));
 }
 
-export function isAllowedBridgeParam(raw, env) {
-  const s = String(raw == null ? '' : raw).trim();
-  if (!s) return false;
+/**
+ * Validates and canonicalizes a `?bridge=` query parameter, returning the
+ * normalized URL (without trailing slashes) or `''` if disallowed/invalid.
+ */
+export function normalizeAllowedBridgeParam(raw, env) {
+  const rawStr = String(raw == null ? '' : raw);
+  if (/[\x00-\x1f\x7f]/.test(rawStr)) return '';
+  const s = rawStr.trim();
+  if (!s) return '';
   const base = (env && env.href) || 'http://127.0.0.1/';
   const origin = (env && env.origin) || '';
   const u = parseHttpUrl(s, base);
-  if (!u) return false;
-  if (u.protocol === 'https:') return true;
-  if (u.protocol === 'http:') {
-    return isLoopbackUrl(u) || (Boolean(origin) && origin !== 'null' && u.origin === origin);
-  }
-  return false;
+  if (!u) return '';
+  const allowed =
+    u.protocol === 'https:' ||
+    (u.protocol === 'http:' &&
+      (isLoopbackUrl(u) || (Boolean(origin) && origin !== 'null' && u.origin === origin)));
+  if (!allowed) return '';
+  if (u.pathname === '/' && !u.search && !u.hash) return u.origin;
+  return normalizeBaseUrl(u.href);
+}
+
+export function isAllowedBridgeParam(raw, env) {
+  return Boolean(normalizeAllowedBridgeParam(raw, env));
 }
 
 export function resolveModelParamUrl(raw, opts, env) {

@@ -232,6 +232,7 @@ object AppHostFunctions {
   internal val pendingPhotoAction = AtomicReference<String>("")
   @Volatile internal var lastViewerMood = ""
   @Volatile internal var lastViewerSolar: JSONObject? = null
+  @Volatile internal var lastViewerConfigJson: String? = null
   @Volatile internal var activeExplicitSidecar: JSONObject? = null
   @Volatile internal var activeSceneThreeLiveApplied = false
   @Volatile internal var explicitLayersFromBridge = false

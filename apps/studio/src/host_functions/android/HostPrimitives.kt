@@ -28,6 +28,8 @@ private val ALLOWED_NON_SECRET_PREFS =
   setOf("bridgeUrl", "backendMode", "bridgeSetupRunner", "editSpeedMode")
 
 private const val MAX_EVENT_BATCH_BYTES = 180_000
+private const val MAX_SINGLE_EVENT_BYTES = 240_000
+private const val MAX_PENDING_HOST_EVENTS = 256
 
 private fun parseCallArgs(call: HostFunctionCall): JSONObject {
   val raw = call.rawArgsJson.trim()
@@ -47,13 +49,17 @@ private fun completeRaw(cb: HostFunctionCallback, json: String) {
   cb.complete(Result.success(HostFunctionReply(resultJson = json)))
 }
 
-private fun AppHostFunctions.popEventBatchLocked(): String {
+private fun AppHostFunctions.popEventBatchLocked(): Pair<String, Int> {
   val sb = StringBuilder("{\"events\":[")
   var count = 0
   var totalBytes = 24
   while (pendingHostEvents.isNotEmpty()) {
     val next = pendingHostEvents.first()
     val size = next.toByteArray(StandardCharsets.UTF_8).size + 2
+    if (size > MAX_SINGLE_EVENT_BYTES) {
+      pendingHostEvents.removeAt(0)
+      continue
+    }
     if (count > 0 && totalBytes + size > MAX_EVENT_BATCH_BYTES) break
     pendingHostEvents.removeAt(0)
     if (count > 0) sb.append(',')
@@ -64,7 +70,7 @@ private fun AppHostFunctions.popEventBatchLocked(): String {
   sb.append("],\"more\":")
   sb.append(pendingHostEvents.isNotEmpty())
   sb.append('}')
-  return sb.toString()
+  return sb.toString() to count
 }
 
 internal fun AppHostFunctions.emitHostEvent(ev: JSONObject) {
@@ -77,11 +83,17 @@ internal fun AppHostFunctions.emitHostEvent(ev: JSONObject) {
       val lastType = runCatching { JSONObject(pendingHostEvents.last()).optString("type") }.getOrNull()
       if (lastType == "syncBridgeContext") return
     }
+    while (pendingHostEvents.size >= MAX_PENDING_HOST_EVENTS) {
+      pendingHostEvents.removeAt(0)
+    }
     pendingHostEvents.add(encoded)
     if (hostEventWaiter != null) {
-      waiter = hostEventWaiter
-      hostEventWaiter = null
-      batchJson = popEventBatchLocked()
+      val (json, count) = popEventBatchLocked()
+      if (count > 0) {
+        waiter = hostEventWaiter
+        hostEventWaiter = null
+        batchJson = json
+      }
     }
   }
   if (waiter != null && batchJson != null) {
@@ -94,8 +106,10 @@ private fun AppHostFunctions.syncViewerCache(viewer: JSONObject?) {
     lastViewerMood = ""
     lastViewerSolar = null
     lastViewerExposure = null
+    lastViewerConfigJson = null
     return
   }
+  lastViewerConfigJson = viewer.toString()
   lastViewerMood = viewer.optString("mood", "").trim()
   val vSolar = viewer.optJSONObject("solar")
   lastViewerSolar =
@@ -137,7 +151,17 @@ internal fun AppHostFunctions.registerHostPrimitives() {
   HostFunctionRegistry.registerAsync("studio.host.init") { call, cb ->
     val store = call.stateStore
     if (store == null || !initialized.compareAndSet(false, true)) {
-      completeJson(cb, JSONObject().put("alreadyInitialized", true))
+      completeJson(
+        cb,
+        JSONObject()
+          .put("alreadyInitialized", true)
+          .put("platform", "android")
+          .put("origin", "")
+          .put("href", "")
+          .put("baseHref", "")
+          .put("isHostedCrossOrigin", false)
+          .put("defaultBridgeUrl", DEFAULT_BRIDGE_URL),
+      )
       return@registerAsync
     }
     val savedUrl = prefs.getString("bridgeUrl", DEFAULT_BRIDGE_URL) ?: DEFAULT_BRIDGE_URL
@@ -217,7 +241,13 @@ internal fun AppHostFunctions.registerHostPrimitives() {
     var displaced: HostFunctionCallback? = null
     synchronized(hostEventsLock) {
       if (pendingHostEvents.isNotEmpty() || !wait) {
-        immediate = popEventBatchLocked()
+        val (json, count) = popEventBatchLocked()
+        if (count > 0 || !wait) {
+          immediate = json
+        } else {
+          displaced = hostEventWaiter
+          hostEventWaiter = cb
+        }
       } else {
         displaced = hostEventWaiter
         hostEventWaiter = cb
@@ -226,7 +256,7 @@ internal fun AppHostFunctions.registerHostPrimitives() {
     if (immediate != null) {
       completeRaw(cb, immediate)
     } else if (displaced != null) {
-      completeRaw(displaced, "{\"events\":[],\"more\":false,\"closed\":false}")
+      completeRaw(displaced, "{\"events\":[],\"more\":false,\"closed\":true}")
     }
   }
 
@@ -377,6 +407,7 @@ internal fun AppHostFunctions.registerHostPrimitives() {
         lastViewerMood = ""
         lastViewerSolar = null
         lastViewerExposure = null
+        lastViewerConfigJson = null
         loadedDemoId = ""
         loadedDemoSource = ""
         activeModelConfigUrl = ""
@@ -491,7 +522,8 @@ internal fun AppHostFunctions.registerHostPrimitives() {
           .put("hostSceneThreeLiveApplied", activeSceneThreeLiveApplied)
         if (hostOpened) {
           val exp = activeExplicitSidecar
-          val v = exp?.optJSONObject("viewer")
+          val v = lastViewerConfigJson?.let { runCatching { JSONObject(it) }.getOrNull() }
+            ?: exp?.optJSONObject("viewer")
           out.put("hostLastViewerConfig", v ?: JSONObject.NULL)
           out.put("hostActiveExplicitConfig", exp ?: JSONObject.NULL)
           out.put("hostActiveExplicitTitle", !(exp?.optString("title", "").isNullOrBlank()))
@@ -565,7 +597,8 @@ internal fun AppHostFunctions.registerHostPrimitives() {
         postState(store) { s ->
           restoreSceneSnapshot(s, snap)
           val exp = activeExplicitSidecar
-          val v = exp?.optJSONObject("viewer")
+          val v = lastViewerConfigJson?.let { runCatching { JSONObject(it) }.getOrNull() }
+            ?: exp?.optJSONObject("viewer")
           val sceneBms = synchronized(savedBookmarksLock) { sceneBookmarkNames.toList() }
           val savedBms = synchronized(savedBookmarksLock) { savedBookmarks.toList() }
           completeJson(

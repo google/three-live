@@ -314,12 +314,18 @@ extension StudioHostRuntime {
         lock.withLock { lastViewerSolar = solar }
         if let lat = sidecarFiniteNumber(solar["latitude"]) {
           s.setState(key: "solarLatitude", value: String(lat))
+        } else {
+          s.setState(key: "solarLatitude", value: "")
         }
         if let lon = sidecarFiniteNumber(solar["longitude"]) {
           s.setState(key: "solarLongitude", value: String(lon))
+        } else {
+          s.setState(key: "solarLongitude", value: "")
         }
         if let yaw = sidecarFiniteNumber(solar["northYawDeg"]) {
           s.setState(key: "northYaw", value: String(yaw))
+        } else {
+          s.setState(key: "northYaw", value: "")
         }
       }
     }
@@ -344,12 +350,14 @@ extension StudioHostRuntime {
       effectiveSidecar = nil
     }
     let effectiveSidecarJson = effectiveSidecar.map { stringifyJson($0) }
+    let effectiveViewerJson = (effectiveSidecar?["viewer"] as? [String: Any]).map { stringifyJson($0) }
     let hasSolarCfg = ((effectiveSidecar?["viewer"] as? [String: Any])?["solar"] as? [String: Any]).map { !$0.isEmpty } ?? false
     lock.withLock {
       loadedDemoId = demoId
       loadedDemoSource = demoId.isEmpty ? "" : text
       activeModelConfigUrl = ""
       lastViewerMood = ""
+      lastViewerConfigJson = effectiveViewerJson
       activeExplicitSidecar = sidecar
       activeSceneThreeLiveApplied = false
       hostOpenedScene = !fromController
@@ -448,12 +456,14 @@ extension StudioHostRuntime {
       : nil
     let storedExplicit = fromController ? explicitSidecar : sidecar
     let sidecarJson = sidecar.map { stringifyJson($0) }
+    let sidecarViewerJson = (sidecar?["viewer"] as? [String: Any]).map { stringifyJson($0) }
     let hasSolarCfg = ((sidecar?["viewer"] as? [String: Any])?["solar"] as? [String: Any]).map { !$0.isEmpty } ?? false
     lock.withLock {
       loadedDemoId = ""
       loadedDemoSource = ""
       activeModelConfigUrl = isShareableRemoteModelUrl(trimmedCfg) ? trimmedCfg : ""
       lastViewerMood = ""
+      lastViewerConfigJson = sidecarViewerJson
       activeExplicitSidecar = storedExplicit
       activeSceneThreeLiveApplied = false
       hostOpenedScene = !fromController

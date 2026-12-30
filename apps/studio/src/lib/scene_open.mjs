@@ -264,7 +264,7 @@ export async function openModelFromUrl(rawUrl, updateUrl, opts) {
       }
     }
 
-    refreshCurrentLocalNavSnapshot();
+    await refreshCurrentLocalNavSnapshot();
     if (o.trackPending) {
       await callHost('studio.host.snapshot', {
         op: 'beginPending',
@@ -320,7 +320,7 @@ export async function openModelFromUrl(rawUrl, updateUrl, opts) {
     if (!res || !res.ok) throw new Error('HTTP ' + (res ? res.status : 'error'));
     const code = await res.text();
     if (gen !== sctx.hashLoadGen) return false;
-    refreshCurrentLocalNavSnapshot();
+    await refreshCurrentLocalNavSnapshot();
     if (o.trackPending) {
       await callHost('studio.host.snapshot', {
         op: 'beginPending',
@@ -402,7 +402,7 @@ export async function loadDemoById(id, updateHash) {
       code = loaded.code;
     }
     if (gen !== sctx.hashLoadGen) return false;
-    refreshCurrentLocalNavSnapshot();
+    await refreshCurrentLocalNavSnapshot();
     sctx.lastViewerConfig = DEMO_VIEWER_CONFIG;
     sctx.activeExplicitConfig = null;
     sctx.activeExplicitTitle = true;
@@ -472,7 +472,7 @@ export async function openFromUrl(rawArg) {
           throw new Error((dec && dec.error) || 'Could not decode shared scene link');
         }
         if (gen !== sctx.hashLoadGen) return;
-        refreshCurrentLocalNavSnapshot();
+        await refreshCurrentLocalNavSnapshot();
         await callHost('studio.host.snapshot', {
           op: 'beginPending',
           kind: 'url',

@@ -475,7 +475,7 @@ extension StudioHostRuntime {
         localVersions, localNextVersion, localPatchUndoDepth,
         activeLocalBaseCode, activeLocalPatchJsons, queuedReplayPatchJsons,
         activeBridgePendingPatchJsons, activeModelConfigUrl, explicitLayersFromBridge,
-        lastViewerSolar.map { stringifyJson($0) }, lastViewerMood
+        lastViewerSolar.map { stringifyJson($0) }, lastViewerMood, lastViewerConfigJson
       )
     }
     var savedState: [String: String] = [:]
@@ -502,6 +502,7 @@ extension StudioHostRuntime {
       explicitLayersFromBridge: locked.11,
       lastViewerSolarJson: locked.12,
       lastViewerMood: locked.13,
+      lastViewerConfigJson: locked.14,
       savedLocalVersions: locked.3,
       savedLocalNextVersion: locked.4,
       savedLocalPatchUndoDepth: locked.5,
@@ -522,6 +523,7 @@ extension StudioHostRuntime {
       explicitLayersFromBridge = snap.explicitLayersFromBridge
       lastViewerSolar = snap.lastViewerSolarJson.flatMap { parseJsonObject($0) }
       lastViewerMood = snap.lastViewerMood
+      lastViewerConfigJson = snap.lastViewerConfigJson
       activeSceneThreeLiveApplied = true
       localVersions = snap.savedLocalVersions
       localNextVersion = snap.savedLocalNextVersion

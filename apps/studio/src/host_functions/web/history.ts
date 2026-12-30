@@ -261,6 +261,13 @@ export function captureSceneSnapshot() {
     sunriseLabel: String(read('sunriseLabel', '06:00') || '06:00'),
     sunsetLabel: String(read('sunsetLabel', '20:00') || '20:00'),
     viewMood: String(read('viewMood', '') || ''),
+    viewBloomThreshold: String(read('viewBloomThreshold', '') ?? ''),
+    viewBloomRadius: String(read('viewBloomRadius', '') ?? ''),
+    viewDaylightLamps: String(read('viewDaylightLamps', '') ?? ''),
+    viewShadowMaps: String(read('viewShadowMaps', '') ?? ''),
+    viewShadowMapSize: String(read('viewShadowMapSize', '') ?? ''),
+    viewMaxActiveLocalLights: String(read('viewMaxActiveLocalLights', '') ?? ''),
+    viewMaxLocalShadowLights: String(read('viewMaxLocalShadowLights', '') ?? ''),
     hasWalkable: Boolean(read('hasWalkable', false)),
     hasBookmarks: Boolean(read('hasBookmarks', false)),
     bookmarkNames: cloneArr(read('bookmarkNames', [])),
@@ -384,6 +391,18 @@ export function restoreSceneSnapshot(snap, opts) {
     if (snap.sunriseLabel !== undefined) write('sunriseLabel', String(snap.sunriseLabel || '06:00'));
     if (snap.sunsetLabel !== undefined) write('sunsetLabel', String(snap.sunsetLabel || '20:00'));
     write('hasSolar', Boolean(snap.hasSolar));
+    if (snap.viewMood !== undefined) write('viewMood', String(snap.viewMood || ''));
+    if (snap.viewBloomThreshold !== undefined) write('viewBloomThreshold', String(snap.viewBloomThreshold ?? ''));
+    if (snap.viewBloomRadius !== undefined) write('viewBloomRadius', String(snap.viewBloomRadius ?? ''));
+    if (snap.viewDaylightLamps !== undefined) write('viewDaylightLamps', String(snap.viewDaylightLamps ?? ''));
+    if (snap.viewShadowMaps !== undefined) write('viewShadowMaps', String(snap.viewShadowMaps ?? ''));
+    if (snap.viewShadowMapSize !== undefined) write('viewShadowMapSize', String(snap.viewShadowMapSize ?? ''));
+    if (snap.viewMaxActiveLocalLights !== undefined) {
+      write('viewMaxActiveLocalLights', String(snap.viewMaxActiveLocalLights ?? ''));
+    }
+    if (snap.viewMaxLocalShadowLights !== undefined) {
+      write('viewMaxLocalShadowLights', String(snap.viewMaxLocalShadowLights ?? ''));
+    }
     write('hasWalkable', Boolean(snap.hasWalkable));
     write('hasBookmarks', Boolean(snap.hasBookmarks));
     write('bookmarkNames', snap.bookmarkNames || []);

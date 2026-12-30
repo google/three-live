@@ -18,6 +18,7 @@
  * queue for remaining host-side callers.
  */
 
+import {utf8ByteLength} from '../../lib/url_utils.mjs';
 import {attachWebDomListeners} from './boot.ts';
 import {
   applyCameraRelayPayload,
@@ -70,26 +71,35 @@ const ALLOWED_NON_SECRET_PREFS = new Set([
   'editSpeedMode',
 ]);
 
-const MAX_EVENT_BATCH_CHARS = 180_000;
+const MAX_EVENT_BATCH_BYTES = 180_000;
+const MAX_SINGLE_EVENT_BYTES = 240_000;
+const MAX_PENDING_HOST_EVENTS = 256;
 
 export const navSnapshots = new Map();
 
 function popEventBatch() {
   const out = [];
-  let chars = 2;
+  let bytes = 24;
   while (ctx.pendingHostEvents.length > 0) {
     const next = ctx.pendingHostEvents[0];
     let size = 64;
     try {
-      size = JSON.stringify(next).length + 2;
+      size = utf8ByteLength(JSON.stringify(next)) + 2;
     } catch {
       ctx.pendingHostEvents.shift();
       continue;
     }
-    if (out.length > 0 && chars + size > MAX_EVENT_BATCH_CHARS) break;
+    if (size > MAX_SINGLE_EVENT_BYTES) {
+      ctx.pendingHostEvents.shift();
+      if (typeof console !== 'undefined' && console.warn) {
+        console.warn('[studio] Dropped oversized host event:', next && next.type, size);
+      }
+      continue;
+    }
+    if (out.length > 0 && bytes + size > MAX_EVENT_BATCH_BYTES) break;
     ctx.pendingHostEvents.shift();
     out.push(next);
-    chars += size;
+    bytes += size;
   }
   return {events: out, more: ctx.pendingHostEvents.length > 0};
 }
@@ -100,11 +110,17 @@ export function emitHostEvent(ev) {
     const last = ctx.pendingHostEvents[ctx.pendingHostEvents.length - 1];
     if (last && last.type === 'syncBridgeContext') return;
   }
+  while (ctx.pendingHostEvents.length >= MAX_PENDING_HOST_EVENTS) {
+    ctx.pendingHostEvents.shift();
+  }
   ctx.pendingHostEvents.push(ev);
   if (ctx.hostEventWaiter) {
-    const resolve = ctx.hostEventWaiter;
-    ctx.hostEventWaiter = null;
-    resolve(popEventBatch());
+    const batchOut = popEventBatch();
+    if (batchOut.events.length > 0) {
+      const resolve = ctx.hostEventWaiter;
+      ctx.hostEventWaiter = null;
+      resolve(batchOut);
+    }
   }
 }
 
@@ -154,7 +170,23 @@ export function syncDocumentTitleDom(titleOverride) {
 export const hostPrimitiveHandlers = {
   'studio.host.init': {
     run: () => {
-      if (ctx.initialized) return {alreadyInitialized: true};
+      const crossOriginHost = isHostedCrossOrigin();
+      const loc = typeof window !== 'undefined' && window.location ? window.location : null;
+      const origin = loc && loc.origin ? String(loc.origin) : '';
+      const href = loc && loc.href ? String(loc.href) : '';
+      const baseHref =
+        typeof document !== 'undefined' && document && document.baseURI ? String(document.baseURI) : href;
+      if (ctx.initialized) {
+        return {
+          alreadyInitialized: true,
+          platform: 'web',
+          origin,
+          href,
+          baseHref,
+          isHostedCrossOrigin: crossOriginHost,
+          defaultBridgeUrl: '',
+        };
+      }
       ctx.initialized = true;
       const savedUrl = loadPref('bridgeUrl', '');
       const savedMode = loadPref('backendMode', 'bridge');
@@ -163,12 +195,6 @@ export const hostPrimitiveHandlers = {
       const ua = typeof navigator !== 'undefined' && navigator ? String(navigator.userAgent || '') : '';
       const isMobileUa = /Android|iPhone|iPad|iPod/i.test(ua);
       const isHeadsetUa = /OculusBrowser|Quest|Pico|VisionOS|Android XR/i.test(ua);
-      const crossOriginHost = isHostedCrossOrigin();
-      const loc = typeof window !== 'undefined' && window.location ? window.location : null;
-      const origin = loc && loc.origin ? String(loc.origin) : '';
-      const href = loc && loc.href ? String(loc.href) : '';
-      const baseHref =
-        typeof document !== 'undefined' && document && document.baseURI ? String(document.baseURI) : href;
 
       batch(() => {
         write('directProvider', loadPref('directProvider', 'gemini'));
@@ -220,11 +246,14 @@ export const hostPrimitiveHandlers = {
         return {events: [], more: false, closed: true};
       }
       if (ctx.pendingHostEvents.length > 0 || !a.wait) {
-        return popEventBatch();
+        const batchOut = popEventBatch();
+        if (batchOut.events.length > 0 || !a.wait) {
+          return batchOut;
+        }
       }
       return new Promise((resolve) => {
         if (ctx.hostEventWaiter) {
-          ctx.hostEventWaiter({events: [], more: false, closed: false});
+          ctx.hostEventWaiter({events: [], more: false, closed: true});
         }
         ctx.hostEventWaiter = resolve;
       });
@@ -528,6 +557,7 @@ export const hostPrimitiveHandlers = {
       if (a.op === 'capture') {
         const navId = Number(a.navId);
         if (Number.isFinite(navId) && navId > 0) {
+          if (navId >= ctx.navNextId) ctx.navNextId = navId + 1;
           navSnapshots.set(navId, captureSceneSnapshot());
           ctx.activeLocalNavId = navId;
         }

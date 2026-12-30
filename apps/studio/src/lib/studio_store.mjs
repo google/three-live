@@ -190,6 +190,7 @@ export function savePref(key, value) {
  */
 export const sctx = {
   initialized: false,
+  booted: false,
   platform: 'web',
   origin: '',
   href: '',
@@ -227,6 +228,8 @@ export const sctx = {
   isReplayingPatches: false,
   drainingEvents: false,
   drainingAgain: false,
+  drainLoopGen: 0,
+  drainRetryTimer: null,
   scriptCompileStartedAt: 0,
 };
 
@@ -250,7 +253,11 @@ export function resetStudioControllerState() {
   if (sctx.contextSyncTimer !== null && typeof clearTimeout === 'function') {
     clearTimeout(sctx.contextSyncTimer);
   }
+  if (sctx.drainRetryTimer !== null && typeof clearTimeout === 'function') {
+    clearTimeout(sctx.drainRetryTimer);
+  }
   sctx.initialized = false;
+  sctx.booted = false;
   sctx.platform = 'web';
   sctx.origin = '';
   sctx.href = '';
@@ -288,5 +295,7 @@ export function resetStudioControllerState() {
   sctx.isReplayingPatches = false;
   sctx.drainingEvents = false;
   sctx.drainingAgain = false;
+  sctx.drainLoopGen += 1;
+  sctx.drainRetryTimer = null;
   sctx.scriptCompileStartedAt = 0;
 }

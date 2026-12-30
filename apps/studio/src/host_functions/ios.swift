@@ -237,6 +237,7 @@ final class StudioHostRuntime: @unchecked Sendable {
   var pendingPhotoAction = ""
   var lastViewerMood = ""
   var lastViewerSolar: [String: Any]? = nil
+  var lastViewerConfigJson: String? = nil
   var activeExplicitSidecar: [String: Any]? = nil
   var activeSceneThreeLiveApplied = false
   var explicitLayersFromBridge = false

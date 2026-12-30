@@ -103,7 +103,9 @@ export function applySolarCoordOverrides(solar) {
   const s = solar && typeof solar === 'object' ? solar : null;
   const lat = s ? finiteNumOrNull(s.latitude) : null;
   const lon = s ? finiteNumOrNull(s.longitude) : null;
-  const north = s ? finiteNumOrNull(s.northYawDeg !== undefined ? s.northYawDeg : s.northYaw) : null;
+  const north = s
+    ? finiteNumOrNull(s.northYawDeg !== undefined && s.northYawDeg !== null ? s.northYawDeg : s.northYaw)
+    : null;
   write('solarLatitude', lat !== null ? String(lat) : '');
   write('solarLongitude', lon !== null ? String(lon) : '');
   write('northYaw', north !== null ? String(north) : '');
@@ -116,7 +118,9 @@ export function applySolarCoordOverrides(solar) {
 export function applySolarMeta(solar, preserveUserTime) {
   if (!solar || typeof solar !== 'object') return false;
   const lat = finiteNumOrNull(solar.latitude);
-  const north = finiteNumOrNull(solar.northYawDeg !== undefined ? solar.northYawDeg : solar.northYaw);
+  const north = finiteNumOrNull(
+    solar.northYawDeg !== undefined && solar.northYawDeg !== null ? solar.northYawDeg : solar.northYaw,
+  );
   if (lat === null) {
     // Allow `northYawDeg`-only override without enabling the Sun UI.
     if (north !== null) {

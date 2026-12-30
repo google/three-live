@@ -290,15 +290,12 @@ internal fun AppHostFunctions.applySidecarState(s: StateStore, sidecar: JSONObje
     val solar = viewer.optJSONObject("solar")
     if (solar != null && solar.length() > 0) {
       lastViewerSolar = JSONObject(solar.toString())
-      (solar.opt("latitude") as? Number)?.toDouble()?.takeIf { it.isFinite() }?.let {
-        s.setState("solarLatitude", it.toString())
-      }
-      (solar.opt("longitude") as? Number)?.toDouble()?.takeIf { it.isFinite() }?.let {
-        s.setState("solarLongitude", it.toString())
-      }
-      (solar.opt("northYawDeg") as? Number)?.toDouble()?.takeIf { it.isFinite() }?.let {
-        s.setState("northYaw", it.toString())
-      }
+      val lat = (solar.opt("latitude") as? Number)?.toDouble()?.takeIf { it.isFinite() }
+      s.setState("solarLatitude", lat?.toString() ?: "")
+      val lon = (solar.opt("longitude") as? Number)?.toDouble()?.takeIf { it.isFinite() }
+      s.setState("solarLongitude", lon?.toString() ?: "")
+      val yaw = (solar.opt("northYawDeg") as? Number)?.toDouble()?.takeIf { it.isFinite() }
+      s.setState("northYaw", yaw?.toString() ?: "")
     }
   }
 }
@@ -338,6 +335,7 @@ internal fun AppHostFunctions.openLocalScriptFile(
     if (sidecar != null) sidecar
     else if (viewerConfig != null) JSONObject().put("viewer", viewerConfig)
     else null
+  lastViewerConfigJson = effectiveSidecar?.optJSONObject("viewer")?.toString()
   val hasSolarCfg = effectiveSidecar?.optJSONObject("viewer")?.optJSONObject("solar")?.let { it.length() > 0 } == true
   val finalTitle =
     titleOverride.takeIf { it.isNotBlank() }
@@ -432,6 +430,7 @@ internal fun AppHostFunctions.openLocalModelFile(
     pendingRawGlbThreeLive.set(null)
   }
   activeExplicitSidecar = explicitSidecar
+  lastViewerConfigJson = sidecar?.optJSONObject("viewer")?.toString()
   activeSceneThreeLiveApplied = false
   val hasSolarCfg = sidecar?.optJSONObject("viewer")?.optJSONObject("solar")?.let { it.length() > 0 } == true
   postState(store) { s ->
