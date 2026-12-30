@@ -86,10 +86,10 @@ class PointerTargetsTest {
   }
 
   @Test
-  fun failedTraitExtractionBlocksEveryNode() {
-    val t = PointerTargets(emptyList(), blockAll = true)
-    assertFalse(t.accepts(0))
-    assertNull(t.nearest(mapOf(10 to 0)) { _, _, _ -> 1.0 })
+  fun emptyTraitsAcceptAllNodes() {
+    val t = PointerTargets(emptyList())
+    assertTrue(t.accepts(0))
+    assertEquals(0 to 1.0, t.nearest(mapOf(10 to 0)) { _, _, _ -> 1.0 })
   }
 
   @Test

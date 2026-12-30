@@ -952,23 +952,14 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private val daylightEmissiveMaterials = HashSet<Int>()
 
   private fun applyPostprocessingTraits(glb: ByteBuffer) {
-    var extractionFailed = false
     val traits =
       try {
-        val buffer = glb.duplicate().order(ByteOrder.LITTLE_ENDIAN)
-        // A GLB whose JSON chunk cannot be read (oversized or malformed)
-        // yields no traits; that must not read as "every node is tappable".
-        if (XRLiveSceneCoreHelper.extractGlbJsonChunk(buffer) == null) {
-          extractionFailed = true
-          emptyList()
-        } else {
-          XRLiveSceneCoreHelper.extractNodeTraits(buffer)
-        }
+        XRLiveSceneCoreHelper.extractNodeTraits(glb.duplicate().order(ByteOrder.LITTLE_ENDIAN))
       } catch (e: RuntimeException) {
-        extractionFailed = true
         emptyList()
       }
-    pointerTargets = PointerTargets(traits, blockAll = extractionFailed)
+    // Fail open when traits are missing or unreadable (matching iOS/Web and other traits below).
+    pointerTargets = PointerTargets(traits)
     val lMap = HashMap<Int, com.google.threelive.XRLightingTrait>()
     val oMap = HashMap<Int, com.google.threelive.XROutlineTrait>()
     val fixtures = ArrayList<Pair<String, com.google.threelive.XRLightingTrait>>()

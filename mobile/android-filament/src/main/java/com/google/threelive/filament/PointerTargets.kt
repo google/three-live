@@ -18,13 +18,11 @@ package com.google.threelive.filament
 import com.google.threelive.XRLiveNodeTraits
 
 /** Which nodes taps and pointer rays can hit: `userData.xr.pointerEvents: 'none'` lets them through. */
-internal class PointerTargets(traits: List<XRLiveNodeTraits>, private val blockAll: Boolean = false) {
+internal class PointerTargets(traits: List<XRLiveNodeTraits>) {
   private val passThrough =
     traits.filter { it.pointerEvents == "none" }.mapTo(HashSet()) { it.nodeIndex }
 
-  // When trait extraction failed outright we cannot tell which nodes opted
-  // out of picking, so no node accepts taps rather than every node doing so.
-  fun accepts(node: Int): Boolean = !blockAll && node !in passThrough
+  fun accepts(node: Int): Boolean = node !in passThrough
 
   /**
    * Nearest hit as (node, distance), or `null`. [distance] returns how far along the ray an entity
