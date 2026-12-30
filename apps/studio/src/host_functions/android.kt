@@ -130,9 +130,6 @@ object AppHostFunctions {
     "Convert this 3D rendering into a photorealistic architectural/product photograph. " +
       "Preserve the EXACT camera angle, perspective, framing, geometry, openings, furniture, " +
       "and object placement — do NOT add, remove, move, or reshape architectural elements or mullions."
-  private const val PHOTOREAL_TEXT_ONLY_REASON =
-    "Edit backend handles 3D code edits, not image generation — Copy Scene Prompt for any image tool, " +
-      "or configure Image AI in Settings for 1-click rendering."
   private val PHOTO_MONTHS =
     listOf(
       "January",
@@ -301,6 +298,7 @@ object AppHostFunctions {
     val loadedDemoSource: String,
     val modelConfigUrl: String = "",
     val localOverride: Boolean,
+    val explicitLayersFromBridge: Boolean = false,
     val savedLocalVersions: List<LocalVersion>,
     val savedLocalNextVersion: Int,
     val savedLocalPatchUndoDepth: Int,
@@ -388,6 +386,7 @@ object AppHostFunctions {
   @Volatile private var lastViewerSolar: JSONObject? = null
   @Volatile private var activeExplicitSidecar: JSONObject? = null
   @Volatile private var activeSceneThreeLiveApplied = false
+  @Volatile private var explicitLayersFromBridge = false
   @Volatile private var loadedDemoId = ""
   @Volatile private var loadedDemoSource = ""
   @Volatile private var activeModelConfigUrl = ""
@@ -808,7 +807,7 @@ object AppHostFunctions {
           lastCameraTarget = rawSceneTarget
         }
         lastWalkPitchDeg = Double.NaN
-        val useBridgeLayers = readBool(s, "explicitLayersFromBridge", false)
+        val useBridgeLayers = explicitLayersFromBridge
         val effectiveLayers =
           if (useBridgeLayers) parseStringArray(readStr(s, "layerNames", "[]")) else layers
         val hidden = parseStringArray(readStr(s, "hiddenLayerList", "[]"))
@@ -2055,7 +2054,7 @@ object AppHostFunctions {
         s.setState("activeVersionId", "")
         s.setState("activeVersionLabel", "")
         s.setState("canUndo", "false")
-        s.setState("explicitLayersFromBridge", "false")
+        explicitLayersFromBridge = false
         applyLayerState(s, emptyList(), emptyList(), "", "")
         updateBackendStatus(s)
       }
@@ -2285,13 +2284,6 @@ object AppHostFunctions {
       }
       pendingPhotoAction.set(action)
       startPhotoCapture(store, null, openOverlay = (action == "photoreal" || action == "cycles"))
-      null
-    }
-
-    HostFunctionRegistry.register("studio.capturePhoto") { call ->
-      val store = call.stateStore ?: return@register null
-      pendingPhotoAction.set("")
-      startPhotoCapture(store, null, openOverlay = true)
       null
     }
 
@@ -4200,9 +4192,7 @@ object AppHostFunctions {
     store.setState("canRenderCycles", if (hasCycles && isBridgeProjectActive(store)) "true" else "false")
     store.setState("bridgeCyclesLabel", if (hasCycles) bridgeCyclesLabel.ifEmpty { "Blender Cycles" } else "Blender Cycles")
     store.setState("photoCanPhotoreal", if (cap.canPhotoreal) "true" else "false")
-    store.setState("photoAiState", cap.state)
     store.setState("photoBackendLabel", cap.backendLabel)
-    store.setState("photoCapabilityReason", cap.reason)
     if (readBool(store, "photoOpen", false)) {
       syncPhotoStageLayout(store, readInt(store, "photoWidth", 0), readInt(store, "photoHeight", 0))
     }
@@ -4362,11 +4352,6 @@ object AppHostFunctions {
     store.setState("sunsetHour", ss.toString())
     store.setState("sunriseLabel", formatHour(sr))
     store.setState("sunsetLabel", formatHour(ss))
-    val sign = if (tz >= 0) "+" else ""
-    store.setState(
-      "solarSummaryText",
-      String.format(Locale.US, "%.3f, %.3f · UTC%s%.1f · North %.1f deg", lat, lon, sign, tz, north),
-    )
   }
 
   private fun httpRequest(
@@ -4429,11 +4414,9 @@ object AppHostFunctions {
           cyclesMeta?.let { optNullableString(it, "label", optNullableString(it, "provider")).trim() } ?: ""
         val liveWatch = health.optBoolean("watch", false) || caps.contains("live-watch")
         val preserveDirect = silent && readStr(store, "backendMode", "bridge") == "direct"
-        val runner = optNullableString(health, "runner", "none")
         val agent = optNullableString(health, "agent", "")
         postState(store) { s ->
           s.setState("bridgeConnected", "true")
-          s.setState("bridgeRunner", runner)
           s.setState("bridgeAgent", agent)
           s.setState("bridgeLiveWatch", if (liveWatch) "true" else "false")
           if (!preserveDirect) s.setState("backendMode", "bridge")
@@ -4473,7 +4456,6 @@ object AppHostFunctions {
         bridgeCyclesLabel = ""
         postState(store) { s ->
           s.setState("bridgeConnected", "false")
-          s.setState("bridgeRunner", "none")
           s.setState("bridgeAgent", "")
           s.setState("bridgeLiveWatch", "false")
           if (!silent) s.setState("bridgeError", "Could not reach bridge: ${err.message ?: err}")
@@ -4652,10 +4634,10 @@ object AppHostFunctions {
         val hidden = if (preserveView) parseStringArray(readStr(s, "hiddenLayerList", "[]")) else emptyList()
         val solo = if (preserveView) readStr(s, "soloLayer", "") else ""
         val filter = if (preserveView) readStr(s, "layerFilter", "") else ""
-        s.setState("explicitLayersFromBridge", "true")
+        explicitLayersFromBridge = true
         applyLayerState(s, list, hidden, solo, filter)
       } else if (!preserveView) {
-        s.setState("explicitLayersFromBridge", "false")
+        explicitLayersFromBridge = false
         applyLayerState(s, emptyList(), emptyList(), "", "")
       }
       if (!preserveView) {
@@ -6511,7 +6493,7 @@ object AppHostFunctions {
       s.setState("canShareLink", "true")
       s.setState("isLoadingModel", "true")
       s.setState("loadingLabel", "Loading ${preset.name}...")
-      s.setState("explicitLayersFromBridge", "false")
+      explicitLayersFromBridge = false
       applyLayerState(s, emptyList(), emptyList(), "", "")
       s.setState("hasChecks", "false")
       s.setState("checksSummary", "")
@@ -7216,7 +7198,7 @@ object AppHostFunctions {
       s.setState("primaryGlbExportUrl", "")
       s.setState("primaryGlbSizeLabel", "")
       s.setState("canShareLink", "true")
-      s.setState("explicitLayersFromBridge", "false")
+      explicitLayersFromBridge = false
       applyLayerState(s, emptyList(), emptyList(), "", "")
       s.setState("hasChecks", "false")
       s.setState("checksSummary", "")
@@ -7282,7 +7264,7 @@ object AppHostFunctions {
       s.setState("primaryGlbExportUrl", "")
       s.setState("primaryGlbSizeLabel", sizeLabel)
       s.setState("canShareLink", isShareableRemoteModelUrl(uriStr).toString())
-      s.setState("explicitLayersFromBridge", "false")
+      explicitLayersFromBridge = false
       applyLayerState(s, emptyList(), emptyList(), "", "")
       s.setState("hasChecks", "false")
       s.setState("checksSummary", "")
@@ -7471,7 +7453,7 @@ object AppHostFunctions {
     listOf(
       "versions", "historyItems", "activeVersionId", "activeVersionLabel", "canUndo",
       "files", "refFiles", "sourceFiles", "exportsList", "extraExportsList",
-      "primaryGlbExportUrl", "primaryGlbSizeLabel", "explicitLayersFromBridge",
+      "primaryGlbExportUrl", "primaryGlbSizeLabel",
       "layerNames", "hiddenLayerList", "hiddenLayersStr", "soloLayer", "layerFilter",
       "visibleLayerCount", "hiddenLayerCount", "layerRows", "layersOpen",
       "hasChecks", "checksSummary", "checksItems", "hasSolar", "hasWalkable",
@@ -7501,6 +7483,7 @@ object AppHostFunctions {
       loadedDemoSource = loadedDemoSource,
       modelConfigUrl = activeModelConfigUrl,
       localOverride = localOverrideSession.get(),
+      explicitLayersFromBridge = explicitLayersFromBridge,
       savedLocalVersions = savedVers,
       savedLocalNextVersion = localNextVersion.get(),
       savedLocalPatchUndoDepth = localPatchUndoDepth.get(),
@@ -7517,6 +7500,7 @@ object AppHostFunctions {
     loadedDemoSource = snap.loadedDemoSource
     activeModelConfigUrl = snap.modelConfigUrl
     localOverrideSession.set(snap.localOverride)
+    explicitLayersFromBridge = snap.explicitLayersFromBridge
     activeSceneThreeLiveApplied = true
     synchronized(localVersions) {
       localVersions.clear()

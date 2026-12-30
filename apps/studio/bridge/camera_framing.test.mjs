@@ -446,7 +446,7 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
     state.set('hasModel', true);
     state.set('photoOrientation', '');
     toBlobCalls.length = 0;
-    await hosts['studio.capturePhoto'].run({args: {}});
+    await hosts['studio.shootPhoto'].run({args: {action: 'photoreal'}});
     assert.equal(state.get('photoOrientation'), 'landscape');
     assert.equal(toBlobCalls.length, 1);
     assert.equal(toBlobCalls[0].width, 1920);
@@ -540,7 +540,7 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
       return '';
     };
     toBlobCalls.length = 0;
-    await hosts['studio.capturePhoto'].run({args: {}});
+    await hosts['studio.shootPhoto'].run({args: {action: 'save'}});
     assert.equal(toDataUrlCalls.length, 1);
     assert.equal(toDataUrlCalls[0].width, 1440);
     assert.equal(toDataUrlCalls[0].height, 1920);

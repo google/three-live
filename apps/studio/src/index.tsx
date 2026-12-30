@@ -292,7 +292,6 @@ export default function StudioApp() {
   const [sunsetHour, setSunsetHour] = useState(20.0);
   const [sunriseLabel, setSunriseLabel] = useState('06:00');
   const [sunsetLabel, setSunsetLabel] = useState('20:00');
-  const [solarSummaryText, setSolarSummaryText] = useState('');
 
   // Optional layers state (hidden when scene declares no layers)
   const [layerNames, setLayerNames] = useState([]);
@@ -332,7 +331,6 @@ export default function StudioApp() {
   const [canRenderCycles, setCanRenderCycles] = useState(false);
   const [bridgeCyclesLabel, setBridgeCyclesLabel] = useState('Blender Cycles');
   const [bridgeAgent, setBridgeAgent] = useState('');
-  const [bridgeRunner, setBridgeRunner] = useState('none');
   const [bridgeLiveWatch, setBridgeLiveWatch] = useState(false);
   const [bridgeSetupRunner, setBridgeSetupRunner] = useState('antigravity');
   const [bridgeSetupCmd, setBridgeSetupCmd] = useState(
@@ -378,9 +376,7 @@ export default function StudioApp() {
   const [photoScenePrompt, setPhotoScenePrompt] = useState('');
   const [photoTweak, setPhotoTweak] = useState('');
   const [photoCanPhotoreal, setPhotoCanPhotoreal] = useState(false);
-  const [photoAiState, setPhotoAiState] = useState('offline');
   const [photoBackendLabel, setPhotoBackendLabel] = useState('');
-  const [photoCapabilityReason, setPhotoCapabilityReason] = useState('');
   const [photoCanNativeShare, setPhotoCanNativeShare] = useState(false);
   const [photoCaptureOptions, setPhotoCaptureOptions] = useState('{"scale":2,"maxDimension":2048}');
   const [photoCaptureRevision, setPhotoCaptureRevision] = useState(0);

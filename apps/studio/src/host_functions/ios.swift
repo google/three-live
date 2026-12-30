@@ -150,6 +150,7 @@ private struct SceneSnapshot: Sendable {
   let loadedDemoSource: String
   let modelConfigUrl: String
   let localOverride: Bool
+  let explicitLayersFromBridge: Bool
   let savedLocalVersions: [LocalVersion]
   let savedLocalNextVersion: Int
   let savedLocalPatchUndoDepth: Int
@@ -324,9 +325,6 @@ private final class StudioHostRuntime: @unchecked Sendable {
     "Convert this 3D rendering into a photorealistic architectural/product photograph. "
     + "Preserve the EXACT camera angle, perspective, framing, geometry, openings, furniture, "
     + "and object placement — do NOT add, remove, move, or reshape architectural elements or mullions."
-  private let photorealTextOnlyReason =
-    "Edit backend handles 3D code edits, not image generation — Copy Scene Prompt for any image tool, "
-    + "or configure Image AI in Settings for 1-click rendering."
   private let photoMonths = [
     "January", "February", "March", "April", "May", "June",
     "July", "August", "September", "October", "November", "December",
@@ -378,6 +376,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private var lastViewerSolar: [String: Any]? = nil
   private var activeExplicitSidecar: [String: Any]? = nil
   private var activeSceneThreeLiveApplied = false
+  private var explicitLayersFromBridge = false
   private var loadedDemoId = ""
   private var loadedDemoSource = ""
   private var activeModelConfigUrl = ""
@@ -876,7 +875,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
           }
           lastWalkPitchDeg = .nan
         }
-        let useBridgeLayers = readBool(s, "explicitLayersFromBridge", false)
+        let useBridgeLayers = lock.withLock { explicitLayersFromBridge }
         let effectiveLayers =
           useBridgeLayers ? parseStringArray(readStr(s, "layerNames", "[]")) : layers
         let hidden = parseStringArray(readStr(s, "hiddenLayerList", "[]"))
@@ -2213,7 +2212,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "activeVersionId", value: "")
         s.setState(key: "activeVersionLabel", value: "")
         s.setState(key: "canUndo", value: "false")
-        s.setState(key: "explicitLayersFromBridge", value: "false")
+        lock.withLock { explicitLayersFromBridge = false }
         applyLayerState(s, layers: [], hidden: [], solo: "", filter: "")
         updateBackendStatus(s)
       }
@@ -2489,13 +2488,6 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "frameAutoError", value: "")
       }
       startPhotoCapture(box, orientationOverride: nil, openOverlay: action == "photoreal" || action == "cycles")
-      return nil
-    }
-
-    reg.register("studio.capturePhoto") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      lock.withLock { pendingPhotoAction = "" }
-      startPhotoCapture(StoreBox(rawStore), orientationOverride: nil, openOverlay: true)
       return nil
     }
 
@@ -4719,9 +4711,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
     store.setState(key: "canRenderCycles", value: (hasCycles && isBridgeProjectActive(store)) ? "true" : "false")
     store.setState(key: "bridgeCyclesLabel", value: (hasCycles && !cyclesLbl.isEmpty) ? cyclesLbl : "Blender Cycles")
     store.setState(key: "photoCanPhotoreal", value: cap.canPhotoreal ? "true" : "false")
-    store.setState(key: "photoAiState", value: cap.state)
     store.setState(key: "photoBackendLabel", value: cap.backendLabel)
-    store.setState(key: "photoCapabilityReason", value: cap.reason)
     if readBool(store, "photoOpen", false) {
       syncPhotoStageLayoutOnMain(
         store,
@@ -4908,12 +4898,6 @@ private final class StudioHostRuntime: @unchecked Sendable {
     store.setState(key: "sunsetHour", value: String(ss))
     store.setState(key: "sunriseLabel", value: formatHour(sr))
     store.setState(key: "sunsetLabel", value: formatHour(ss))
-    let sign = tz >= 0 ? "+" : ""
-    store.setState(
-      key: "solarSummaryText",
-      value: String(
-        format: "%.3f, %.3f · UTC%@%.1f · North %.1f deg",
-        locale: posixLocale, lat, lon, sign, tz, north))
   }
 
   // MARK: - HTTP & bridge sync
@@ -4972,11 +4956,9 @@ private final class StudioHostRuntime: @unchecked Sendable {
       }
       let liveWatch = jsonBool(health["watch"]) || caps.contains("live-watch")
       let preserveDirect = silent && readStr(box.store, "backendMode", "bridge") == "direct"
-      let runner = jsonString(health["runner"], "none")
       let agent = jsonString(health["agent"], "")
       await postStateAsync(box) { [self] s in
         s.setState(key: "bridgeConnected", value: "true")
-        s.setState(key: "bridgeRunner", value: runner)
         s.setState(key: "bridgeAgent", value: agent)
         s.setState(key: "bridgeLiveWatch", value: liveWatch ? "true" : "false")
         if !preserveDirect { s.setState(key: "backendMode", value: "bridge") }
@@ -5019,7 +5001,6 @@ private final class StudioHostRuntime: @unchecked Sendable {
       let msg = error.localizedDescription
       postState(box) { [self] s in
         s.setState(key: "bridgeConnected", value: "false")
-        s.setState(key: "bridgeRunner", value: "none")
         s.setState(key: "bridgeAgent", value: "")
         s.setState(key: "bridgeLiveWatch", value: "false")
         if !silent { s.setState(key: "bridgeError", value: "Could not reach bridge: \(msg)") }
@@ -5326,10 +5307,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
         let hidden = preserveView ? parseStringArray(readStr(s, "hiddenLayerList", "[]")) : []
         let solo = preserveView ? readStr(s, "soloLayer", "") : ""
         let filter = preserveView ? readStr(s, "layerFilter", "") : ""
-        s.setState(key: "explicitLayersFromBridge", value: "true")
+        lock.withLock { explicitLayersFromBridge = true }
         applyLayerState(s, layers: list, hidden: hidden, solo: solo, filter: filter)
       } else if !preserveView {
-        s.setState(key: "explicitLayersFromBridge", value: "false")
+        lock.withLock { explicitLayersFromBridge = false }
         applyLayerState(s, layers: [], hidden: [], solo: "", filter: "")
       }
 
@@ -5456,10 +5437,6 @@ private final class StudioHostRuntime: @unchecked Sendable {
       throw StudioError("File exceeds the maximum allowed size (\(formatBytes(Int64(maxBytes)))).")
     }
     return data
-  }
-
-  private func handlePickedFiles(_ box: StoreBox, files: [AetherUXSdk.PickedFile]) async {
-    _ = await handlePickedItems(box, items: files.map { ($0.name, $0.uri) })
   }
 
   private func handlePickedItems(
@@ -7398,7 +7375,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "canShareLink", value: "true")
       s.setState(key: "isLoadingModel", value: "true")
       s.setState(key: "loadingLabel", value: "Loading \(preset.name)...")
-      s.setState(key: "explicitLayersFromBridge", value: "false")
+      lock.withLock { explicitLayersFromBridge = false }
       applyLayerState(s, layers: [], hidden: [], solo: "", filter: "")
       s.setState(key: "hasChecks", value: "false")
       s.setState(key: "checksSummary", value: "")
@@ -8465,7 +8442,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "primaryGlbExportUrl", value: "")
       s.setState(key: "primaryGlbSizeLabel", value: "")
       s.setState(key: "canShareLink", value: "true")
-      s.setState(key: "explicitLayersFromBridge", value: "false")
+      lock.withLock { explicitLayersFromBridge = false }
       applyLayerState(s, layers: [], hidden: [], solo: "", filter: "")
       s.setState(key: "hasChecks", value: "false")
       s.setState(key: "checksSummary", value: "")
@@ -8540,7 +8517,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       s.setState(key: "primaryGlbExportUrl", value: "")
       s.setState(key: "primaryGlbSizeLabel", value: sizeLabel)
       s.setState(key: "canShareLink", value: isShareableRemoteModelUrl(uriStr) ? "true" : "false")
-      s.setState(key: "explicitLayersFromBridge", value: "false")
+      lock.withLock { explicitLayersFromBridge = false }
       applyLayerState(s, layers: [], hidden: [], solo: "", filter: "")
       s.setState(key: "hasChecks", value: "false")
       s.setState(key: "checksSummary", value: "")
@@ -8754,7 +8731,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private static let snapshotStateKeys: [String] = [
     "versions", "historyItems", "activeVersionId", "activeVersionLabel", "canUndo",
     "files", "refFiles", "sourceFiles", "exportsList", "extraExportsList",
-    "primaryGlbExportUrl", "primaryGlbSizeLabel", "explicitLayersFromBridge",
+    "primaryGlbExportUrl", "primaryGlbSizeLabel",
     "layerNames", "hiddenLayerList", "hiddenLayersStr", "soloLayer", "layerFilter",
     "visibleLayerCount", "hiddenLayerCount", "layerRows", "layersOpen",
     "hasChecks", "checksSummary", "checksItems", "hasSolar", "hasWalkable",
@@ -8768,7 +8745,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
         loadedDemoId, loadedDemoSource, localOverrideSession,
         localVersions, localNextVersion, localPatchUndoDepth,
         activeLocalBaseCode, activeLocalPatchJsons, queuedReplayPatchJsons,
-        activeBridgePendingPatchJsons, activeModelConfigUrl
+        activeBridgePendingPatchJsons, activeModelConfigUrl, explicitLayersFromBridge
       )
     }
     var savedState: [String: String] = [:]
@@ -8792,6 +8769,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       loadedDemoSource: locked.1,
       modelConfigUrl: locked.10,
       localOverride: locked.2,
+      explicitLayersFromBridge: locked.11,
       savedLocalVersions: locked.3,
       savedLocalNextVersion: locked.4,
       savedLocalPatchUndoDepth: locked.5,
@@ -8809,6 +8787,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       loadedDemoSource = snap.loadedDemoSource
       activeModelConfigUrl = snap.modelConfigUrl
       localOverrideSession = snap.localOverride
+      explicitLayersFromBridge = snap.explicitLayersFromBridge
       activeSceneThreeLiveApplied = true
       localVersions = snap.savedLocalVersions
       localNextVersion = snap.savedLocalNextVersion

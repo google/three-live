@@ -45,6 +45,7 @@ let activeExplicitConfig = null;
 let activeExplicitTitle = false;
 let activeExplicitSubtitle = false;
 let activeSceneThreeLiveApplied = false;
+let explicitLayersFromBridge = false;
 let defaultRendererAttr = null;
 let userTouchedView = false;
 let userTouchedMood = false;
@@ -117,10 +118,6 @@ const PHOTOREAL_GEOMETRY_LOCK =
   'Convert this 3D rendering into a photorealistic architectural/product photograph. ' +
   'Preserve the EXACT camera angle, perspective, framing, geometry, openings, furniture, ' +
   'and object placement — do NOT add, remove, move, or reshape architectural elements or mullions.';
-
-const PHOTOREAL_TEXT_ONLY_REASON =
-  'Edit backend handles 3D code edits, not image generation — Copy Scene Prompt for any image tool, ' +
-  'or configure Image AI in Settings for 1-click rendering.';
 
 const PHOTO_MONTHS = [
   'January',
@@ -2657,9 +2654,7 @@ function updateBackendStatus() {
   write('canRenderCycles', hasCycles && isBridgeProjectActive());
   write('bridgeCyclesLabel', hasCycles ? bridgeCyclesLabel || 'Blender Cycles' : 'Blender Cycles');
   write('photoCanPhotoreal', photoCap.canPhotoreal);
-  write('photoAiState', photoCap.state);
   write('photoBackendLabel', photoCap.backendLabel);
-  write('photoCapabilityReason', photoCap.reason);
   if (read('photoOpen', false)) {
     syncPhotoStageLayout();
   }
@@ -2720,11 +2715,6 @@ function applySolarMeta(solar, preserveUserTime) {
   write('sunsetHour', sun.sunset);
   write('sunriseLabel', sun.sunriseLabel);
   write('sunsetLabel', sun.sunsetLabel);
-  const tzSign = tz >= 0 ? '+' : '';
-  write(
-    'solarSummaryText',
-    lat.toFixed(3) + ', ' + lon.toFixed(3) + ' · UTC' + tzSign + tz + ' · North ' + north.toFixed(1) + ' deg',
-  );
 }
 
 function frameFocalLengthToVfovDeg(mm) {
@@ -3509,10 +3499,10 @@ function applyProject(project, base, preserveView, navOpts) {
         ? String(read('soloLayer', ''))
         : '';
       const filter = preserveView ? String(read('layerFilter', '')) : '';
-      write('explicitLayersFromBridge', true);
+      explicitLayersFromBridge = true;
       applyLayerState(project.layerNames, hidden, solo, filter);
     } else if (!preserveView) {
-      write('explicitLayersFromBridge', false);
+      explicitLayersFromBridge = false;
       applyLayerState([], [], '', '');
     }
     if (!preserveView) {
@@ -3610,7 +3600,6 @@ async function connectBridge(rawUrl, silent, skipProject, navOpts) {
     const preserveDirect = Boolean(silent && String(read('backendMode', 'bridge')) === 'direct');
     batch(() => {
       write('bridgeConnected', true);
-      write('bridgeRunner', String(health.runner || 'none'));
       write('bridgeAgent', String(health.agent || ''));
       write('bridgeLiveWatch', liveWatch);
       if (!preserveDirect) write('backendMode', 'bridge');
@@ -3650,7 +3639,6 @@ async function connectBridge(rawUrl, silent, skipProject, navOpts) {
     bridgeCyclesLabel = '';
     batch(() => {
       write('bridgeConnected', false);
-      write('bridgeRunner', 'none');
       write('bridgeAgent', '');
       write('bridgeLiveWatch', false);
       if (!silent) {
@@ -3765,7 +3753,7 @@ function openLocalScript(name, text, opts) {
     write('cameraLensShift', 0);
     write('hiddenMeshList', []);
     write('hiddenMeshesStr', '');
-    write('explicitLayersFromBridge', false);
+    explicitLayersFromBridge = false;
     applyLayerState([], [], '', '');
     write('hasChecks', false);
     write('checksSummary', '');
@@ -3912,7 +3900,7 @@ function openStandaloneGlb(uri, name, sizeLabel, opts) {
     write('navigation', 'orbit');
     write('activeBookmark', '');
     write('viewerBookmarkName', '');
-    write('explicitLayersFromBridge', false);
+    explicitLayersFromBridge = false;
     applyLayerState([], [], '', '');
     write('hasChecks', false);
     write('checksSummary', '');
@@ -5181,7 +5169,7 @@ async function prepareViewportForDirectMedia(tl, label, scriptNameOverride) {
     write('extraExportsList', []);
     write('primaryGlbExportUrl', '');
     write('primaryGlbSizeLabel', '');
-    write('explicitLayersFromBridge', false);
+    explicitLayersFromBridge = false;
     applyLayerState([], [], '', '');
     write('hasChecks', false);
     write('checksSummary', '');
@@ -6825,7 +6813,7 @@ export default {
         // Ignore.
       }
       const hadSolar = Boolean(read('hasSolar', false));
-      const useBridgeLayers = Boolean(read('explicitLayersFromBridge', false));
+      const useBridgeLayers = explicitLayersFromBridge;
       const filteredLayers = (Array.isArray(layers) ? layers : []).filter(
         (n) => typeof n === 'string' && !n.startsWith('Batch_'),
       );
@@ -8324,12 +8312,6 @@ export default {
     },
   },
 
-  'studio.capturePhoto': {
-    run: async () => {
-      await startPhotoCapture(undefined, true);
-    },
-  },
-
   'studio.setPhotoOrientation': {
     run: async ({args}) => {
       const raw = args && args.orientation !== undefined ? String(args.orientation) : '';
@@ -9456,7 +9438,7 @@ function closeProjectToHome(opts) {
     write('activeVersionId', '');
     write('activeVersionLabel', '');
     write('canUndo', false);
-    write('explicitLayersFromBridge', false);
+    explicitLayersFromBridge = false;
     applyLayerState([], [], '', '');
   });
   updateBackendStatus();
@@ -9813,7 +9795,7 @@ function captureSceneSnapshot() {
     hasBookmarks: Boolean(read('hasBookmarks', false)),
     bookmarkNames: cloneArr(read('bookmarkNames', [])),
     savedBookmarkCount: Number(read('savedBookmarkCount', 0)) || 0,
-    explicitLayersFromBridge: Boolean(read('explicitLayersFromBridge', false)),
+    explicitLayersFromBridge,
     layerNames: cloneArr(read('layerNames', [])),
     hiddenLayerList: cloneArr(read('hiddenLayerList', [])),
     soloLayer: String(read('soloLayer', '')),
@@ -9925,7 +9907,7 @@ function restoreSceneSnapshot(snap, opts) {
     write('hasBookmarks', Boolean(snap.hasBookmarks));
     write('bookmarkNames', snap.bookmarkNames || []);
     write('savedBookmarkCount', snap.savedBookmarkCount || 0);
-    write('explicitLayersFromBridge', Boolean(snap.explicitLayersFromBridge));
+    explicitLayersFromBridge = Boolean(snap.explicitLayersFromBridge);
     applyLayerState(snap.layerNames || [], snap.hiddenLayerList || [], snap.soloLayer || '', snap.layerFilter || '');
     write('defaultCameraOrbit', snap.defaultCameraOrbit || '');
     write('defaultCameraTarget', snap.defaultCameraTarget || '');
