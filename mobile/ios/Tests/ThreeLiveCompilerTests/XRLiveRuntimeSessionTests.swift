@@ -1825,6 +1825,32 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
     XCTAssertEqual(launched(30), [true, true], "half a second is too long ago")
   }
 
+  func testATapOnABallWithNothingBehindItCounts() {
+    let json = #"""
+      {
+        "nodes": [
+          {"name": "Ball_1", "mesh": 0, "translation": [0, 0.4, 0], "extras": {"xr": {"physics": "dynamic"}}},
+          {"name": "Ball_2", "mesh": 0, "translation": [-1, 0.4, 0], "extras": {"xr": {"physics": "dynamic"}}}
+        ],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+        "accessors": [{"min": [-0.1, -0.1, -0.1], "max": [0.1, 0.1, 0.1]}]
+      }
+      """#
+    let head = XRPose(position: SIMD3<Float>(0, 0.4, 3))
+    func play(_ far: SIMD3<Float>?) -> [Float] {
+      let (s, _) = session(json)
+      s.step(dt: 1.0 / 60.0, headPose: head)
+      if let far { XCTAssertEqual(s.dispatchTapMiss(point: far), far.x == 0) }
+      s.step(dt: 1.0 / 60.0, headPose: head)
+      return [translation(s, 0).y, translation(s, 1).y]
+    }
+    let still = play(nil)
+    let hit = play(SIMD3(0, 0.4, -97))
+    XCTAssertGreaterThan(hit[0], still[0] + 0.03, "the ball is tossed")
+    XCTAssertEqual(hit[1], still[1], accuracy: 1e-5, "the other is left alone")
+    XCTAssertEqual(play(SIMD3(60, 0.4, -97)), still, "a tap on empty space does nothing")
+  }
+
   func testABallHiddenBehindSomethingIsNotTouched() {
     func near(_ blockers: [(min: SIMD3<Float>, max: SIMD3<Float>)]) -> Int? {
       XRTouchTargets.bodyNear(

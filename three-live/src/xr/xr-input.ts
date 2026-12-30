@@ -644,7 +644,18 @@ export class XRInputManager {
       [m[12], m[13], m[14]],
       [-m[8] / len, -m[9] / len, -m[10] / len],
     );
-    if (hit) this.notifyMeshSelectPlugins(viewer, hit, [m[12], m[13], m[14]]);
+    const touchEye: [number, number, number] = [m[12], m[13], m[14]];
+    if (hit) {
+      this.notifyMeshSelectPlugins(viewer, hit, touchEye);
+      return;
+    }
+    const far = 100 / len;
+    const hitPoint: [number, number, number] = [
+      m[12] - m[8] * far,
+      m[13] - m[9] * far,
+      m[14] - m[10] * far,
+    ];
+    for (const plugin of registeredPlugins) plugin.onTapMiss?.(viewer, {touchEye, hitPoint});
   }
 
   /**

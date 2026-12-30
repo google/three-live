@@ -291,6 +291,14 @@ export class XRHostController {
     }
   }
 
+  public handleTapMiss(viewer: any, tap: any): void {
+    if (!this.usesScenePhysics(viewer)) return;
+    const touch = touchRay(viewer, tap);
+    if (touch && this.physics.impulseOnTapMiss(viewer.meshes || [], touch)) {
+      viewer.requestRender?.();
+    }
+  }
+
   public transitionToVR(options?: XRTransitionOptions, customViewer?: any): void {
     const viewer = this.getViewer(customViewer);
     this.transitionController.transitionToVR(viewer, options);
@@ -793,6 +801,10 @@ export const xrEnginePlugin: ThreeLivePlugin = {
       isAR: session?.environmentBlendMode !== 'opaque',
       headPositionLocal,
     });
+  },
+
+  onTapMiss(viewer: any, tap: any): void {
+    resolveXRHost(viewer)?.ctrl.handleTapMiss(viewer, tap);
   },
 
   onMeshSelect(viewer: any, hit: any): void {

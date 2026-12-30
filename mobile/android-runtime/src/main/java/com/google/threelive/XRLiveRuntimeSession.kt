@@ -1527,6 +1527,21 @@ class XRLiveRuntimeSession(gltfJson: String) {
   }
 
   /**
+   * A tap that hit no mesh, given as a world-space [point] far along the ray under it. It still
+   * counts for a dynamic body it only just missed, for example a ball in the air with nothing behind
+   * it. Returns whether it did.
+   */
+  fun dispatchTapMiss(point: FloatArray): Boolean {
+    val body = bodyNearTouch(point) ?: return false
+    ensureStarted()
+    guard {
+      toss(body)
+      flush()
+    }
+    return true
+  }
+
+  /**
    * Raw hover enter ([hovered] = `true`) or exit on [nodeIndex]: fires every matching
    * `pointer/onHoverIn|Out` node unconditionally. Hosts tracking a single hovering pointer should
    * prefer [setHoveredNode].
@@ -4898,11 +4913,16 @@ class XRLiveRuntimeSession(gltfJson: String) {
       fountainLaunchDynamicBodies()
       return
     }
-    val i = hitBody.nodeIndex
+    toss(hitBody)
+  }
+
+  private fun toss(body: PhysicsBody) {
+    physicsSettledTime = 0.0
+    val i = body.nodeIndex
     val angle = i * 2.39996 + elapsed
-    hitBody.velocity[0] = -translation[i * 3] * 0.9 + Math.cos(angle) * 0.65
-    hitBody.velocity[1] = Math.max(hitBody.velocity[1] + 3.8, 3.8)
-    hitBody.velocity[2] = -translation[i * 3 + 2] * 0.9 + Math.sin(angle) * 0.65
+    body.velocity[0] = -translation[i * 3] * 0.9 + Math.cos(angle) * 0.65
+    body.velocity[1] = Math.max(body.velocity[1] + 3.8, 3.8)
+    body.velocity[2] = -translation[i * 3 + 2] * 0.9 + Math.sin(angle) * 0.65
   }
 
   /** Remembers where the eye and the bodies are now, for [bodyNearTouch]. */

@@ -232,10 +232,10 @@
         guard r.state == .ended, let view = arView else { return }
         if !view.isFirstResponder { _ = view.becomeFirstResponder() }
         orbit.touch(now: ProcessInfo.processInfo.systemUptime)
-        if let hit = session?.nearestPointerHit(at: r.location(in: view), in: view) {
-          _ = session?.handleTap(on: hit.entity, hitPoint: hit.position)
-          onTapNode?(hit.entity.name.isEmpty ? "mesh" : hit.entity.name)
-        }
+        let point = r.location(in: view)
+        let name = session?.nearestPointerHit(at: point, in: view)?.entity.name
+        _ = session?.handleTap(at: point, in: view)
+        if let name { onTapNode?(name.isEmpty ? "mesh" : name) }
       }
 
       @MainActor @objc func handlePan(_ r: UIPanGestureRecognizer) {

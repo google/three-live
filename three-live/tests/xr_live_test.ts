@@ -596,6 +596,23 @@ async function runXRLiveTests() {
       p6.impulseOnSelect(fast, floorMesh, touch);
       const up = fast.slice(1).map((m) => p6.getOrCreateBody(m).velocity[1] > 1).join();
       assert(up === 'true,false', 'A finger tap counts for a ball that was under it when it landed');
+      // The same ball in the air with nothing behind it: the tap hits no mesh at all.
+      for (const m of fast.slice(1)) p6.setVelocity(m, 0, 0, 0);
+      const at = extractPosition(fast[2].transform);
+      const beyond = (x: number): [number, number, number] => [x, at[1], -98];
+      const front: [number, number, number] = [at[0], at[1], at[2] + 2];
+      assert(
+        p6.impulseOnTapMiss(fast, {eye: front, point: beyond(at[0])}) &&
+          p6.getOrCreateBody(fast[2]).velocity[1] > 1 &&
+          p6.getOrCreateBody(fast[1]).velocity[1] === 0,
+        'A finger tap on a ball with nothing behind it tosses that ball',
+      );
+      p6.setVelocity(fast[2], 0, 0, 0);
+      assert(
+        !p6.impulseOnTapMiss(fast, {eye: front, point: beyond(at[0] - 60)}) &&
+          p6.getOrCreateBody(fast[2]).velocity[1] === 0,
+        'A finger tap on empty space does nothing',
+      );
       run(p6, fast, 0.5);
       for (const m of fast.slice(1)) p6.setVelocity(m, 0, 0, 0);
       p6.impulseOnSelect(fast, floorMesh, {eye: [0, 0.4, 2], point: [0, 3, 0]});

@@ -1655,7 +1655,11 @@
       /// land on.
       @discardableResult
       public func handleTap(at point: CGPoint, in arView: ARView) -> Bool {
-        guard let hit = nearestPointerHit(at: point, in: arView) else { return false }
+        guard let hit = nearestPointerHit(at: point, in: arView) else {
+          guard let ray = arView.ray(through: point) else { return false }
+          let far = ray.origin + simd_normalize(ray.direction) * 100
+          return session.dispatchTapMiss(point: far)
+        }
         return handleTap(on: hit.entity, hitPoint: hit.position)
       }
     #endif
