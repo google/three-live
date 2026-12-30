@@ -17,6 +17,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {readStudioFile, readStudioJsx} from './_test_studio_source.mjs';
 
 import {
   DEFAULT_IMAGE_MODELS,
@@ -429,14 +430,17 @@ test('compiled dist/index.html emits joined desktop @media query without overlap
 
 test('Photo Preview UX omits prompt-copy/context clutter and maintains Web, Android, and iOS parity', () => {
   const studioRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const indexSrc = fs.readFileSync(path.join(studioRoot, 'src', 'index.tsx'), 'utf8');
-  const photoIdx = indexSrc.indexOf('id="studio_photo_overlay"');
-  const toastIdx = indexSrc.indexOf('id="studio_toast"');
-  const modalIdx = indexSrc.indexOf('<Dialog open={backendModalOpen}');
-  assert.ok(photoIdx > 0, 'index.tsx must render #studio_photo_overlay');
-  assert.ok(toastIdx > photoIdx, '#studio_toast must render after #studio_photo_overlay so toasts are not hidden behind Photo Preview');
-  assert.ok(modalIdx > toastIdx, 'AI Backend <Dialog> must render after #studio_toast and #studio_photo_overlay');
-  const photoOverlaySrc = indexSrc.slice(photoIdx, toastIdx);
+  const indexSrc = readStudioJsx(studioRoot);
+  const rootSrc = readStudioFile('index.tsx', studioRoot);
+  const photoIdx = rootSrc.indexOf('<PhotoOverlay');
+  const toastIdx = rootSrc.indexOf('id="studio_toast"');
+  const modalIdx = rootSrc.indexOf('<BackendModal');
+  assert.ok(photoIdx > 0, 'index.tsx must render <PhotoOverlay>');
+  assert.ok(toastIdx > photoIdx, '#studio_toast must render after <PhotoOverlay> so toasts are not hidden behind Photo Preview');
+  assert.ok(modalIdx > toastIdx, '<BackendModal> must render after #studio_toast and <PhotoOverlay>');
+  const photoOverlaySrc = readStudioFile('components/PhotoOverlay.tsx', studioRoot);
+  assert.ok(photoOverlaySrc.includes('id="studio_photo_overlay"'), 'PhotoOverlay must render #studio_photo_overlay');
+  assert.ok(readStudioFile('components/BackendModal.tsx', studioRoot).includes('<Dialog open={backendModalOpen}'), 'BackendModal must render <Dialog>');
   const webSrc = fs.readFileSync(path.join(studioRoot, 'src', 'host_functions', 'web.ts'), 'utf8');
   const androidSrc = fs.readFileSync(path.join(studioRoot, 'src', 'host_functions', 'android.kt'), 'utf8');
   const iosSrc = fs.readFileSync(path.join(studioRoot, 'src', 'host_functions', 'ios.swift'), 'utf8');

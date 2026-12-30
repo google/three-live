@@ -1,0 +1,145 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import {EditTab} from './EditTab';
+import {InspectTab} from './InspectTab';
+import {ProjectTab} from './ProjectTab';
+import {XrTab} from './XrTab';
+
+// Rendered twice (desktop drawer and phone sheet). Don't give an `id` to anything that changes:
+// updates go to the first element with that id, so the phone's copy would never change.
+export function Drawer({
+  isMobile, activeTab, activeVersionId, activeVersionLabel, arAvailable, arIsStill, autoRotate,
+  backendDotColor, backendStatusLabel, canShareLink, canUndo, checksExpanded, checksItems,
+  checksOk, checksSummary, compileMsLabel, directPendingImage, editError, editLogs,
+  editLogsOpen, editSpeedMode, editSteps, entryFile, explode, explodeLabel, extraExportsList,
+  hasChecks, hasModel, headsetOptionsOpen, historyItems, historyOpen, inlineCode, isEditing,
+  measureReadout, meshCount, modelBytesLabel, modelFile, modelSize, openBackendModal, phoneQr,
+  phoneQrNote, phoneQrOpen, primaryGlbSizeLabel, promptText, refFiles, roomBusy, roomPreview,
+  sectionAxis, sectionCap, sectionFlipped, sectionOffset, sectionOffsetLabel, selectDrawerTab,
+  selections, setChecksExpanded, setDrawerOpen, setEditLogsOpen, setHeadsetOptionsOpen,
+  setHistoryOpen, setPromptText, setSheetDetent, setXrDepth, setXrHands, sheetDetent,
+  sourceFiles, spatialMeasure, title, triCount, versions, viewBloom, viewBloomLabel,
+  viewExposure, viewExposureAuto, viewExposureLabel, viewToneMapping, xrDepth, xrDevice,
+  xrEnterLabel, xrHands,
+}) {
+  return (
+    <VStack className="studio-drawer-shell">
+      {/* Drawer Header: status bar + 4-tab recessed segmented nav */}
+      <VStack
+        className="studio-drawer-header">
+        <HStack
+          className="studio-row-between studio-g-8 studio-w-full">
+          <Button
+            className="studio-btn studio-btn-status-pill"
+            aria-label="Configure AI backend"
+            onClick={openBackendModal}>
+            <span className="studio-dot-sm" style={{color: backendDotColor}}>●</span>
+            <span>{backendStatusLabel}</span>
+          </Button>
+
+          <HStack className="studio-g-4 studio-items-center">
+            {isMobile && (
+              <Button
+                className="studio-text-action studio-text-action-icon"
+                aria-label="Cycle sheet height"
+                onClick={() =>
+                  setSheetDetent((prev) => (prev === 'peek' ? 'half' : prev === 'half' ? 'full' : 'peek'))
+                }>
+                {sheetDetent === 'full' ? '▾' : '▴'}
+              </Button>
+            )}
+            <Button
+              className="studio-text-action studio-text-action-close"
+              aria-label="Close drawer"
+              onClick={() => {
+                setDrawerOpen(false);
+                setHistoryOpen(false);
+                Aether.host('studio.clearSelection');
+              }}>
+              ×
+            </Button>
+          </HStack>
+        </HStack>
+
+        <HStack className="studio-seg-track studio-g-2 studio-w-full">
+          <Button
+            className={activeTab === 'edit' ? 'studio-btn studio-seg-item-active' : 'studio-btn studio-seg-item'}
+            onClick={() => selectDrawerTab('edit')}>
+            ✦ Edit
+          </Button>
+          <Button
+            className={activeTab === 'inspect' ? 'studio-btn studio-seg-item-active' : 'studio-btn studio-seg-item'}
+            onClick={() => selectDrawerTab('inspect')}>
+            ⊞ Inspect
+          </Button>
+          <Button
+            className={activeTab === 'xr' ? 'studio-btn studio-seg-item-active' : 'studio-btn studio-seg-item'}
+            onClick={() => selectDrawerTab('xr')}>
+            XR
+          </Button>
+          <Button
+            className={activeTab === 'project' ? 'studio-btn studio-seg-item-active' : 'studio-btn studio-seg-item'}
+            onClick={() => selectDrawerTab('project')}>
+            ◫ Project
+          </Button>
+        </HStack>
+      </VStack>
+
+      {activeTab === 'edit' && (
+        <EditTab
+          activeVersionId={activeVersionId} activeVersionLabel={activeVersionLabel} canUndo={canUndo}
+          directPendingImage={directPendingImage} editError={editError} editLogs={editLogs}
+          editLogsOpen={editLogsOpen} editSpeedMode={editSpeedMode} editSteps={editSteps}
+          historyItems={historyItems} historyOpen={historyOpen} isEditing={isEditing}
+          promptText={promptText} selections={selections} setEditLogsOpen={setEditLogsOpen}
+          setHistoryOpen={setHistoryOpen} setPromptText={setPromptText} versions={versions}
+        />
+      )}
+      {activeTab === 'inspect' && (
+        <InspectTab
+          autoRotate={autoRotate} explode={explode} explodeLabel={explodeLabel}
+          measureReadout={measureReadout} sectionAxis={sectionAxis} sectionCap={sectionCap}
+          sectionFlipped={sectionFlipped} sectionOffset={sectionOffset}
+          sectionOffsetLabel={sectionOffsetLabel} spatialMeasure={spatialMeasure} viewBloom={viewBloom}
+          viewBloomLabel={viewBloomLabel} viewExposure={viewExposure}
+          viewExposureAuto={viewExposureAuto} viewExposureLabel={viewExposureLabel}
+          viewToneMapping={viewToneMapping}
+        />
+      )}
+      {activeTab === 'xr' && (
+        <XrTab
+          arAvailable={arAvailable} arIsStill={arIsStill} hasModel={hasModel}
+          headsetOptionsOpen={headsetOptionsOpen} modelSize={modelSize} phoneQr={phoneQr}
+          phoneQrNote={phoneQrNote} phoneQrOpen={phoneQrOpen} roomBusy={roomBusy}
+          roomPreview={roomPreview} setHeadsetOptionsOpen={setHeadsetOptionsOpen}
+          setXrDepth={setXrDepth} setXrHands={setXrHands} xrDepth={xrDepth} xrDevice={xrDevice}
+          xrEnterLabel={xrEnterLabel} xrHands={xrHands}
+        />
+      )}
+      {activeTab === 'project' && (
+        <ProjectTab
+          canShareLink={canShareLink} checksExpanded={checksExpanded} checksItems={checksItems}
+          checksOk={checksOk} checksSummary={checksSummary} compileMsLabel={compileMsLabel}
+          entryFile={entryFile} extraExportsList={extraExportsList} hasChecks={hasChecks}
+          hasModel={hasModel} inlineCode={inlineCode} meshCount={meshCount}
+          modelBytesLabel={modelBytesLabel} modelFile={modelFile}
+          primaryGlbSizeLabel={primaryGlbSizeLabel} refFiles={refFiles}
+          setChecksExpanded={setChecksExpanded} sourceFiles={sourceFiles} title={title}
+          triCount={triCount}
+        />
+      )}
+    </VStack>
+  );
+}

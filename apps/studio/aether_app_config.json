@@ -128,7 +128,7 @@
       "playback": false,
       "system": "lazy",
       "rate_limit": false,
-      "style_switch": false,
+      "style_switch": "lazy",
       "webmcp": false,
       "error_boundary": true
     },

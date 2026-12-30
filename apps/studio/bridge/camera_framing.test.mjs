@@ -18,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {fileURLToPath, pathToFileURL} from 'node:url';
+import {readStudioFile, readStudioJsx} from './_test_studio_source.mjs';
 import {createBridgeServer, extractGlbSceneSummary} from './server.mjs';
 import {createStudioMcpHandler, MCP_TOOLS} from './mcp.mjs';
 
@@ -106,7 +107,7 @@ test('upsertSavedBookmark overwrites matching name in place and merges order cle
 });
 
 test('Studio Phase A Frame controls maintain Web, Android, and iOS parity', () => {
-  const indexSrc = fs.readFileSync(path.join(studioDir, 'src/index.tsx'), 'utf8');
+  const indexSrc = readStudioJsx(studioDir);
   assert.match(indexSrc, /id="studio_frame_btn"/);
   assert.match(indexSrc, /id="studio_frame_popover"/);
   assert.match(indexSrc, /id="studio_frame_level_btn"/);
@@ -210,7 +211,7 @@ test('POST /project/bookmarks persists and overwrites saved views in place witho
 });
 
 test('Updating an embedded bookmark in place clears viewerBookmarkName so re-select does not revert to stale GLB pose', async () => {
-  const indexSrc = fs.readFileSync(path.join(studioDir, 'src/index.tsx'), 'utf8');
+  const indexSrc = readStudioJsx(studioDir);
   assert.match(indexSrc, /bookmarkName=\{viewerBookmarkName\}/);
   assert.doesNotMatch(indexSrc, /bookmarkName=\{activeBookmark\}/);
   assert.doesNotMatch(indexSrc, /setActiveBookmark\(bookmarkNames\[0\]\)/);
@@ -762,7 +763,7 @@ test('Auto-frame prompt/parser clamps bounds and enforces strict JSON', () => {
 
 test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI parity', async () => {
   // UI parity: 1-click Auto-frame button with NO prompt input box inside Frame popover.
-  const indexSrc = fs.readFileSync(path.join(studioDir, 'src/index.tsx'), 'utf8');
+  const indexSrc = readStudioJsx(studioDir);
   assert.match(indexSrc, /id="studio_frame_auto_btn"/);
   assert.match(indexSrc, /id="studio_frame_auto_cancel_btn"/);
   assert.match(indexSrc, /id="studio_frame_undo_btn"/);
@@ -770,14 +771,19 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
   assert.doesNotMatch(indexSrc, /studio_frame_auto_prompt|studio_frame_prompt_input/);
   assert.match(indexSrc, /id="studio_frame_error_settings_btn"[\s\S]{0,200}studio\.openAutoFrameAiSettings/);
   // Auto-frame lives inside the Live Viewfinder bar (not inside #studio_frame_popover or normal #studio_dock).
-  const framePopStart = indexSrc.indexOf('id="studio_frame_popover"');
-  const vfBarStart = indexSrc.indexOf('id="studio_viewfinder_bar"');
-  const dockStart = indexSrc.indexOf('id="studio_dock"');
-  const drawerStart = indexSrc.indexOf('id="studio_drawer"');
-  assert.ok(framePopStart > 0 && vfBarStart > framePopStart && dockStart > vfBarStart && drawerStart > dockStart);
-  const framePopoverSrc = indexSrc.slice(framePopStart, vfBarStart);
-  const vfBarSrc = indexSrc.slice(vfBarStart, dockStart);
-  const dockSrc = indexSrc.slice(dockStart, drawerStart);
+  const rootSrc = readStudioFile('index.tsx', studioDir);
+  const vfSrc = readStudioFile('components/ViewfinderHud.tsx', studioDir);
+  const dockSrc = readStudioFile('components/BottomDock.tsx', studioDir);
+  const framePopStart = vfSrc.indexOf('id="studio_frame_popover"');
+  const vfBarStart = vfSrc.indexOf('id="studio_viewfinder_bar"');
+  assert.ok(framePopStart > 0 && vfBarStart > framePopStart);
+  assert.ok(
+    rootSrc.indexOf('<ViewfinderFrameControls') < rootSrc.indexOf('<ViewfinderBottomBar') &&
+      rootSrc.indexOf('<ViewfinderBottomBar') < rootSrc.indexOf('<BottomDock') &&
+      rootSrc.indexOf('<BottomDock') < rootSrc.indexOf('id="studio_drawer"'),
+  );
+  const framePopoverSrc = vfSrc.slice(framePopStart, vfBarStart);
+  const vfBarSrc = vfSrc.slice(vfBarStart);
   assert.doesNotMatch(framePopoverSrc, /studio_frame_auto_btn|studio\.autoFrameShot/);
   assert.doesNotMatch(dockSrc, /studio_frame_btn|studio_frame_auto_btn|studio\.autoFrameShot/);
   assert.match(dockSrc, /id="studio_photo_btn"[\s\S]{0,200}studio\.enterPhotoMode/);
@@ -988,7 +994,7 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
 
 test('Phase C lens shift, cutaway, hiddenMeshes & bookmark fovDeg/lensShift parity', () => {
   const repoRoot = path.resolve(studioDir, '../..');
-  const indexSrc = fs.readFileSync(path.join(studioDir, 'src/index.tsx'), 'utf8');
+  const indexSrc = readStudioJsx(studioDir);
   assert.doesNotMatch(indexSrc, /aria-label="Vertical lens shift"/);
   assert.doesNotMatch(indexSrc, /id="studio_frame_shift_reset_btn"/);
   assert.doesNotMatch(indexSrc, /studio\.setLensShift/);

@@ -18,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {fileURLToPath, pathToFileURL} from 'node:url';
+import {readStudioFile, readStudioJsx} from './_test_studio_source.mjs';
 import {createBridgeServer} from './server.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -763,7 +764,7 @@ test('Web, Android, and iOS host implementations maintain History + Undo + Tier 
   assert.match(iosSrc, /\.sortedKeys/, 'ios.swift stringifyJson must use .sortedKeys for deterministic patch prefix matching');
 
   // Ensure Point-1 & completion measure toasts exist identically across Web, Android, and iOS
-  const indexSrc = fs.readFileSync(path.resolve(__dirname, '../src/index.tsx'), 'utf8');
+  const indexSrc = readStudioJsx(STUDIO_ROOT);
   assert.match(indexSrc, /onMeasureStart=/, 'index.tsx must wire onMeasureStart on <ThreeLive>');
   assert.match(indexSrc, /onMeasureComplete=/, 'index.tsx must wire onMeasureComplete on <ThreeLive>');
   for (const [label, src] of [
@@ -1247,7 +1248,7 @@ test('Studio Inspect/Edit UX: sectionFlip, persistent measureReadout, clearMeasu
     assert.deepEqual(h.state.get('selections'), []);
 
     // 4. Cross-platform parity across Web, Android, and iOS (reactive measureClearRevision, zero 16ms bounce)
-    const indexSrc = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'index.tsx'), 'utf8');
+    const indexSrc = readStudioJsx(STUDIO_ROOT);
     assert.ok(indexSrc.includes('measureClearRevision={measureClearRevision}'), 'index.tsx must bind measureClearRevision on <ThreeLive>');
     assert.ok(indexSrc.includes('sectionCap={sectionCap}'), 'index.tsx must bind sectionCap on <ThreeLive>');
     for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
@@ -1286,23 +1287,27 @@ test('Studio Project tab & Zero-State UX: closeProject, deduplicated exports, de
   }
 
   // 2. index.tsx sets wrap="soft" on Edit composer textarea, shifts dock, and drops Demo Scenes from Project tab
-  const indexSrc = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'index.tsx'), 'utf8');
+  const indexSrc = readStudioJsx(STUDIO_ROOT);
   assert.match(indexSrc, /id="studio_prompt_input"[\s\S]{0,200}wrap="soft"/);
   assert.ok(indexSrc.includes('studio-dock-shifted'), 'index.tsx must shift #studio_dock when drawerOpen && isWide');
+  const rootSrc = readStudioFile('index.tsx', STUDIO_ROOT);
+  const dockSrc = readStudioFile('components/BottomDock.tsx', STUDIO_ROOT);
+  const topHudSrc = readStudioFile('components/TopHud.tsx', STUDIO_ROOT);
   assert.match(
-    indexSrc,
-    /\{appReady && !photoMode && hasModel && \(\s*<HStack\s+id="studio_dock"/,
-    'index.tsx must hide #studio_dock until hasModel is true',
+    rootSrc,
+    /\{appReady && !photoMode && hasModel && \(\s*<BottomDock\b/,
+    'index.tsx must gate <BottomDock> until hasModel is true',
   );
+  assert.match(dockSrc, /<HStack\s+id="studio_dock"/, 'BottomDock must render #studio_dock');
   assert.ok(
-    indexSrc.includes('{appReady && !photoMode && drawerOpen && isWide && ('),
+    rootSrc.includes('{appReady && !photoMode && drawerOpen && isWide && ('),
     'drawer must remain un-gated on hasModel so zero-state AI builds can stream progress',
   );
-  assert.ok(indexSrc.includes('studio_title_pill'), 'index.tsx must render interactive #studio_title_pill');
+  assert.ok(indexSrc.includes('studio_title_pill'), 'Studio JSX must render interactive #studio_title_pill');
   assert.match(
-    indexSrc,
+    topHudSrc,
     /\{appReady && !photoMode && \(\s*<HStack\s+id="studio_top_left_hud"[\s\S]*?id="studio_brand_link"[\s\S]*?studio\.openUrl', \{url: 'https:\/\/google\.github\.io\/three-live\/'\}/,
-    'index.tsx must render upper-left #studio_brand_link hidden in photoMode linking to google.github.io/three-live/',
+    'TopHud must render upper-left #studio_brand_link hidden in photoMode linking to google.github.io/three-live/',
   );
   assert.ok(indexSrc.includes('studio_close_project_btn'), 'index.tsx must render Close project button');
   assert.ok(!indexSrc.includes('DEMO SCENES'), 'Project tab must not duplicate DEMO SCENES');
@@ -1510,7 +1515,7 @@ test('Studio syncs viewer ambientOcclusion* state across Web, Android, iOS, and 
     fs.rmSync(projectDir, {recursive: true, force: true});
   }
 
-  const indexSrc = fs.readFileSync(path.resolve(WEB_HOST_PATH, '../..', 'index.tsx'), 'utf8');
+  const indexSrc = readStudioJsx(STUDIO_ROOT);
   for (const prop of [
     'ambientOcclusion={viewAmbientOcclusion}',
     'ambientOcclusionIntensity={viewAmbientOcclusionIntensity}',
@@ -1788,10 +1793,10 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
   }
 
   // 2. index.tsx structure: single Close project button (not in Edit), unified SCENE card, Create tile, both modals, onError
-  const indexSrc = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'index.tsx'), 'utf8');
+  const indexSrc = readStudioJsx(STUDIO_ROOT);
   const closeMatches = indexSrc.match(/id="studio_close_project_btn"/g) || [];
   assert.equal(closeMatches.length, 1, 'Close project button must appear once (Project tab only, removed from Edit)');
-  const editBlock = indexSrc.slice(indexSrc.indexOf('{/* Edit Tab'), indexSrc.indexOf('{/* Inspect Tab'));
+  const editBlock = readStudioFile('components/EditTab.tsx', STUDIO_ROOT);
   assert.ok(!editBlock.includes('studio.closeProject'), 'Edit tab must not render Close project');
   for (const id of [
     'studio_create_tile',
@@ -2620,7 +2625,7 @@ test('PR 3 audit regressions: blob picker, scene replacement, providers, cancell
 
 test('Studio Create Prompt tab: text-to-3D from zero state (Direct API, Architecture skill, Bridge, rollback, 3-platform parity)', async () => {
   // 1. index.tsx renders Prompt tab, workflow toggle, starter chips, and Create tile routes to prompt tab
-  const indexSrc = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'index.tsx'), 'utf8');
+  const indexSrc = readStudioJsx(STUDIO_ROOT);
   for (const token of [
     'studio_create_tab_prompt',
     'studio_create_prompt_input',
@@ -2999,7 +3004,7 @@ test('Remote https:// GLB URLs support Open on your phone QR, Share link (?model
 });
 
 test('XR tab: one main button per device, and no controls that do nothing', () => {
-  const tsx = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'index.tsx'), 'utf8');
+  const tsx = readStudioJsx(STUDIO_ROOT);
   for (const gone of ['xrMode', 'xrSimulator', 'sharedRoom']) {
     for (const file of [tsx, fs.readFileSync(WEB_HOST_PATH, 'utf8'), fs.readFileSync(ANDROID_HOST_PATH, 'utf8'), fs.readFileSync(IOS_HOST_PATH, 'utf8')]) {
       assert.ok(!file.includes(gone), `${gone} was removed from the XR tab`);
@@ -3026,10 +3031,11 @@ test('phone AR: Studio draws one AR button clear of the dock, and explains when 
 });
 
 test('phone sheet: nothing that changes shares an id with the desktop drawer', () => {
-  const tsx = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'index.tsx'), 'utf8');
-  const start = tsx.indexOf('const renderDrawer = (isMobile) => (');
-  const drawer = tsx.slice(start, tsx.indexOf('\n  return (', start));
+  const drawer = ['Drawer.tsx', 'EditTab.tsx', 'InspectTab.tsx', 'XrTab.tsx', 'ProjectTab.tsx']
+    .map((f) => readStudioFile(`components/${f}`, STUDIO_ROOT))
+    .join('\n');
   const ids = [...drawer.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(ids.length > 0, 'drawer components must be scanned for fixed IDs');
   // Always shown, and never restyled by state. Check the built page before adding to this list:
   // the phone's copy must have no `ae-attr:<id>` binding.
   const fixed = ['studio_prompt_input', 'studio_scene_card', 'studio_replace_scene_btn', 'studio_close_project_btn'];

@@ -18,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {fileURLToPath, pathToFileURL} from 'node:url';
+import {readStudioJsx} from './_test_studio_source.mjs';
 
 import {
   SIDECAR_MAX_BYTES,
@@ -844,7 +845,7 @@ test('web.ts drives viewMood and timeOfDayExpr cleanly across solar presets, sli
 });
 
 test('Studio TSX, Web, Android, and iOS maintain solar mood binding parity', () => {
-  const tsxSrc = fs.readFileSync(path.join(path.dirname(WEB_HOST_PATH), '..', 'index.tsx'), 'utf8');
+  const tsxSrc = readStudioJsx(STUDIO_ROOT);
   assert.ok(tsxSrc.includes('mood={viewMood}'), 'index.tsx must bind mood={viewMood}');
   assert.ok(tsxSrc.includes("timeOfDay={hasSolar ? (timeOfDayExpr || String(timeOfDay)) : ''}"), 'index.tsx must bind symbolic timeOfDayExpr');
   assert.ok(tsxSrc.includes("{hour: 20.5, mood: 'dusk'}"), 'Dusk chip must pass mood: dusk');
@@ -941,7 +942,7 @@ test('sidecar and Studio hosts support exposure="auto" and adaptive exposure bou
     h.cleanup();
   }
 
-  const tsxSrc = fs.readFileSync(path.join(path.dirname(WEB_HOST_PATH), '..', 'index.tsx'), 'utf8');
+  const tsxSrc = readStudioJsx(STUDIO_ROOT);
   for (const token of ['exposure={viewExposureAttr}', 'exposureMin={viewExposureMin}', 'exposureMax={viewExposureMax}', 'exposureSpeed={viewExposureSpeed}', "key: 'exposureAuto'"]) {
     assert.ok(tsxSrc.includes(token), `index.tsx must include ${token}`);
   }
@@ -1063,7 +1064,7 @@ test('sidecar timeout is 8000 ms across platforms, loopback uses no-store, and v
       assert.ok(src.includes(token), `${label} must implement ${token}`);
     }
   }
-  const indexSrc = fs.readFileSync(path.resolve(STUDIO_ROOT, 'src', 'index.tsx'), 'utf8');
+  const indexSrc = readStudioJsx(STUDIO_ROOT);
   assert.ok(
     indexSrc.includes('threeLiveJson: e.threeLiveJson'),
     'index.tsx onSceneLoaded must forward threeLiveJson',
