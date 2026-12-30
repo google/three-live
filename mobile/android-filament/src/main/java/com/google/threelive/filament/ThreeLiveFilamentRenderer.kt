@@ -2052,26 +2052,30 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     }
     orbit.eye(eye)
     orbit.target(target)
-    camera.lookAt(eye[0], eye[1], eye[2], target[0], target[1], target[2], 0.0, 1.0, 0.0)
     val aspect = if (viewportHeight > 0) viewportWidth.toDouble() / viewportHeight else 1.0
     val far = Math.max(orbit.boundsRadius * 20, 100.0)
-    val fovDeg = orbit.effectiveFieldOfViewDeg(aspect)
     val near = 0.05
-    val shift = cameraLensShift.toDouble()
-    if (kotlin.math.abs(shift) > 1e-4) {
-      val halfH = near * kotlin.math.tan(Math.toRadians(fovDeg) * 0.5)
-      val halfW = halfH * aspect
-      camera.setProjection(
-        Camera.Projection.PERSPECTIVE,
-        -halfW,
-        halfW,
-        halfH * (-1.0 + 2.0 * shift),
-        halfH * (1.0 + 2.0 * shift),
-        near,
-        far,
-      )
-    } else {
-      camera.setProjection(fovDeg, aspect, near, far, Camera.Fov.VERTICAL)
+    // In AR the tracker moves the camera. When it loses track for a moment it leaves the camera
+    // where it was, so the model must not jump to the orbit view.
+    if (arTracker == null) {
+      camera.lookAt(eye[0], eye[1], eye[2], target[0], target[1], target[2], 0.0, 1.0, 0.0)
+      val fovDeg = orbit.effectiveFieldOfViewDeg(aspect)
+      val shift = cameraLensShift.toDouble()
+      if (kotlin.math.abs(shift) > 1e-4) {
+        val halfH = near * kotlin.math.tan(Math.toRadians(fovDeg) * 0.5)
+        val halfW = halfH * aspect
+        camera.setProjection(
+          Camera.Projection.PERSPECTIVE,
+          -halfW,
+          halfW,
+          halfH * (-1.0 + 2.0 * shift),
+          halfH * (1.0 + 2.0 * shift),
+          near,
+          far,
+        )
+      } else {
+        camera.setProjection(fovDeg, aspect, near, far, Camera.Fov.VERTICAL)
+      }
     }
     arTracker?.let { ar ->
       val placed = ar.onArFrame(camera, near, far, arModelMatrix)
