@@ -16,7 +16,7 @@ export function ScriptModal({
   canShareLink, compileMsLabel, entryFile, scriptModalBusy, scriptModalCode,
   scriptModalDiskChanged, scriptModalError, scriptModalIsBridge, scriptModalLoading,
   scriptModalOriginal, scriptModalPath, setScriptModalCode, setScriptModalDiskChanged,
-  setScriptModalError,
+  setScriptModalError, onCopyScript, onRevertScript,
 }) {
   const scriptIsDirty = scriptModalCode !== scriptModalOriginal;
   return (
@@ -46,7 +46,7 @@ export function ScriptModal({
               id="studio_script_copy_btn"
               className="studio-btn studio-chip-btn"
               disabled={scriptModalLoading}
-              onClick={() => Aether.host('studio.copyScript', {code: scriptModalCode})}>
+              onClick={() => onCopyScript(scriptModalCode)}>
               Copy
             </Button>
             <Button
@@ -130,7 +130,7 @@ export function ScriptModal({
                 <Button
                   id="studio_script_revert_btn"
                   className="studio-btn studio-chip-btn"
-                  onClick={() => Aether.host('studio.revertScript')}>
+                  onClick={onRevertScript}>
                   Revert
                 </Button>
               )}

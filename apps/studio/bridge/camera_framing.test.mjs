@@ -21,6 +21,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import {readStudioFile, readStudioJsx} from './_test_studio_source.mjs';
 import {createBridgeServer, extractGlbSceneSummary} from './server.mjs';
 import {createStudioMcpHandler, MCP_TOOLS} from './mcp.mjs';
+import {computeRestoreHiddenMeshes, computeToggleCutaway} from '../src/lib/view_options.mjs';
 
 import {
   buildAutoFrameSystemPrompt,
@@ -1024,13 +1025,24 @@ test('Phase C lens shift, cutaway, hiddenMeshes & bookmark fovDeg/lensShift pari
       'lastCameraTarget',
       'sceneDefaultTarget',
       'lastWalkPitchDeg',
-      'studio.toggleCutaway',
       'studio.hideSelectedMeshes',
-      'studio.restoreHiddenMeshes',
     ]) {
       assert.ok(src.includes(h), `${rel} missing ${h}`);
     }
+    assert.ok(!src.includes('studio.toggleCutaway'), `${rel} should not register studio.toggleCutaway (moved to src/lib/view_options.mjs)`);
+    assert.ok(!src.includes('studio.restoreHiddenMeshes'), `${rel} should not register studio.restoreHiddenMeshes (moved to src/lib/view_options.mjs)`);
   }
+  const studioJsx = readStudioJsx(studioDir);
+  assert.ok(studioJsx.includes('cutaway={cutawayMode}'), 'index.tsx must bind cutaway={cutawayMode}');
+  assert.ok(studioJsx.includes('hiddenMeshes={hiddenMeshesStr}'), 'index.tsx must bind hiddenMeshes={hiddenMeshesStr}');
+  assert.equal(computeToggleCutaway('auto'), 'off');
+  assert.equal(computeToggleCutaway('off'), 'auto');
+  assert.equal(computeRestoreHiddenMeshes([]), null);
+  assert.deepEqual(computeRestoreHiddenMeshes(['Wall']), {
+    hiddenMeshList: [],
+    hiddenMeshesStr: '',
+    toast: 'Restored hidden meshes',
+  });
 
   const webView = fs.readFileSync(path.join(repoRoot, 'three-live/src/three-js-view.ts'), 'utf8');
   assert.ok(webView.includes('setCameraLensShift'));

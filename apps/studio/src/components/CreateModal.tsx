@@ -20,6 +20,7 @@ export function CreateModal({
   createPromptHint, createPromptMode, createPromptText, createPromptWorkflow, createQueuedFiles,
   createTab, createUrl, createUrlBusy, files, setCreateError, setCreateMediaPrompt,
   setCreatePasteCode, setCreatePasteFilename, setCreatePromptText, setCreateTab, setCreateUrl,
+  onOpenCreateAiSettings,
 }) {
   return (
     <Box id="studio_create_overlay" className="studio-modal-overlay">
@@ -191,10 +192,10 @@ export function CreateModal({
                       id="studio_create_prompt_connect_ai_btn"
                       className="studio-btn studio-chip-btn-active"
                       onClick={() =>
-                        Aether.host('studio.openCreateAiSettings', {
-                          mode: createPromptMode === 'offline' ? '' : 'bridge',
-                          context: 'create-prompt',
-                        })
+                        onOpenCreateAiSettings(
+                          createPromptMode === 'offline' ? '' : 'bridge',
+                          'create-prompt',
+                        )
                       }>
                       {createPromptMode === 'offline' ? 'Connect AI…' : 'Connect Bridge →'}
                     </Button>
@@ -500,9 +501,10 @@ export function CreateModal({
                       id="studio_create_connect_ai_btn"
                       className="studio-btn studio-chip-btn-active"
                       onClick={() =>
-                        Aether.host('studio.openCreateAiSettings', {
-                          mode: createMediaMode === 'offline' || createMediaMode === 'direct-pdf-unsupported' ? '' : 'bridge',
-                        })
+                        onOpenCreateAiSettings(
+                          createMediaMode === 'offline' || createMediaMode === 'direct-pdf-unsupported' ? '' : 'bridge',
+                          'create-media',
+                        )
                       }>
                       {createMediaMode === 'offline'
                         ? 'Connect AI…'

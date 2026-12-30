@@ -14,6 +14,30 @@
 
 import {ThreeLive} from '@aether/three-live';
 
+import {
+  computeHideAllLayers,
+  computeLayerFilter,
+  computeShowAllLayers,
+  computeSoloLayer,
+  computeToggleLayer,
+} from './lib/layers.mjs';
+import {computeSolarDateState} from './lib/solar.mjs';
+import {
+  computeBridgeCommandCopy,
+  computeCreateAiSettingsState,
+  computeRevertScriptState,
+  copyTextWithToast,
+  isWebEnvironment,
+  scheduleToast,
+} from './lib/ui_actions.mjs';
+import {
+  computeClearMeasure,
+  computeMeasureComplete,
+  computeMeasureStart,
+  computeRestoreHiddenMeshes,
+  computeToggleCutaway,
+} from './lib/view_options.mjs';
+
 import {BackendModal} from './components/BackendModal';
 import {BookmarkStrip} from './components/BookmarkStrip';
 import {BottomDock, WebArPill} from './components/BottomDock';
@@ -349,6 +373,97 @@ export default function StudioApp() {
       Aether.host('studio.clearSelection');
     }
   };
+  const showToast = (msg, ms) => {
+    scheduleToast(msg, ms, () => toastMessage, setToastMessage);
+  };
+  const applyLayerPatch = (patch) => {
+    if (!patch) return;
+    setLayerNames(patch.layerNames);
+    setHiddenLayerList(patch.hiddenLayerList);
+    setHiddenLayersStr(patch.hiddenLayersStr);
+    setSoloLayer(patch.soloLayer);
+    setLayerFilter(patch.layerFilter);
+    setVisibleLayerCount(patch.visibleLayerCount);
+    setHiddenLayerCount(patch.hiddenLayerCount);
+    setLayerRows(patch.layerRows);
+    if (patch.closePopover) setLayersOpen(false);
+  };
+  const handleToggleLayer = (name) => {
+    applyLayerPatch(computeToggleLayer(layerNames, hiddenLayerList, soloLayer, layerFilter, name));
+  };
+  const handleSoloLayer = (name) => {
+    applyLayerPatch(computeSoloLayer(layerNames, hiddenLayerList, soloLayer, layerFilter, name));
+  };
+  const handleShowAllLayers = () => {
+    applyLayerPatch(computeShowAllLayers(layerNames, layerFilter));
+  };
+  const handleHideAllLayers = () => {
+    applyLayerPatch(computeHideAllLayers(layerNames, layerFilter));
+  };
+  const handleSetLayerFilter = (query) => {
+    applyLayerPatch(computeLayerFilter(layerNames, hiddenLayerList, soloLayer, query));
+  };
+  const handleSetSolarDate = (date) => {
+    const patch = computeSolarDateState(date, solarLatitude, solarLongitude, solarTz);
+    if (!patch) return;
+    setSolarDate(patch.solarDate);
+    setSunriseHour(patch.sunriseHour);
+    setSunsetHour(patch.sunsetHour);
+    setSunriseLabel(patch.sunriseLabel);
+    setSunsetLabel(patch.sunsetLabel);
+  };
+  const handleToggleCutaway = () => {
+    setCutawayMode(computeToggleCutaway(cutawayMode));
+  };
+  const handleRestoreHiddenMeshes = () => {
+    const patch = computeRestoreHiddenMeshes(hiddenMeshList);
+    if (!patch) return;
+    setHiddenMeshList(patch.hiddenMeshList);
+    setHiddenMeshesStr(patch.hiddenMeshesStr);
+    showToast(patch.toast);
+  };
+  const handleClearMeasure = () => {
+    const patch = computeClearMeasure(measureClearRevision);
+    setMeasureReadout(patch.measureReadout);
+    setMeasureClearRevision(patch.measureClearRevision);
+    showToast(patch.toast);
+  };
+  const handleMeasureStart = () => {
+    const patch = computeMeasureStart(spatialMeasure, isWebEnvironment());
+    if (!patch) return;
+    setMeasureReadout(patch.measureReadout);
+    showToast(patch.toast);
+  };
+  const handleMeasureComplete = (formatted, distanceMeters) => {
+    const patch = computeMeasureComplete(formatted, distanceMeters, isWebEnvironment());
+    if (!patch) return;
+    setMeasureReadout(patch.measureReadout);
+    showToast(patch.toast);
+  };
+  const handleOpenCreateAiSettings = (mode, context) => {
+    const patch = computeCreateAiSettingsState(mode, context, isWebEnvironment());
+    setPhotoSettingsOpen(patch.photoSettingsOpen);
+    setBridgeSetupOpen(patch.bridgeSetupOpen);
+    setBackendModalTab(patch.backendModalTab);
+    setBackendModalContext(patch.backendModalContext);
+    setBackendModalNotice(patch.backendModalNotice);
+    setBackendModalOpen(patch.backendModalOpen);
+  };
+  const handleRevertScript = () => {
+    const patch = computeRevertScriptState(scriptModalOriginal);
+    setScriptModalCode(patch.scriptModalCode);
+    setScriptModalError(patch.scriptModalError);
+    setScriptModalDiskChanged(patch.scriptModalDiskChanged);
+  };
+  const handleCopyBridgeCommand = (which) => {
+    const info = computeBridgeCommandCopy(which, bridgeSetupCmd, bridgeMcpCmd);
+    if (!info) return;
+    copyTextWithToast(info.text, info.okToast, info.errToast, showToast);
+  };
+  const handleCopyScript = (code) => {
+    const text = String((typeof code === 'string' ? code : '') || scriptModalCode);
+    copyTextWithToast(text, 'Copied script', 'Could not copy script', showToast);
+  };
 
   return (
     <Box className="studio-root">
@@ -407,8 +522,11 @@ export default function StudioApp() {
         proceduralTextures="defer"
         timeOfDay={hasSolar ? (timeOfDayExpr || String(timeOfDay)) : ''}
         mood={viewMood}
+        solarLatitude={hasSolar ? String(solarLatitude) : ''}
+        solarLongitude={hasSolar ? String(solarLongitude) : ''}
         solarDate={hasSolar ? solarDate : ''}
         solarTz={solarTz}
+        northYaw={hasSolar ? String(northYaw) : ''}
         editPayload={editPayload}
         editRevision={editRevision}
         photoCaptureOptions={photoCaptureOptions}
@@ -484,13 +602,8 @@ export default function StudioApp() {
             error: e.error,
           })
         }
-        onMeasureStart={() => Aether.host('studio.onMeasureStart', {})}
-        onMeasureComplete={(e) =>
-          Aether.host('studio.onMeasureComplete', {
-            distanceMeters: e.distanceMeters,
-            formatted: e.formatted,
-          })
-        }
+        onMeasureStart={handleMeasureStart}
+        onMeasureComplete={(e) => handleMeasureComplete(e.formatted, e.distanceMeters)}
       />
 
       {/* Boot / loading curtain hiding initial zero-state layout shift & shader hydration flicker */}
@@ -521,7 +634,9 @@ export default function StudioApp() {
           selectDrawerTab={selectDrawerTab} setDrawerOpen={setDrawerOpen}
           setFrameOpen={setFrameOpen} setLayersOpen={setLayersOpen} setSunOpen={setSunOpen}
           showLayers={showLayers} soloLayer={soloLayer} subtitle={subtitle} title={title}
-          visibleLayerCount={visibleLayerCount}
+          visibleLayerCount={visibleLayerCount} onToggleLayer={handleToggleLayer}
+          onSoloLayer={handleSoloLayer} onShowAllLayers={handleShowAllLayers}
+          onHideAllLayers={handleHideAllLayers} onSetLayerFilter={handleSetLayerFilter}
         />
 
         {appReady && !hasModel && (
@@ -555,6 +670,7 @@ export default function StudioApp() {
           hasModel={hasModel} hiddenMeshList={hiddenMeshList} isWalking={isWalking}
           photoMode={photoMode} photoOpen={photoOpen} popoverBottom={popoverBottom}
           selections={selections} setFrameOpen={setFrameOpen}
+          onToggleCutaway={handleToggleCutaway} onRestoreHiddenMeshes={handleRestoreHiddenMeshes}
         />
 
         {!photoOpen && hasSolar && sunOpen && (
@@ -562,6 +678,7 @@ export default function StudioApp() {
             popoverBottom={popoverBottom} solarDate={solarDate} sunriseHour={sunriseHour}
             sunriseLabel={sunriseLabel} sunsetHour={sunsetHour} sunsetLabel={sunsetLabel}
             timeOfDay={timeOfDay} timeOfDayLabel={timeOfDayLabel}
+            onSetSolarDate={handleSetSolarDate}
           />
         )}
 
@@ -624,7 +741,7 @@ export default function StudioApp() {
             viewBloom={viewBloom} viewBloomLabel={viewBloomLabel} viewExposure={viewExposure}
             viewExposureAuto={viewExposureAuto} viewExposureLabel={viewExposureLabel}
             viewToneMapping={viewToneMapping} xrDepth={xrDepth} xrDevice={xrDevice}
-            xrEnterLabel={xrEnterLabel} xrHands={xrHands}
+            xrEnterLabel={xrEnterLabel} xrHands={xrHands} onClearMeasure={handleClearMeasure}
           />
         </Box>
       )}
@@ -664,7 +781,7 @@ export default function StudioApp() {
             viewBloom={viewBloom} viewBloomLabel={viewBloomLabel} viewExposure={viewExposure}
             viewExposureAuto={viewExposureAuto} viewExposureLabel={viewExposureLabel}
             viewToneMapping={viewToneMapping} xrDepth={xrDepth} xrDevice={xrDevice}
-            xrEnterLabel={xrEnterLabel} xrHands={xrHands}
+            xrEnterLabel={xrEnterLabel} xrHands={xrHands} onClearMeasure={handleClearMeasure}
           />
         </Box>
       )}
@@ -725,6 +842,7 @@ export default function StudioApp() {
           setCreateMediaPrompt={setCreateMediaPrompt} setCreatePasteCode={setCreatePasteCode}
           setCreatePasteFilename={setCreatePasteFilename} setCreatePromptText={setCreatePromptText}
           setCreateTab={setCreateTab} setCreateUrl={setCreateUrl}
+          onOpenCreateAiSettings={handleOpenCreateAiSettings}
         />
       )}
 
@@ -738,6 +856,7 @@ export default function StudioApp() {
           setScriptModalCode={setScriptModalCode}
           setScriptModalDiskChanged={setScriptModalDiskChanged}
           setScriptModalError={setScriptModalError}
+          onCopyScript={handleCopyScript} onRevertScript={handleRevertScript}
         />
       )}
 
@@ -761,6 +880,7 @@ export default function StudioApp() {
           setDirectImageModel={setDirectImageModel} setDirectModel={setDirectModel}
           setPhotoApiKey={setPhotoApiKey} setPhotoImageModel={setPhotoImageModel}
           setPhotoSettingsOpen={setPhotoSettingsOpen}
+          onCopyBridgeCommand={handleCopyBridgeCommand}
         />
       )}
     </Box>

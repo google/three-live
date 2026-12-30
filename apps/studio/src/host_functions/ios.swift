@@ -515,19 +515,6 @@ private final class StudioHostRuntime: @unchecked Sendable {
       return nil
     }
 
-    reg.register("studio.copyBridgeCommand") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      let which = call.args["which"] ?? "bridge"
-      let text =
-        which == "mcp"
-        ? buildBridgeMcpCmd(readStr(rawStore, "bridgeUrl", defaultBridgeUrl))
-        : buildBridgeSetupCmd(readStr(rawStore, "bridgeSetupRunner", "antigravity"))
-      guard !text.isEmpty else { return nil }
-      copyToClipboard(box, text: text, toast: which == "mcp" ? "Copied MCP command" : "Copied bridge command")
-      return nil
-    }
-
     reg.register("studio.setBackendMode") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
@@ -1026,79 +1013,6 @@ private final class StudioHostRuntime: @unchecked Sendable {
       return nil
     }
 
-    reg.register("studio.toggleLayer") { [self] call in
-      guard let rawStore = call.stateStore, let name = call.args["name"] else { return nil }
-      postState(StoreBox(rawStore)) { [self] s in
-        let layers = parseStringArray(readStr(s, "layerNames", "[]"))
-        guard layers.contains(name) else { return }
-        let solo = readStr(s, "soloLayer", "")
-        let nextHidden: [String]
-        if !solo.isEmpty && layers.contains(solo) {
-          nextHidden = (name == solo) ? layers : layers.filter { $0 != solo && $0 != name }
-        } else {
-          var hidden = Set(parseStringArray(readStr(s, "hiddenLayerList", "[]")))
-          if hidden.remove(name) == nil { hidden.insert(name) }
-          nextHidden = Array(hidden)
-        }
-        let filter = readStr(s, "layerFilter", "")
-        applyLayerState(s, layers: layers, hidden: nextHidden, solo: "", filter: filter)
-      }
-      return nil
-    }
-
-    reg.register("studio.soloLayer") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let name = (call.args["name"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-      postState(StoreBox(rawStore)) { [self] s in
-        let layers = parseStringArray(readStr(s, "layerNames", "[]"))
-        let hidden = parseStringArray(readStr(s, "hiddenLayerList", "[]"))
-        let cur = readStr(s, "soloLayer", "")
-        let nextSolo: String
-        if name.isEmpty || cur == name {
-          nextSolo = ""
-        } else if layers.contains(name) {
-          nextSolo = name
-        } else {
-          nextSolo = cur
-        }
-        let filter = readStr(s, "layerFilter", "")
-        applyLayerState(s, layers: layers, hidden: hidden, solo: nextSolo, filter: filter)
-      }
-      return nil
-    }
-
-    reg.register("studio.showAllLayers") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      postState(StoreBox(rawStore)) { [self] s in
-        let layers = parseStringArray(readStr(s, "layerNames", "[]"))
-        let filter = readStr(s, "layerFilter", "")
-        applyLayerState(s, layers: layers, hidden: [], solo: "", filter: filter)
-      }
-      return nil
-    }
-
-    reg.register("studio.hideAllLayers") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      postState(StoreBox(rawStore)) { [self] s in
-        let layers = parseStringArray(readStr(s, "layerNames", "[]"))
-        let filter = readStr(s, "layerFilter", "")
-        applyLayerState(s, layers: layers, hidden: layers, solo: "", filter: filter)
-      }
-      return nil
-    }
-
-    reg.register("studio.setLayerFilter") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let query = call.args["query"] ?? ""
-      postState(StoreBox(rawStore)) { [self] s in
-        let layers = parseStringArray(readStr(s, "layerNames", "[]"))
-        let hidden = parseStringArray(readStr(s, "hiddenLayerList", "[]"))
-        let solo = readStr(s, "soloLayer", "")
-        applyLayerState(s, layers: layers, hidden: hidden, solo: solo, filter: query)
-      }
-      return nil
-    }
-
     reg.register("studio.setTimeOfDay") { [self] call in
       guard let rawStore = call.stateStore,
         let raw = Double(call.args["hour"] ?? ""), raw.isFinite
@@ -1119,24 +1033,6 @@ private final class StudioHostRuntime: @unchecked Sendable {
             s.setState(key: "viewMood", value: hourStr)
           }
         }
-      }
-      return nil
-    }
-
-    reg.register("studio.setSolarDate") { [self] call in
-      guard let rawStore = call.stateStore,
-        let raw = call.args["date"]?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty
-      else { return nil }
-      postState(StoreBox(rawStore)) { [self] s in
-        let lat = readDouble(s, "solarLatitude", 37.8)
-        let lon = readDouble(s, "solarLongitude", -122.25)
-        let tz = readDouble(s, "solarTz", self.localTzOffsetHours())
-        let (sr, ss) = computeSunHours(latDeg: lat, lonDeg: lon, tz: tz, isoDate: raw)
-        s.setState(key: "solarDate", value: raw)
-        s.setState(key: "sunriseHour", value: String(sr))
-        s.setState(key: "sunsetHour", value: String(ss))
-        s.setState(key: "sunriseLabel", value: formatHour(sr))
-        s.setState(key: "sunsetLabel", value: formatHour(ss))
       }
       return nil
     }
@@ -1809,15 +1705,6 @@ private final class StudioHostRuntime: @unchecked Sendable {
       return nil
     }
 
-    reg.register("studio.toggleCutaway") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      postState(StoreBox(rawStore)) { [self] s in
-        let next = readStr(s, "cutawayMode", "auto") == "off" ? "auto" : "off"
-        s.setState(key: "cutawayMode", value: next)
-      }
-      return nil
-    }
-
     reg.register("studio.hideSelectedMeshes") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
@@ -1841,19 +1728,6 @@ private final class StudioHostRuntime: @unchecked Sendable {
         s.setState(key: "hiddenMeshesStr", value: encoded)
       }
       showToast(box, "Hid \(added) " + (added == 1 ? "mesh" : "meshes"))
-      return nil
-    }
-
-    reg.register("studio.restoreHiddenMeshes") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      let cur = parseStringArray(readStr(rawStore, "hiddenMeshList", "[]"))
-      guard !cur.isEmpty else { return nil }
-      postState(box) { s in
-        s.setState(key: "hiddenMeshList", value: "[]")
-        s.setState(key: "hiddenMeshesStr", value: "")
-      }
-      showToast(box, "Restored hidden meshes")
       return nil
     }
 
@@ -2031,49 +1905,6 @@ private final class StudioHostRuntime: @unchecked Sendable {
       return nil
     }
 
-    reg.register("studio.clearMeasure") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      postState(box) { [self] s in
-        s.setState(key: "measureReadout", value: "")
-        s.setState(key: "measureClearRevision", value: String(readInt(s, "measureClearRevision", 0) + 1))
-      }
-      showToast(box, "Measurements cleared")
-      return nil
-    }
-
-    reg.register("studio.onMeasureStart") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      if readStr(rawStore, "spatialMeasure", "none") == "tape" {
-        postState(box) { s in s.setState(key: "measureReadout", value: "Point 1 set — tap second point") }
-        showToast(box, "Point 1 set — tap a second point to measure")
-      }
-      return nil
-    }
-
-    reg.register("studio.onMeasureComplete") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      let formatted = (call.args["formatted"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-      let meters = Double(call.args["distanceMeters"] ?? "")
-      let label: String
-      if !formatted.isEmpty {
-        label = formatted
-      } else if let m = meters, m.isFinite {
-        label =
-          m < 1.0
-          ? String(format: "%.1f cm", locale: posixLocale, m * 100.0)
-          : String(format: "%.2f m", locale: posixLocale, m)
-      } else {
-        label = ""
-      }
-      if !label.isEmpty {
-        postState(box) { s in s.setState(key: "measureReadout", value: "Last: \(label)") }
-        showToast(box, "Measured: \(label)")
-      }
-      return nil
-    }
 
     reg.register("studio.resetView") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
@@ -3076,26 +2907,6 @@ private final class StudioHostRuntime: @unchecked Sendable {
       return nil
     }
 
-    reg.register("studio.openCreateAiSettings") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let mode = call.args["mode"] ?? ""
-      let ctx = call.args["context"] == "create-prompt" ? "create-prompt" : "create-media"
-      postState(StoreBox(rawStore)) { s in
-        s.setState(key: "photoSettingsOpen", value: "false")
-        s.setState(key: "bridgeSetupOpen", value: mode == "bridge" ? "true" : "false")
-        s.setState(key: "backendModalTab", value: mode == "bridge" ? "bridge" : "")
-        s.setState(key: "backendModalContext", value: ctx)
-        s.setState(
-          key: "backendModalNotice",
-          value: ctx == "create-prompt"
-            ? "Configure a Direct API key for multi-pass text-to-3D generation with visual refinement, or connect a local Bridge + AI runner for full MCP + GLB builds."
-            : "Configure a Direct API key for multi-image and PDF drafts (up to 8 files) with 2 visual refinement passes, or connect a local Bridge + AI runner for full MCP reconstruction and GLB audits."
-        )
-        s.setState(key: "backendModalOpen", value: "true")
-      }
-      return nil
-    }
-
     reg.register("studio.submitCreateFromPrompt") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
@@ -3146,13 +2957,6 @@ private final class StudioHostRuntime: @unchecked Sendable {
       return nil
     }
 
-    reg.register("studio.copyScript") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let code = call.args["code"] ?? readStr(rawStore, "scriptModalCode", "")
-      copyToClipboard(StoreBox(rawStore), text: code, toast: "Copied script")
-      return nil
-    }
-
     reg.register("studio.downloadScript") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
@@ -3160,16 +2964,6 @@ private final class StudioHostRuntime: @unchecked Sendable {
       let rawName = ((call.args["filename"] ?? readStr(rawStore, "scriptModalPath", "scene.js")) as NSString).lastPathComponent
       let fn = rawName.isEmpty ? "scene.js" : rawName
       Task { @MainActor in self.presentFileShareSheet(box, filename: fn, data: Data(code.utf8), isText: true) }
-      return nil
-    }
-
-    reg.register("studio.revertScript") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      postState(StoreBox(rawStore)) { [self] s in
-        s.setState(key: "scriptModalCode", value: readStr(s, "scriptModalOriginal", ""))
-        s.setState(key: "scriptModalError", value: "")
-        s.setState(key: "scriptModalDiskChanged", value: "false")
-      }
       return nil
     }
 

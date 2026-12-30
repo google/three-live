@@ -142,7 +142,7 @@ export function ViewfinderTopBar({
 export function ViewfinderFrameControls({
   cutawayMode, frameAutoBusy, frameAutoError, frameAutoStatus, frameEyeHeight, frameIsLevel,
   frameLensMm, frameOpen, hasModel, hiddenMeshList, isWalking, photoMode, photoOpen,
-  popoverBottom, selections, setFrameOpen,
+  popoverBottom, selections, setFrameOpen, onToggleCutaway, onRestoreHiddenMeshes,
 }) {
   const frameHasSelection = selections.length > 0;
   const frameTargetLabel = selections.length > 0 ? selections[selections.length - 1].mesh : '';
@@ -299,7 +299,7 @@ export function ViewfinderFrameControls({
             <Button
               id="studio_frame_cutaway_btn"
               className={cutawayMode === 'auto' ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
-              onClick={() => Aether.host('studio.toggleCutaway')}>
+              onClick={onToggleCutaway}>
               {cutawayMode === 'auto' ? 'Cutaway: On' : 'Cutaway: Off'}
             </Button>
             {frameHasSelection && (
@@ -314,7 +314,7 @@ export function ViewfinderFrameControls({
               <Button
                 id="studio_frame_restore_hidden_btn"
                 className="studio-btn studio-chip-btn-active"
-                onClick={() => Aether.host('studio.restoreHiddenMeshes')}>
+                onClick={onRestoreHiddenMeshes}>
                 {'Restore hidden (' + hiddenMeshCount + ')'}
               </Button>
             )}

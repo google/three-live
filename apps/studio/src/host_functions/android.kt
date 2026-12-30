@@ -485,22 +485,6 @@ object AppHostFunctions {
       null
     }
 
-    HostFunctionRegistry.register("studio.copyBridgeCommand") { call ->
-      val store = call.stateStore ?: return@register null
-      val which = call.args["which"] ?: "bridge"
-      val text =
-        if (which == "mcp") buildBridgeMcpCmd(readStr(store, "bridgeUrl", DEFAULT_BRIDGE_URL))
-        else buildBridgeSetupCmd(readStr(store, "bridgeSetupRunner", "antigravity"))
-      if (text.isNotEmpty()) {
-        copyToClipboard(
-          store,
-          text,
-          if (which == "mcp") "Copied MCP command" else "Copied bridge command",
-        )
-      }
-      null
-    }
-
     HostFunctionRegistry.register("studio.setBackendMode") { call ->
       val store = call.stateStore ?: return@register null
       val mode = call.args["mode"]?.ifEmpty { "bridge" } ?: "bridge"
@@ -945,77 +929,6 @@ object AppHostFunctions {
       null
     }
 
-    HostFunctionRegistry.register("studio.toggleLayer") { call ->
-      val store = call.stateStore ?: return@register null
-      val name = call.args["name"] ?: return@register null
-      postState(store) { s ->
-        val layers = parseStringArray(readStr(s, "layerNames", "[]"))
-        if (name !in layers) return@postState
-        val solo = readStr(s, "soloLayer", "")
-        val nextHidden =
-          if (solo.isNotEmpty() && solo in layers) {
-            if (name == solo) layers.toList() else layers.filter { it != solo && it != name }
-          } else {
-            val hidden = parseStringArray(readStr(s, "hiddenLayerList", "[]")).toMutableSet()
-            if (!hidden.remove(name)) hidden.add(name)
-            hidden.toList()
-          }
-        val filter = readStr(s, "layerFilter", "")
-        applyLayerState(s, layers, nextHidden, "", filter)
-      }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.soloLayer") { call ->
-      val store = call.stateStore ?: return@register null
-      val name = (call.args["name"] ?: "").trim()
-      postState(store) { s ->
-        val layers = parseStringArray(readStr(s, "layerNames", "[]"))
-        val hidden = parseStringArray(readStr(s, "hiddenLayerList", "[]"))
-        val cur = readStr(s, "soloLayer", "")
-        val nextSolo = when {
-          name.isEmpty() || cur == name -> ""
-          name in layers -> name
-          else -> cur
-        }
-        val filter = readStr(s, "layerFilter", "")
-        applyLayerState(s, layers, hidden, nextSolo, filter)
-      }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.showAllLayers") { call ->
-      val store = call.stateStore ?: return@register null
-      postState(store) { s ->
-        val layers = parseStringArray(readStr(s, "layerNames", "[]"))
-        val filter = readStr(s, "layerFilter", "")
-        applyLayerState(s, layers, emptyList(), "", filter)
-      }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.hideAllLayers") { call ->
-      val store = call.stateStore ?: return@register null
-      postState(store) { s ->
-        val layers = parseStringArray(readStr(s, "layerNames", "[]"))
-        val filter = readStr(s, "layerFilter", "")
-        applyLayerState(s, layers, layers.toList(), "", filter)
-      }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.setLayerFilter") { call ->
-      val store = call.stateStore ?: return@register null
-      val query = call.args["query"] ?: ""
-      postState(store) { s ->
-        val layers = parseStringArray(readStr(s, "layerNames", "[]"))
-        val hidden = parseStringArray(readStr(s, "hiddenLayerList", "[]"))
-        val solo = readStr(s, "soloLayer", "")
-        applyLayerState(s, layers, hidden, solo, query)
-      }
-      null
-    }
-
     HostFunctionRegistry.register("studio.setTimeOfDay") { call ->
       val store = call.stateStore ?: return@register null
       val raw = call.args["hour"]?.toDoubleOrNull() ?: return@register null
@@ -1033,23 +946,6 @@ object AppHostFunctions {
           it.setState("timeOfDayExpr", hourStr)
           if (prevMood.isNotEmpty()) it.setState("viewMood", hourStr)
         }
-      }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.setSolarDate") { call ->
-      val store = call.stateStore ?: return@register null
-      val dateStr = call.args["date"]?.trim()?.takeIf { it.isNotEmpty() } ?: return@register null
-      postState(store) { s ->
-        val lat = readDouble(s, "solarLatitude", 37.8)
-        val lon = readDouble(s, "solarLongitude", -122.25)
-        val tz = readDouble(s, "solarTz", localTzOffsetHours())
-        val (sr, ss) = computeSunHours(lat, lon, tz, dateStr)
-        s.setState("solarDate", dateStr)
-        s.setState("sunriseHour", sr.toString())
-        s.setState("sunsetHour", ss.toString())
-        s.setState("sunriseLabel", formatHour(sr))
-        s.setState("sunsetLabel", formatHour(ss))
       }
       null
     }
@@ -1677,15 +1573,6 @@ object AppHostFunctions {
       null
     }
 
-    HostFunctionRegistry.register("studio.toggleCutaway") { call ->
-      val store = call.stateStore ?: return@register null
-      postState(store) { s ->
-        val next = if (readStr(s, "cutawayMode", "auto") == "off") "auto" else "off"
-        s.setState("cutawayMode", next)
-      }
-      null
-    }
-
     HostFunctionRegistry.register("studio.hideSelectedMeshes") { call ->
       val store = call.stateStore ?: return@register null
       val sels = readJsonArray(store, "selections")
@@ -1708,18 +1595,6 @@ object AppHostFunctions {
         s.setState("hiddenMeshesStr", encoded)
       }
       showToast(store, "Hid $added " + if (added == 1) "mesh" else "meshes")
-      null
-    }
-
-    HostFunctionRegistry.register("studio.restoreHiddenMeshes") { call ->
-      val store = call.stateStore ?: return@register null
-      val cur = parseStringArray(readStr(store, "hiddenMeshList", "[]"))
-      if (cur.isEmpty()) return@register null
-      postState(store) { s ->
-        s.setState("hiddenMeshList", "[]")
-        s.setState("hiddenMeshesStr", "")
-      }
-      showToast(store, "Restored hidden meshes")
       null
     }
 
@@ -1886,43 +1761,6 @@ object AppHostFunctions {
             showToast(store, "Bounds dimensions enabled")
           }
         }
-      }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.clearMeasure") { call ->
-      val store = call.stateStore ?: return@register null
-      postState(store) {
-        it.setState("measureReadout", "")
-        it.setState("measureClearRevision", (readInt(it, "measureClearRevision", 0) + 1).toString())
-      }
-      showToast(store, "Measurements cleared")
-      null
-    }
-
-    HostFunctionRegistry.register("studio.onMeasureStart") { call ->
-      val store = call.stateStore ?: return@register null
-      if (readStr(store, "spatialMeasure", "none") == "tape") {
-        postState(store) { it.setState("measureReadout", "Point 1 set — tap second point") }
-        showToast(store, "Point 1 set — tap a second point to measure")
-      }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.onMeasureComplete") { call ->
-      val store = call.stateStore ?: return@register null
-      val formatted = call.args["formatted"]?.trim().orEmpty()
-      val meters = call.args["distanceMeters"]?.toDoubleOrNull()
-      val label =
-        formatted.ifEmpty {
-          if (meters != null && meters.isFinite()) {
-            if (meters < 1.0) String.format(Locale.US, "%.1f cm", meters * 100.0)
-            else String.format(Locale.US, "%.2f m", meters)
-          } else ""
-        }
-      if (label.isNotEmpty()) {
-        postState(store) { it.setState("measureReadout", "Last: $label") }
-        showToast(store, "Measured: $label")
       }
       null
     }
@@ -2815,28 +2653,6 @@ object AppHostFunctions {
       null
     }
 
-    HostFunctionRegistry.register("studio.openCreateAiSettings") { call ->
-      val store = call.stateStore ?: return@register null
-      val mode = call.args["mode"] ?: ""
-      val ctx = if (call.args["context"] == "create-prompt") "create-prompt" else "create-media"
-      postState(store) { s ->
-        s.setState("photoSettingsOpen", "false")
-        s.setState("bridgeSetupOpen", if (mode == "bridge") "true" else "false")
-        s.setState("backendModalTab", if (mode == "bridge") "bridge" else "")
-        s.setState("backendModalContext", ctx)
-        s.setState(
-          "backendModalNotice",
-          if (ctx == "create-prompt") {
-            "Configure a Direct API key for multi-pass text-to-3D generation with visual refinement, or connect a local Bridge + AI runner for full MCP + GLB builds."
-          } else {
-            "Configure a Direct API key for multi-image and PDF drafts (up to 8 files) with 2 visual refinement passes, or connect a local Bridge + AI runner for full MCP reconstruction and GLB audits."
-          },
-        )
-        s.setState("backendModalOpen", "true")
-      }
-      null
-    }
-
     HostFunctionRegistry.register("studio.submitCreateFromPrompt") { call ->
       val store = call.stateStore ?: return@register null
       val prompt = (call.args["prompt"] ?: readStr(store, "createPromptText", "")).trim()
@@ -2884,28 +2700,11 @@ object AppHostFunctions {
       null
     }
 
-    HostFunctionRegistry.register("studio.copyScript") { call ->
-      val store = call.stateStore ?: return@register null
-      val code = call.args["code"] ?: readStr(store, "scriptModalCode", "")
-      copyToClipboard(store, code, "Copied script")
-      null
-    }
-
     HostFunctionRegistry.register("studio.downloadScript") { call ->
       val store = call.stateStore ?: return@register null
       val code = call.args["code"] ?: readStr(store, "scriptModalCode", "")
       val rawName = (call.args["filename"] ?: readStr(store, "scriptModalPath", "scene.js")).substringAfterLast('/').ifBlank { "scene.js" }
       io.execute { shareTextScript(store, code, rawName) }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.revertScript") { call ->
-      val store = call.stateStore ?: return@register null
-      postState(store) { s ->
-        s.setState("scriptModalCode", readStr(s, "scriptModalOriginal", ""))
-        s.setState("scriptModalError", "")
-        s.setState("scriptModalDiskChanged", "false")
-      }
       null
     }
 

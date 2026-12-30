@@ -16,6 +16,7 @@ export function TopHud({
   activeTab, appReady, drawerOpen, hasModel, hiddenLayerCount, layerFilter, layerNames,
   layerRows, layersOpen, photoMode, selectDrawerTab, setDrawerOpen, setFrameOpen, setLayersOpen,
   setSunOpen, showLayers, soloLayer, subtitle, title, visibleLayerCount,
+  onToggleLayer, onSoloLayer, onShowAllLayers, onHideAllLayers, onSetLayerFilter,
 }) {
   const allLayersVisible = hiddenLayerCount === 0;
   const allLayersHidden = layerNames.length > 0 && visibleLayerCount === 0;
@@ -80,7 +81,7 @@ export function TopHud({
               <Button
                 className="studio-btn studio-layers-solo-exit"
                 aria-label="Exit solo layer"
-                onClick={() => Aether.host('studio.soloLayer', {name: ''})}>
+                onClick={() => onSoloLayer('')}>
                 ×
               </Button>
             </HStack>
@@ -121,14 +122,14 @@ export function TopHud({
                   <Button
                     className={allLayersVisible ? 'studio-text-action studio-text-action-dim' : 'studio-text-action studio-text-action-muted'}
                     disabled={allLayersVisible}
-                    onClick={() => Aether.host('studio.showAllLayers')}>
+                    onClick={onShowAllLayers}>
                     Show all
                   </Button>
                   <Text className="studio-caption-slate">·</Text>
                   <Button
                     className={allLayersHidden ? 'studio-text-action studio-text-action-dim' : 'studio-text-action studio-text-action-muted'}
                     disabled={allLayersHidden}
-                    onClick={() => Aether.host('studio.hideAllLayers')}>
+                    onClick={onHideAllLayers}>
                     Hide all
                   </Button>
                 </HStack>
@@ -141,14 +142,14 @@ export function TopHud({
                       aria-label="Filter layers"
                       placeholder="Filter layers..."
                       value={layerFilter}
-                      onChange={(e) => Aether.host('studio.setLayerFilter', {query: e.target.value})}
+                      onChange={(e) => onSetLayerFilter(e.target.value)}
                     />
                   </Box>
                   {layerFilter && (
                     <Button
                       className="studio-text-action studio-text-action-clear"
                       aria-label="Clear layer filter"
-                      onClick={() => Aether.host('studio.setLayerFilter', {query: ''})}>
+                      onClick={() => onSetLayerFilter('')}>
                       ×
                     </Button>
                   )}
@@ -166,7 +167,7 @@ export function TopHud({
                       <Button
                         className="studio-btn studio-layer-toggle-btn"
                         aria-label={(row.hidden ? 'Show ' : 'Hide ') + row.name}
-                        onClick={() => Aether.host('studio.toggleLayer', {name: row.name})}>
+                        onClick={() => onToggleLayer(row.name)}>
                         <Text
                           className={row.hidden ? 'studio-caption-slate' : 'studio-caption-accent'}>
                           {row.hidden ? '○' : '●'}
@@ -179,7 +180,7 @@ export function TopHud({
                       <Button
                         className={row.solo ? 'studio-btn studio-layer-solo studio-layer-solo-active' : 'studio-btn studio-layer-solo studio-layer-solo-idle'}
                         aria-label={(row.solo ? 'Exit solo ' : 'Solo ') + row.name}
-                        onClick={() => Aether.host('studio.soloLayer', {name: row.name})}>
+                        onClick={() => onSoloLayer(row.name)}>
                         Solo
                       </Button>
                     </HStack>

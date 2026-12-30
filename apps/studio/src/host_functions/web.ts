@@ -6379,21 +6379,6 @@ export default {
     },
   },
 
-  'studio.copyBridgeCommand': {
-    run: async ({args}) => {
-      const which = String((args && args.which) || 'bridge');
-      const liveInfo = buildBridgeSetupCommands(read('bridgeSetupRunner', 'antigravity'), read('bridgeUrl', ''));
-      const text = which === 'mcp' ? liveInfo.mcpCmd : liveInfo.cmd;
-      if (!text) return;
-      try {
-        await writeClipboardText(text);
-        showToast(which === 'mcp' ? 'Copied MCP command' : 'Copied bridge command');
-      } catch {
-        showToast('Could not write to clipboard');
-      }
-    },
-  },
-
   'studio.setBackendMode': {
     run: ({args}) => {
       const mode = String((args && args.mode) || 'bridge');
@@ -6983,78 +6968,6 @@ export default {
     },
   },
 
-  'studio.toggleLayer': {
-    run: ({args}) => {
-      const name = String((args && args.name) || '');
-      const layers = Array.isArray(read('layerNames', [])) ? read('layerNames', []) : [];
-      if (!name || !layers.includes(name)) return;
-      const solo = String(read('soloLayer', ''));
-      let nextHidden;
-      if (solo && layers.includes(solo)) {
-        // Exiting solo via row click materializes the effective visible set before toggling `name`.
-        nextHidden =
-          name === solo
-            ? layers.slice()
-            : layers.filter((l) => l !== solo && l !== name);
-      } else {
-        const hidden = new Set(Array.isArray(read('hiddenLayerList', [])) ? read('hiddenLayerList', []) : []);
-        if (hidden.has(name)) hidden.delete(name);
-        else hidden.add(name);
-        nextHidden = Array.from(hidden);
-      }
-      const filter = String(read('layerFilter', ''));
-      batch(() => {
-        applyLayerState(layers, nextHidden, '', filter);
-      });
-    },
-  },
-
-  'studio.soloLayer': {
-    run: ({args}) => {
-      const name = String((args && args.name) || '').trim();
-      const layers = Array.isArray(read('layerNames', [])) ? read('layerNames', []) : [];
-      const hidden = Array.isArray(read('hiddenLayerList', [])) ? read('hiddenLayerList', []) : [];
-      const cur = String(read('soloLayer', ''));
-      const nextSolo = !name || cur === name ? '' : layers.includes(name) ? name : cur;
-      const filter = String(read('layerFilter', ''));
-      batch(() => {
-        applyLayerState(layers, hidden, nextSolo, filter);
-      });
-    },
-  },
-
-  'studio.showAllLayers': {
-    run: () => {
-      const layers = Array.isArray(read('layerNames', [])) ? read('layerNames', []) : [];
-      const filter = String(read('layerFilter', ''));
-      batch(() => {
-        applyLayerState(layers, [], '', filter);
-      });
-    },
-  },
-
-  'studio.hideAllLayers': {
-    run: () => {
-      const layers = Array.isArray(read('layerNames', [])) ? read('layerNames', []) : [];
-      const filter = String(read('layerFilter', ''));
-      batch(() => {
-        applyLayerState(layers, layers.slice(), '', filter);
-      });
-    },
-  },
-
-  'studio.setLayerFilter': {
-    run: ({args}) => {
-      const query = String((args && args.query) || '');
-      const layers = Array.isArray(read('layerNames', [])) ? read('layerNames', []) : [];
-      const hidden = Array.isArray(read('hiddenLayerList', [])) ? read('hiddenLayerList', []) : [];
-      const solo = String(read('soloLayer', ''));
-      batch(() => {
-        applyLayerState(layers, hidden, solo, query);
-      });
-    },
-  },
-
   'studio.setTimeOfDay': {
     run: ({args}) => {
       const raw = Number(args && args.hour);
@@ -7081,23 +6994,6 @@ export default {
     },
   },
 
-  'studio.setSolarDate': {
-    run: ({args}) => {
-      const dateStr = String((args && args.date) || '').trim();
-      if (!dateStr) return;
-      const lat = Number(read('solarLatitude', 37.8));
-      const lon = Number(read('solarLongitude', -122.25));
-      const tz = Number(read('solarTz', localTzOffsetHours()));
-      const sun = computeSunHours(lat, lon, tz, dateStr);
-      batch(() => {
-        write('solarDate', dateStr);
-        write('sunriseHour', sun.sunrise);
-        write('sunsetHour', sun.sunset);
-        write('sunriseLabel', sun.sunriseLabel);
-        write('sunsetLabel', sun.sunsetLabel);
-      });
-    },
-  },
   'studio.onCameraChange': {
     run: ({args}) => {
       const nav = String(read('navigation', 'orbit'));
@@ -7774,19 +7670,6 @@ export default {
     },
   },
 
-  'studio.toggleCutaway': {
-    run: () => {
-      const cur = String(read('cutawayMode', 'auto'));
-      const next = cur === 'off' ? 'auto' : 'off';
-      write('cutawayMode', next);
-      const tl = viewportElement();
-      if (tl) {
-        if (next === 'off') tl.setAttribute('cutaway', 'off');
-        else tl.removeAttribute('cutaway');
-      }
-    },
-  },
-
   'studio.hideSelectedMeshes': {
     run: () => {
       const sels = Array.isArray(read('selections', [])) ? read('selections', []) : [];
@@ -7810,18 +7693,6 @@ export default {
         write('hiddenMeshesStr', encoded);
       });
       showToast('Hid ' + added + (added === 1 ? ' mesh' : ' meshes'));
-    },
-  },
-
-  'studio.restoreHiddenMeshes': {
-    run: () => {
-      const cur = Array.isArray(read('hiddenMeshList', [])) ? read('hiddenMeshList', []) : [];
-      if (cur.length === 0) return;
-      batch(() => {
-        write('hiddenMeshList', []);
-        write('hiddenMeshesStr', '');
-      });
-      showToast('Restored hidden meshes');
     },
   },
 
@@ -7972,43 +7843,6 @@ export default {
         } else if (mode === 'bounds' && readout) {
           showToast('Bounds: ' + readout);
         }
-      }
-    },
-  },
-
-  'studio.clearMeasure': {
-    run: () => {
-      batch(() => {
-        write('measureReadout', '');
-        write('measureClearRevision', (Number(read('measureClearRevision', 0)) || 0) + 1);
-      });
-      showToast('Measurements cleared');
-    },
-  },
-
-  'studio.onMeasureStart': {
-    run: () => {
-      if (String(read('spatialMeasure', 'none')) === 'tape') {
-        write('measureReadout', 'Point 1 set — click second point');
-        showToast('Point 1 set — click a second point to measure (Esc to cancel)');
-      }
-    },
-  },
-
-  'studio.onMeasureComplete': {
-    run: ({args}) => {
-      const formatted = String((args && args.formatted) || '').trim();
-      const meters = Number(args && args.distanceMeters);
-      const label =
-        formatted ||
-        (Number.isFinite(meters)
-          ? meters < 1
-            ? (meters * 100).toFixed(1) + ' cm'
-            : meters.toFixed(2) + ' m'
-          : '');
-      if (label) {
-        write('measureReadout', 'Last: ' + label);
-        showToast('Measured: ' + label + ' (click two points for another, Esc to clear)');
       }
     },
   },
@@ -8855,26 +8689,6 @@ export default {
     },
   },
 
-  'studio.openCreateAiSettings': {
-    run: ({args}) => {
-      const mode = String((args && args.mode) || '');
-      const ctx = String((args && args.context) || '') === 'create-prompt' ? 'create-prompt' : 'create-media';
-      batch(() => {
-        write('photoSettingsOpen', false);
-        write('bridgeSetupOpen', mode === 'bridge');
-        write('backendModalTab', mode === 'bridge' ? 'bridge' : '');
-        write('backendModalContext', ctx);
-        write(
-          'backendModalNotice',
-          ctx === 'create-prompt'
-            ? 'Configure a Direct API key for multi-pass text-to-3D generation with visual refinement, or connect a local Bridge + AI runner for full MCP + GLB builds.'
-            : 'Configure a Direct API key for multi-image drafts (plus native PDFs on Gemini/Anthropic) with 2 visual refinement passes, or connect a local Bridge + AI runner for full MCP reconstruction and GLB audits.',
-        );
-        write('backendModalOpen', true);
-      });
-    },
-  },
-
   'studio.submitCreateFromPrompt': {
     run: async ({args}) => {
       if (submitCreatePromptInFlight || read('createPromptBusy', false)) return;
@@ -9153,34 +8967,12 @@ export default {
     },
   },
 
-  'studio.copyScript': {
-    run: async ({args}) => {
-      const code = String((args && typeof args.code === 'string' ? args.code : '') || read('scriptModalCode', ''));
-      try {
-        await writeClipboardText(code);
-        showToast('Copied script');
-      } catch {
-        showToast('Could not copy script');
-      }
-    },
-  },
-
   'studio.downloadScript': {
     run: ({args}) => {
       const code = String((args && typeof args.code === 'string' ? args.code : '') || read('scriptModalCode', ''));
       const rawName = String((args && args.filename) || read('scriptModalPath', '') || read('entryFile', 'scene.js'));
       const fn = (rawName.split('/').pop() || 'scene.js').trim();
       downloadTextScript(code, fn);
-    },
-  },
-
-  'studio.revertScript': {
-    run: () => {
-      batch(() => {
-        write('scriptModalCode', String(read('scriptModalOriginal', '')));
-        write('scriptModalError', '');
-        write('scriptModalDiskChanged', false);
-      });
     },
   },
 

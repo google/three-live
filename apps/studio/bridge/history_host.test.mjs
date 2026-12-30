@@ -19,6 +19,19 @@ import path from 'node:path';
 import test from 'node:test';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {readStudioFile, readStudioJsx} from './_test_studio_source.mjs';
+import {
+  computeHideAllLayers,
+  computeLayerFilter,
+  computeShowAllLayers,
+  computeSoloLayer,
+  computeToggleLayer,
+} from '../src/lib/layers.mjs';
+import {computeCreateAiSettingsState} from '../src/lib/ui_actions.mjs';
+import {
+  computeClearMeasure,
+  computeMeasureComplete,
+  computeMeasureStart,
+} from '../src/lib/view_options.mjs';
 import {createBridgeServer} from './server.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -763,18 +776,17 @@ test('Web, Android, and iOS host implementations maintain History + Undo + Tier 
   // Ensure iOS uses deterministic JSON key sorting for patch prefix comparisons
   assert.match(iosSrc, /\.sortedKeys/, 'ios.swift stringifyJson must use .sortedKeys for deterministic patch prefix matching');
 
-  // Ensure Point-1 & completion measure toasts exist identically across Web, Android, and iOS
+  // Ensure Point-1 & completion measure toasts are wired through the shared view_options helper
   const indexSrc = readStudioJsx(STUDIO_ROOT);
   assert.match(indexSrc, /onMeasureStart=/, 'index.tsx must wire onMeasureStart on <ThreeLive>');
   assert.match(indexSrc, /onMeasureComplete=/, 'index.tsx must wire onMeasureComplete on <ThreeLive>');
-  for (const [label, src] of [
-    ['web.ts', webSrc],
-    ['android.kt', androidSrc],
-    ['ios.swift', iosSrc],
-  ]) {
-    assert.match(src, /studio\.onMeasureStart/, `${label} must register studio.onMeasureStart`);
-    assert.match(src, /Point 1 set/, `${label} must emit a Point-1 toast on studio.onMeasureStart`);
-    assert.match(src, /studio\.onMeasureComplete/, `${label} must register studio.onMeasureComplete`);
+  for (const isWeb of [true, false]) {
+    const startPatch = computeMeasureStart('tape', isWeb);
+    assert.ok(startPatch, `computeMeasureStart(tape, ${isWeb}) must return a patch`);
+    assert.match(startPatch.toast, /Point 1 set/, `isWeb=${isWeb} must emit a Point-1 toast`);
+    const donePatch = computeMeasureComplete('2.50 m', 2.5, isWeb);
+    assert.equal(donePatch.measureReadout, 'Last: 2.50 m');
+    assert.match(donePatch.toast, /Measured: 2\.50 m/);
   }
 });
 
@@ -1105,20 +1117,31 @@ test('Studio Layers host: toggle, solo, exit-solo via row click, hideAll/showAll
     assert.equal(h.state.get('visibleLayerCount'), 3);
     assert.equal(h.state.get('hiddenLayerCount'), 0);
 
+    const applyLayerPatch = (patch) => {
+      if (!patch) return;
+      for (const [k, v] of Object.entries(patch)) {
+        if (k === 'closePopover') {
+          if (v) h.state.set('layersOpen', false);
+        } else {
+          h.state.set(k, v);
+        }
+      }
+    };
+
     // Hide Roof then unhide Roof -> hiddenLayersStr returns to ''
-    h.hosts['studio.toggleLayer'].run({args: {name: 'Roof'}});
+    applyLayerPatch(computeToggleLayer(h.state.get('layerNames'), h.state.get('hiddenLayerList'), h.state.get('soloLayer'), h.state.get('layerFilter'), 'Roof'));
     assert.equal(h.state.get('hiddenLayersStr'), 'Roof');
     assert.equal(h.state.get('visibleLayerCount'), 2);
     assert.equal(h.state.get('hiddenLayerCount'), 1);
     assert.equal(h.state.get('layerRows').find((r) => r.name === 'Roof').hidden, true);
 
-    h.hosts['studio.toggleLayer'].run({args: {name: 'Roof'}});
+    applyLayerPatch(computeToggleLayer(h.state.get('layerNames'), h.state.get('hiddenLayerList'), h.state.get('soloLayer'), h.state.get('layerFilter'), 'Roof'));
     assert.equal(h.state.get('hiddenLayersStr'), '');
     assert.equal(h.state.get('visibleLayerCount'), 3);
     assert.equal(h.state.get('hiddenLayerCount'), 0);
 
     // Solo Floor 2 -> effective row visibility dims Floor 1 and Roof; un-solo via '' restores all
-    h.hosts['studio.soloLayer'].run({args: {name: 'Floor 2'}});
+    applyLayerPatch(computeSoloLayer(h.state.get('layerNames'), h.state.get('hiddenLayerList'), h.state.get('soloLayer'), h.state.get('layerFilter'), 'Floor 2'));
     assert.equal(h.state.get('soloLayer'), 'Floor 2');
     assert.equal(h.state.get('visibleLayerCount'), 1);
     assert.equal(h.state.get('hiddenLayerCount'), 2);
@@ -1132,34 +1155,34 @@ test('Studio Layers host: toggle, solo, exit-solo via row click, hideAll/showAll
     );
 
     // Clear solo via 1-click pill exit (name: '')
-    h.hosts['studio.soloLayer'].run({args: {name: ''}});
+    applyLayerPatch(computeSoloLayer(h.state.get('layerNames'), h.state.get('hiddenLayerList'), h.state.get('soloLayer'), h.state.get('layerFilter'), ''));
     assert.equal(h.state.get('soloLayer'), '');
     assert.equal(h.state.get('hiddenLayersStr'), '');
     assert.equal(h.state.get('visibleLayerCount'), 3);
 
     // Solo Floor 2, then click dimmed Floor 1 row -> exits solo, keeps Floor 2 + Floor 1 visible, Roof hidden
-    h.hosts['studio.soloLayer'].run({args: {name: 'Floor 2'}});
-    h.hosts['studio.toggleLayer'].run({args: {name: 'Floor 1'}});
+    applyLayerPatch(computeSoloLayer(h.state.get('layerNames'), h.state.get('hiddenLayerList'), h.state.get('soloLayer'), h.state.get('layerFilter'), 'Floor 2'));
+    applyLayerPatch(computeToggleLayer(h.state.get('layerNames'), h.state.get('hiddenLayerList'), h.state.get('soloLayer'), h.state.get('layerFilter'), 'Floor 1'));
     assert.equal(h.state.get('soloLayer'), '');
     assert.equal(h.state.get('hiddenLayersStr'), 'Roof');
     assert.equal(h.state.get('visibleLayerCount'), 2);
     assert.equal(h.state.get('hiddenLayerCount'), 1);
 
     // Hide all & Show all
-    h.hosts['studio.hideAllLayers'].run({});
+    applyLayerPatch(computeHideAllLayers(h.state.get('layerNames'), h.state.get('layerFilter')));
     assert.equal(h.state.get('hiddenLayersStr'), 'Floor 1,Floor 2,Roof');
     assert.equal(h.state.get('visibleLayerCount'), 0);
     assert.equal(h.state.get('hiddenLayerCount'), 3);
     assert.equal(h.state.get('soloLayer'), '');
 
-    h.hosts['studio.showAllLayers'].run({});
+    applyLayerPatch(computeShowAllLayers(h.state.get('layerNames'), h.state.get('layerFilter')));
     assert.equal(h.state.get('hiddenLayersStr'), '');
     assert.equal(h.state.get('visibleLayerCount'), 3);
     assert.equal(h.state.get('hiddenLayerCount'), 0);
 
     // Filter layers (case-insensitive) while preserving global counts
-    h.hosts['studio.toggleLayer'].run({args: {name: 'Roof'}});
-    h.hosts['studio.setLayerFilter'].run({args: {query: 'floor'}});
+    applyLayerPatch(computeToggleLayer(h.state.get('layerNames'), h.state.get('hiddenLayerList'), h.state.get('soloLayer'), h.state.get('layerFilter'), 'Roof'));
+    applyLayerPatch(computeLayerFilter(h.state.get('layerNames'), h.state.get('hiddenLayerList'), h.state.get('soloLayer'), 'floor'));
     assert.deepEqual(
       h.state.get('layerRows').map((r) => r.name),
       ['Floor 1', 'Floor 2'],
@@ -1167,18 +1190,18 @@ test('Studio Layers host: toggle, solo, exit-solo via row click, hideAll/showAll
     assert.equal(h.state.get('visibleLayerCount'), 2);
     assert.equal(h.state.get('hiddenLayerCount'), 1);
 
-    // Cross-platform host parity: Web, Android, iOS register all 5 layer host actions + applyLayerState
+    // Cross-platform host parity: Web, Android, iOS keep applyLayerState (layer actions live in src/lib/layers.mjs)
     for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
       const src = fs.readFileSync(hostPath, 'utf8');
-      for (const fn of [
+      assert.ok(src.includes('applyLayerState'), `${path.basename(hostPath)} must implement applyLayerState`);
+      for (const removed of [
         'studio.toggleLayer',
         'studio.soloLayer',
         'studio.showAllLayers',
         'studio.hideAllLayers',
         'studio.setLayerFilter',
-        'applyLayerState',
       ]) {
-        assert.ok(src.includes(fn), `${path.basename(hostPath)} must implement ${fn}`);
+        assert.ok(!src.includes(removed), `${path.basename(hostPath)} should not register removed ${removed}`);
       }
     }
   } finally {
@@ -1225,12 +1248,16 @@ test('Studio Inspect/Edit UX: sectionFlip, persistent measureReadout, clearMeasu
 
     h.hosts['studio.setViewOption'].run({args: {key: 'spatialMeasure', value: 'tape'}});
     assert.equal(h.state.get('measureReadout'), '');
-    h.hosts['studio.onMeasureStart'].run({});
+    const mStart = computeMeasureStart(h.state.get('spatialMeasure'), true);
+    h.state.set('measureReadout', mStart.measureReadout);
     assert.match(String(h.state.get('measureReadout')), /Point 1 set/);
-    h.hosts['studio.onMeasureComplete'].run({args: {distanceMeters: 2.345, formatted: '2.35 m'}});
+    const mDone = computeMeasureComplete('2.35 m', 2.345, true);
+    h.state.set('measureReadout', mDone.measureReadout);
     assert.equal(h.state.get('measureReadout'), 'Last: 2.35 m');
 
-    h.hosts['studio.clearMeasure'].run({});
+    const mClear = computeClearMeasure(h.state.get('measureClearRevision') || 0);
+    h.state.set('measureReadout', mClear.measureReadout);
+    h.state.set('measureClearRevision', mClear.measureClearRevision);
     assert.equal(h.state.get('measureReadout'), '');
     assert.equal(h.state.get('spatialMeasure'), 'tape', 'clearMeasure must keep spatialMeasure="tape" without toggling');
     assert.equal(h.state.get('measureClearRevision'), 1, 'clearMeasure must bump measureClearRevision');
@@ -1258,17 +1285,15 @@ test('Studio Inspect/Edit UX: sectionFlip, persistent measureReadout, clearMeasu
         'sectionFlipped',
         'sectionCap',
         'measureReadout',
-        'studio.clearMeasure',
-        'measureClearRevision',
       ]) {
         assert.ok(src.includes(token), `${path.basename(hostPath)} must implement ${token}`);
       }
+      assert.ok(!src.includes('studio.clearMeasure'), `${path.basename(hostPath)} should not register removed studio.clearMeasure`);
       assert.ok(!src.includes('postDelayed({ store.setState("spatialMeasure"'), `${path.basename(hostPath)} must not use 16ms bounce`);
-      const clearIdx = src.indexOf('studio.clearMeasure');
-      const clearBlock = clearIdx >= 0 ? src.slice(clearIdx, clearIdx + 500) : '';
-      assert.ok(!clearBlock.includes('16_000_000'), `${path.basename(hostPath)} studio.clearMeasure must not use 16ms sleep bounce`);
-      assert.ok(!clearBlock.includes('setTimeout'), `${path.basename(hostPath)} studio.clearMeasure must not use setTimeout bounce`);
     }
+    const clearSrc = computeClearMeasure.toString();
+    assert.ok(!clearSrc.includes('setTimeout'), 'computeClearMeasure must not use setTimeout bounce');
+    assert.ok(!clearSrc.includes('spatialMeasure'), 'computeClearMeasure must not toggle spatialMeasure');
   } finally {
     h.cleanup();
   }
@@ -2018,13 +2043,10 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
       'studio.openFromUrl',
       'studio.loadStarterScript',
       'studio.compilePastedScript',
-      'studio.openCreateAiSettings',
       'studio.submitCreateFromMedia',
       'studio.openScriptModal',
       'studio.closeScriptModal',
-      'studio.copyScript',
       'studio.downloadScript',
-      'studio.revertScript',
       'studio.reloadScriptFromDisk',
       'studio.recompileScript',
       'studio.onSceneError',
@@ -2724,7 +2746,9 @@ test('Studio Create Prompt tab: text-to-3D from zero state (Direct API, Architec
     await h.hosts['studio.submitCreateFromPrompt'].run({args: {prompt: 'A brass desk lamp'}});
     assert.match(String(h.state.get('createError')), /Direct API key or connect a local Bridge/i);
 
-    h.hosts['studio.openCreateAiSettings'].run({args: {mode: '', context: 'create-prompt'}});
+    for (const [k, v] of Object.entries(computeCreateAiSettingsState('', 'create-prompt', true))) {
+      h.state.set(k, v);
+    }
     assert.equal(h.state.get('backendModalOpen'), true);
     assert.equal(h.state.get('backendModalContext'), 'create-prompt');
 

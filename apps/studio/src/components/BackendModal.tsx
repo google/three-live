@@ -20,7 +20,7 @@ export function BackendModal({
   directEndpoint, directImageModel, directModel, directProvider, photoApiKey, photoBackendLabel,
   photoCanPhotoreal, photoImageModel, photoProvider, photoSettingsOpen, setBridgeSetupOpen,
   setDirectApiKey, setDirectEndpoint, setDirectImageModel, setDirectModel, setPhotoApiKey,
-  setPhotoImageModel, setPhotoSettingsOpen,
+  setPhotoImageModel, setPhotoSettingsOpen, onCopyBridgeCommand,
 }) {
   const activeBackendTab = backendModalTab || backendMode;
   const effectivePhotoProviderUi = photoProvider || (directProvider === 'openai' ? 'openai' : 'gemini');
@@ -191,7 +191,7 @@ export function BackendModal({
                   <HStack className="studio-justify-end studio-w-full">
                     <Button
                       className="studio-btn studio-chip-btn"
-                      onClick={() => Aether.host('studio.copyBridgeCommand', {which: 'bridge'})}>
+                      onClick={() => onCopyBridgeCommand('bridge')}>
                       Copy command
                     </Button>
                   </HStack>
@@ -211,7 +211,7 @@ export function BackendModal({
                     <HStack className="studio-justify-end studio-w-full">
                       <Button
                         className="studio-btn studio-chip-btn"
-                        onClick={() => Aether.host('studio.copyBridgeCommand', {which: 'mcp'})}>
+                        onClick={() => onCopyBridgeCommand('mcp')}>
                         Copy MCP command
                       </Button>
                     </HStack>

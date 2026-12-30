@@ -32,7 +32,7 @@ export function Drawer({
   setHistoryOpen, setPromptText, setSheetDetent, setXrDepth, setXrHands, sheetDetent,
   sourceFiles, spatialMeasure, title, triCount, versions, viewBloom, viewBloomLabel,
   viewExposure, viewExposureAuto, viewExposureLabel, viewToneMapping, xrDepth, xrDevice,
-  xrEnterLabel, xrHands,
+  xrEnterLabel, xrHands, onClearMeasure,
 }) {
   return (
     <VStack className="studio-drawer-shell">
@@ -115,7 +115,7 @@ export function Drawer({
           sectionOffsetLabel={sectionOffsetLabel} spatialMeasure={spatialMeasure} viewBloom={viewBloom}
           viewBloomLabel={viewBloomLabel} viewExposure={viewExposure}
           viewExposureAuto={viewExposureAuto} viewExposureLabel={viewExposureLabel}
-          viewToneMapping={viewToneMapping}
+          viewToneMapping={viewToneMapping} onClearMeasure={onClearMeasure}
         />
       )}
       {activeTab === 'xr' && (

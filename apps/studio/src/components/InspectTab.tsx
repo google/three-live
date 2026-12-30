@@ -15,7 +15,7 @@
 export function InspectTab({
   autoRotate, explode, explodeLabel, measureReadout, sectionAxis, sectionCap, sectionFlipped,
   sectionOffset, sectionOffsetLabel, spatialMeasure, viewBloom, viewBloomLabel, viewExposure,
-  viewExposureAuto, viewExposureLabel, viewToneMapping,
+  viewExposureAuto, viewExposureLabel, viewToneMapping, onClearMeasure,
 }) {
   return (
     <ScrollView
@@ -65,7 +65,7 @@ export function InspectTab({
                 </Text>
                 <Button
                   className="studio-text-action studio-text-action-accent"
-                  onClick={() => Aether.host('studio.clearMeasure')}>
+                  onClick={onClearMeasure}>
                   Clear
                 </Button>
               </HStack>
