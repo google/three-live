@@ -1934,6 +1934,111 @@ async function runXRLiveTests() {
       dispatched.length === 0,
       'Regression #530 (B3): pose return with released trigger emits nothing',
     );
+
+    // Case B4: 25-joint XRHand pinch where targetRaySpace stays tracked but a
+    // pinch-tip joint pose returns null -> cancels with 'tracking-lost' instead
+    // of falling back to gamepadPressed=false and emitting 'release'.
+    const indexTip = {id: 'index-finger-tip'};
+    const thumbTip = {id: 'thumb-tip'};
+    const handMap = new Map<string, unknown>([
+      ['index-finger-tip', indexTip],
+      ['thumb-tip', thumbTip],
+    ]);
+    const handSess: any = {
+      visibilityState: 'visible',
+      inputSources: [{handedness: 'right', targetRaySpace: raySpace, hand: handMap}],
+    };
+    const mkHandFrame = (
+      indexPos: {x: number; y: number; z: number} | null,
+      thumbPos: {x: number; y: number; z: number} | null,
+    ): any => ({
+      getViewerPose: () => ({views: []}),
+      getPose: (sp: unknown) =>
+        sp === raySpace ? {transform: {matrix: handMat}} : null,
+      getJointPose: (joint: unknown) => {
+        if (joint === indexTip) return indexPos ? {transform: {position: indexPos}} : null;
+        if (joint === thumbTip) return thumbPos ? {transform: {position: thumbPos}} : null;
+        return null;
+      },
+    });
+    // Reset box1 position right in front of the hand origin.
+    mat4FromRotationTranslationScale(box1.transform, [0, 0, 0, 1], [0, 0, -1], [1, 1, 1]);
+    dispatched.length = 0;
+    cancelCtrl.inputManager.processXRFrame(
+      cancelViewer,
+      handSess,
+      mkHandFrame({x: 0, y: 0, z: 0}, {x: 0.005, y: 0, z: 0}), // 5mm apart -> pinch
+      {},
+      true,
+    );
+    assert(
+      cancelCtrl.traitSystem.isGrabbing(box1),
+      'Regression #536 (B4): XRHand pinch grab active while tip joints tracked',
+    );
+    dispatched.length = 0;
+    for (let i = 0; i < 3; i++) {
+      cancelCtrl.inputManager.processXRFrame(
+        cancelViewer,
+        handSess,
+        mkHandFrame(null, {x: 0.005, y: 0, z: 0}), // targetRaySpace valid, index tip lost
+        {},
+        true,
+      );
+    }
+    assert(
+      !cancelCtrl.traitSystem.isGrabbing(box1) &&
+        dispatched.length === 1 &&
+        dispatched[0].type === 'xr-select-cancel' &&
+        dispatched[0].detail.reason === 'tracking-lost' &&
+        dispatched[0].detail.canceled === true,
+      'Regression #536 (B4): null XRHand tip joint pose emits one xr-select-cancel (tracking-lost)',
+    );
+    dispatched.length = 0;
+    cancelCtrl.inputManager.processXRFrame(
+      cancelViewer,
+      handSess,
+      mkHandFrame({x: 0, y: 0, z: 0}, {x: 0.06, y: 0, z: 0}), // joints return apart (released)
+      {},
+      true,
+    );
+    assert(
+      dispatched.length === 0,
+      'Regression #536 (B4): XRHand joint return while unpinched emits nothing',
+    );
+
+    // Case B5: hybrid source exposing both hand (null joint poses) and gamepad
+    // trigger keeps holding on gamepad and emits 'release' when let go.
+    mat4FromRotationTranslationScale(box1.transform, [0, 0, 0, 1], [0, 0, -1], [1, 1, 1]);
+    const hybridSess: any = {
+      visibilityState: 'visible',
+      inputSources: [
+        {
+          handedness: 'right',
+          targetRaySpace: raySpace,
+          hand: handMap,
+          gamepad: {buttons: [{pressed: true}]},
+        },
+      ],
+    };
+    const nullJointFrame = mkHandFrame(null, null);
+    dispatched.length = 0;
+    cancelCtrl.inputManager.processXRFrame(cancelViewer, hybridSess, nullJointFrame, {}, true);
+    cancelCtrl.inputManager.processXRFrame(cancelViewer, hybridSess, nullJointFrame, {}, true);
+    assert(
+      cancelCtrl.traitSystem.isGrabbing(box1) &&
+        !dispatched.some((e) => e.type === 'xr-select-cancel'),
+      'Regression #536 (B5): gamepad grab on hybrid source is not canceled by null joint poses',
+    );
+    dispatched.length = 0;
+    hybridSess.inputSources[0].gamepad.buttons[0].pressed = false;
+    cancelCtrl.inputManager.processXRFrame(cancelViewer, hybridSess, nullJointFrame, {}, true);
+    assert(
+      !cancelCtrl.traitSystem.isGrabbing(box1) &&
+        dispatched.length === 1 &&
+        dispatched[0].type === 'xr-select-end' &&
+        dispatched[0].detail.reason === 'release',
+      'Regression #536 (B5): releasing gamepad trigger on hybrid source emits xr-select-end (release)',
+    );
   }
 
   console.log(`\n🏆 xr-live Test Results: ${passed} Passed, ${failed} Failed.`);

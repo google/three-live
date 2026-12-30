@@ -350,6 +350,11 @@ export class XRInputManager {
     right: false,
     screen: false,
   };
+  private isHandPinchSelect: Record<'left' | 'right' | 'screen', boolean> = {
+    left: false,
+    right: false,
+    screen: false,
+  };
   private handPoses: Partial<Record<'left' | 'right' | 'screen', XRPose6DoF>> =
     {};
   private onSpatialSlotHit?: (hit: XRInputHit, type: string) => void;
@@ -375,6 +380,7 @@ export class XRInputManager {
   ): boolean {
     if (!this.isPinching[handedness]) return false;
     this.isPinching[handedness] = false;
+    this.isHandPinchSelect[handedness] = false;
     const lastPose = this.handPoses[handedness];
     delete this.handPoses[handedness];
     this.traitSystem.endGrab(handedness, this.handPoses);
@@ -475,6 +481,7 @@ export class XRInputManager {
 
       // Check 25-joint XRHand pinch state (distance between index-finger-tip and thumb-tip)
       let handPinchState: boolean | null = null;
+      let handJointsUntracked = false;
       if (
         allowHands &&
         source.hand &&
@@ -507,7 +514,11 @@ export class XRInputManager {
               : ([0, 0, 0, 1] as [number, number, number, number]);
             poseMat = mat4Create();
             mat4FromRotationTranslationScale(poseMat, quat, midPos, [1, 1, 1]);
+          } else {
+            handJointsUntracked = true;
           }
+        } else {
+          handJointsUntracked = true;
         }
       }
 
@@ -521,6 +532,18 @@ export class XRInputManager {
         } else {
           delete this.handPoses[handedness];
         }
+        continue;
+      }
+
+      if (
+        handJointsUntracked &&
+        this.isPinching[handedness] &&
+        this.isHandPinchSelect[handedness]
+      ) {
+        // `targetRaySpace` still returned a pose, but index/thumb tip joint poses
+        // dropped out mid-pinch: cancel with `'tracking-lost'` instead of falling
+        // back to `gamepadPressed` (`false`) and emitting a spurious `'release'`.
+        this.cancelHandSelect(viewer, handedness, 'tracking-lost');
         continue;
       }
 
@@ -569,6 +592,7 @@ export class XRInputManager {
 
       if (isNowSelecting && !wasSelecting) {
         this.isPinching[handedness] = true;
+        this.isHandPinchSelect[handedness] = handPinchState === true;
         if (hit) {
           this.notifyMeshSelectPlugins(viewer, hit);
           this.traitSystem.startGrab(hit.mesh, handedness, currentPose, viewer);
@@ -581,6 +605,7 @@ export class XRInputManager {
         this.dispatchXREvent('xr-select-move', eventDetail);
       } else if (!isNowSelecting && wasSelecting) {
         this.isPinching[handedness] = false;
+        this.isHandPinchSelect[handedness] = false;
         this.traitSystem.endGrab(handedness, this.handPoses);
         this.dispatchXREvent('xr-select-end', {
           ...eventDetail,
@@ -656,6 +681,7 @@ export class XRInputManager {
 
     if (type === 'start') {
       this.isPinching[hand] = true;
+      this.isHandPinchSelect[hand] = false;
       if (hit) {
         this.notifyMeshSelectPlugins(viewer, hit);
         this.traitSystem.startGrab(hit.mesh, hand, pose, viewer);
@@ -668,6 +694,7 @@ export class XRInputManager {
       this.dispatchXREvent('xr-select-move', detail);
     } else {
       this.isPinching[hand] = false;
+      this.isHandPinchSelect[hand] = false;
       this.traitSystem.endGrab(hand, this.handPoses);
       this.dispatchXREvent('xr-select-end', {
         ...detail,
