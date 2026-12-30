@@ -136,9 +136,12 @@ test('Studio Phase A Frame controls maintain Web, Android, and iOS parity', () =
     'studio.setEyeHeight',
     'studio.centerOnSelection',
     'studio.squareUpSelection',
-    'studio.selectBookmark',
-    'studio.saveBookmarkView',
   ];
+  const sharedLibSrc = readSharedLibSource(studioDir);
+  assert.ok(sharedLibSrc.includes('export function selectBookmark'), 'shared src/lib/ missing selectBookmark');
+  assert.ok(sharedLibSrc.includes('export async function saveBookmarkView'), 'shared src/lib/ missing saveBookmarkView');
+  assert.ok(sharedLibSrc.includes('/project/bookmarks'), 'shared src/lib/ missing /project/bookmarks');
+  assert.ok(sharedLibSrc.includes('threeLive.readCamera'), 'shared src/lib/ missing threeLive.readCamera');
   for (const [platform, rel] of [
     ['web', 'src/host_functions/web.ts'],
     ['android', 'src/host_functions/android.kt'],
@@ -151,7 +154,7 @@ test('Studio Phase A Frame controls maintain Web, Android, and iOS parity', () =
     assert.ok(src.includes('maxFieldOfView'), `${rel} missing maxFieldOfView`);
     assert.ok(src.includes('cameraAction'), `${rel} missing cameraAction`);
     assert.ok(src.includes('viewerBookmarkName'), `${rel} missing viewerBookmarkName`);
-    assert.ok(src.includes('/project/bookmarks'), `${rel} missing /project/bookmarks`);
+    assert.ok(src.includes('bookmark_camera'), `${rel} missing bookmark_camera host event handler`);
   }
 });
 
@@ -224,18 +227,23 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
   assert.doesNotMatch(indexSrc, /bookmarkName=\{activeBookmark\}/);
   assert.doesNotMatch(indexSrc, /setActiveBookmark\(bookmarkNames\[0\]\)/);
 
-  // Verify Android and iOS only set viewerBookmarkName = name in the !match branch.
+  // Verify shared bookmarks controller only sets viewerBookmarkName = name in the !match branch,
+  // and all 3 hosts handle `bookmark_camera` without keeping separate selectBookmark registrations.
+  const bmSrc = fs.readFileSync(path.join(studioDir, 'src/lib/bookmarks.mjs'), 'utf8');
+  const bmIdx = bmSrc.indexOf('export function selectBookmark');
+  assert.ok(bmIdx >= 0, 'src/lib/bookmarks.mjs missing selectBookmark');
+  const bmSlice = bmSrc.slice(bmIdx, bmIdx + 1800);
+  assert.match(bmSlice, /write\('viewerBookmarkName', name\)/);
+  assert.match(bmSlice, /write\('viewerBookmarkName', ''\)/);
+  assert.match(bmSlice, /hasEyePos/);
   for (const [platform, rel] of [
+    ['web', 'src/host_functions/web.ts'],
     ['android', 'src/host_functions/android.kt'],
     ['ios', 'src/host_functions/ios.swift'],
   ]) {
     const src = readHostSource(platform, studioDir);
-    const idx = src.indexOf('studio.selectBookmark');
-    assert.ok(idx >= 0, `${rel} missing studio.selectBookmark`);
-    const slice = src.slice(idx, idx + 1500);
-    assert.match(slice, /viewerBookmarkName.*name/);
-    assert.match(slice, /viewerBookmarkName.*""/);
-    assert.match(slice, /hasEyePos/);
+    assert.ok(!src.includes('studio.selectBookmark'), `${rel} should not register removed studio.selectBookmark`);
+    assert.ok(src.includes('bookmark_camera'), `${rel} missing bookmark_camera handler`);
   }
 
   // Runtime test on web.ts: select embedded Kitchen -> update in place -> select Living -> re-select Kitchen.
@@ -1082,22 +1090,21 @@ test('Phase C lens shift, cutaway, hiddenMeshes & bookmark fovDeg/lensShift pari
   assert.ok(swiftWalk.includes('onLensShiftChanged'));
   assert.ok(swiftWalk.includes('let clamped = max(12.0, min(110.0, fov))'));
 
-  // Studio selectBookmark must reset cameraLensShift to 0 when a bookmark omits lensShift,
-  // and levelCamera must clear viewerBookmarkName and compute auto tilt-to-shift across all 3 platforms.
+  // Shared selectBookmark resets cameraLensShift to 0 when a bookmark omits lensShift,
+  // and levelCamera clears viewerBookmarkName and computes auto tilt-to-shift across all 3 platforms.
+  const bmLib = fs.readFileSync(path.join(studioDir, 'src/lib/bookmarks.mjs'), 'utf8');
+  assert.match(bmLib, /if \(!match\)[\s\S]{0,280}write\('cameraLensShift', 0\)/);
   const webHost = readHostSource('web', studioDir);
-  assert.match(webHost, /if \(!match\)[\s\S]{0,280}write\('cameraLensShift', 0\)/);
   assert.match(webHost, /'studio\.levelCamera'[\s\S]{0,1600}frameTiltToLensShift/);
   assert.match(webHost, /'studio\.centerOnSelection'[\s\S]{0,800}write\('cameraLensShift', 0\)/);
   assert.match(webHost, /'studio\.squareUpSelection'[\s\S]{0,1200}write\('cameraLensShift', 0\)/);
   assert.match(webHost, /function applyCameraRelayPayload[\s\S]{0,900}write\('cameraLensShift', 0\)/);
   const ktHost = readHostSource('android', studioDir);
-  assert.match(ktHost, /if \(match == null\)[\s\S]{0,280}s\.setState\("cameraLensShift", "0"\)/);
   assert.match(ktHost, /"studio\.levelCamera"[\s\S]{0,1800}frameTiltToLensShift/);
   assert.match(ktHost, /"studio\.centerOnSelection"[\s\S]{0,1200}s\.setState\("cameraLensShift", "0"\)/);
   assert.match(ktHost, /"studio\.squareUpSelection"[\s\S]{0,1600}s\.setState\("cameraLensShift", "0"\)/);
   assert.match(ktHost, /fun (?:AppHostFunctions\.)?applyCameraRelay[\s\S]{0,600}s\.setState\("cameraLensShift", "0"\)/);
   const swHost = readHostSource('ios', studioDir);
-  assert.match(swHost, /guard let mj = matchJson[\s\S]{0,280}setState\(key: "cameraLensShift", value: "0"\)/);
   assert.match(swHost, /"studio\.levelCamera"[\s\S]{0,1800}frameTiltToLensShift/);
   assert.match(swHost, /"studio\.centerOnSelection"[\s\S]{0,1400}setState\(key: "cameraLensShift", value: "0"\)/);
   assert.match(swHost, /"studio\.squareUpSelection"[\s\S]{0,1800}setState\(key: "cameraLensShift", value: "0"\)/);

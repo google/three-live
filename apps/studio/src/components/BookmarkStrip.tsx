@@ -13,7 +13,7 @@
 // limitations under the License.
 
 export function BookmarkStrip({
-  activeBookmark, bookmarkNames, drawerOpen, isWide, photoMode,
+  activeBookmark, bookmarkNames, drawerOpen, isWide, photoMode, onSelectBookmark,
 }) {
   return (
     <HStack
@@ -25,7 +25,7 @@ export function BookmarkStrip({
         <Button
           key={bm}
           className={activeBookmark === bm ? 'studio-btn studio-pill-btn-active' : 'studio-btn studio-pill-btn'}
-          onClick={() => Aether.host('studio.selectBookmark', {name: bm})}>
+          onClick={() => onSelectBookmark(bm)}>
           {bm}
         </Button>
       ))}

@@ -118,6 +118,10 @@ export async function applyProject(project, base, preserveView, navOpts) {
   const hasExplicitLayers = Array.isArray(project.layerNames) && project.layerNames.length > 0;
   const nextExplicitLayers = hasExplicitLayers ? true : (preserveView ? sctx.explicitLayersFromBridge : false);
 
+  const nextPendingPatchKeys = Array.isArray(project.pendingPatches)
+    ? project.pendingPatches.map((p) => JSON.stringify(p))
+    : [];
+  sctx.activeBridgePendingPatches = nextPendingPatchKeys;
   const prep = await callHost('studio.host.prepareLoad', {
     mode: 'bridge',
     preserveView: Boolean(preserveView),
@@ -137,9 +141,7 @@ export async function applyProject(project, base, preserveView, navOpts) {
     isSwitchingModel,
     localOverrideSession: isSwitchingModel ? false : undefined,
     queuedReplayPatches: isSwitchingModel && Array.isArray(project.pendingPatches) ? project.pendingPatches : undefined,
-    activeBridgePendingPatches: Array.isArray(project.pendingPatches)
-      ? project.pendingPatches.map((p) => JSON.stringify(p))
-      : [],
+    activeBridgePendingPatches: nextPendingPatchKeys,
     sceneDefaultTarget: !preserveView ? asStr(projCam && projCam.target, '') : undefined,
     capturePinnedCamera: Boolean(preserveView && prevModelUrl && resolvedGlb && prevModelUrl !== resolvedGlb),
   }).catch(() => null);
@@ -618,6 +620,7 @@ export async function closeProjectToHome(opts) {
   sctx.activeModelConfigUrl = '';
   sctx.userTouchedMood = false;
   sctx.localPatchUndoDepth = 0;
+  sctx.activeBridgePendingPatches = [];
   sctx.sceneBookmarkNames = [];
   sctx.savedBookmarks = [];
   sctx.scriptCompileStartedAt = 0;

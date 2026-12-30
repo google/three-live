@@ -22,7 +22,6 @@ import {
   downloadTextScript,
   slugifyFilename,
   triggerBlobDownload,
-  writeClipboardText,
 } from './utils.ts';
 import {
   computeSectionPlaneValue,
@@ -272,33 +271,6 @@ export const sceneHandlers = {
         }
       } catch (err) {
         showToast('Export failed: ' + (err && err.message ? err.message : String(err)));
-      }
-    },
-  },
-  'studio.shareLink': {
-    run: async () => {
-      let link = null;
-      try {
-        link = await buildShareUrl(shareBaseUrl());
-      } catch (err) {
-        showToast('Share link failed: ' + (err && err.message ? err.message : String(err)));
-        return;
-      }
-      if (!link) {
-        showToast('Share link works for single-file .js scenes, demos, and https:// model URLs (export .glb to share local files)');
-        return;
-      }
-      try {
-        await writeClipboardText(link.url);
-        showToast(
-          link.isDemo
-            ? 'Copied demo link'
-            : ctx.localPatchUndoDepth > 0
-              ? 'Copied share link (fast patches are not included)'
-              : 'Copied share link',
-        );
-      } catch {
-        showToast('Could not write link to clipboard');
       }
     },
   },

@@ -15,7 +15,7 @@
 import {resolveDefaultFovBounds} from '../../lib/viewer_state.mjs';
 import {resetLocalVersions} from './history.ts';
 import {applyProject, openLocalScript} from './project.ts';
-import {isShareableRemoteModelUrl} from './qr.ts';
+import {isShareableRemoteModelUrl} from '../../lib/url_utils.mjs';
 import {
   apiUrl,
   batch,

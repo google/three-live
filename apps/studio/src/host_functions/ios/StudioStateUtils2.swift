@@ -281,37 +281,53 @@ extension StudioHostRuntime {
     return re.firstMatch(in: s, options: [], range: range) != nil
   }
 
-  func decodeBase64Url(_ raw: String) -> Data? {
-    var s = raw.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-    while s.count % 4 != 0 { s.append("=") }
-    return Data(base64Encoded: s)
+  func popEventBatchLocked() -> (String, Int) {
+    let maxEventBatchBytes = 180_000
+    let maxSingleEventBytes = 240_000
+    var parts: [String] = []
+    var totalBytes = 24
+    while !pendingHostEvents.isEmpty {
+      let next = pendingHostEvents[0]
+      let size = next.utf8.count + 2
+      if size > maxSingleEventBytes {
+        pendingHostEvents.removeFirst()
+        continue
+      }
+      if !parts.isEmpty && totalBytes + size > maxEventBatchBytes { break }
+      pendingHostEvents.removeFirst()
+      parts.append(next)
+      totalBytes += size
+    }
+    let more = !pendingHostEvents.isEmpty ? "true" : "false"
+    return ("{\"events\":[\(parts.joined(separator: ","))],\"more\":\(more)}", parts.count)
   }
 
-  func inflateRaw(_ data: Data, maxBytes: Int) -> Data? {
-    #if canImport(Compression)
-      let ceiling = maxBytes + 1
-      var cap = min(ceiling, max(256, data.count * 4))
-      while true {
-        var dst = Data(count: cap)
-        let written: Int = data.withUnsafeBytes { srcRaw in
-          dst.withUnsafeMutableBytes { dstRaw in
-            guard let srcPtr = srcRaw.bindMemory(to: UInt8.self).baseAddress,
-                  let dstPtr = dstRaw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
-            return compression_decode_buffer(dstPtr, cap, srcPtr, data.count, nil, COMPRESSION_ZLIB)
-          }
-        }
-        if written == 0 { return nil }
-        if written < cap {
-          if written > maxBytes { return nil }
-          dst.count = written
-          return dst
-        }
-        if cap >= ceiling { return nil }
-        cap = min(ceiling, cap * 2)
+  func emitHostEvent(_ ev: [String: Any]) {
+    let maxPendingHostEvents = 256
+    let encoded = stringifyJson(ev)
+    let isSyncCtx = (ev["type"] as? String) == "syncBridgeContext"
+    let wakeup = lock.withLock { () -> (CheckedContinuation<String, Never>, String)? in
+      if isSyncCtx, let last = pendingHostEvents.last,
+        let lastObj = parseJsonObject(last), (lastObj["type"] as? String) == "syncBridgeContext"
+      {
+        return nil
       }
-    #else
+      while pendingHostEvents.count >= maxPendingHostEvents {
+        pendingHostEvents.removeFirst()
+      }
+      pendingHostEvents.append(encoded)
+      if let waiter = hostEventWaiter {
+        let (batchJson, count) = popEventBatchLocked()
+        if count > 0 {
+          hostEventWaiter = nil
+          return (waiter.cont, batchJson)
+        }
+      }
       return nil
-    #endif
+    }
+    if let (cont, batchJson) = wakeup {
+      cont.resume(returning: batchJson)
+    }
   }
 
   func parseCallArgsRaw(_ rawArgsJson: String, _ fallbackArgs: [String: String]) -> [String: Any] {

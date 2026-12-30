@@ -301,154 +301,84 @@ extension StudioHostRuntime {
     }
   }
 
-  func restoreVersion(_ box: StoreBox, versionId: String) async {
-    if !isBridgeProjectActive(box.store) {
-      let snap = lock.withLock { () -> (LocalVersion?, String?, [String], Int) in
-        let rec = localVersions.first(where: { $0.id == versionId })
-        return (rec, activeLocalBaseCode, activeLocalPatchJsons, localPatchUndoDepth)
-      }
-      guard let rec = snap.0 else { return }
-      let prevBase = snap.1
-      let prevKeys = snap.2
-      let depth = snap.3
-      let targetKeys = rec.patchJsons
-      let sameBase = (rec.baseCode == prevBase)
-      func isPrefix(_ shorter: [String], _ longer: [String]) -> Bool {
-        shorter.count <= longer.count && zip(shorter, longer).allSatisfy(==)
-      }
-      func reloadBaseAndReplay(_ targetCode: String) async {
-        lock.withLock {
-          localPatchUndoDepth = 0
-          queuedReplayPatchJsons = targetKeys
-        }
-        let currentCode = readStr(box.store, "inlineCode", "")
-        if currentCode == targetCode {
-          // Force ThreeLiveView's loadedKey ("code:\(code.hashValue)") to change and recompile.
-          await postStateAsync(box) { s in s.setState(key: "inlineCode", value: "") }
-          try? await Task.sleep(nanoseconds: 16_000_000)
-          await postStateAsync(box) { s in s.setState(key: "inlineCode", value: targetCode) }
-        } else {
-          await postStateAsync(box) { s in s.setState(key: "inlineCode", value: targetCode) }
-        }
-      }
-      func replayPatchJson(_ patchJson: String) async -> Bool {
-        guard var obj = parseJsonObject(patchJson) else { return false }
-        obj["autoAccept"] = true
-        guard let r = try? await dispatchSceneEdit(box, payloadJson: stringifyJson(obj)),
-          parseArgBool(r["applied"])
-        else { return false }
-        return true
-      }
+  func buildRestoreReplyJson() -> String {
+    let state = lock.withLock {
+      (
+        activeExplicitSidecar, explicitLayersFromBridge, localOverrideSession,
+        loadedDemoId, activeModelConfigUrl, localPatchUndoDepth,
+        sceneBookmarkNames, savedBookmarks, lastViewerConfigJson
+      )
+    }
+    let exp = state.0
+    let viewerObj = state.8.flatMap { parseJsonObject($0) } ?? (exp?["viewer"] as? [String: Any])
+    return stringifyJson([
+      "restored": true,
+      "lastViewerConfig": viewerObj ?? NSNull(),
+      "activeExplicitConfig": exp ?? NSNull(),
+      "activeExplicitTitle": !(jsonString(exp?["title"]).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty),
+      "activeExplicitSubtitle": !(jsonString(exp?["subtitle"]).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty),
+      "explicitLayersFromBridge": state.1,
+      "localOverrideSession": state.2,
+      "loadedDemoId": state.3,
+      "activeModelConfigUrl": state.4,
+      "localPatchUndoDepth": state.5,
+      "sceneBookmarkNames": state.6,
+      "savedBookmarks": state.7,
+    ])
+  }
 
-      if sameBase {
-        if isPrefix(targetKeys, prevKeys) && depth >= prevKeys.count - targetKeys.count {
-          for _ in 0..<(prevKeys.count - targetKeys.count) {
-            _ = try? await dispatchSceneEdit(box, payloadJson: "{\"op\":\"undo\"}")
-          }
-        } else if isPrefix(prevKeys, targetKeys) && depth == prevKeys.count {
-          for idx in prevKeys.count..<targetKeys.count {
-            if !(await replayPatchJson(targetKeys[idx])) { break }
-          }
-        } else if depth >= prevKeys.count {
-          while lock.withLock({ localPatchUndoDepth }) > 0 {
-            guard let r = try? await dispatchSceneEdit(box, payloadJson: "{\"op\":\"undo\"}"),
-              parseArgBool(r["applied"])
-            else { break }
-          }
-          for patchJson in targetKeys {
-            if !(await replayPatchJson(patchJson)) { break }
-          }
-        } else if let targetCode = rec.baseCode {
-          await reloadBaseAndReplay(targetCode)
-        }
-      } else if let targetCode = rec.baseCode {
-        await reloadBaseAndReplay(targetCode)
-      }
+  func buildLocalRestorePlanJson(_ versionId: String) -> String {
+    let snap = lock.withLock { () -> (LocalVersion?, String?, [String], Int, [String]) in
+      let rec = versionId.isEmpty ? nil : localVersions.first(where: { $0.id == versionId })
+      return (rec, activeLocalBaseCode, activeLocalPatchJsons, localPatchUndoDepth, activeBridgePendingPatches)
+    }
+    guard let rec = snap.0 else {
+      return stringifyJson([
+        "found": false,
+        "undoDepth": snap.3,
+        "activeBridgePendingPatches": snap.4,
+      ])
+    }
+    let targetObjs = rec.patchJsons.compactMap { parseJsonObject($0) }
+    return stringifyJson([
+      "found": true,
+      "undoDepth": snap.3,
+      "sameBase": rec.baseCode == snap.1,
+      "targetPatches": targetObjs,
+      "targetPatchKeys": rec.patchJsons,
+      "prevPatchKeys": snap.2,
+      "hasBaseCode": rec.baseCode != nil,
+    ])
+  }
+
+  func applyLocalRestore(_ box: StoreBox, versionId: String, reloadBase: Bool) async -> String {
+    let rec = lock.withLock { localVersions.first(where: { $0.id == versionId }) }
+    guard let rec else {
+      let depth = lock.withLock { localPatchUndoDepth }
+      return stringifyJson(["ok": false, "undoDepth": depth])
+    }
+    let targetKeys = rec.patchJsons
+    if reloadBase, let targetCode = rec.baseCode {
       lock.withLock {
-        activeLocalBaseCode = rec.baseCode
-        activeLocalPatchJsons = targetKeys
+        localPatchUndoDepth = 0
+        queuedReplayPatchJsons = targetKeys
       }
-      syncLocalVersionsUi(box, activeId: rec.id)
-      showToast(box, "Restored \(rec.id)")
-      return
+      let currentCode = readStr(box.store, "inlineCode", "")
+      if currentCode == targetCode {
+        await postStateAsync(box) { s in s.setState(key: "inlineCode", value: "") }
+        try? await Task.sleep(nanoseconds: 16_000_000)
+        await postStateAsync(box) { s in s.setState(key: "inlineCode", value: targetCode) }
+      } else {
+        await postStateAsync(box) { s in s.setState(key: "inlineCode", value: targetCode) }
+      }
     }
-
-    let base = normalizeBaseUrl(readStr(box.store, "bridgeUrl", ""))
-    let prevUrl = readStr(box.store, "modelUrl", "")
-    lock.withLock { isRestoringVersion = true }
-    defer { lock.withLock { isRestoringVersion = false } }
-    do {
-      let enc = encodePathSegment(versionId)
-      let (code, text) = try await httpRequest(
-        method: "POST", urlStr: apiUrl(base, "/versions/\(enc)/restore"))
-      let data = parseJsonObject(text)
-      guard (200..<300).contains(code), let data else {
-        throw StudioError(jsonString(data?["error"], "HTTP \(code)"))
-      }
-      if let proj = data["project"] as? [String: Any] {
-        let rawNext = jsonString(proj["glbUrl"])
-        let nextUrl = rawNext.isEmpty ? "" : apiUrl(base, rawNext)
-        var replayErr: String?
-        if nextUrl == prevUrl {
-          let targetList = ((proj["pendingPatches"] as? [Any]) ?? []).compactMap { $0 as? [String: Any] }
-          let targetKeys = targetList.map { stringifyJson($0) }
-          let (prevKeys, depth) = lock.withLock { (activeBridgePendingPatchJsons, localPatchUndoDepth) }
-          func isPrefix(_ shorter: [String], _ longer: [String]) -> Bool {
-            shorter.count <= longer.count && zip(shorter, longer).allSatisfy(==)
-          }
-          if isPrefix(targetKeys, prevKeys) && depth >= prevKeys.count - targetKeys.count {
-            for _ in 0..<(prevKeys.count - targetKeys.count) {
-              _ = try? await dispatchSceneEdit(box, payloadJson: "{\"op\":\"undo\"}")
-            }
-          } else if isPrefix(prevKeys, targetKeys) && depth == prevKeys.count {
-            for idx in prevKeys.count..<targetList.count {
-              var p = targetList[idx]
-              p["autoAccept"] = true
-              do {
-                let r = try await dispatchSceneEdit(box, payloadJson: stringifyJson(p))
-                if !parseArgBool(r["applied"]) {
-                  let err = r["error"] ?? ""
-                  replayErr = err.isEmpty ? "Failed to apply saved patch" : err
-                  break
-                }
-              } catch {
-                replayErr = error.localizedDescription
-                break
-              }
-            }
-          } else {
-            while lock.withLock({ localPatchUndoDepth }) > 0 {
-              guard let r = try? await dispatchSceneEdit(box, payloadJson: "{\"op\":\"undo\"}"),
-                parseArgBool(r["applied"])
-              else { break }
-            }
-            for rawPatch in targetList {
-              var p = rawPatch
-              p["autoAccept"] = true
-              do {
-                let r = try await dispatchSceneEdit(box, payloadJson: stringifyJson(p))
-                if !parseArgBool(r["applied"]) {
-                  let err = r["error"] ?? ""
-                  replayErr = err.isEmpty ? "Failed to apply saved patch" : err
-                  break
-                }
-              } catch {
-                replayErr = error.localizedDescription
-                break
-              }
-            }
-          }
-        }
-        applyProject(box, projectJson: stringifyJson(proj), base: base, preserveView: true)
-        if let err = replayErr, !err.isEmpty {
-          reportPatchFailure(box, prefix: "Patch replay failed", message: err)
-          return
-        }
-      }
-      showToast(box, "Restored \(versionId)")
-    } catch {
-      showToast(box, "Restore failed: \(error.localizedDescription)")
+    let depth = lock.withLock { () -> Int in
+      activeLocalBaseCode = rec.baseCode
+      activeLocalPatchJsons = targetKeys
+      return localPatchUndoDepth
     }
+    syncLocalVersionsUi(box, activeId: rec.id)
+    return stringifyJson(["ok": true, "undoDepth": depth])
   }
 
   static let snapshotStateKeys: [String] = [

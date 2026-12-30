@@ -324,22 +324,6 @@ extension StudioHostRuntime {
     return scheme == "https" && !isLoopbackUrl(trimmed)
   }
 
-  func encodeQueryValue(_ value: String) -> String {
-    let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_.!~*'()"))
-    return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
-  }
-
-  func buildShareableModelUrl(modelUrl: String, configUrl: String) -> String? {
-    let trimmed = modelUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard isShareableRemoteModelUrl(trimmed) else { return nil }
-    var url = "\(publicStudioUrl)?model=\(encodeQueryValue(trimmed))"
-    let cfg = configUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-    if isShareableRemoteModelUrl(cfg) {
-      url += "&config=\(encodeQueryValue(cfg))"
-    }
-    return url
-  }
-
   func isDirectReady(_ store: StateStore) -> Bool {
     let provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
     let def = providerDefault(for: provider)
@@ -475,33 +459,6 @@ extension StudioHostRuntime {
       jsonString(item["path"]).replacingOccurrences(of: "\\", with: "/") != "src/patches.js"
     }.count
     return nonPatchCount <= 1
-  }
-
-  func deflateRawBase64Url(_ data: Data) -> String? {
-    #if canImport(Compression)
-      var cap = max(64, data.count + 64)
-      for _ in 0..<4 {
-        var dst = Data(count: cap)
-        let written: Int = data.withUnsafeBytes { srcRaw in
-          dst.withUnsafeMutableBytes { dstRaw in
-            guard let srcPtr = srcRaw.bindMemory(to: UInt8.self).baseAddress,
-                  let dstPtr = dstRaw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
-            return compression_encode_buffer(dstPtr, cap, srcPtr, data.count, nil, COMPRESSION_ZLIB)
-          }
-        }
-        if written > 0 {
-          dst.count = written
-          return dst.base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-        }
-        cap *= 2
-      }
-      return nil
-    #else
-      return nil
-    #endif
   }
 
   func stripExtension(_ name: String, suffixes: [String]) -> String {

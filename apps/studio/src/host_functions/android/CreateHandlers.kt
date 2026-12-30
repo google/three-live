@@ -27,48 +27,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal fun AppHostFunctions.registerCreateHandlers() {
-    HostFunctionRegistry.register("studio.openCreateDialog") { call ->
-      val store = call.stateStore ?: return@register null
-      val intent = if (call.args["intent"] == "replace") "replace" else "create"
-      val rawTab = call.args["tab"] ?: "open"
-      val tab = if (rawTab == "prompt" || rawTab == "paste" || rawTab == "media") rawTab else "open"
-      sampleAduReqGen.incrementAndGet()
-      synchronized(createLock) {
-        createOpenEntries.clear()
-        createMediaEntries.clear()
-      }
-      postState(store) { s ->
-        s.setState("createModalIntent", intent)
-        s.setState("createTab", tab)
-        s.setState("createQueuedFiles", "[]")
-        s.setState("createOpenNotice", "")
-        s.setState("createUrl", "")
-        s.setState("createUrlBusy", "false")
-        s.setState("createError", "")
-        s.setState("createPasteBusy", "false")
-        s.setState("createMediaFiles", "[]")
-        s.setState("createMediaPrompt", "")
-        s.setState("createMediaWorkflow", "general")
-        s.setState("createMediaSampleBusy", "false")
-        s.setState("createMediaBusy", "false")
-        s.setState("createPromptText", "")
-        s.setState("createPromptWorkflow", "general")
-        s.setState("createPromptBusy", "false")
-        s.setState("historyOpen", "false")
-        s.setState("layersOpen", "false")
-        s.setState("sunOpen", "false")
-        s.setState("createModalOpen", "true")
-        syncCreateMediaCapability(s)
-      }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.closeCreateDialog") { call ->
-      val store = call.stateStore ?: return@register null
-      closeCreateDialog(store)
-      null
-    }
-
     HostFunctionRegistry.register("studio.pickCreateFiles") { call ->
       val store = call.stateStore ?: return@register null
       val kind = call.args["kind"] ?: "open"
@@ -110,18 +68,6 @@ internal fun AppHostFunctions.registerCreateHandlers() {
         else createOpenEntries.removeAll { it.id == id }
       }
       if (kind == "media") syncCreateMediaUi(store) else syncCreateOpenUi(store)
-      null
-    }
-
-    HostFunctionRegistry.register("studio.setCreateMediaWorkflow") { call ->
-      val store = call.stateStore ?: return@register null
-      if (readBool(store, "createMediaBusy", false)) return@register null
-      val raw = (call.args["workflow"] ?: "general").trim().lowercase(Locale.US)
-      val wf = if (raw == "architecture") "architecture" else "general"
-      postState(store) { s ->
-        s.setState("createMediaWorkflow", wf)
-        syncCreateMediaCapability(s)
-      }
       null
     }
 
@@ -232,61 +178,6 @@ internal fun AppHostFunctions.registerCreateHandlers() {
       null
     }
 
-    HostFunctionRegistry.register("studio.loadStarterScript") { call ->
-      val store = call.stateStore ?: return@register null
-      io.execute {
-        val list = synchronized(demoCatalog) { demoCatalog.toList() }.ifEmpty { loadDemoManifest() }
-        val preset = list.firstOrNull { it.id == "espresso" } ?: list.firstOrNull { it.featured } ?: list.firstOrNull()
-        if (preset == null) {
-          postState(store) { it.setState("createError", "No example scenes are available") }
-          return@execute
-        }
-        val code = readDemoSource(preset)
-        if (code == null) {
-          postState(store) { it.setState("createError", "Could not load ${preset.file}") }
-          return@execute
-        }
-        postState(store) { s ->
-          s.setState("createPasteFilename", preset.file)
-          s.setState("createPasteCode", code)
-          s.setState("createError", "")
-        }
-      }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.compilePastedScript") { call ->
-      val store = call.stateStore ?: return@register null
-      val code = call.args["code"]?.takeIf { it.isNotEmpty() } ?: readStr(store, "createPasteCode", "")
-      if (code.isBlank()) {
-        postState(store) { it.setState("createError", "Paste a Three.js script first") }
-        return@register null
-      }
-      val rawName = (call.args["filename"] ?: readStr(store, "createPasteFilename", "scene.js")).trim().ifEmpty { "scene.js" }
-      val filename = if (rawName.lowercase(Locale.US).endsWith(".js") || rawName.lowercase(Locale.US).endsWith(".mjs")) rawName else "$rawName.js"
-      postState(store) { s ->
-        s.setState("createPasteFilename", filename)
-        s.setState("createPasteCode", code)
-        s.setState("createPasteBusy", "true")
-        s.setState("createError", "")
-      }
-      cancelActiveDirectMediaBuild(store, resetEditing = true)
-      io.execute { compilePastedScript(store, filename, code) }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.setCreatePromptWorkflow") { call ->
-      val store = call.stateStore ?: return@register null
-      if (readBool(store, "createPromptBusy", false)) return@register null
-      val raw = (call.args["workflow"] ?: "general").trim().lowercase(Locale.US)
-      val wf = if (raw == "architecture") "architecture" else "general"
-      postState(store) { s ->
-        s.setState("createPromptWorkflow", wf)
-        syncCreateMediaCapability(s)
-      }
-      null
-    }
-
     HostFunctionRegistry.register("studio.submitCreateFromPrompt") { call ->
       val store = call.stateStore ?: return@register null
       val prompt = (call.args["prompt"] ?: readStr(store, "createPromptText", "")).trim()
@@ -298,78 +189,6 @@ internal fun AppHostFunctions.registerCreateHandlers() {
       val store = call.stateStore ?: return@register null
       val prompt = (call.args["prompt"] ?: readStr(store, "createMediaPrompt", "")).trim()
       io.execute { submitCreateFromMedia(store, prompt) }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.openScriptModal") { call ->
-      val store = call.stateStore ?: return@register null
-      val requested = (call.args["path"] ?: readStr(store, "entryFile", "")).trim()
-      val bridgeActive = isBridgeProjectActive(store)
-      val bridgeScript = bridgeActive && requested.isNotEmpty()
-      postState(store) { s ->
-        s.setState("scriptModalPath", requested.ifEmpty { "scene.js" })
-        s.setState("scriptModalIsBridge", bridgeScript.toString())
-        s.setState("scriptModalDiskChanged", "false")
-        s.setState("scriptModalError", "")
-        s.setState("scriptModalBusy", "false")
-        s.setState("scriptModalOpen", "true")
-        if (bridgeActive && requested.isNotEmpty()) {
-          s.setState("scriptModalLoading", "true")
-        } else {
-          val code = readStr(s, "inlineCode", "")
-          s.setState("scriptModalCode", code)
-          s.setState("scriptModalOriginal", code)
-          s.setState("scriptModalLoading", "false")
-        }
-      }
-      if (bridgeActive && requested.isNotEmpty()) {
-        io.execute { fetchBridgeScriptIntoModal(store, requested, reload = false) }
-      }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.closeScriptModal") { call ->
-      val store = call.stateStore ?: return@register null
-      closeScriptModal(store)
-      null
-    }
-
-    HostFunctionRegistry.register("studio.downloadScript") { call ->
-      val store = call.stateStore ?: return@register null
-      val code = call.args["code"] ?: readStr(store, "scriptModalCode", "")
-      val rawName = (call.args["filename"] ?: readStr(store, "scriptModalPath", "scene.js")).substringAfterLast('/').ifBlank { "scene.js" }
-      io.execute { shareTextScript(store, code, rawName) }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.reloadScriptFromDisk") { call ->
-      val store = call.stateStore ?: return@register null
-      val target = readStr(store, "scriptModalPath", "").ifEmpty { readStr(store, "entryFile", "") }
-      if (!isBridgeProjectActive(store) || target.isEmpty()) return@register null
-      postState(store) { s ->
-        s.setState("scriptModalLoading", "true")
-        s.setState("scriptModalError", "")
-      }
-      io.execute { fetchBridgeScriptIntoModal(store, target, reload = true) }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.recompileScript") { call ->
-      val store = call.stateStore ?: return@register null
-      val code = call.args["code"]?.takeIf { it.isNotEmpty() } ?: readStr(store, "scriptModalCode", "")
-      val target = (call.args["path"] ?: readStr(store, "scriptModalPath", "")).trim().ifEmpty {
-        readStr(store, "entryFile", "").ifEmpty { "scene.js" }
-      }
-      if (code.isBlank()) {
-        postState(store) { it.setState("scriptModalError", "Script is empty") }
-        return@register null
-      }
-      postState(store) { s ->
-        s.setState("scriptModalCode", code)
-        s.setState("scriptModalBusy", "true")
-        s.setState("scriptModalError", "")
-      }
-      io.execute { recompileScript(store, target, code) }
       null
     }
 }

@@ -16,6 +16,7 @@ export function ProjectTab({
   canShareLink, checksExpanded, checksItems, checksOk, checksSummary, compileMsLabel, entryFile,
   extraExportsList, hasChecks, hasModel, inlineCode, meshCount, modelBytesLabel, modelFile,
   primaryGlbSizeLabel, refFiles, setChecksExpanded, sourceFiles, title, triCount, onCloseProject,
+  onOpenCreateDialog, onOpenScriptModal, onShareLink,
 }) {
   const hasScriptSource = Boolean(entryFile || inlineCode);
   const isBridgeScript = Boolean(entryFile && modelFile);
@@ -50,7 +51,7 @@ export function ProjectTab({
               id="studio_replace_scene_btn"
               className="studio-text-action studio-text-action-accent"
               onClick={() =>
-                Aether.host('studio.openCreateDialog', {
+                onOpenCreateDialog({
                   intent: hasModel ? 'replace' : 'create',
                   tab: 'open',
                 })
@@ -82,7 +83,7 @@ export function ProjectTab({
                 {hasScriptSource && (
                   <Button
                     className="studio-btn studio-chip-btn"
-                    onClick={() => Aether.host('studio.openScriptModal', {path: entryFile})}>
+                    onClick={() => onOpenScriptModal({path: entryFile})}>
                     View JS
                   </Button>
                 )}
@@ -105,7 +106,7 @@ export function ProjectTab({
                     <Button
                       key={f.path}
                       className="studio-btn studio-list-row studio-list-row-btn"
-                      onClick={() => Aether.host('studio.openScriptModal', {path: f.path})}>
+                      onClick={() => onOpenScriptModal({path: f.path})}>
                       <HStack className="studio-grow studio-g-6 studio-items-center">
                         <Text
                           className={f.path === entryFile ? 'studio-body-ice studio-min-w-0 studio-truncate studio-fw-600' : 'studio-body studio-min-w-0 studio-truncate studio-fw-400'}>
@@ -231,7 +232,7 @@ export function ProjectTab({
                     </VStack>
                     <Button
                       className="studio-text-action studio-text-action-accent"
-                      onClick={() => Aether.host('studio.shareLink')}>
+                      onClick={() => onShareLink()}>
                       Copy
                     </Button>
                   </HStack>

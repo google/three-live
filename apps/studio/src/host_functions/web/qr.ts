@@ -12,16 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {PUBLIC_STUDIO_URL} from './constants.ts';
+import {isShareableRemoteModelUrl} from '../../lib/url_utils.mjs';
+import {MAX_LINK_PAYLOAD_CHARS, PUBLIC_STUDIO_URL} from './constants.ts';
 import {
+  aether,
   apiUrl,
   ctx,
   isBridgeProjectActive,
-  isLoopbackUrl,
   normalizeBaseUrl,
   read,
 } from './state.ts';
-import {encodeSceneParam} from './utils.ts';
 
 /** Longest link that still scans easily from a laptop screen. */
 const MAX_QR_URL_LENGTH = 1150;
@@ -238,15 +238,6 @@ export function qrDataUrl(text) {
   return canvas.toDataURL('image/png');
 }
 
-export function isShareableRemoteModelUrl(raw) {
-  try {
-    const u = new URL(String(raw || '').trim());
-    return u.protocol === 'https:' && !isLoopbackUrl(u.href);
-  } catch {
-    return false;
-  }
-}
-
 /** A Studio link to `base` that opens the current scene, or `null` when it only exists here. */
 export async function buildShareUrl(base) {
   if (
@@ -284,7 +275,15 @@ export async function buildShareUrl(base) {
     }
     return {url, isDemo: false};
   }
-  return {url: base + '#s=' + (await encodeSceneParam(code)), isDemo: false};
+  const ae = aether();
+  if (!ae || typeof ae.host !== 'function') throw new Error('Scene link encoder unavailable.');
+  const enc = await ae.host('threeLive.encodeSceneLink', {code});
+  const payload = enc && typeof enc.payload === 'string' ? enc.payload : '';
+  if (!payload) throw new Error('Could not encode scene link.');
+  if (payload.length > MAX_LINK_PAYLOAD_CHARS) {
+    throw new Error('Compressed scene is too large for a URL link.');
+  }
+  return {url: base + '#s=' + payload, isDemo: false};
 }
 
 /** Whether this browser can start a live AR session, which runs scripts and physics. */

@@ -259,38 +259,6 @@ extension StudioHostRuntime {
       return nil
     }
 
-    reg.register("studio.restoreVersion") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      cancelActiveDirectMediaBuild(box, resetEditing: true)
-      postState(box) { s in s.setState(key: "historyOpen", value: "false") }
-      guard let versionId = call.args["versionId"], !versionId.isEmpty else { return nil }
-      Task { await self.restoreVersion(box, versionId: versionId) }
-      return nil
-    }
-
-    reg.register("studio.undoVersion") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      postState(box) { s in s.setState(key: "historyOpen", value: "false") }
-      Task {
-        let versions = self.parseJsonArray(self.readStr(box.store, "versions", "[]"))
-        let targetId = self.resolveUndoTargetId(versions)
-        if !targetId.isEmpty {
-          await self.restoreVersion(box, versionId: targetId)
-          return
-        }
-        if !self.isBridgeProjectActive(box.store)
-          && self.lock.withLock({ self.localPatchUndoDepth > 0 })
-        {
-          if (try? await self.dispatchSceneEdit(box, payloadJson: "{\"op\":\"undo\"}")) != nil {
-            self.showToast(box, "Undid last patch")
-          }
-        }
-      }
-      return nil
-    }
-
     reg.register("studio.copyPrompt") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)

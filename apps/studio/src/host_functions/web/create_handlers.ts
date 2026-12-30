@@ -15,13 +15,11 @@
 import {startBridgeEdit} from './bridge.ts';
 import {
   DEFAULT_ARCH_PROMPT,
-  DEMO_VIEWER_CONFIG,
   MAX_DIRECT_MEDIA_FILES,
   MAX_DIRECT_MEDIA_TOTAL_BYTES,
   SAMPLE_ADU_PROMPT,
 } from './constants.ts';
 import {
-  closeCreateDialog,
   handleCreateOpenPicked,
   isCreateOpenUsingBridge,
   queueCreateMediaEntries,
@@ -30,70 +28,24 @@ import {
   syncCreateOpenUi,
 } from './create.ts';
 import {runDirectEdit} from './direct_edit.ts';
-import {beginPendingCompile, captureSceneSnapshot, clearPendingCompile} from './history.ts';
 import {cancelDirectMediaBuild} from './llm_client.ts';
 import {uploadOrOpenEntries} from './project_open.ts';
-import {applyProject, loadDemoManifest, openLocalScript} from './project.ts';
 import {
   aether,
-  apiUrl,
   batch,
   ctx,
-  isBridgeProjectActive,
-  normalizeBaseUrl,
   read,
-  rt,
   showToast,
   write,
 } from './state.ts';
 import {
   entryToBlob,
-  findDemo,
   readFileAsDataUrl,
   revokeCreateMediaBlobUrls,
-  sceneAssetUrl,
   studioAssetUrl,
 } from './utils.ts';
 
 export const createHandlers = {
-  'studio.openCreateDialog': {
-    run: ({args}) => {
-      const intent = String((args && args.intent) || (read('hasModel', false) ? 'replace' : 'create'));
-      const tab = String((args && args.tab) || 'open');
-      ctx.sampleAduReqGen += 1;
-      revokeCreateMediaBlobUrls();
-      ctx.createOpenEntries = [];
-      ctx.createMediaEntries = [];
-      batch(() => {
-        write('createModalIntent', intent === 'replace' ? 'replace' : 'create');
-        write('createTab', tab === 'prompt' || tab === 'paste' || tab === 'media' ? tab : 'open');
-        write('createQueuedFiles', []);
-        write('createOpenNotice', '');
-        write('createUrl', '');
-        write('createUrlBusy', false);
-        write('createError', '');
-        write('createPasteBusy', false);
-        write('createMediaFiles', []);
-        write('createMediaPrompt', '');
-        write('createMediaWorkflow', 'general');
-        write('createMediaSampleBusy', false);
-        write('createMediaBusy', false);
-        write('createPromptText', '');
-        write('createPromptWorkflow', 'general');
-        write('createPromptBusy', false);
-        write('historyOpen', false);
-        write('layersOpen', false);
-        write('sunOpen', false);
-        write('createModalOpen', true);
-      });
-      syncCreateMediaCapability();
-    },
-  },
-  'studio.closeCreateDialog': {
-    run: () => {
-      closeCreateDialog();
-    },
-  },
   'studio.pickCreateFiles': {
     run: async ({args}) => {
       const kind = String((args && args.kind) || 'open');
@@ -209,104 +161,6 @@ export const createHandlers = {
       }
     },
   },
-  'studio.loadStarterScript': {
-    run: async () => {
-      write('createError', '');
-      try {
-        if (ctx.demoCatalog.length === 0) await loadDemoManifest();
-        const preset = findDemo('espresso') || ctx.demoCatalog.find((d) => d.featured) || ctx.demoCatalog[0];
-        if (!preset) {
-          throw new Error('No example scenes are available');
-        }
-        const res = await fetch(sceneAssetUrl(preset.file), {cache: 'no-store'});
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const code = await res.text();
-        batch(() => {
-          write('createPasteFilename', preset.file);
-          write('createPasteCode', code);
-          write('createError', '');
-        });
-      } catch (err) {
-        write('createError', 'Could not load example: ' + ((err && err.message) || String(err)));
-      }
-    },
-  },
-  'studio.compilePastedScript': {
-    run: async ({args}) => {
-      if (read('createPasteBusy', false) || read('createUrlBusy', false)) return;
-      const ta = typeof document !== 'undefined' ? document.getElementById('studio_create_paste_input') : null;
-      const code = String(
-        (args && typeof args.code === 'string' ? args.code : '') ||
-          (ta && typeof ta.value === 'string' ? ta.value : read('createPasteCode', '')),
-      );
-      if (!code.trim()) {
-        write('createError', 'Paste a Three.js script first');
-        return;
-      }
-      ctx.hashLoadGen += 1;
-      cancelDirectMediaBuild(true);
-      const rawName = String((args && args.filename) || read('createPasteFilename', 'scene.js')).trim() || 'scene.js';
-      const filename = /\.m?js$/i.test(rawName) ? rawName : rawName + '.js';
-      batch(() => {
-        write('createPasteFilename', filename);
-        write('createPasteCode', code);
-        write('createPasteBusy', true);
-        write('createError', '');
-      });
-      if (isBridgeProjectActive() && read('createModalIntent', 'create') === 'replace') {
-        const base = normalizeBaseUrl(read('bridgeUrl', ''));
-        try {
-          const res = await fetch(apiUrl(base, '/project/files'), {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({
-              path: filename,
-              content: code,
-              rebuild: true,
-              summary: 'Pasted ' + filename,
-            }),
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) throw new Error((data && data.error) || 'HTTP ' + res.status);
-          if (data && data.project) applyProject(data.project, base, false);
-          batch(() => {
-            write('createPasteBusy', false);
-            write('createModalOpen', false);
-          });
-          showToast('Saved & compiled ' + filename);
-        } catch (err) {
-          batch(() => {
-            write('createPasteBusy', false);
-            write('createError', (err && err.message) || String(err));
-          });
-        }
-        return;
-      }
-      rt.refreshLocalNav();
-      const prevSnap = captureSceneSnapshot();
-      ctx.localOverrideSession = true;
-      beginPendingCompile('paste', prevSnap, filename, false, '', {
-        clearScene: true,
-        push: true,
-        recordLocalNav: true,
-      });
-      openLocalScript(filename, code, {
-        title: filename.replace(/\.m?js$/i, ''),
-        summary: 'Pasted script',
-        viewerConfig: DEMO_VIEWER_CONFIG,
-        silentLoading: true,
-        keepBlobUrls: true,
-      });
-    },
-  },
-  'studio.setCreateMediaWorkflow': {
-    run: ({args}) => {
-      if (read('createMediaBusy', false)) return;
-      const raw = String((args && args.workflow) || 'general').trim().toLowerCase();
-      write('createMediaWorkflow', raw === 'architecture' ? 'architecture' : 'general');
-      syncCreateMediaCapability();
-    },
-  },
   'studio.loadSampleAduDrawings': {
     run: async () => {
       const reqGen = ++ctx.sampleAduReqGen;
@@ -354,14 +208,6 @@ export const createHandlers = {
           write('createError', (err && err.message) || String(err));
         });
       }
-    },
-  },
-  'studio.setCreatePromptWorkflow': {
-    run: ({args}) => {
-      if (read('createPromptBusy', false)) return;
-      const raw = String((args && args.workflow) || 'general').trim().toLowerCase();
-      write('createPromptWorkflow', raw === 'architecture' ? 'architecture' : 'general');
-      syncCreateMediaCapability();
     },
   },
   'studio.submitCreateFromPrompt': {

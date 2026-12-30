@@ -16,14 +16,15 @@ export function ScriptModal({
   canShareLink, compileMsLabel, entryFile, scriptModalBusy, scriptModalCode,
   scriptModalDiskChanged, scriptModalError, scriptModalIsBridge, scriptModalLoading,
   scriptModalOriginal, scriptModalPath, setScriptModalCode, setScriptModalDiskChanged,
-  setScriptModalError, onCopyScript, onRevertScript,
+  setScriptModalError, onCopyScript, onRevertScript, onCloseScriptModal, onDownloadScript,
+  onReloadScriptFromDisk, onRecompileScript, onShareLink,
 }) {
   const scriptIsDirty = scriptModalCode !== scriptModalOriginal;
   return (
     <Box id="studio_script_overlay" className="studio-modal-overlay">
       <Box
         className="studio-modal-scrim"
-        onClick={() => Aether.host('studio.closeScriptModal')}
+        onClick={() => onCloseScriptModal()}
       />
       <VStack id="studio_script_modal" className="studio-glass studio-script-panel">
         <HStack
@@ -54,7 +55,7 @@ export function ScriptModal({
               className="studio-btn studio-chip-btn"
               disabled={scriptModalLoading}
               onClick={() =>
-                Aether.host('studio.downloadScript', {
+                onDownloadScript({
                   code: scriptModalCode,
                   filename: scriptModalPath || entryFile || 'scene.js',
                 })
@@ -65,7 +66,7 @@ export function ScriptModal({
               id="studio_script_close_btn"
               className="studio-btn studio-chip-btn"
               aria-label="Close script view"
-              onClick={() => Aether.host('studio.closeScriptModal')}>
+              onClick={() => onCloseScriptModal()}>
               ×
             </Button>
           </HStack>
@@ -82,7 +83,7 @@ export function ScriptModal({
               <HStack className="studio-g-6">
                 <Button
                   className="studio-btn studio-chip-btn-active"
-                  onClick={() => Aether.host('studio.reloadScriptFromDisk')}>
+                  onClick={() => onReloadScriptFromDisk()}>
                   Reload
                 </Button>
                 <Button
@@ -137,7 +138,7 @@ export function ScriptModal({
               {canShareLink && !scriptIsDirty && (
                 <Button
                   className="studio-btn studio-chip-btn"
-                  onClick={() => Aether.host('studio.shareLink')}>
+                  onClick={() => onShareLink()}>
                   Share link
                 </Button>
               )}
@@ -147,7 +148,7 @@ export function ScriptModal({
               className={scriptModalBusy || scriptModalLoading || (!scriptIsDirty && !scriptModalError) ? 'studio-btn studio-btn-primary-md studio-btn-primary-md-disabled' : 'studio-btn studio-btn-primary-md'}
               disabled={scriptModalBusy || scriptModalLoading || (!scriptIsDirty && !scriptModalError)}
               onClick={() =>
-                Aether.host('studio.recompileScript', {
+                onRecompileScript({
                   code: scriptModalCode,
                   path: scriptModalPath || entryFile || 'scene.js',
                 })

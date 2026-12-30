@@ -22,6 +22,8 @@ import {readStudioFile, readStudioJsx} from './_test_studio_source.mjs';
 import {
   S4A_HOST_PRIMITIVES,
   S4A_MIGRATED_HANDLERS,
+  S4B_HOST_PRIMITIVES,
+  S4B_MIGRATED_HANDLERS,
   attachStudioController,
   createMockAetherRouter,
   readHostSource,
@@ -352,6 +354,7 @@ async function createWebHostHarness(opts = {}) {
     editLog,
     executedScripts,
     mockViewer,
+    drain: ctrl.drain,
     getUndoStack: () => undoStack.slice(),
     setUndoDepth: (n) => {
       undoStack = Array.from({length: n}, (_, i) => ({op: 'stub', i}));
@@ -803,8 +806,7 @@ test('Web, Android, and iOS host implementations maintain History + Undo + Tier 
     assert.match(src, /\/project\/files\?rebuild=1/, `${label} must persist Tier 2 edits via /project/files?rebuild=1`);
     assert.match(src, /activeLocalBaseCode/, `${label} must track activeLocalBaseCode for offline restores`);
     assert.match(src, /parentId/, `${label} must preserve parentId on version entries`);
-    assert.match(src, /reportPatchFailure/, `${label} must surface live and replayed Tier 1 patch errors via reportPatchFailure`);
-    assert.match(src, /Patch replay failed/, `${label} must surface Patch replay failed errors instead of swallowing them`);
+    assert.match(src, /reportPatchFailure/, `${label} must surface live Tier 1 patch errors via reportPatchFailure`);
   }
   const sharedLibSrc = readSharedLibSource(STUDIO_ROOT);
   assert.match(sharedLibSrc, /expectsLivePatch/, 'shared src/lib/ must await viewer receipt on bridge fast-patch ready events');
@@ -1534,9 +1536,8 @@ test('Studio Project tab & Zero-State UX: closeProject, deduplicated exports, de
       assert.ok(src.includes(token), `${path.basename(hostPath)} must implement ${token}`);
     }
   }
-  const iosSrc = readHostByPath(IOS_HOST_PATH);
-  assert.ok(iosSrc.includes('COMPRESSION_ZLIB'), 'iOS studio.shareLink must use deflate-raw COMPRESSION_ZLIB');
-  assert.ok(iosSrc.includes('"z:\\(deflated)"'), 'iOS studio.shareLink must emit z: prefix');
+  assert.ok(sharedLibSrc.includes('threeLive.encodeSceneLink'), 'shared share_link.mjs must delegate z: encoding to A7 threeLive.encodeSceneLink');
+  assert.ok(sharedLibSrc.includes('threeLive.decodeSceneLink'), 'shared share_link.mjs must delegate z: decoding to A7 threeLive.decodeSceneLink');
 });
 
 test('Studio syncs viewer ambientOcclusion* state across Web, Android, iOS, and index.tsx', async () => {
@@ -1749,6 +1750,7 @@ test('Closed Bridge + active Demo isolates Edit, Direct Edit, Restore, Undo, Con
     assert.equal(h.state.get('drawerOpen'), false, 'Shift+E must not open Edit drawer on zero state');
     assert.equal(h.state.get('createModalOpen'), false, 'Shift+E must not open Create modal on zero state');
     keydownHandler(noopEv({key: 'k', metaKey: true}));
+    await h.drain();
     assert.equal(h.state.get('drawerOpen'), false, 'Cmd+K must not open Edit drawer on zero state');
     assert.equal(h.state.get('createModalOpen'), true, 'Cmd+K opens Create modal on zero state');
     assert.equal(h.state.get('createTab'), 'prompt', 'Cmd+K opens Create modal on Prompt tab');
@@ -2074,22 +2076,13 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
 
     // 4. 3-platform host-function parity
     const requiredHosts = [
-      'studio.openCreateDialog',
-      'studio.closeCreateDialog',
       'studio.pickCreateFiles',
       'studio.removeCreateFile',
-      'studio.setCreateMediaWorkflow',
       'studio.loadSampleAduDrawings',
       'studio.submitCreateFiles',
-      'studio.loadStarterScript',
-      'studio.compilePastedScript',
       'studio.submitCreateFromMedia',
-      'studio.openScriptModal',
-      'studio.closeScriptModal',
-      'studio.downloadScript',
-      'studio.reloadScriptFromDisk',
-      'studio.recompileScript',
       ...S4A_HOST_PRIMITIVES,
+      ...S4B_HOST_PRIMITIVES,
     ];
     const removedHosts = [
       'studio.copyBridgeCommand',
@@ -2100,6 +2093,7 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
       'studio.copyScript',
       'studio.revertScript',
       ...S4A_MIGRATED_HANDLERS,
+      ...S4B_MIGRATED_HANDLERS,
     ];
     for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
       const src = readHostByPath(hostPath);
@@ -2439,7 +2433,7 @@ test('PR 3 audit regressions: blob picker, scene replacement, providers, cancell
     await pickFiles([{name: 'temp.png', uri: 'blob:http://127.0.0.1:4310/temp'}]);
     h.hosts['studio.setCreateMediaWorkflow'].run({args: {workflow: 'architecture'}});
     h.state.set('createMediaPrompt', 'Temporary prompt');
-    h.hosts['studio.closeCreateDialog'].run({});
+    await h.hosts['studio.closeCreateDialog'].run({});
     assert.ok(revokedUrls.includes('blob:http://127.0.0.1:4310/temp'), 'closeCreateDialog revokes blob: URL');
     assert.deepEqual(h.state.get('createMediaFiles'), []);
     assert.equal(h.state.get('createMediaWorkflow'), 'general');
@@ -2453,7 +2447,7 @@ test('PR 3 audit regressions: blob picker, scene replacement, providers, cancell
     await h.hosts['studio.submitCreateFromMedia'].run({});
     assert.equal(h.state.get('createMediaBusy'), false);
     assert.match(String(h.state.get('createError')), /empty/i);
-    h.hosts['studio.closeCreateDialog'].run({});
+    await h.hosts['studio.closeCreateDialog'].run({});
 
     // 3b. Known-size > 20 MB blocks submit via createMediaMode === 'direct-limit'
     const fakeHuge = {size: 21 * 1024 * 1024, type: 'application/pdf', arrayBuffer: async () => new ArrayBuffer(0)};
@@ -2462,7 +2456,7 @@ test('PR 3 audit regressions: blob picker, scene replacement, providers, cancell
     assert.equal(h.state.get('createMediaMode'), 'direct-limit');
     assert.equal(h.state.get('createMediaCanSubmit'), false);
     assert.match(String(h.state.get('createMediaHint')), /20 MB/i);
-    h.hosts['studio.closeCreateDialog'].run({});
+    await h.hosts['studio.closeCreateDialog'].run({});
 
     // 3c. Unknown-size blob: URI > 20 MB rejected during submitCreateFromMedia materialization
     blobStore.set('blob:http://127.0.0.1:4310/huge', {size: 21 * 1024 * 1024, type: 'application/pdf'});
@@ -2715,14 +2709,14 @@ test('Studio Create Prompt tab: text-to-3D from zero state (Direct API, Architec
     'studio_create_prompt_chip_adu',
     'studio_create_prompt_connect_ai_btn',
     'studio_create_prompt_submit_btn',
-    'studio.setCreatePromptWorkflow',
+    'applyCreatePromptWorkflow',
     'studio.submitCreateFromPrompt',
   ]) {
     assert.ok(indexSrc.includes(token), `index.tsx missing ${token}`);
   }
   assert.match(
     indexSrc,
-    /id="studio_create_tile"[\s\S]{0,400}studio\.openCreateDialog',\s*\{intent:\s*'create',\s*tab:\s*'prompt'\}/,
+    /id="studio_create_tile"[\s\S]{0,400}onOpenCreateDialog\(\{intent:\s*'create',\s*tab:\s*'prompt'\}\)/,
     'zero-state Create tile should open Create dialog on Prompt tab',
   );
 
@@ -2918,7 +2912,6 @@ test('Studio Create Prompt tab: text-to-3D from zero state (Direct API, Architec
     for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
       const src = readHostByPath(hostPath);
       for (const token of [
-        'studio.setCreatePromptWorkflow',
         'studio.submitCreateFromPrompt',
         'isPromptOnly',
         'createPromptMode',
@@ -3072,15 +3065,17 @@ test('Remote https:// GLB URLs support Open on your phone QR, Share link (?model
     h.cleanup();
   }
 
+  const sharedLibSrc = readSharedLibSource(STUDIO_ROOT);
+  assert.ok(sharedLibSrc.includes('?model='), 'shared src/lib/ must emit ?model= share links');
+  assert.ok(sharedLibSrc.includes('&config='), 'shared src/lib/ must emit &config= share links');
   for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
     const src = readHostByPath(hostPath);
     assert.ok(src.includes('isShareableRemoteModelUrl'), `${path.basename(hostPath)} must validate shareable https:// GLB URLs`);
     assert.ok(src.includes('activeModelConfigUrl'), `${path.basename(hostPath)} must track explicit config URLs across share/snapshot`);
-    assert.ok(src.includes('?model='), `${path.basename(hostPath)} must emit ?model= share links`);
+    assert.ok(src.includes('shareMeta'), `${path.basename(hostPath)} must expose shareMeta for shared share_link.mjs`);
   }
   for (const nativePath of [ANDROID_HOST_PATH, IOS_HOST_PATH]) {
     const src = readHostByPath(nativePath);
-    assert.ok(src.includes('buildShareableModelUrl'), `${path.basename(nativePath)} must build ?model= share links in studio.shareLink`);
     assert.ok(src.includes('explicitConfig'), `${path.basename(nativePath)} must accept Studio ?model=&config= links in openSceneFromUrl`);
   }
 });

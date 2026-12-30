@@ -23,6 +23,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
+import {deflateRawSync, inflateRawSync} from 'node:zlib';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_STUDIO_ROOT = path.resolve(__dirname, '..');
@@ -190,6 +191,154 @@ export const S4A_HOST_PRIMITIVES = [
   'studio.host.openScene',
 ];
 
+export const S4B_MIGRATED_HANDLERS = [
+  'studio.restoreVersion',
+  'studio.undoVersion',
+  'studio.onBookmarkChange',
+  'studio.selectBookmark',
+  'studio.saveBookmarkView',
+  'studio.shareLink',
+  'studio.openCreateDialog',
+  'studio.closeCreateDialog',
+  'studio.setCreateMediaWorkflow',
+  'studio.setCreatePromptWorkflow',
+  'studio.loadStarterScript',
+  'studio.compilePastedScript',
+  'studio.openScriptModal',
+  'studio.closeScriptModal',
+  'studio.reloadScriptFromDisk',
+  'studio.recompileScript',
+  'studio.downloadScript',
+];
+
+export const S4B_HOST_PRIMITIVES = [
+  ...S4A_HOST_PRIMITIVES,
+  'studio.host.files.save',
+];
+
+const MAX_LINK_SCRIPT_BYTES = 128 * 1024;
+const MAX_LINK_DECODE_BYTES = 256 * 1024;
+const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+
+function fmtOrbitNum(n) {
+  const rounded = Number(n.toFixed(4));
+  return Object.is(rounded, -0) ? '0' : String(rounded);
+}
+
+/**
+ * In-memory stand-ins for `@aether/three-live`'s `A7` host functions used by
+ * Node test harnesses that stage `web.ts` without the browser custom element.
+ */
+export function createMockThreeLiveHosts({getViewport = null} = {}) {
+  const resolveNode = () => {
+    if (typeof getViewport === 'function') return getViewport();
+    const doc = globalThis.document;
+    if (!doc || typeof doc.querySelector !== 'function') return null;
+    return doc.querySelector('ae-three-live') || doc.querySelector('three-live') || null;
+  };
+  return {
+    'threeLive.encodeSceneLink': {
+      async run({args} = {}) {
+        const code = args && typeof args.code === 'string' ? args.code : '';
+        const raw = Buffer.from(code, 'utf8');
+        if (raw.byteLength > MAX_LINK_SCRIPT_BYTES) {
+          throw new Error('Scene exceeds 128 KB.');
+        }
+        const deflated = deflateRawSync(raw);
+        const b64 = deflated.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        const payload = 'z:' + b64;
+        return {
+          param: 's=' + payload,
+          hash: '#s=' + payload,
+          payload,
+          byteLength: raw.byteLength,
+          encodedLength: payload.length,
+        };
+      },
+    },
+    'threeLive.decodeSceneLink': {
+      async run({args} = {}) {
+        let str = args && typeof args.payload === 'string' ? args.payload.trim() : '';
+        if (str.startsWith('#')) str = str.slice(1);
+        if (str.startsWith('s=')) str = str.slice(2);
+        if (!str.startsWith('z:')) throw new Error('Expected z: scene link payload.');
+        const b64 = str.slice(2).replace(/=+$/, '');
+        if (!b64 || b64.length % 4 === 1 || !BASE64URL_RE.test(b64)) {
+          throw new Error('Invalid base64url payload.');
+        }
+        const pad = b64.length % 4 === 0 ? '' : '='.repeat(4 - (b64.length % 4));
+        const compressed = Buffer.from(b64.replace(/-/g, '+').replace(/_/g, '/') + pad, 'base64');
+        const inflated = inflateRawSync(compressed, {maxOutputLength: MAX_LINK_DECODE_BYTES});
+        const code = inflated.toString('utf8');
+        return {code, byteLength: inflated.byteLength};
+      },
+    },
+    'threeLive.readCamera': {
+      async run() {
+        const node = resolveNode();
+        let orbit = '0deg 90deg 3m';
+        const o = node && typeof node.getCameraOrbit === 'function' ? node.getCameraOrbit() : null;
+        if (o && Number.isFinite(o.theta) && Number.isFinite(o.phi) && Number.isFinite(o.radius)) {
+          const thetaDeg = ((((o.theta * 180) / Math.PI) % 360) + 360) % 360;
+          orbit =
+            fmtOrbitNum(thetaDeg) +
+            'deg ' +
+            fmtOrbitNum((o.phi * 180) / Math.PI) +
+            'deg ' +
+            fmtOrbitNum(o.radius) +
+            'm';
+        }
+        let target = '0.0000m 0.0000m 0.0000m';
+        const t = node && typeof node.getCameraTarget === 'function' ? node.getCameraTarget() : null;
+        if (t && Number.isFinite(t.x) && Number.isFinite(t.y) && Number.isFinite(t.z)) {
+          target = t.x.toFixed(4) + 'm ' + t.y.toFixed(4) + 'm ' + t.z.toFixed(4) + 'm';
+        }
+        const v = node && node.viewer;
+        const rawFov = v && v.camera && Number.isFinite(v.camera.fov) ? Number(v.camera.fov) : NaN;
+        const fovDeg = Number.isFinite(rawFov)
+          ? rawFov
+          : node && typeof node.getFieldOfView === 'function' && Number.isFinite(Number(node.getFieldOfView()))
+            ? Number(node.getFieldOfView())
+            : 30;
+        const rawShift = Number(
+          v && Number.isFinite(v.cameraLensShift)
+            ? v.cameraLensShift
+            : node && Number.isFinite(node.cameraLensShift)
+              ? node.cameraLensShift
+              : node && typeof node.getAttribute === 'function'
+                ? node.getAttribute('camera-lens-shift')
+                : 0,
+        );
+        const lensShift = Number.isFinite(rawShift) ? rawShift : 0;
+        const navigationMode =
+          node && typeof node.getNavigationMode === 'function'
+            ? String(node.getNavigationMode() || 'orbit')
+            : node && typeof node.getAttribute === 'function'
+              ? String(node.getAttribute('navigation') || 'orbit')
+              : 'orbit';
+        const out = {orbit, target, fovDeg, lensShift, navigationMode};
+        const wt = node && node.walkthroughController;
+        if (wt && typeof wt.getPose === 'function') {
+          const mode = typeof wt.getMode === 'function' ? String(wt.getMode() || '') : navigationMode;
+          if (mode === 'walkthrough' || mode === 'fly') {
+            const p = wt.getPose();
+            if (p && Array.isArray(p.position) && p.position.length >= 3) {
+              const eh = Number.isFinite(p.eyeHeight) ? Number(p.eyeHeight) : 1.68;
+              out.walkPose = {
+                eyePosition: [Number(p.position[0]), Number(p.position[1]) + eh, Number(p.position[2])],
+                ...(Number.isFinite(p.yawDeg) ? {yawDeg: Number(p.yawDeg)} : {}),
+                ...(Number.isFinite(p.pitchDeg) ? {pitchDeg: Number(p.pitchDeg)} : {}),
+                eyeHeight: eh,
+              };
+            }
+          }
+        }
+        return out;
+      },
+    },
+  };
+}
+
 /**
  * Builds an in-memory `Aether.router` facade backed by a test harness's `loc`,
  * optional `hist` (`pushState`/`replaceState`/`state`), and optional `winListeners`
@@ -287,6 +436,8 @@ export async function attachStudioController({
   getFetch = null,
   subscribe = null,
   setHostsRef = null,
+  getViewport = null,
+  threeLiveHosts = null,
 }) {
   const storeMod = await import(pathToFileURL(path.join(staged.libDir, 'studio_store.mjs')).href);
   const runtimeMod = await import(pathToFileURL(path.join(staged.libDir, 'studio_runtime.mjs')).href);
@@ -294,6 +445,7 @@ export async function attachStudioController({
   storeMod.resetStudioControllerState();
   navMod.clearNavSessionCache();
 
+  const tlHosts = threeLiveHosts || createMockThreeLiveHosts({getViewport});
   if (router && !aetherApi.router) aetherApi.router = router;
   storeMod.setStudioRuntimeAdapter({
     aether: aetherApi,
@@ -302,8 +454,9 @@ export async function attachStudioController({
     write: (k, v) => aetherApi.write(k, v),
     batch: (fn) => (typeof aetherApi.batch === 'function' ? aetherApi.batch(fn) : fn()),
     host: (name, args) => {
-      if (!rawHosts[name]) throw new Error(`Unknown host function: ${name}`);
-      return rawHosts[name].run({args: args || {}});
+      const fn = rawHosts[name] || tlHosts[name];
+      if (!fn) throw new Error(`Unknown host function: ${name}`);
+      return fn.run({args: args || {}});
     },
     fetch: (url, init) => (getFetch ? getFetch()(url, init) : globalThis.fetch(url, init)),
     subscribe: (a, b) => {
@@ -370,9 +523,45 @@ export async function attachStudioController({
     'studio.openFromUrl': {
       run: ({args} = {}) => runtimeMod.openFromUrl(args && args.url !== undefined ? args.url : ''),
     },
+    'studio.restoreVersion': {
+      run: ({args} = {}) => runtimeMod.restoreVersion(args && args.versionId !== undefined ? args.versionId : ''),
+    },
+    'studio.undoVersion': {run: () => runtimeMod.undoVersion()},
+    'studio.onBookmarkChange': {run: ({args} = {}) => runtimeMod.onBookmarkChange(args || {})},
+    'studio.selectBookmark': {
+      run: ({args} = {}) => runtimeMod.selectBookmark(args && args.name !== undefined ? args.name : ''),
+    },
+    'studio.saveBookmarkView': {
+      run: ({args} = {}) => runtimeMod.saveBookmarkView(args && args.name !== undefined ? args.name : ''),
+    },
+    'studio.shareLink': {run: () => runtimeMod.shareLink()},
+    'studio.openCreateDialog': {run: ({args} = {}) => runtimeMod.openCreateDialog(args || {})},
+    'studio.closeCreateDialog': {run: () => runtimeMod.closeCreateDialog()},
+    'studio.setCreateMediaWorkflow': {
+      run: ({args} = {}) =>
+        runtimeMod.setCreateMediaWorkflow(args && args.workflow !== undefined ? args.workflow : 'general'),
+    },
+    'studio.setCreatePromptWorkflow': {
+      run: ({args} = {}) =>
+        runtimeMod.setCreatePromptWorkflow(args && args.workflow !== undefined ? args.workflow : 'general'),
+    },
+    'studio.loadStarterScript': {run: () => runtimeMod.loadStarterScript()},
+    'studio.compilePastedScript': {run: ({args} = {}) => runtimeMod.compilePastedScript(args || {})},
+    'studio.openScriptModal': {run: ({args} = {}) => runtimeMod.openScriptModal(args || {})},
+    'studio.closeScriptModal': {run: () => runtimeMod.closeScriptModal()},
+    'studio.reloadScriptFromDisk': {run: () => runtimeMod.reloadScriptFromDisk()},
+    'studio.recompileScript': {run: ({args} = {}) => runtimeMod.recompileScript(args || {})},
+    'studio.downloadScript': {run: ({args} = {}) => runtimeMod.downloadScript(args || {})},
+    ...tlHosts,
   };
   Object.assign(merged, migrated);
   if (typeof setHostsRef === 'function') setHostsRef(merged);
+  if (typeof aetherApi.host !== 'function') {
+    aetherApi.host = (name, args = {}) => {
+      if (!merged[name]) throw new Error(`Unknown host function: ${name}`);
+      return merged[name].run({args});
+    };
+  }
 
   return {
     hosts: merged,

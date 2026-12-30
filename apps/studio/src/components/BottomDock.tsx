@@ -15,7 +15,7 @@
 export function BottomDock({
   activeBookmark, activeTab, bookmarkNames, drawerOpen, hasSolar, isWalking, isWide, photoMode,
   photoOpen, selectDrawerTab, setDrawerOpen, setFrameOpen, setHistoryOpen, setLayersOpen,
-  setSunOpen, setWalkFov, showWalk, sunOpen, walkFov, onClearSelection,
+  setSunOpen, setWalkFov, showWalk, sunOpen, walkFov, onClearSelection, onSelectBookmark,
 }) {
   return (
     <HStack
@@ -37,7 +37,7 @@ export function BottomDock({
             onClick={() => {
               Aether.host('studio.setNavigation', {mode: 'walkthrough'});
               if (!activeBookmark && bookmarkNames.length > 0) {
-                Aether.host('studio.selectBookmark', {name: bookmarkNames[0]});
+                onSelectBookmark(bookmarkNames[0]);
               }
             }}>
             Walk

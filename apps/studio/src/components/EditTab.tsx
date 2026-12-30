@@ -16,7 +16,7 @@ export function EditTab({
   activeVersionId, activeVersionLabel, canUndo, directPendingImage, editError, editLogs,
   editLogsOpen, editSpeedMode, editSteps, historyItems, historyOpen, isEditing, promptText,
   selections, setEditLogsOpen, setHistoryOpen, setPromptText, versions,
-  onClearSelection, onRemoveSelection, onSetEditSpeedMode,
+  onClearSelection, onRemoveSelection, onSetEditSpeedMode, onRestoreVersion, onUndoVersion,
 }) {
   const historyTriggerLabel = activeVersionLabel
     ? activeVersionLabel
@@ -220,7 +220,7 @@ export function EditTab({
                   disabled={isEditing}
                   onClick={() => {
                     setHistoryOpen(false);
-                    Aether.host('studio.undoVersion');
+                    onUndoVersion();
                   }}>
                   ↺ Undo
                 </Button>
@@ -237,7 +237,7 @@ export function EditTab({
                     disabled={isEditing}
                     onClick={() => {
                       setHistoryOpen(false);
-                      Aether.host('studio.restoreVersion', {versionId: v.id});
+                      onRestoreVersion(v.id);
                     }}>
                     {(v.active ? '✓ ' : '') + v.displayLabel}
                   </Button>

@@ -17,24 +17,19 @@ import {
   reportPatchFailure,
   startBridgeEdit,
 } from './bridge.ts';
-import {captureLiveCamera} from './camera.ts';
 import {DIRECT_PROVIDER_DEFAULTS} from './constants.ts';
 import {runDirectEdit} from './direct_edit.ts';
-import {resolveUndoTargetId, syncLocalVersionsUi} from './history.ts';
-import {cancelDirectMediaBuild, dispatchSceneEdit} from './llm_client.ts';
+import {resolveUndoTargetId} from './history.ts';
 import {syncPhotoStageLayout, updateBackendStatus} from './photo.ts';
 import {uploadOrOpenEntries} from './project_open.ts';
-import {applyProject} from './project.ts';
 import {
   aether,
-  apiUrl,
   batch,
   ctx,
   getDirectConfig,
   isAllowedDirectEndpoint,
   isBridgeProjectActive,
   isDirectConfigured,
-  normalizeBaseUrl,
   normalizeDirectProvider,
   normalizePhotoProvider,
   read,
@@ -43,7 +38,6 @@ import {
   write,
 } from './state.ts';
 import {writeClipboardText} from './utils.ts';
-import {cancelSafetyReveal} from './viewport.ts';
 
 export const editHandlers = {
   'studio.selectDirectProvider': {
@@ -220,159 +214,6 @@ export const editHandlers = {
         return;
       }
       await startBridgeEdit(prompt, selections, speedMode === 'fast' ? 'patch' : speedMode);
-    },
-  },
-  'studio.restoreVersion': {
-    run: async ({args}) => {
-      cancelDirectMediaBuild(true);
-      const versionId = String((args && args.versionId) || '');
-      write('historyOpen', false);
-      if (!versionId) return;
-      if (!isBridgeProjectActive()) {
-        const rec = ctx.localVersions.find((v) => v.id === versionId);
-        if (!rec) return;
-        const targetPatches = Array.isArray(rec.patches) ? rec.patches : [];
-        const targetKeys = targetPatches.map((p) => JSON.stringify(p));
-        const prevKeys = ctx.activeLocalPatches;
-        const sameBase = rec.baseCode === ctx.activeLocalBaseCode;
-        const isPrefix = (shorter, longer) =>
-          shorter.length <= longer.length && shorter.every((v, i) => v === longer[i]);
-
-        const reloadBaseAndReplay = async (codeStr) => {
-          cancelSafetyReveal();
-          const cam = captureLiveCamera();
-          ctx.activeDirectSource = codeStr;
-          const tl = document.querySelector('three-live');
-          if (tl && typeof tl.executeScript === 'function') {
-            if (typeof tl.setAttribute === 'function') tl.setAttribute('allow-client-scripts', '');
-            await tl.executeScript(codeStr);
-            ctx.localPatchUndoDepth = 0;
-            for (const p of targetPatches) {
-              const r = await dispatchSceneEdit({...p, autoAccept: true});
-              if (!r || !r.applied) break;
-            }
-          } else {
-            ctx.localPatchUndoDepth = 0;
-            ctx.queuedReplayPatches = targetPatches.slice();
-            write('inlineCode', codeStr);
-          }
-          batch(() => {
-            if (cam.orbit) write('pinnedCameraOrbit', cam.orbit);
-            if (cam.target) write('pinnedCameraTarget', cam.target);
-          });
-        };
-
-        if (sameBase) {
-          if (isPrefix(targetKeys, prevKeys) && ctx.localPatchUndoDepth >= prevKeys.length - targetKeys.length) {
-            const stepsBack = prevKeys.length - targetKeys.length;
-            for (let i = 0; i < stepsBack; i++) {
-              await dispatchSceneEdit({op: 'undo'});
-            }
-          } else if (isPrefix(prevKeys, targetKeys) && ctx.localPatchUndoDepth === prevKeys.length) {
-            for (let i = prevKeys.length; i < targetPatches.length; i++) {
-              const r = await dispatchSceneEdit({...targetPatches[i], autoAccept: true});
-              if (!r || !r.applied) break;
-            }
-          } else if (ctx.localPatchUndoDepth >= prevKeys.length) {
-            while (ctx.localPatchUndoDepth > 0) {
-              const r = await dispatchSceneEdit({op: 'undo'});
-              if (!r || !r.applied) break;
-            }
-            for (const p of targetPatches) {
-              const r = await dispatchSceneEdit({...p, autoAccept: true});
-              if (!r || !r.applied) break;
-            }
-          } else if (typeof rec.baseCode === 'string') {
-            await reloadBaseAndReplay(rec.baseCode);
-          }
-        } else if (typeof rec.baseCode === 'string') {
-          await reloadBaseAndReplay(rec.baseCode);
-        }
-        ctx.activeLocalBaseCode = rec.baseCode;
-        ctx.activeLocalPatches = targetKeys;
-        syncLocalVersionsUi(rec.id);
-        showToast('Restored ' + rec.id);
-        return;
-      }
-      const base = normalizeBaseUrl(read('bridgeUrl', ''));
-      const prevUrl = String(read('modelUrl', ''));
-      ctx.isRestoringVersion = true;
-      try {
-        const res = await fetch(apiUrl(base, '/versions/' + encodeURIComponent(versionId) + '/restore'), {
-          method: 'POST',
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error((data && data.error) || 'HTTP ' + res.status);
-        if (data && data.project) {
-          const nextUrl = data.project.glbUrl ? apiUrl(base, data.project.glbUrl) : '';
-          let replayErr = '';
-          if (nextUrl === prevUrl) {
-            const targetPending = Array.isArray(data.project.pendingPatches) ? data.project.pendingPatches : [];
-            const targetKeys = targetPending.map((p) => JSON.stringify(p));
-            const prevKeys = ctx.activeBridgePendingPatches;
-            const isPrefix = (shorter, longer) =>
-              shorter.length <= longer.length && shorter.every((v, i) => v === longer[i]);
-            if (isPrefix(targetKeys, prevKeys) && ctx.localPatchUndoDepth >= prevKeys.length - targetKeys.length) {
-              const stepsBack = prevKeys.length - targetKeys.length;
-              for (let i = 0; i < stepsBack; i++) {
-                await dispatchSceneEdit({op: 'undo'});
-              }
-            } else if (isPrefix(prevKeys, targetKeys) && ctx.localPatchUndoDepth === prevKeys.length) {
-              for (let i = prevKeys.length; i < targetPending.length; i++) {
-                const r = await dispatchSceneEdit({...targetPending[i], autoAccept: true});
-                if (!r || !r.applied) {
-                  replayErr = (r && r.error) || 'Failed to apply saved patch';
-                  break;
-                }
-              }
-            } else {
-              while (ctx.localPatchUndoDepth > 0) {
-                const r = await dispatchSceneEdit({op: 'undo'});
-                if (!r || !r.applied) break;
-              }
-              for (const p of targetPending) {
-                const r = await dispatchSceneEdit({...p, autoAccept: true});
-                if (!r || !r.applied) {
-                  replayErr = (r && r.error) || 'Failed to apply saved patch';
-                  break;
-                }
-              }
-            }
-          }
-          applyProject(data.project, base, true);
-          if (replayErr) {
-            reportPatchFailure('Patch replay failed', replayErr);
-            return;
-          }
-        }
-        showToast('Restored ' + versionId);
-      } catch (err) {
-        showToast('Restore failed: ' + (err && err.message ? err.message : String(err)));
-      } finally {
-        ctx.isRestoringVersion = false;
-      }
-    },
-  },
-  'studio.undoVersion': {
-    run: async () => {
-      write('historyOpen', false);
-      const versions = Array.isArray(read('versions', [])) ? read('versions', []) : [];
-      const targetId = resolveUndoTargetId(versions);
-      if (targetId) {
-        const fn = aether() && aether().host;
-        if (typeof fn === 'function') {
-          fn('studio.restoreVersion', {versionId: targetId});
-        }
-        return;
-      }
-      if (!isBridgeProjectActive() && ctx.localPatchUndoDepth > 0) {
-        try {
-          await dispatchSceneEdit({op: 'undo'});
-          showToast('Undid last patch');
-        } catch (err) {
-          showToast('Undo failed: ' + (err && err.message ? err.message : String(err)));
-        }
-      }
     },
   },
   'studio.copyPrompt': {

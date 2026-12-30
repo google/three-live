@@ -20,13 +20,14 @@ export function CreateModal({
   createPromptHint, createPromptMode, createPromptText, createPromptWorkflow, createQueuedFiles,
   createTab, createUrl, createUrlBusy, files, setCreateError, setCreateMediaPrompt,
   setCreatePasteCode, setCreatePasteFilename, setCreatePromptText, setCreateTab, setCreateUrl,
-  onOpenCreateAiSettings, onOpenFromUrl,
+  onOpenCreateAiSettings, onOpenFromUrl, onCloseCreateDialog, onSetCreateMediaWorkflow,
+  onSetCreatePromptWorkflow, onLoadStarterScript, onCompilePastedScript,
 }) {
   return (
     <Box id="studio_create_overlay" className="studio-modal-overlay">
       <Box
         className="studio-modal-scrim"
-        onClick={() => Aether.host('studio.closeCreateDialog')}
+        onClick={() => onCloseCreateDialog()}
       />
       <VStack id="studio_create_modal" className="studio-glass studio-modal-panel">
         <HStack
@@ -38,7 +39,7 @@ export function CreateModal({
             id="studio_create_close_btn"
             className="studio-btn studio-chip-btn"
             aria-label="Close create dialog"
-            onClick={() => Aether.host('studio.closeCreateDialog')}>
+            onClick={() => onCloseCreateDialog()}>
             ×
           </Button>
         </HStack>
@@ -105,14 +106,14 @@ export function CreateModal({
                     id="studio_create_prompt_workflow_general"
                     className={createPromptWorkflow !== 'architecture' ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
                     disabled={createPromptBusy}
-                    onClick={() => Aether.host('studio.setCreatePromptWorkflow', {workflow: 'general'})}>
+                    onClick={() => onSetCreatePromptWorkflow('general')}>
                     General
                   </Button>
                   <Button
                     id="studio_create_prompt_workflow_arch"
                     className={createPromptWorkflow === 'architecture' ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
                     disabled={createPromptBusy}
-                    onClick={() => Aether.host('studio.setCreatePromptWorkflow', {workflow: 'architecture'})}>
+                    onClick={() => onSetCreatePromptWorkflow('architecture')}>
                     Architecture
                   </Button>
                 </HStack>
@@ -152,7 +153,7 @@ export function CreateModal({
                     onClick={() => {
                       setCreatePromptText('A mid-century walnut coffee table with tapered legs, a matte ceramic espresso cup, and an open hardcover art book on a woven rug.');
                       setCreateError('');
-                      Aether.host('studio.setCreatePromptWorkflow', {workflow: 'general'});
+                      onSetCreatePromptWorkflow('general');
                     }}>
                     Coffee table
                   </Button>
@@ -163,7 +164,7 @@ export function CreateModal({
                     onClick={() => {
                       setCreatePromptText('A carved granite Japanese stone lantern on moss and stepping stones in front of a low bamboo fence, with a warm glowing paper core.');
                       setCreateError('');
-                      Aether.host('studio.setCreatePromptWorkflow', {workflow: 'general'});
+                      onSetCreatePromptWorkflow('general');
                     }}>
                     Garden lantern
                   </Button>
@@ -174,7 +175,7 @@ export function CreateModal({
                     onClick={() => {
                       setCreatePromptText('A single-story 8m x 5m modern backyard ADU with vertical cedar siding, shed roof, sliding glass terrace door, kitchen counter, and warm oak floors.');
                       setCreateError('');
-                      Aether.host('studio.setCreatePromptWorkflow', {workflow: 'architecture'});
+                      onSetCreatePromptWorkflow('architecture');
                     }}>
                     Modern ADU
                   </Button>
@@ -339,7 +340,7 @@ export function CreateModal({
                 <Button
                   id="studio_create_load_example_btn"
                   className="studio-text-action studio-label-strong-accent"
-                  onClick={() => Aether.host('studio.loadStarterScript')}>
+                  onClick={() => onLoadStarterScript()}>
                   Load example
                 </Button>
               </HStack>
@@ -366,7 +367,7 @@ export function CreateModal({
                   className={createPasteBusy || !createPasteCode ? 'studio-btn studio-btn-primary-md studio-btn-primary-md-disabled' : 'studio-btn studio-btn-primary-md'}
                   disabled={createPasteBusy || !createPasteCode}
                   onClick={() =>
-                    Aether.host('studio.compilePastedScript', {
+                    onCompilePastedScript({
                       code: createPasteCode,
                       filename: createPasteFilename,
                     })
@@ -400,14 +401,14 @@ export function CreateModal({
                     id="studio_create_workflow_general"
                     className={createMediaWorkflow !== 'architecture' ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
                     disabled={createMediaBusy || createMediaSampleBusy}
-                    onClick={() => Aether.host('studio.setCreateMediaWorkflow', {workflow: 'general'})}>
+                    onClick={() => onSetCreateMediaWorkflow('general')}>
                     General
                   </Button>
                   <Button
                     id="studio_create_workflow_arch"
                     className={createMediaWorkflow === 'architecture' ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
                     disabled={createMediaBusy || createMediaSampleBusy}
-                    onClick={() => Aether.host('studio.setCreateMediaWorkflow', {workflow: 'architecture'})}>
+                    onClick={() => onSetCreateMediaWorkflow('architecture')}>
                     Architecture
                   </Button>
                 </HStack>

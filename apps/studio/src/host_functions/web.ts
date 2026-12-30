@@ -18,7 +18,6 @@ import {scheduleBridgeContextSync} from './web/bridge.ts';
 import {syncWebLensShiftAttr} from './web/camera.ts';
 import {cameraHandlers} from './web/camera_handlers.ts';
 import {
-  notifyScriptModalDiskChange,
   pickPrimaryJsEntry,
   queueCreateMediaEntries,
   syncCreateMediaCapability,
@@ -39,7 +38,6 @@ import {harvestVisibleSceneCues, updateBackendStatus} from './web/photo.ts';
 import {photoHandlers} from './web/photo_handlers.ts';
 import {resolveGeminiModelEndpoint} from './web/photoreal.ts';
 import {sceneHandlers} from './web/scene_handlers.ts';
-import {scriptHandlers} from './web/script_handlers.ts';
 import {rt} from './web/state.ts';
 import {viewportElement} from './web/viewport.ts';
 
@@ -53,7 +51,6 @@ Object.assign(rt, {
   dispatchSceneEdit,
   emitHostEvent,
   harvestVisibleSceneCues,
-  notifyScriptModalDiskChange,
   pickPrimaryJsEntry,
   queueCreateMediaEntries,
   resolveGeminiModelEndpoint,
@@ -73,5 +70,4 @@ export default {
   ...cameraHandlers,
   ...photoHandlers,
   ...createHandlers,
-  ...scriptHandlers,
 } satisfies HostFunctions;

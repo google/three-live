@@ -33,7 +33,8 @@ export function Drawer({
   sourceFiles, spatialMeasure, title, triCount, versions, viewBloom, viewBloomLabel,
   viewExposure, viewExposureAuto, viewExposureLabel, viewToneMapping, xrDepth, xrDevice,
   xrEnterLabel, xrHands, onClearMeasure, onClearSelection, onRemoveSelection,
-  onSetEditSpeedMode, onCloseProject,
+  onSetEditSpeedMode, onCloseProject, onRestoreVersion, onUndoVersion, onOpenCreateDialog,
+  onOpenScriptModal, onShareLink,
 }) {
   return (
     <VStack className="studio-drawer-shell">
@@ -107,7 +108,8 @@ export function Drawer({
           promptText={promptText} selections={selections} setEditLogsOpen={setEditLogsOpen}
           setHistoryOpen={setHistoryOpen} setPromptText={setPromptText} versions={versions}
           onClearSelection={onClearSelection} onRemoveSelection={onRemoveSelection}
-          onSetEditSpeedMode={onSetEditSpeedMode}
+          onSetEditSpeedMode={onSetEditSpeedMode} onRestoreVersion={onRestoreVersion}
+          onUndoVersion={onUndoVersion}
         />
       )}
       {activeTab === 'inspect' && (
@@ -141,6 +143,8 @@ export function Drawer({
           primaryGlbSizeLabel={primaryGlbSizeLabel} refFiles={refFiles}
           setChecksExpanded={setChecksExpanded} sourceFiles={sourceFiles} title={title}
           triCount={triCount} onCloseProject={onCloseProject}
+          onOpenCreateDialog={onOpenCreateDialog} onOpenScriptModal={onOpenScriptModal}
+          onShareLink={onShareLink}
         />
       )}
     </VStack>

@@ -228,33 +228,6 @@ internal fun AppHostFunctions.registerBootHandlers() {
       null
     }
 
-    HostFunctionRegistry.register("studio.restoreVersion") { call ->
-      val store = call.stateStore ?: return@register null
-      cancelActiveDirectMediaBuild(store, resetEditing = true)
-      postState(store) { it.setState("historyOpen", "false") }
-      val versionId = call.args["versionId"] ?: return@register null
-      io.execute { restoreVersion(store, versionId) }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.undoVersion") { call ->
-      val store = call.stateStore ?: return@register null
-      postState(store) { it.setState("historyOpen", "false") }
-      io.execute {
-        val versions = readJsonArray(store, "versions")
-        val targetId = resolveUndoTargetId(versions)
-        if (targetId.isNotEmpty()) {
-          restoreVersion(store, targetId)
-          return@execute
-        }
-        if (!isBridgeProjectActive(store) && localPatchUndoDepth.get() > 0) {
-          val ok = runCatching { dispatchSceneEdit(store, JSONObject().put("op", "undo")) }.isSuccess
-          if (ok) showToast(store, "Undid last patch")
-        }
-      }
-      null
-    }
-
     HostFunctionRegistry.register("studio.copyPrompt") { call ->
       val store = call.stateStore ?: return@register null
       val text = buildCopyPrompt(store)

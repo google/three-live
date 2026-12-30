@@ -17,6 +17,7 @@
  * by `src/index.tsx`.
  */
 
+import {onBookmarkChange, saveBookmarkView, selectBookmark} from './bookmarks.mjs';
 import {
   connectBridge,
   scheduleBridgeContextSync,
@@ -25,6 +26,15 @@ import {
   setBridgeUrl,
   setEditSpeedMode,
 } from './bridge_client.mjs';
+import {
+  closeCreateDialog,
+  compilePastedScript,
+  loadStarterScript,
+  openCreateDialog,
+  setCreateMediaWorkflow,
+  setCreatePromptWorkflow,
+} from './create_controller.mjs';
+import {restoreVersion, undoVersion} from './history.mjs';
 import {
   applyProject,
   closeProject,
@@ -40,11 +50,20 @@ import {
   openFromUrl,
 } from './scene_open.mjs';
 import {
+  closeScriptModal,
+  downloadScript,
+  notifyScriptModalDiskChange,
+  openScriptModal,
+  recompileScript,
+  reloadScriptFromDisk,
+} from './script_controller.mjs';
+import {
   clearSelection,
   hideSelectedMeshes,
   onMeshClick,
   removeSelection,
 } from './selection.mjs';
+import {shareLink} from './share_link.mjs';
 import {bootStudio, drainHostEvents} from './studio_boot.mjs';
 import {sreg} from './studio_store.mjs';
 
@@ -56,6 +75,7 @@ export function ensureStudioRuntimeWired() {
   sreg.applyProject = applyProject;
   sreg.closeProjectToHome = closeProjectToHome;
   sreg.connectBridge = connectBridge;
+  sreg.notifyScriptModalDiskChange = notifyScriptModalDiskChange;
   sreg.openFromHash = openFromHash;
   sreg.scheduleBridgeContextSync = scheduleBridgeContextSync;
   sreg.syncLifecycleFromRestore = syncLifecycleFromRestore;
@@ -126,22 +146,124 @@ function wiredSetBackendMode(mode) {
   return setBackendMode(mode);
 }
 
+function wiredRestoreVersion(versionId) {
+  ensureStudioRuntimeWired();
+  return restoreVersion(versionId);
+}
+
+function wiredUndoVersion() {
+  ensureStudioRuntimeWired();
+  return undoVersion();
+}
+
+function wiredOnBookmarkChange(ev) {
+  ensureStudioRuntimeWired();
+  return onBookmarkChange(ev);
+}
+
+function wiredSelectBookmark(name) {
+  ensureStudioRuntimeWired();
+  return selectBookmark(name);
+}
+
+function wiredSaveBookmarkView(name) {
+  ensureStudioRuntimeWired();
+  return saveBookmarkView(name);
+}
+
+function wiredShareLink() {
+  ensureStudioRuntimeWired();
+  return shareLink();
+}
+
+function wiredOpenCreateDialog(args) {
+  ensureStudioRuntimeWired();
+  return openCreateDialog(args);
+}
+
+function wiredCloseCreateDialog() {
+  ensureStudioRuntimeWired();
+  return closeCreateDialog();
+}
+
+function wiredSetCreateMediaWorkflow(workflow) {
+  ensureStudioRuntimeWired();
+  return setCreateMediaWorkflow(workflow);
+}
+
+function wiredSetCreatePromptWorkflow(workflow) {
+  ensureStudioRuntimeWired();
+  return setCreatePromptWorkflow(workflow);
+}
+
+function wiredLoadStarterScript() {
+  ensureStudioRuntimeWired();
+  return loadStarterScript();
+}
+
+function wiredCompilePastedScript(args) {
+  ensureStudioRuntimeWired();
+  return compilePastedScript(args);
+}
+
+function wiredOpenScriptModal(args) {
+  ensureStudioRuntimeWired();
+  return openScriptModal(args);
+}
+
+function wiredCloseScriptModal() {
+  ensureStudioRuntimeWired();
+  return closeScriptModal();
+}
+
+function wiredReloadScriptFromDisk() {
+  ensureStudioRuntimeWired();
+  return reloadScriptFromDisk();
+}
+
+function wiredRecompileScript(args) {
+  ensureStudioRuntimeWired();
+  return recompileScript(args);
+}
+
+function wiredDownloadScript(args) {
+  ensureStudioRuntimeWired();
+  return downloadScript(args);
+}
+
 export {
   wiredBootStudio as bootStudio,
   wiredClearSelection as clearSelection,
+  wiredCloseCreateDialog as closeCreateDialog,
   wiredCloseProject as closeProject,
+  wiredCloseScriptModal as closeScriptModal,
+  wiredCompilePastedScript as compilePastedScript,
   wiredConnectBridge as connectBridge,
+  wiredDownloadScript as downloadScript,
   wiredDrainHostEvents as drainHostEvents,
   wiredHideSelectedMeshes as hideSelectedMeshes,
   wiredLoadDemoById as loadDemoById,
+  wiredLoadStarterScript as loadStarterScript,
+  wiredOnBookmarkChange as onBookmarkChange,
   wiredOnMeshClick as onMeshClick,
   onSceneError,
   wiredOnSceneLoaded as onSceneLoaded,
+  wiredOpenCreateDialog as openCreateDialog,
   wiredOpenFromUrl as openFromUrl,
+  wiredOpenScriptModal as openScriptModal,
+  wiredRecompileScript as recompileScript,
+  wiredReloadScriptFromDisk as reloadScriptFromDisk,
   wiredRemoveSelection as removeSelection,
   wiredReopenBridgeProject as reopenBridgeProject,
+  wiredRestoreVersion as restoreVersion,
+  wiredSaveBookmarkView as saveBookmarkView,
+  wiredSelectBookmark as selectBookmark,
   selectBridgeRunner,
   wiredSetBackendMode as setBackendMode,
   setBridgeUrl,
+  wiredSetCreateMediaWorkflow as setCreateMediaWorkflow,
+  wiredSetCreatePromptWorkflow as setCreatePromptWorkflow,
   setEditSpeedMode,
+  wiredShareLink as shareLink,
+  wiredUndoVersion as undoVersion,
 };

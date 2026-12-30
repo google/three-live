@@ -41,49 +41,6 @@ import aether_client_core_shared
 
 extension StudioHostRuntime {
   func registerCreateHandlers(_ reg: HostFunctionRegistry) {
-    reg.register("studio.openCreateDialog") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      let intent = call.args["intent"] == "replace" ? "replace" : "create"
-      let rawTab = call.args["tab"] ?? "open"
-      let tab = (rawTab == "prompt" || rawTab == "paste" || rawTab == "media") ? rawTab : "open"
-      lock.withLock {
-        sampleAduReqGen += 1
-        createOpenEntries.removeAll()
-        createMediaEntries.removeAll()
-      }
-      postState(box) { [self] s in
-        s.setState(key: "createModalIntent", value: intent)
-        s.setState(key: "createTab", value: tab)
-        s.setState(key: "createQueuedFiles", value: "[]")
-        s.setState(key: "createOpenNotice", value: "")
-        s.setState(key: "createUrl", value: "")
-        s.setState(key: "createUrlBusy", value: "false")
-        s.setState(key: "createError", value: "")
-        s.setState(key: "createPasteBusy", value: "false")
-        s.setState(key: "createMediaFiles", value: "[]")
-        s.setState(key: "createMediaPrompt", value: "")
-        s.setState(key: "createMediaWorkflow", value: "general")
-        s.setState(key: "createMediaSampleBusy", value: "false")
-        s.setState(key: "createMediaBusy", value: "false")
-        s.setState(key: "createPromptText", value: "")
-        s.setState(key: "createPromptWorkflow", value: "general")
-        s.setState(key: "createPromptBusy", value: "false")
-        s.setState(key: "historyOpen", value: "false")
-        s.setState(key: "layersOpen", value: "false")
-        s.setState(key: "sunOpen", value: "false")
-        s.setState(key: "createModalOpen", value: "true")
-        syncCreateMediaCapability(s)
-      }
-      return nil
-    }
-
-    reg.register("studio.closeCreateDialog") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      closeCreateDialog(StoreBox(rawStore))
-      return nil
-    }
-
     reg.register("studio.pickCreateFiles") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
@@ -133,19 +90,6 @@ extension StudioHostRuntime {
         }
       }
       if kind == "media" { syncCreateMediaUi(box) } else { syncCreateOpenUi(box) }
-      return nil
-    }
-
-    reg.register("studio.setCreateMediaWorkflow") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      if readBool(rawStore, "createMediaBusy", false) { return nil }
-      let box = StoreBox(rawStore)
-      let raw = (call.args["workflow"] ?? "general").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-      let wf = raw == "architecture" ? "architecture" : "general"
-      postState(box) { [self] s in
-        s.setState(key: "createMediaWorkflow", value: wf)
-        syncCreateMediaCapability(s)
-      }
       return nil
     }
 
@@ -270,67 +214,6 @@ extension StudioHostRuntime {
       return nil
     }
 
-    reg.register("studio.loadStarterScript") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      Task {
-        let existing = self.lock.withLock { self.demoCatalog }
-        let list = existing.isEmpty ? self.loadDemoManifest() : existing
-        guard let preset = list.first(where: { $0.id == "espresso" }) ?? list.first(where: { $0.featured }) ?? list.first else {
-          self.postState(box) { s in s.setState(key: "createError", value: "No example scenes are available") }
-          return
-        }
-        guard let code = await self.readDemoSource(preset) else {
-          self.postState(box) { s in s.setState(key: "createError", value: "Could not load \(preset.file)") }
-          return
-        }
-        self.postState(box) { s in
-          s.setState(key: "createPasteFilename", value: preset.file)
-          s.setState(key: "createPasteCode", value: code)
-          s.setState(key: "createError", value: "")
-        }
-      }
-      return nil
-    }
-
-    reg.register("studio.compilePastedScript") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      let argCode = call.args["code"] ?? ""
-      let code = argCode.isEmpty ? readStr(rawStore, "createPasteCode", "") : argCode
-      guard !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-        postState(box) { s in s.setState(key: "createError", value: "Paste a Three.js script first") }
-        return nil
-      }
-      let rawName = (call.args["filename"] ?? readStr(rawStore, "createPasteFilename", "scene.js"))
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-      let cleanName = rawName.isEmpty ? "scene.js" : rawName
-      let lower = cleanName.lowercased()
-      let filename = (lower.hasSuffix(".js") || lower.hasSuffix(".mjs")) ? cleanName : "\(cleanName).js"
-      postState(box) { s in
-        s.setState(key: "createPasteFilename", value: filename)
-        s.setState(key: "createPasteCode", value: code)
-        s.setState(key: "createPasteBusy", value: "true")
-        s.setState(key: "createError", value: "")
-      }
-      cancelActiveDirectMediaBuild(box, resetEditing: true)
-      Task { await self.compilePastedScript(box, filename: filename, code: code) }
-      return nil
-    }
-
-    reg.register("studio.setCreatePromptWorkflow") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      if readBool(rawStore, "createPromptBusy", false) { return nil }
-      let box = StoreBox(rawStore)
-      let raw = (call.args["workflow"] ?? "general").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-      let wf = raw == "architecture" ? "architecture" : "general"
-      postState(box) { [self] s in
-        s.setState(key: "createPromptWorkflow", value: wf)
-        syncCreateMediaCapability(s)
-      }
-      return nil
-    }
-
     reg.register("studio.submitCreateFromPrompt") { [self] call in
       guard let rawStore = call.stateStore else { return nil }
       let box = StoreBox(rawStore)
@@ -344,84 +227,6 @@ extension StudioHostRuntime {
       let box = StoreBox(rawStore)
       let prompt = (call.args["prompt"] ?? readStr(rawStore, "createMediaPrompt", "")).trimmingCharacters(in: .whitespacesAndNewlines)
       Task { await self.submitCreateFromMedia(box, userPrompt: prompt) }
-      return nil
-    }
-
-    reg.register("studio.openScriptModal") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      let requested = (call.args["path"] ?? readStr(rawStore, "entryFile", "")).trimmingCharacters(in: .whitespacesAndNewlines)
-      let bridgeActive = isBridgeProjectActive(rawStore)
-      let bridgeScript = bridgeActive && !requested.isEmpty
-      postState(box) { [self] s in
-        s.setState(key: "scriptModalPath", value: requested.isEmpty ? "scene.js" : requested)
-        s.setState(key: "scriptModalIsBridge", value: bridgeScript ? "true" : "false")
-        s.setState(key: "scriptModalDiskChanged", value: "false")
-        s.setState(key: "scriptModalError", value: "")
-        s.setState(key: "scriptModalBusy", value: "false")
-        s.setState(key: "scriptModalOpen", value: "true")
-        if bridgeActive && !requested.isEmpty {
-          s.setState(key: "scriptModalLoading", value: "true")
-        } else {
-          let code = readStr(s, "inlineCode", "")
-          s.setState(key: "scriptModalCode", value: code)
-          s.setState(key: "scriptModalOriginal", value: code)
-          s.setState(key: "scriptModalLoading", value: "false")
-        }
-      }
-      if bridgeActive && !requested.isEmpty {
-        Task { await self.fetchBridgeScriptIntoModal(box, relPath: requested, reload: false) }
-      }
-      return nil
-    }
-
-    reg.register("studio.closeScriptModal") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      closeScriptModal(StoreBox(rawStore))
-      return nil
-    }
-
-    reg.register("studio.downloadScript") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      let code = call.args["code"] ?? readStr(rawStore, "scriptModalCode", "")
-      let rawName = ((call.args["filename"] ?? readStr(rawStore, "scriptModalPath", "scene.js")) as NSString).lastPathComponent
-      let fn = rawName.isEmpty ? "scene.js" : rawName
-      Task { @MainActor in self.presentFileShareSheet(box, filename: fn, data: Data(code.utf8), isText: true) }
-      return nil
-    }
-
-    reg.register("studio.reloadScriptFromDisk") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      let target = readStr(rawStore, "scriptModalPath", "").isEmpty ? readStr(rawStore, "entryFile", "") : readStr(rawStore, "scriptModalPath", "")
-      guard isBridgeProjectActive(rawStore), !target.isEmpty else { return nil }
-      postState(box) { s in
-        s.setState(key: "scriptModalLoading", value: "true")
-        s.setState(key: "scriptModalError", value: "")
-      }
-      Task { await self.fetchBridgeScriptIntoModal(box, relPath: target, reload: true) }
-      return nil
-    }
-
-    reg.register("studio.recompileScript") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      let argCode = call.args["code"] ?? ""
-      let code = argCode.isEmpty ? readStr(rawStore, "scriptModalCode", "") : argCode
-      let argPath = (call.args["path"] ?? readStr(rawStore, "scriptModalPath", "")).trimmingCharacters(in: .whitespacesAndNewlines)
-      let entry = readStr(rawStore, "entryFile", "").trimmingCharacters(in: .whitespacesAndNewlines)
-      let target = !argPath.isEmpty ? argPath : (!entry.isEmpty ? entry : "scene.js")
-      guard !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-        postState(box) { s in s.setState(key: "scriptModalError", value: "Script is empty") }
-        return nil
-      }
-      postState(box) { s in
-        s.setState(key: "scriptModalCode", value: code)
-        s.setState(key: "scriptModalBusy", value: "true")
-        s.setState(key: "scriptModalError", value: "")
-      }
-      Task { await self.recompileScript(box, target: target, code: code) }
       return nil
     }
   }

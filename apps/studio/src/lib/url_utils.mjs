@@ -132,7 +132,7 @@ function parseAuthority(authority, protocol) {
   let port = '';
   if (authority.startsWith('[')) {
     const end = authority.indexOf(']');
-    if (end < 0) return null;
+    if (end <= 1) return null;
     hostname = authority.slice(0, end + 1).toLowerCase();
     const rest = authority.slice(end + 1);
     if (rest) {

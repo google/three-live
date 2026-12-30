@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {buildHistoryState, resolveUndoTargetId} from '../../lib/viewer_state.mjs';
 import {DEFAULT_TIME_OF_DAY} from './constants.ts';
 import {batch, ctx, read, rt, showToast, write} from './state.ts';
 import {
@@ -24,52 +25,7 @@ import {
   viewportElement,
 } from './viewport.ts';
 
-function formatVersionDisplayLabel(label, summary) {
-  const base = String(label || '').trim();
-  const cleanSummary = String(summary || '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!cleanSummary || cleanSummary === base) return base;
-  return base ? base + ' · ' + cleanSummary : cleanSummary;
-}
-
-export function buildHistoryState(versions, activeVersionId) {
-  const list = Array.isArray(versions) ? versions : [];
-  const items = [];
-  let activeLabel = '';
-  for (let i = list.length - 1; i >= 0; i--) {
-    const v = list[i];
-    const id = String((v && v.id) || '');
-    const label = String((v && v.label) || id);
-    const summary = String((v && v.summary) || '');
-    const displayLabel = formatVersionDisplayLabel(label, summary);
-    const active = Boolean(v && v.active);
-    if (active && !activeLabel) activeLabel = displayLabel;
-    items.push({id, label, summary, displayLabel, active});
-  }
-  if (!activeLabel && activeVersionId) {
-    const hit = items.find((item) => item.id === activeVersionId);
-    activeLabel = hit ? hit.displayLabel : String(activeVersionId);
-  }
-  if (!activeLabel && items.length > 0) activeLabel = items[0].displayLabel;
-  return {historyItems: items, activeVersionLabel: activeLabel};
-}
-
-export function resolveUndoTargetId(versions) {
-  const list = Array.isArray(versions) ? versions : [];
-  const idx = list.findIndex((v) => v && v.active);
-  if (idx < 0) return '';
-  const cur = list[idx];
-  const explicitParent = cur && typeof cur.parentId === 'string' ? cur.parentId.trim() : '';
-  if (explicitParent && list.some((v) => v && v.id === explicitParent)) {
-    return explicitParent;
-  }
-  if (cur && cur.parentId === null) return '';
-  if (idx > 0 && list[idx - 1] && list[idx - 1].id) {
-    return String(list[idx - 1].id);
-  }
-  return '';
-}
+export {buildHistoryState, resolveUndoTargetId};
 
 export function syncLocalVersionsUi(activeId) {
   const mapped = ctx.localVersions.map((v) => ({
@@ -578,4 +534,76 @@ export function handleSceneCompileError(message) {
   } else if (!ctx.suppressDirectMediaCompileToast) {
     showToast('Scene error: ' + msg);
   }
+}
+
+export function buildRestoreReply() {
+  return {
+    restored: true,
+    lastViewerConfig: ctx.lastViewerConfig,
+    activeExplicitConfig: ctx.activeExplicitConfig,
+    activeExplicitTitle: ctx.activeExplicitTitle,
+    activeExplicitSubtitle: ctx.activeExplicitSubtitle,
+    explicitLayersFromBridge: ctx.explicitLayersFromBridge,
+    localOverrideSession: ctx.localOverrideSession,
+    loadedDemoId: ctx.loadedDemoId,
+    activeModelConfigUrl: ctx.activeModelConfigUrl,
+    localPatchUndoDepth: ctx.localPatchUndoDepth,
+    sceneBookmarkNames: ctx.sceneBookmarkNames.slice(),
+    savedBookmarks: ctx.savedBookmarks.slice(),
+  };
+}
+
+export function getLocalRestorePlan(versionId) {
+  const id = String(versionId || '');
+  const rec = id ? ctx.localVersions.find((v) => v.id === id) : null;
+  if (!rec) {
+    return {
+      found: false,
+      undoDepth: ctx.localPatchUndoDepth,
+      activeBridgePendingPatches: ctx.activeBridgePendingPatches.slice(),
+    };
+  }
+  const targetPatches = Array.isArray(rec.patches) ? rec.patches.slice() : [];
+  return {
+    found: true,
+    undoDepth: ctx.localPatchUndoDepth,
+    sameBase: rec.baseCode === ctx.activeLocalBaseCode,
+    targetPatches,
+    targetPatchKeys: targetPatches.map((p) => JSON.stringify(p)),
+    prevPatchKeys: ctx.activeLocalPatches.slice(),
+    hasBaseCode: typeof rec.baseCode === 'string',
+  };
+}
+
+export async function applyLocalRestore(versionId, reloadBase, captureLiveCameraFn) {
+  const rec = ctx.localVersions.find((v) => v.id === String(versionId || ''));
+  if (!rec) return {ok: false, undoDepth: ctx.localPatchUndoDepth};
+  const targetPatches = Array.isArray(rec.patches) ? rec.patches : [];
+  if (reloadBase && typeof rec.baseCode === 'string') {
+    cancelSafetyReveal();
+    const cam = typeof captureLiveCameraFn === 'function' ? captureLiveCameraFn() : {orbit: '', target: ''};
+    ctx.activeDirectSource = rec.baseCode;
+    const tl = typeof document !== 'undefined' ? document.querySelector('three-live') : null;
+    if (tl && typeof tl.executeScript === 'function') {
+      if (typeof tl.setAttribute === 'function') tl.setAttribute('allow-client-scripts', '');
+      await tl.executeScript(rec.baseCode);
+      ctx.localPatchUndoDepth = 0;
+      for (const p of targetPatches) {
+        const r = await rt.dispatchSceneEdit({...p, autoAccept: true});
+        if (!r || !r.applied) break;
+      }
+    } else {
+      ctx.localPatchUndoDepth = 0;
+      ctx.queuedReplayPatches = targetPatches.slice();
+      write('inlineCode', rec.baseCode);
+    }
+    batch(() => {
+      if (cam.orbit) write('pinnedCameraOrbit', cam.orbit);
+      if (cam.target) write('pinnedCameraTarget', cam.target);
+    });
+  }
+  ctx.activeLocalBaseCode = rec.baseCode;
+  ctx.activeLocalPatches = targetPatches.map((p) => JSON.stringify(p));
+  syncLocalVersionsUi(rec.id);
+  return {ok: true, undoDepth: ctx.localPatchUndoDepth};
 }

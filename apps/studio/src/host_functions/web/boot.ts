@@ -14,8 +14,6 @@
 
 import {scheduleBridgeContextSync} from './bridge.ts';
 import {
-  closeCreateDialog,
-  closeScriptModal,
   handleCreateOpenPicked,
   queueCreateMediaEntries,
 } from './create.ts';
@@ -244,10 +242,11 @@ export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
           e.preventDefault();
           const val = String(targetEl.value !== undefined ? targetEl.value : read('createPasteCode', ''));
           write('createPasteCode', val);
-          const fn = aether() && aether().host;
-          if (typeof fn === 'function') {
-            fn('studio.compilePastedScript', {code: val, filename: String(read('createPasteFilename', 'scene.js'))});
-          }
+          rt.emitHostEvent({
+            type: 'compilePastedScript',
+            code: val,
+            filename: String(read('createPasteFilename', 'scene.js')),
+          });
           return;
         }
         if (
@@ -262,13 +261,11 @@ export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
           const val = String(targetEl.value !== undefined ? targetEl.value : read('scriptModalCode', ''));
           write('scriptModalCode', val);
           if (val !== String(read('scriptModalOriginal', '')) || read('scriptModalError', '')) {
-            const fn = aether() && aether().host;
-            if (typeof fn === 'function') {
-              fn('studio.recompileScript', {
-                code: val,
-                path: String(read('scriptModalPath', '') || read('entryFile', 'scene.js')),
-              });
-            }
+            rt.emitHostEvent({
+              type: 'recompileScript',
+              code: val,
+              path: String(read('scriptModalPath', '') || read('entryFile', 'scene.js')),
+            });
           }
           return;
         }
@@ -280,8 +277,7 @@ export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
           if (!open && !read('hasModel', false)) {
             if (!read('createModalOpen', false) && !read('backendModalOpen', false)) {
               e.preventDefault();
-              const fn = aether() && aether().host;
-              if (typeof fn === 'function') fn('studio.openCreateDialog', {intent: 'create', tab: 'prompt'});
+              rt.emitHostEvent({type: 'openCreateDialog', intent: 'create', tab: 'prompt'});
             }
             return;
           }
@@ -324,9 +320,9 @@ export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
               write('backendModalOpen', false);
             });
           } else if (read('scriptModalOpen', false)) {
-            closeScriptModal();
+            rt.emitHostEvent({type: 'closeScriptModal'});
           } else if (read('createModalOpen', false)) {
-            closeCreateDialog();
+            rt.emitHostEvent({type: 'closeCreateDialog'});
           } else if (read('photoOpen', false)) {
             if (read('photoMode', false)) reframePhoto();
             else write('photoOpen', false);

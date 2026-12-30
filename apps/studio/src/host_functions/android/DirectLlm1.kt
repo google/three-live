@@ -601,7 +601,7 @@ internal fun AppHostFunctions.runDirectEdit(store: StateStore, prompt: String, s
             if (proj != null) {
               applyProject(store, proj, base, preserveView = true)
               if (readBool(store, "scriptModalOpen", false) && readBool(store, "scriptModalIsBridge", false)) {
-                io.execute { notifyScriptModalDiskChange(store, base) }
+                emitHostEvent(JSONObject().put("type", "scriptDiskChange").put("base", base))
               }
               syncedToBridge = true
             }

@@ -14,7 +14,6 @@
 
 import {
   isOrbitLevel as frameIsLevelOrbit,
-  mergeBookmarkNames as mergeBookmarkNameList,
   parseAngleDeg as frameParseAngleDeg,
   parseAutoFrameResponse as parseAutoFrameJson,
   sanitizeCameraRelayPayload as sanitizeCameraRelay,
@@ -78,15 +77,6 @@ export function loadLocalSavedBookmarks() {
   } catch {
     return [];
   }
-}
-
-export function syncBookmarkState(sceneList, savedList) {
-  ctx.sceneBookmarkNames = Array.isArray(sceneList) ? sceneList.slice() : [];
-  ctx.savedBookmarks = Array.isArray(savedList) ? savedList.slice() : [];
-  const merged = mergeBookmarkNameList(ctx.sceneBookmarkNames, ctx.savedBookmarks);
-  write('hasBookmarks', merged.length > 0);
-  write('bookmarkNames', merged);
-  write('savedBookmarkCount', ctx.savedBookmarks.length);
 }
 
 export function exitWalkthroughIfEnteringOrbit(tl, nextNav) {

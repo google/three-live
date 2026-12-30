@@ -13,8 +13,6 @@
 // limitations under the License.
 
 import {
-  MAX_LINK_PAYLOAD_CHARS,
-  MAX_LINK_SCRIPT_BYTES,
   TIER1_ADD_CUES,
   TIER1_REMOVE_CUES,
   TIER1_REPLACE_CUES,
@@ -46,96 +44,6 @@ export function studioAssetUrl(rel) {
     throw new Error('Asset URL must remain same-origin');
   }
   return resolved.href;
-}
-
-export function sceneAssetUrl(rel) {
-  return studioAssetUrl('scenes/' + rel);
-}
-
-function fromBase64Url(text) {
-  if (!/^[A-Za-z0-9_-]*$/.test(text)) throw new Error('Invalid base64url link.');
-  const b64 = text.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (text.length % 4)) % 4);
-  return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-}
-
-function toBase64Url(bytes) {
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    bin += String.fromCharCode(...bytes.subarray(i, Math.min(i + 0x8000, bytes.length)));
-  }
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-export async function decodeSceneParam(value) {
-  const str = String(value || '');
-  if (str.length > MAX_LINK_PAYLOAD_CHARS) throw new Error('Shared link is too long.');
-  const kind = str.slice(0, 2);
-  const raw = fromBase64Url(str.slice(2));
-  let bytes = raw;
-  if (kind === 'z:') {
-    if (typeof DecompressionStream !== 'function') {
-      throw new Error('This browser cannot decode compressed scene links.');
-    }
-    const reader = new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
-    const chunks = [];
-    let total = 0;
-    for (;;) {
-      const {done, value: chunk} = await reader.read();
-      if (done) break;
-      total += chunk.length;
-      if (total > MAX_LINK_SCRIPT_BYTES) {
-        await reader.cancel();
-        throw new Error('Scene exceeds 128 KB.');
-      }
-      chunks.push(chunk);
-    }
-    bytes = new Uint8Array(total);
-    let offset = 0;
-    for (const c of chunks) {
-      bytes.set(c, offset);
-      offset += c.length;
-    }
-  } else if (kind !== 'b:') {
-    throw new Error('Unknown shared link format.');
-  }
-  if (bytes.length > MAX_LINK_SCRIPT_BYTES) throw new Error('Scene exceeds 128 KB.');
-  return new TextDecoder('utf-8', {fatal: true}).decode(bytes);
-}
-
-export async function encodeSceneParam(code) {
-  const bytes = new TextEncoder().encode(String(code || ''));
-  if (bytes.length > MAX_LINK_SCRIPT_BYTES) throw new Error('Scene exceeds 128 KB.');
-  let encoded;
-  if (typeof CompressionStream === 'function') {
-    const reader = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw')).getReader();
-    const chunks = [];
-    let total = 0;
-    for (;;) {
-      const {done, value: chunk} = await reader.read();
-      if (done) break;
-      total += chunk.length;
-      chunks.push(chunk);
-    }
-    const out = new Uint8Array(total);
-    let offset = 0;
-    for (const c of chunks) {
-      out.set(c, offset);
-      offset += c.length;
-    }
-    encoded = 'z:' + toBase64Url(out);
-  } else {
-    encoded = 'b:' + toBase64Url(bytes);
-  }
-  if (encoded.length > MAX_LINK_PAYLOAD_CHARS) {
-    throw new Error('Compressed scene is too large for a URL link.');
-  }
-  return encoded;
-}
-
-export function findDemo(key) {
-  const k = String(key || '').trim();
-  if (!k) return null;
-  return ctx.demoCatalog.find((p) => p.id === k || (Array.isArray(p.aliases) && p.aliases.includes(k))) || null;
 }
 
 export function slugifyFilename(raw, fallback) {

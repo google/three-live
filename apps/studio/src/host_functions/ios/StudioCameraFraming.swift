@@ -134,33 +134,6 @@ extension StudioHostRuntime {
     }
   }
 
-  func mergeBookmarkNameList(sceneList: [String], savedList: [[String: Any]]) -> [String] {
-    var out: [String] = []
-    var seen: Set<String> = []
-    for r in sceneList {
-      let s = r.trimmingCharacters(in: .whitespacesAndNewlines)
-      let k = s.lowercased()
-      if !s.isEmpty && seen.insert(k).inserted { out.append(s) }
-    }
-    for d in savedList {
-      let s = ((d["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-      let k = s.lowercased()
-      if !s.isEmpty && seen.insert(k).inserted { out.append(s) }
-    }
-    return out
-  }
-
-  func syncBookmarkState(_ s: StateStore, sceneList: [String], savedList: [[String: Any]]) {
-    let merged = lock.withLock { () -> [String] in
-      sceneBookmarkNames = sceneList
-      savedBookmarks = savedList
-      return mergeBookmarkNameList(sceneList: sceneList, savedList: savedList)
-    }
-    s.setState(key: "hasBookmarks", value: merged.isEmpty ? "false" : "true")
-    s.setState(key: "bookmarkNames", value: stringifyJson(merged))
-    s.setState(key: "savedBookmarkCount", value: String(savedList.count))
-  }
-
   func nextPhotoCaptureRev(_ s: StateStore) -> Int {
     let cur = readInt(s, "photoCaptureRevision", 0)
     return lock.withLock { () -> Int in

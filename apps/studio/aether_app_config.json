@@ -73,6 +73,8 @@
       "/project/files",
       "/project/patches",
       "/project/rebuild",
+      "/project/bookmarks",
+      "/files",
       "/context",
       "/events",
       "/edit",

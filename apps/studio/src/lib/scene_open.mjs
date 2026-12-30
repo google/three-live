@@ -33,6 +33,7 @@ import {
   sanitizeSceneThreeLiveToSidecar,
   sanitizeSidecarConfig,
 } from './sidecar_config.mjs';
+import {decodeSceneLinkPayload} from './share_link.mjs';
 import {
   asStr,
   batch,
@@ -265,6 +266,7 @@ export async function openModelFromUrl(rawUrl, updateUrl, opts) {
     }
 
     await refreshCurrentLocalNavSnapshot();
+    if (gen !== sctx.hashLoadGen) return false;
     if (o.trackPending) {
       await callHost('studio.host.snapshot', {
         op: 'beginPending',
@@ -321,6 +323,7 @@ export async function openModelFromUrl(rawUrl, updateUrl, opts) {
     const code = await res.text();
     if (gen !== sctx.hashLoadGen) return false;
     await refreshCurrentLocalNavSnapshot();
+    if (gen !== sctx.hashLoadGen) return false;
     if (o.trackPending) {
       await callHost('studio.host.snapshot', {
         op: 'beginPending',
@@ -374,6 +377,26 @@ export async function openModelFromUrl(rawUrl, updateUrl, opts) {
   }
 }
 
+export async function loadDemoSource(preset) {
+  if (!preset || !preset.file) throw new Error('Invalid demo preset');
+  if (sctx.platform === 'web') {
+    const fetchFn = getFetch();
+    if (!fetchFn) throw new Error('Fetch unavailable');
+    const res = await fetchFn(sceneAssetUrl(preset.file), {cache: 'no-store'});
+    if (!res || !res.ok) throw new Error('HTTP ' + (res ? res.status : 'error'));
+    return await res.text();
+  }
+  const loaded = await callHost('studio.host.openScene', {
+    op: 'loadDemoSource',
+    id: preset.id,
+    file: preset.file,
+  });
+  if (!loaded || typeof loaded.code !== 'string') {
+    throw new Error((loaded && loaded.error) || 'Could not read bundled demo');
+  }
+  return loaded.code;
+}
+
 export async function loadDemoById(id, updateHash) {
   if (sctx.demoCatalog.length === 0) await loadDemoManifest();
   const preset = findDemo(id);
@@ -383,26 +406,10 @@ export async function loadDemoById(id, updateHash) {
   }
   const gen = ++sctx.hashLoadGen;
   try {
-    let code = '';
-    if (sctx.platform === 'web') {
-      const fetchFn = getFetch();
-      if (!fetchFn) throw new Error('Fetch unavailable');
-      const res = await fetchFn(sceneAssetUrl(preset.file), {cache: 'no-store'});
-      if (!res || !res.ok) throw new Error('HTTP ' + (res ? res.status : 'error'));
-      code = await res.text();
-    } else {
-      const loaded = await callHost('studio.host.openScene', {
-        op: 'loadDemoSource',
-        id: preset.id,
-        file: preset.file,
-      });
-      if (!loaded || typeof loaded.code !== 'string') {
-        throw new Error((loaded && loaded.error) || 'Could not read bundled demo');
-      }
-      code = loaded.code;
-    }
+    const code = await loadDemoSource(preset);
     if (gen !== sctx.hashLoadGen) return false;
     await refreshCurrentLocalNavSnapshot();
+    if (gen !== sctx.hashLoadGen) return false;
     sctx.lastViewerConfig = DEMO_VIEWER_CONFIG;
     sctx.activeExplicitConfig = null;
     sctx.activeExplicitTitle = true;
@@ -443,7 +450,10 @@ export async function openFromUrl(rawArg) {
   if (readBool('createUrlBusy', false) || readBool('createPasteBusy', false)) return;
   let raw = asStr(rawArg, '').trim();
   if (!raw) {
-    const inp = await callHost('studio.host.openScene', {op: 'readUrlInput'}).catch(() => null);
+    const inp = await callHost('studio.host.openScene', {
+      op: 'readInput',
+      id: 'studio_create_url_input',
+    }).catch(() => null);
     raw = asStr(inp && inp.value, '').trim() || readStr('createUrl', '').trim();
   }
   if (!raw) {
@@ -467,12 +477,10 @@ export async function openFromUrl(rawArg) {
       const frag = raw.slice(hashIdx + 1);
       const sParam = getQueryParam(frag, 's');
       if (sParam) {
-        const dec = await callHost('studio.host.openScene', {op: 'decodeLink', value: sParam});
-        if (!dec || typeof dec.code !== 'string') {
-          throw new Error((dec && dec.error) || 'Could not decode shared scene link');
-        }
+        const decodedCode = await decodeSceneLinkPayload(sParam);
         if (gen !== sctx.hashLoadGen) return;
         await refreshCurrentLocalNavSnapshot();
+        if (gen !== sctx.hashLoadGen) return;
         await callHost('studio.host.snapshot', {
           op: 'beginPending',
           kind: 'url',
@@ -495,7 +503,7 @@ export async function openFromUrl(rawArg) {
         await callHost('studio.host.openScene', {
           op: 'openScript',
           name: 'shared.js',
-          text: dec.code,
+          text: decodedCode,
           title: 'Shared scene',
           subtitle: '',
           demoId: '',
@@ -575,10 +583,7 @@ export async function openFromHash() {
   if (parsed.sceneCode) {
     const gen = ++sctx.hashLoadGen;
     try {
-      const dec = await callHost('studio.host.openScene', {op: 'decodeLink', value: parsed.sceneCode});
-      if (!dec || typeof dec.code !== 'string') {
-        throw new Error((dec && dec.error) || 'Could not decode shared scene link');
-      }
+      const decodedCode = await decodeSceneLinkPayload(parsed.sceneCode);
       if (gen !== sctx.hashLoadGen) return false;
       sctx.lastViewerConfig = DEMO_VIEWER_CONFIG;
       sctx.activeExplicitConfig = null;
@@ -593,7 +598,7 @@ export async function openFromHash() {
       await callHost('studio.host.openScene', {
         op: 'openScript',
         name: 'shared.js',
-        text: dec.code,
+        text: decodedCode,
         title: 'Shared scene',
         subtitle: '',
         demoId: '',

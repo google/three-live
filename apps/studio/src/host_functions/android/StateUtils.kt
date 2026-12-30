@@ -28,8 +28,6 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.TimeZone
-import java.util.zip.Deflater
-import java.util.zip.Inflater
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -124,19 +122,6 @@ internal fun AppHostFunctions.isShareableRemoteModelUrl(raw: String): Boolean =
       u.protocol.equals("https", ignoreCase = true) && !isLoopbackUrl(u.toString())
     }
     .getOrDefault(false)
-
-internal fun AppHostFunctions.buildShareableModelUrl(modelUrl: String, configUrl: String = activeModelConfigUrl): String? {
-  val trimmed = modelUrl.trim()
-  if (!isShareableRemoteModelUrl(trimmed)) return null
-  val encModel = URLEncoder.encode(trimmed, "UTF-8").replace("+", "%20")
-  val cfg = configUrl.trim()
-  return if (isShareableRemoteModelUrl(cfg)) {
-    val encCfg = URLEncoder.encode(cfg, "UTF-8").replace("+", "%20")
-    "${PUBLIC_STUDIO_URL}?model=$encModel&config=$encCfg"
-  } else {
-    "${PUBLIC_STUDIO_URL}?model=$encModel"
-  }
-}
 
 internal fun AppHostFunctions.isDirectReady(store: StateStore): Boolean {
   val provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
@@ -499,24 +484,6 @@ internal fun AppHostFunctions.copyToClipboard(store: StateStore, text: String, t
   }
 }
 
-internal fun AppHostFunctions.deflateRawBase64Url(input: ByteArray): String {
-  val deflater = Deflater(Deflater.DEFAULT_COMPRESSION, true)
-  return try {
-    deflater.setInput(input)
-    deflater.finish()
-    val out = ByteArrayOutputStream()
-    val buf = ByteArray(4096)
-    while (!deflater.finished()) {
-      val n = deflater.deflate(buf)
-      if (n <= 0) break
-      out.write(buf, 0, n)
-    }
-    Base64.encodeToString(out.toByteArray(), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-  } finally {
-    deflater.end()
-  }
-}
-
 internal fun AppHostFunctions.clearCameraState(s: StateStore) {
   lastCameraTarget = ""
   sceneDefaultTarget = ""
@@ -533,29 +500,4 @@ internal fun AppHostFunctions.clearCameraState(s: StateStore) {
   s.setState("fieldOfView", "")
   s.setState("minCameraOrbit", "")
   s.setState("maxCameraOrbit", "")
-}
-
-internal fun AppHostFunctions.inflateRaw(input: ByteArray, maxBytes: Int = MAX_LINK_SCRIPT_BYTES): ByteArray {
-  val inflater = Inflater(true)
-  return try {
-    inflater.setInput(input)
-    val out = ByteArrayOutputStream()
-    val buf = ByteArray(4096)
-    while (!inflater.finished()) {
-      val n = inflater.inflate(buf)
-      if (n == 0) {
-        if (inflater.needsInput() || inflater.needsDictionary()) {
-          error("Truncated or invalid shared scene link")
-        }
-      } else {
-        if (out.size() + n > maxBytes) {
-          error("Shared scene link exceeds size limit")
-        }
-        out.write(buf, 0, n)
-      }
-    }
-    out.toByteArray()
-  } finally {
-    inflater.end()
-  }
 }

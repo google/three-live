@@ -23,15 +23,22 @@ import {attachWebDomListeners} from './boot.ts';
 import {
   applyCameraRelayPayload,
   captureLiveCamera,
+  emitCameraAction,
+  exitWalkthroughIfEnteringOrbit,
   handleBridgeCaptureRequest,
   loadLocalSavedBookmarks,
+  syncWebLensShiftAttr,
 } from './camera.ts';
-import {notifyScriptModalDiskChange} from './create.ts';
+import {MAX_LINK_SCRIPT_BYTES} from './constants.ts';
+import {syncCreateMediaCapability} from './create.ts';
 import {
+  applyLocalRestore,
   beginPendingCompile,
+  buildRestoreReply,
   captureSceneSnapshot,
   clearPendingCompile,
   completePendingCompile,
+  getLocalRestorePlan,
   handleSceneCompileError,
   restoreSceneSnapshot,
 } from './history.ts';
@@ -52,7 +59,7 @@ import {
   savePref,
   write,
 } from './state.ts';
-import {decodeSceneParam, revokeSceneBlobUrls} from './utils.ts';
+import {downloadTextScript, revokeCreateMediaBlobUrls, revokeSceneBlobUrls} from './utils.ts';
 import {
   applyCameraAttrs,
   applyViewerAttrs,
@@ -263,7 +270,8 @@ export const hostPrimitiveHandlers = {
   'studio.host.savePref': {
     run: ({args}) => {
       const key = String((args && args.key) || '');
-      if (!ALLOWED_NON_SECRET_PREFS.has(key)) return;
+      const allowed = ALLOWED_NON_SECRET_PREFS.has(key) || (key.startsWith('bookmarks.') && key.length <= 128);
+      if (!allowed) return;
       savePref(key, args && args.value !== undefined ? String(args.value) : '');
     },
   },
@@ -302,10 +310,39 @@ export const hostPrimitiveHandlers = {
       } else if (a.type === 'bookmarks') {
         if (Array.isArray(a.sceneBookmarkNames)) ctx.sceneBookmarkNames = a.sceneBookmarkNames.slice();
         if (Array.isArray(a.savedBookmarks)) ctx.savedBookmarks = a.savedBookmarks.slice();
-      } else if (a.type === 'script_disk_change') {
-        notifyScriptModalDiskChange(String(a.base || ''));
       } else if (a.type === 'update_backend') {
         updateBackendStatus();
+      } else if (a.type === 'sync_lens_shift') {
+        syncWebLensShiftAttr(viewportElement(), a.shift);
+      } else if (a.type === 'bookmark_camera') {
+        const tl = viewportElement();
+        if (a.embedded) {
+          ctx.lastWalkPitchDeg = NaN;
+          if (tl) tl.removeAttribute('camera-lens-shift');
+        } else {
+          if (tl) {
+            tl.removeAttribute('data-bookmark-name');
+            exitWalkthroughIfEnteringOrbit(tl, String(a.nav || 'orbit'));
+            if (a.fovDeg) tl.setAttribute('max-field-of-view', '100deg');
+            syncWebLensShiftAttr(tl, a.lensShift);
+          }
+          if (a.target) ctx.lastCameraTarget = String(a.target);
+          ctx.lastWalkPitchDeg =
+            typeof a.pitchDeg === 'number' && Number.isFinite(a.pitchDeg) ? a.pitchDeg : NaN;
+          if (a.action && typeof a.action === 'object') emitCameraAction(a.action);
+        }
+      } else if (a.type === 'open_create') {
+        ctx.sampleAduReqGen += 1;
+        revokeCreateMediaBlobUrls();
+        ctx.createOpenEntries = [];
+        ctx.createMediaEntries = [];
+        syncCreateMediaCapability();
+      } else if (a.type === 'clear_create_media') {
+        ctx.sampleAduReqGen += 1;
+        revokeCreateMediaBlobUrls();
+        ctx.createMediaEntries = [];
+      } else if (a.type === 'sync_create_cap') {
+        syncCreateMediaCapability();
       }
     },
   },
@@ -552,7 +589,7 @@ export const hostPrimitiveHandlers = {
   },
 
   'studio.host.snapshot': {
-    run: ({args}) => {
+    run: async ({args}) => {
       const a = args || {};
       if (a.op === 'capture') {
         const navId = Number(a.navId);
@@ -569,20 +606,23 @@ export const hostPrimitiveHandlers = {
         if (!snap) return {restored: false};
         ctx.activeLocalNavId = navId;
         restoreSceneSnapshot(snap, {fromHistory: Boolean(a.fromHistory)});
-        return {
-          restored: true,
-          lastViewerConfig: ctx.lastViewerConfig,
-          activeExplicitConfig: ctx.activeExplicitConfig,
-          activeExplicitTitle: ctx.activeExplicitTitle,
-          activeExplicitSubtitle: ctx.activeExplicitSubtitle,
-          explicitLayersFromBridge: ctx.explicitLayersFromBridge,
-          localOverrideSession: ctx.localOverrideSession,
-          loadedDemoId: ctx.loadedDemoId,
-          activeModelConfigUrl: ctx.activeModelConfigUrl,
-          localPatchUndoDepth: ctx.localPatchUndoDepth,
-          sceneBookmarkNames: ctx.sceneBookmarkNames.slice(),
-          savedBookmarks: ctx.savedBookmarks.slice(),
-        };
+        return buildRestoreReply();
+      }
+      if (a.op === 'closePending') {
+        const kinds = Array.isArray(a.kinds) ? a.kinds : [];
+        if (ctx.pendingCompile && kinds.includes(ctx.pendingCompile.kind)) {
+          const prev = ctx.pendingCompile.prev;
+          clearPendingCompile();
+          restoreSceneSnapshot(prev);
+          return buildRestoreReply();
+        }
+        return {restored: false};
+      }
+      if (a.op === 'localRestorePlan') {
+        return getLocalRestorePlan(a.versionId);
+      }
+      if (a.op === 'applyLocalRestore') {
+        return await applyLocalRestore(a.versionId, Boolean(a.reloadBase), captureLiveCamera);
       }
       if (a.op === 'release') {
         const ids = Array.isArray(a.ids) ? a.ids : [];
@@ -632,13 +672,45 @@ export const hostPrimitiveHandlers = {
   'studio.host.openScene': {
     run: async ({args}) => {
       const a = args || {};
-      if (a.op === 'readUrlInput') {
-        const el = typeof document !== 'undefined' ? document.getElementById('studio_create_url_input') : null;
+      if (a.op === 'readInput') {
+        const id = String(a.id || '');
+        const el = id && typeof document !== 'undefined' ? document.getElementById(id) : null;
         return {value: el && typeof el.value === 'string' ? el.value : ''};
       }
-      if (a.op === 'decodeLink') {
-        const code = await decodeSceneParam(String(a.value || ''));
-        return {code};
+      if (a.op === 'shareMeta') {
+        const src = ctx.activeDirectSource || String(read('inlineCode', ''));
+        const bytes = utf8ByteLength(src);
+        return {
+          undoDepth: ctx.localPatchUndoDepth,
+          loadedDemoId: ctx.loadedDemoId,
+          isUnmodifiedDemo: Boolean(ctx.loadedDemoId && ctx.activeDirectSource === ctx.loadedDemoSource),
+          activeDirectSource: bytes <= 200_000 ? src : '',
+          sourceTooLarge: bytes > MAX_LINK_SCRIPT_BYTES,
+          activeModelConfigUrl: ctx.activeModelConfigUrl,
+        };
+      }
+      if (a.op === 'executeInline') {
+        const code = String(a.code || '');
+        const target = String(a.target || 'scene.js');
+        const prevInline = String(a.prevInline !== undefined ? a.prevInline : read('inlineCode', ''));
+        ctx.activeDirectSource = code;
+        ctx.queuedReplayPatches = [];
+        ctx.activeBridgePendingPatches = [];
+        ctx.scriptCompileStartedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const tl = viewportElement();
+        if (tl && tl.hasAttribute('src')) tl.removeAttribute('src');
+        batch(() => {
+          write('modelUrl', '');
+          write('inlineCode', code);
+          write('entryFile', target);
+          write('modelFile', '');
+          write('canShareLink', true);
+        });
+        if (tl && prevInline === code && typeof tl.executeScript === 'function') {
+          tl.setAttribute('allow-client-scripts', '');
+          Promise.resolve(tl.executeScript(code)).catch(() => {});
+        }
+        return {ok: true};
       }
       if (a.op === 'loadDemoSource') {
         return {error: 'Web loads demos via fetch'};
@@ -672,6 +744,16 @@ export const hostPrimitiveHandlers = {
         return {ok: true};
       }
       return {ok: false};
+    },
+  },
+
+  'studio.host.files.save': {
+    run: ({args}) => {
+      const a = args || {};
+      const leaf = (String(a.filename || 'scene.js').replace(/\\/g, '/').split('/').pop() || 'scene.js').trim();
+      const safeName = !leaf || leaf === '.' || leaf === '..' ? 'scene.js' : leaf;
+      downloadTextScript(String(a.text || ''), safeName);
+      return {ok: true};
     },
   },
 };

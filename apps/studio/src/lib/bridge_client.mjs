@@ -111,6 +111,7 @@ async function handleProjectEvent(ev, base) {
   if (ev.type === 'project_updated' && ev.project) {
     if (readBool('isEditing', false)) return;
     if (!readBool('hasModel', false) || !isBridgeProjectActive()) return;
+    if (sctx.isRestoringVersion) return;
     const meta = await callHost('studio.host.getBridgeContextMeta', {}).catch(() => null);
     if (meta && (meta.isRestoringVersion || meta.hasPendingCompile)) return;
     const nextVer = asStr(ev.versionId !== undefined ? ev.versionId : ev.project.activeVersionId, '');
@@ -121,7 +122,9 @@ async function handleProjectEvent(ev, base) {
     if (typeof sreg.applyProject === 'function') {
       await sreg.applyProject(ev.project, base, true);
     }
-    void callHost('studio.host.handleBridgeEvent', {type: 'script_disk_change', base}).catch(() => {});
+    if (typeof sreg.notifyScriptModalDiskChange === 'function') {
+      void sreg.notifyScriptModalDiskChange(base);
+    }
     if (curUrl && nextUrl === curUrl) {
       void applyGlbOnlyLiveUpdate(ev);
     }

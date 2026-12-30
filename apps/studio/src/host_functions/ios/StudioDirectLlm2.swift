@@ -282,7 +282,7 @@ extension StudioHostRuntime {
           let proj = parsed["project"] as? [String: Any]
         {
           applyProject(box, projectJson: stringifyJson(proj), base: base, preserveView: true)
-          Task { await self.notifyScriptModalDiskChange(box, base: base) }
+          emitHostEvent(["type": "scriptDiskChange", "base": base])
           syncedToBridge = true
         }
       } else {

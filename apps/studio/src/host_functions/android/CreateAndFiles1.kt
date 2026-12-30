@@ -14,6 +14,8 @@
 
 package com.google.aetherux.app.host
 
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
@@ -403,69 +405,6 @@ internal fun AppHostFunctions.syncCreateMediaCapability(store: StateStore) {
   store.setState("createPromptCanSubmit", promptCanSubmit.toString())
 }
 
-internal fun AppHostFunctions.closeCreateDialog(store: StateStore) {
-  sampleAduReqGen.incrementAndGet()
-  val cur = pendingCompile.get()
-  val restore = if (cur != null && (cur.kind == "paste" || cur.kind == "url")) clearPendingCompile(expectedToken = cur.token)?.prev else null
-  synchronized(createLock) { createMediaEntries.clear() }
-  postState(store) { s ->
-    if (restore != null) restoreSceneSnapshot(s, restore)
-    s.setState("createModalOpen", "false")
-    s.setState("createUrlBusy", "false")
-    s.setState("createPasteBusy", "false")
-    s.setState("createMediaFiles", "[]")
-    s.setState("createMediaPrompt", "")
-    s.setState("createMediaWorkflow", "general")
-    s.setState("createMediaSampleBusy", "false")
-    s.setState("createMediaBusy", "false")
-    s.setState("createPromptText", "")
-    s.setState("createPromptWorkflow", "general")
-    s.setState("createPromptBusy", "false")
-    s.setState("createError", "")
-  }
-}
-
-internal fun AppHostFunctions.closeScriptModal(store: StateStore) {
-  val cur = pendingCompile.get()
-  val restore = if (cur != null && cur.kind == "script") clearPendingCompile()?.prev else null
-  postState(store) { s ->
-    if (restore != null) restoreSceneSnapshot(s, restore)
-    s.setState("scriptModalOpen", "false")
-    s.setState("scriptModalBusy", "false")
-    s.setState("scriptModalError", "")
-    s.setState("scriptModalDiskChanged", "false")
-  }
-}
-
-internal fun AppHostFunctions.compilePastedScript(store: StateStore, filename: String, code: String) {
-  if (isBridgeProjectActive(store) && readStr(store, "createModalIntent", "create") == "replace") {
-    val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
-    val body = JSONObject().put("path", filename).put("content", code).put("rebuild", true).put("summary", "Pasted $filename")
-    runCatching {
-        val (status, text) = httpRequest("POST", apiUrl(base, "/project/files"), mapOf("Content-Type" to "application/json"), body.toString().toByteArray(StandardCharsets.UTF_8))
-        val json = runCatching { JSONObject(text) }.getOrNull()
-        if (status !in 200..299) error(json?.optString("error")?.takeIf { it.isNotBlank() } ?: "HTTP $status")
-        json?.optJSONObject("project")?.let { applyProject(store, it, base, preserveView = false) }
-        postState(store) { s ->
-          s.setState("createPasteBusy", "false")
-          s.setState("createModalOpen", "false")
-        }
-        showToast(store, "Saved & compiled $filename")
-      }
-      .onFailure { err ->
-        postState(store) { s ->
-          s.setState("createPasteBusy", "false")
-          s.setState("createError", err.message ?: err.toString())
-        }
-      }
-    return
-  }
-  val prevSnap = captureSceneSnapshot(store)
-  localOverrideSession.set(true)
-  beginPendingCompile(store, "paste", prevSnap, filename, false)
-  openLocalScriptFile(store, filename, code, "Pasted script", silentLoading = true)
-}
-
 internal fun AppHostFunctions.submitCreateFromMedia(store: StateStore, userPrompt: String) {
   if (!submitCreateMediaInFlight.compareAndSet(false, true)) return
   var nextAction: (() -> Unit)? = null
@@ -671,27 +610,55 @@ internal fun AppHostFunctions.submitCreateFromPrompt(store: StateStore, userProm
   nextAction?.invoke()
 }
 
-internal fun AppHostFunctions.fetchBridgeScriptIntoModal(store: StateStore, relPath: String, reload: Boolean) {
-  val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
-  val enc = relPath.replace("\\", "/").split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+internal fun AppHostFunctions.exportCurrentScript(store: StateStore, entry: String) {
+  var code = readStr(store, "inlineCode", "")
+  if (code.isBlank() && isBridgeProjectActive(store) && entry.isNotBlank()) {
+    val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
+    val enc = entry.replace("\\", "/").split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+    val (status, text) = runCatching { httpRequest("GET", apiUrl(base, "/files/$enc")) }.getOrNull() ?: (0 to "")
+    if (status in 200..299) code = text
+  }
+  if (code.isBlank()) {
+    showToast(store, "No scene script available")
+    return
+  }
+  shareTextScript(store, code, entry.substringAfterLast('/').ifBlank { "scene.js" })
+}
+
+internal fun AppHostFunctions.shareTextScript(store: StateStore, code: String, filename: String) {
   runCatching {
-      val (status, text) = httpRequest("GET", apiUrl(base, "/files/$enc"))
-      if (status !in 200..299) error("HTTP $status")
-      postState(store) { s ->
-        s.setState("scriptModalCode", text)
-        s.setState("scriptModalOriginal", text)
-        s.setState("scriptModalDiskChanged", "false")
-        s.setState("scriptModalLoading", "false")
-      }
-    }
-    .onFailure { err ->
-      postState(store) { s ->
-        if (!reload) {
-          s.setState("scriptModalCode", "")
-          s.setState("scriptModalOriginal", "")
+      val shareDir = File(appContext.cacheDir, "studio_scripts").apply { mkdirs() }
+      val shareFile = File(shareDir, filename)
+      shareFile.writeBytes(code.toByteArray(StandardCharsets.UTF_8))
+      val shareUri =
+        runCatching {
+            val fpClass = Class.forName("androidx.core.content.FileProvider")
+            val getUri =
+              fpClass.getMethod("getUriForFile", Context::class.java, String::class.java, File::class.java)
+            getUri.invoke(null, appContext, "${appContext.packageName}.fileprovider", shareFile) as? Uri
+          }
+          .getOrNull()
+      mainHandler.post {
+        val send =
+          if (shareUri != null) {
+            Intent(Intent.ACTION_SEND).apply {
+              type = "text/javascript"
+              putExtra(Intent.EXTRA_STREAM, shareUri)
+              putExtra(Intent.EXTRA_SUBJECT, filename)
+              addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+          } else {
+            Intent(Intent.ACTION_SEND).apply {
+              type = "text/plain"
+              putExtra(Intent.EXTRA_SUBJECT, filename)
+              putExtra(Intent.EXTRA_TEXT, code)
+            }
+          }
+        val chooser = Intent.createChooser(send, "Export $filename").apply {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        s.setState("scriptModalLoading", "false")
-        s.setState("scriptModalError", (if (reload) "Reload failed: " else "Failed to load $relPath: ") + (err.message ?: err))
+        appContext.startActivity(chooser)
       }
     }
+    .onFailure { copyToClipboard(store, code, "Copied $filename to clipboard") }
 }

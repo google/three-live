@@ -17,7 +17,6 @@ import {
   formatTargetMeters as frameTargetMeters,
   isOrbitLevel as frameIsLevelOrbit,
   levelOrbitString as frameLevelOrbit,
-  mergeBookmarkNames as mergeBookmarkNameList,
   parseAutoFrameResponse as parseAutoFrameJson,
   parseMeters as frameParseMeters,
   parseOrbitString as frameParseOrbit,
@@ -27,7 +26,6 @@ import {
 } from '../../lib/camera_framing.mjs';
 import {
   applyCameraRelayPayload,
-  bookmarkStorageKey,
   callDirectVisionAutoFrame,
   captureLiveCamera,
   captureSilentViewportSnapshot,
@@ -36,7 +34,6 @@ import {
   exitWalkthroughIfEnteringOrbit,
   fetchAutoFrameSceneSummary,
   readLiveVfovDeg,
-  syncBookmarkState,
   syncWebLensShiftAttr,
 } from './camera.ts';
 import {
@@ -54,7 +51,6 @@ import {
   isDirectConfigured,
   normalizeBaseUrl,
   read,
-  savePref,
   showToast,
   write,
 } from './state.ts';
@@ -271,184 +267,6 @@ export const cameraHandlers = {
           ? 'Squared up to ' + (sel.mesh || 'surface')
           : 'Surface normal unavailable — centered & leveled',
       );
-    },
-  },
-  'studio.onBookmarkChange': {
-    run: ({args}) => {
-      const name = String((args && args.name) || '');
-      const rawShift = args && args.lensShift;
-      const hasShift =
-        rawShift !== undefined &&
-        rawShift !== null &&
-        rawShift !== '' &&
-        typeof rawShift !== 'boolean' &&
-        Number.isFinite(Number(rawShift));
-      const sh = hasShift ? Math.max(-0.35, Math.min(0.35, Number(rawShift))) : null;
-      batch(() => {
-        write('activeBookmark', name);
-        if (sh !== null) write('cameraLensShift', sh);
-      });
-      if (sh !== null) {
-        const tl = viewportElement();
-        if (tl) {
-          if (Math.abs(sh) > 1e-4) tl.setAttribute('camera-lens-shift', sh.toFixed(4));
-          else tl.removeAttribute('camera-lens-shift');
-        }
-      }
-    },
-  },
-  'studio.selectBookmark': {
-    run: ({args}) => {
-      const name = String((args && args.name) || '').trim();
-      if (!name) return;
-      const match = ctx.savedBookmarks.find((b) => b && b.name.toLowerCase() === name.toLowerCase());
-      const tl = viewportElement();
-      if (!match) {
-        ctx.lastWalkPitchDeg = NaN;
-        if (tl) tl.removeAttribute('camera-lens-shift');
-        batch(() => {
-          write('activeBookmark', name);
-          write('viewerBookmarkName', name);
-          write('cameraLensShift', 0);
-        });
-        return;
-      }
-      const rawNav = match.navigation || 'orbit';
-      const hasEyePos = Array.isArray(match.eyePosition) && match.eyePosition.length >= 3;
-      const nav = (rawNav === 'walkthrough' || rawNav === 'fly') && !hasEyePos && match.orbit ? 'orbit' : rawNav;
-      if (tl) {
-        tl.removeAttribute('data-bookmark-name');
-        exitWalkthroughIfEnteringOrbit(tl, nav);
-        if (match.fovDeg) tl.setAttribute('max-field-of-view', '100deg');
-      }
-      batch(() => {
-        write('activeBookmark', name);
-        write('viewerBookmarkName', '');
-        write('navigation', nav);
-        if (match.orbit) write('pinnedCameraOrbit', match.orbit);
-        if (match.target) {
-          write('pinnedCameraTarget', match.target);
-          ctx.lastCameraTarget = match.target;
-        }
-        ctx.lastWalkPitchDeg =
-          typeof match.pitchDeg === 'number' && Number.isFinite(match.pitchDeg) ? match.pitchDeg : NaN;
-        if (match.fovDeg) {
-          write('maxFieldOfView', '100deg');
-          if (nav === 'walkthrough' || nav === 'fly') write('walkFov', Math.round(match.fovDeg));
-          else write('fieldOfView', match.fovDeg + 'deg');
-        }
-        if (match.eyeHeight) write('frameEyeHeight', match.eyeHeight);
-        const sh =
-          typeof match.lensShift === 'number' && Number.isFinite(match.lensShift)
-            ? Math.max(-0.35, Math.min(0.35, match.lensShift))
-            : 0;
-        write('cameraLensShift', sh);
-        if (tl) {
-          if (Math.abs(sh) > 1e-4) tl.setAttribute('camera-lens-shift', sh.toFixed(4));
-          else tl.removeAttribute('camera-lens-shift');
-        }
-        if (match.orbit) write('frameIsLevel', frameIsLevelOrbit(match.orbit));
-      });
-      emitCameraAction({
-        orbit: match.orbit,
-        target: match.target,
-        eyePosition: match.eyePosition,
-        yawDeg: match.yawDeg,
-        pitchDeg: match.pitchDeg,
-        eyeHeight: match.eyeHeight,
-        jump: true,
-      });
-    },
-  },
-  'studio.saveBookmarkView': {
-    run: async ({args}) => {
-      const name = String((args && args.name) || '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 80);
-      if (!name) {
-        showToast('Enter a name to save this view');
-        return;
-      }
-      const nav = String(read('navigation', 'orbit'));
-      const live = captureLiveCamera();
-      const orbit = live.orbit || String(read('lastCameraOrbit', '') || read('pinnedCameraOrbit', ''));
-      const target = live.target || String(read('pinnedCameraTarget', ''));
-      const fovRaw =
-        nav === 'walkthrough' || nav === 'fly'
-          ? Number(read('walkFov', 70))
-          : parseFloat(String(read('fieldOfView', '') || ''));
-      const entry = {name, navigation: nav};
-      if (orbit) entry.orbit = orbit;
-      if (target) entry.target = target;
-      if (Number.isFinite(fovRaw) && fovRaw >= 12 && fovRaw <= 110) entry.fovDeg = fovRaw;
-      const eh = Number(read('frameEyeHeight', 1.65));
-      if (nav === 'walkthrough' || nav === 'fly') {
-        entry.eyeHeight = eh;
-        const tl = viewportElement();
-        try {
-          const wt = tl && tl.walkthroughController;
-          const pose = wt && typeof wt.getPose === 'function' ? wt.getPose() : null;
-          if (pose && Array.isArray(pose.position) && pose.position.length >= 3) {
-            const pEh = Number.isFinite(pose.eyeHeight) ? pose.eyeHeight : eh;
-            entry.eyeHeight = pEh;
-            entry.eyePosition = [
-              Number(pose.position[0]),
-              Number(pose.position[1]) + pEh,
-              Number(pose.position[2]),
-            ];
-          }
-          if (pose && Number.isFinite(pose.yawDeg)) entry.yawDeg = Number(pose.yawDeg);
-          if (pose && Number.isFinite(pose.pitchDeg)) entry.pitchDeg = Number(pose.pitchDeg);
-        } catch {
-          // Fall back to orbit/target if walkthrough pose unavailable.
-        }
-      }
-      const sh = Number(read('cameraLensShift', 0));
-      if (Number.isFinite(sh) && Math.abs(sh) > 1e-4) entry.lensShift = Math.max(-0.35, Math.min(0.35, sh));
-
-      const existed = mergeBookmarkNameList(ctx.sceneBookmarkNames, ctx.savedBookmarks).some(
-        (n) => n.toLowerCase() === name.toLowerCase(),
-      );
-      if (isBridgeProjectActive()) {
-        try {
-          const base = normalizeBaseUrl(read('bridgeUrl', ''));
-          const resp = await fetch(apiUrl(base, '/project/bookmarks'), {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify(entry),
-          });
-          const data = await resp.json();
-          if (!resp.ok || !data.ok) {
-            throw new Error((data && data.error) || 'Failed to save view');
-          }
-          batch(() => {
-            syncBookmarkState(ctx.sceneBookmarkNames, data.savedBookmarks || []);
-            write('activeBookmark', name);
-            write('viewerBookmarkName', '');
-            write('frameSaveOpen', false);
-            write('frameSaveName', '');
-          });
-          showToast((existed ? 'Updated "' : 'Saved "') + name + '"');
-          return;
-        } catch (err) {
-          showToast('Save view failed: ' + ((err && err.message) || String(err)));
-          return;
-        }
-      }
-      const next = ctx.savedBookmarks.filter((b) => b && b.name.toLowerCase() !== name.toLowerCase());
-      const prevIdx = ctx.savedBookmarks.findIndex((b) => b && b.name.toLowerCase() === name.toLowerCase());
-      if (prevIdx >= 0) next.splice(prevIdx, 0, entry);
-      else next.push(entry);
-      savePref(bookmarkStorageKey(), JSON.stringify(next.slice(-64)));
-      batch(() => {
-        syncBookmarkState(ctx.sceneBookmarkNames, next.slice(-64));
-        write('activeBookmark', name);
-        write('viewerBookmarkName', '');
-        write('frameSaveOpen', false);
-        write('frameSaveName', '');
-      });
-      showToast((existed ? 'Updated "' : 'Saved "') + name + '"');
     },
   },
   'studio.autoFrameShot': {

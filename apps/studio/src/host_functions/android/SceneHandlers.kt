@@ -255,67 +255,6 @@ internal fun AppHostFunctions.registerSceneHandlers() {
       null
     }
 
-    HostFunctionRegistry.register("studio.shareLink") { call ->
-      val store = call.stateStore ?: return@register null
-      val activeDemo = readStr(store, "activeDemoId", "")
-      val code = readStr(store, "inlineCode", "")
-      if (loadedDemoId.isNotEmpty() && activeDemo == loadedDemoId && code == loadedDemoSource && localPatchUndoDepth.get() == 0) {
-        val url = "${PUBLIC_STUDIO_URL}#p=${URLEncoder.encode(loadedDemoId, "UTF-8")}"
-        copyToClipboard(store, url, "Copied demo link")
-        return@register null
-      }
-      fun encodeAndCopy(source: String) {
-        if (source.isBlank()) {
-          showToast(store, "Share link works for single-file .js scenes and demos (export .glb to share binary models)")
-          return
-        }
-        val rawBytes = source.toByteArray(StandardCharsets.UTF_8)
-        if (rawBytes.size > MAX_LINK_SCRIPT_BYTES) {
-          showToast(store, "Scene exceeds 128 KB link limit")
-          return
-        }
-        val encoded = runCatching { "z:" + deflateRawBase64Url(rawBytes) }.getOrNull()
-        if (encoded == null || encoded.length > MAX_LINK_PAYLOAD_CHARS) {
-          showToast(store, "Scene is too large for a URL link")
-          return
-        }
-        val msg =
-          if (localPatchUndoDepth.get() > 0) "Copied share link (fast patches are not included)"
-          else "Copied share link"
-        copyToClipboard(store, "${PUBLIC_STUDIO_URL}#s=$encoded", msg)
-      }
-      if (code.isNotBlank()) {
-        encodeAndCopy(code)
-        return@register null
-      }
-      val entryFile = readStr(store, "entryFile", "").trim()
-      val connected = isBridgeProjectActive(store)
-      val sourceArr = runCatching { JSONArray(readStr(store, "sourceFiles", "[]")) }.getOrDefault(JSONArray())
-      if (connected && canShareBridgeEntry(entryFile, sourceArr)) {
-        val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
-        val relPath = entryFile.replace("\\", "/").split("/").joinToString("/") {
-          URLEncoder.encode(it, "UTF-8").replace("+", "%20")
-        }
-        io.execute {
-          val (status, body) = runCatching { httpRequest("GET", apiUrl(base, "/files/$relPath")) }
-            .getOrDefault(0 to "")
-          if (status in 200..299 && body.isNotBlank()) {
-            encodeAndCopy(body)
-          } else {
-            showToast(store, "Could not load $entryFile from bridge")
-          }
-        }
-        return@register null
-      }
-      val remoteShare = buildShareableModelUrl(readStr(store, "modelUrl", ""))
-      if (remoteShare != null) {
-        copyToClipboard(store, remoteShare, "Copied share link")
-        return@register null
-      }
-      showToast(store, "Share link works for single-file .js scenes, demos, and https:// model URLs (export .glb to share local files)")
-      null
-    }
-
     HostFunctionRegistry.register("studio.activateAR") { call ->
       val store = call.stateStore ?: return@register null
       showToast(store, "Use the AR button in the viewport to launch Scene Viewer")

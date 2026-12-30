@@ -17,7 +17,7 @@
  * controllers. Injectable in Node unit tests via `setStudioRuntimeAdapter`.
  */
 
-import {scheduleToast} from './ui_actions.mjs';
+import {copyTextWithToast, scheduleToast} from './ui_actions.mjs';
 
 let customAdapter = null;
 
@@ -173,6 +173,30 @@ export function showToast(msg, durationMs) {
   );
 }
 
+export function copyText(text, okToast, errToast) {
+  const payload = String(text ?? '');
+  if (customAdapter && typeof customAdapter.writeClipboard === 'function') {
+    Promise.resolve(customAdapter.writeClipboard(payload)).then(
+      () => showToast(okToast),
+      () => showToast(errToast),
+    );
+    return;
+  }
+  const a = getAether();
+  if (a && a.clipboard && typeof a.clipboard.writeText === 'function') {
+    try {
+      Promise.resolve(a.clipboard.writeText(payload)).then(
+        () => showToast(okToast),
+        () => showToast(errToast),
+      );
+    } catch {
+      showToast(errToast);
+    }
+    return;
+  }
+  copyTextWithToast(payload, okToast, errToast, showToast);
+}
+
 export function formatBytes(bytes) {
   const n = Number(bytes) || 0;
   if (n < 1024) return Math.round(n) + ' B';
@@ -226,6 +250,9 @@ export const sctx = {
   sceneBookmarkNames: [],
   savedBookmarks: [],
   isReplayingPatches: false,
+  isRestoringVersion: false,
+  activeBridgePendingPatches: [],
+  scriptModalReqGen: 0,
   drainingEvents: false,
   drainingAgain: false,
   drainLoopGen: 0,
@@ -293,6 +320,9 @@ export function resetStudioControllerState() {
   sctx.sceneBookmarkNames = [];
   sctx.savedBookmarks = [];
   sctx.isReplayingPatches = false;
+  sctx.isRestoringVersion = false;
+  sctx.activeBridgePendingPatches = [];
+  sctx.scriptModalReqGen += 1;
   sctx.drainingEvents = false;
   sctx.drainingAgain = false;
   sctx.drainLoopGen += 1;

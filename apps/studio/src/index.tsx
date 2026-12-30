@@ -25,20 +25,37 @@ import {computeSolarDateState} from './lib/solar.mjs';
 import {
   bootStudio,
   clearSelection,
+  closeCreateDialog as runCloseCreateDialog,
   closeProject,
+  closeScriptModal as runCloseScriptModal,
+  compilePastedScript as runCompilePastedScript,
   connectBridge,
+  downloadScript as runDownloadScript,
   hideSelectedMeshes,
   loadDemoById,
+  loadStarterScript as runLoadStarterScript,
+  onBookmarkChange as runBookmarkChange,
   onMeshClick,
   onSceneError,
   onSceneLoaded,
+  openCreateDialog as runOpenCreateDialog,
   openFromUrl,
+  openScriptModal as runOpenScriptModal,
+  recompileScript as runRecompileScript,
+  reloadScriptFromDisk as runReloadScriptFromDisk,
   removeSelection,
   reopenBridgeProject,
+  restoreVersion as runRestoreVersion,
+  saveBookmarkView as runSaveBookmarkView,
+  selectBookmark as runSelectBookmark,
   selectBridgeRunner,
   setBackendMode as applyBackendMode,
   setBridgeUrl as applyBridgeUrl,
+  setCreateMediaWorkflow as applyCreateMediaWorkflow,
+  setCreatePromptWorkflow as applyCreatePromptWorkflow,
   setEditSpeedMode as applyEditSpeedMode,
+  shareLink as runShareLink,
+  undoVersion as runUndoVersion,
 } from './lib/studio_runtime.mjs';
 import {
   computeBridgeCommandCopy,
@@ -524,6 +541,22 @@ export default function StudioApp() {
   const handleCloseProject = () => {
     closeProject();
   };
+  const handleRestoreVersion = (versionId) => { runRestoreVersion(versionId); };
+  const handleUndoVersion = () => { runUndoVersion(); };
+  const handleSelectBookmark = (name) => { runSelectBookmark(name); };
+  const handleSaveBookmarkView = (name) => { runSaveBookmarkView(name); };
+  const handleShareLink = () => { runShareLink(); };
+  const handleOpenCreateDialog = (args) => { runOpenCreateDialog(args); };
+  const handleCloseCreateDialog = () => { runCloseCreateDialog(); };
+  const handleSetCreateMediaWorkflow = (wf) => { applyCreateMediaWorkflow(wf); };
+  const handleSetCreatePromptWorkflow = (wf) => { applyCreatePromptWorkflow(wf); };
+  const handleLoadStarterScript = () => { runLoadStarterScript(); };
+  const handleCompilePastedScript = (args) => { runCompilePastedScript(args); };
+  const handleOpenScriptModal = (args) => { runOpenScriptModal(args); };
+  const handleCloseScriptModal = () => { runCloseScriptModal(); };
+  const handleReloadScriptFromDisk = () => { runReloadScriptFromDisk(); };
+  const handleRecompileScript = (args) => { runRecompileScript(args); };
+  const handleDownloadScript = (args) => { runDownloadScript(args); };
   const handleReopenBridgeProject = () => {
     reopenBridgeProject();
   };
@@ -645,12 +678,7 @@ export default function StudioApp() {
           })
         }
         onNavigationChange={(e) => setNavigation(e.mode)}
-        onBookmarkChange={(e) =>
-          Aether.host('studio.onBookmarkChange', {
-            name: e.name,
-            lensShift: e.lensShift,
-          })
-        }
+        onBookmarkChange={(e) => runBookmarkChange({name: e.name, lensShift: e.lensShift})}
         onEditResult={(e) =>
           Aether.host('studio.onEditResult', {
             revision: e.revision,
@@ -718,6 +746,7 @@ export default function StudioApp() {
             bridgeConnected={bridgeConnected} demoScenes={demoScenes}
             openBackendModal={openBackendModal} reopenBridgeTitle={reopenBridgeTitle}
             onLoadDemo={handleLoadDemo} onReopenBridgeProject={handleReopenBridgeProject}
+            onOpenCreateDialog={handleOpenCreateDialog}
           />
         )}
 
@@ -726,14 +755,14 @@ export default function StudioApp() {
             activeBookmark={activeBookmark} frameAutoBusy={frameAutoBusy}
             frameSaveName={frameSaveName} frameSaveOpen={frameSaveOpen} photoBusy={photoBusy}
             photoOrientation={photoOrientation} setFrameSaveName={setFrameSaveName}
-            setFrameSaveOpen={setFrameSaveOpen}
+            setFrameSaveOpen={setFrameSaveOpen} onSaveBookmarkView={handleSaveBookmarkView}
           />
         )}
 
         {!photoOpen && showBookmarkStrip && (
           <BookmarkStrip
             activeBookmark={activeBookmark} bookmarkNames={bookmarkNames} drawerOpen={drawerOpen}
-            isWide={isWide} photoMode={photoMode}
+            isWide={isWide} photoMode={photoMode} onSelectBookmark={handleSelectBookmark}
           />
         )}
 
@@ -775,7 +804,7 @@ export default function StudioApp() {
             setDrawerOpen={setDrawerOpen} setFrameOpen={setFrameOpen}
             setHistoryOpen={setHistoryOpen} setLayersOpen={setLayersOpen} setSunOpen={setSunOpen}
             setWalkFov={setWalkFov} showWalk={showWalk} sunOpen={sunOpen} walkFov={walkFov}
-            onClearSelection={handleClearSelection}
+            onClearSelection={handleClearSelection} onSelectBookmark={handleSelectBookmark}
           />
         )}
       </Box>
@@ -820,6 +849,9 @@ export default function StudioApp() {
             xrEnterLabel={xrEnterLabel} xrHands={xrHands} onClearMeasure={handleClearMeasure}
             onClearSelection={handleClearSelection} onRemoveSelection={handleRemoveSelection}
             onSetEditSpeedMode={handleSetEditSpeedMode} onCloseProject={handleCloseProject}
+            onRestoreVersion={handleRestoreVersion} onUndoVersion={handleUndoVersion}
+            onOpenCreateDialog={handleOpenCreateDialog} onOpenScriptModal={handleOpenScriptModal}
+            onShareLink={handleShareLink}
           />
         </Box>
       )}
@@ -862,6 +894,9 @@ export default function StudioApp() {
             xrEnterLabel={xrEnterLabel} xrHands={xrHands} onClearMeasure={handleClearMeasure}
             onClearSelection={handleClearSelection} onRemoveSelection={handleRemoveSelection}
             onSetEditSpeedMode={handleSetEditSpeedMode} onCloseProject={handleCloseProject}
+            onRestoreVersion={handleRestoreVersion} onUndoVersion={handleUndoVersion}
+            onOpenCreateDialog={handleOpenCreateDialog} onOpenScriptModal={handleOpenScriptModal}
+            onShareLink={handleShareLink}
           />
         </Box>
       )}
@@ -923,6 +958,11 @@ export default function StudioApp() {
           setCreatePasteFilename={setCreatePasteFilename} setCreatePromptText={setCreatePromptText}
           setCreateTab={setCreateTab} setCreateUrl={setCreateUrl}
           onOpenCreateAiSettings={handleOpenCreateAiSettings} onOpenFromUrl={handleOpenFromUrl}
+          onCloseCreateDialog={handleCloseCreateDialog}
+          onSetCreateMediaWorkflow={handleSetCreateMediaWorkflow}
+          onSetCreatePromptWorkflow={handleSetCreatePromptWorkflow}
+          onLoadStarterScript={handleLoadStarterScript}
+          onCompilePastedScript={handleCompilePastedScript}
         />
       )}
 
@@ -937,6 +977,9 @@ export default function StudioApp() {
           setScriptModalDiskChanged={setScriptModalDiskChanged}
           setScriptModalError={setScriptModalError}
           onCopyScript={handleCopyScript} onRevertScript={handleRevertScript}
+          onCloseScriptModal={handleCloseScriptModal} onDownloadScript={handleDownloadScript}
+          onReloadScriptFromDisk={handleReloadScriptFromDisk}
+          onRecompileScript={handleRecompileScript} onShareLink={handleShareLink}
         />
       )}
 

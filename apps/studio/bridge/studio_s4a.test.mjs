@@ -428,9 +428,9 @@ test('S4a lockstep handler registration parity and zero external deps in _test_h
   assert.ok(imports.every((i) => i.startsWith('node:')), `loader must only import node:* built-ins, got ${imports}`);
 
   const collect = (platform, pat) => new Set([...readHostSource(platform, STUDIO_ROOT).matchAll(pat)].map((m) => m[1]));
-  const w = collect('web', /['"](studio(?:\.host)?\.[A-Za-z0-9_]+)['"]\s*:\s*\{/g);
-  const a = collect('android', /register(?:Async)?\(\s*"(studio(?:\.host)?\.[A-Za-z0-9_]+)"/g);
-  const i = collect('ios', /register(?:Async)?\(\s*"(studio(?:\.host)?\.[A-Za-z0-9_]+)"/g);
+  const w = collect('web', /['"](studio(?:\.host)?\.[A-Za-z0-9_.]+)['"]\s*:\s*\{/g);
+  const a = collect('android', /register(?:Async)?\(\s*"(studio(?:\.host)?\.[A-Za-z0-9_.]+)"/g);
+  const i = collect('ios', /register(?:Async)?\(\s*"(studio(?:\.host)?\.[A-Za-z0-9_.]+)"/g);
 
   for (const h of S4A_MIGRATED_HANDLERS) {
     assert.equal(w.has(h), false, `web must not register ${h}`);

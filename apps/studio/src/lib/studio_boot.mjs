@@ -31,6 +31,11 @@ import {
   startBridgeEdit,
 } from './bridge_client.mjs';
 import {
+  closeCreateDialog,
+  compilePastedScript,
+  openCreateDialog,
+} from './create_controller.mjs';
+import {
   computeNavKey,
   parseStudioUrl,
   registerLocalNavEntry,
@@ -40,6 +45,11 @@ import {
 } from './navigation.mjs';
 import {applyProject} from './project_lifecycle.mjs';
 import {loadDemoManifest, openFromHash, openFromUrl} from './scene_open.mjs';
+import {
+  closeScriptModal,
+  notifyScriptModalDiskChange,
+  recompileScript,
+} from './script_controller.mjs';
 import {formatHour, localTzOffsetHours} from './solar.mjs';
 import {
   asStr,
@@ -232,6 +242,18 @@ async function dispatchHostEvents(events) {
         syncDocumentTitle();
       } else if (ev.type === 'openFromUrl') {
         await openFromUrl(ev.url);
+      } else if (ev.type === 'scriptDiskChange') {
+        await notifyScriptModalDiskChange(asStr(ev.base, ''));
+      } else if (ev.type === 'openCreateDialog') {
+        openCreateDialog(ev.args || ev);
+      } else if (ev.type === 'closeCreateDialog') {
+        await closeCreateDialog();
+      } else if (ev.type === 'closeScriptModal') {
+        await closeScriptModal();
+      } else if (ev.type === 'compilePastedScript') {
+        await compilePastedScript(ev.args || ev);
+      } else if (ev.type === 'recompileScript') {
+        await recompileScript(ev.args || ev);
       } else if (ev.type === 'syncUserTouched') {
         if (typeof ev.userTouchedMood === 'boolean') sctx.userTouchedMood = ev.userTouchedMood;
         if (typeof ev.userTouchedView === 'boolean') sctx.userTouchedView = ev.userTouchedView;
@@ -248,15 +270,18 @@ export function startHostEventLoop() {
   const myGen = ++sctx.drainLoopGen;
   let backoffMs = 500;
   const isActive = () => sctx.initialized && myGen === sctx.drainLoopGen;
+  const stop = () => {
+    if (myGen === sctx.drainLoopGen) sctx.drainingEvents = false;
+  };
   const step = () => {
     if (!isActive()) {
-      sctx.drainingEvents = false;
+      stop();
       return;
     }
     callHost('studio.host.drainEvents', {wait: true})
       .then((res) => {
         if (!isActive() || !res || res.closed) {
-          sctx.drainingEvents = false;
+          stop();
           return;
         }
         backoffMs = 500;
@@ -265,13 +290,13 @@ export function startHostEventLoop() {
           if (isActive()) {
             Promise.resolve().then(step);
           } else {
-            sctx.drainingEvents = false;
+            stop();
           }
         });
       })
       .catch(() => {
         if (!isActive()) {
-          sctx.drainingEvents = false;
+          stop();
           return;
         }
         const delay = backoffMs;
@@ -281,7 +306,7 @@ export function startHostEventLoop() {
           if (isActive()) {
             step();
           } else {
-            sctx.drainingEvents = false;
+            stop();
           }
         }, delay);
       });

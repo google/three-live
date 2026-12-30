@@ -17,10 +17,8 @@ import {
   MAX_DIRECT_MEDIA_FILES,
   MAX_DIRECT_MEDIA_TOTAL_BYTES,
 } from './constants.ts';
-import {clearPendingCompile, restoreSceneSnapshot} from './history.ts';
 import {uploadOrOpenEntries} from './project_open.ts';
 import {
-  apiUrl,
   batch,
   ctx,
   getDirectConfig,
@@ -29,7 +27,7 @@ import {
   read,
   write,
 } from './state.ts';
-import {formatBytes, revokeCreateMediaBlobUrls} from './utils.ts';
+import {formatBytes} from './utils.ts';
 
 export function pickPrimaryJsEntry(items) {
   if (!Array.isArray(items) || items.length === 0) return null;
@@ -234,79 +232,4 @@ export function syncCreateMediaCapability() {
     write('createPromptBtnLabel', promptBtnLabel);
     write('createPromptCanSubmit', promptCanSubmit);
   });
-}
-
-export function closeCreateDialog() {
-  ctx.hashLoadGen += 1;
-  ctx.sampleAduReqGen += 1;
-  if (ctx.pendingCompile && (ctx.pendingCompile.kind === 'paste' || ctx.pendingCompile.kind === 'url')) {
-    const prev = ctx.pendingCompile.prev;
-    clearPendingCompile();
-    restoreSceneSnapshot(prev);
-  }
-  revokeCreateMediaBlobUrls();
-  ctx.createMediaEntries = [];
-  batch(() => {
-    write('createModalOpen', false);
-    write('createUrlBusy', false);
-    write('createPasteBusy', false);
-    write('createMediaFiles', []);
-    write('createMediaCanSubmit', false);
-    write('createMediaPrompt', '');
-    write('createMediaWorkflow', 'general');
-    write('createMediaSampleBusy', false);
-    write('createMediaBusy', false);
-    write('createPromptText', '');
-    write('createPromptWorkflow', 'general');
-    write('createPromptBusy', false);
-    write('createError', '');
-  });
-}
-
-export function closeScriptModal() {
-  ctx.scriptModalReqGen += 1;
-  if (ctx.pendingCompile && ctx.pendingCompile.kind === 'script') {
-    const prev = ctx.pendingCompile.prev;
-    clearPendingCompile();
-    restoreSceneSnapshot(prev);
-  }
-  batch(() => {
-    write('scriptModalOpen', false);
-    write('scriptModalBusy', false);
-    write('scriptModalError', '');
-    write('scriptModalDiskChanged', false);
-  });
-}
-
-export function notifyScriptModalDiskChange(base) {
-  if (!read('scriptModalOpen', false) || !read('scriptModalIsBridge', false)) return;
-  const target = String(read('scriptModalPath', '') || read('entryFile', '')).trim();
-  if (!target) return;
-  const reqGen = ctx.scriptModalReqGen;
-  const rel = target.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
-  void fetch(apiUrl(base, '/files/' + rel), {cache: 'no-store'})
-    .then((r) => (r.ok ? r.text() : null))
-    .then((text) => {
-      if (
-        text === null ||
-        reqGen !== ctx.scriptModalReqGen ||
-        !read('scriptModalOpen', false) ||
-        String(read('scriptModalPath', '')).trim() !== target
-      ) {
-        return;
-      }
-      const orig = String(read('scriptModalOriginal', ''));
-      const cur = String(read('scriptModalCode', ''));
-      if (text === orig) return;
-      if (cur === orig) {
-        batch(() => {
-          write('scriptModalCode', text);
-          write('scriptModalOriginal', text);
-          write('scriptModalDiskChanged', false);
-        });
-      } else {
-        write('scriptModalDiskChanged', true);
-      }
-    })
-    .catch(() => {});
 }

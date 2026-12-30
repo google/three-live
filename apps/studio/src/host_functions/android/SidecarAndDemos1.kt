@@ -485,3 +485,49 @@ internal fun AppHostFunctions.openLocalModelFile(
     onDone?.invoke()
   }
 }
+
+internal fun AppHostFunctions.syncViewerCache(viewer: JSONObject?) {
+  if (viewer == null) {
+    lastViewerMood = ""
+    lastViewerSolar = null
+    lastViewerExposure = null
+    lastViewerConfigJson = null
+    return
+  }
+  lastViewerConfigJson = viewer.toString()
+  lastViewerMood = viewer.optString("mood", "").trim()
+  val vSolar = viewer.optJSONObject("solar")
+  lastViewerSolar =
+    if (vSolar != null && vSolar.length() > 0) JSONObject(vSolar.toString()) else null
+  val snap = JSONObject()
+  if (viewer.has("exposure") && !viewer.isNull("exposure")) {
+    when (val ev = viewer.opt("exposure")) {
+      is String -> if (ev.trim().equals("auto", ignoreCase = true)) snap.put("exposure", "auto")
+      is Number -> ev.toDouble().takeIf { it.isFinite() }?.let { snap.put("exposure", kotlin.math.max(0.0, it)) }
+    }
+  }
+  for (k in listOf("exposureMin", "exposureMax", "exposureSpeed")) {
+    if (viewer.has(k) && !viewer.isNull(k)) {
+      parsePositiveDecimalBound(viewer.opt(k))?.let { snap.put(k, it) }
+    }
+  }
+  lastViewerExposure = if (snap.length() > 0) snap else null
+}
+
+internal fun serializeDemosMeta(demos: List<DemoScene>): JSONArray {
+  val arr = JSONArray()
+  for (d in demos) {
+    arr.put(
+      JSONObject()
+        .put("id", d.id)
+        .put("file", d.file)
+        .put("thumb", d.thumb)
+        .put("tag", d.tag)
+        .put("name", d.name)
+        .put("description", d.description)
+        .put("aliases", JSONArray(d.aliases))
+        .put("featured", d.featured)
+    )
+  }
+  return arr
+}

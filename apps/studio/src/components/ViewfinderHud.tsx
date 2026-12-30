@@ -50,7 +50,7 @@ export function ViewfinderMatte({vfFrameH, vfFrameW, vfPadX, vfPadY}) {
 
 export function ViewfinderTopBar({
   activeBookmark, frameAutoBusy, frameSaveName, frameSaveOpen, photoBusy, photoOrientation,
-  setFrameSaveName, setFrameSaveOpen,
+  setFrameSaveName, setFrameSaveOpen, onSaveBookmarkView,
 }) {
   const effectivePhotoOrientation = photoOrientation === 'portrait' ? 'portrait' : 'landscape';
   return (
@@ -93,7 +93,7 @@ export function ViewfinderTopBar({
           <Button
             id="studio_frame_save_confirm_btn"
             className="studio-btn studio-chip-btn-active"
-            onClick={() => Aether.host('studio.saveBookmarkView', {name: frameSaveName})}>
+            onClick={() => onSaveBookmarkView(frameSaveName)}>
             Save
           </Button>
           <Button
@@ -112,7 +112,7 @@ export function ViewfinderTopBar({
             <Button
               id="studio_frame_update_bm_btn"
               className="studio-btn studio-pill-btn"
-              onClick={() => Aether.host('studio.saveBookmarkView', {name: activeBookmark})}>
+              onClick={() => onSaveBookmarkView(activeBookmark)}>
               {'Update "' + activeBookmark + '"'}
             </Button>
           ) : null}

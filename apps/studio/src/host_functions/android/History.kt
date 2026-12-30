@@ -262,146 +262,89 @@ internal fun AppHostFunctions.appendEditLog(store: StateStore, msg: String) {
   }
 }
 
-internal fun AppHostFunctions.restoreVersion(store: StateStore, versionId: String) {
-  if (!isBridgeProjectActive(store)) {
-    val rec: LocalVersion?
-    val prevBase: String?
-    val prevKeys: List<String>
-    synchronized(localVersions) {
-      rec = localVersions.firstOrNull { it.id == versionId }
-      prevBase = activeLocalBaseCode
-      prevKeys = activeLocalPatchJsons.toList()
-    }
-    if (rec == null) return
-    val targetKeys = rec.patchJsons
-    val sameBase = rec.baseCode == prevBase
-    fun isPrefix(shorter: List<String>, longer: List<String>): Boolean =
-      shorter.size <= longer.size && shorter.indices.all { shorter[it] == longer[it] }
-    fun reloadBaseAndReplay(targetCode: String) {
-      localPatchUndoDepth.set(0)
-      synchronized(queuedReplayPatches) {
-        queuedReplayPatches.clear()
-        for (raw in targetKeys) {
-          runCatching { JSONObject(raw) }.getOrNull()?.let { queuedReplayPatches.add(it) }
-        }
-      }
-      val currentCode = readStr(store, "inlineCode", "")
-      if (currentCode == targetCode) {
-        // Force Compose's LaunchedEffect(config.code) to re-run when inlineCode is unchanged.
-        postState(store) { it.setState("inlineCode", "") }
-        mainHandler.postDelayed({ store.setState("inlineCode", targetCode) }, 16L)
-      } else {
-        postState(store) { it.setState("inlineCode", targetCode) }
-      }
-    }
-    fun replayPatchJson(raw: String): Boolean {
-      val obj = runCatching { JSONObject(raw).put("autoAccept", true) }.getOrNull() ?: return false
-      val r = runCatching { dispatchSceneEdit(store, obj) }.getOrNull()
-      return r != null && r["applied"] == "true"
-    }
+internal fun AppHostFunctions.buildRestoreReply(): JSONObject {
+  val exp = activeExplicitSidecar
+  val v = lastViewerConfigJson?.let { runCatching { JSONObject(it) }.getOrNull() }
+    ?: exp?.optJSONObject("viewer")
+  val sceneBms = synchronized(savedBookmarksLock) { sceneBookmarkNames.toList() }
+  val savedBms = synchronized(savedBookmarksLock) { savedBookmarks.toList() }
+  return JSONObject()
+    .put("restored", true)
+    .put("lastViewerConfig", v ?: JSONObject.NULL)
+    .put("activeExplicitConfig", exp ?: JSONObject.NULL)
+    .put("activeExplicitTitle", !(exp?.optString("title", "").isNullOrBlank()))
+    .put("activeExplicitSubtitle", !(exp?.optString("subtitle", "").isNullOrBlank()))
+    .put("explicitLayersFromBridge", explicitLayersFromBridge)
+    .put("localOverrideSession", localOverrideSession.get())
+    .put("loadedDemoId", loadedDemoId)
+    .put("activeModelConfigUrl", activeModelConfigUrl)
+    .put("localPatchUndoDepth", localPatchUndoDepth.get())
+    .put("sceneBookmarkNames", JSONArray(sceneBms))
+    .put("savedBookmarks", JSONArray(savedBms))
+}
 
-    if (sameBase) {
-      val depth = localPatchUndoDepth.get()
-      if (isPrefix(targetKeys, prevKeys) && depth >= prevKeys.size - targetKeys.size) {
-        repeat(prevKeys.size - targetKeys.size) {
-          runCatching { dispatchSceneEdit(store, JSONObject().put("op", "undo")) }
-        }
-      } else if (isPrefix(prevKeys, targetKeys) && depth == prevKeys.size) {
-        for (i in prevKeys.size until targetKeys.size) {
-          if (!replayPatchJson(targetKeys[i])) break
-        }
-      } else if (depth >= prevKeys.size) {
-        while (localPatchUndoDepth.get() > 0) {
-          val r = runCatching { dispatchSceneEdit(store, JSONObject().put("op", "undo")) }.getOrNull()
-          if (r == null || r["applied"] != "true") break
-        }
-        for (raw in targetKeys) {
-          if (!replayPatchJson(raw)) break
-        }
-      } else if (rec.baseCode != null) {
-        reloadBaseAndReplay(rec.baseCode)
-      }
-    } else if (rec.baseCode != null) {
-      reloadBaseAndReplay(rec.baseCode)
-    }
-    synchronized(localVersions) {
-      activeLocalBaseCode = rec.baseCode
-      activeLocalPatchJsons.clear()
-      activeLocalPatchJsons.addAll(targetKeys)
-    }
-    syncLocalVersionsUi(store, rec.id)
-    showToast(store, "Restored ${rec.id}")
-    return
+internal fun AppHostFunctions.buildLocalRestorePlan(versionId: String): JSONObject {
+  val rec: LocalVersion?
+  val prevBase: String?
+  val prevKeys: List<String>
+  synchronized(localVersions) {
+    rec = if (versionId.isNotEmpty()) localVersions.firstOrNull { it.id == versionId } else null
+    prevBase = activeLocalBaseCode
+    prevKeys = activeLocalPatchJsons.toList()
   }
-  val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
-  val prevUrl = readStr(store, "modelUrl", "")
-  isRestoringVersion.set(true)
-  try {
-    runCatching {
-      val enc = URLEncoder.encode(versionId, "UTF-8")
-      val (code, text) = httpRequest("POST", apiUrl(base, "/versions/$enc/restore"))
-      val data = JSONObject(text)
-      if (code !in 200..299) error(optNullableString(data, "error", "HTTP $code"))
-      val proj = data.optJSONObject("project")
-      if (proj != null) {
-        val rawNext = optNullableString(proj, "glbUrl")
-        val nextUrl = if (rawNext.isNotEmpty()) apiUrl(base, rawNext) else ""
-        var replayErr: String? = null
-        if (nextUrl == prevUrl) {
-          val pending = proj.optJSONArray("pendingPatches")
-          val targetList = buildList {
-            if (pending != null) {
-              for (i in 0 until pending.length()) {
-                pending.optJSONObject(i)?.let { add(it) }
-              }
-            }
-          }
-          val targetKeys = targetList.map { it.toString() }
-          val prevKeys = synchronized(activeBridgePendingPatches) { activeBridgePendingPatches.toList() }
-          fun isPrefix(shorter: List<String>, longer: List<String>): Boolean =
-            shorter.size <= longer.size && shorter.indices.all { shorter[it] == longer[it] }
-          if (isPrefix(targetKeys, prevKeys) && localPatchUndoDepth.get() >= prevKeys.size - targetKeys.size) {
-            repeat(prevKeys.size - targetKeys.size) {
-              runCatching { dispatchSceneEdit(store, JSONObject().put("op", "undo")) }
-            }
-          } else if (isPrefix(prevKeys, targetKeys) && localPatchUndoDepth.get() == prevKeys.size) {
-            for (i in prevKeys.size until targetList.size) {
-              val res = runCatching { dispatchSceneEdit(store, JSONObject(targetList[i].toString()).put("autoAccept", true)) }
-              val r = res.getOrNull()
-              if (r == null || r["applied"] != "true") {
-                replayErr = r?.get("error")?.takeIf { it.isNotEmpty() } ?: res.exceptionOrNull()?.message ?: "Failed to apply saved patch"
-                break
-              }
-            }
-          } else {
-            while (localPatchUndoDepth.get() > 0) {
-              val r = runCatching { dispatchSceneEdit(store, JSONObject().put("op", "undo")) }.getOrNull()
-              if (r == null || r["applied"] != "true") break
-            }
-            for (p in targetList) {
-              val res = runCatching { dispatchSceneEdit(store, JSONObject(p.toString()).put("autoAccept", true)) }
-              val r = res.getOrNull()
-              if (r == null || r["applied"] != "true") {
-                replayErr = r?.get("error")?.takeIf { it.isNotEmpty() } ?: res.exceptionOrNull()?.message ?: "Failed to apply saved patch"
-                break
-              }
-            }
-          }
-        }
-        applyProject(store, proj, base, preserveView = true)
-        if (!replayErr.isNullOrEmpty()) {
-          reportPatchFailure(store, "Patch replay failed", replayErr)
-        } else {
-          showToast(store, "Restored $versionId")
-        }
-      } else {
-        showToast(store, "Restored $versionId")
+  val depth = localPatchUndoDepth.get()
+  if (rec == null) {
+    val bridgePatches = synchronized(activeBridgePendingPatches) { JSONArray(activeBridgePendingPatches.toList()) }
+    return JSONObject()
+      .put("found", false)
+      .put("undoDepth", depth)
+      .put("activeBridgePendingPatches", bridgePatches)
+  }
+  val targetPatches = JSONArray()
+  val targetKeys = JSONArray()
+  for (raw in rec.patchJsons) {
+    val obj = runCatching { JSONObject(raw) }.getOrNull()
+    if (obj != null) targetPatches.put(obj)
+    targetKeys.put(raw)
+  }
+  return JSONObject()
+    .put("found", true)
+    .put("undoDepth", depth)
+    .put("sameBase", rec.baseCode == prevBase)
+    .put("targetPatches", targetPatches)
+    .put("targetPatchKeys", targetKeys)
+    .put("prevPatchKeys", JSONArray(prevKeys))
+    .put("hasBaseCode", rec.baseCode != null)
+}
+
+internal fun AppHostFunctions.applyLocalRestore(store: StateStore, versionId: String, reloadBase: Boolean): JSONObject {
+  val rec = synchronized(localVersions) { localVersions.firstOrNull { it.id == versionId } }
+    ?: return JSONObject().put("ok", false).put("undoDepth", localPatchUndoDepth.get())
+  val targetKeys = rec.patchJsons
+  if (reloadBase && rec.baseCode != null) {
+    localPatchUndoDepth.set(0)
+    synchronized(queuedReplayPatches) {
+      queuedReplayPatches.clear()
+      for (raw in targetKeys) {
+        runCatching { JSONObject(raw) }.getOrNull()?.let { queuedReplayPatches.add(it) }
       }
     }
-    .onFailure { showToast(store, "Restore failed: ${it.message}") }
-  } finally {
-    isRestoringVersion.set(false)
+    val currentCode = readStr(store, "inlineCode", "")
+    val targetCode = rec.baseCode
+    if (currentCode == targetCode) {
+      postState(store) { it.setState("inlineCode", "") }
+      mainHandler.postDelayed({ postState(store) { it.setState("inlineCode", targetCode) } }, 16L)
+    } else {
+      postState(store) { it.setState("inlineCode", targetCode) }
+    }
   }
+  synchronized(localVersions) {
+    activeLocalBaseCode = rec.baseCode
+    activeLocalPatchJsons.clear()
+    activeLocalPatchJsons.addAll(targetKeys)
+  }
+  syncLocalVersionsUi(store, rec.id)
+  return JSONObject().put("ok", true).put("undoDepth", localPatchUndoDepth.get())
 }
 
 internal val snapshotStateKeys =

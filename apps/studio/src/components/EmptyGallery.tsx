@@ -14,7 +14,7 @@
 
 export function EmptyGallery({
   backendDotColor, backendStatusLabel, bridgeConnected, demoScenes, openBackendModal,
-  reopenBridgeTitle, onLoadDemo, onReopenBridgeProject,
+  reopenBridgeTitle, onLoadDemo, onReopenBridgeProject, onOpenCreateDialog,
 }) {
   return (
     <VStack
@@ -68,7 +68,7 @@ export function EmptyGallery({
             className="studio-create-tile studio-tile-card"
             aria-label="Create or open a 3D scene"
             onClick={() =>
-              Aether.host('studio.openCreateDialog', {intent: 'create', tab: 'prompt'})
+              onOpenCreateDialog({intent: 'create', tab: 'prompt'})
             }>
             <Box
               className="studio-tile-media">

@@ -119,31 +119,6 @@ internal fun AppHostFunctions.loadLocalSavedBookmarks(store: StateStore): List<J
   }.getOrDefault(emptyList())
 }
 
-internal fun AppHostFunctions.mergeBookmarkNameList(sceneList: List<String>, savedList: List<JSONObject>): List<String> {
-  val out = mutableListOf<String>()
-  val seen = mutableSetOf<String>()
-  for (r in sceneList) {
-    val s = r.trim()
-    if (s.isNotEmpty() && seen.add(s.lowercase(Locale.US))) out.add(s)
-  }
-  for (obj in savedList) {
-    val s = obj.optString("name", "").trim()
-    if (s.isNotEmpty() && seen.add(s.lowercase(Locale.US))) out.add(s)
-  }
-  return out
-}
-
-internal fun AppHostFunctions.syncBookmarkState(store: StateStore, sceneList: List<String>, savedList: List<JSONObject>) {
-  val merged = synchronized(savedBookmarksLock) {
-    sceneBookmarkNames = sceneList.toList()
-    savedBookmarks = savedList.toList()
-    mergeBookmarkNameList(sceneBookmarkNames, savedBookmarks)
-  }
-  store.setState("hasBookmarks", merged.isNotEmpty().toString())
-  store.setState("bookmarkNames", JSONArray(merged).toString())
-  store.setState("savedBookmarkCount", savedList.size.toString())
-}
-
 internal fun AppHostFunctions.nextPhotoCaptureRev(store: StateStore): Int {
   val cur = readInt(store, "photoCaptureRevision", 0)
   return photoRevCounter.updateAndGet { prev -> max(prev, cur) + 1 }

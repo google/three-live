@@ -23,57 +23,7 @@ private let allowedNonSecretPrefs: Set<String> = [
   "editSpeedMode",
 ]
 
-private let maxEventBatchBytes = 180_000
-private let maxSingleEventBytes = 240_000
-private let maxPendingHostEvents = 256
-
 extension StudioHostRuntime {
-  func popEventBatchLocked() -> (String, Int) {
-    var parts: [String] = []
-    var totalBytes = 24
-    while !pendingHostEvents.isEmpty {
-      let next = pendingHostEvents[0]
-      let size = next.utf8.count + 2
-      if size > maxSingleEventBytes {
-        pendingHostEvents.removeFirst()
-        continue
-      }
-      if !parts.isEmpty && totalBytes + size > maxEventBatchBytes { break }
-      pendingHostEvents.removeFirst()
-      parts.append(next)
-      totalBytes += size
-    }
-    let more = !pendingHostEvents.isEmpty ? "true" : "false"
-    return ("{\"events\":[\(parts.joined(separator: ","))],\"more\":\(more)}", parts.count)
-  }
-
-  func emitHostEvent(_ ev: [String: Any]) {
-    let encoded = stringifyJson(ev)
-    let isSyncCtx = (ev["type"] as? String) == "syncBridgeContext"
-    let wakeup = lock.withLock { () -> (CheckedContinuation<String, Never>, String)? in
-      if isSyncCtx, let last = pendingHostEvents.last,
-        let lastObj = parseJsonObject(last), (lastObj["type"] as? String) == "syncBridgeContext"
-      {
-        return nil
-      }
-      while pendingHostEvents.count >= maxPendingHostEvents {
-        pendingHostEvents.removeFirst()
-      }
-      pendingHostEvents.append(encoded)
-      if let waiter = hostEventWaiter {
-        let (batchJson, count) = popEventBatchLocked()
-        if count > 0 {
-          hostEventWaiter = nil
-          return (waiter.cont, batchJson)
-        }
-      }
-      return nil
-    }
-    if let (cont, batchJson) = wakeup {
-      cont.resume(returning: batchJson)
-    }
-  }
-
   func registerHostPrimitives(_ reg: HostFunctionRegistry) {
     reg.registerAsync("studio.host.init") { [self] call in
       let alreadyReply = {
@@ -217,7 +167,8 @@ extension StudioHostRuntime {
     reg.register("studio.host.savePref") { [self] call in
       let args = parseCallArgs(call)
       let key = jsonString(args["key"])
-      if allowedNonSecretPrefs.contains(key) {
+      let allowed = allowedNonSecretPrefs.contains(key) || (key.hasPrefix("bookmarks.") && key.count <= 128)
+      if allowed {
         let val: String
         if let raw = args["value"], !(raw is NSNull) {
           val = (raw as? String) ?? "\(raw)"
@@ -291,15 +242,43 @@ extension StudioHostRuntime {
           if let sc { sceneBookmarkNames = sc }
           if let sv { savedBookmarks = sv }
         }
-      case "script_disk_change":
-        let base = jsonString(args["base"])
-        if readBool(rawStore, "scriptModalOpen", false)
-          && readBool(rawStore, "scriptModalIsBridge", false)
-        {
-          Task { await self.notifyScriptModalDiskChange(box, base: base) }
-        }
       case "update_backend":
         postState(box) { [self] s in updateBackendStatus(s) }
+      case "sync_lens_shift":
+        break
+      case "bookmark_camera":
+        if jsonBool(args["embedded"]) {
+          lock.withLock { lastWalkPitchDeg = .nan }
+        } else {
+          let target = jsonString(args["target"])
+          let pitch = sidecarFiniteNumber(args["pitchDeg"])
+          lock.withLock {
+            if !target.isEmpty { lastCameraTarget = target }
+            lastWalkPitchDeg = pitch ?? .nan
+          }
+          if let act = args["action"] as? [String: Any] {
+            let actJson = stringifyJson(act)
+            postState(box) { [self] s in
+              if let parsed = parseJsonObject(actJson) {
+                emitCameraAction(s, parsed)
+              }
+            }
+          }
+        }
+      case "open_create":
+        lock.withLock {
+          sampleAduReqGen += 1
+          createOpenEntries.removeAll()
+          createMediaEntries.removeAll()
+        }
+        postState(box) { [self] s in syncCreateMediaCapability(s) }
+      case "clear_create_media":
+        lock.withLock {
+          sampleAduReqGen += 1
+          createMediaEntries.removeAll()
+        }
+      case "sync_create_cap":
+        postState(box) { [self] s in syncCreateMediaCapability(s) }
       default:
         break
       }
@@ -590,33 +569,39 @@ extension StudioHostRuntime {
         let replyJson = await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
           postState(box) { [self] s in
             restoreSceneSnapshot(s, snap: snap)
-            let state = lock.withLock {
-              (
-                activeExplicitSidecar, explicitLayersFromBridge, localOverrideSession,
-                loadedDemoId, activeModelConfigUrl, localPatchUndoDepth,
-                sceneBookmarkNames, savedBookmarks, lastViewerConfigJson
-              )
-            }
-            let exp = state.0
-            let viewerObj = state.8.flatMap { parseJsonObject($0) } ?? (exp?["viewer"] as? [String: Any])
-            let payload: [String: Any] = [
-              "restored": true,
-              "lastViewerConfig": viewerObj ?? NSNull(),
-              "activeExplicitConfig": exp ?? NSNull(),
-              "activeExplicitTitle": !(jsonString(exp?["title"]).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty),
-              "activeExplicitSubtitle": !(jsonString(exp?["subtitle"]).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty),
-              "explicitLayersFromBridge": state.1,
-              "localOverrideSession": state.2,
-              "loadedDemoId": state.3,
-              "activeModelConfigUrl": state.4,
-              "localPatchUndoDepth": state.5,
-              "sceneBookmarkNames": state.6,
-              "savedBookmarks": state.7,
-            ]
-            cont.resume(returning: stringifyJson(payload))
+            cont.resume(returning: buildRestoreReplyJson())
           }
         }
         return HostFunctionReply(resultJson: replyJson)
+      case "closePending":
+        let kinds: Set<String> = {
+          let args = parseCallArgs(call)
+          return Set(((args["kinds"] as? [Any]) ?? []).compactMap { $0 as? String })
+        }()
+        let pending = lock.withLock { pendingCompile.map { ($0.kind, $0.token) } }
+        let restore =
+          (pending != nil && kinds.contains(pending!.0))
+          ? clearPendingCompile(expectedToken: pending!.1)?.prev : nil
+        guard let restore else {
+          return HostFunctionReply(resultJson: "{\"restored\":false}")
+        }
+        let replyJson = await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
+          postState(box) { [self] s in
+            restoreSceneSnapshot(s, snap: restore)
+            cont.resume(returning: buildRestoreReplyJson())
+          }
+        }
+        return HostFunctionReply(resultJson: replyJson)
+      case "localRestorePlan":
+        let vid = { jsonString(parseCallArgs(call)["versionId"]) }()
+        return HostFunctionReply(resultJson: buildLocalRestorePlanJson(vid))
+      case "applyLocalRestore":
+        let (vid, reloadBase) = { () -> (String, Bool) in
+          let args = parseCallArgs(call)
+          return (jsonString(args["versionId"]), jsonBool(args["reloadBase"]))
+        }()
+        let json = await applyLocalRestore(box, versionId: vid, reloadBase: reloadBase)
+        return HostFunctionReply(resultJson: json)
       case "release":
         let ids: [Int] = {
           let args = parseCallArgs(call)
@@ -665,25 +650,50 @@ extension StudioHostRuntime {
       let fallbackArgs = call.args
       let op = { jsonString(parseCallArgs(call)["op"]) }()
       switch op {
-      case "readUrlInput":
+      case "readInput":
         return HostFunctionReply(resultJson: "{\"value\":\"\"}")
-      case "decodeLink":
-        let v = { jsonString(parseCallArgs(call)["value"]) }()
-        guard v.count <= maxLinkPayloadChars else {
-          return HostFunctionReply(resultJson: stringifyJson(["error": "Shared scene link is too large"]))
+      case "shareMeta":
+        let replyJson = await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
+          postState(box) { [self] s in
+            let src = readStr(s, "inlineCode", "")
+            let bytes = src.utf8.count
+            let meta = lock.withLock {
+              (localPatchUndoDepth, loadedDemoId, loadedDemoSource, activeModelConfigUrl)
+            }
+            cont.resume(
+              returning: stringifyJson([
+                "undoDepth": meta.0,
+                "loadedDemoId": meta.1,
+                "isUnmodifiedDemo": !meta.1.isEmpty && src == meta.2,
+                "activeDirectSource": "",
+                "sourceTooLarge": bytes > maxLinkScriptBytes,
+                "activeModelConfigUrl": meta.3,
+              ]))
+          }
         }
-        let decoded: Data?
-        if v.hasPrefix("z:"), let rawBytes = decodeBase64Url(String(v.dropFirst(2))) {
-          decoded = inflateRaw(rawBytes, maxBytes: maxLinkScriptBytes)
-        } else if v.hasPrefix("b:") {
-          decoded = decodeBase64Url(String(v.dropFirst(2)))
-        } else {
-          return HostFunctionReply(resultJson: stringifyJson(["error": "Unsupported scene link encoding"]))
+        return HostFunctionReply(resultJson: replyJson)
+      case "executeInline":
+        let (code, target) = { () -> (String, String) in
+          let args = parseCallArgsRaw(rawArgsJson, fallbackArgs)
+          return (jsonString(args["code"]), jsonString(args["target"], "scene.js"))
+        }()
+        lock.withLock { scriptCompileStartedAt = Date().timeIntervalSince1970 }
+        let same = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+          postState(box) { [self] s in
+            let isSame = readStr(s, "inlineCode", "") == code
+            s.setState(key: "modelUrl", value: "")
+            s.setState(key: "inlineCode", value: isSame ? "" : code)
+            s.setState(key: "entryFile", value: target)
+            s.setState(key: "modelFile", value: "")
+            s.setState(key: "canShareLink", value: "true")
+            cont.resume(returning: isSame)
+          }
         }
-        guard let data = decoded, data.count <= maxLinkScriptBytes else {
-          return HostFunctionReply(resultJson: stringifyJson(["error": "Could not decode shared scene link"]))
+        if same {
+          try? await Task.sleep(nanoseconds: 16_000_000)
+          await postStateAsync(box) { s in s.setState(key: "inlineCode", value: code) }
         }
-        return HostFunctionReply(resultJson: stringifyJson(["code": String(decoding: data, as: UTF8.self)]))
+        return HostFunctionReply(resultJson: "{\"ok\":true}")
       case "loadDemoSource":
         let (id, file) = { () -> (String, String) in
           let args = parseCallArgs(call)
@@ -752,6 +762,21 @@ extension StudioHostRuntime {
       default:
         return HostFunctionReply(resultJson: "{\"ok\":false}")
       }
+    }
+
+    reg.registerAsync("studio.host.files.save") { [self] call in
+      guard let rawStore = call.stateStore else { return HostFunctionReply(resultJson: "{\"ok\":false}") }
+      let box = StoreBox(rawStore)
+      let (safeName, text) = { () -> (String, String) in
+        let args = parseCallArgs(call)
+        let raw = jsonString(args["filename"], "scene.js").replacingOccurrences(of: "\\", with: "/")
+        let leaf = (raw as NSString).lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = (leaf.isEmpty || leaf == "." || leaf == "..") ? "scene.js" : leaf
+        return (name, jsonString(args["text"]))
+      }()
+      let data = Data(text.utf8)
+      Task { @MainActor in self.presentFileShareSheet(box, filename: safeName, data: data, isText: true) }
+      return HostFunctionReply(resultJson: "{\"ok\":true}")
     }
   }
 }
