@@ -1903,6 +1903,7 @@ export default function StudioApp() {
             meshCount: e.meshCount,
             triCount: e.triCount,
             cameraTarget: e.cameraTarget,
+            threeLiveJson: e.threeLiveJson,
           })
         }
         onError={(e) =>

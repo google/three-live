@@ -236,10 +236,7 @@ AETHERUX_DIR=/path/to/aetherux bash apps/studio/build.sh \
 carries its own title, subtitle, initial camera framing, FOV bounds, and viewer
 defaults with **zero external sidecar file** (works across `?model=`,
 drag-and-drop, native iOS/Android share sheets, and standalone `<three-live>`
-embeds). *(Note: on native Android/iOS Studio, `.glb` files and `.glb` URLs
-apply `scenes[0].extras.threeLive` immediately; `.js`/paste/`#s=` script loads
-on native Studio will pick up `threeLiveJson` once the companion AetherUX
-`ThreeLiveView` update lands.)*
+embeds).
 
 ```js
 scene.userData.threeLive = {

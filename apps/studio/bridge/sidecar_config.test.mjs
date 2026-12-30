@@ -1063,6 +1063,11 @@ test('sidecar timeout is 8000 ms across platforms, loopback uses no-store, and v
       assert.ok(src.includes(token), `${label} must implement ${token}`);
     }
   }
+  const indexSrc = fs.readFileSync(path.resolve(STUDIO_ROOT, 'src', 'index.tsx'), 'utf8');
+  assert.ok(
+    indexSrc.includes('threeLiveJson: e.threeLiveJson'),
+    'index.tsx onSceneLoaded must forward threeLiveJson',
+  );
 
   // Loopback sidecar fetch keeps cache: 'no-store'
   const h = await createSidecarWebHarness({
