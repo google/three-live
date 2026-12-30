@@ -19,6 +19,7 @@
 import java.net.URL
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 
 plugins {
   id("com.android.library")
@@ -39,6 +40,11 @@ val compileFilamentMaterials by tasks.registering {
 
   // The splat material has a built-in ubershader fallback; every other material is required.
   val optional = setOf("splat")
+
+  // Each material is checked in compiled, because matc needs a newer glibc than JitPack has. After
+  // changing a .mat file or filamentVersion, run this task with -PupdateMaterials and commit.
+  val update = project.hasProperty("updateMaterials")
+  inputs.property("update", update)
 
   doLast {
     val outRoot = outDir.get().asFile.resolve("materials")
@@ -77,7 +83,18 @@ val compileFilamentMaterials by tasks.registering {
       val name = matFile.nameWithoutExtension
       val targetFile = outRoot.resolve("$name.filamat")
       val prebuilt = matFile.resolveSibling("$name.filamat")
-      if (prebuilt.exists()) {
+      val stamp = matFile.resolveSibling("$name.filamat.sha256")
+      val expected =
+        MessageDigest.getInstance("SHA-256")
+          .digest("$filamentVersion\n${matFile.readText().replace("\r\n", "\n")}".toByteArray())
+          .joinToString("") { "%02x".format(it) }
+      if (prebuilt.exists() && !update) {
+        if (!stamp.exists() || stamp.readText().trim() != expected) {
+          throw GradleException(
+            "$name.filamat is out of date. Run " +
+              "./gradlew :mobile:android-filament:compileFilamentMaterials -PupdateMaterials"
+          )
+        }
         Files.copy(prebuilt.toPath(), targetFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
         continue
       }
@@ -100,6 +117,10 @@ val compileFilamentMaterials by tasks.registering {
           )
         }
         if (execResult.exitValue != 0) throw GradleException("matc exited with ${execResult.exitValue}")
+        if (update) {
+          targetFile.copyTo(prebuilt, overwrite = true)
+          stamp.writeText("$expected\n")
+        }
       } catch (e: Throwable) {
         targetFile.delete()
         if (name !in optional) throw GradleException("Could not compile $name.mat: ${e.message}", e)
