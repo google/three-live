@@ -46,7 +46,7 @@ import {
   buildAndroidSceneViewerIntentUrl,
   launchBestMobileOrHeadsetAR,
 } from '../src/xr/xr-mobile-bridge';
-import {XRHeightfieldPhysics} from '../src/xr/xr-physics';
+import {bodyNearTouch, XRHeightfieldPhysics} from '../src/xr/xr-physics';
 import {XRDesktopSimulator} from '../src/xr/xr-simulator';
 import {
   parseSlotAttributes,
@@ -217,6 +217,69 @@ async function runXRLiveTests() {
       Math.abs(hit.uv[1] - 0.5) < 1e-4,
     'Phase 1.2: raycastGpuMeshes computes exact triangle intersection and barycentric UV (0.5, 0.5)',
   );
+
+  // WebXR controller input after placement of the model root.
+  {
+    // Rotate the model 90 degrees about Y and scale it by two. A hand
+    // moving 40 cm along world -Z should move the mesh 20 cm along local X.
+    const root = mat4Create();
+    const yaw: XRPose6DoF['quaternion'] = [0, Math.SQRT1_2, 0, Math.SQRT1_2];
+    mat4FromRotationTranslationScale(root, yaw, [1, 0, -3], [2, 2, 2]);
+    const mesh = {
+      ...quadMesh,
+      transform: mat4Create(),
+      extras: {xr: {grab: '2-hand'}},
+    };
+    const viewer = {meshes: [mesh], modelRootMatrix: root};
+    const grabs = new XRTraitSystem();
+    const input = new XRInputManager({}, grabs);
+    const ray = (z: number, q = yaw) =>
+      mat4FromRotationTranslationScale(mat4Create(), q, [3, 0, z], [1, 1, 1]);
+    const hand = (handedness: string, z: number) => ({
+      handedness,
+      targetRaySpace: ray(z),
+      gamepad: {buttons: [{pressed: true}]},
+    });
+    const right = hand('right', -3);
+    const left = hand('left', -3.4);
+    const session = {inputSources: [right]};
+    const frame = {getPose: (matrix: Float32Array) => ({transform: {matrix}})};
+    const step = () => {
+      input.processXRFrame(viewer, session, frame, {});
+      grabs.update([mesh], makePose([0, 0, 0]), input.getHandPoses(), 1 / 60);
+      return grabs.getRawGrabPose(mesh)?.position;
+    };
+    const near = (p: number[] | undefined, x: number, z: number) =>
+      !!p && Math.hypot(p[0] - x, p[1], p[2] - z) < 1e-5;
+    assert(near(step(), 0, 0), 'Placed grab starts without a jump');
+    right.targetRaySpace[14] = -3.4;
+    assert(near(step(), 0.2, 0), 'Placed grab translates in model space');
+    assert(
+      near(input.getHandPoses().right?.position, 3, -3.4),
+      'Plugins still see the hand in reference space',
+    );
+    right.targetRaySpace = ray(-3, [0, 1, 0, 0]);
+    assert(near(step(), -1, 1), 'Placed grab rotates about the hand');
+
+    right.gamepad.buttons[0].pressed = false;
+    step();
+    mesh.transform.set(mat4Create());
+    right.gamepad.buttons[0].pressed = true;
+    right.targetRaySpace = ray(-3);
+    session.inputSources.push(left);
+    step();
+    assert(
+      near(step(), 0.1, 1),
+      'Placed two-hand grab uses the local midpoint',
+    );
+    right.gamepad.buttons[0].pressed = false;
+    assert(
+      near(step(), 0.1, 1),
+      'Handing off a placed grab preserves the mesh pose',
+    );
+    left.targetRaySpace[14] = -3.8;
+    assert(near(step(), 0.3, 1), 'The remaining hand moves the placed mesh');
+  }
 
   // XRInputManager synthetic select ray dispatch
   let slotHitTriggered = false;
@@ -480,6 +543,67 @@ async function runXRLiveTests() {
 
     assert(p3.impulseOnSelect(pair, a) === true, 'Scene physics: tapping a ball is handled');
     assert(p3.getOrCreateBody(a).velocity[1] >= 3.8, 'Scene physics: tapping a ball tosses it upward');
+    const close = [makeBall('C1', [0, 0.85, 0]), makeBall('C2', [0.25, 0.85, 0])];
+    const p5 = new XRHeightfieldPhysics();
+    p5.impulseOnSelect(close, close[0]);
+    assert(
+      p5.getOrCreateBody(close[0]).velocity[1] >= 3.8 &&
+        p5.getOrCreateBody(close[1]).velocity.every((n) => n === 0),
+      'Scene physics: tapping a ball leaves a ball next to it alone',
+    );
+    // A finger is wider than a ball on a phone, so a near miss still counts. Geometry matches
+    // the phone view of examples/scenes/ballpit.js: the eye 10 m away, balls about 0.1 m.
+    const eye: [number, number, number] = [0, 2.6, 10];
+    const tapFloor = (x: number, z: number, root?: Float32Array, touch = true) => {
+      const pit = [floorMesh, tableMesh, makeBall('T1', [1, -0.7, 1]), makeBall('T2', [-1, -0.7, 1])];
+      const ctrl = getXRHostController({getAttribute: () => null, hasAttribute: () => false} as any);
+      ctrl.physics = new XRHeightfieldPhysics();
+      ctrl.physics.stepScene(pit, 1e-6);
+      for (const m of pit.slice(2)) ctrl.physics.setVelocity(m, 0, 0, 0);
+      const w = (p: [number, number, number]) =>
+        (root ? p.map((v, k) => v * root[0] + root[12 + k]) : p) as [number, number, number];
+      ctrl.handleMeshSelect(
+        {meshes: pit, modelRootMatrix: root ?? null},
+        {meshIndex: 0, hitPoint: w([x, -0.81, z]), ...(touch ? {touchEye: w(eye)} : {})},
+      );
+      return pit.slice(2).map((m) => ctrl.physics.getOrCreateBody(m).velocity[1] > 1).join();
+    };
+    assert(tapFloor(1.25, 1) === 'true,false', 'Finger tap just beside a ball tosses only that ball');
+    assert(tapFloor(0, 1) === 'true,true', 'Finger tap well away from every ball tosses them all');
+    assert(tapFloor(1.25, 1, undefined, false) === 'true,true', 'Mouse clicks stay exact');
+    const placed = new Float32Array([0.3, 0, 0, 0, 0, 0.3, 0, 0, 0, 0, 0.3, 0, 4, -1, -2, 1]);
+    assert(tapFloor(1.25, 1, placed) === 'true,false', 'Finger taps work on a scene placed and scaled in AR');
+    assert(
+      bodyNearTouch(
+        {eye: [0, 0, 10], point: [0.1, 0, 1]},
+        [{centers: [[0, 0, -2]], radius: 0.1}],
+        [{min: [-1, -1, 0], max: [1, 1, 1]}],
+      ) === -1,
+      'A ball hidden behind something is not touched',
+    );
+    {
+      // A finger lands on a fast ball up close, and lifts 80 ms later, when the ball has gone.
+      const fast = [floorMesh, makeBall('F1', [0, 0.4, 0]), makeBall('F2', [-1, 0.4, 0])];
+      const p6 = new XRHeightfieldPhysics();
+      p6.stepScene(fast, 1e-6);
+      p6.setVelocity(fast[1], 3, 0, 0);
+      p6.setVelocity(fast[2], 0, 0, 0);
+      const landed = extractPosition(fast[1].transform);
+      for (let i = 0; i < 5; i++) p6.stepScene(fast, 1 / 60);
+      p6.setVelocity(fast[1], 0, 0, 0);
+      p6.setVelocity(fast[2], 0, 0, 0);
+      const touch = {eye: [0, 0.4, 2] as [number, number, number], point: landed};
+      p6.impulseOnSelect(fast, floorMesh, touch);
+      const up = fast.slice(1).map((m) => p6.getOrCreateBody(m).velocity[1] > 1).join();
+      assert(up === 'true,false', 'A finger tap counts for a ball that was under it when it landed');
+      run(p6, fast, 0.5);
+      for (const m of fast.slice(1)) p6.setVelocity(m, 0, 0, 0);
+      p6.impulseOnSelect(fast, floorMesh, {eye: [0, 0.4, 2], point: [0, 3, 0]});
+      assert(
+        fast.slice(1).every((m) => p6.getOrCreateBody(m).velocity[1] > 1),
+        'Where a ball was half a second ago does not count',
+      );
+    }
     p3.setVelocity(a, 0, 0, 0);
     p3.setVelocity(b, 0, 0, 0);
     p3.impulseOnSelect(pair, tableMesh);
@@ -508,6 +632,40 @@ async function runXRLiveTests() {
     tapCtrl.simulator.active = true;
     xrEnginePlugin.onMeshSelect?.(tapViewer, {meshIndex: 2});
     assert(tapped.length === 1 && tapped[0] === a, 'Scene physics: element taps reach the tapped ball once');
+
+    // A real Android tap in AR: Chrome adds a gamepad whose button 0 is a placeholder.
+    tapCtrl.simulator.active = false;
+    tapped.length = 0;
+    const target = {
+      name: 'Target',
+      visible: true,
+      transform: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -1, 1]),
+      primitives: [
+        {
+          positions: new Float32Array([-1, -1, 0, 1, -1, 0, 0, 1, 0]),
+          indices: new Uint16Array([0, 1, 2]),
+        },
+      ],
+    } as any;
+    const ray = {};
+    const button = (touched: boolean) => ({pressed: false, touched, value: touched ? 1 : 0});
+    const inputSource = {
+      targetRayMode: 'screen',
+      targetRaySpace: ray,
+      handedness: 'none',
+      gamepad: {axes: [0, 0], buttons: [button(false), button(false), button(true)]},
+    };
+    const frame = {
+      getPose: (space: unknown) =>
+        space === ray
+          ? {transform: {matrix: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])}}
+          : null,
+    };
+    const arViewer = {container: tapHost, meshes: [target]};
+    tapCtrl.inputManager.processXRFrame(arViewer, {inputSources: [inputSource]}, frame, {}, false);
+    assert(tapped.length === 0, 'AR touch: a finger going down is not yet a tap');
+    tapCtrl.inputManager.handleScreenSelect(arViewer, {inputSource, frame}, {});
+    assert(tapped.length === 1 && tapped[0] === target, 'AR touch: an Android Chrome tap reaches the object');
   }
 
   // =========================================================================
@@ -1604,6 +1762,177 @@ async function runXRLiveTests() {
     assert(
       simViewer.xrDepthState.enabled === false,
       'setAttribute("xr-depth", "none") clears active session depth state',
+    );
+  }
+
+  // =========================================================================
+  // Regression #530: End & report grab cancellation when input disappears or session hides
+  // =========================================================================
+  {
+    const cancelEl = new ThreeLiveElement() as any;
+    const cancelCtrl = getXRHostController(cancelEl);
+    const listeners = new Map<string, Array<(e: any) => void>>();
+    const dispatched: Array<{type: string; detail: any}> = [];
+    cancelEl.addEventListener = (type: string, fn: (e: any) => void) => {
+      const list = listeners.get(type) ?? [];
+      list.push(fn);
+      listeners.set(type, list);
+    };
+    cancelEl.dispatchEvent = (ev: any) => {
+      dispatched.push({type: ev.type, detail: ev.detail});
+      for (const fn of listeners.get(ev.type) ?? []) fn(ev);
+      return true;
+    };
+
+    const s = 0.2;
+    const boxPos = new Float32Array([
+      -s, -s, s, s, -s, s, s, s, s, -s, -s, s, s, s, s, -s, s, s,
+      -s, -s, -s, -s, s, -s, s, s, -s, -s, -s, -s, s, s, -s, s, -s, -s,
+    ]);
+    const makeBox = () => {
+      const t = mat4Create();
+      mat4FromRotationTranslationScale(t, [0, 0, 0, 1], [0, 0, -1], [1, 1, 1]);
+      return {
+        name: 'CancelBox',
+        visible: true,
+        transform: t,
+        normalMatrix: new Float32Array(9),
+        primitives: [{positions: boxPos}],
+        userData: {xr: {grab: '1-hand'}},
+      };
+    };
+
+    const box1 = makeBox();
+    const cancelViewer: any = {
+      container: cancelEl,
+      meshes: [box1],
+      xrSessionActive: true,
+    };
+    const handMat = mat4Create();
+    mat4FromRotationTranslationScale(handMat, [0, 0, 0, 1], [0, 0, 0], [1, 1, 1]);
+    const raySpace = {id: 'ctrl-right'};
+    const mkSession = (present: boolean, pressed: boolean, visibilityState = 'visible') => {
+      const sessionListeners = new Map<string, Array<(e: any) => void>>();
+      const session: any = {
+        visibilityState,
+        inputSources: present
+          ? [{handedness: 'right', targetRaySpace: raySpace, gamepad: {buttons: [{pressed}]}}]
+          : [],
+        addEventListener: (t: string, fn: (e: any) => void) => {
+          const list = sessionListeners.get(t) ?? [];
+          list.push(fn);
+          sessionListeners.set(t, list);
+        },
+        emit: (t: string, ev: any = {}) => {
+          for (const fn of sessionListeners.get(t) ?? []) fn({target: session, ...ev});
+        },
+      };
+      return session;
+    };
+    const frame530: any = {
+      getViewerPose: () => ({views: []}),
+      getPose: (sp: unknown) =>
+        sp === raySpace ? {transform: {matrix: handMat}} : null,
+    };
+
+    // Case B1: controller disappears from inputSources while holding -> grab ends + xr-select-cancel('input-lost');
+    // when controller reconnects with trigger released, NO spurious xr-select-end fires.
+    let sess = mkSession(true, true);
+    cancelCtrl.inputManager.processXRFrame(cancelViewer, sess, frame530, {}, false);
+    assert(
+      cancelCtrl.traitSystem.isGrabbing(box1),
+      'Regression #530 (B1): grab active while controller pinching',
+    );
+    dispatched.length = 0;
+    sess.inputSources = [];
+    cancelCtrl.inputManager.processXRFrame(cancelViewer, sess, frame530, {}, false);
+    assert(
+      !cancelCtrl.traitSystem.isGrabbing(box1) &&
+        dispatched.length === 1 &&
+        dispatched[0].type === 'xr-select-cancel' &&
+        dispatched[0].detail.reason === 'input-lost' &&
+        dispatched[0].detail.canceled === true,
+      'Regression #530 (B1): disconnecting controller ends grab and emits xr-select-cancel (input-lost)',
+    );
+    dispatched.length = 0;
+    sess.inputSources = [
+      {handedness: 'right', targetRaySpace: raySpace, gamepad: {buttons: [{pressed: false}]}},
+    ];
+    cancelCtrl.inputManager.processXRFrame(cancelViewer, sess, frame530, {}, false);
+    assert(
+      !dispatched.some((e) => e.type === 'xr-select-end'),
+      'Regression #530 (B1): controller reconnect with released trigger emits no spurious xr-select-end',
+    );
+
+    // Case B2: session visibilityState becomes hidden via visibilitychange event attached by xrEnginePlugin.
+    sess = mkSession(true, true, 'visible');
+    xrEnginePlugin.onXRFrame?.(cancelViewer, sess, frame530, {});
+    assert(
+      cancelCtrl.traitSystem.isGrabbing(box1),
+      'Regression #530 (B2): grab active on visible XR frame',
+    );
+    dispatched.length = 0;
+    sess.visibilityState = 'hidden';
+    sess.emit('visibilitychange');
+    assert(
+      !cancelCtrl.traitSystem.isGrabbing(box1) &&
+        dispatched.length === 1 &&
+        dispatched[0].type === 'xr-select-cancel' &&
+        dispatched[0].detail.reason === 'session-hidden' &&
+        dispatched[0].detail.canceled === true,
+      'Regression #530 (B2): session visibilityState=hidden ends grab and emits xr-select-cancel (session-hidden)',
+    );
+
+    // Session end cancels active grab cleanly too.
+    sess = mkSession(true, true, 'visible');
+    xrEnginePlugin.onXRFrame?.(cancelViewer, sess, frame530, {});
+    dispatched.length = 0;
+    xrEnginePlugin.onXRSessionEnd?.(cancelViewer);
+    assert(
+      !cancelCtrl.traitSystem.isGrabbing(box1) &&
+        dispatched.some(
+          (e) =>
+            e.type === 'xr-select-cancel' &&
+            e.detail.reason === 'session-end' &&
+            e.detail.canceled === true,
+        ),
+      'Regression #530: onXRSessionEnd cancels active grab with xr-select-cancel (session-end)',
+    );
+
+    // Case B3: source stays present but tracking is lost (getPose() -> null)
+    // while holding -> grab ends + xr-select-cancel('tracking-lost') exactly
+    // once; when the pose returns with the trigger released, no spurious
+    // xr-select-end fires.
+    sess = mkSession(true, true);
+    cancelCtrl.inputManager.processXRFrame(cancelViewer, sess, frame530, {}, false);
+    assert(
+      cancelCtrl.traitSystem.isGrabbing(box1),
+      'Regression #530 (B3): grab active while controller tracked and pinching',
+    );
+    dispatched.length = 0;
+    const frameLost: any = {
+      getViewerPose: () => ({views: []}),
+      getPose: () => null,
+    };
+    for (let i = 0; i < 3; i++) {
+      cancelCtrl.inputManager.processXRFrame(cancelViewer, sess, frameLost, {}, false);
+    }
+    assert(
+      !cancelCtrl.traitSystem.isGrabbing(box1) &&
+        dispatched.length === 1 &&
+        dispatched[0].type === 'xr-select-cancel' &&
+        dispatched[0].detail.reason === 'tracking-lost' &&
+        dispatched[0].detail.canceled === true,
+      'Regression #530 (B3): tracking loss ends grab and emits one xr-select-cancel (tracking-lost)',
+    );
+    dispatched.length = 0;
+    sess.inputSources = [
+      {handedness: 'right', targetRaySpace: raySpace, gamepad: {buttons: [{pressed: false}]}},
+    ];
+    cancelCtrl.inputManager.processXRFrame(cancelViewer, sess, frame530, {}, false);
+    assert(
+      dispatched.length === 0,
+      'Regression #530 (B3): pose return with released trigger emits nothing',
     );
   }
 

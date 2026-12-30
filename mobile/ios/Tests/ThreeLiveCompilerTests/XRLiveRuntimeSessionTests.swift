@@ -1703,6 +1703,141 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
     XCTAssertGreaterThan(peakAfterTap(1), -0.5)
   }
 
+  func testTappingABallTossesOnlyThatBall() {
+    let json = #"""
+      {
+        "nodes": [
+          {"name": "Floor", "mesh": 0, "translation": [0, -0.85, 0]},
+          {"name": "Ball_1", "mesh": 1, "translation": [0, 0.4, 0], "extras": {"xr": {"physics": "dynamic"}}, "children": [3]},
+          {"name": "Ball_2", "mesh": 1, "translation": [0.4, 0.4, 0], "extras": {"xr": {"physics": "dynamic"}}},
+          {"name": "Ball_1_Badge", "mesh": 1, "scale": [0.2, 0.2, 0.2]}
+        ],
+        "meshes": [
+          {"primitives": [{"attributes": {"POSITION": 0}}]},
+          {"primitives": [{"attributes": {"POSITION": 1}}]}
+        ],
+        "accessors": [
+          {"min": [-1.7, -0.04, -1.7], "max": [1.7, 0.04, 1.7]},
+          {"min": [-0.1, -0.1, -0.1], "max": [0.1, 0.1, 0.1]}
+        ]
+      }
+      """#
+    let head = XRPose(position: SIMD3<Float>(0, 1.6, 0))
+    func heightsAfterTap(_ node: Int?) -> (Float, Float) {
+      let (s, _) = session(json)
+      s.step(dt: 1.0 / 60.0, headPose: head)
+      if let node { s.dispatchSelect(nodeIndex: node) }
+      s.step(dt: 1.0 / 60.0, headPose: head)
+      return (translation(s, 1).y, translation(s, 2).y)
+    }
+    let still = heightsAfterTap(nil)
+    for node in [1, 3] {
+      let tapped = heightsAfterTap(node)
+      XCTAssertGreaterThan(tapped.0, still.0 + 0.03)
+      XCTAssertEqual(tapped.1, still.1, accuracy: 1e-5)
+    }
+  }
+
+  /// On a phone a ball is smaller than a fingertip, so a near miss still counts as touching it.
+  func testATapJustBesideABallTossesOnlyThatBall() {
+    let json = #"""
+      {
+        "nodes": [
+          {"name": "Floor", "mesh": 0, "translation": [0, -0.85, 0]},
+          {"name": "Ball_1", "mesh": 1, "translation": [1, 0.4, 1], "extras": {"xr": {"physics": "dynamic"}}},
+          {"name": "Ball_2", "mesh": 1, "translation": [-1, 0.4, 1], "extras": {"xr": {"physics": "dynamic"}}}
+        ],
+        "meshes": [
+          {"primitives": [{"attributes": {"POSITION": 0}}]},
+          {"primitives": [{"attributes": {"POSITION": 1}}]}
+        ],
+        "accessors": [
+          {"min": [-1.7, -0.04, -1.7], "max": [1.7, 0.04, 1.7]},
+          {"min": [-0.1, -0.1, -0.1], "max": [0.1, 0.1, 0.1]}
+        ]
+      }
+      """#
+    // On screen, and placed in AR at 30% size.
+    let placements: [(Float, SIMD3<Float>)] = [(1, SIMD3(0, 0, 0)), (0.3, SIMD3(4, -1, -2))]
+    for (scale, shift) in placements {
+      func world(_ x: Float, _ y: Float, _ z: Float) -> SIMD3<Float> {
+        SIMD3<Float>(x, y, z) * scale + shift
+      }
+      let head = XRPose(position: world(0, 2.6, 10))
+      func heights(_ tap: SIMD3<Float>?) -> (Float, Float) {
+        let (s, _) = session(json)
+        s.rootTransform = simd_float4x4(
+          SIMD4<Float>(scale, 0, 0, 0), SIMD4<Float>(0, scale, 0, 0),
+          SIMD4<Float>(0, 0, scale, 0), SIMD4<Float>(shift.x, shift.y, shift.z, 1))
+        s.step(dt: 1.0 / 60.0, headPose: head)
+        if let tap { s.dispatchSelect(nodeIndex: 0, hitPoint: tap) }
+        s.step(dt: 1.0 / 60.0, headPose: head)
+        return (translation(s, 1).y, translation(s, 2).y)
+      }
+      let still = heights(nil)
+      let beside = heights(world(1.25, 0.4, 1))
+      XCTAssertGreaterThan(beside.0, still.0 + 0.03, "scale \(scale): the near ball is tossed")
+      XCTAssertEqual(beside.1, still.1, accuracy: 1e-5, "scale \(scale): the other is left alone")
+      let away = heights(world(0, -0.81, 1))
+      XCTAssertGreaterThan(away.0, still.0 + 0.02)
+      XCTAssertGreaterThan(away.1, still.1 + 0.02)
+    }
+  }
+
+  /// Up close in AR, a ball that was under the finger when it landed has moved on by the lift.
+  func testATapCountsForABallThatWasThereWhenTheFingerLanded() {
+    let json = #"""
+      {
+        "nodes": [
+          {"name": "Floor", "mesh": 0, "translation": [0, -0.85, 0]},
+          {"name": "Ball_1", "mesh": 1, "translation": [0, 0.4, 0], "extras": {"xr": {"physics": "dynamic"}}},
+          {"name": "Ball_2", "mesh": 1, "translation": [-1.2, 0.4, 0], "extras": {"xr": {"physics": "dynamic"}}}
+        ],
+        "meshes": [
+          {"primitives": [{"attributes": {"POSITION": 0}}]},
+          {"primitives": [{"attributes": {"POSITION": 1}}]}
+        ],
+        "accessors": [
+          {"min": [-1.7, -0.04, -1.7], "max": [1.7, 0.04, 1.7]},
+          {"min": [-0.1, -0.1, -0.1], "max": [0.1, 0.1, 0.1]}
+        ]
+      }
+      """#
+    let head = XRPose(position: SIMD3<Float>(0, 1.4, 1.5))
+    /// Ball_1 is tossed, then tapped where it was, `lift` frames after the finger landed.
+    func launched(_ lift: Int) -> [Bool] {
+      func play(tap: Bool) -> [Float] {
+        let (s, _) = session(json)
+        for _ in 0..<90 { s.step(dt: 1.0 / 60.0, headPose: head) }
+        s.dispatchSelect(nodeIndex: 1)
+        for _ in 0..<3 { s.step(dt: 1.0 / 60.0, headPose: head) }
+        let landed = translation(s, 1)
+        for _ in 0..<lift { s.step(dt: 1.0 / 60.0, headPose: head) }
+        if tap { s.dispatchSelect(nodeIndex: 0, hitPoint: landed) }
+        s.step(dt: 1.0 / 60.0, headPose: head)
+        return [translation(s, 1).y, translation(s, 2).y]
+      }
+      let still = play(tap: false)
+      let tapped = play(tap: true)
+      return [tapped[0] > still[0] + 0.01, tapped[1] > still[1] + 0.01]
+    }
+    XCTAssertEqual(launched(5), [true, false], "lifted after 80 ms")
+    XCTAssertEqual(launched(30), [true, true], "half a second is too long ago")
+  }
+
+  func testABallHiddenBehindSomethingIsNotTouched() {
+    func near(_ blockers: [(min: SIMD3<Float>, max: SIMD3<Float>)]) -> Int? {
+      XRTouchTargets.bodyNear(
+        frames: [
+          XRTouchTargets.Frame(
+            time: 0, eye: SIMD3(0, 0, 10),
+            bodies: [XRTouchTargets.Body(node: 7, center: SIMD3(0, 0, -2), radius: 0.1)])
+        ], point: SIMD3(0.1, 0, 1), blockers: blockers)
+    }
+    XCTAssertEqual(near([]), 7)
+    XCTAssertNil(near([(min: SIMD3(-1, -1, 0), max: SIMD3(1, 1, 1))]))
+  }
+
   func testArSurfaceGeometryAndSceneMatrixAndLocalBounds() {
     let grid = XRArSurfaceGeometry.buildFloorGridGeometry(y: -0.95)
     XCTAssertFalse(grid.positions.isEmpty)

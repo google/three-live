@@ -19,6 +19,14 @@ package com.google.threelive
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
+/** Sanitized display-safe defaults parsed from `scenes[scene].extras.threeLive`. */
+data class ThreeLiveSceneExtra(
+  val title: String? = null,
+  val subtitle: String? = null,
+  val cameraOptions: ThreeLiveSceneCameraOptions? = null,
+  val viewer: Map<String, Any>? = null,
+)
+
 /** Shadow map configuration parsed from `KHR_lights_punctual` `extras.shadow`. */
 data class GltfShadowSpec(
   val cast: Boolean,
@@ -158,6 +166,8 @@ constructor(
   val sceneEnvironmentIntensity: Float?
   /** Scene-authored declarative mood catalog (`asset.extras.xr.moods`). */
   val sceneMoods: Map<String, MoodPreset>
+  /** Scene-authored `scenes[scene].extras.threeLive` defaults (strictly allowlisted). */
+  val sceneThreeLive: ThreeLiveSceneExtra?
   /** Scene-authored camera option defaults (`scenes[scene].extras.threeLive.cameraOptions`). */
   val sceneCameraOptions: ThreeLiveSceneCameraOptions?
   /** Scene-authored bloom options (`scenes[scene].extras.xr.bloom`). */
@@ -414,39 +424,105 @@ constructor(
         ?.distinct()
     sceneRoots = (declaredRoots ?: (0 until n).filter { parents[it] == -1 }).toIntArray()
     val activeSceneExtras = MiniJson.asMap(activeSceneMap?.get("extras"))
-    val rawCamOpts =
-      MiniJson.asMap(MiniJson.asMap(activeSceneExtras?.get("threeLive"))?.get("cameraOptions"))
-    sceneCameraOptions =
+    val rawThreeLive = MiniJson.asMap(activeSceneExtras?.get("threeLive"))
+    var parsedThreeLive: ThreeLiveSceneExtra? = null
+    var parsedCamOpts: ThreeLiveSceneCameraOptions? = null
+    if (rawThreeLive != null) {
+      val forbidden = setOf("__proto__", "constructor", "prototype")
+      fun trimNonEmpty(v: Any?): String? = MiniJson.asString(v)?.trim()?.ifEmpty { null }
+      val tlTitle = trimNonEmpty(rawThreeLive["title"])?.take(120)
+      val tlSubtitle = trimNonEmpty(rawThreeLive["subtitle"])?.take(200)
+      val rawCamOpts = MiniJson.asMap(rawThreeLive["cameraOptions"])
       if (rawCamOpts != null) {
         val parsed =
           ThreeLiveSceneCameraOptions(
-            cameraTarget = MiniJson.asString(rawCamOpts["cameraTarget"])?.trim()?.ifEmpty { null },
-            minCameraOrbit = MiniJson.asString(rawCamOpts["minCameraOrbit"])?.trim()?.ifEmpty { null },
-            maxCameraOrbit = MiniJson.asString(rawCamOpts["maxCameraOrbit"])?.trim()?.ifEmpty { null },
+            cameraTarget = trimNonEmpty(rawCamOpts["cameraTarget"]),
+            minCameraOrbit = trimNonEmpty(rawCamOpts["minCameraOrbit"]),
+            maxCameraOrbit = trimNonEmpty(rawCamOpts["maxCameraOrbit"]),
             autoRotate = rawCamOpts["autoRotate"] as? Boolean,
-            rotationPerSecond =
-              MiniJson.asString(rawCamOpts["rotationPerSecond"])?.trim()?.ifEmpty { null },
+            rotationPerSecond = trimNonEmpty(rawCamOpts["rotationPerSecond"]),
             cameraControls = rawCamOpts["cameraControls"] as? Boolean,
             disablePan = rawCamOpts["disablePan"] as? Boolean,
             disableZoom = rawCamOpts["disableZoom"] as? Boolean,
+            cameraOrbit = trimNonEmpty(rawCamOpts["cameraOrbit"]),
+            fieldOfView = trimNonEmpty(rawCamOpts["fieldOfView"]),
+            minFieldOfView = trimNonEmpty(rawCamOpts["minFieldOfView"]),
+            maxFieldOfView = trimNonEmpty(rawCamOpts["maxFieldOfView"]),
           )
-        if (
-          parsed.cameraTarget != null ||
-            parsed.minCameraOrbit != null ||
-            parsed.maxCameraOrbit != null ||
-            parsed.autoRotate != null ||
-            parsed.rotationPerSecond != null ||
-            parsed.cameraControls != null ||
-            parsed.disablePan != null ||
-            parsed.disableZoom != null
-        ) {
-          parsed
-        } else {
-          null
+        if (parsed != ThreeLiveSceneCameraOptions()) {
+          parsedCamOpts = parsed
         }
-      } else {
-        null
       }
+      val rawViewer = MiniJson.asMap(rawThreeLive["viewer"])
+      val viewer = LinkedHashMap<String, Any>()
+      if (rawViewer != null) {
+        val allowedAttrKeys = listOf(
+          "shadowMaps", "shadowIntensity", "shadowSoftness", "shadowMapSize",
+          "ambientOcclusion", "ambientOcclusionIntensity", "ambientOcclusionRadius",
+          "ambientOcclusionQuality", "screenSpaceContactShadows",
+          "screenSpaceContactShadowDistance", "screenSpaceContactShadowIntensity",
+          "bloomThreshold", "bloomRadius", "exposureMin", "exposureMax", "exposureSpeed",
+          "daylightLamps", "sky", "skyClouds", "iblNeutrality", "fog", "mood", "quality",
+          "maxActiveLocalLights", "maxLocalShadowLights", "autoOpenDoors", "dragLook",
+          "hoverRing", "collision", "collisionMaxMeshTris", "interactDistance",
+          "minFieldOfView", "maxFieldOfView",
+        )
+        val positiveKeys = setOf("exposureMin", "exposureMax", "exposureSpeed")
+        for (k in allowedAttrKeys) {
+          if (k in forbidden) continue
+          val v = rawViewer[k] ?: continue
+          if (k in positiveKeys) {
+            (v as? Number)?.toDouble()?.takeIf { it.isFinite() && it > 0.0 }?.let { viewer[k] = it }
+            continue
+          }
+          when (v) {
+            is Boolean -> viewer[k] = v
+            is Number -> v.toDouble().takeIf { it.isFinite() }?.let { viewer[k] = it }
+            is String -> v.trim().ifEmpty { null }?.let { viewer[k] = it }
+          }
+        }
+        trimNonEmpty(rawViewer["renderer"])?.lowercase()?.let { r ->
+          if (r == "webgl2" || r == "webgpu" || r == "auto") viewer["renderer"] = r
+        }
+        (rawViewer["autoplay"] as? Boolean)?.let { viewer["autoplay"] = it }
+        when (val ev = rawViewer["exposure"]) {
+          is Number -> ev.toDouble().takeIf { it.isFinite() }?.let { viewer["exposure"] = maxOf(0.0, it) }
+          is String -> if (ev.trim().equals("auto", ignoreCase = true)) viewer["exposure"] = "auto"
+        }
+        trimNonEmpty(rawViewer["toneMapping"])?.let { viewer["toneMapping"] = it }
+        (rawViewer["bloom"] as? Number)?.toDouble()?.takeIf { it.isFinite() }?.let { viewer["bloom"] = it }
+        val rawSolar = MiniJson.asMap(rawViewer["solar"])
+        if (rawSolar != null) {
+          val solar = LinkedHashMap<String, Double>()
+          for (sk in listOf("latitude", "longitude", "northYawDeg")) {
+            (rawSolar[sk] as? Number)?.toDouble()?.takeIf { it.isFinite() }?.let { solar[sk] = it }
+          }
+          if (solar.isNotEmpty()) viewer["solar"] = solar
+        }
+      }
+      val vMinFov = viewer["minFieldOfView"]?.let { if (it is String || it is Number) it.toString() else null }
+      val vMaxFov = viewer["maxFieldOfView"]?.let { if (it is String || it is Number) it.toString() else null }
+      if ((vMinFov != null && parsedCamOpts?.minFieldOfView == null) ||
+        (vMaxFov != null && parsedCamOpts?.maxFieldOfView == null)
+      ) {
+        val base = parsedCamOpts ?: ThreeLiveSceneCameraOptions()
+        parsedCamOpts = base.copy(
+          minFieldOfView = base.minFieldOfView ?: vMinFov,
+          maxFieldOfView = base.maxFieldOfView ?: vMaxFov,
+        )
+      }
+      val viewerOpt = if (viewer.isNotEmpty()) viewer else null
+      if (tlTitle != null || tlSubtitle != null || parsedCamOpts != null || viewerOpt != null) {
+        parsedThreeLive = ThreeLiveSceneExtra(
+          title = tlTitle,
+          subtitle = tlSubtitle,
+          cameraOptions = parsedCamOpts,
+          viewer = viewerOpt,
+        )
+      }
+    }
+    sceneThreeLive = parsedThreeLive
+    sceneCameraOptions = parsedCamOpts
     val activeSceneXrForBloom = MiniJson.asMap(activeSceneExtras?.get("xr"))
     val assetXrForBloom = MiniJson.asMap(MiniJson.asMap(MiniJson.asMap(root["asset"])?.get("extras"))?.get("xr"))
     val rawSceneBloom =

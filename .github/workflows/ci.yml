@@ -390,6 +390,7 @@ jobs:
           :mobile:android-kernels:testReleaseUnitTest
           :mobile:android:testReleaseUnitTest
           :mobile:android-filament:testReleaseUnitTest
+          :mobile:android-arcore:testReleaseUnitTest
           :mobile:android-firebase-ai:testReleaseUnitTest
           :mobile:android-detect-mlkit:testReleaseUnitTest
           :mobile:android-hands-androidxr:testReleaseUnitTest
@@ -398,6 +399,7 @@ jobs:
           :mobile:android-kernels:assembleRelease
           :mobile:android:assembleRelease
           :mobile:android-filament:assembleRelease
+          :mobile:android-arcore:assembleRelease
           :mobile:android-firebase-ai:assembleRelease
           :mobile:android-detect-mlkit:assembleRelease
           :mobile:android-hands-androidxr:assembleRelease

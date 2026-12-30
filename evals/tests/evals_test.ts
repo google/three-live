@@ -97,6 +97,39 @@ function runEvalsHarnessTests(): void {
       items.length === 1 && items[0].id === 'cad_01',
       '--generate --limit evaluates the selected prompt even when another cached file sorts first',
     );
+
+    // Only one script compiles at first. Its peer joins the sim after repair.
+    const repaired = scripts + '_repaired';
+    fs.mkdirSync(repaired);
+    fs.writeFileSync(path.join(repaired, 'cad_01.js'), '// cached repair');
+    fs.writeFileSync(
+      path.join(root, 'validate'),
+      `const file = process.argv.at(-1);
+       const valid = file.endsWith('anim_01.js') || file.includes('vanilla_repaired');
+       console.log(JSON.stringify({valid, summary: {meshCount: 1}}));`,
+    );
+    fs.writeFileSync(
+      path.join(root, 'sim'),
+      'console.log(JSON.stringify({triggeredEvents: ["hit"]}))',
+    );
+    const output = execFileSync(
+      process.execPath,
+      [cliPath, '--arm=vanilla', '--sim-all', '--repair'],
+      {
+        cwd: root,
+        env: {...process.env, THREE_LIVE_ROOT_DIR: root, THREE_LIVE_CLI_BIN: process.execPath},
+        encoding: 'utf8',
+      },
+    );
+    const report = fs.readFileSync(path.join(root, 'evals', 'results', 'report_vanilla.md'), 'utf8');
+    const {repairComparison} = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert(
+      repairComparison.simEvaluatedCount === 1 &&
+        repairComparison.afterSimEvaluatedCount === 2 &&
+        output.includes('1/1 -> 2/2') &&
+        report.includes('100.0% (1/1) -> **100.0% (2/2)**'),
+      'repair rates use the number of simulations run in each pass',
+    );
   } finally {
     fs.rmSync(root, {recursive: true, force: true});
   }

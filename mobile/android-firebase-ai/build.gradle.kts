@@ -36,16 +36,18 @@ android {
     targetCompatibility = JavaVersion.VERSION_17
   }
 
-  kotlinOptions {
-    jvmTarget = "17"
-    freeCompilerArgs = listOf("-opt-in=com.google.firebase.ai.type.PublicPreviewAPI")
-  }
-
   publishing {
     singleVariant("release") {
       withSourcesJar()
       withJavadocJar()
     }
+  }
+}
+
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+  compilerOptions {
+    jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    freeCompilerArgs.addAll("-opt-in=com.google.firebase.ai.type.PublicPreviewAPI")
   }
 }
 

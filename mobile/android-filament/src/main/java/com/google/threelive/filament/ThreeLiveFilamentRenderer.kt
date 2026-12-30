@@ -189,6 +189,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private var sceneIndex: GltfSceneIndex? = null
   private var nodeEntities = IntArray(0)
   private val entityToNode = HashMap<Int, Int>()
+  private var pointerTargets = PointerTargets(emptyList())
   private val hiddenEntities = HashSet<Int>()
   private val cutawayShadowSuppressed = HashSet<Int>()
   private var baseCastShadowByNode = BooleanArray(0)
@@ -376,6 +377,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
           viewportWidth = width.coerceAtLeast(1)
           viewportHeight = height.coerceAtLeast(1)
           filamentView.viewport = Viewport(0, 0, viewportWidth, viewportHeight)
+          arTracker?.onArViewport(viewportWidth, viewportHeight)
         }
 
         override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -956,6 +958,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       } catch (e: RuntimeException) {
         emptyList()
       }
+    pointerTargets = PointerTargets(traits)
     val lMap = HashMap<Int, com.google.threelive.XRLightingTrait>()
     val oMap = HashMap<Int, com.google.threelive.XROutlineTrait>()
     val fixtures = ArrayList<Pair<String, com.google.threelive.XRLightingTrait>>()
@@ -1242,24 +1245,17 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     setMaterialFactors(materialIndex, bc, em, met, rgh)
   }
 
-  override fun sceneRootMatrix(out: FloatArray): Boolean {
-    if (asset == null || out.size < 16) return false
-    // Turntable after `orientation` / `scale` (OrbitCameraState.modelRootMatrix).
-    orbit.modelRootMatrix(out)
-    val s = modelScale
-    if (s.isFinite() && s > 0f && kotlin.math.abs(s - 1f) > 1e-4f) {
-      out[0] *= s
-      out[1] *= s
-      out[2] *= s
-      out[4] *= s
-      out[5] *= s
-      out[6] *= s
-      out[8] *= s
-      out[9] *= s
-      out[10] *= s
+  override fun sceneRootMatrix(out: FloatArray): Boolean =
+    resolveSceneRootMatrix(
+      hasAsset = asset != null,
+      isArActive = arTracker != null,
+      arPlaced = arPlaced,
+      arModelMatrix = arModelMatrix,
+      modelScale = modelScale,
+      out = out,
+    ) { orbitOut ->
+      orbit.modelRootMatrix(orbitOut)
     }
-    return true
-  }
 
   override fun cameraMatrices(world: FloatArray, projection: FloatArray): Boolean {
     if (disposed || world.size < 16 || projection.size < 16 || viewportWidth <= 0) return false
@@ -1530,6 +1526,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
 
   override fun dispose() {
     if (disposed) return
+    stopAr()
     disposed = true
     orbitKeyboard.clearKeys()
     choreographer.removeFrameCallback(frameCallback)
@@ -1931,6 +1928,97 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     return -1
   }
 
+  // ---- AR ----
+
+  private var arTracker: FilamentArTracker? = null
+  private var arBackground: FilamentArBackground? = null
+  private val arModelMatrix = FloatArray(16)
+  private var arPlaced = false
+  private var arLight: FilamentArLight? = null
+  private var arIndirectLight: IndirectLight? = null
+
+  /** Whether an AR session is drawing the camera behind the scene. */
+  val isArActive: Boolean
+    get() = arTracker != null
+
+  /**
+   * Hands the camera, the model's placement, and touches to [tracker], and draws the camera feed it
+   * sends to the returned [FilamentArBackground]. Call [stopAr] to return to orbit viewing.
+   */
+  fun startAr(tracker: FilamentArTracker): FilamentArBackground {
+    check(!disposed) { "Renderer is disposed" }
+    stopAr()
+    val bytes = appContext.assets.open(FilamentArBackground.ASSET).use { it.readBytes() }
+    val payload =
+      ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder()).apply {
+        put(bytes)
+        rewind()
+      }
+    val background = FilamentArBackground(engine, scene, payload)
+    arBackground = background
+    arPlaced = false
+    arModelMatrix.fill(0f)
+    arTracker = tracker
+    scene.skybox = null
+    tracker.onArViewport(viewportWidth, viewportHeight)
+    return background
+  }
+
+  /**
+   * Lights the model like the room, from an AR system's estimate: the direction of and linear RGB
+   * intensity of the main light, and nine RGB spherical harmonics coefficients of the room's
+   * radiance. A few calls per second are enough; estimates are smoothed. Ignored outside AR and for
+   * scenes with a time of day, which bring their own light.
+   *
+   * Scenes with their own lights keep them, and take only the ambient light from the room.
+   */
+  fun setArLight(towardLight: FloatArray, intensity: FloatArray, ambientSh: FloatArray) {
+    if (disposed || arTracker == null || daylightController.evaluate() != null) return
+    val light = arLight ?: FilamentArLight().also { arLight = it }
+    if (!light.update(towardLight, intensity, ambientSh, AR_LIGHT_BLEND)) return
+    if (studioLightsEnabled(sceneIndex?.punctualLights?.any { it.intensity > 0f } == true, false)) {
+      val lm = engine.lightManager
+      val sun = lm.getInstance(sunEntity)
+      if (sun != 0) {
+        lm.setDirection(sun, light.direction[0], light.direction[1], light.direction[2])
+        lm.setColor(sun, light.color[0], light.color[1], light.color[2])
+        lm.setIntensity(sun, filamentLightIntensity("directional", light.intensity))
+      }
+      val fill = lm.getInstance(fillLightEntity)
+      if (fill != 0) lm.setIntensity(fill, 0f)
+    }
+    val next =
+      IndirectLight.Builder()
+        .reflections(studioCubemap)
+        .irradiance(3, light.irradiance)
+        .intensity(AMBIENT_LUX * light.ambientScale)
+        .build(engine)
+    scene.indirectLight = next
+    arIndirectLight?.let { engine.destroyIndirectLight(it) }
+    arIndirectLight = next
+  }
+
+  /** Ends AR and restores the orbit camera, the backdrop, the lights, and the model's position. */
+  fun stopAr() {
+    if (arTracker == null) return
+    arTracker = null
+    arPlaced = false
+    arModelMatrix.fill(0f)
+    arBackground?.destroy()
+    arBackground = null
+    scene.skybox = daylightSkybox
+    arLight = null
+    arIndirectLight?.let {
+      applyActiveIndirectLight()
+      engine.destroyIndirectLight(it)
+      arIndirectLight = null
+      applyDaylight()
+    }
+  }
+
+  /** The loaded model's box as center x, y, z then half-size x, y, z, or `null` with no model. */
+  fun modelBounds(): FloatArray? = asset?.boundingBox?.let { it.center + it.halfExtent }
+
   // ---- Frame loop ------------------------------------------------------------------------------
 
   private fun renderFrame(frameTimeNanos: Long) {
@@ -1964,26 +2052,47 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     }
     orbit.eye(eye)
     orbit.target(target)
-    camera.lookAt(eye[0], eye[1], eye[2], target[0], target[1], target[2], 0.0, 1.0, 0.0)
     val aspect = if (viewportHeight > 0) viewportWidth.toDouble() / viewportHeight else 1.0
     val far = Math.max(orbit.boundsRadius * 20, 100.0)
-    val fovDeg = orbit.effectiveFieldOfViewDeg(aspect)
     val near = 0.05
-    val shift = cameraLensShift.toDouble()
-    if (kotlin.math.abs(shift) > 1e-4) {
-      val halfH = near * kotlin.math.tan(Math.toRadians(fovDeg) * 0.5)
-      val halfW = halfH * aspect
-      camera.setProjection(
-        Camera.Projection.PERSPECTIVE,
-        -halfW,
-        halfW,
-        halfH * (-1.0 + 2.0 * shift),
-        halfH * (1.0 + 2.0 * shift),
-        near,
-        far,
-      )
-    } else {
-      camera.setProjection(fovDeg, aspect, near, far, Camera.Fov.VERTICAL)
+    // In AR the tracker moves the camera. When it loses track for a moment it leaves the camera
+    // where it was, so the model must not jump to the orbit view.
+    if (arTracker == null) {
+      camera.lookAt(eye[0], eye[1], eye[2], target[0], target[1], target[2], 0.0, 1.0, 0.0)
+      val fovDeg = orbit.effectiveFieldOfViewDeg(aspect)
+      val shift = cameraLensShift.toDouble()
+      if (kotlin.math.abs(shift) > 1e-4) {
+        val halfH = near * kotlin.math.tan(Math.toRadians(fovDeg) * 0.5)
+        val halfW = halfH * aspect
+        camera.setProjection(
+          Camera.Projection.PERSPECTIVE,
+          -halfW,
+          halfW,
+          halfH * (-1.0 + 2.0 * shift),
+          halfH * (1.0 + 2.0 * shift),
+          near,
+          far,
+        )
+      } else {
+        camera.setProjection(fovDeg, aspect, near, far, Camera.Fov.VERTICAL)
+      }
+    }
+    arTracker?.let { ar ->
+      val placed = ar.onArFrame(camera, near, far, arModelMatrix)
+      arPlaced = placed
+      asset?.let { a ->
+        val ri = engine.transformManager.getInstance(a.root)
+        // Shrink to nothing until there is somewhere to put the model.
+        if (!placed) {
+          arModelMatrix.fill(0f)
+          arModelMatrix[0] = 1e-5f
+          arModelMatrix[5] = 1e-5f
+          arModelMatrix[10] = 1e-5f
+          arModelMatrix[13] = -1000f
+          arModelMatrix[15] = 1f
+        }
+        if (ri != 0) engine.transformManager.setTransform(ri, arModelMatrix)
+      }
     }
     camera.getModelMatrix(cameraWorld)
     if (shadowMapsMode != "off") {
@@ -2734,6 +2843,12 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         onResult(
           if (node < 0 && instance < 0) {
             null
+          } else if (!pointerTargets.accepts(node)) {
+            // Filament reports only the front-most object, so look behind this one with a ray.
+            val origin = DoubleArray(3)
+            val dir = DoubleArray(3)
+            ray(xPx, yPx, origin, dir)
+            raycastBounds(origin, dir)
           } else {
             ThreeLivePick(node, hitPointForEntity(xPx, yPx, result.renderable, node), instance)
           }
@@ -2819,28 +2934,20 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   /**
    * Synchronous scene raycast using world AABBs for broad-phase culling and cached triangle BVHs
    * for exact surface hits (falling back to world AABB when triangle geometry is unavailable).
+   * Nodes with `userData.xr.pointerEvents: 'none'` are skipped.
    */
   private fun raycastBounds(origin: DoubleArray, dir: DoubleArray): ThreeLivePick? {
     val unitDir = XRSpatialMath.normalizeRayDir(dir.copyOf()) ?: return null
-    var best = Double.POSITIVE_INFINITY
-    var bestNode = -1
-    for ((entity, node) in entityToNode) {
-      val box = worldBounds(entity) ?: continue
-      val boxT = rayBoxEntry(origin, unitDir, box) ?: continue
-      if (boxT >= best) continue
-      val hasBvh = sceneIndex?.collisionBvhForNode(node) != null
-      val t =
-        if (hasBvh) {
-          hitDistanceOnMesh(origin, unitDir, entity, node, best) ?: continue
-        } else {
-          boxT
+    val (bestNode, best) =
+      pointerTargets.nearest(entityToNode) { entity, node, maxDist ->
+        val boxT = worldBounds(entity)?.let { rayBoxEntry(origin, unitDir, it) }
+        when {
+          boxT == null || boxT >= maxDist -> null
+          sceneIndex?.collisionBvhForNode(node) != null ->
+            hitDistanceOnMesh(origin, unitDir, entity, node, maxDist)
+          else -> boxT
         }
-      if (t < best) {
-        best = t
-        bestNode = node
-      }
-    }
-    if (bestNode < 0) return null
+      } ?: return null
     return ThreeLivePick(
       bestNode,
       floatArrayOf(
@@ -2888,6 +2995,11 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private fun ray(xPx: Float, yPx: Float, origin: DoubleArray, dir: DoubleArray) {
     val ndcX = 2.0 * xPx / viewportWidth - 1.0
     val ndcY = 1.0 - 2.0 * yPx / viewportHeight
+    if (arTracker != null && cameraWorld[15] != 0f) {
+      // In AR the phone is the camera, not the orbit.
+      cameraRay(ndcX, ndcY, cameraWorld, camera.getProjectionMatrix(projScratch), origin, dir)
+      return
+    }
     orbit.viewportRay(ndcX, ndcY, viewportWidth.toDouble() / viewportHeight, origin, dir)
   }
 
@@ -3302,6 +3414,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     private var captured = false
     private var longPressPick: ThreeLivePick? = null
 
+    private val tapPicks = TouchDownPicks<ThreeLivePick>()
+
     private val scale =
       ScaleGestureDetector(
         context,
@@ -3317,10 +3431,16 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       GestureDetector(
         context,
         object : GestureDetector.SimpleOnGestureListener() {
+          override fun onDown(e: MotionEvent): Boolean {
+            val id = tapPicks.begin()
+            pick(e.x, e.y) { hit -> tapPicks.resolve(id, hit) }
+            return true
+          }
+
           override fun onSingleTapUp(e: MotionEvent): Boolean {
             if (captured) return false
             orbit.touch(SystemClock.uptimeMillis())
-            pick(e.x, e.y) { hit -> hit?.let { listener?.onPick(it) } }
+            tapPicks.onTap { hit -> hit?.let { listener?.onPick(it) } }
             return true
           }
 
@@ -3338,6 +3458,20 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
 
     override fun onTouch(v: View, event: MotionEvent): Boolean {
       if (disposed) return false
+      if (arTracker?.onArTouch(event) == true) {
+        // Drop any tap or long press in progress: the touch belongs to placement now.
+        val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+        gestures.onTouchEvent(cancel)
+        cancel.recycle()
+        pointerDown = false
+        captured = false
+        return true
+      }
+      if (arTracker != null) {
+        // Taps still select, but nothing may orbit the camera the phone is holding.
+        gestures.onTouchEvent(event)
+        return true
+      }
       scale.onTouchEvent(event)
       gestures.onTouchEvent(event)
       when (event.actionMasked) {
@@ -3780,6 +3914,9 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     private const val SUN_LUX = 90_000f
     private const val FILL_LUX = 28_000f
     private const val AMBIENT_LUX = 38_400f
+
+    /** Share of each new room light estimate that is blended in. */
+    private const val AR_LIGHT_BLEND = 0.25f
     private const val STUDIO_METALLIC_SCALE = 0.38f
     private const val STUDIO_CUBEMAP_SIZE = 32
     private const val STUDIO_CUBEMAP_LEVELS = 6
@@ -4697,6 +4834,24 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       return (host * mood).coerceIn(0.05f, 4.0f)
     }
 
+    /** Ray through a viewport point for any camera, from its world and projection matrices. */
+    internal fun cameraRay(
+      ndcX: Double,
+      ndcY: Double,
+      world: FloatArray,
+      projection: DoubleArray,
+      origin: DoubleArray,
+      dir: DoubleArray,
+    ) {
+      val x = (ndcX + projection[8]) / projection[0]
+      val y = (ndcY + projection[9]) / projection[5]
+      for (k in 0 until 3) {
+        origin[k] = world[12 + k].toDouble()
+        dir[k] = world[k] * x + world[4 + k] * y - world[8 + k]
+      }
+      XRSpatialMath.normalizeRayDir(dir)?.copyInto(dir)
+    }
+
     /** Slab test: distance along the ray to where it enters [box] (min xyz, max xyz), or `null`. */
     internal fun rayBoxEntry(origin: DoubleArray, dir: DoubleArray, box: DoubleArray): Double? {
       var tMin = 0.0
@@ -4719,6 +4874,45 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         }
       }
       return tMin
+    }
+
+    /**
+     * Resolves the scene-root matrix written into [out] for [sceneRootMatrix]:
+     * - Returns `false` if no asset is loaded, [out] has fewer than 16 floats, or AR is active
+     *   before the model has been placed on a real surface.
+     * - While AR is active and placed, copies [arModelMatrix] directly (matching `a.root`).
+     * - Otherwise computes the orbit root matrix and applies positive finite [modelScale].
+     */
+    internal fun resolveSceneRootMatrix(
+      hasAsset: Boolean,
+      isArActive: Boolean,
+      arPlaced: Boolean,
+      arModelMatrix: FloatArray,
+      modelScale: Float,
+      out: FloatArray,
+      writeOrbitRoot: (FloatArray) -> Unit,
+    ): Boolean {
+      if (!hasAsset || out.size < 16) return false
+      if (isArActive) {
+        if (!arPlaced || arModelMatrix.size < 16) return false
+        System.arraycopy(arModelMatrix, 0, out, 0, 16)
+        return true
+      }
+      // Turntable after `orientation` / `scale` (OrbitCameraState.modelRootMatrix).
+      writeOrbitRoot(out)
+      val s = modelScale
+      if (s.isFinite() && s > 0f && kotlin.math.abs(s - 1f) > 1e-4f) {
+        out[0] *= s
+        out[1] *= s
+        out[2] *= s
+        out[4] *= s
+        out[5] *= s
+        out[6] *= s
+        out[8] *= s
+        out[9] *= s
+        out[10] *= s
+      }
+      return true
     }
   }
 }

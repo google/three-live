@@ -376,8 +376,8 @@
       let center = CGPoint(x: bounds.midX, y: bounds.midY)
       // Name the entity before the session dispatches the select: an `onSelect` behavior can
       // hide or move it, and a later hit test would then miss it or find what is behind it.
-      guard let hit = hitTest(center, query: .nearest, mask: .all).first,
-        loaded?.live.handleTap(at: center, in: self) == true
+      guard let hit = loaded?.live.nearestPointerHit(at: center, in: self),
+        loaded?.live.handleTap(on: hit.entity, hitPoint: hit.position) == true
       else {
         onSelect?(nil)
         return

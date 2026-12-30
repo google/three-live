@@ -55,7 +55,7 @@ limitations under the License.
     }
 
     /* Shared micro-transitions */
-    .nav-link, .btn, .btn .glyph, .vp-btn, .seg-label, a.env-card, .card-arrow, .footer-links a {
+    .nav-link, .btn, .btn .glyph, .spec-link, .vp-btn, .seg-label, a.env-card, .card-arrow, .footer-links a {
       transition: color 0.14s ease, background-color 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
     }
 
@@ -109,13 +109,15 @@ limitations under the License.
 
     .specs {
       width: 100%; margin: 28px 0 0; padding-top: 16px; border-top: 1px solid var(--border);
-      display: grid; grid-template-columns: 78px minmax(0, 1fr); gap: 8px 16px; align-items: baseline;
+      display: grid; grid-template-columns: 82px minmax(0, 1fr); gap: 8px 16px; align-items: baseline;
     }
     .specs dt {
       font: 500 11px/1.4 var(--font-mono); letter-spacing: 0.06em;
       text-transform: uppercase; color: var(--text-muted);
     }
     .specs dd { margin: 0; font: 400 12px/1.4 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text); }
+    .spec-link { color: inherit; text-decoration: none; border-bottom: 1px solid var(--border-hover); padding-bottom: 1px; }
+    .spec-link:hover { color: var(--cta-bg-hover); border-bottom-color: var(--text); }
 
     /* CAD Viewport Carousel */
     .viewport {
@@ -195,7 +197,7 @@ limitations under the License.
       text-transform: uppercase; color: var(--text-muted);
     }
     .section-meta { font: 400 11px/1.2 var(--font-mono); font-variant-numeric: tabular-nums; letter-spacing: 0.06em; color: var(--text-muted); }
-    .env-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    .env-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
     a.env-card {
       display: flex; flex-direction: column; gap: 9px; padding: 18px 20px 20px; min-width: 0;
       background: var(--surface); border: 1px solid var(--border); border-radius: 4px;
@@ -243,14 +245,14 @@ limitations under the License.
       .nav-optional { display: none; }
       .hero-actions { width: 100%; }
       .hero-actions .btn { flex: 1 1 auto; }
-      .specs { grid-template-columns: 72px minmax(0, 1fr); margin-top: 22px; }
+      .specs { grid-template-columns: 80px minmax(0, 1fr); margin-top: 22px; }
       .seg-label { font-size: 10.5px; }
       .catalog { margin-top: 32px; }
       .env-grid { grid-template-columns: 1fr; }
       .llm-bar { margin-top: 32px; padding-bottom: 28px; }
     }
     @media (prefers-reduced-motion: reduce) {
-      .carousel-track, .nav-link, .btn, .btn .glyph, .vp-btn, .seg-label, a.env-card, .card-arrow, .footer-links a {
+      .carousel-track, .nav-link, .btn, .btn .glyph, .spec-link, .vp-btn, .seg-label, a.env-card, .card-arrow, .footer-links a {
         transition: none;
       }
       .segment-list.is-playing .seg-btn.active .seg-fill { animation: none; transform: scaleX(1); }
@@ -293,9 +295,10 @@ limitations under the License.
           <a class="btn btn-secondary" href="https://github.com/google/three-live/blob/main/docs/why-three-live.md" target="_blank" rel="noopener">Why Three-Live? <span class="glyph" aria-hidden="true">&#8599;</span></a>
         </div>
         <dl class="specs" aria-label="Technical specifications">
-          <dt>Runtime</dt><dd>Sandboxed WebGL / WebXR</dd>
-          <dt>Targets</dt><dd>USDZ · GLB · RealityKit · Filament</dd>
-          <dt>Catalog</dt><dd>86 Parametric Parts · 7 Kits</dd>
+          <dt>Platforms</dt><dd>Android · iOS · visionOS · Web</dd>
+          <dt>Renderers</dt><dd>Filament · RealityKit · WebGPU / WebGL2 · WebXR</dd>
+          <dt>Formats</dt><dd>JS · GLB · USDZ</dd>
+          <dt>Kits</dt><dd><a class="spec-link" href="./kits/index.html">7 Kits · 86 Constructors · 238 Styles <span aria-hidden="true">&rarr;</span></a></dd>
         </dl>
       </div>
 
@@ -357,24 +360,19 @@ limitations under the License.
 
     <section class="catalog" aria-labelledby="catalog-heading">
       <div class="section-header">
-        <h2 id="catalog-heading" class="section-label">Interactive Environments &amp; Catalog</h2>
-        <span class="section-meta">03 MODULES</span>
+        <h2 id="catalog-heading" class="section-label">Interactive Environments &amp; Kits</h2>
+        <span class="section-meta">02 MODULES</span>
       </div>
       <div class="env-grid">
         <a class="env-card" href="./studio/index.html">
           <div class="card-top"><span class="card-tag">Web · iOS · Android</span><span class="card-arrow" aria-hidden="true">&rarr;</span></div>
           <h3><span class="tag-code">&lt;three-live&gt;</span> 3D Studio</h3>
-          <p>Interactive viewer, built-in demos, CLI share links, inspect &amp; XR controls, layers, walk, solar &amp; AI editor</p>
-        </a>
-        <a class="env-card" href="./xr/index.html">
-          <div class="card-top"><span class="card-tag">6DoF WebXR + Physics</span><span class="card-arrow" aria-hidden="true">&rarr;</span></div>
-          <h3><span class="tag-code">&lt;three-live&gt;</span> Spatial XR</h3>
-          <p>6DoF WebXR, Splats, IK, Physics &amp; Gemini Live</p>
+          <p>Interactive viewer, built-in demos, CLI share links, inspect controls, AR &amp; headsets, layers, walk, solar &amp; AI editor</p>
         </a>
         <a class="env-card" href="./kits/index.html">
-          <div class="card-top"><span class="card-tag">86 Parts · 7 Kits</span><span class="card-arrow" aria-hidden="true">&rarr;</span></div>
-          <h3>Domain Kits Visual Catalog</h3>
-          <p>Browse &amp; inspect 86 watertight parametric constructors across Mechanical, Architecture, Industrial, Science, Interior, Landscape &amp; Furniture</p>
+          <div class="card-top"><span class="card-tag">7 Kits · 86 Constructors · 238 Styles</span><span class="card-arrow" aria-hidden="true">&rarr;</span></div>
+          <h3>Domain Kits</h3>
+          <p>Browse &amp; inspect 86 watertight parametric constructors (238 styles) across Mechanical, Architecture, Industrial, Science, Interior, Landscape &amp; Furniture</p>
         </a>
       </div>
     </section>
@@ -391,7 +389,7 @@ limitations under the License.
       <div class="footer-group">
         <span class="footer-label">Docs &amp; Reference</span>
         <div class="footer-links footer-links-docs">
-          <a href="./kits/index.html">Kits Gallery</a>
+          <a href="./kits/index.html">Domain Kits</a>
           <a href="https://github.com/google/three-live/blob/main/docs/why-three-live.md" target="_blank" rel="noopener">Why Three-Live</a>
           <a href="https://github.com/google/three-live/blob/main/docs/cookbook.md" target="_blank" rel="noopener">Cookbook</a>
         </div>

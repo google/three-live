@@ -1438,6 +1438,50 @@ export function buildSandboxWorkerSource(
   return `'use strict';${prefix}(${sandboxWorkerMain.toString()})(${JSON.stringify(cfg)},[${installerExprs}],${tail});`;
 }
 
+/**
+ * How long the sandbox may take to download and start the engine, before any
+ * author code runs. Separate from the script timeout so that a slow connection
+ * or phone is not reported as a runaway script.
+ */
+const SANDBOX_LOAD_TIMEOUT_MS = 60_000;
+
+/**
+ * Times the engine load, then (from `scriptStarted()`) the script itself. The
+ * worker's READY message separates the two: it is posted before author code
+ * can run, so a script cannot use it to gain time.
+ */
+function startSandboxWatchdog(
+  callbacks: ScriptExecutionCallbacks,
+  timeoutMs: number,
+  shutdown: () => void,
+): {scriptStarted: () => void; stop: () => void} {
+  let started = false;
+  let timer = setTimeout(
+    () => {
+      shutdown();
+      callbacks.onError?.(
+        new Error('The 3D engine took too long to load. Check your connection and try again.'),
+      );
+    },
+    Math.max(SANDBOX_LOAD_TIMEOUT_MS, timeoutMs),
+  );
+  return {
+    scriptStarted() {
+      if (started) return;
+      started = true;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        shutdown();
+        reportSandboxTimeout(callbacks, timeoutMs);
+      }, timeoutMs);
+    },
+    stop() {
+      started = true;
+      clearTimeout(timer);
+    },
+  };
+}
+
 /** Reports a sandbox job that hit the active execution watchdog timeout. */
 function reportSandboxTimeout(
   callbacks: ScriptExecutionCallbacks,
@@ -2550,7 +2594,7 @@ function executeInSandboxIframe(
     inlineEngineSource,
     job.limits,
   );
-  let watchdog: ReturnType<typeof setTimeout> | undefined;
+  let watchdog: ReturnType<typeof startSandboxWatchdog> | undefined;
 
   const sendRunPayload = (): void => {
     if (settled || runMessageSent) return;
@@ -2619,6 +2663,7 @@ function executeInSandboxIframe(
     }
     const validated = validateSandboxWorkerMessage(rawData, nonce, job.limits);
     if (!validated) return;
+    if (validated.type === 'READY') watchdog?.scriptStarted();
     if (
       validated.type === 'ERROR' &&
       allowInlineRetry &&
@@ -2648,7 +2693,7 @@ function executeInSandboxIframe(
   shutdown = (fromDone = false): void => {
     if (settled) return;
     settled = true;
-    if (watchdog !== undefined) clearTimeout(watchdog);
+    watchdog?.stop();
     liveSandboxWorkers = Math.max(0, liveSandboxWorkers - 1);
     if (typeof globalThis.removeEventListener === 'function') {
       globalThis.removeEventListener('message', onWindowMessage);
@@ -2661,11 +2706,7 @@ function executeInSandboxIframe(
     if (!fromDone) dispatchState.finishCache?.(false);
   };
 
-  watchdog = setTimeout(() => {
-    if (settled) return;
-    shutdown();
-    reportSandboxTimeout(callbacks, job.limits.timeoutMs);
-  }, job.limits.timeoutMs);
+  watchdog = startSandboxWatchdog(callbacks, job.limits.timeoutMs, () => shutdown());
 
   if (typeof globalThis.addEventListener === 'function') {
     globalThis.addEventListener('message', onWindowMessage);
@@ -2828,12 +2869,12 @@ function runSandboxedJob(
       activeInline,
       job.limits,
     );
-    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    let watchdog: ReturnType<typeof startSandboxWatchdog> | undefined;
 
     const shutdown = (fromDone = false): void => {
       if (settled) return;
       settled = true;
-      if (watchdog !== undefined) clearTimeout(watchdog);
+      watchdog?.stop();
       liveSandboxWorkers = Math.max(0, liveSandboxWorkers - 1);
       revokeWorkerUrl();
       worker.terminate();
@@ -2893,11 +2934,7 @@ function runSandboxedJob(
       );
     };
 
-    watchdog = setTimeout(() => {
-      if (settled) return;
-      shutdown();
-      reportSandboxTimeout(callbacks, job.limits.timeoutMs);
-    }, job.limits.timeoutMs);
+    watchdog = startSandboxWatchdog(callbacks, job.limits.timeoutMs, () => shutdown());
 
     worker.onmessage = (event: MessageEvent): void => {
       if (settled || cancelled) return;
@@ -2909,6 +2946,7 @@ function runSandboxedJob(
       if (!validated) return;
       if (validated.type === 'READY') {
         readyReceived = true;
+        watchdog?.scriptStarted();
         revokeWorkerUrl();
         return;
       }

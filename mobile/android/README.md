@@ -40,7 +40,7 @@ dependencies {
 > to `ThreeLiveKernels` / `three_live_kernels.h`), and register your backend via
 > `ThreeCompiler.setBackend(hostBackend)`. Optional adapter modules
 > (`:filament`, `:firebase-ai`, `:detect-mlkit`, `:hands-androidxr`,
-> `:hands-mediapipe`) depend only on `:runtime`.
+> `:hands-mediapipe`) depend only on `:runtime`; `:arcore` also needs `:filament`.
 
 The core library has no rendering dependency. Rendering goes through the small
 `ThreeLiveRenderer` interface; add the optional `filament` module (source:
@@ -135,6 +135,25 @@ If you need a conventional JVM `ByteArray` (for disk caching or HTTP upload):
 ```kotlin
 val bytes: ByteArray = ThreeCompiler.compileToBytes(script)
 ```
+
+### 4. Live AR with ARCore
+
+Add `com.google.threelive:arcore` to show a `ThreeLiveFilamentRenderer`'s scene
+in the room. Ask for the `CAMERA` permission first, then:
+
+```kotlin
+if (ThreeLiveArSession.isSupported(context)) {
+  // null while Google Play Services for AR is being installed; try again on resume.
+  val ar = ThreeLiveArSession.start(activity, renderer, object : ThreeLiveAr.Listener {
+    override fun onStatus(status: ThreeLiveAr.Status) { /* SEARCHING, READY_TO_PLACE, PLACED */ }
+    override fun onError(message: String) { /* the session has ended */ }
+  })
+  // Call ar?.pause() and ar?.resume() with the activity, and ar?.stop() to leave AR.
+}
+```
+
+The model is lit like the room; pass `roomLight = false` to keep its own
+lighting.
 
 ## Native Memory and Leak Detection
 

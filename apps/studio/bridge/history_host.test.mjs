@@ -73,7 +73,6 @@ async function createWebHostHarness(opts = {}) {
     .replace(/^import type \{HostFunctions\} from 'aether\/host';\s*$/m, '')
     .replace(/^\}\s*satisfies\s+HostFunctions;\s*$/m, '};');
   const modPath = path.join(tmpDir, 'web_host.mjs');
-  fs.writeFileSync(modPath, jsSrc, 'utf8');
 
   const state = new Map();
   const storage = new Map();
@@ -134,12 +133,14 @@ async function createWebHostHarness(opts = {}) {
     });
   }
 
+  let disposed = false;
   let activeSubOnDelta = null;
   const aetherApi = {
     read(k) {
-      return state.get(k);
+      return disposed ? undefined : state.get(k);
     },
     write(k, v) {
+      if (disposed) return;
       state.set(k, v);
       if (k === 'editRevision') {
         const payload = state.get('editPayload');
@@ -149,6 +150,7 @@ async function createWebHostHarness(opts = {}) {
       }
     },
     batch(fn) {
+      if (disposed) return;
       fn();
     },
     ...(opts.mockSubscribe
@@ -187,18 +189,21 @@ async function createWebHostHarness(opts = {}) {
   const activeTimers = new Set();
   const realSetTimeout = globalThis.setTimeout;
   const realClearTimeout = globalThis.clearTimeout;
-  globalThis.setTimeout = (fn, ms, ...rest) => {
+  const harnessSetTimeout = (fn, ms, ...rest) => {
+    if (disposed) return 0;
     const id = realSetTimeout(() => {
       activeTimers.delete(id);
-      fn(...rest);
+      if (!disposed) fn(...rest);
     }, ms);
     activeTimers.add(id);
     return id;
   };
-  globalThis.clearTimeout = (id) => {
+  const harnessClearTimeout = (id) => {
     activeTimers.delete(id);
     return realClearTimeout(id);
   };
+  globalThis.setTimeout = harnessSetTimeout;
+  globalThis.clearTimeout = harnessClearTimeout;
 
   const realFetch = globalThis.fetch;
   const llmReplies = opts.llmReplies ? opts.llmReplies.slice() : [];
@@ -230,14 +235,12 @@ async function createWebHostHarness(opts = {}) {
     },
   };
 
-  globalThis.window = win;
-  globalThis.location = win.location;
-  globalThis.localStorage = {
+  const localStorageMock = {
     getItem: (k) => (storage.has(k) ? storage.get(k) : null),
     setItem: (k, v) => storage.set(k, String(v)),
     removeItem: (k) => storage.delete(k),
   };
-  globalThis.document = {
+  const doc = {
     querySelector(sel) {
       return sel === 'three-live' ? mockViewer : null;
     },
@@ -251,6 +254,15 @@ async function createWebHostHarness(opts = {}) {
       return {click() {}, remove() {}};
     },
   };
+  const harnessFetch = (url, init) => {
+    if (disposed) return new Promise(() => {});
+    return opts.fetchWrapper ? opts.fetchWrapper(url, init, realFetch) : realFetch(url, init);
+  };
+
+  globalThis.window = win;
+  globalThis.location = win.location;
+  globalThis.localStorage = localStorageMock;
+  globalThis.document = doc;
   globalThis.MutationObserver = class {
     observe() {}
     disconnect() {}
@@ -259,10 +271,33 @@ async function createWebHostHarness(opts = {}) {
     close() {}
   };
   if (opts.fetchWrapper) {
-    globalThis.fetch = (url, init) => opts.fetchWrapper(url, init, realFetch);
+    globalThis.fetch = harnessFetch;
   }
 
-  const mod = await import(pathToFileURL(modPath).href);
+  // Bind per-harness browser globals lexically so any unawaited async work
+  // settling after cleanup() cannot mutate a later test's globalThis.window
+  // or throw ReferenceError: window is not defined.
+  const envKey = `__studioWebHostEnv_${path.basename(tmpDir).replace(/[^a-zA-Z0-9_]/g, '_')}`;
+  globalThis[envKey] = {
+    window: win,
+    document: doc,
+    location: win.location,
+    localStorage: localStorageMock,
+    fetch: harnessFetch,
+    setTimeout: harnessSetTimeout,
+    clearTimeout: harnessClearTimeout,
+  };
+  const envPreamble =
+    `const {window, document, location, localStorage, fetch, setTimeout, clearTimeout} = globalThis.${envKey};\n` +
+    `delete globalThis.${envKey};\n`;
+  fs.writeFileSync(modPath, envPreamble + jsSrc, 'utf8');
+
+  let mod;
+  try {
+    mod = await import(pathToFileURL(modPath).href);
+  } finally {
+    delete globalThis[envKey];
+  }
   hosts = mod.default;
 
   return {
@@ -280,6 +315,7 @@ async function createWebHostHarness(opts = {}) {
       activeSubOnDelta({__studioSseEvent: JSON.stringify(ev)});
     },
     cleanup() {
+      disposed = true;
       for (const id of activeTimers) realClearTimeout(id);
       activeTimers.clear();
       for (const [k, v] of Object.entries(prevGlobals)) {
@@ -816,7 +852,11 @@ test('web.ts studio.openPhotoAiSettings reuses the single AI dialog over Photo P
     h.state.set('backendMode', 'bridge');
     h.state.set('bridgeUrl', srv.baseUrl);
     h.hosts['studio.connect'].run({args: {url: srv.baseUrl}});
-    for (let i = 0; i < 60 && h.state.get('bridgeConnected') !== true; i++) {
+    for (
+      let i = 0;
+      i < 60 && !(h.state.get('bridgeConnected') === true && h.state.get('activeVersionId') === 'v1');
+      i++
+    ) {
       await new Promise((r) => setTimeout(r, 15));
     }
     assert.equal(h.state.get('backendMode'), 'bridge');
@@ -1366,8 +1406,13 @@ test('Studio Project tab & Zero-State UX: closeProject, deduplicated exports, de
     });
     try {
       await h.hosts['studio.init'].run({});
-      await new Promise((r) => setTimeout(r, 10));
+      await waitFor(() => h.state.get('canShareLink') === true && fetchCalls.includes('/project'));
       await h.hosts['studio.connect'].run({args: {url: 'http://127.0.0.1:4310'}});
+      await waitFor(
+        () =>
+          h.state.get('bridgeConnected') === true &&
+          String(h.state.get('toastMessage') || '').startsWith('Connected to '),
+      );
       assert.equal(h.state.get('canShareLink'), true, 'single-file bridge .js should enable Share link');
       assert.equal(h.state.get('files').length, 2);
       assert.equal(h.state.get('refFiles').length, 1);
@@ -1752,7 +1797,6 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
     'studio_create_tile',
     'studio_scene_card',
     'studio_replace_scene_btn',
-    'studio_view_js_btn',
     'studio_create_modal',
     'studio_create_tab_open',
     'studio_create_tab_paste',
@@ -2801,4 +2845,195 @@ test('Studio Create Prompt tab: text-to-3D from zero state (Direct API, Architec
   } finally {
     h.cleanup();
   }
+});
+
+test('XR tab: QR codes match the reference encoder, and rooms fit models at real size', () => {
+  const src = fs.readFileSync(WEB_HOST_PATH, 'utf8');
+  const slice = (from, to) => src.slice(src.indexOf(from), src.indexOf(to));
+  const encodeQr = new Function(slice('const QR_ECC_PER_BLOCK', 'function qrDataUrl') + ';return encodeQr;')();
+
+  // The same reference matrix that checks the Rust encoder.
+  const rust = fs.readFileSync(path.join(STUDIO_ROOT, '../../compiler/src/scene_link.rs'), 'utf8');
+  const want = [...rust.match(/URL_V1_MASK2[^=]*= \[([\s\S]*?)\];/)[1].matchAll(/"([#.]+)"/g)].map((m) => m[1]);
+  assert.equal(want.length, 21);
+  assert.deepEqual(encodeQr('https://g.co/x', 2).map((row) => row.map((d) => (d ? '#' : '.')).join('')), want);
+  assert.equal(encodeQr('x'.repeat(1150)).length, 129);
+  assert.equal(encodeQr('x'.repeat(4000)), null, 'too long for a code');
+
+  const {planRoom, ROOM} = new Function(
+    slice('const ROOM = {', 'let roomGlbPromise') + slice('function planRoom', 'function clearRoomPreview') + ';return {planRoom, ROOM};',
+  )();
+  const small = planRoom({min: [-0.2, 1, -0.2], max: [0.2, 1.4, 0.2]});
+  assert.equal(small.clear, false, 'small models go on the coffee table');
+  assert.ok(Math.abs(small.offset[1] + ROOM.table.y - 1) < 1e-9, 'resting on the table top');
+  const large = planRoom({min: [-1.7, -0.9, -1.7], max: [1.7, 0.8, 1.7]});
+  assert.equal(large.clear, true, 'large models get a cleared floor');
+  assert.equal(large.offset[1], -0.9, 'resting on the floor');
+  assert.equal(planRoom({min: [0, 0, 0], max: [12, 3, 9]}), null, 'a house does not fit in a room');
+  assert.equal(planRoom({min: [0, 0, 0], max: [NaN, 1, 1]}), null);
+});
+
+test('XR tab: "Open on your phone" makes a link a phone can open, or says why not', async () => {
+  const h = await createWebHostHarness();
+  try {
+    const drawn = [];
+    globalThis.document.createElement = () => ({
+      getContext: () => ({fillRect: (...a) => drawn.push(a)}),
+      toDataURL: () => 'data:image/png;base64,QR',
+    });
+    globalThis.window.location.hostname = '127.0.0.1';
+    globalThis.window.location.pathname = '/';
+    h.state.set('inlineCode', 'scene.add(new THREE.Mesh());');
+    await h.hosts['studio.openOnPhone'].run({args: {}});
+    assert.equal(h.state.get('phoneQrOpen'), true);
+    assert.equal(h.state.get('phoneQr'), 'data:image/png;base64,QR');
+    assert.ok(drawn.length > 200);
+    await h.hosts['studio.openOnPhone'].run({args: {}});
+    assert.equal(h.state.get('phoneQrOpen'), false, 'a second click hides the code');
+
+    h.state.set('inlineCode', '');
+    await h.hosts['studio.openOnPhone'].run({args: {}});
+    assert.equal(h.state.get('phoneQr'), '');
+    assert.match(h.state.get('phoneQrNote'), /file on your computer/);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('Remote https:// GLB URLs support Open on your phone QR, Share link (?model=&config=), and mobile parity', async () => {
+  const remoteGlb = 'https://example.com/models/sample.glb';
+  const remoteCfg = 'https://example.com/models/override.studio.json';
+  const copied = [];
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const prevFetch = globalThis.fetch;
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X)',
+      clipboard: {
+        writeText: async (text) => {
+          copied.push(text);
+        },
+      },
+    },
+  });
+  globalThis.fetch = async (url) => {
+    if (String(url) === remoteCfg) {
+      return {
+        ok: true,
+        status: 200,
+        headers: {get: () => null},
+        text: async () => JSON.stringify({title: 'Sample Cabin', viewer: {shadowMaps: false}}),
+      };
+    }
+    return {ok: false, status: 404, headers: {get: () => null}, text: async () => ''};
+  };
+  const h = await createWebHostHarness();
+  try {
+    const drawn = [];
+    globalThis.document.createElement = () => ({
+      getContext: () => ({fillRect: (...a) => drawn.push(a)}),
+      toDataURL: () => 'data:image/png;base64,QR_REMOTE',
+    });
+    const search = `?model=${encodeURIComponent(remoteGlb)}&config=${encodeURIComponent(remoteCfg)}`;
+    globalThis.window.location.origin = 'https://google.github.io';
+    globalThis.window.location.hostname = 'google.github.io';
+    globalThis.window.location.pathname = '/three-live/studio/';
+    globalThis.window.location.search = search;
+    globalThis.window.location.href = `https://google.github.io/three-live/studio/${search}`;
+    await h.hosts['studio.init'].run({args: {}});
+    await waitFor(() => h.state.get('modelUrl') === remoteGlb && h.state.get('canShareLink') === true);
+    assert.equal(h.state.get('canShareLink'), true, 'public https:// GLB enables Share link');
+
+    await h.hosts['studio.openOnPhone'].run({args: {}});
+    assert.equal(h.state.get('phoneQrOpen'), true);
+    assert.equal(h.state.get('phoneQr'), 'data:image/png;base64,QR_REMOTE');
+    assert.match(h.state.get('phoneQrNote'), /Point your phone camera/);
+    assert.ok(drawn.length > 200);
+    await h.hosts['studio.openOnPhone'].run({args: {}});
+
+    await h.hosts['studio.shareLink'].run({});
+    assert.equal(
+      copied.at(-1),
+      `https://google.github.io/three-live/studio/?model=${encodeURIComponent(remoteGlb)}&config=${encodeURIComponent(remoteCfg)}`,
+    );
+
+    // Switching to a local loopback GLB clears activeModelConfigUrl and disables Share link / phone QR.
+    await h.hosts['studio.openFromUrl'].run({args: {url: 'http://127.0.0.1:4321/local.glb'}});
+    await waitFor(() => h.state.get('modelUrl') === 'http://127.0.0.1:4321/local.glb');
+    await h.hosts['studio.onSceneLoaded'].run({args: {}});
+    assert.equal(h.state.get('canShareLink'), false, 'loopback GLB cannot be shared to a phone');
+    await h.hosts['studio.openOnPhone'].run({args: {}});
+    assert.equal(h.state.get('phoneQr'), '');
+    assert.match(h.state.get('phoneQrNote'), /file on your computer/);
+
+    // Pasting a Studio ?model=... share URL into Open from URL also opens the remote GLB cleanly.
+    const secondGlb = 'https://example.com/models/second.glb';
+    await h.hosts['studio.openFromUrl'].run({
+      args: {url: `https://google.github.io/three-live/studio/?model=${encodeURIComponent(secondGlb)}`},
+    });
+    await waitFor(() => h.state.get('modelUrl') === secondGlb);
+    assert.equal(h.state.get('canShareLink'), true);
+    await h.hosts['studio.shareLink'].run({});
+    assert.equal(
+      copied.at(-1),
+      `https://google.github.io/three-live/studio/?model=${encodeURIComponent(secondGlb)}`,
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevNavDesc) Object.defineProperty(globalThis, 'navigator', prevNavDesc);
+    h.cleanup();
+  }
+
+  for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
+    const src = fs.readFileSync(hostPath, 'utf8');
+    assert.ok(src.includes('isShareableRemoteModelUrl'), `${path.basename(hostPath)} must validate shareable https:// GLB URLs`);
+    assert.ok(src.includes('activeModelConfigUrl'), `${path.basename(hostPath)} must track explicit config URLs across share/snapshot`);
+    assert.ok(src.includes('?model='), `${path.basename(hostPath)} must emit ?model= share links`);
+  }
+  for (const nativePath of [ANDROID_HOST_PATH, IOS_HOST_PATH]) {
+    const src = fs.readFileSync(nativePath, 'utf8');
+    assert.ok(src.includes('buildShareableModelUrl'), `${path.basename(nativePath)} must build ?model= share links in studio.shareLink`);
+    assert.ok(src.includes('explicitConfig'), `${path.basename(nativePath)} must accept Studio ?model=&config= links in openSceneFromUrl`);
+  }
+});
+
+test('XR tab: one main button per device, and no controls that do nothing', () => {
+  const tsx = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'index.tsx'), 'utf8');
+  for (const gone of ['xrMode', 'xrSimulator', 'sharedRoom']) {
+    for (const file of [tsx, fs.readFileSync(WEB_HOST_PATH, 'utf8'), fs.readFileSync(ANDROID_HOST_PATH, 'utf8'), fs.readFileSync(IOS_HOST_PATH, 'utf8')]) {
+      assert.ok(!file.includes(gone), `${gone} was removed from the XR tab`);
+    }
+  }
+  assert.match(tsx, /xrDevice !== 'desktop' && arAvailable/);
+  // The native hosts never write `xrDevice`, so its default must be a phone.
+  assert.match(tsx, /useState\('phone'\)/);
+  const web = fs.readFileSync(WEB_HOST_PATH, 'utf8');
+  const headset = new RegExp(web.match(/isHeadsetUa = \/(.+?)\/i/)[1], 'i');
+  assert.ok(headset.test('Mozilla/5.0 (X11; Linux x86_64; Quest 3) OculusBrowser/37.0'));
+  assert.ok(!headset.test('Mozilla/5.0 (Linux; Android 16; Pixel 9a) Chrome/143.0 Mobile Safari/537.36'));
+  assert.ok(!headset.test('Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) Safari/604.1'));
+});
+
+test('phone AR: Studio draws one AR button clear of the dock, and explains when the browser has no AR', () => {
+  const css = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'styles', 'global.web.css'), 'utf8');
+  assert.match(css, /\.studio-viewport \{\s*--ar-button-display: none;/, 'the built-in button sits under the dock');
+  const tsx = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'index.tsx'), 'utf8');
+  assert.match(tsx, /arPill && arAvailable && !photoMode && !drawerOpen/);
+  const web = fs.readFileSync(WEB_HOST_PATH, 'utf8');
+  assert.match(web, /isSessionSupported\('immersive-ar'\)/);
+  assert.match(web, /Google Play Services for AR/);
+});
+
+test('phone sheet: nothing that changes shares an id with the desktop drawer', () => {
+  const tsx = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'index.tsx'), 'utf8');
+  const start = tsx.indexOf('const renderDrawer = (isMobile) => (');
+  const drawer = tsx.slice(start, tsx.indexOf('\n  return (', start));
+  const ids = [...drawer.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
+  // Always shown, and never restyled by state. Check the built page before adding to this list:
+  // the phone's copy must have no `ae-attr:<id>` binding.
+  const fixed = ['studio_prompt_input', 'studio_scene_card', 'studio_replace_scene_btn', 'studio_close_project_btn'];
+  assert.deepEqual(ids.filter((id) => !fixed.includes(id)), []);
+  const web = fs.readFileSync(WEB_HOST_PATH, 'utf8');
+  assert.match(web, /setAttribute\?\.\('touch-action', 'none'\)/, 'vertical drags orbit instead of scrolling');
 });

@@ -252,8 +252,34 @@ export function computeBillboardQuaternion(
   return quatFromEulerYXZ(pitch, yaw, 0);
 }
 
+type GrabViewer = {modelRootMatrix?: Float32Array | null};
+
+// Ray hits and input events are in reference space, but mesh.transform and
+// the grab offset are model-local. Read the current placement on each frame.
+function grabPose(
+  pose: XRPose6DoF,
+  viewer?: GrabViewer,
+): Pick<XRPose6DoF, 'matrix' | 'position'> {
+  const root = viewer?.modelRootMatrix;
+  if (!root) return pose;
+  const matrix = mat4Create();
+  if (!mat4Invert(matrix, root)) return pose;
+  mat4Multiply(matrix, matrix, pose.matrix);
+  return {matrix, position: extractPosition(matrix)};
+}
+
+function grabOffset(
+  transform: Float32Array,
+  pose: XRPose6DoF,
+  viewer?: GrabViewer,
+): Float32Array {
+  const offset = mat4Create();
+  mat4Invert(offset, grabPose(pose, viewer).matrix);
+  return mat4Multiply(offset, offset, transform);
+}
+
 export class XRTraitSystem {
-  private activeGrabs = new Map<any, ActiveGrabState>();
+  private activeGrabs = new Map<any, ActiveGrabState & {viewer?: GrabViewer}>();
   private followOffsets = new WeakMap<object, [number, number, number]>();
 
   /** Returns whether `mesh` is currently held by a 1-hand or 2-hand grab. */
@@ -306,6 +332,7 @@ export class XRTraitSystem {
     mesh: any,
     hand: 'left' | 'right' | 'screen',
     handPose: XRPose6DoF,
+    viewer?: GrabViewer,
   ): boolean {
     const traits = getMeshXRTraits(mesh);
     if (
@@ -330,18 +357,14 @@ export class XRTraitSystem {
       return true;
     }
 
-    const invController = mat4Create();
-    mat4Invert(invController, handPose.matrix);
-    const relMat = mat4Create();
-    mat4Multiply(relMat, invController, mesh.transform);
-
     const initPos = extractPosition(mesh.transform);
     const initQuat = extractQuaternion(mesh.transform);
     this.activeGrabs.set(mesh, {
       mesh,
+      viewer,
       primaryHand: hand,
       secondaryHand: null,
-      relativeMatrix: relMat,
+      relativeMatrix: grabOffset(mesh.transform, handPose, viewer),
       initialHandDist: 0,
       initialHandVec: [1, 0, 0],
       initialScale: extractScale(mesh.transform),
@@ -366,9 +389,11 @@ export class XRTraitSystem {
         state.initialHandDist = 0;
         const primaryPose = handPoses?.[state.primaryHand];
         if (primaryPose) {
-          const invC = mat4Create();
-          mat4Invert(invC, primaryPose.matrix);
-          mat4Multiply(state.relativeMatrix, invC, mesh.transform);
+          state.relativeMatrix = grabOffset(
+            mesh.transform,
+            primaryPose,
+            state.viewer,
+          );
         }
       } else if (state.primaryHand === hand) {
         if (state.secondaryHand && handPoses?.[state.secondaryHand]) {
@@ -376,9 +401,11 @@ export class XRTraitSystem {
           state.secondaryHand = null;
           state.initialHandDist = 0;
           const newPrimaryPose = handPoses[state.primaryHand]!;
-          const invC = mat4Create();
-          mat4Invert(invC, newPrimaryPose.matrix);
-          mat4Multiply(state.relativeMatrix, invC, mesh.transform);
+          state.relativeMatrix = grabOffset(
+            mesh.transform,
+            newPrimaryPose,
+            state.viewer,
+          );
         } else {
           this.activeGrabs.delete(mesh);
         }
@@ -429,8 +456,10 @@ export class XRTraitSystem {
     // 1. Update active 1-hand and 2-hand grabs
     for (const [mesh, state] of this.activeGrabs.entries()) {
       const traits = getMeshXRTraits(mesh) || {};
-      const pPose = handPoses[state.primaryHand];
-      const sPose = state.secondaryHand ? handPoses[state.secondaryHand] : null;
+      const primary = handPoses[state.primaryHand];
+      const secondary = state.secondaryHand && handPoses[state.secondaryHand];
+      const pPose = primary && grabPose(primary, state.viewer);
+      const sPose = secondary && grabPose(secondary, state.viewer);
 
       if (pPose && sPose) {
         const dx = sPose.position[0] - pPose.position[0];

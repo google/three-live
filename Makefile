@@ -118,9 +118,8 @@ $(ENGINE_ASSET): | ensure-esbuild
 web-demo: web
 	@echo ""
 	@echo "================================================================================"
-	@echo "  Serving Three-Live & XR-Live Web Playgrounds on http://localhost:$(PORT)"
+	@echo "  Serving Three-Live Web Playgrounds on http://localhost:$(PORT)"
 	@echo "  * Three-Live Quickstart: http://localhost:$(PORT)/three/index.html"
-	@echo "  * XR-Live Demo:          http://localhost:$(PORT)/xr/index.html"
 	@echo "  * Full 3D Studio:        see apps/studio/README.md (isolated AetherUX build)"
 	@echo "================================================================================"
 	python3 -m http.server $(PORT) --directory examples

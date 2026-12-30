@@ -448,6 +448,96 @@ final class ThreeCompilerTests: XCTestCase {
         stride(from: 3, to: rgba.count, by: 4).map { rgba[$0] })
     }
 
+    /// A tap on a ball behind `pointerEvents: 'none'` glass tosses that ball, not every ball.
+    @MainActor
+    func testTapsPassThroughPointerEventsNoneToTheBallBehind() async throws {
+      guard #available(tvOS 26.0, *) else {
+        throw XCTSkip("RealityKit requires tvOS 26")
+      }
+      try requireMetalDevice()
+      let script = """
+        const add = (name, geometry, x, z, xr) => {
+          const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial());
+          mesh.name = name;
+          mesh.position.set(x, 0, z);
+          mesh.userData.xr = xr;
+          scene.add(mesh);
+        };
+        add('Glass', new THREE.BoxGeometry(2, 2, 0.02), 0, 1, {collider: false, pointerEvents: 'none'});
+        add('Ball_1', new THREE.SphereGeometry(0.1), 0, 0, {physics: 'dynamic'});
+        add('Ball_2', new THREE.SphereGeometry(0.1), 0.6, 0, {physics: 'dynamic'});
+        """
+      let usdz = try await ThreeCompiler.compileUSDZ(script)
+      let glb = try await ThreeCompiler.compileGLB(script)
+      let root = try await RealityKitHelper.loadEntity(fromUSDZ: usdz)
+      let live = try XCTUnwrap(XRLiveRealityKitSession(glbData: glb, root: root))
+      let glass = try XCTUnwrap(live.entity(forNode: 0))
+      let ball = try XCTUnwrap(live.entity(forNode: 1))
+      XCTAssertEqual(glass.name, "Glass")
+      XCTAssertEqual(ball.name, "Ball_1")
+
+      // Every entity on a ray from +Z toward the ball, nearest last to prove order is not assumed.
+      let hits = [ball, glass].map { e in
+        (entity: e, distance: 5 - e.visualBounds(relativeTo: nil).max.z)
+      }
+      XCTAssertLessThan(hits[1].distance, hits[0].distance, "The glass is in front of the ball")
+      let hit = try XCTUnwrap(
+        live.nearestPointerHit(in: hits, entity: { $0.entity }, distance: { $0.distance }))
+      XCTAssertTrue(hit.entity === ball)
+      XCTAssertNil(
+        live.nearestPointerHit(in: [hits[1]], entity: { $0.entity }, distance: { $0.distance }))
+
+      func height(_ node: Int) -> Float {
+        live.session.nodeTransform(at: node)?.translation.y ?? .nan
+      }
+      live.step(dt: 1.0 / 60.0)
+      let before = [height(1), height(2)]
+      XCTAssertFalse(live.handleTap(on: glass), "The glass must not take the tap")
+      XCTAssertFalse(live.handleHover(on: glass, hovered: true))
+      XCTAssertTrue(live.handleTap(on: hit.entity))
+      live.step(dt: 1.0 / 60.0)
+      XCTAssertGreaterThan(height(1) - before[0], height(2) - before[1] + 0.03)
+    }
+
+    /// Tapping the floor or table tosses the balls, so taps must be able to hit them.
+    @MainActor
+    func testEverythingTappableInAPhysicsSceneHasACollisionShape() async throws {
+      guard #available(tvOS 26.0, *) else {
+        throw XCTSkip("RealityKit requires tvOS 26")
+      }
+      try requireMetalDevice()
+      func tappable(ballTraits: String) async throws -> [String: Bool] {
+        let script = """
+          const add = (name, geometry, y, xr) => {
+            const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial());
+            mesh.name = name;
+            mesh.position.y = y;
+            if (xr) mesh.userData.xr = xr;
+            scene.add(mesh);
+          };
+          add('Floor', new THREE.BoxGeometry(3, 0.1, 3), -1);
+          add('Table', new THREE.CylinderGeometry(0.6, 0.6, 0.1), 0);
+          add('Glass', new THREE.BoxGeometry(1, 1, 0.02), 0.5, {collider: false, pointerEvents: 'none'});
+          add('Ball', new THREE.SphereGeometry(0.1), 1, \(ballTraits));
+          """
+        let usdz = try await ThreeCompiler.compileUSDZ(script)
+        let glb = try await ThreeCompiler.compileGLB(script)
+        let root = try await RealityKitHelper.loadEntity(fromUSDZ: usdz)
+        let live = try XCTUnwrap(XRLiveRealityKitSession(glbData: glb, root: root))
+        live.installInputTargets()
+        func hasShape(_ e: Entity) -> Bool {
+          e.components.has(CollisionComponent.self) || e.children.contains(where: hasShape)
+        }
+        var out: [String: Bool] = [:]
+        for entity in live.entitiesByNode.values { out[entity.name] = hasShape(entity) }
+        return out
+      }
+      let physics = try await tappable(ballTraits: "{physics: 'dynamic'}")
+      XCTAssertEqual(physics, ["Floor": true, "Table": true, "Glass": false, "Ball": true])
+      let still = try await tappable(ballTraits: "undefined")
+      XCTAssertEqual(still, ["Floor": false, "Table": false, "Glass": false, "Ball": false])
+    }
+
     @MainActor
     func testWorkbenchAndBallpitLoadInRealityKit() async throws {
       guard #available(tvOS 26.0, *) else {

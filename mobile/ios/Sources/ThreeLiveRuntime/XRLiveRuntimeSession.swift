@@ -877,6 +877,37 @@ public final class XRLiveRuntimeSession {
     return reflectionProbes[idx]
   }
 
+  /// Sanitized scalar/solar value inside `scenes[scene].extras.threeLive.viewer`.
+  public enum SceneViewerValue: Sendable, Equatable {
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case solar(latitude: Double?, longitude: Double?, northYawDeg: Double?)
+  }
+
+  /// Sanitized display-safe defaults parsed from `scenes[scene].extras.threeLive`.
+  public struct SceneThreeLiveExtra: Sendable, Equatable {
+    public var title: String?
+    public var subtitle: String?
+    public var cameraOptions: XRSceneCameraOptions?
+    public var viewer: [String: SceneViewerValue]?
+
+    public init(
+      title: String? = nil,
+      subtitle: String? = nil,
+      cameraOptions: XRSceneCameraOptions? = nil,
+      viewer: [String: SceneViewerValue]? = nil
+    ) {
+      self.title = title
+      self.subtitle = subtitle
+      self.cameraOptions = cameraOptions
+      self.viewer = viewer
+    }
+  }
+
+  /// Scene-authored `scenes[scene].extras.threeLive` defaults (strictly allowlisted).
+  public private(set) var sceneThreeLive: SceneThreeLiveExtra?
+
   /// Scene-authored camera option defaults parsed from `scenes[scene].extras.threeLive.cameraOptions`.
   public private(set) var sceneCameraOptions: XRSceneCameraOptions?
 
@@ -999,6 +1030,8 @@ public final class XRLiveRuntimeSession {
   private var lodForcedLevels: [Int: Int] = [:]
   private var physicsStates: [Int: PhysicsBodyState] = [:]
   private var staticColliders: [StaticAabb] = []
+  private var touchFrames: [XRTouchTargets.Frame] = []
+  private var touchClock: Double = 0
   private var collidersInitialized = false
   private var physicsDefaultFloorY: Float = -0.85
   private var physicsFountainTimer: Float = 0.0
@@ -1494,27 +1527,131 @@ public final class XRLiveRuntimeSession {
             appendParsedBookmark(raw, nil, nil)
           }
         }
-        if let tlObj = XRJSON.object(sceneExtras["threeLive"]),
-          let rawCamOpts = XRJSON.object(tlObj["cameraOptions"])
-        {
+        if let tlObj = XRJSON.object(sceneExtras["threeLive"]) {
+          let forbidden: Set<String> = ["__proto__", "constructor", "prototype"]
           let trimNonEmpty: (Any?) -> String? = { val in
             guard let s = XRJSON.string(val)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !s.isEmpty
             else { return nil }
             return s
           }
-          let parsed = XRSceneCameraOptions(
-            cameraTarget: trimNonEmpty(rawCamOpts["cameraTarget"]),
-            minCameraOrbit: trimNonEmpty(rawCamOpts["minCameraOrbit"]),
-            maxCameraOrbit: trimNonEmpty(rawCamOpts["maxCameraOrbit"]),
-            autoRotate: XRJSON.bool(rawCamOpts["autoRotate"]),
-            rotationPerSecond: trimNonEmpty(rawCamOpts["rotationPerSecond"]),
-            cameraControls: XRJSON.bool(rawCamOpts["cameraControls"]),
-            disablePan: XRJSON.bool(rawCamOpts["disablePan"]),
-            disableZoom: XRJSON.bool(rawCamOpts["disableZoom"])
-          )
-          if parsed != XRSceneCameraOptions() {
-            sceneCameraOptions = parsed
+          let tlTitle = trimNonEmpty(tlObj["title"]).map { String($0.prefix(120)) }
+          let tlSubtitle = trimNonEmpty(tlObj["subtitle"]).map { String($0.prefix(200)) }
+          var parsedCam: XRSceneCameraOptions? = nil
+          if let rawCamOpts = XRJSON.object(tlObj["cameraOptions"]) {
+            let parsed = XRSceneCameraOptions(
+              cameraOrbit: trimNonEmpty(rawCamOpts["cameraOrbit"]),
+              cameraTarget: trimNonEmpty(rawCamOpts["cameraTarget"]),
+              fieldOfView: trimNonEmpty(rawCamOpts["fieldOfView"]),
+              minFieldOfView: trimNonEmpty(rawCamOpts["minFieldOfView"]),
+              maxFieldOfView: trimNonEmpty(rawCamOpts["maxFieldOfView"]),
+              minCameraOrbit: trimNonEmpty(rawCamOpts["minCameraOrbit"]),
+              maxCameraOrbit: trimNonEmpty(rawCamOpts["maxCameraOrbit"]),
+              autoRotate: XRJSON.bool(rawCamOpts["autoRotate"]),
+              rotationPerSecond: trimNonEmpty(rawCamOpts["rotationPerSecond"]),
+              cameraControls: XRJSON.bool(rawCamOpts["cameraControls"]),
+              disablePan: XRJSON.bool(rawCamOpts["disablePan"]),
+              disableZoom: XRJSON.bool(rawCamOpts["disableZoom"])
+            )
+            if parsed != XRSceneCameraOptions() {
+              parsedCam = parsed
+            }
+          }
+          var parsedViewer: [String: SceneViewerValue] = [:]
+          if let rawViewer = XRJSON.object(tlObj["viewer"]) {
+            let allowedAttrKeys = [
+              "shadowMaps", "shadowIntensity", "shadowSoftness", "shadowMapSize",
+              "ambientOcclusion", "ambientOcclusionIntensity", "ambientOcclusionRadius",
+              "ambientOcclusionQuality", "screenSpaceContactShadows",
+              "screenSpaceContactShadowDistance", "screenSpaceContactShadowIntensity",
+              "bloomThreshold", "bloomRadius", "exposureMin", "exposureMax", "exposureSpeed",
+              "daylightLamps", "sky", "skyClouds", "iblNeutrality", "fog", "mood", "quality",
+              "maxActiveLocalLights", "maxLocalShadowLights", "autoOpenDoors", "dragLook",
+              "hoverRing", "collision", "collisionMaxMeshTris", "interactDistance",
+              "minFieldOfView", "maxFieldOfView",
+            ]
+            let positiveKeys: Set<String> = ["exposureMin", "exposureMax", "exposureSpeed"]
+            for k in allowedAttrKeys where !forbidden.contains(k) {
+              guard let v = rawViewer[k] else { continue }
+              if positiveKeys.contains(k) {
+                if let n = XRJSON.number(v), n.isFinite, n > 0 {
+                  parsedViewer[k] = .number(n)
+                }
+                continue
+              }
+              if let b = XRJSON.bool(v) {
+                parsedViewer[k] = .bool(b)
+              } else if let n = XRJSON.number(v), n.isFinite {
+                parsedViewer[k] = .number(n)
+              } else if let s = trimNonEmpty(v) {
+                parsedViewer[k] = .string(s)
+              }
+            }
+            if let r = trimNonEmpty(rawViewer["renderer"])?.lowercased(),
+              r == "webgl2" || r == "webgpu" || r == "auto"
+            {
+              parsedViewer["renderer"] = .string(r)
+            }
+            if let ap = XRJSON.bool(rawViewer["autoplay"]) {
+              parsedViewer["autoplay"] = .bool(ap)
+            }
+            if let exp = XRJSON.number(rawViewer["exposure"]), exp.isFinite {
+              parsedViewer["exposure"] = .number(max(0.0, exp))
+            } else if let expStr = trimNonEmpty(rawViewer["exposure"])?.lowercased(),
+              expStr == "auto"
+            {
+              parsedViewer["exposure"] = .string("auto")
+            }
+            if let tm = trimNonEmpty(rawViewer["toneMapping"]) {
+              parsedViewer["toneMapping"] = .string(tm)
+            }
+            if let bl = XRJSON.number(rawViewer["bloom"]), bl.isFinite {
+              parsedViewer["bloom"] = .number(bl)
+            }
+            if let rawSolar = XRJSON.object(rawViewer["solar"]) {
+              let lat = XRJSON.number(rawSolar["latitude"]).flatMap { $0.isFinite ? $0 : nil }
+              let lon = XRJSON.number(rawSolar["longitude"]).flatMap { $0.isFinite ? $0 : nil }
+              let yaw = XRJSON.number(rawSolar["northYawDeg"]).flatMap { $0.isFinite ? $0 : nil }
+              if lat != nil || lon != nil || yaw != nil {
+                parsedViewer["solar"] = .solar(latitude: lat, longitude: lon, northYawDeg: yaw)
+              }
+            }
+          }
+          if let minFovVal = parsedViewer["minFieldOfView"], parsedCam?.minFieldOfView == nil {
+            let s: String? = switch minFovVal {
+              case .string(let str): str
+              case .number(let num): String(num)
+              default: nil
+            }
+            if let s {
+              var c = parsedCam ?? XRSceneCameraOptions()
+              c.minFieldOfView = s
+              parsedCam = c
+            }
+          }
+          if let maxFovVal = parsedViewer["maxFieldOfView"], parsedCam?.maxFieldOfView == nil {
+            let s: String? = switch maxFovVal {
+              case .string(let str): str
+              case .number(let num): String(num)
+              default: nil
+            }
+            if let s {
+              var c = parsedCam ?? XRSceneCameraOptions()
+              c.maxFieldOfView = s
+              parsedCam = c
+            }
+          }
+          if let parsedCam {
+            sceneCameraOptions = parsedCam
+          }
+          let viewerOpt = parsedViewer.isEmpty ? nil : parsedViewer
+          if tlTitle != nil || tlSubtitle != nil || parsedCam != nil || viewerOpt != nil {
+            sceneThreeLive = SceneThreeLiveExtra(
+              title: tlTitle,
+              subtitle: tlSubtitle,
+              cameraOptions: parsedCam,
+              viewer: viewerOpt
+            )
           }
         }
         if let xrObj = XRJSON.object(sceneExtras["xr"]),
@@ -4261,7 +4398,7 @@ public final class XRLiveRuntimeSession {
   /// `pointer/onSelect` trigger (a trigger matches its configured node or any descendant).
   public func dispatchSelect(nodeIndex: Int, hitPoint: SIMD3<Float>? = nil, meshName: String? = nil)
   {
-    impulsePhysicsOnSelect(nodeIndex)
+    impulsePhysicsOnSelect(nodeIndex, hitPoint: hitPoint)
     dispatchPointer(
       ops: ["pointer/onSelect", "event/onSelect", "scene/onSelect"], nodeIndex: nodeIndex,
       hitPoint: hitPoint, meshName: meshName)
@@ -5709,6 +5846,7 @@ public final class XRLiveRuntimeSession {
       }
     }
     stepPhysics(dt: stepDt)
+    recordTouchFrame(headPose: headPose, dt: stepDt)
   }
 
   private func readNodeWorldPosition(_ i: Int) -> SIMD3<Float> {
@@ -6035,11 +6173,24 @@ public final class XRLiveRuntimeSession {
     return (r.isFinite && r > 0.01) ? min(r, 1.0) : 0.08
   }
 
-  private func impulsePhysicsOnSelect(_ hitNode: Int) {
+  /// Tapping a dynamic body (or a part inside it) tosses only that body; others move only if it
+  /// hits them. A tap that just misses a body still counts as touching it. Tapping anything else
+  /// tosses every body.
+  private func impulsePhysicsOnSelect(_ hitNode: Int, hitPoint: SIMD3<Float>?) {
+    func isDynamic(_ c: Int) -> Bool {
+      nodes[c].traits?.physics?.caseInsensitiveCompare("dynamic") == .orderedSame
+    }
     var cur: Int? = hitNode
     var depth = 0
+    while let c = cur, c >= 0, c < nodes.count, depth < 32, !isDynamic(c) {
+      cur = parentOf[c]
+      depth += 1
+    }
+    let onBody = cur.map { $0 >= 0 && $0 < nodes.count && isDynamic($0) } ?? false
+    if !onBody { cur = bodyNearTouch(hitPoint) }
+    depth = 0
     while let c = cur, c >= 0, c < nodes.count, depth < 32 {
-      if nodes[c].traits?.physics?.caseInsensitiveCompare("dynamic") == .orderedSame {
+      if isDynamic(c) {
         if var st = physicsStates[c] {
           let phase = Float(c * 137) * 0.7 + Float(elapsed)
           let hitPos = st.position
@@ -6048,17 +6199,6 @@ public final class XRLiveRuntimeSession {
           st.velocity.z = -hitPos.z * 0.9 + sin(phase) * 0.65
           st.sleepTimer = 0
           physicsStates[c] = st
-          for (otherIdx, var otherState) in physicsStates where otherIdx != c {
-            let delta = otherState.position - hitPos
-            let dist = simd_length(delta)
-            if dist > 0.01 && dist < 0.85 {
-              let falloff = (1.0 - dist / 0.85) * 2.2
-              otherState.velocity += (delta / dist) * falloff
-              otherState.velocity.y += 1.6 * (1.0 - dist / 0.85)
-              otherState.sleepTimer = 0
-              physicsStates[otherIdx] = otherState
-            }
-          }
         }
         return
       }
@@ -6074,6 +6214,34 @@ public final class XRLiveRuntimeSession {
       st.sleepTimer = 0
       physicsStates[nodeIdx] = st
     }
+  }
+
+  /// Remembers where the eye and the bodies are now, for `bodyNearTouch`.
+  private func recordTouchFrame(headPose: XRPose?, dt: Float) {
+    touchClock += Double(dt)
+    touchFrames.removeAll { touchClock - $0.time > XRTouchTargets.lookBackSeconds }
+    guard let head = headPose?.position, !physicsStates.isEmpty,
+      abs(rootTransform.determinant) > 1e-12
+    else { return }
+    // Physics runs in scene space, before the root transform.
+    let eye = XRSpatialMath.transformPoint(rootTransform.inverse, head)
+    let bodies = physicsStates.map {
+      XRTouchTargets.Body(node: $0.key, center: $0.value.position, radius: $0.value.radius)
+    }
+    touchFrames.append(XRTouchTargets.Frame(time: touchClock, eye: eye, bodies: bodies))
+  }
+
+  /// The body a tap at world point `hitPoint` was probably aimed at, if any.
+  private func bodyNearTouch(_ hitPoint: SIMD3<Float>?) -> Int? {
+    guard let hitPoint, abs(rootTransform.determinant) > 1e-12 else { return nil }
+    let frames = touchFrames.map { frame in
+      XRTouchTargets.Frame(
+        time: frame.time, eye: frame.eye,
+        bodies: frame.bodies.filter { !grabbed.contains($0.node) && nodes[$0.node].visible })
+    }
+    return XRTouchTargets.bodyNear(
+      frames: frames, point: XRSpatialMath.transformPoint(rootTransform.inverse, hitPoint),
+      blockers: staticColliders.map { ($0.min, $0.max) })
   }
 
   private func fountainLaunchDynamicBodies(_ dynamicIndices: [Int]) {

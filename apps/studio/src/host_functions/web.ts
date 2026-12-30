@@ -32,7 +32,7 @@ const DEMO_VIEWER_CONFIG = {
 const MAX_LINK_SCRIPT_BYTES = 128 * 1024;
 const MAX_LINK_PAYLOAD_CHARS = 64 * 1024;
 const SIDECAR_MAX_BYTES = 64 * 1024;
-const SIDECAR_TIMEOUT_MS = 1500;
+const SIDECAR_TIMEOUT_MS = 8000;
 const SIDECAR_MAX_TITLE_LEN = 120;
 const SIDECAR_MAX_SUBTITLE_LEN = 200;
 const PUBLIC_STUDIO_URL = 'https://google.github.io/three-live/studio/';
@@ -41,12 +41,17 @@ let activeUnsub = null;
 let toastTimer = null;
 let dragDepth = 0;
 let lastViewerConfig = null;
+let activeExplicitConfig = null;
+let activeExplicitTitle = false;
+let activeExplicitSubtitle = false;
+let activeSceneThreeLiveApplied = false;
 let defaultRendererAttr = null;
 let userTouchedView = false;
 let userTouchedMood = false;
 let demoCatalog = [];
 let loadedDemoId = '';
 let loadedDemoSource = '';
+let activeModelConfigUrl = '';
 let hashLoadGen = 0;
 const MAX_NAV_SESSION_ENTRIES = 6;
 let navNextId = 1;
@@ -395,10 +400,19 @@ function applyViewerAttrs(viewer, el, includeHeavy) {
     }
   }
   for (const [key, attr] of Object.entries(VIEWER_ATTR_MAP)) {
-    // Keep `mood` and `exposureMin`/`Max`/`Speed` in VIEWER_ATTR_MAP for sidecar
-    // allowlisting, but drive them via validated state so `onSceneLoaded` cannot
-    // strip an active solar mood preset or write raw non-numeric exposure bounds.
-    if (key === 'mood' || key === 'exposureMin' || key === 'exposureMax' || key === 'exposureSpeed') continue;
+    // Keep `mood`, `exposureMin`/`Max`/`Speed`, and `min/maxFieldOfView` in
+    // VIEWER_ATTR_MAP for sidecar allowlisting, but drive them via validated
+    // state / `applyCameraAttrs` so `onSceneLoaded` cannot strip an active
+    // solar mood preset, write raw non-numeric exposure bounds, or wipe FOV
+    // bounds sourced from `cameraOptions` / Frame lens controls.
+    if (
+      key === 'mood' ||
+      key === 'exposureMin' ||
+      key === 'exposureMax' ||
+      key === 'exposureSpeed' ||
+      key === 'minFieldOfView' ||
+      key === 'maxFieldOfView'
+    ) continue;
     if (!cfg || (!includeHeavy && DEFERRED_QUALITY_KEYS.has(key))) {
       removeAttrIfPresent(target, attr);
       continue;
@@ -554,6 +568,422 @@ function formatBoundsReadout(tl) {
   return '';
 }
 
+/** Living room from google/xrblocks (Apache-2.0), 5 MB, fetched only when switched on. */
+const ROOM_GLB_URL =
+  'https://cdn.jsdelivr.net/gh/xrblocks/assets@5582bd1b2d1a4e19f7ee7093b63a5ee328e974ac/simulator/scenes/XREmulatorsceneV5_livingRoom.glb';
+/** Where things stand in that room, in meters, with its floor at y = 0. */
+const ROOM = {
+  table: {x: 1.66, y: 0.48, z: -1.29, width: 0.9},
+  middle: {x: 1.77, z: -0.17},
+  maxWidth: 4.8,
+  maxHeight: 2.6,
+  center: [1.77, 1.2, -0.17],
+  /** Beyond these distances from the center, a surface belongs to a wall. */
+  wallX: 2,
+  wallZ: 2.8,
+  /** Removed to make space for things too big for the coffee table. */
+  cleared: ['coffee table', 'Dont leave me side table.009', 'Plane.020', 'Retopo_Cube.077', 'Couch_bake2', 'Retopo_Star.002', 'Skybox_bake'],
+};
+let roomGlbPromise = null;
+let roomPreviewSeq = 0;
+
+function loadRoomGlb() {
+  if (!roomGlbPromise) {
+    roomGlbPromise = fetch(ROOM_GLB_URL)
+      .then((res) => {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.arrayBuffer();
+      })
+      .catch((err) => {
+        roomGlbPromise = null;
+        throw err;
+      });
+  }
+  return roomGlbPromise;
+}
+
+/**
+ * Opens up the loaded room so it can be seen from any angle: walls and ceiling show only from
+ * inside, like a doll's house. `clear` also removes the furniture and the view outside.
+ */
+function openUpRoom(meshes, clear) {
+  const key = (name) => String(name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const hidden = clear ? ROOM.cleared.map(key) : [];
+  const [cx, cy, cz] = ROOM.center;
+  for (const {object3d: mesh} of meshes) {
+    const name = key(mesh.name);
+    if (hidden.includes(name)) mesh.visible = false;
+    for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) m.side = 0;
+    if (!name.startsWith('roombake')) continue;
+    // Drop triangles that face away from the middle of the room (the outside of the house).
+    const pos = mesh.geometry.attributes.position;
+    const index = mesh.geometry.index;
+    const e = mesh.matrixWorld.elements;
+    const px = mesh.parent ? mesh.parent.matrixWorld.elements : null;
+    const at = (i) => {
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+      return [0, 1, 2].map((k) => e[k] * x + e[4 + k] * y + e[8 + k] * z + e[12 + k] - (px ? px[12 + k] : 0));
+    };
+    if (!index) continue;
+    for (let t = 0; t + 2 < index.count; t += 3) {
+      const a = at(index.getX(t));
+      const b = at(index.getX(t + 1));
+      const c = at(index.getX(t + 2));
+      const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+      const v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+      const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+      const facing = n[0] * (cx - a[0]) + n[1] * (cy - a[1]) + n[2] * (cz - a[2]);
+      // Seen from outside, the edges of planks and beams would be left hanging in the air.
+      const square = 0.7 * Math.hypot(n[0], n[1], n[2]);
+      const byX = Math.abs(a[0] - cx) > ROOM.wallX && Math.abs(n[0]) >= square;
+      const byZ = Math.abs(a[2] - cz) > ROOM.wallZ && Math.abs(n[2]) >= square;
+      const longest = Math.max(Math.hypot(...u), Math.hypot(...v), Math.hypot(b[0] - c[0], b[1] - c[1], b[2] - c[2]));
+      const isStrip = Math.hypot(...n) < 0.05 * longest;
+      const isEdge = clear && Math.max(a[1], b[1], c[1]) > 0.15 && (isStrip || (!byX && !byZ));
+      if (facing < 0 || isEdge) {
+        index.setX(t + 1, index.getX(t));
+        index.setX(t + 2, index.getX(t));
+      }
+    }
+    index.needsUpdate = true;
+  }
+}
+
+/**
+ * How to fit a model with `bounds` in the room: on the coffee table when it fits there, otherwise on
+ * the floor with the furniture cleared. `null` when it is bigger than the room.
+ */
+function planRoom(bounds) {
+  const {min, max} = bounds;
+  const width = Math.max(max[0] - min[0], max[2] - min[2]);
+  if (!(width <= ROOM.maxWidth) || max[1] - min[1] > ROOM.maxHeight) return null;
+  const cx = (min[0] + max[0]) / 2;
+  const cz = (min[2] + max[2]) / 2;
+  if (width <= ROOM.table.width) {
+    const t = ROOM.table;
+    return {offset: [cx - t.x, min[1] - t.y, cz - t.z], clear: false};
+  }
+  return {offset: [cx - ROOM.middle.x, min[1], cz - ROOM.middle.z], clear: true};
+}
+
+function clearRoomPreview() {
+  roomPreviewSeq++;
+  const viewer = viewportElement()?.viewer;
+  if (viewer && typeof viewer.setBackdropGLB === 'function') viewer.setBackdropGLB(null);
+}
+
+async function applyRoomPreview() {
+  const seq = ++roomPreviewSeq;
+  const plan = planRoom(viewportElement().viewer.bounds);
+  if (!plan) {
+    write('roomPreview', false);
+    showToast('This is bigger than the room, so it does not fit at real size');
+    return;
+  }
+  write('roomPreview', true);
+  write('roomBusy', true);
+  try {
+    const glb = await loadRoomGlb();
+    // Switched off, or another scene opened, while the room downloaded.
+    if (seq !== roomPreviewSeq) return;
+    const viewer = viewportElement().viewer;
+    viewer.setBackdropGLB(glb, plan.offset);
+    const deadline = Date.now() + 20000;
+    while (!(viewer.backdropMeshes || []).length && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      if (seq !== roomPreviewSeq) return;
+    }
+    openUpRoom(viewer.backdropMeshes || [], plan.clear);
+    viewer.requestRender?.();
+  } catch (err) {
+    if (seq !== roomPreviewSeq) return;
+    write('roomPreview', false);
+    showToast('Could not load the room: ' + (err && err.message ? err.message : String(err)));
+  } finally {
+    if (seq === roomPreviewSeq) write('roomBusy', false);
+  }
+}
+
+// ---- QR code (byte mode, error correction M), as in compiler/src/scene_link.rs ----
+
+/** Longest link that still scans easily from a laptop screen. */
+const MAX_QR_URL_LENGTH = 1150;
+const QR_ECC_PER_BLOCK = [0, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28];
+const QR_BLOCKS = [0, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20, 21, 23, 25, 26];
+
+/** Returns rows of booleans (`true` is dark), or `null` when `text` is too long. */
+function encodeQr(text, forcedMask = -1) {
+  const data = new TextEncoder().encode(text);
+  const rawModules = (v) => {
+    let n = (16 * v + 128) * v + 64;
+    if (v >= 2) {
+      const a = Math.floor(v / 7) + 2;
+      n -= (25 * a - 10) * a - 55;
+      if (v >= 7) n -= 36;
+    }
+    return n;
+  };
+  const capacity = (v) => Math.floor(rawModules(v) / 8) - QR_ECC_PER_BLOCK[v] * QR_BLOCKS[v];
+  const countBits = (v) => (v <= 9 ? 8 : 16);
+  let version = 1;
+  while (version < QR_BLOCKS.length && 4 + countBits(version) + data.length * 8 > capacity(version) * 8) version++;
+  if (version >= QR_BLOCKS.length) return null;
+
+  const bits = [];
+  const push = (value, count) => {
+    for (let i = count - 1; i >= 0; i--) bits.push((value >>> i) & 1);
+  };
+  push(4, 4);
+  push(data.length, countBits(version));
+  for (const b of data) push(b, 8);
+  const totalBits = capacity(version) * 8;
+  push(0, Math.min(4, totalBits - bits.length));
+  push(0, (8 - (bits.length % 8)) % 8);
+  for (let pad = 0xec; bits.length < totalBits; pad ^= 0xec ^ 0x11) push(pad, 8);
+  const codewords = [];
+  for (let i = 0; i < bits.length; i += 8) codewords.push(parseInt(bits.slice(i, i + 8).join(''), 2));
+
+  // Reed-Solomon error correction for each block, then interleave the blocks.
+  const mul = (x, y) => {
+    let z = 0;
+    for (let i = 7; i >= 0; i--) z = ((z << 1) ^ ((z >>> 7) * 0x11d)) ^ (((y >>> i) & 1) * x);
+    return z;
+  };
+  const eccLength = QR_ECC_PER_BLOCK[version];
+  const divisor = new Array(eccLength).fill(0);
+  divisor[eccLength - 1] = 1;
+  for (let i = 0, root = 1; i < eccLength; i++, root = mul(root, 2)) {
+    for (let j = 0; j < eccLength; j++) divisor[j] = mul(divisor[j], root) ^ (divisor[j + 1] || 0);
+  }
+  const blockCount = QR_BLOCKS[version];
+  const rawBytes = Math.floor(rawModules(version) / 8);
+  const shortCount = blockCount - (rawBytes % blockCount);
+  const shortLength = Math.floor(rawBytes / blockCount) - eccLength;
+  const blocks = [];
+  for (let i = 0, k = 0; i < blockCount; i++) {
+    const length = shortLength + (i >= shortCount ? 1 : 0);
+    const block = codewords.slice(k, k + length);
+    k += length;
+    const ecc = new Array(eccLength).fill(0);
+    for (const b of block) {
+      const factor = b ^ ecc.shift();
+      ecc.push(0);
+      for (let j = 0; j < eccLength; j++) ecc[j] ^= mul(divisor[j], factor);
+    }
+    blocks.push({block, ecc});
+  }
+  const stream = [];
+  for (let i = 0; i <= shortLength; i++) for (const b of blocks) if (i < b.block.length) stream.push(b.block[i]);
+  for (let i = 0; i < eccLength; i++) for (const b of blocks) stream.push(b.ecc[i]);
+
+  const size = version * 4 + 17;
+  const dark = Array.from({length: size}, () => new Array(size).fill(false));
+  const fixed = Array.from({length: size}, () => new Array(size).fill(false));
+  const set = (x, y, on) => {
+    if (x < 0 || y < 0 || x >= size || y >= size) return;
+    dark[y][x] = Boolean(on);
+    fixed[y][x] = true;
+  };
+  const drawFormat = (mask) => {
+    let rem = mask;
+    for (let i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
+    const f = ((mask << 10) | rem) ^ 0x5412;
+    const at = (i) => (f >>> i) & 1;
+    for (let i = 0; i <= 5; i++) set(8, i, at(i));
+    set(8, 7, at(6));
+    set(8, 8, at(7));
+    set(7, 8, at(8));
+    for (let i = 9; i < 15; i++) set(14 - i, 8, at(i));
+    for (let i = 0; i < 8; i++) set(size - 1 - i, 8, at(i));
+    for (let i = 8; i < 15; i++) set(8, size - 15 + i, at(i));
+    set(8, size - 8, 1);
+  };
+  for (let i = 0; i < size; i++) {
+    set(6, i, i % 2 === 0);
+    set(i, 6, i % 2 === 0);
+  }
+  for (const [cx, cy] of [[3, 3], [size - 4, 3], [3, size - 4]]) {
+    for (let dy = -4; dy <= 4; dy++) {
+      for (let dx = -4; dx <= 4; dx++) {
+        const d = Math.max(Math.abs(dx), Math.abs(dy));
+        set(cx + dx, cy + dy, d !== 2 && d !== 4);
+      }
+    }
+  }
+  if (version > 1) {
+    const n = Math.floor(version / 7) + 2;
+    const step = Math.floor((version * 8 + n * 3 + 5) / (n * 4 - 4)) * 2;
+    const centers = [6];
+    for (let i = n - 1; i >= 1; i--) centers[i] = size - 7 - (n - 1 - i) * step;
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < n; j++) {
+        if ((i === 0 && j === 0) || (i === 0 && j === n - 1) || (i === n - 1 && j === 0)) continue;
+        for (let dy = -2; dy <= 2; dy++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            set(centers[i] + dx, centers[j] + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+          }
+        }
+      }
+    }
+  }
+  drawFormat(0);
+  if (version >= 7) {
+    let rem = version;
+    for (let i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >>> 11) * 0x1f25);
+    const v = (version << 12) | rem;
+    for (let i = 0; i < 18; i++) {
+      const a = size - 11 + (i % 3);
+      const b = Math.floor(i / 3);
+      set(a, b, (v >>> i) & 1);
+      set(b, a, (v >>> i) & 1);
+    }
+  }
+  let next = 0;
+  for (let right = size - 1; right >= 1; right -= 2) {
+    if (right === 6) right = 5;
+    for (let vert = 0; vert < size; vert++) {
+      for (let j = 0; j < 2; j++) {
+        const x = right - j;
+        const y = ((right + 1) & 2) === 0 ? size - 1 - vert : vert;
+        if (!fixed[y][x] && next < stream.length * 8) {
+          dark[y][x] = Boolean((stream[next >>> 3] >>> (7 - (next & 7))) & 1);
+          next++;
+        }
+      }
+    }
+  }
+  const masks = [
+    (x, y) => (x + y) % 2 === 0,
+    (x, y) => y % 2 === 0,
+    (x) => x % 3 === 0,
+    (x, y) => (x + y) % 3 === 0,
+    (x, y) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0,
+    (x, y) => ((x * y) % 2) + ((x * y) % 3) === 0,
+    (x, y) => (((x * y) % 2) + ((x * y) % 3)) % 2 === 0,
+    (x, y) => (((x + y) % 2) + ((x * y) % 3)) % 2 === 0,
+  ];
+  const applyMask = (m) => {
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) if (!fixed[y][x] && masks[m](x, y)) dark[y][x] = !dark[y][x];
+    }
+  };
+  // Any mask is valid. Prefer the one with the fewest long runs and solid 2x2 blocks.
+  const penalty = () => {
+    let score = 0;
+    for (const at of [(a, b) => dark[a][b], (a, b) => dark[b][a]]) {
+      for (let a = 0; a < size; a++) {
+        for (let b = 1, run = 1; b < size; b++) {
+          run = at(a, b) === at(a, b - 1) ? run + 1 : 1;
+          if (run === 5) score += 3;
+          else if (run > 5) score++;
+        }
+      }
+    }
+    for (let y = 1; y < size; y++) {
+      for (let x = 1; x < size; x++) {
+        const c = dark[y][x];
+        if (c === dark[y - 1][x] && c === dark[y][x - 1] && c === dark[y - 1][x - 1]) score += 3;
+      }
+    }
+    return score;
+  };
+  let best = forcedMask;
+  for (let m = 0, low = Infinity; forcedMask < 0 && m < 8; m++) {
+    applyMask(m);
+    drawFormat(m);
+    const score = penalty();
+    applyMask(m);
+    if (score < low) {
+      low = score;
+      best = m;
+    }
+  }
+  applyMask(best);
+  drawFormat(best);
+  return dark;
+}
+
+function qrDataUrl(text) {
+  const rows = text.length <= MAX_QR_URL_LENGTH ? encodeQr(text) : null;
+  if (!rows) return '';
+  const cell = 6;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = (rows.length + 8) * cell;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#000';
+  rows.forEach((row, y) => row.forEach((on, x) => {
+    if (on) ctx.fillRect((x + 4) * cell, (y + 4) * cell, cell, cell);
+  }));
+  return canvas.toDataURL('image/png');
+}
+
+function isShareableRemoteModelUrl(raw) {
+  try {
+    const u = new URL(String(raw || '').trim());
+    return u.protocol === 'https:' && !isLoopbackUrl(u.href);
+  } catch {
+    return false;
+  }
+}
+
+/** A Studio link to `base` that opens the current scene, or `null` when it only exists here. */
+async function buildShareUrl(base) {
+  if (
+    loadedDemoId &&
+    String(read('activeDemoId', '')) === loadedDemoId &&
+    activeDirectSource === loadedDemoSource &&
+    localPatchUndoDepth === 0
+  ) {
+    return {url: base + '#p=' + encodeURIComponent(loadedDemoId), isDemo: true};
+  }
+  let code = activeDirectSource || String(read('inlineCode', ''));
+  if (!code.trim() && isBridgeProjectActive()) {
+    const entryFile = String(read('entryFile', '')).trim();
+    const sources = Array.isArray(read('sourceFiles', [])) ? read('sourceFiles', []) : [];
+    const nonPatchSources = sources.filter(
+      (f) => String((f && f.path) || '').replace(/\\/g, '/') !== 'src/patches.js',
+    );
+    if (entryFile && /\.m?js$/i.test(entryFile) && nonPatchSources.length <= 1) {
+      const bridge = normalizeBaseUrl(read('bridgeUrl', ''));
+      const relPath = entryFile.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
+      try {
+        const res = await fetch(apiUrl(bridge, '/files/' + relPath), {cache: 'no-store'});
+        if (res.ok) code = await res.text();
+      } catch {
+        // No link without the source.
+      }
+    }
+  }
+  if (!code.trim()) {
+    const modelUrl = String(read('modelUrl', '')).trim();
+    if (!isShareableRemoteModelUrl(modelUrl)) return null;
+    let url = base + '?model=' + encodeURIComponent(modelUrl);
+    if (isShareableRemoteModelUrl(activeModelConfigUrl)) {
+      url += '&config=' + encodeURIComponent(activeModelConfigUrl);
+    }
+    return {url, isDemo: false};
+  }
+  return {url: base + '#s=' + (await encodeSceneParam(code)), isDemo: false};
+}
+
+/** Whether this browser can start a live AR session, which runs scripts and physics. */
+async function browserHasLiveAr() {
+  try {
+    return Boolean(await navigator.xr.isSessionSupported('immersive-ar'));
+  } catch {
+    return false;
+  }
+}
+
+function shareBaseUrl() {
+  const origin = window.location && window.location.origin;
+  return origin && origin !== 'null' ? origin + window.location.pathname : PUBLIC_STUDIO_URL;
+}
+
 function resetViewState(reapplyConfig) {
   userTouchedView = false;
   batch(() => {
@@ -579,14 +1009,12 @@ function resetViewState(reapplyConfig) {
     write('sectionPlane', 'none');
     write('spatialMeasure', 'none');
     write('measureReadout', '');
-    write('xrMode', 'none');
-    write('xrSimulator', 'none');
     write('xrDepth', 'none');
     write('xrHands', 'none');
-    write('sharedRoom', 'false');
-    write('sharedRoomInput', '');
-    write('sharedRoomVoice', false);
+    write('roomPreview', false);
+    write('phoneQrOpen', false);
   });
+  clearRoomPreview();
   if (reapplyConfig) {
     applyViewerAttrs(lastViewerConfig, null, isViewportLoaded(viewportElement()));
   } else {
@@ -603,6 +1031,8 @@ function resetCameraToDefault() {
   const defOrbit = String(read('defaultCameraOrbit', ''));
   const defTarget = String(read('defaultCameraTarget', ''));
   const defFov = String(read('defaultFieldOfView', ''));
+  const defMinFov = String(read('defaultMinFieldOfView', ''));
+  const defMaxFov = String(read('defaultMaxFieldOfView', ''));
   lastCameraTarget = defTarget || sceneDefaultTarget;
   lastWalkPitchDeg = NaN;
   clearSelection();
@@ -610,8 +1040,9 @@ function resetCameraToDefault() {
     write('navigation', 'orbit');
     write('pinnedCameraOrbit', defOrbit);
     write('pinnedCameraTarget', defTarget);
+    write('minFieldOfView', defMinFov);
+    write('maxFieldOfView', defMaxFov);
     write('fieldOfView', defFov);
-    write('maxFieldOfView', '');
     write('viewerBookmarkName', '');
     write('cameraLensShift', 0);
     write('hiddenMeshList', []);
@@ -622,6 +1053,12 @@ function resetCameraToDefault() {
   });
   const tl = viewportElement();
   syncWebLensShiftAttr(tl, 0);
+  if (tl) {
+    if (defMinFov) setAttrIfChanged(tl, 'min-field-of-view', defMinFov);
+    else removeAttrIfPresent(tl, 'min-field-of-view');
+    if (defMaxFov) setAttrIfChanged(tl, 'max-field-of-view', defMaxFov);
+    else removeAttrIfPresent(tl, 'max-field-of-view');
+  }
   if (tl && typeof tl.resetTurntableRotation === 'function') {
     try {
       tl.resetTurntableRotation(0);
@@ -629,8 +1066,14 @@ function resetCameraToDefault() {
       // Ignore if viewer not ready.
     }
   }
-  if (defOrbit || defTarget || defFov) {
-    applyCameraAttrs({orbit: defOrbit, target: defTarget, fieldOfView: defFov});
+  if (defOrbit || defTarget || defFov || defMinFov || defMaxFov) {
+    applyCameraAttrs({
+      orbit: defOrbit,
+      target: defTarget,
+      minFieldOfView: defMinFov,
+      maxFieldOfView: defMaxFov,
+      fieldOfView: defFov,
+    });
   }
 }
 
@@ -781,7 +1224,7 @@ function resolveConfigParamUrl(raw) {
   return u.href;
 }
 
-const SIDECAR_CAMERA_KEYS = ['orbit', 'target', 'fieldOfView', 'minOrbit', 'maxOrbit'];
+const SIDECAR_CAMERA_KEYS = ['orbit', 'target', 'fieldOfView', 'minFieldOfView', 'maxFieldOfView', 'minOrbit', 'maxOrbit'];
 const SIDECAR_SOLAR_KEYS = ['latitude', 'longitude', 'northYawDeg'];
 const SIDECAR_RENDERER_VALUES = new Set(['webgl2', 'webgpu', 'auto']);
 const SIDECAR_FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -919,6 +1362,145 @@ function sanitizeSidecarConfig(raw) {
   return Object.keys(out).length > 0 ? out : null;
 }
 
+function sanitizeSceneThreeLiveToSidecar(raw) {
+  if (!sidecarIsPlainObject(raw)) return null;
+  const adapted = {};
+  if (sidecarHasOwn(raw, 'title')) adapted.title = raw.title;
+  if (sidecarHasOwn(raw, 'subtitle')) adapted.subtitle = raw.subtitle;
+  if (sidecarHasOwn(raw, 'viewer')) adapted.viewer = raw.viewer;
+  if (sidecarHasOwn(raw, 'cameraOptions') && sidecarIsPlainObject(raw.cameraOptions)) {
+    const co = raw.cameraOptions;
+    const cam = {};
+    if (sidecarHasOwn(co, 'cameraOrbit')) cam.orbit = co.cameraOrbit;
+    if (sidecarHasOwn(co, 'cameraTarget')) cam.target = co.cameraTarget;
+    if (sidecarHasOwn(co, 'fieldOfView')) cam.fieldOfView = co.fieldOfView;
+    if (sidecarHasOwn(co, 'minFieldOfView')) cam.minFieldOfView = co.minFieldOfView;
+    if (sidecarHasOwn(co, 'maxFieldOfView')) cam.maxFieldOfView = co.maxFieldOfView;
+    if (sidecarHasOwn(co, 'minCameraOrbit')) cam.minOrbit = co.minCameraOrbit;
+    if (sidecarHasOwn(co, 'maxCameraOrbit')) cam.maxOrbit = co.maxCameraOrbit;
+    adapted.camera = cam;
+  }
+  return sanitizeSidecarConfig(adapted);
+}
+
+function resolveDefaultFovBounds(cam, viewer) {
+  const minFov =
+    (cam && cam.minFieldOfView) ||
+    (viewer && viewer.minFieldOfView !== undefined && viewer.minFieldOfView !== null
+      ? String(viewer.minFieldOfView)
+      : '');
+  const maxFov =
+    (cam && cam.maxFieldOfView) ||
+    (viewer && viewer.maxFieldOfView !== undefined && viewer.maxFieldOfView !== null
+      ? String(viewer.maxFieldOfView)
+      : '');
+  return {minFov: String(minFov || '').trim(), maxFov: String(maxFov || '').trim()};
+}
+
+function readSceneThreeLiveFromViewport(el, extraJson) {
+  let raw = null;
+  if (el && el.sceneThreeLive && typeof el.sceneThreeLive === 'object') {
+    raw = el.sceneThreeLive;
+  } else if (el) {
+    try {
+      const loaded = typeof el.getLoadedModel === 'function' ? el.getLoadedModel() : el.currentModel;
+      const gltf = loaded && typeof loaded === 'object' ? loaded.gltf : null;
+      const scenes = gltf && Array.isArray(gltf.scenes) ? gltf.scenes : null;
+      const idx =
+        typeof gltf?.scene === 'number' && scenes && gltf.scene >= 0 && gltf.scene < scenes.length
+          ? gltf.scene
+          : 0;
+      const cand = scenes && scenes[idx] && scenes[idx].extras && scenes[idx].extras.threeLive;
+      if (cand && typeof cand === 'object') raw = cand;
+    } catch {
+      // Ignore malformed loaded model handles.
+    }
+  }
+  if (!raw && typeof extraJson === 'string' && extraJson.trim()) {
+    try {
+      const parsed = JSON.parse(extraJson);
+      if (parsed && typeof parsed === 'object') raw = parsed;
+    } catch {
+      // Ignore invalid JSON.
+    }
+  }
+  return sanitizeSceneThreeLiveToSidecar(raw);
+}
+
+function applySceneThreeLiveDefaultsIfNeeded(el, extraJson) {
+  if (activeSceneThreeLiveApplied) return;
+  const target = el || viewportElement();
+  const hasModelHandle = Boolean(
+    target && (target.sceneThreeLive || (typeof target.getLoadedModel === 'function' && target.getLoadedModel())),
+  );
+  if (!isViewportLoaded(target) && !hasModelHandle && !(typeof extraJson === 'string' && extraJson.trim())) {
+    return;
+  }
+  activeSceneThreeLiveApplied = true;
+  const glbCfg = readSceneThreeLiveFromViewport(target, extraJson);
+  if (!glbCfg) return;
+  const exp = activeExplicitConfig && typeof activeExplicitConfig === 'object' ? activeExplicitConfig : {};
+  const expViewer = exp.viewer && typeof exp.viewer === 'object' ? exp.viewer : null;
+  const expCam = exp.camera && typeof exp.camera === 'object' ? exp.camera : null;
+  if (glbCfg.viewer) {
+    lastViewerConfig = {...glbCfg.viewer, ...(expViewer || {})};
+  }
+  const glbCam = glbCfg.camera || null;
+  const glbBounds = resolveDefaultFovBounds(glbCam, glbCfg.viewer || null);
+  const expBounds = resolveDefaultFovBounds(expCam, expViewer);
+  const patchCam = {};
+  let titleChanged = false;
+  batch(() => {
+    if (!activeExplicitTitle && glbCfg.title) {
+      write('title', glbCfg.title);
+      titleChanged = true;
+    }
+    if (!activeExplicitSubtitle && glbCfg.subtitle) {
+      write('subtitle', glbCfg.subtitle);
+    }
+    if (!(expCam && expCam.orbit) && glbCam && glbCam.orbit) {
+      write('defaultCameraOrbit', glbCam.orbit);
+      write('pinnedCameraOrbit', glbCam.orbit);
+      patchCam.orbit = glbCam.orbit;
+    }
+    if (!(expCam && expCam.target) && glbCam && glbCam.target) {
+      sceneDefaultTarget = glbCam.target;
+      lastCameraTarget = glbCam.target;
+      lastWalkPitchDeg = NaN;
+      write('defaultCameraTarget', glbCam.target);
+      write('pinnedCameraTarget', glbCam.target);
+      patchCam.target = glbCam.target;
+    }
+    if (!expBounds.minFov && glbBounds.minFov) {
+      write('defaultMinFieldOfView', glbBounds.minFov);
+      write('minFieldOfView', glbBounds.minFov);
+      patchCam.minFieldOfView = glbBounds.minFov;
+    }
+    if (!expBounds.maxFov && glbBounds.maxFov) {
+      write('defaultMaxFieldOfView', glbBounds.maxFov);
+      write('maxFieldOfView', glbBounds.maxFov);
+      patchCam.maxFieldOfView = glbBounds.maxFov;
+    }
+    if (!(expCam && expCam.fieldOfView) && glbCam && glbCam.fieldOfView) {
+      write('defaultFieldOfView', glbCam.fieldOfView);
+      write('fieldOfView', glbCam.fieldOfView);
+      patchCam.fieldOfView = glbCam.fieldOfView;
+    }
+    if (!(expCam && expCam.minOrbit) && glbCam && glbCam.minOrbit) {
+      write('minCameraOrbit', glbCam.minOrbit);
+      patchCam.minOrbit = glbCam.minOrbit;
+    }
+    if (!(expCam && expCam.maxOrbit) && glbCam && glbCam.maxOrbit) {
+      write('maxCameraOrbit', glbCam.maxOrbit);
+      patchCam.maxOrbit = glbCam.maxOrbit;
+    }
+  });
+  if (Object.keys(patchCam).length > 0) {
+    applyCameraAttrs(patchCam, target);
+  }
+  if (titleChanged) syncDocumentTitle();
+}
+
 async function fetchModelSidecarConfig(sidecarUrl) {
   if (!sidecarUrl) return {ok: false, config: null};
   let timer = null;
@@ -933,7 +1515,10 @@ async function fetchModelSidecarConfig(sidecarUrl) {
         }
       }, SIDECAR_TIMEOUT_MS);
     }
-    const fetchOpts = {cache: 'no-store', credentials: 'same-origin'};
+    const fetchOpts = {
+      cache: isLoopbackUrl(sidecarUrl) ? 'no-store' : 'no-cache',
+      credentials: 'same-origin',
+    };
     if (controller) fetchOpts.signal = controller.signal;
     const res = await fetch(sidecarUrl, fetchOpts);
     if (!res || !res.ok) return {ok: false, config: null};
@@ -1339,9 +1924,11 @@ function applyCameraAttrs(cam, el) {
   if (!cam || typeof cam !== 'object') return;
   const target = el || viewportElement();
   if (!target) return;
+  if (cam.minFieldOfView) target.setAttribute('min-field-of-view', String(cam.minFieldOfView));
+  if (cam.maxFieldOfView) target.setAttribute('max-field-of-view', String(cam.maxFieldOfView));
+  if (cam.fieldOfView) target.setAttribute('field-of-view', String(cam.fieldOfView));
   if (cam.orbit) target.setAttribute('camera-orbit', String(cam.orbit));
   if (cam.target) target.setAttribute('camera-target', String(cam.target));
-  if (cam.fieldOfView) target.setAttribute('field-of-view', String(cam.fieldOfView));
   if (cam.minOrbit) target.setAttribute('min-camera-orbit', String(cam.minOrbit));
   if (cam.maxOrbit) target.setAttribute('max-camera-orbit', String(cam.maxOrbit));
 }
@@ -1454,14 +2041,14 @@ function batch(fn) {
   }
 }
 
-function showToast(msg) {
+function showToast(msg, durationMs = 3600) {
   write('toastMessage', String(msg || ''));
   if (toastTimer) clearTimeout(toastTimer);
   if (msg) {
     toastTimer = setTimeout(() => {
       write('toastMessage', '');
       toastTimer = null;
-    }, 3600);
+    }, durationMs);
   }
 }
 
@@ -2806,8 +3393,18 @@ function applyProject(project, base, preserveView, navOpts) {
   const prevModelUrl = String(read('modelUrl', ''));
   const projCam = project.camera && typeof project.camera === 'object' ? project.camera : null;
   const projViewer = project.viewer && typeof project.viewer === 'object' ? project.viewer : null;
+  const projFovBounds = resolveDefaultFovBounds(projCam, projViewer);
   lastViewerConfig = projViewer;
   if (!preserveView) {
+    activeExplicitConfig = {
+      ...(project.title ? {title: project.title} : {}),
+      ...(project.subtitle ? {subtitle: project.subtitle} : {}),
+      ...(projCam ? {camera: projCam} : {}),
+      ...(projViewer ? {viewer: projViewer} : {}),
+    };
+    activeExplicitTitle = Boolean(project.title);
+    activeExplicitSubtitle = Boolean(project.subtitle);
+    activeSceneThreeLiveApplied = false;
     userTouchedMood = false;
     write('viewMood', '');
     write('timeOfDayExpr', '');
@@ -2815,6 +3412,7 @@ function applyProject(project, base, preserveView, navOpts) {
   }
   loadedDemoId = '';
   loadedDemoSource = '';
+  activeModelConfigUrl = '';
 
   // Apply base viewer & initial camera attributes before updating modelUrl so
   // <three-live> frames on the very first load; defer heavy shadow/AO/bloom
@@ -2830,8 +3428,12 @@ function applyProject(project, base, preserveView, navOpts) {
         (!read('isLoadingModel', false) && tl && typeof tl.getLoadedModel === 'function' && tl.getLoadedModel())),
   );
   applyViewerAttrs(projViewer, tl, alreadyLoaded);
-  if (!preserveView && projCam) {
-    applyCameraAttrs(projCam);
+  if (!preserveView && (projCam || projFovBounds.minFov || projFovBounds.maxFov)) {
+    applyCameraAttrs({
+      ...(projCam || {}),
+      minFieldOfView: projFovBounds.minFov,
+      maxFieldOfView: projFovBounds.maxFov,
+    });
   }
 
   batch(() => {
@@ -2920,7 +3522,11 @@ function applyProject(project, base, preserveView, navOpts) {
       lastWalkPitchDeg = NaN;
       write('defaultCameraOrbit', (projCam && projCam.orbit) || '');
       write('defaultCameraTarget', (projCam && projCam.target) || '');
+      write('defaultMinFieldOfView', projFovBounds.minFov);
+      write('defaultMaxFieldOfView', projFovBounds.maxFov);
       write('defaultFieldOfView', (projCam && projCam.fieldOfView) || '');
+      write('minFieldOfView', projFovBounds.minFov);
+      write('maxFieldOfView', projFovBounds.maxFov);
       write('fieldOfView', (projCam && projCam.fieldOfView) || '');
       write('minCameraOrbit', (projCam && projCam.minOrbit) || '');
       write('maxCameraOrbit', (projCam && projCam.maxOrbit) || '');
@@ -3072,16 +3678,27 @@ function openLocalScript(name, text, opts) {
   const demoId = o.demoId || '';
   const summary = o.summary || 'Initial script';
   const prevInline = String(read('inlineCode', ''));
+  const scFovBounds = resolveDefaultFovBounds(scCam, scViewer || o.viewerConfig || null);
   cancelDirectMediaBuild(true);
   cancelSafetyReveal();
   lastViewerConfig = scViewer || o.viewerConfig || null;
+  activeExplicitConfig = sidecar;
+  activeExplicitTitle = Boolean(o.title || (sidecar && sidecar.title));
+  activeExplicitSubtitle = Boolean((sidecar && sidecar.subtitle) || o.subtitle);
+  activeSceneThreeLiveApplied = false;
   userTouchedMood = false;
   write('viewMood', '');
   write('timeOfDayExpr', '');
   resetViewState(false);
   applyViewerAttrs(lastViewerConfig, null, false);
   clearCameraAttrs();
-  if (scCam) applyCameraAttrs(scCam);
+  if (scCam || scFovBounds.minFov || scFovBounds.maxFov) {
+    applyCameraAttrs({
+      ...(scCam || {}),
+      minFieldOfView: scFovBounds.minFov,
+      maxFieldOfView: scFovBounds.maxFov,
+    });
+  }
   clearSelection();
   // Remove any active GLB `src` BEFORE Aether updates `code` + `scenesrc` in
   // the same batch; otherwise `scenesrc=""` can remove `src` after `code`
@@ -3099,6 +3716,7 @@ function openLocalScript(name, text, opts) {
   activeDirectSource = text;
   loadedDemoId = demoId;
   loadedDemoSource = demoId ? text : '';
+  activeModelConfigUrl = '';
   if (!preserveHistory) resetLocalVersions('code', text, summary);
   batch(() => {
     write('modelUrl', '');
@@ -3131,9 +3749,13 @@ function openLocalScript(name, text, opts) {
     lastWalkPitchDeg = NaN;
     write('defaultCameraOrbit', bo);
     write('defaultCameraTarget', bt);
+    write('defaultMinFieldOfView', scFovBounds.minFov);
+    write('defaultMaxFieldOfView', scFovBounds.maxFov);
     write('defaultFieldOfView', bf);
     write('pinnedCameraOrbit', bo);
     write('pinnedCameraTarget', bt);
+    write('minFieldOfView', scFovBounds.minFov);
+    write('maxFieldOfView', scFovBounds.maxFov);
     write('fieldOfView', bf);
     write('minCameraOrbit', (scCam && scCam.minOrbit) || '');
     write('maxCameraOrbit', (scCam && scCam.maxOrbit) || '');
@@ -3193,22 +3815,34 @@ function openStandaloneGlb(uri, name, sizeLabel, opts) {
   const sidecar = o.sidecar && typeof o.sidecar === 'object' ? o.sidecar : null;
   const scCam = sidecar && sidecar.camera && typeof sidecar.camera === 'object' ? sidecar.camera : null;
   const scViewer = sidecar && sidecar.viewer && typeof sidecar.viewer === 'object' ? sidecar.viewer : (o.viewerConfig || null);
+  const scFovBounds = resolveDefaultFovBounds(scCam, scViewer);
   cancelDirectMediaBuild(true);
   if (!o.keepBlobUrls) revokeSceneBlobUrls();
   scriptCompileStartedAt = 0;
   localOverrideSession = true;
   cancelSafetyReveal();
   lastViewerConfig = scViewer;
+  activeExplicitConfig = sidecar || (o.viewerConfig ? {viewer: o.viewerConfig} : null);
+  activeExplicitTitle = Boolean(sidecar && sidecar.title);
+  activeExplicitSubtitle = Boolean(sidecar && sidecar.subtitle);
+  activeSceneThreeLiveApplied = false;
   userTouchedMood = false;
   write('viewMood', '');
   write('timeOfDayExpr', '');
   resetViewState(false);
   applyViewerAttrs(lastViewerConfig, null, false);
   clearCameraAttrs();
-  if (scCam) applyCameraAttrs(scCam);
+  if (scCam || scFovBounds.minFov || scFovBounds.maxFov) {
+    applyCameraAttrs({
+      ...(scCam || {}),
+      minFieldOfView: scFovBounds.minFov,
+      maxFieldOfView: scFovBounds.maxFov,
+    });
+  }
   clearSelection();
   activeDirectSource = '';
   loadedDemoId = '';
+  activeModelConfigUrl = isShareableRemoteModelUrl(o.configUrl) ? String(o.configUrl).trim() : '';
   frameAutoGen += 1;
   if (frameAutoAbort) {
     try {
@@ -3251,7 +3885,7 @@ function openStandaloneGlb(uri, name, sizeLabel, opts) {
     write('extraExportsList', []);
     write('primaryGlbExportUrl', '');
     write('primaryGlbSizeLabel', sizeLabel || '');
-    write('canShareLink', false);
+    write('canShareLink', isShareableRemoteModelUrl(uri));
     write('compileMsLabel', '');
     if (!o.silentLoading) {
       write('isLoadingModel', true);
@@ -3265,9 +3899,13 @@ function openStandaloneGlb(uri, name, sizeLabel, opts) {
     lastWalkPitchDeg = NaN;
     write('defaultCameraOrbit', bo);
     write('defaultCameraTarget', bt);
+    write('defaultMinFieldOfView', scFovBounds.minFov);
+    write('defaultMaxFieldOfView', scFovBounds.maxFov);
     write('defaultFieldOfView', bf);
     write('pinnedCameraOrbit', bo);
     write('pinnedCameraTarget', bt);
+    write('minFieldOfView', scFovBounds.minFov);
+    write('maxFieldOfView', scFovBounds.maxFov);
     write('fieldOfView', bf);
     write('minCameraOrbit', (scCam && scCam.minOrbit) || '');
     write('maxCameraOrbit', (scCam && scCam.maxOrbit) || '');
@@ -3316,6 +3954,7 @@ async function openModelFromUrl(rawUrl, updateUrl, opts) {
     : Boolean(updateUrl)
       ? {clearScene: true, push: true, recordLocalNav: true}
       : null;
+  let resolvedConfigUrl = '';
   const loadSidecar = async () => {
     if (rawConfig) {
       let resolvedCfg;
@@ -3327,6 +3966,7 @@ async function openModelFromUrl(rawUrl, updateUrl, opts) {
         }
         return null;
       }
+      if (isShareableRemoteModelUrl(resolvedCfg)) resolvedConfigUrl = resolvedCfg;
       const r = await fetchModelSidecarConfig(resolvedCfg);
       if (!r.ok && gen === hashLoadGen && !o.silentToast) {
         showToast('Could not load config ' + rawConfig);
@@ -3370,6 +4010,7 @@ async function openModelFromUrl(rawUrl, updateUrl, opts) {
       silentLoading: Boolean(o.silentLoading),
       keepBlobUrls: Boolean(o.trackPending),
       sidecar,
+      configUrl: resolvedConfigUrl,
     });
     if (urlUpdatePayload && !o.trackPending) {
       if (urlUpdatePayload.recordLocalNav) pushLocalNavEntry();
@@ -3399,7 +4040,7 @@ async function openModelFromUrl(rawUrl, updateUrl, opts) {
     }
     localOverrideSession = true;
     openLocalScript(resolved.name, code, {
-      title: (sidecar && sidecar.title) || resolved.name.replace(/\.m?js$/i, ''),
+      title: (sidecar && sidecar.title) || undefined,
       summary: 'URL scene',
       viewerConfig: (sidecar && sidecar.viewer) || DEMO_VIEWER_CONFIG,
       sidecar,
@@ -4498,6 +5139,7 @@ async function prepareViewportForDirectMedia(tl, label, scriptNameOverride) {
   write('timeOfDayExpr', '');
   loadedDemoId = '';
   loadedDemoSource = '';
+  activeModelConfigUrl = '';
   queuedReplayPatches = [];
   activeBridgePendingPatches = [];
   sceneBookmarkNames = [];
@@ -4505,6 +5147,10 @@ async function prepareViewportForDirectMedia(tl, label, scriptNameOverride) {
   lastCameraTarget = '';
   sceneDefaultTarget = '';
   lastWalkPitchDeg = NaN;
+  activeExplicitConfig = null;
+  activeExplicitTitle = false;
+  activeExplicitSubtitle = false;
+  activeSceneThreeLiveApplied = false;
   resetViewState(false);
   applyViewerAttrs(null, null, false);
   clearCameraAttrs();
@@ -4545,9 +5191,13 @@ async function prepareViewportForDirectMedia(tl, label, scriptNameOverride) {
     write('savedBookmarkCount', 0);
     write('defaultCameraOrbit', '');
     write('defaultCameraTarget', '');
+    write('defaultMinFieldOfView', '');
+    write('defaultMaxFieldOfView', '');
     write('defaultFieldOfView', '');
     write('pinnedCameraOrbit', '');
     write('pinnedCameraTarget', '');
+    write('minFieldOfView', '');
+    write('maxFieldOfView', '');
     write('fieldOfView', '');
     write('minCameraOrbit', '');
     write('maxCameraOrbit', '');
@@ -5126,6 +5776,7 @@ export default {
       const crossOriginHost = isHostedCrossOrigin();
       const initialBridgeUrl = savedUrl || (crossOriginHost ? 'http://127.0.0.1:4310' : '');
       const isMobileUa = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+      const isHeadsetUa = /OculusBrowser|Quest|Pico|VisionOS|Android XR/i.test(navigator.userAgent || '');
       batch(() => {
         write('bridgeUrl', initialBridgeUrl);
         write('backendMode', savedMode);
@@ -5140,6 +5791,9 @@ export default {
         write('photoApiKey', loadPref('photoApiKey', ''));
         write('editSpeedMode', loadPref('editSpeedMode', 'auto'));
         write('arAvailable', isMobileUa);
+        write('xrDevice', isHeadsetUa ? 'headset' : isMobileUa ? 'phone' : 'desktop');
+        write('arPill', true);
+        write('arIsStill', /iPhone|iPad|iPod/i.test(navigator.userAgent || ''));
         write('solarDate', localIsoDate());
         write('solarTz', localTzOffsetHours());
         write('timeOfDayLabel', formatHour(read('timeOfDay', DEFAULT_TIME_OF_DAY)));
@@ -5149,15 +5803,20 @@ export default {
         const tl = document.querySelector('three-live');
         if (tl) tl.setAttribute('ar', '');
       };
-      if (isMobileUa) {
+      if (isMobileUa && !isHeadsetUa) {
         enableArIfSupported();
       } else if (navigator.xr && typeof navigator.xr.isSessionSupported === 'function') {
-        navigator.xr.isSessionSupported('immersive-ar').then((ok) => {
-          if (ok) {
+        const supports = (mode) => navigator.xr.isSessionSupported(mode).catch(() => false);
+        Promise.all([supports('immersive-ar'), supports('immersive-vr')]).then(([ar, vr]) => {
+          if (!ar && !vr) return;
+          // A desktop browser with a headset attached behaves like the headset.
+          batch(() => {
             write('arAvailable', true);
-            enableArIfSupported();
-          }
-        }).catch(() => {});
+            write('xrDevice', 'headset');
+            write('xrEnterLabel', ar ? 'Enter AR' : 'Enter VR');
+          });
+          enableArIfSupported();
+        });
       }
       updateBackendStatus();
       syncPhotoStageLayout(0, 0);
@@ -5602,12 +6261,21 @@ export default {
         const defOrbit = String(read('pinnedCameraOrbit', '') || read('defaultCameraOrbit', ''));
         const defTarget = String(read('pinnedCameraTarget', '') || read('defaultCameraTarget', ''));
         const defFov = String(read('fieldOfView', '') || read('defaultFieldOfView', ''));
-        if (defOrbit || defTarget || defFov) {
-          applyCameraAttrs({orbit: defOrbit, target: defTarget, fieldOfView: defFov}, tl);
+        const defMinFov = String(read('minFieldOfView', '') || read('defaultMinFieldOfView', ''));
+        const defMaxFov = String(read('maxFieldOfView', '') || read('defaultMaxFieldOfView', ''));
+        if (defOrbit || defTarget || defFov || defMinFov || defMaxFov) {
+          applyCameraAttrs({
+            orbit: defOrbit,
+            target: defTarget,
+            minFieldOfView: defMinFov,
+            maxFieldOfView: defMaxFov,
+            fieldOfView: defFov,
+          }, tl);
         }
         const finishLoad = () => {
           cancelSafetyReveal();
           const gen = safetyRevealGen;
+          applySceneThreeLiveDefaultsIfNeeded(tl);
           applyViewerAttrs(lastViewerConfig, tl, true);
           if (!(lastViewerConfig && lastViewerConfig.autoplay === true) && typeof tl.pause === 'function') {
             try {
@@ -6133,8 +6801,11 @@ export default {
 
   'studio.onSceneLoaded': {
     run: ({args}) => {
-      applyViewerAttrs(lastViewerConfig, null, true);
+      // Full-screen app: there is no page to scroll, so every one-finger drag orbits.
+      viewportElement()?.setAttribute?.('touch-action', 'none');
       const ev = args || {};
+      applySceneThreeLiveDefaultsIfNeeded(viewportElement(), ev.threeLiveJson);
+      applyViewerAttrs(lastViewerConfig, null, true);
       let layers = [];
       let bookmarks = [];
       let solar = null;
@@ -6197,6 +6868,13 @@ export default {
         }
         if (Boolean(ev.hasSolar) && solar) {
           applySolarMeta(solar, hadSolar);
+        } else if (
+          lastViewerConfig &&
+          lastViewerConfig.solar &&
+          typeof lastViewerConfig.solar.latitude === 'number' &&
+          Number.isFinite(lastViewerConfig.solar.latitude)
+        ) {
+          applySolarMeta(lastViewerConfig.solar, hadSolar);
         } else {
           write('hasSolar', false);
           write('timeOfDayExpr', '');
@@ -6210,6 +6888,8 @@ export default {
           }
         }
       });
+      write('modelSize', formatBoundsReadout(viewportElement()));
+      if (Boolean(read('roomPreview', false))) void applyRoomPreview();
       completePendingCompile(elapsedLabel);
       if (queuedReplayPatches.length > 0 && !isReplayingPatches) {
         const batchPatches = queuedReplayPatches.splice(0, queuedReplayPatches.length);
@@ -7437,60 +8117,73 @@ export default {
 
   'studio.shareLink': {
     run: async () => {
-      const origin = window.location && window.location.origin;
-      const shareBase =
-        origin && origin !== 'null'
-          ? origin + window.location.pathname
-          : PUBLIC_STUDIO_URL;
-      const activeDemo = String(read('activeDemoId', ''));
-      if (
-        loadedDemoId &&
-        activeDemo === loadedDemoId &&
-        activeDirectSource === loadedDemoSource &&
-        localPatchUndoDepth === 0
-      ) {
-        const url = shareBase + '#p=' + encodeURIComponent(loadedDemoId);
-        try {
-          await writeClipboardText(url);
-          showToast('Copied demo link');
-        } catch {
-          showToast('Could not write link to clipboard');
-        }
+      let link = null;
+      try {
+        link = await buildShareUrl(shareBaseUrl());
+      } catch (err) {
+        showToast('Share link failed: ' + (err && err.message ? err.message : String(err)));
         return;
       }
-      let code = activeDirectSource || String(read('inlineCode', ''));
-      if (!code.trim() && isBridgeProjectActive()) {
-        const entryFile = String(read('entryFile', '')).trim();
-        const sources = Array.isArray(read('sourceFiles', [])) ? read('sourceFiles', []) : [];
-        const nonPatchSources = sources.filter(
-          (f) => String((f && f.path) || '').replace(/\\/g, '/') !== 'src/patches.js',
-        );
-        if (entryFile && /\.m?js$/i.test(entryFile) && nonPatchSources.length <= 1) {
-          const base = normalizeBaseUrl(read('bridgeUrl', ''));
-          const relPath = entryFile.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
-          try {
-            const res = await fetch(apiUrl(base, '/files/' + relPath), {cache: 'no-store'});
-            if (res.ok) code = await res.text();
-          } catch {
-            // Fall through to standard message.
-          }
-        }
-      }
-      if (!code.trim()) {
-        showToast('Share link works for single-file .js scenes and demos (export .glb to share binary models)');
+      if (!link) {
+        showToast('Share link works for single-file .js scenes, demos, and https:// model URLs (export .glb to share local files)');
         return;
       }
       try {
-        const encoded = await encodeSceneParam(code);
-        const url = shareBase + '#s=' + encoded;
-        await writeClipboardText(url);
+        await writeClipboardText(link.url);
         showToast(
-          localPatchUndoDepth > 0
-            ? 'Copied share link (fast patches are not included)'
-            : 'Copied share link',
+          link.isDemo
+            ? 'Copied demo link'
+            : localPatchUndoDepth > 0
+              ? 'Copied share link (fast patches are not included)'
+              : 'Copied share link',
         );
+      } catch {
+        showToast('Could not write link to clipboard');
+      }
+    },
+  },
+
+  'studio.openOnPhone': {
+    run: async () => {
+      if (Boolean(read('phoneQrOpen', false))) {
+        write('phoneQrOpen', false);
+        return;
+      }
+      // A phone cannot reach this computer's localhost.
+      const host = window.location ? window.location.hostname : '';
+      const base = /^(localhost|127\.|\[::1\]|0\.0\.0\.0)/.test(host) ? PUBLIC_STUDIO_URL : shareBaseUrl();
+      let qr = '';
+      let note = '';
+      try {
+        const link = await buildShareUrl(base);
+        if (!link) {
+          note = 'This model is a file on your computer, so a phone cannot open it from a link. Open the file in Studio on your phone instead.';
+        } else {
+          qr = qrDataUrl(link.url);
+          note = qr
+            ? 'Point your phone camera at the code, then tap View in AR.'
+            : 'This scene is too long for a QR code. Copy the link from the Project tab and send it to your phone.';
+          if (qr && localPatchUndoDepth > 0) note += ' Fast patches are not included.';
+        }
       } catch (err) {
-        showToast('Share link failed: ' + (err && err.message ? err.message : String(err)));
+        note = 'Could not make a link: ' + (err && err.message ? err.message : String(err));
+      }
+      batch(() => {
+        write('phoneQr', qr);
+        write('phoneQrNote', note);
+        write('phoneQrOpen', true);
+      });
+    },
+  },
+
+  'studio.setRoomPreview': {
+    run: async ({args}) => {
+      if (args && args.on) {
+        if (viewportElement()?.viewer?.bounds) await applyRoomPreview();
+      } else {
+        write('roomPreview', false);
+        write('roomBusy', false);
+        clearRoomPreview();
       }
     },
   },
@@ -7501,6 +8194,16 @@ export default {
       if (!tl || typeof tl.activateAR !== 'function') {
         showToast('AR is unavailable on this device');
         return;
+      }
+      if (/Android/i.test(navigator.userAgent || '') && !(await browserHasLiveAr())) {
+        // Scene Viewer can still open a hosted .glb, but not a scene that runs in this tab.
+        if (!/^https?:/i.test(String(read('modelUrl', '')))) {
+          showToast(
+            'This browser says AR is not available. Install or update Google Play Services for AR, then reload in Chrome. Work profiles may block it.',
+            9000,
+          );
+          return;
+        }
       }
       try {
         tl.setAttribute('ar', '');
@@ -7923,6 +8626,8 @@ export default {
         const hashIdx = raw.indexOf('#');
         const beforeHash = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
         const beforeHashPath = beforeHash.split('?')[0];
+        let targetRaw = raw;
+        let explicitConfig = '';
         if (hashIdx >= 0 && !/\.(glb|gltf|m?js)$/i.test(beforeHashPath)) {
           const hp = new URLSearchParams(raw.slice(hashIdx + 1));
           const sParam = hp.get('s');
@@ -7963,12 +8668,40 @@ export default {
             return;
           }
         }
-        await openModelFromUrl(raw, true, {
+        const qIdx = beforeHash.indexOf('?');
+        if (qIdx >= 0 && !/\.(glb|gltf|m?js)$/i.test(beforeHashPath)) {
+          const sp = new URLSearchParams(beforeHash.slice(qIdx + 1));
+          const qModel = String(sp.get('model') || '').trim();
+          const qConfig = String(sp.get('config') || '').trim();
+          const qDemo = String(sp.get('demo') || '').trim();
+          if (!qModel && qDemo) {
+            if (demoCatalog.length === 0) await loadDemoManifest();
+            if (gen !== hashLoadGen) return;
+            if (!findDemo(qDemo)) {
+              batch(() => {
+                write('createUrlBusy', false);
+                write('createError', 'Unknown demo "' + qDemo + '"');
+              });
+              return;
+            }
+            const ok = await loadDemoById(qDemo, true);
+            write('createUrlBusy', false);
+            if (ok) write('createModalOpen', false);
+            else write('createError', 'Failed to load demo "' + qDemo + '"');
+            return;
+          }
+          if (qModel) {
+            targetRaw = qModel;
+            explicitConfig = qConfig;
+          }
+        }
+        await openModelFromUrl(targetRaw, true, {
           allowExternalJs: true,
           silentToast: true,
           throwOnError: true,
           silentLoading: true,
           trackPending: true,
+          config: explicitConfig,
         });
       } catch (err) {
         clearPendingCompile();
@@ -8604,6 +9337,7 @@ function closeProjectToHome(opts) {
   localOverrideSession = false;
   activeDirectSource = '';
   loadedDemoId = '';
+  activeModelConfigUrl = '';
   frameAutoGen += 1;
   if (frameAutoAbort) {
     try {
@@ -8631,6 +9365,11 @@ function closeProjectToHome(opts) {
   loadedDemoSource = '';
   localPatchUndoDepth = 0;
   localVersions = [];
+  lastViewerConfig = null;
+  activeExplicitConfig = null;
+  activeExplicitTitle = false;
+  activeExplicitSubtitle = false;
+  activeSceneThreeLiveApplied = false;
   clearSelection();
   clearCameraAttrs();
   resetViewState(false);
@@ -8681,9 +9420,13 @@ function closeProjectToHome(opts) {
     lastWalkPitchDeg = NaN;
     write('defaultCameraOrbit', '');
     write('defaultCameraTarget', '');
+    write('defaultMinFieldOfView', '');
+    write('defaultMaxFieldOfView', '');
     write('defaultFieldOfView', '');
     write('pinnedCameraOrbit', '');
     write('pinnedCameraTarget', '');
+    write('minFieldOfView', '');
+    write('maxFieldOfView', '');
     write('fieldOfView', '');
     write('minCameraOrbit', '');
     write('maxCameraOrbit', '');
@@ -9031,7 +9774,11 @@ function captureSceneSnapshot() {
     compileMsLabel: String(read('compileMsLabel', '')),
     loadedDemoId,
     loadedDemoSource,
+    activeModelConfigUrl,
     localOverrideSession,
+    activeExplicitConfig,
+    activeExplicitTitle,
+    activeExplicitSubtitle,
     blobUrls: activeSceneBlobUrls.slice(),
     localVersions: localVersions.map((v) => ({...v, patches: cloneArr(v.patches)})),
     localNextVersionId,
@@ -9073,9 +9820,13 @@ function captureSceneSnapshot() {
     layerFilter: String(read('layerFilter', '')),
     defaultCameraOrbit: String(read('defaultCameraOrbit', '')),
     defaultCameraTarget: String(read('defaultCameraTarget', '')),
+    defaultMinFieldOfView: String(read('defaultMinFieldOfView', '')),
+    defaultMaxFieldOfView: String(read('defaultMaxFieldOfView', '')),
     defaultFieldOfView: String(read('defaultFieldOfView', '')),
     pinnedCameraOrbit: String(read('pinnedCameraOrbit', '')),
     pinnedCameraTarget: String(read('pinnedCameraTarget', '')),
+    minFieldOfView: String(read('minFieldOfView', '')),
+    maxFieldOfView: String(read('maxFieldOfView', '')),
     fieldOfView: String(read('fieldOfView', '')),
     minCameraOrbit: String(read('minCameraOrbit', '')),
     maxCameraOrbit: String(read('maxCameraOrbit', '')),
@@ -9110,6 +9861,7 @@ function restoreSceneSnapshot(snap, opts) {
   activeDirectSource = snap.activeDirectSource;
   loadedDemoId = snap.loadedDemoId;
   loadedDemoSource = snap.loadedDemoSource;
+  activeModelConfigUrl = String(snap.activeModelConfigUrl || '');
   localOverrideSession = snap.localOverrideSession;
   localVersions = Array.isArray(snap.localVersions)
     ? snap.localVersions.map((v) => ({...v, patches: Array.isArray(v.patches) ? v.patches.slice() : []}))
@@ -9123,6 +9875,10 @@ function restoreSceneSnapshot(snap, opts) {
     ? snap.activeBridgePendingPatches.slice()
     : [];
   lastViewerConfig = snap.lastViewerConfig || null;
+  activeExplicitConfig = snap.activeExplicitConfig || null;
+  activeExplicitTitle = Boolean(snap.activeExplicitTitle);
+  activeExplicitSubtitle = Boolean(snap.activeExplicitSubtitle);
+  activeSceneThreeLiveApplied = true;
   userTouchedMood = false;
   write('viewMood', '');
   write('timeOfDayExpr', snap.hasSolar ? String(snap.timeOfDay ?? DEFAULT_TIME_OF_DAY) : '');
@@ -9173,9 +9929,13 @@ function restoreSceneSnapshot(snap, opts) {
     applyLayerState(snap.layerNames || [], snap.hiddenLayerList || [], snap.soloLayer || '', snap.layerFilter || '');
     write('defaultCameraOrbit', snap.defaultCameraOrbit || '');
     write('defaultCameraTarget', snap.defaultCameraTarget || '');
+    write('defaultMinFieldOfView', snap.defaultMinFieldOfView || '');
+    write('defaultMaxFieldOfView', snap.defaultMaxFieldOfView || '');
     write('defaultFieldOfView', snap.defaultFieldOfView || '');
     write('pinnedCameraOrbit', snap.pinnedCameraOrbit || '');
     write('pinnedCameraTarget', snap.pinnedCameraTarget || '');
+    write('minFieldOfView', snap.minFieldOfView || '');
+    write('maxFieldOfView', snap.maxFieldOfView || '');
     write('fieldOfView', snap.fieldOfView || '');
     write('minCameraOrbit', snap.minCameraOrbit || '');
     write('maxCameraOrbit', snap.maxCameraOrbit || '');

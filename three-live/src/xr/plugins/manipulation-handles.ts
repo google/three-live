@@ -403,12 +403,15 @@ export const manipulationHandlesPlugin: ThreeLivePlugin = {
     };
     const onEnd = (e: Event): void => {
       const summary = ctrl.endDrag((e as CustomEvent<SelectDetail>).detail?.hand);
-      if (summary) emitPluginEvent(element, 'xr-handles-change', summary);
+      if (summary && e.type !== 'xr-select-cancel') {
+        emitPluginEvent(element, 'xr-handles-change', summary);
+      }
     };
     const bound: Array<[string, EventListener]> = [
       ['xr-select-start', onStart],
       ['xr-select-move', onMove],
       ['xr-select-end', onEnd],
+      ['xr-select-cancel', onEnd],
     ];
     for (const [name, fn] of bound) element.addEventListener(name, fn);
     listeners.set(element, bound);

@@ -131,7 +131,11 @@ public struct XRCameraOptions: Sendable, Equatable {
 /// `scenes[scene].extras.threeLive.cameraOptions` (e.g. lowered from `THREE.OrbitControls`).
 /// Explicit host `XRCameraOptions` take precedence over these defaults.
 public struct XRSceneCameraOptions: Sendable, Equatable {
+  public var cameraOrbit: String?
   public var cameraTarget: String?
+  public var fieldOfView: String?
+  public var minFieldOfView: String?
+  public var maxFieldOfView: String?
   public var minCameraOrbit: String?
   public var maxCameraOrbit: String?
   public var autoRotate: Bool?
@@ -141,7 +145,11 @@ public struct XRSceneCameraOptions: Sendable, Equatable {
   public var disableZoom: Bool?
 
   public init(
+    cameraOrbit: String? = nil,
     cameraTarget: String? = nil,
+    fieldOfView: String? = nil,
+    minFieldOfView: String? = nil,
+    maxFieldOfView: String? = nil,
     minCameraOrbit: String? = nil,
     maxCameraOrbit: String? = nil,
     autoRotate: Bool? = nil,
@@ -150,7 +158,11 @@ public struct XRSceneCameraOptions: Sendable, Equatable {
     disablePan: Bool? = nil,
     disableZoom: Bool? = nil
   ) {
+    self.cameraOrbit = cameraOrbit
     self.cameraTarget = cameraTarget
+    self.fieldOfView = fieldOfView
+    self.minFieldOfView = minFieldOfView
+    self.maxFieldOfView = maxFieldOfView
     self.minCameraOrbit = minCameraOrbit
     self.maxCameraOrbit = maxCameraOrbit
     self.autoRotate = autoRotate
@@ -163,12 +175,16 @@ public struct XRSceneCameraOptions: Sendable, Equatable {
   /// Converts scene defaults into standalone `XRCameraOptions`.
   public func toCameraOptions() -> XRCameraOptions {
     XRCameraOptions(
+      cameraOrbit: cameraOrbit,
       cameraTarget: cameraTarget,
       minCameraOrbit: minCameraOrbit,
       maxCameraOrbit: maxCameraOrbit,
+      fieldOfView: fieldOfView,
       cameraControls: cameraControls ?? true,
       autoRotate: autoRotate ?? false,
       rotationPerSecond: rotationPerSecond,
+      minFieldOfView: minFieldOfView,
+      maxFieldOfView: maxFieldOfView,
       disablePan: disablePan ?? false,
       disableZoom: disableZoom ?? false
     )
@@ -179,7 +195,11 @@ public struct XRSceneCameraOptions: Sendable, Equatable {
   /// override scene defaults, while unset string and boolean fields inherit scene defaults.
   public func applyAsDefaults(to host: XRCameraOptions?) -> XRCameraOptions {
     guard var resolved = host else { return toCameraOptions() }
+    if resolved.cameraOrbit == nil { resolved.cameraOrbit = cameraOrbit }
     if resolved.cameraTarget == nil { resolved.cameraTarget = cameraTarget }
+    if resolved.fieldOfView == nil { resolved.fieldOfView = fieldOfView }
+    if resolved.minFieldOfView == nil { resolved.minFieldOfView = minFieldOfView }
+    if resolved.maxFieldOfView == nil { resolved.maxFieldOfView = maxFieldOfView }
     if resolved.minCameraOrbit == nil { resolved.minCameraOrbit = minCameraOrbit }
     if resolved.maxCameraOrbit == nil { resolved.maxCameraOrbit = maxCameraOrbit }
     if resolved.rotationPerSecond == nil { resolved.rotationPerSecond = rotationPerSecond }
@@ -261,6 +281,7 @@ public struct XROrbitCameraState: Sendable {
   /// model transform.
   private var rawBoundsCenter = SIMD3<Double>(0, 0, 0)
   private var rawBoundsRadius: Double = 1
+  private var hasExplicitMaxFieldOfView = false
 
   private var targetTheta = XROrbitCameraState.defaultTheta
   private var targetPhi = XROrbitCameraState.defaultPhi
@@ -323,6 +344,7 @@ public struct XROrbitCameraState: Sendable {
     followFrame = nil
     turntable = 0
     customTarget = initialCustomTarget
+    fieldOfViewDeg = min(maximumFieldOfViewDeg, max(minimumFieldOfViewDeg, framedFieldOfViewDeg))
     targetTheta = clampTheta(initialTheta ?? Self.defaultTheta)
     targetPhi = clampPhi(initialPhi ?? Self.defaultPhi)
     targetDistance = clampDistance(resolvedInitialDistance)
@@ -362,9 +384,13 @@ public struct XROrbitCameraState: Sendable {
       minimumFieldOfViewDeg = min(179, max(1, v))
     }
     if o.maxFieldOfView?.trimmingCharacters(in: .whitespaces).lowercased() == "auto" {
-      maximumFieldOfViewDeg = Self.defaultFieldOfViewDeg
+      hasExplicitMaxFieldOfView = false
     } else if let v = Self.parseFieldOfView(o.maxFieldOfView) {
+      hasExplicitMaxFieldOfView = true
       maximumFieldOfViewDeg = min(179, max(1, v))
+    }
+    if !hasExplicitMaxFieldOfView {
+      maximumFieldOfViewDeg = max(Self.defaultFieldOfViewDeg, framedFieldOfViewDeg)
     }
     maximumFieldOfViewDeg = max(minimumFieldOfViewDeg, maximumFieldOfViewDeg)
     let baseFov = (fovAuto || parsedFov != nil) ? framedFieldOfViewDeg : fieldOfViewDeg

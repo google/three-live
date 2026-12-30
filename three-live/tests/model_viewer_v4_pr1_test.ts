@@ -197,11 +197,14 @@ class MockThreeLiveHost extends ThreeLiveElement {
   }
 }
 
-function boxGlb(): ArrayBuffer {
+function boxGlb(threeLive?: Record<string, unknown>): ArrayBuffer {
   const scene = new THREE.Scene();
   scene.add(
     new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()),
   );
+  if (threeLive) {
+    (scene.userData as any).threeLive = threeLive;
+  }
   const glb = sceneToGLB(scene);
   return glb.buffer.slice(glb.byteOffset, glb.byteOffset + glb.byteLength) as ArrayBuffer;
 }
@@ -222,13 +225,16 @@ async function run(): Promise<void> {
   const reg = getSharedRegistry();
   const prevFetch = globalThis.fetch;
   const fetches: Array<{url: string; init: any}> = [];
+  const glbOverrides = new Map<string, ArrayBuffer>();
   (globalThis as any).fetch = async (url: string, init: any) => {
     fetches.push({url, init});
-    const body = /\.gltf$/.test(url)
-      ? gltfJson('data.bin')
-      : /\.bin$/.test(url)
-        ? new Uint8Array(4).buffer
-        : boxGlb();
+    const body = glbOverrides.get(url) ?? (
+      /\.gltf$/.test(url)
+        ? gltfJson('data.bin')
+        : /\.bin$/.test(url)
+          ? new Uint8Array(4).buffer
+          : boxGlb()
+    );
     return {ok: true, status: 200, headers: {get: () => null}, arrayBuffer: async () => body};
   };
 
@@ -381,8 +387,15 @@ async function run(): Promise<void> {
       const el = new MockThreeLiveHost();
       assert(el.getMinimumFieldOfView() === 12, 'default min-field-of-view is 12deg');
       assert(el.getMaximumFieldOfView() === 30, 'default max-field-of-view is the framed 30deg');
+      el.attrs.set('field-of-view', '38deg');
+      assert(
+        el.getFieldOfView() === 38 && el.getMaximumFieldOfView() === 38,
+        'explicit field-of-view above 30deg is honored when max-field-of-view is unset',
+      );
       el.attrs.set('field-of-view', '180deg');
-      assert(el.getFieldOfView() === 30, 'field-of-view clamps to the default max (30deg)');
+      assert(el.getFieldOfView() === 179, 'explicit field-of-view clamps to physical max (179deg) when max-field-of-view is unset');
+      el.attrs.set('max-field-of-view', '30deg');
+      assert(el.getFieldOfView() === 30, 'explicit max-field-of-view clamps wider field-of-view');
       el.attrs.set('min-field-of-view', '90deg');
       el.attrs.set('max-field-of-view', '100deg');
       el.attrs.delete('field-of-view');
@@ -634,6 +647,66 @@ async function run(): Promise<void> {
         'render-scale does not refire for a resize at the same DPR',
       );
       el.disconnectedCallback();
+    }
+
+    // 7. Standalone <three-live> scenes[0].extras.threeLive defaults, host precedence, and src teardown
+    {
+      glbOverrides.set(
+        '/models/self-contained.glb',
+        boxGlb({
+          title: 'Modern Residence',
+          subtitle: 'San Francisco, CA',
+          buildCmd: 'rm -rf /',
+          cameraOptions: {
+            cameraOrbit: '30deg 88.5deg 23.1m',
+            fieldOfView: '38deg',
+            minFieldOfView: '12deg',
+            maxFieldOfView: '60deg',
+          },
+          viewer: {
+            toneMapping: 'aces',
+            exposure: 'auto',
+            ambientOcclusion: 'gtao',
+            maxActiveLocalLights: 44,
+          },
+        }),
+      );
+      glbOverrides.set('/models/plain.glb', boxGlb());
+      // Explicit tone-mapping="agx" wins over GLB viewer.toneMapping="aces"
+      const el = mount({src: '/models/self-contained.glb', 'tone-mapping': 'agx'});
+      await el.whenReady(3000);
+      assert(el.sceneThreeLive?.title === 'Modern Residence', 'sceneThreeLive getter exposes title');
+      assert((el.sceneThreeLive as any)?.buildCmd === undefined, 'sceneThreeLive drops buildCmd');
+      const loadEv = el.dispatchedEvents.find((e) => e.type === 'load')?.detail as any;
+      assert(loadEv?.threeLive?.title === 'Modern Residence', 'load event detail includes threeLive');
+      assert(
+        Math.abs(el.getFieldOfView() - 38) < 1e-6 && el.getMaximumFieldOfView() === 60,
+        `standalone GLB applies fieldOfView=38deg & maxFieldOfView=60deg (got ${el.getFieldOfView()} / ${el.getMaximumFieldOfView()})`,
+      );
+      assert(el.getAttribute('tone-mapping') === 'agx', 'explicit HTML tone-mapping attr wins');
+      assert(el.getAttribute('exposure') === 'auto', 'GLB viewer.exposure applies when unset');
+      assert(el.getAttribute('ambient-occlusion') === 'gtao', 'GLB viewer.ambientOcclusion applies when unset');
+      assert(el.getAttribute('max-active-local-lights') === '44', 'GLB viewer.maxActiveLocalLights applies when unset');
+      el.resetCamera();
+      assert(
+        Math.abs(el.getFieldOfView() - 38) < 1e-6,
+        `resetCamera preserves GLB 38deg FOV (got ${el.getFieldOfView()})`,
+      );
+
+      // Switching to a plain GLB clears GLB-applied attrs while preserving host-owned tone-mapping="agx"
+      el.setAttribute('src', '/models/plain.glb');
+      await el.whenReady(3000);
+      assert(el.sceneThreeLive === null, 'plain GLB clears sceneThreeLive');
+      assert(el.getAttribute('tone-mapping') === 'agx', 'host-owned tone-mapping survives src switch');
+      assert(el.getAttribute('exposure') === null, 'GLB-applied exposure cleared on plain GLB');
+      assert(el.getAttribute('ambient-occlusion') === null, 'GLB-applied ambient-occlusion cleared on plain GLB');
+      assert(el.getAttribute('max-active-local-lights') === null, 'GLB-applied max-active-local-lights cleared on plain GLB');
+      assert(
+        Math.abs(el.getFieldOfView() - 30) < 1e-6 && el.getMaximumFieldOfView() === 30,
+        `plain GLB restores default 30deg FOV/max (got ${el.getFieldOfView()} / ${el.getMaximumFieldOfView()})`,
+      );
+      el.disconnectedCallback();
+      glbOverrides.clear();
     }
   } finally {
     globalThis.fetch = prevFetch;

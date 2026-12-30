@@ -269,7 +269,14 @@ export function registerWebGPURenderer(): void {
     registerWebRendererFactory('threejs', createWebGPUThreeJsRenderer);
   }
   if (!getWebRendererFactory('webgl2')) {
-    registerWebRendererFactory('webgl2', createWebGPUThreeJsRenderer);
+    // Really WebGL, even where WebGPU is available: WebXR sessions need it.
+    registerWebRendererFactory('webgl2', (container, canvas, opts) =>
+      new ThreeJsView(container, canvas, {
+        ...opts,
+        backendFactory: (c, _preferWebGPU, backendOpts) =>
+          createWebGPURendererBackend(c, false, backendOpts),
+      }),
+    );
   }
   if (!ThreeLiveElement.isARSupported()) {
     ThreeLiveElement.registerAR({

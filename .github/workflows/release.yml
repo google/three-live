@@ -220,6 +220,7 @@ jobs:
         run: >
           gradle
           :mobile:android-filament:assembleRelease
+          :mobile:android-arcore:assembleRelease
           :mobile:android-firebase-ai:assembleRelease
           :mobile:android-detect-mlkit:assembleRelease
           :mobile:android-hands-androidxr:assembleRelease
@@ -231,6 +232,13 @@ jobs:
         with:
           name: three-live-filament-release-aar
           path: mobile/android-filament/build/outputs/aar/*-release.aar
+          if-no-files-found: error
+
+      - name: Upload ARCore AAR Artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: three-live-arcore-release-aar
+          path: mobile/android-arcore/build/outputs/aar/*-release.aar
           if-no-files-found: error
 
       - name: Upload Firebase AI adapter AAR Artifact
@@ -270,6 +278,7 @@ jobs:
           :mobile:android-kernels:publishReleasePublicationToMavenLocal
           :mobile:android:publishReleasePublicationToMavenLocal
           :mobile:android-filament:publishReleasePublicationToMavenLocal
+          :mobile:android-arcore:publishReleasePublicationToMavenLocal
           :mobile:android-firebase-ai:publishReleasePublicationToMavenLocal
           :mobile:android-detect-mlkit:publishReleasePublicationToMavenLocal
           :mobile:android-hands-androidxr:publishReleasePublicationToMavenLocal
@@ -287,6 +296,7 @@ jobs:
             :mobile:android-kernels:publishReleasePublicationToGitHubPackagesRepository \
             :mobile:android:publishReleasePublicationToGitHubPackagesRepository \
             :mobile:android-filament:publishReleasePublicationToGitHubPackagesRepository \
+            :mobile:android-arcore:publishReleasePublicationToGitHubPackagesRepository \
             :mobile:android-firebase-ai:publishReleasePublicationToGitHubPackagesRepository \
             :mobile:android-detect-mlkit:publishReleasePublicationToGitHubPackagesRepository \
             :mobile:android-hands-androidxr:publishReleasePublicationToGitHubPackagesRepository \
@@ -310,6 +320,7 @@ jobs:
             :mobile:android-kernels:publishReleasePublicationToMavenCentralRepository \
             :mobile:android:publishReleasePublicationToMavenCentralRepository \
             :mobile:android-filament:publishReleasePublicationToMavenCentralRepository \
+            :mobile:android-arcore:publishReleasePublicationToMavenCentralRepository \
             :mobile:android-firebase-ai:publishReleasePublicationToMavenCentralRepository \
             :mobile:android-detect-mlkit:publishReleasePublicationToMavenCentralRepository \
             :mobile:android-hands-androidxr:publishReleasePublicationToMavenCentralRepository \

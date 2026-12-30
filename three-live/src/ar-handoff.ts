@@ -59,6 +59,9 @@ export function isQuickLookSupported(): boolean {
 
   if (!isIOS) return false;
 
+  // These browsers open Quick Look but report `supports('ar') === false`.
+  if (/(CriOS|EdgiOS|FxiOS|GSA|DuckDuckGo)\//.test(ua)) return true;
+
   const tempAnchor = document.createElement('a');
   return (
     tempAnchor.relList !== undefined &&

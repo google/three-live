@@ -31,20 +31,18 @@ val filamentVersion = "1.75.1"
 val compiledMaterialsDir = layout.buildDirectory.dir("generated/filamentAssets")
 
 val compileFilamentMaterials by tasks.registering {
-  val matFile = layout.projectDirectory.file("src/main/materials/splat.mat")
+  val matDir = layout.projectDirectory.dir("src/main/materials")
   val outDir = compiledMaterialsDir
   val matcCacheDir = layout.buildDirectory.dir("matc/$filamentVersion")
-  inputs.file(matFile)
+  inputs.dir(matDir)
   outputs.dir(outDir)
 
+  // The splat material has a built-in ubershader fallback; every other material is required.
+  val optional = setOf("splat")
+
   doLast {
-    val targetFile = outDir.get().asFile.resolve("materials/splat.filamat")
-    targetFile.parentFile.mkdirs()
-    val prebuilt = layout.projectDirectory.file("src/main/materials/splat.filamat").asFile
-    if (prebuilt.exists()) {
-      Files.copy(prebuilt.toPath(), targetFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
-      return@doLast
-    }
+    val outRoot = outDir.get().asFile.resolve("materials")
+    outRoot.mkdirs()
 
     val osName = System.getProperty("os.name").lowercase()
     val platformTag =
@@ -56,51 +54,57 @@ val compileFilamentMaterials by tasks.registering {
     val exeSuffix = if (platformTag == "windows") ".exe" else ""
     val matcRoot = matcCacheDir.get().asFile
     val matcBin = matcRoot.resolve("filament/bin/matc$exeSuffix")
-    try {
-      if (!matcBin.canExecute()) {
-        matcRoot.mkdirs()
-        val archive = matcRoot.resolve("filament-v$filamentVersion-$platformTag.tgz")
-        val downloadUrl =
-          "https://github.com/google/filament/releases/download/v$filamentVersion/filament-v$filamentVersion-$platformTag.tgz"
-        URL(downloadUrl).openStream().use { input ->
-          Files.copy(input, archive.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        }
-        project.copy {
-          from(project.tarTree(project.resources.gzip(archive))) {
-            include("filament/bin/matc$exeSuffix")
-          }
-          into(matcRoot)
-        }
-        matcBin.setExecutable(true)
-      }
 
-      val execResult = project.exec {
-        isIgnoreExitValue = true
-        commandLine(
-          matcBin.absolutePath,
-          "-p",
-          "mobile",
-          "-a",
-          "opengl",
-          "-a",
-          "vulkan",
-          "-S",
-          "-o",
-          targetFile.absolutePath,
-          matFile.asFile.absolutePath,
-        )
+    fun ensureMatc() {
+      if (matcBin.canExecute()) return
+      matcRoot.mkdirs()
+      val archive = matcRoot.resolve("filament-v$filamentVersion-$platformTag.tgz")
+      val downloadUrl =
+        "https://github.com/google/filament/releases/download/v$filamentVersion/filament-v$filamentVersion-$platformTag.tgz"
+      URL(downloadUrl).openStream().use { input ->
+        Files.copy(input, archive.toPath(), StandardCopyOption.REPLACE_EXISTING)
       }
-      if (execResult.exitValue != 0) {
-        logger.warn(
-          "Filament matc exited with code ${execResult.exitValue}; using built-in ubershader fallback for splats."
-        )
+      project.copy {
+        from(project.tarTree(project.resources.gzip(archive))) {
+          include("filament/bin/matc$exeSuffix")
+        }
+        into(matcRoot)
+      }
+      matcBin.setExecutable(true)
+    }
+
+    for (matFile in matDir.asFile.listFiles { f -> f.extension == "mat" }!!.sorted()) {
+      val name = matFile.nameWithoutExtension
+      val targetFile = outRoot.resolve("$name.filamat")
+      val prebuilt = matFile.resolveSibling("$name.filamat")
+      if (prebuilt.exists()) {
+        Files.copy(prebuilt.toPath(), targetFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        continue
+      }
+      try {
+        ensureMatc()
+        val execResult = project.exec {
+          isIgnoreExitValue = true
+          commandLine(
+            matcBin.absolutePath,
+            "-p",
+            "mobile",
+            "-a",
+            "opengl",
+            "-a",
+            "vulkan",
+            "-S",
+            "-o",
+            targetFile.absolutePath,
+            matFile.absolutePath,
+          )
+        }
+        if (execResult.exitValue != 0) throw GradleException("matc exited with ${execResult.exitValue}")
+      } catch (e: Throwable) {
         targetFile.delete()
+        if (name !in optional) throw GradleException("Could not compile $name.mat: ${e.message}", e)
+        logger.warn("Could not compile $name.mat (${e.message}); using the built-in fallback.")
       }
-    } catch (e: Throwable) {
-      logger.warn(
-        "Could not run Filament matc (${e.message}); using built-in ubershader fallback for splats."
-      )
-      targetFile.delete()
     }
   }
 }
@@ -131,13 +135,17 @@ android {
     targetCompatibility = JavaVersion.VERSION_17
   }
 
-  kotlinOptions { jvmTarget = "17" }
-
   publishing {
     singleVariant("release") {
       withSourcesJar()
       withJavadocJar()
     }
+  }
+}
+
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+  compilerOptions {
+    jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
   }
 }
 

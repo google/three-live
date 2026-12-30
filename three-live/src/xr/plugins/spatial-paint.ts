@@ -315,6 +315,20 @@ export class XRSpatialPaintController {
     return {index, points: a.stroke.builder.points.length, lengthMeters: a.stroke.builder.lengthMeters};
   }
 
+  /**
+   * Discards the active stroke without committing it. Used when the select
+   * is canceled (disconnect, session hide, tracking loss) rather than
+   * released, so no `xr-paint-stroke` summary is produced for it.
+   */
+  cancel(viewer: PluginViewer | undefined, hand?: string): void {
+    const a = this.active;
+    if (!a || (hand !== undefined && hand !== a.hand)) return;
+    this.active = null;
+    const index = this.strokes.indexOf(a.stroke);
+    if (index >= 0) this.strokes.splice(index, 1);
+    removeDynamicMesh(viewer, a.stroke.mesh);
+  }
+
   /** Removes the most recent stroke. */
   undo(viewer: PluginViewer | undefined): void {
     const s = this.strokes.pop();
@@ -418,10 +432,16 @@ export const spatialPaintPlugin: ThreeLivePlugin = {
       const summary = ctrl.end(viewerOf(), (e as CustomEvent<SelectDetail>).detail?.hand);
       if (summary) emitPluginEvent(element, 'xr-paint-stroke', summary);
     };
+    const onCancel = (e: Event): void => {
+      // A canceled select is not a finished stroke: drop it instead of
+      // committing it and emitting `xr-paint-stroke` as if released.
+      ctrl.cancel(viewerOf(), (e as CustomEvent<SelectDetail>).detail?.hand);
+    };
     const bound: Array<[string, EventListener]> = [
       ['xr-select-start', onStart],
       ['xr-select-move', onMove],
       ['xr-select-end', onEnd],
+      ['xr-select-cancel', onCancel],
     ];
     for (const [name, fn] of bound) element.addEventListener(name, fn);
     listeners.set(element, bound);

@@ -1189,6 +1189,53 @@ async function runSandboxedAuthorTests() {
       'Tier-2: iframe and window message listener are cleaned up upon DONE',
     );
 
+    // The script clock starts at READY, not while the engine is downloading.
+    {
+      const realSet = globalThis.setTimeout;
+      const realClear = globalThis.clearTimeout;
+      const timers = new Map<number, {fn: () => void; ms: number}>();
+      let nextId = 1;
+      (globalThis as any).setTimeout = (fn: () => void, ms = 0) => {
+        timers.set(nextId, {fn, ms});
+        return nextId++;
+      };
+      (globalThis as any).clearTimeout = (id: number) => timers.delete(id);
+      const slowErrors: string[] = [];
+      mountedIframe = null;
+      try {
+        await authorScriptRunner.execute('while (true) {}', 'iframe', {
+          onError: (error) => slowErrors.push(error.message),
+        });
+        const send = (data: Record<string, unknown>) => {
+          for (const l of Array.from(windowListeners)) {
+            l({source: mountedIframe!.contentWindow, data} as any);
+          }
+        };
+        const loading = Array.from(timers.values()).map((t) => t.ms);
+        assert(
+          loading.length === 1 && loading[0] >= 30_000,
+          `Tier-2: engine download gets its own generous time limit (${loading.join()})`,
+        );
+        send({type: 'IFRAME_READY'});
+        const slowNonce = String(mountedIframe!.contentWindow.posted[0]['nonce']);
+        send({type: 'READY', nonce: slowNonce});
+        send({type: 'READY', nonce: slowNonce});
+        const running = Array.from(timers.values());
+        assert(
+          running.length === 1 && running[0].ms === SECURITY_3D_SANDBOX_TIMEOUT_MS,
+          'Tier-2: the script itself still gets 3000ms, starting once at READY',
+        );
+        running[0].fn();
+        assert(
+          slowErrors.length === 1 && slowErrors[0].includes('SECURITY_3D_SANDBOX_TIMEOUT_MS'),
+          'Tier-2: a runaway script is still stopped',
+        );
+      } finally {
+        globalThis.setTimeout = realSet;
+        globalThis.clearTimeout = realClear;
+      }
+    }
+
     // Act 3: Disable allowClientScripts (default) and verify Use Case 2 (executeUrl)
     // passes scriptUrl directly to the sandbox iframe and resolves relative URLs
     setAllowClientScripts(false);

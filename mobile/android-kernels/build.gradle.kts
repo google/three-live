@@ -49,8 +49,6 @@ android {
     targetCompatibility = JavaVersion.VERSION_17
   }
 
-  kotlinOptions { jvmTarget = "17" }
-
   sourceSets { getByName("main") { jniLibs.srcDirs("src/main/jniLibs") } }
 
   publishing {
@@ -58,6 +56,12 @@ android {
       withSourcesJar()
       withJavadocJar()
     }
+  }
+}
+
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+  compilerOptions {
+    jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
   }
 }
 

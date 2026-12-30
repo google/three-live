@@ -1077,6 +1077,22 @@ function testSpatialPaint(): void {
     viewer.meshes.length === 0 && ctrl.strokes.length === 0,
     'undo removes stroke',
   );
+  // Canceling mid-stroke discards it: no retained stroke, no mesh left.
+  ctrl.begin(viewer, [0, 0, 0], 'right');
+  ctrl.extend(viewer, [0.1, 0, 0], 'right', 1);
+  ctrl.extend(viewer, [0.2, 0, 0], 'right', 1);
+  assert(viewer.meshes.length === 1, 'in-progress stroke mesh exists');
+  ctrl.cancel(viewer, 'left');
+  assert(
+    viewer.meshes.length === 1 && ctrl.strokes.length === 1,
+    'other hand cannot cancel stroke',
+  );
+  ctrl.cancel(viewer, 'right');
+  assert(
+    viewer.meshes.length === 0 && ctrl.strokes.length === 0,
+    'cancel discards in-progress stroke',
+  );
+  assert(ctrl.end(viewer, 'right') === null, 'end after cancel is a no-op');
 }
 
 function testParticles(): void {

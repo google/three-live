@@ -44,6 +44,8 @@ include(":mobile:android")
 
 include(":mobile:android-filament")
 
+include(":mobile:android-arcore")
+
 include(":mobile:android-firebase-ai")
 
 include(":mobile:android-detect-mlkit")

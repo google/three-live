@@ -698,10 +698,16 @@
     }
 
     /// Generates collision shapes and input targets for every bound node that a select
-    /// trigger targets, so taps and gaze-pinches can hit them.
+    /// trigger targets, so taps and gaze-pinches can hit them. In scenes with dynamic physics
+    /// that is every mesh that takes taps, because tapping the floor or a table tosses the bodies.
     public func installInputTargets() {
-      for (index, entity) in entitiesByNode
-      where session.isSelectable(index) || session.traits(at: index)?.physics == "dynamic" {
+      let isDynamic = { (index: Int) in self.session.traits(at: index)?.physics == "dynamic" }
+      let hasDynamicPhysics = entitiesByNode.keys.contains(where: isDynamic)
+      for (index, entity) in entitiesByNode {
+        let reacts = session.isSelectable(index) || isDynamic(index)
+        guard
+          reacts || (hasDynamicPhysics && session.hasMesh(at: index) && isPointerTarget(entity))
+        else { continue }
         if !entity.components.has(CollisionComponent.self) {
           entity.generateCollisionShapes(recursive: true)
           // Taps should land on the model, not on its enlarged outline shell.
@@ -716,7 +722,8 @@
           }
         #endif
         #if os(visionOS)
-          entity.components.set(HoverEffectComponent())
+          // Not on a floor or table: only what reacts by itself lights up under the gaze.
+          if reacts { entity.components.set(HoverEffectComponent()) }
         #endif
       }
     }
@@ -1594,11 +1601,26 @@
 
     // MARK: Input
 
+    /// Whether taps can land on `entity`: `false` when its node has
+    /// `userData.xr.pointerEvents: 'none'`, so taps pass through to what is behind it.
+    public func isPointerTarget(_ entity: Entity) -> Bool {
+      guard let index = nodeIndex(for: entity) else { return true }
+      return session.traits(at: index)?.pointerEventsNone != true
+    }
+
+    /// The closest of `hits` that taps can land on.
+    func nearestPointerHit<Hit>(
+      in hits: [Hit], entity: (Hit) -> Entity, distance: (Hit) -> Float
+    ) -> Hit? {
+      hits.filter { isPointerTarget(entity($0)) }.min { distance($0) < distance($1) }
+    }
+
     /// Dispatches a select on the node bound to `entity` (or its nearest bound ancestor).
-    /// Returns `false` when the entity belongs to no bound node.
+    /// Returns `false` when the entity belongs to no bound node, or to one with
+    /// `userData.xr.pointerEvents: 'none'`.
     @discardableResult
     public func handleTap(on entity: Entity, hitPoint: SIMD3<Float>? = nil) -> Bool {
-      guard let index = nodeIndex(for: entity) else { return false }
+      guard isPointerTarget(entity), let index = nodeIndex(for: entity) else { return false }
       // Entity names are glTF node names, not mesh names, so no `meshName` filter applies.
       session.dispatchSelect(nodeIndex: index, hitPoint: hitPoint, meshName: nil)
       applyPendingChanges()
@@ -1610,7 +1632,7 @@
     /// only when the pointer enters / leaves their target subtree).
     @discardableResult
     public func handleHover(on entity: Entity, hovered: Bool) -> Bool {
-      guard let index = nodeIndex(for: entity) else { return false }
+      guard isPointerTarget(entity), let index = nodeIndex(for: entity) else { return false }
       if hovered {
         session.setHoveredNode(index)
       } else if session.hoveredNode == index {
@@ -1621,12 +1643,19 @@
     }
 
     #if os(iOS) || os(macOS) || os(tvOS)
-      /// Hit-tests `point` in `arView` and dispatches a select on the nearest hit entity.
+      /// Nearest entity under `point` that taps can land on, looking through nodes with
+      /// `userData.xr.pointerEvents: 'none'`.
+      public func nearestPointerHit(at point: CGPoint, in arView: ARView) -> CollisionCastHit? {
+        nearestPointerHit(
+          in: arView.hitTest(point, query: .all, mask: .all),
+          entity: { $0.entity }, distance: { $0.distance })
+      }
+
+      /// Hit-tests `point` in `arView` and dispatches a select on the nearest entity that taps can
+      /// land on.
       @discardableResult
       public func handleTap(at point: CGPoint, in arView: ARView) -> Bool {
-        guard let hit = arView.hitTest(point, query: .nearest, mask: .all).first else {
-          return false
-        }
+        guard let hit = nearestPointerHit(at: point, in: arView) else { return false }
         return handleTap(on: hit.entity, hitPoint: hit.position)
       }
     #endif

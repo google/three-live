@@ -2001,6 +2001,144 @@ class XRLiveRuntimeSessionTest {
     assertTrue("Tapping the table tosses the ball", peakAfterTap(1) > -0.5f)
   }
 
+  @Test
+  fun tappingABallTossesOnlyThatBall() {
+    val json =
+      """{
+        "nodes": [
+          {"name": "Floor", "mesh": 0, "translation": [0, -0.85, 0]},
+          {"name": "Ball_1", "mesh": 1, "translation": [0, 0.4, 0], "extras": {"xr": {"physics": "dynamic"}}, "children": [3]},
+          {"name": "Ball_2", "mesh": 1, "translation": [0.4, 0.4, 0], "extras": {"xr": {"physics": "dynamic"}}},
+          {"name": "Ball_1_Badge", "mesh": 1, "scale": [0.2, 0.2, 0.2]}
+        ],
+        "meshes": [
+          {"primitives": [{"attributes": {"POSITION": 0}}]},
+          {"primitives": [{"attributes": {"POSITION": 1}}]}
+        ],
+        "accessors": [
+          {"min": [-1.7, -0.04, -1.7], "max": [1.7, 0.04, 1.7]},
+          {"min": [-0.1, -0.1, -0.1], "max": [0.1, 0.1, 0.1]}
+        ]
+      }"""
+    val head = XRPose(floatArrayOf(0f, 1.6f, 0f))
+    fun heightsAfterTap(node: Int?): Pair<Float, Float> {
+      val s = XRLiveRuntimeSession(json)
+      s.step(1.0 / 60.0, head)
+      if (node != null) s.dispatchSelect(node)
+      s.step(1.0 / 60.0, head)
+      return s.nodeTransform(1)!!.translation[1] to s.nodeTransform(2)!!.translation[1]
+    }
+    val (still1, still2) = heightsAfterTap(null)
+    for (node in intArrayOf(1, 3)) {
+      val (y1, y2) = heightsAfterTap(node)
+      assertTrue("node $node tosses its own ball", y1 > still1 + 0.03f)
+      assertEquals("node $node leaves the other ball alone", still2, y2, 1e-5f)
+    }
+  }
+
+  /** On a phone a ball is smaller than a fingertip, so a near miss still counts as touching it. */
+  @Test
+  fun aTapJustBesideABallTossesOnlyThatBall() {
+    val json =
+      """{
+        "nodes": [
+          {"name": "Floor", "mesh": 0, "translation": [0, -0.85, 0]},
+          {"name": "Ball_1", "mesh": 1, "translation": [1, 0.4, 1], "extras": {"xr": {"physics": "dynamic"}}},
+          {"name": "Ball_2", "mesh": 1, "translation": [-1, 0.4, 1], "extras": {"xr": {"physics": "dynamic"}}}
+        ],
+        "meshes": [
+          {"primitives": [{"attributes": {"POSITION": 0}}]},
+          {"primitives": [{"attributes": {"POSITION": 1}}]}
+        ],
+        "accessors": [
+          {"min": [-1.7, -0.04, -1.7], "max": [1.7, 0.04, 1.7]},
+          {"min": [-0.1, -0.1, -0.1], "max": [0.1, 0.1, 0.1]}
+        ]
+      }"""
+    // On screen, and placed in AR at 30% size.
+    for ((scale, shift) in listOf(1f to floatArrayOf(0f, 0f, 0f), 0.3f to floatArrayOf(4f, -1f, -2f))) {
+      fun world(x: Float, y: Float, z: Float) =
+        floatArrayOf(x * scale + shift[0], y * scale + shift[1], z * scale + shift[2])
+      val head = XRPose(world(0f, 2.6f, 10f))
+      fun heights(tap: FloatArray?): List<Float> {
+        val s = XRLiveRuntimeSession(json)
+        s.rootTransform =
+          DoubleArray(16).also {
+            for (k in 0 until 3) {
+              it[k * 5] = scale.toDouble()
+              it[12 + k] = shift[k].toDouble()
+            }
+            it[15] = 1.0
+          }
+        s.step(1.0 / 60.0, head)
+        if (tap != null) s.dispatchSelect(0, tap)
+        s.step(1.0 / 60.0, head)
+        return listOf(1, 2).map { s.nodeTransform(it)!!.translation[1] }
+      }
+      val still = heights(null)
+      val beside = heights(world(1.25f, 0.4f, 1f))
+      assertTrue("scale $scale: the near ball is tossed", beside[0] > still[0] + 0.03f)
+      assertEquals("scale $scale: the other ball is left alone", still[1], beside[1], 1e-5f)
+      val away = heights(world(0f, -0.81f, 1f))
+      assertTrue("scale $scale: a tap away from both tosses both", away[0] > still[0] + 0.02f)
+      assertTrue("scale $scale: a tap away from both tosses both", away[1] > still[1] + 0.02f)
+    }
+  }
+
+  /** Up close in AR, a ball that was under the finger when it landed has moved on by the lift. */
+  @Test
+  fun aTapCountsForABallThatWasThereWhenTheFingerLanded() {
+    val json =
+      """{
+        "nodes": [
+          {"name": "Floor", "mesh": 0, "translation": [0, -0.85, 0]},
+          {"name": "Ball_1", "mesh": 1, "translation": [0, 0.4, 0], "extras": {"xr": {"physics": "dynamic"}}},
+          {"name": "Ball_2", "mesh": 1, "translation": [-1.2, 0.4, 0], "extras": {"xr": {"physics": "dynamic"}}}
+        ],
+        "meshes": [
+          {"primitives": [{"attributes": {"POSITION": 0}}]},
+          {"primitives": [{"attributes": {"POSITION": 1}}]}
+        ],
+        "accessors": [
+          {"min": [-1.7, -0.04, -1.7], "max": [1.7, 0.04, 1.7]},
+          {"min": [-0.1, -0.1, -0.1], "max": [0.1, 0.1, 0.1]}
+        ]
+      }"""
+    val head = XRPose(floatArrayOf(0f, 1.4f, 1.5f))
+    /** Ball_1 is tossed, then tapped where it was, [lift] frames after the finger landed. */
+    fun launched(lift: Int): Pair<Boolean, Boolean> {
+      fun play(tap: Boolean): List<Float> {
+        val s = XRLiveRuntimeSession(json)
+        repeat(90) { s.step(1.0 / 60.0, head) }
+        s.dispatchSelect(1)
+        repeat(3) { s.step(1.0 / 60.0, head) }
+        val landed = s.nodeWorldPosition(1)!!
+        repeat(lift) { s.step(1.0 / 60.0, head) }
+        if (tap) s.dispatchSelect(0, landed)
+        s.step(1.0 / 60.0, head)
+        return listOf(1, 2).map { s.nodeTransform(it)!!.translation[1] }
+      }
+      val still = play(false)
+      val tapped = play(true)
+      return (tapped[0] > still[0] + 0.01f) to (tapped[1] > still[1] + 0.01f)
+    }
+    assertEquals("lifted after 80 ms", true to false, launched(5))
+    assertEquals("half a second is too long ago", true to true, launched(30))
+  }
+
+  @Test
+  fun aBallHiddenBehindSomethingIsNotTouched() {
+    fun near(blockers: Array<DoubleArray>) =
+      TouchTargets.bodyNear(
+        listOf(TouchTargets.Frame(0.0, doubleArrayOf(0.0, 0.0, 10.0), doubleArrayOf(0.0, 0.0, -2.0))),
+        doubleArrayOf(0.1, 0.0, 1.0),
+        doubleArrayOf(0.1),
+        blockers,
+      )
+    assertEquals(0, near(emptyArray()))
+    assertEquals(-1, near(arrayOf(doubleArrayOf(-1.0, -1.0, 0.0, 1.0, 1.0, 1.0))))
+  }
+
   /**
    * Golden vectors from the reference meshoptimizer (scalar build); see
    * three-live/tests/meshopt_test.ts.

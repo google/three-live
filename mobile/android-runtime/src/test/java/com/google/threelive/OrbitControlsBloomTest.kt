@@ -444,4 +444,84 @@ class OrbitControlsBloomTest {
     cam.snap()
     assertEquals(distLocked, cam.distance, 1e-6)
   }
+
+  @Test
+  fun parsesSceneThreeLiveDefaultsSanitizesAndPreservesFovOnReset() {
+    val json =
+      """
+      {
+        "asset": { "version": "2.0" },
+        "scene": 0,
+        "scenes": [{
+          "nodes": [],
+          "extras": {
+            "threeLive": {
+              "title": "  Modern Residence  ",
+              "subtitle": "San Francisco, CA",
+              "buildCmd": "rm -rf /",
+              "photorealApiKey": "sk-secret",
+              "__proto__": { "polluted": true },
+              "cameraOptions": {
+                "cameraOrbit": "30deg 88.5deg 23.1m",
+                "cameraTarget": "-0.5m 3.2m 3.5m",
+                "fieldOfView": "38deg",
+                "minFieldOfView": "12deg",
+                "maxFieldOfView": "60deg"
+              },
+              "viewer": {
+                "toneMapping": "aces",
+                "exposure": "auto",
+                "ambientOcclusion": "gtao",
+                "maxActiveLocalLights": 44,
+                "evilKey": "drop"
+              }
+            }
+          }
+        }],
+        "nodes": []
+      }
+      """.trimIndent()
+    val index = GltfSceneIndex(json)
+    val tl = index.sceneThreeLive
+    assertNotNull(tl)
+    assertEquals("Modern Residence", tl!!.title)
+    assertEquals("San Francisco, CA", tl.subtitle)
+    assertEquals("aces", tl.viewer?.get("toneMapping"))
+    assertEquals("auto", tl.viewer?.get("exposure"))
+    assertEquals("gtao", tl.viewer?.get("ambientOcclusion"))
+    assertEquals(44.0, tl.viewer?.get("maxActiveLocalLights"))
+    assertNull(tl.viewer?.get("evilKey"))
+
+    val camOpts = index.sceneCameraOptions
+    assertNotNull(camOpts)
+    assertEquals("30deg 88.5deg 23.1m", camOpts!!.cameraOrbit)
+    assertEquals("38deg", camOpts.fieldOfView)
+    assertEquals("12deg", camOpts.minFieldOfView)
+    assertEquals("60deg", camOpts.maxFieldOfView)
+
+    val cam = OrbitCameraState()
+    cam.setBounds(doubleArrayOf(0.0, 0.0, 0.0), 5.0)
+    cam.applyOptions(camOpts.applyAsDefaults(null))
+    cam.snap()
+    assertEquals(38.0, cam.fieldOfViewDeg, 1e-6)
+    assertEquals(60.0, cam.maximumFieldOfViewDeg, 1e-6)
+    cam.zoom(2.0, nowMs = 100L)
+    cam.resetCamera()
+    assertEquals(38.0, cam.fieldOfViewDeg, 1e-6)
+    assertEquals(60.0, cam.maximumFieldOfViewDeg, 1e-6)
+
+    // Without maxFieldOfView, explicit 38deg FOV is not clamped to 30deg.
+    val noMax = OrbitCameraState()
+    noMax.applyOptions(
+      ThreeLiveSceneCameraOptions(fieldOfView = "38deg").applyAsDefaults(null)
+    )
+    assertEquals(38.0, noMax.fieldOfViewDeg, 1e-6)
+    assertEquals(38.0, noMax.maximumFieldOfViewDeg, 1e-6)
+
+    // Host override wins while inheriting unset scene defaults.
+    val merged = camOpts.applyAsDefaults(ThreeLiveCameraOptions(fieldOfView = "45deg"))
+    assertEquals("45deg", merged.fieldOfView)
+    assertEquals("30deg 88.5deg 23.1m", merged.cameraOrbit)
+    assertEquals("60deg", merged.maxFieldOfView)
+  }
 }

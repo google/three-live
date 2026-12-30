@@ -495,8 +495,9 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       beforeWarningFreeCount: countWarnFree(itemResults),
       afterWarningFreeCount: countWarnFree(repairedResults),
       simEvaluatedCount: itemResults.filter((r) => r.simEvaluation?.ran).length,
+      afterSimEvaluatedCount: repairedSummary.simSummary.simEvaluatedCount,
       beforeSimActiveCount: itemResults.filter((r) => r.simEvaluation?.simActive).length,
-      afterSimActiveCount: repairedResults.filter((r) => r.simEvaluation?.simActive).length,
+      afterSimActiveCount: repairedSummary.simSummary.simActiveCount,
       visualEvaluatedCount: itemResults.filter((r) => r.visualEvaluation?.ran).length,
       beforeVisualPassCount: itemResults.filter((r) => r.visualEvaluation?.visualPass).length,
       afterVisualPassCount: repairedResults.filter((r) => r.visualEvaluation?.visualPass).length,
@@ -579,9 +580,9 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     console.log(
       `  1-Turn Repair Warning-Free:    ${repairComparison.beforeWarningFreeCount}/${summary.totalScripts} -> ${repairComparison.afterWarningFreeCount}/${summary.totalScripts}`,
     );
-    if (repairComparison.simEvaluatedCount > 0) {
+    if (repairComparison.simEvaluatedCount > 0 || repairComparison.afterSimEvaluatedCount > 0) {
       console.log(
-        `  1-Turn Repair Sim Active:      ${repairComparison.beforeSimActiveCount}/${repairComparison.simEvaluatedCount} -> ${repairComparison.afterSimActiveCount}/${repairComparison.simEvaluatedCount}`,
+        `  1-Turn Repair Sim Active:      ${repairComparison.beforeSimActiveCount}/${repairComparison.simEvaluatedCount} -> ${repairComparison.afterSimActiveCount}/${repairComparison.afterSimEvaluatedCount}`,
       );
     }
     if (repairComparison.visualEvaluatedCount > 0) {

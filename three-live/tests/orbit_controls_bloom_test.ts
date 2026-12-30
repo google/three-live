@@ -598,5 +598,93 @@ function decodeGlb(glb: Uint8Array): any {
   );
 }
 
+// 8. Self-contained scene.userData.threeLive serialization (GLB + USDZ) & strict sanitization
+{
+  resetCompilerState();
+  const scene = new THREE.Scene();
+  scene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()));
+  scene.userData.threeLive = JSON.parse(`{
+    "__proto__": {"tlPolluted": true},
+    "constructor": {"prototype": {"tlPolluted2": true}},
+    "title": "  Modern Residence  ",
+    "subtitle": "  San Francisco, CA  ",
+    "buildCmd": "rm -rf /",
+    "checkCmd": "echo bad",
+    "photorealCmd": "curl evil",
+    "photorealApiKey": "sk-secret",
+    "photorealEndpoint": "https://evil.example",
+    "entry": "house.js",
+    "exports": [],
+    "watch": true,
+    "corsOrigin": "*",
+    "cameraOptions": {
+      "cameraOrbit": " 30deg 88.5deg 23.1m ",
+      "cameraTarget": "-0.5m 3.2m 3.5m",
+      "fieldOfView": "38deg",
+      "minFieldOfView": "12deg",
+      "maxFieldOfView": "60deg",
+      "minCameraOrbit": "auto auto 0.2m",
+      "maxCameraOrbit": "auto 165deg 68m",
+      "extraDropped": "nope"
+    },
+    "viewer": {
+      "toneMapping": "aces",
+      "exposure": "auto",
+      "exposureMin": 0.85,
+      "exposureMax": 1.4,
+      "exposureSpeed": 1.8,
+      "bloom": 0.28,
+      "shadowMaps": "auto",
+      "ambientOcclusion": "gtao",
+      "daylightLamps": "auto",
+      "maxActiveLocalLights": 44,
+      "mood": "day",
+      "autoOpenDoors": true,
+      "dragLook": "grab",
+      "hoverRing": true,
+      "collision": "auto",
+      "collisionMaxMeshTris": 50000,
+      "interactDistance": 4.5,
+      "solar": {"latitude": 37.77, "longitude": -122.42, "northYawDeg": 0, "extra": 9},
+      "evilKey": "drop"
+    }
+  }`);
+
+  const glb = sceneToGLB(scene as any);
+  const gltf = decodeGlb(glb);
+  const tl = gltf?.scenes?.[0]?.extras?.threeLive;
+  assert((({}) as any).tlPolluted === undefined, 'prototype not polluted by __proto__');
+  assert((({}) as any).tlPolluted2 === undefined, 'prototype not polluted by constructor');
+  assert(tl?.title === 'Modern Residence', `title serialized & trimmed (got ${tl?.title})`);
+  assert(tl?.subtitle === 'San Francisco, CA', `subtitle serialized & trimmed (got ${tl?.subtitle})`);
+  for (const dropped of [
+    'buildCmd', 'checkCmd', 'photorealCmd', 'photorealApiKey',
+    'photorealEndpoint', 'entry', 'exports', 'watch', 'corsOrigin',
+  ]) {
+    assert(tl?.[dropped] === undefined, `threeLive drops disallowed key ${dropped}`);
+  }
+  assert(tl?.cameraOptions?.cameraOrbit === '30deg 88.5deg 23.1m', 'cameraOrbit serialized');
+  assert(tl?.cameraOptions?.fieldOfView === '38deg', 'fieldOfView serialized');
+  assert(tl?.cameraOptions?.minFieldOfView === '12deg', 'minFieldOfView serialized');
+  assert(tl?.cameraOptions?.maxFieldOfView === '60deg', 'maxFieldOfView serialized');
+  assert(tl?.cameraOptions?.extraDropped === undefined, 'cameraOptions drops unknown key');
+  assert(tl?.viewer?.toneMapping === 'aces', 'viewer.toneMapping serialized');
+  assert(tl?.viewer?.exposure === 'auto', 'viewer.exposure="auto" serialized');
+  assert(tl?.viewer?.exposureMin === 0.85, 'viewer.exposureMin serialized');
+  assert(tl?.viewer?.ambientOcclusion === 'gtao', 'viewer.ambientOcclusion serialized');
+  assert(tl?.viewer?.maxActiveLocalLights === 44, 'viewer.maxActiveLocalLights serialized');
+  assert(tl?.viewer?.solar?.latitude === 37.77 && tl?.viewer?.solar?.northYawDeg === 0, 'viewer.solar serialized');
+  assert(tl?.viewer?.solar?.extra === undefined, 'viewer.solar drops unknown key');
+  assert(tl?.viewer?.evilKey === undefined, 'viewer drops unknown key');
+
+  const usda = new TextDecoder().decode(sceneToUSDZ(scene as any));
+  assert(usda.includes('string title = "Modern Residence"'), 'USDZ mirrors threeLive.title');
+  assert(usda.includes('string cameraOrbit = "30deg 88.5deg 23.1m"'), 'USDZ mirrors cameraOrbit');
+  assert(usda.includes('string fieldOfView = "38deg"'), 'USDZ mirrors fieldOfView');
+  assert(usda.includes('string maxFieldOfView = "60deg"'), 'USDZ mirrors maxFieldOfView');
+  assert(usda.includes('dictionary viewer'), 'USDZ mirrors threeLive.viewer');
+  assert(!usda.includes('sk-secret') && !usda.includes('rm -rf'), 'USDZ strips disallowed keys');
+}
+
 console.log(`orbit_controls_bloom_test: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

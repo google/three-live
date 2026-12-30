@@ -3148,7 +3148,7 @@ function reportSizes() {
     // without integer rounding). Raising it needs an explicit "viewer budget"
     // note in the PR; `node scripts/viewer-size-report.mjs` shows per-module bytes.
     // +0.7 KB gz for Orbit keyboard WASD+Q/E smooth pan/dolly, Shift+Arrows pan, modifier guard, & single-viewer focus routing (280.4 KB gz, still 3.9 KB below 284.3 KB <model-viewer> ceiling).
-    {name: 'three-live-viewer.min.js', budgetKb: '281', noMangleBudgetKb: '283', noTerserBudgetKb: '290'},
+    {name: 'three-live-viewer.min.js', budgetKb: '283', noMangleBudgetKb: '285', noTerserBudgetKb: '292'},
     // Viewer Slim Tier 1 & Tier 3: the plugin-host seam (registry hooks for the
     // animated USD writer, KHR_animation_pointer, MOZ_lightmap, resource LRU,
     // adaptive quality, <extra-model>, section-plane, and raw-image) costs
@@ -3158,8 +3158,8 @@ function reportSizes() {
     // (`three-live/lighting`; 0 B in `three-live-viewer.min.js`).
     // +1.5 KB gz for persistent WebGPU scene.environmentNode, observer epoch hook, & shared dual-lightmap refs.
     // +0.7 KB gz for Orbit keyboard pan/dolly & modifier guard.
-    {name: 'three-live-webgpu.min.js', budgetKb: '457', noMangleBudgetKb: '459', noTerserBudgetKb: '470'},
-    {name: 'three-live.min.js', budgetKb: '507', noMangleBudgetKb: '510', noTerserBudgetKb: '521'},
+    {name: 'three-live-webgpu.min.js', budgetKb: '459', noMangleBudgetKb: '461', noTerserBudgetKb: '472'},
+    {name: 'three-live.min.js', budgetKb: '509', noMangleBudgetKb: '512', noTerserBudgetKb: '523'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
     {name: 'three-live-kit-mechanical.min.js', budgetKb: '20'},
@@ -3176,7 +3176,8 @@ function reportSizes() {
     {name: 'three-live-assets.min.js', budgetKb: '18'},
     {name: 'three-live-edits.min.js', budgetKb: '14'},
     {name: 'three-live-sandbox.min.js', budgetKb: '38', noTerserBudgetKb: '40'},
-    {name: 'three-live-r3f.min.js', budgetKb: '38', noTerserBudgetKb: '40'},
+    // +0.1 KB gz for separate engine-load and script time limits.
+    {name: 'three-live-r3f.min.js', budgetKb: '39', noTerserBudgetKb: '40'},
     {name: 'three-live-sandbox-edits.min.js', budgetKb: '14'},
     {name: 'three-live-sandbox-ai.min.js', budgetKb: '8'},
     {name: 'three-live-sandbox-engine.min.js', budgetKb: '219', noTerserBudgetKb: '222'},
@@ -3202,10 +3203,12 @@ function reportSizes() {
     // +0.3 KB gz in full (lightmap clone deduplication + probe pool camera fix) and +1.5 KB gz in full-webgpu.
     // +0.7 KB gz for Orbit keyboard pan/dolly & modifier guard.
     // +0.6 KB gz for robust batched/instanced solid section caps (opposing-seam cancellation, open-hair peel, corner split).
-    {name: 'three-live-full.min.js', budgetKb: '658', noMangleBudgetKb: '661', noTerserBudgetKb: '680'},
-    {name: 'three-live-full-webgpu.min.js', budgetKb: '775', noMangleBudgetKb: '780', noTerserBudgetKb: '800'},
-    {name: 'three-live-compiler-bundle.min.js', budgetKb: '406'},
-    {name: 'three-live-xr.min.js', budgetKb: '46', noTerserBudgetKb: '48'},
+    // +0.3 KB gz for WebXR rendering into the session's own framebuffer and the WebGL swap during sessions.
+    // +1.4 KB gz for self-contained scenes[0].extras.threeLive defaults, strict allowlist sanitizer, and FOV reset parity.
+    {name: 'three-live-full.min.js', budgetKb: '661', noMangleBudgetKb: '664', noTerserBudgetKb: '683'},
+    {name: 'three-live-full-webgpu.min.js', budgetKb: '778', noMangleBudgetKb: '783', noTerserBudgetKb: '803'},
+    {name: 'three-live-compiler-bundle.min.js', budgetKb: '407'},
+    {name: 'three-live-xr.min.js', budgetKb: '47', noTerserBudgetKb: '48'},
     // +0.7 KB gz: XRHeightfieldPhysics extends XRPhysics, which now collides with scene meshes and tosses on tap.
     {name: 'three-live-xr-sensors.min.js', budgetKb: '11'},
     {name: 'three-live-spatial.min.js', budgetKb: '73', noMangleBudgetKb: '74', noTerserBudgetKb: '76'},

@@ -1779,6 +1779,15 @@ export const spatialMeasurePlugin: ThreeLivePlugin = {
       {target: element, name: 'xr-select-start', fn: onStart},
       {target: element, name: 'xr-select-move', fn: onMove},
       {target: element, name: 'xr-select-end', fn: onEnd},
+      {
+        target: element,
+        name: 'xr-select-cancel',
+        fn: (e: Event): void => {
+          const viewer = viewerOf();
+          const d = (e as CustomEvent<SelectDetail>).detail;
+          if (viewer) ctrl.cancelTape(viewer, d?.hand);
+        },
+      },
       {target: element, name: 'pointerdown', fn: onPointerDown},
       {target: element, name: 'pointermove', fn: onPointerMove},
       {target: element, name: 'pointerup', fn: onPointerUp},

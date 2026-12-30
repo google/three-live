@@ -896,7 +896,8 @@ AI-generated script execution:
     replaced with a throwing stub, so a script cannot forge a result message.
 -   **Execution watchdog:** A script that exceeds
     `SECURITY_3D_SANDBOX_TIMEOUT_MS` (3 s) has its worker terminated and raises
-    an `error` event. At most `SECURITY_3D_MAX_CONCURRENT_TASKS` (32) sandbox
+    an `error` event. The clock starts once the engine has loaded, so a slow
+    connection does not count against the script. At most `SECURITY_3D_MAX_CONCURRENT_TASKS` (32) sandbox
     workers may be alive at once.
 -   **Quota enforcement & opt-in host limits:** `Scene.toCanvas3D()`, `toGLB()`
     and `toUSDZ()` all run `SceneQuotaValidator`, and the host re-validates

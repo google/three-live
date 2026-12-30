@@ -212,3 +212,8 @@ html, body {
   border-color: rgba(239, 68, 68, 0.42);
   color: #fca5a5;
 }
+
+/* Studio draws its own AR button, clear of the dock. */
+.studio-viewport {
+  --ar-button-display: none;
+}

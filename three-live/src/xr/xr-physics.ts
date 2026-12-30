@@ -70,10 +70,77 @@ interface SceneEnvironment {
 /** Shared with the iOS and Android runtimes. */
 const SCENE_WALL = 1.55;
 const WIDE_FLOOR_SPAN = 1.8;
-const TAP_RADIUS = 0.85;
 const FOUNTAIN_START_S = 2.2;
 const FOUNTAIN_PERIOD_S = 1.8;
 const GOLDEN_ANGLE = 2.39996;
+/**
+ * How far from the exact tap a finger still counts as touching a body, as an angle
+ * at the eye: about 24 px on a phone, half of a 48 px touch target.
+ */
+export const TOUCH_SLOP_RAD = 0.033;
+
+/** A finger tap: where the eye was and the point it hit, both in model space. */
+export interface TouchRay {
+  eye: Vec3;
+  point: Vec3;
+}
+
+/** Whether the segment from `a` to `b` passes through the box. */
+function segmentHitsBox(a: Vec3, b: Vec3, box: {min: Vec3; max: Vec3}): boolean {
+  let t0 = 0;
+  let t1 = 1;
+  for (let k = 0; k < 3; k++) {
+    const d = b[k] - a[k];
+    if (Math.abs(d) < 1e-9) {
+      if (a[k] < box.min[k] || a[k] > box.max[k]) return false;
+      continue;
+    }
+    const u = (box.min[k] - a[k]) / d;
+    const v = (box.max[k] - a[k]) / d;
+    t0 = Math.max(t0, Math.min(u, v));
+    t1 = Math.min(t1, Math.max(u, v));
+    if (t0 > t1) return false;
+  }
+  return true;
+}
+
+/**
+ * How far back a finger tap looks, in seconds. It is handled when the finger lifts,
+ * but was aimed at what the screen showed when the finger landed. Up close in AR, a
+ * moving body is long gone by then.
+ */
+const TOUCH_LOOK_BACK_S = 0.25;
+
+/**
+ * Index of the body that came nearest a finger tap at any of its recent `centers`,
+ * or `-1` when none came within `TOUCH_SLOP_RAD`. Bodies hidden behind a blocker do
+ * not count.
+ */
+export function bodyNearTouch(
+  touch: TouchRay,
+  bodies: ReadonlyArray<{centers: readonly Vec3[]; radius: number}>,
+  blockers: ReadonlyArray<{min: Vec3; max: Vec3}>,
+): number {
+  const {eye, point} = touch;
+  const ray = [point[0] - eye[0], point[1] - eye[1], point[2] - eye[2]];
+  const len = Math.hypot(ray[0], ray[1], ray[2]);
+  if (!(len > 1e-6)) return -1;
+  let best = -1;
+  let bestMiss = TOUCH_SLOP_RAD;
+  bodies.forEach(({centers, radius}, i) => {
+    for (const center of centers) {
+      const c = [center[0] - eye[0], center[1] - eye[1], center[2] - eye[2]];
+      const dist = Math.hypot(c[0], c[1], c[2]);
+      if (!(dist > radius)) continue;
+      const cos = (c[0] * ray[0] + c[1] * ray[1] + c[2] * ray[2]) / (dist * len);
+      const miss = Math.acos(Math.max(-1, Math.min(1, cos))) - Math.asin(radius / dist);
+      if (miss > bestMiss || blockers.some((b) => segmentHitsBox(eye, center, b))) continue;
+      bestMiss = miss;
+      best = i;
+    }
+  });
+  return best;
+}
 
 const isDynamicMesh = (mesh: any): boolean => {
   if (!mesh) return false;
@@ -104,6 +171,8 @@ export class XRHeightfieldPhysics {
   private fountainTimer = 0;
   private fountainIndex = 0;
   private settledTime = 0;
+  /** Where each body was over the last `TOUCH_LOOK_BACK_S`, for finger taps. */
+  private recent: Array<{time: number; centers: Map<object, Vec3>}> = [];
   public gravity: [number, number, number] = [0, -9.81, 0];
   public tableCenter: [number, number] = [0, 0];
   public tableRadius = 0.62;
@@ -216,6 +285,7 @@ export class XRHeightfieldPhysics {
       walls: {minX: -wx, maxX: wx, minZ: -wz, maxZ: wz, ceilingY: Infinity},
     };
     this.elapsed = this.fountainTimer = this.settledTime = 0;
+    this.recent = [];
     this.fountainIndex = 0;
     if (dyn.length > 1) {
       dyn.forEach((mesh, i) => {
@@ -248,7 +318,12 @@ export class XRHeightfieldPhysics {
     const clampedDt = Math.max(0.001, Math.min(0.05, dt));
     this.elapsed += clampedDt;
     const dyn = free.filter((m) => m && m.visible !== false && isDynamicMesh(m));
+    this.recent = this.recent.filter((f) => this.elapsed - f.time <= TOUCH_LOOK_BACK_S);
     if (dyn.length === 0) return;
+    this.recent.push({
+      time: this.elapsed,
+      centers: new Map(dyn.map((m) => [m, extractPosition(m.transform)])),
+    });
     if (dyn.length > 1) {
       this.fountainTimer += clampedDt;
       if (this.elapsed >= FOUNTAIN_START_S && this.fountainTimer >= FOUNTAIN_PERIOD_S) {
@@ -293,14 +368,30 @@ export class XRHeightfieldPhysics {
   }
 
   /**
-   * Tapping a dynamic body tosses it and nudges its neighbours; tapping anything
-   * else tosses every body. Returns `false` when the scene has none.
+   * Tapping a dynamic body tosses only that body (others move only if it hits
+   * them); tapping anything else tosses every body. Returns `false` when the scene
+   * has none. With `touch`, a finger tap that just misses a body still counts as
+   * touching it.
    */
-  public impulseOnSelect(meshes: any[], hitMesh: any): boolean {
+  public impulseOnSelect(meshes: any[], hitMesh: any, touch?: TouchRay): boolean {
     const dyn = meshes.filter((m) => m && m.visible !== false && isDynamicMesh(m));
     if (dyn.length === 0) return false;
     this.settledTime = 0;
-    const idx = dyn.indexOf(hitMesh);
+    let idx = dyn.indexOf(hitMesh);
+    if (idx < 0 && touch) {
+      const bodies = dyn.map((m) => ({
+        centers: [
+          extractPosition(m.transform),
+          ...this.recent.flatMap((f) => {
+            const c = f.centers.get(m);
+            return c ? [c] : [];
+          }),
+        ],
+        radius: this.getOrCreateBody(m).radius,
+      }));
+      idx = bodyNearTouch(touch, bodies, this.sceneEnv?.colliders ?? []);
+      if (idx >= 0) hitMesh = dyn[idx];
+    }
     if (idx < 0) {
       this.tossAll(dyn);
       return true;
@@ -314,18 +405,6 @@ export class XRHeightfieldPhysics {
       Math.max(vy + 3.8, 3.8),
       -h[2] * 0.9 + Math.sin(a) * 0.65,
     );
-    for (const other of dyn) {
-      if (other === hitMesh) continue;
-      const p = extractPosition(other.transform);
-      const d: Vec3 = [p[0] - h[0], p[1] - h[1], p[2] - h[2]];
-      const dist = Math.hypot(d[0], d[1], d[2]);
-      if (dist < 0.01 || dist > TAP_RADIUS) continue;
-      const near = 1 - dist / TAP_RADIUS;
-      const v = this.getOrCreateBody(other).velocity;
-      v[0] += (d[0] / dist) * near * 2.2;
-      v[1] += near * 1.6;
-      v[2] += (d[2] / dist) * near * 2.2;
-    }
     return true;
   }
 

@@ -411,7 +411,7 @@ export class WebXRSessionManager {
       ) {
         const root = document.createElement('div');
         root.style.cssText =
-          'position:fixed;inset:0;pointer-events:none;background:transparent!important;z-index:2147483647;font-family:system-ui,sans-serif;user-select:none';
+          'position:fixed;inset:0;touch-action:none;background:transparent!important;z-index:2147483647;font-family:system-ui,sans-serif;user-select:none';
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.textContent = '✕ Exit AR';
@@ -512,6 +512,7 @@ export class WebXRSessionManager {
 
     let refSpace: any = null;
     let hitSource: any = null;
+    let touchHitSource: any = null;
     let reticle: any = null;
     let hitMat: Float32Array | null = null;
     let hitPos: [number, number, number] | null = null;
@@ -524,6 +525,9 @@ export class WebXRSessionManager {
     let userScale = 1;
     let yaw = 0;
     let dragging = false;
+    let touchStart: [number, number] | null = null;
+    /** The current touch dragged, pinched, or twisted the model, so it is not a tap. */
+    let gestured = false;
     let lastDist: number | null = null;
     let lastAng: number | null = null;
     let lastTime = 0;
@@ -537,6 +541,10 @@ export class WebXRSessionManager {
         hitSource?.cancel?.();
       } catch (_) {}
       hitSource = null;
+      try {
+        touchHitSource?.cancel?.();
+      } catch (_) {}
+      touchHitSource = null;
       if (reticle) {
         const meshes = (view as any)?.meshes;
         if (Array.isArray(meshes)) {
@@ -552,6 +560,7 @@ export class WebXRSessionManager {
         }
         reticle = null;
       }
+      if (view) (view as any).xrLayer = null;
       (view as any)?.setXRSessionActive?.(false);
       for (const plugin of registeredPlugins) {
         plugin.onXRSessionEnd?.(view);
@@ -560,14 +569,20 @@ export class WebXRSessionManager {
       this.s = null;
       this.placed = false;
       this.cleanFn = null;
+      el?._releaseXRViewer?.();
     };
     this.cleanFn = cleanup;
+    let ended = false;
 
     session.addEventListener('end', () => {
+      ended = true;
       cleanup();
       opts.onExit?.();
     });
-    session.addEventListener('select', () => {
+    session.addEventListener('select', (e?: Event) => {
+      // Keep the tap that places the model, and the end of a gesture, from selecting.
+      if (!this.placed || gestured) e?.stopImmediatePropagation?.();
+      gestured = false;
       if (!this.placed) {
         const a = hitPos || previewPos;
         placedPos = [a[0], a[1], a[2]];
@@ -586,6 +601,18 @@ export class WebXRSessionManager {
     });
 
     try {
+      if (typeof el?._acquireXRViewer === 'function') {
+        if (pill) pill.textContent = 'Loading…';
+        view = await el._acquireXRViewer().catch((e: unknown) => {
+          if (ended) return view;
+          throw e;
+        });
+        if (ended) {
+          el._releaseXRViewer?.();
+          return;
+        }
+        if (pill) pill.textContent = 'Move phone to detect a surface • Tap to place';
+      }
       const gl = view.getGLContext?.() || (view as any)?.gl;
       if (gl && typeof (gl as any).makeXRCompatible === 'function') {
         await (gl as any).makeXRCompatible();
@@ -620,6 +647,11 @@ export class WebXRSessionManager {
         hitSource = await session
           .requestHitTestSource({space: viewerSpace})
           .catch(() => null);
+        // Surface under the finger, so a drag moves the model to it.
+        touchHitSource =
+          (await session
+            .requestHitTestSourceForTransientInput?.({profile: 'generic-touchscreen'})
+            ?.catch(() => null)) ?? null;
       }
 
       if (
@@ -648,15 +680,32 @@ export class WebXRSessionManager {
           );
         const onStart = (e: TouchEvent) => {
           if (!this.s) return;
-          if (e.touches.length === 1 && this.placed) dragging = true;
-          else if (e.touches.length >= 2) {
+          if (e.touches.length === 1) {
+            touchStart = [e.touches[0].clientX, e.touches[0].clientY];
+            gestured = false;
+          } else if (e.touches.length >= 2) {
+            gestured = true;
+            touchStart = null;
             dragging = false;
             lastDist = tDist(e);
             lastAng = tAng(e);
           }
         };
         const onMove = (e: TouchEvent) => {
-          if (!this.s || e.touches.length < 2) return;
+          if (!this.s) return;
+          if (e.touches.length === 1) {
+            // A tap selects; only a real drag moves the placed model.
+            const t = e.touches[0];
+            if (
+              this.placed &&
+              touchStart &&
+              Math.hypot(t.clientX - touchStart[0], t.clientY - touchStart[1]) > 12
+            ) {
+              dragging = true;
+              gestured = true;
+            }
+            return;
+          }
           const d = tDist(e),
             a = tAng(e);
           if (lastDist && lastDist > 4 && opts.arScale !== 'fixed') {
@@ -672,7 +721,10 @@ export class WebXRSessionManager {
           lastAng = a;
         };
         const onEnd = (e: TouchEvent) => {
-          if (!e.touches || e.touches.length === 0) dragging = false;
+          if (!e.touches || e.touches.length === 0) {
+            dragging = false;
+            touchStart = null;
+          }
           if (!e.touches || e.touches.length < 2) {
             lastDist = null;
             lastAng = null;
@@ -737,7 +789,12 @@ export class WebXRSessionManager {
           typeof frame.getHitTestResults === 'function' &&
           (!this.placed || dragging)
         ) {
-          const results = frame.getHitTestResults(hitSource) || [];
+          const results =
+            (dragging &&
+              touchHitSource &&
+              frame.getHitTestResultsForTransientInput?.(touchHitSource)?.[0]?.results) ||
+            frame.getHitTestResults(hitSource) ||
+            [];
           let matched = false;
           for (const hit of results) {
             const hp = hit.getPose(refSpace);
@@ -790,6 +847,7 @@ export class WebXRSessionManager {
 
         const glRef = view.getGLContext?.() || (view as any)?.gl;
         const glLayer = session.renderState?.baseLayer;
+        (view as any).xrLayer = glLayer ?? null;
         if (glRef && glLayer && glLayer.framebuffer !== undefined) {
           glRef.bindFramebuffer(glRef.FRAMEBUFFER, glLayer.framebuffer);
         }

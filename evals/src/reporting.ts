@@ -284,7 +284,7 @@ export function formatMarkdownReport(summary: EvalSummary): string {
       `- **Scripts Needing Repair (Drops/Aliases, Inactive Sim, Visual Judge, or Compiler Warnings):** ${rc.repairedTotal}`,
       `- **Clean (0 Drops/Aliases) Before -> After Repair:** ${pct(rc.beforeCleanCount, summary.totalScripts)} -> **${pct(rc.afterCleanCount, summary.totalScripts)}**`,
       `- **Warning-Free Scripts (0 Error/Warning Diagnostics) Before -> After Repair:** ${pct(rc.beforeWarningFreeCount, summary.totalScripts)} -> **${pct(rc.afterWarningFreeCount, summary.totalScripts)}**`,
-      `- **Temporal & Interactive Sim Active Before -> After Repair:** ${pct(rc.beforeSimActiveCount, rc.simEvaluatedCount)} -> **${pct(rc.afterSimActiveCount, rc.simEvaluatedCount)}**`,
+      `- **Temporal & Interactive Sim Active Before -> After Repair:** ${pct(rc.beforeSimActiveCount, rc.simEvaluatedCount)} -> **${pct(rc.afterSimActiveCount, rc.afterSimEvaluatedCount ?? rc.simEvaluatedCount)}**`,
       ...(rc.visualEvaluatedCount > 0
         ? [
             `- **Visual Judge Pass Rate Before -> After Repair:** ${pct(rc.beforeVisualPassCount, rc.visualEvaluatedCount)} (${rc.beforeMeanVisualScore.toFixed(2)}/5) -> **${pct(rc.afterVisualPassCount, rc.visualEvaluatedCount)} (${rc.afterMeanVisualScore.toFixed(2)}/5)**`,

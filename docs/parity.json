@@ -6381,12 +6381,12 @@
         "ios": {
           "status": "supported",
           "test": "mobile/ios/Tests/ThreeLiveCompilerTests/NativeEventsTests.swift",
-          "notes": "XRLiveRuntimeSession.xrEnvironment toggles ARKit environment texturing / light estimation."
+          "notes": "XRLiveRuntimeSession.xrEnvironment stores the setting; it does not affect lighting yet."
         },
         "android": {
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/ThreeLiveRendererTest.kt",
-          "notes": "XRLiveRuntimeSession.xrEnvironment toggles ARCore Environmental HDR light estimation."
+          "notes": "XRLiveRuntimeSession.xrEnvironment stores the setting; it does not affect lighting yet."
         }
       }
     },

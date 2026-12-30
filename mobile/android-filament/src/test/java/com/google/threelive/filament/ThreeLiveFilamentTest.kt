@@ -54,6 +54,33 @@ class ThreeLiveFilamentTest {
   }
 
   @Test
+  fun cameraRayFollowsTheCameraPoseAndProjection() {
+    // Camera at (1, 2, 3) turned 90 degrees to look along -X; 90 degree vertical field of view on
+    // a portrait screen, with the lens center shifted as AR cameras do.
+    val world = floatArrayOf(0f, 0f, -1f, 0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 2f, 3f, 1f)
+    val projection = DoubleArray(16)
+    projection[0] = 2.0
+    projection[5] = 1.0
+    projection[8] = 0.1
+    projection[10] = -1.0
+    projection[11] = -1.0
+    val origin = DoubleArray(3)
+    val dir = DoubleArray(3)
+    // Project a known world point, then check the ray through that pixel reaches it.
+    val target = doubleArrayOf(-3.0, 2.5, 2.2)
+    val camX = -(target[2] - 3.0)
+    val camY = target[1] - 2.0
+    val camZ = target[0] - 1.0
+    val ndcX = (projection[0] * camX + projection[8] * camZ) / -camZ
+    val ndcY = (projection[5] * camY) / -camZ
+    ThreeLiveFilamentRenderer.cameraRay(ndcX, ndcY, world, projection, origin, dir)
+    assertArrayEquals(doubleArrayOf(1.0, 2.0, 3.0), origin, 1e-6)
+    val t = (target[0] - origin[0]) / dir[0]
+    assertTrue(t > 0)
+    for (k in 0 until 3) assertEquals(target[k], origin[k] + dir[k] * t, 1e-6)
+  }
+
+  @Test
   fun rayBoxEntryHitsMissesAndStartsInside() {
     val box = doubleArrayOf(-1.0, -1.0, -1.0, 1.0, 1.0, 1.0)
     val hit =
@@ -545,5 +572,86 @@ class ThreeLiveFilamentTest {
     assertEquals(30.0, orbit.fieldOfViewDeg, 1e-9)
     assertEquals(30.0, orbit.framedFieldOfViewDeg, 1e-9)
     assertFalse(orbit.hasCustomTarget)
+  }
+
+  @Test
+  fun resolveSceneRootMatrixUsesArPlacementWhenActiveAndPlaced() {
+    val arMatrix =
+      floatArrayOf(
+        0f, 0f, -2f, 0f,
+        0f, 2f, 0f, 0f,
+        2f, 0f, 0f, 0f,
+        1f, 0.25f, -3f, 1f,
+      )
+    val orbitMatrix =
+      floatArrayOf(
+        1f, 0f, 0f, 0f,
+        0f, 1f, 0f, 0f,
+        0f, 0f, 1f, 0f,
+        0f, 5f, 0f, 1f,
+      )
+    val out = FloatArray(16)
+
+    // No asset or undersized buffer returns false.
+    assertFalse(
+      ThreeLiveFilamentRenderer.resolveSceneRootMatrix(
+        hasAsset = false,
+        isArActive = true,
+        arPlaced = true,
+        arModelMatrix = arMatrix,
+        modelScale = 1f,
+        out = out,
+      ) { System.arraycopy(orbitMatrix, 0, it, 0, 16) }
+    )
+    assertFalse(
+      ThreeLiveFilamentRenderer.resolveSceneRootMatrix(
+        hasAsset = true,
+        isArActive = false,
+        arPlaced = false,
+        arModelMatrix = arMatrix,
+        modelScale = 1f,
+        out = FloatArray(8),
+      ) { System.arraycopy(orbitMatrix, 0, it, 0, 16) }
+    )
+
+    // Active AR before placement returns false instead of orbit or hidden (-1000y) matrix.
+    assertFalse(
+      ThreeLiveFilamentRenderer.resolveSceneRootMatrix(
+        hasAsset = true,
+        isArActive = true,
+        arPlaced = false,
+        arModelMatrix = arMatrix,
+        modelScale = 3f,
+        out = out,
+      ) { System.arraycopy(orbitMatrix, 0, it, 0, 16) }
+    )
+
+    // Active AR once placed returns arModelMatrix directly (ignoring orbit and modelScale).
+    assertTrue(
+      ThreeLiveFilamentRenderer.resolveSceneRootMatrix(
+        hasAsset = true,
+        isArActive = true,
+        arPlaced = true,
+        arModelMatrix = arMatrix,
+        modelScale = 3f,
+        out = out,
+      ) { System.arraycopy(orbitMatrix, 0, it, 0, 16) }
+    )
+    assertArrayEquals(arMatrix, out, 1e-6f)
+
+    // Exiting AR restores orbit root matrix scaled by modelScale.
+    assertTrue(
+      ThreeLiveFilamentRenderer.resolveSceneRootMatrix(
+        hasAsset = true,
+        isArActive = false,
+        arPlaced = false,
+        arModelMatrix = arMatrix,
+        modelScale = 3f,
+        out = out,
+      ) { System.arraycopy(orbitMatrix, 0, it, 0, 16) }
+    )
+    val expectedOrbit = orbitMatrix.copyOf()
+    for (i in intArrayOf(0, 1, 2, 4, 5, 6, 8, 9, 10)) expectedOrbit[i] *= 3f
+    assertArrayEquals(expectedOrbit, out, 1e-6f)
   }
 }

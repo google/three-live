@@ -243,6 +243,7 @@ export interface RepairComparison {
   beforeWarningFreeCount: number;
   afterWarningFreeCount: number;
   simEvaluatedCount: number;
+  afterSimEvaluatedCount: number;
   beforeSimActiveCount: number;
   afterSimActiveCount: number;
   visualEvaluatedCount: number;

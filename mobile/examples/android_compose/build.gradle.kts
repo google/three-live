@@ -46,8 +46,6 @@ android {
     targetCompatibility = JavaVersion.VERSION_17
   }
 
-  kotlinOptions { jvmTarget = "17" }
-
   buildFeatures { compose = true }
 
   composeOptions { kotlinCompilerExtensionVersion = "1.5.8" }
@@ -58,10 +56,17 @@ android {
   sourceSets["main"].assets.srcDir(file("../../../examples/scenes"))
 }
 
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+  compilerOptions {
+    jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+  }
+}
+
 dependencies {
   // Three-Live Mobile Compiler library + the optional Filament renderer module
   implementation(project(":mobile:android"))
   implementation(project(":mobile:android-filament"))
+  implementation(project(":mobile:android-arcore"))
 
   // AndroidX & Jetpack Compose
   implementation("androidx.core:core-ktx:1.12.0")

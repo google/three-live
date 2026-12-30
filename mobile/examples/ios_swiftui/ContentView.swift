@@ -260,7 +260,7 @@
         if !view.isFirstResponder { _ = view.becomeFirstResponder() }
         if ar?.handleTap() == true { return }
         orbit.touch(now: ProcessInfo.processInfo.systemUptime)
-        if let hit = view.hitTest(r.location(in: view), query: .nearest, mask: .all).first {
+        if let hit = session?.nearestPointerHit(at: r.location(in: view), in: view) {
           _ = session?.handleTap(on: hit.entity, hitPoint: hit.position)
           onTapNode?(hit.entity.name.isEmpty ? "mesh" : hit.entity.name)
         }
@@ -379,6 +379,10 @@
     func updateUIView(_ view: ARView, context: Context) {
       let c = context.coordinator
       c.session = runtimeSession
+      // Lets a tap that just misses a small object still count, and drives head-facing content.
+      runtimeSession?.headPoseProvider = { [weak view] in
+        view.map { XRPose(matrix: $0.cameraTransform.matrix) }
+      }
       c.onTapNode = onTapNode
       guard let entity else { c.pivot.children.removeAll(); return }
       guard c.pivot.children.first !== entity else { return }

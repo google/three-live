@@ -16,9 +16,13 @@
 
 package com.google.threelive.example
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -63,9 +67,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.google.threelive.ThreeCompiler
+import com.google.threelive.ThreeLiveAr
 import com.google.threelive.ThreeLiveCameraOptions
 import com.google.threelive.ThreeLiveCapabilities
 import com.google.threelive.ThreeLiveRuntimeBinding
+import com.google.threelive.arcore.ThreeLiveArSession
 import com.google.threelive.filament.ThreeLiveFilamentRenderer
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -79,6 +85,7 @@ import kotlinx.coroutines.withContext
  */
 class MainActivity : ComponentActivity() {
   private var filamentRenderer: ThreeLiveFilamentRenderer? = null
+  internal var arSession: ThreeLiveArSession? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -86,21 +93,36 @@ class MainActivity : ComponentActivity() {
     setContent {
       MaterialTheme(colorScheme = darkColorScheme()) {
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-          QuickstartScreen(onInitRenderer = { filamentRenderer = it })
+          QuickstartScreen(activity = this, onInitRenderer = { filamentRenderer = it })
         }
       }
     }
   }
 
+  override fun onResume() {
+    super.onResume()
+    arSession?.resume()
+  }
+
+  override fun onPause() {
+    arSession?.pause()
+    super.onPause()
+  }
+
   override fun onDestroy() {
     super.onDestroy()
+    arSession?.stop()
+    arSession = null
     filamentRenderer?.dispose()
   }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun QuickstartScreen(onInitRenderer: (ThreeLiveFilamentRenderer) -> Unit) {
+private fun QuickstartScreen(
+  activity: MainActivity,
+  onInitRenderer: (ThreeLiveFilamentRenderer) -> Unit,
+) {
   val context = LocalContext.current
   val presets = remember { SampleScenes.load(context) }
   var selectedIndex by remember { mutableIntStateOf(0) }
@@ -120,12 +142,61 @@ private fun QuickstartScreen(onInitRenderer: (ThreeLiveFilamentRenderer) -> Unit
   var binding by remember { mutableStateOf<ThreeLiveRuntimeBinding?>(null) }
   DisposableEffect(Unit) { onDispose { binding?.dispose() } }
 
+  var arStatus by remember { mutableStateOf<ThreeLiveAr.Status?>(null) }
+  fun stopAr() {
+    activity.arSession?.stop()
+    activity.arSession = null
+    arStatus = null
+  }
+  // Phones without ARCore tracking support can still try Scene Viewer.
+  fun openSceneViewer() {
+    val bytes = lastGlbBytes ?: return
+    val title = presets.getOrNull(selectedIndex)?.name ?: "Three-Live Scene"
+    val launched = runCatching { SceneViewerHelper.presentAR(context, bytes, title) }
+    if (launched.getOrDefault(false) != true) errorText = "AR is not available on this phone."
+  }
+  LaunchedEffect(Unit) { ThreeLiveArSession.checkSupport(context) }
+  fun startAr() {
+    errorText = null
+    try {
+      activity.arSession =
+        ThreeLiveArSession.start(
+          activity,
+          renderer,
+          object : ThreeLiveAr.Listener {
+            override fun onStatus(status: ThreeLiveAr.Status) {
+              arStatus = status
+            }
+
+            override fun onError(message: String) {
+              stopAr()
+              errorText = message
+            }
+          },
+        )
+      if (activity.arSession == null) {
+        errorText = "Once Google Play Services for AR is installed, tap View in AR again."
+      } else if (arStatus == null) {
+        arStatus = ThreeLiveAr.Status.SEARCHING
+      }
+    } catch (e: UnsupportedOperationException) {
+      openSceneViewer()
+    } catch (e: Exception) {
+      errorText = "AR could not start: ${e.localizedMessage ?: e.javaClass.simpleName}"
+    }
+  }
+  val cameraPermission =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      if (granted) startAr() else errorText = "AR needs the camera."
+    }
+
   LaunchedEffect(selectedIndex) {
     val preset = presets.getOrNull(selectedIndex) ?: return@LaunchedEffect
     isCompiling = true
     errorText = null
     eventText = null
     lastGlbBytes = null
+    stopAr()
     binding?.dispose()
     binding = null
     renderer.clear()
@@ -186,6 +257,16 @@ private fun QuickstartScreen(onInitRenderer: (ThreeLiveFilamentRenderer) -> Unit
           CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
         }
         statusText?.let { HudPill(it, Modifier.align(Alignment.TopStart).padding(12.dp)) }
+        arStatus?.let {
+          HudPill(
+            when (it) {
+              ThreeLiveAr.Status.SEARCHING -> "Move your phone slowly over the floor or a table"
+              ThreeLiveAr.Status.READY_TO_PLACE -> "Tap to place"
+              ThreeLiveAr.Status.PLACED -> "Drag to move • Pinch to scale • Twist to turn"
+            },
+            Modifier.align(Alignment.TopCenter).padding(top = 48.dp),
+          )
+        }
         eventText?.let { HudPill(it, Modifier.align(Alignment.BottomStart).padding(12.dp)) }
       }
 
@@ -218,22 +299,20 @@ private fun QuickstartScreen(onInitRenderer: (ThreeLiveFilamentRenderer) -> Unit
 
         Button(
           onClick = {
-            val bytes = lastGlbBytes ?: return@Button
-            val title = presets.getOrNull(selectedIndex)?.name ?: "Three-Live Scene"
-            runCatching { SceneViewerHelper.presentAR(context, bytes, title) }
-              .onSuccess { launched ->
-                if (!launched) {
-                  errorText = "Google Play Services for AR is not available on this device."
-                }
-              }
-              .onFailure { errorText = it.localizedMessage ?: "Failed to launch AR Scene Viewer." }
+            when {
+              arStatus != null -> stopAr()
+              !ThreeLiveArSession.isSupported(context) -> openSceneViewer()
+              context.checkSelfPermission(Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED -> startAr()
+              else -> cameraPermission.launch(Manifest.permission.CAMERA)
+            }
           },
           enabled = !isCompiling && lastGlbBytes != null,
           modifier = Modifier.fillMaxWidth(),
         ) {
           Icon(Icons.Default.ViewInAr, contentDescription = null, modifier = Modifier.size(18.dp))
           Spacer(modifier = Modifier.width(6.dp))
-          Text("View in AR")
+          Text(if (arStatus != null) "Exit AR" else "View in AR")
         }
       }
     }

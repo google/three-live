@@ -40,6 +40,13 @@ export interface XRInputHit {
   uv: [number, number];
 }
 
+export type XRSelectEndReason =
+  | 'release'
+  | 'input-lost'
+  | 'tracking-lost'
+  | 'session-hidden'
+  | 'session-end';
+
 export interface XRSelectEventDetail {
   hand: 'left' | 'right' | 'screen';
   pivotPosition: [number, number, number];
@@ -47,6 +54,8 @@ export interface XRSelectEventDetail {
   rayOrigin: [number, number, number];
   rayDirection: [number, number, number];
   hit: XRInputHit | null;
+  reason?: XRSelectEndReason;
+  canceled?: boolean;
 }
 
 /**
@@ -359,6 +368,76 @@ export class XRInputManager {
     return this.handPoses;
   }
 
+  public cancelHandSelect(
+    viewer: any,
+    handedness: 'left' | 'right' | 'screen',
+    reason: Exclude<XRSelectEndReason, 'release'> = 'input-lost',
+  ): boolean {
+    if (!this.isPinching[handedness]) return false;
+    this.isPinching[handedness] = false;
+    const lastPose = this.handPoses[handedness];
+    delete this.handPoses[handedness];
+    this.traitSystem.endGrab(handedness, this.handPoses);
+    const position: [number, number, number] = lastPose?.position ?? [0, 0, 0];
+    const quaternion: [number, number, number, number] =
+      lastPose?.quaternion ?? [0, 0, 0, 1];
+    const m = lastPose?.matrix;
+    let rayDirection: [number, number, number] = [0, 0, -1];
+    if (m) {
+      const len = Math.hypot(m[8], m[9], m[10]) || 1;
+      rayDirection = [-m[8] / len, -m[9] / len, -m[10] / len];
+    }
+    this.dispatchXREvent('xr-select-cancel', {
+      hand: handedness,
+      pivotPosition: position,
+      quaternion,
+      rayOrigin: position,
+      rayDirection,
+      hit: null,
+      reason,
+      canceled: true,
+    });
+    return true;
+  }
+
+  public cancelActiveSelects(
+    viewer: any,
+    reason: Exclude<XRSelectEndReason, 'release'>,
+  ): void {
+    for (const hand of ['left', 'right', 'screen'] as const) {
+      this.cancelHandSelect(viewer, hand, reason);
+    }
+  }
+
+  public handleInputSourcesChange(viewer: any, event: any): void {
+    const removed = event?.removed;
+    if (!removed) return;
+    const remainingHands = new Set<'left' | 'right' | 'screen'>();
+    const currentSources = event?.target?.inputSources;
+    if (currentSources) {
+      for (const src of currentSources) {
+        remainingHands.add(
+          src?.handedness === 'left'
+            ? 'left'
+            : src?.handedness === 'right'
+              ? 'right'
+              : 'screen',
+        );
+      }
+    }
+    for (const source of removed) {
+      const hand: 'left' | 'right' | 'screen' =
+        source?.handedness === 'left'
+          ? 'left'
+          : source?.handedness === 'right'
+            ? 'right'
+            : 'screen';
+      if (!remainingHands.has(hand)) {
+        this.cancelHandSelect(viewer, hand, 'input-lost');
+      }
+    }
+  }
+
   /**
    * Processes a single WebXR frame's input sources (6DoF controllers, 25-joint hands, and mobile screen rays).
    */
@@ -370,7 +449,12 @@ export class XRInputManager {
     allowHands = true,
   ): void {
     if (!viewer || !session || !frame || !refSpace) return;
+    if (session.visibilityState === 'hidden') {
+      this.cancelActiveSelects(viewer, 'session-hidden');
+      return;
+    }
     const sources = session.inputSources || [];
+    const presentHands = new Set<'left' | 'right' | 'screen'>();
 
     for (const source of sources) {
       const handedness: 'left' | 'right' | 'screen' =
@@ -379,6 +463,7 @@ export class XRInputManager {
           : source.handedness === 'right'
             ? 'right'
             : 'screen';
+      presentHands.add(handedness);
 
       let poseMat: Float32Array | null = null;
       if (source.targetRaySpace && typeof frame.getPose === 'function') {
@@ -426,7 +511,18 @@ export class XRInputManager {
         }
       }
 
-      if (!poseMat) continue;
+      if (!poseMat) {
+        // The source is still present but untracked (e.g. the hand left the
+        // camera frustum): `getPose()` returns null and the select state is
+        // unknowable, so cancel any held select instead of leaving the grab
+        // stuck until tracking returns.
+        if (this.isPinching[handedness]) {
+          this.cancelHandSelect(viewer, handedness, 'tracking-lost');
+        } else {
+          delete this.handPoses[handedness];
+        }
+        continue;
+      }
 
       const position = extractPosition(poseMat);
       const quaternion = extractQuaternion(poseMat);
@@ -475,7 +571,7 @@ export class XRInputManager {
         this.isPinching[handedness] = true;
         if (hit) {
           this.notifyMeshSelectPlugins(viewer, hit);
-          this.traitSystem.startGrab(hit.mesh, handedness, currentPose);
+          this.traitSystem.startGrab(hit.mesh, handedness, currentPose, viewer);
           if (hit.mesh.isSpatialSlot && this.onSpatialSlotHit) {
             this.onSpatialSlotHit(hit, 'click');
           }
@@ -486,13 +582,44 @@ export class XRInputManager {
       } else if (!isNowSelecting && wasSelecting) {
         this.isPinching[handedness] = false;
         this.traitSystem.endGrab(handedness, this.handPoses);
-        this.dispatchXREvent('xr-select-end', eventDetail);
+        this.dispatchXREvent('xr-select-end', {
+          ...eventDetail,
+          reason: 'release',
+          canceled: false,
+        });
       }
 
       if (squeezePressed) {
         this.dispatchXREvent('xr-squeeze', eventDetail);
       }
     }
+
+    for (const hand of ['left', 'right', 'screen'] as const) {
+      if (this.isPinching[hand] && !presentHands.has(hand)) {
+        this.cancelHandSelect(viewer, hand, 'input-lost');
+      }
+    }
+  }
+
+  /**
+   * Handles a tap on a phone screen in AR. Chrome on Android gives touches a
+   * gamepad whose button 0 is an unused placeholder, so `processXRFrame` never
+   * sees them as pressed.
+   */
+  public handleScreenSelect(viewer: any, event: any, refSpace: any): void {
+    const src = event?.inputSource;
+    // `isPinching.screen`: `processXRFrame` already handled this press.
+    if (src?.targetRayMode !== 'screen' || this.isPinching.screen) return;
+    const m = event.frame?.getPose?.(src.targetRaySpace, refSpace)?.transform?.matrix;
+    if (!m) return;
+    const len = Math.hypot(m[8], m[9], m[10]) || 1;
+    const hit = raycastGpuMeshes(
+      viewer?.meshes || [],
+      viewer?.modelRootMatrix || null,
+      [m[12], m[13], m[14]],
+      [-m[8] / len, -m[9] / len, -m[10] / len],
+    );
+    if (hit) this.notifyMeshSelectPlugins(viewer, hit, [m[12], m[13], m[14]]);
   }
 
   /**
@@ -531,7 +658,7 @@ export class XRInputManager {
       this.isPinching[hand] = true;
       if (hit) {
         this.notifyMeshSelectPlugins(viewer, hit);
-        this.traitSystem.startGrab(hit.mesh, hand, pose);
+        this.traitSystem.startGrab(hit.mesh, hand, pose, viewer);
         if (hit.mesh.isSpatialSlot && this.onSpatialSlotHit) {
           this.onSpatialSlotHit(hit, 'click');
         }
@@ -542,13 +669,21 @@ export class XRInputManager {
     } else {
       this.isPinching[hand] = false;
       this.traitSystem.endGrab(hand, this.handPoses);
-      this.dispatchXREvent('xr-select-end', detail);
+      this.dispatchXREvent('xr-select-end', {
+        ...detail,
+        reason: 'release',
+        canceled: false,
+      });
     }
 
     return hit;
   }
 
-  private notifyMeshSelectPlugins(viewer: any, hit: XRInputHit): void {
+  private notifyMeshSelectPlugins(
+    viewer: any,
+    hit: XRInputHit,
+    touchEye?: [number, number, number],
+  ): void {
     const meshes = viewer?.meshes || [];
     const meshIndex = meshes.indexOf(hit.mesh);
     const detail = {
@@ -560,6 +695,7 @@ export class XRInputManager {
       normal: [0, 1, 0] as [number, number, number],
       screenX: 0,
       screenY: 0,
+      ...(touchEye ? {touchEye} : {}),
     };
     for (const plugin of registeredPlugins) {
       plugin.onMeshSelect?.(viewer, detail);

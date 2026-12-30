@@ -782,6 +782,8 @@ class XRLiveRuntimeSession(gltfJson: String) {
   private val staticColliders: Array<DoubleArray>
   private val physicsFloorY: Double
   private var physicsSettledTime = 0.0
+  private val touchFrames = ArrayDeque<TouchTargets.Frame>()
+  private var touchClock = 0.0
   private var physicsFountainTimer = 0.0
   private var physicsFountainIndex = 0
   private val followStates: Array<FollowState?>
@@ -1519,7 +1521,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
     ensureStarted()
     guard {
       dispatchPointer(SELECT_OPS, nodeIndex, hitPoint)
-      impulsePhysicsOnSelect(nodeIndex)
+      impulsePhysicsOnSelect(nodeIndex, hitPoint)
       flush()
     }
   }
@@ -1696,6 +1698,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
       }
       if (dynamicBodies.isNotEmpty()) {
         stepPhysics(dt)
+        recordTouchFrame(headPose, dt)
       }
       if (hasAnimatedTsl && dt > 0.0) {
         tslElapsedSec =
@@ -4874,38 +4877,77 @@ class XRLiveRuntimeSession(gltfJson: String) {
     }
   }
 
-  private fun impulsePhysicsOnSelect(nodeIndex: Int) {
+  /**
+   * Tapping a dynamic body (or a part inside it) tosses only that body; others move only if it hits
+   * them. A tap that just misses a body still counts as touching it. Tapping anything else tosses
+   * every body.
+   */
+  private fun impulsePhysicsOnSelect(nodeIndex: Int, hitPoint: FloatArray?) {
     if (dynamicBodies.isEmpty()) return
-    val hitBody = dynamicBodies.firstOrNull { it.nodeIndex == nodeIndex }
-    if (hitBody != null) {
-      val i = hitBody.nodeIndex
-      val hx = translation[i * 3]
-      val hy = translation[i * 3 + 1]
-      val hz = translation[i * 3 + 2]
-      val angle = i * 2.39996 + elapsed
-      hitBody.velocity[0] = -hx * 0.9 + Math.cos(angle) * 0.65
-      hitBody.velocity[1] = Math.max(hitBody.velocity[1] + 3.8, 3.8)
-      hitBody.velocity[2] = -hz * 0.9 + Math.sin(angle) * 0.65
-      // Radial shockwave to nearby dynamic spheres (matching web Ballpit Lab)
-      for (other in dynamicBodies) {
-        val oi = other.nodeIndex
-        if (oi == i || grabbed[oi]) continue
-        val dx = translation[oi * 3] - hx
-        val dy = translation[oi * 3 + 1] - hy
-        val dz = translation[oi * 3 + 2] - hz
-        val dist = Math.sqrt(dx * dx + dy * dy + dz * dz)
-        if (dist in 0.01..0.85) {
-          val falloff = (1.0 - dist / 0.85) * 2.2
-          other.velocity[0] += (dx / dist) * falloff
-          other.velocity[1] += 1.6 * (1.0 - dist / 0.85)
-          other.velocity[2] += (dz / dist) * falloff
-        }
-      }
-      physicsSettledTime = 0.0
-    } else {
-      fountainLaunchDynamicBodies()
-      physicsSettledTime = 0.0
+    physicsSettledTime = 0.0
+    var hitBody: PhysicsBody? = null
+    var cur = nodeIndex
+    var depth = 0
+    while (hitBody == null && cur in parent.indices && depth < 128) {
+      hitBody = dynamicBodies.firstOrNull { it.nodeIndex == cur }
+      cur = parent[cur]
+      depth++
     }
+    if (hitBody == null) hitBody = bodyNearTouch(hitPoint)
+    if (hitBody == null) {
+      fountainLaunchDynamicBodies()
+      return
+    }
+    val i = hitBody.nodeIndex
+    val angle = i * 2.39996 + elapsed
+    hitBody.velocity[0] = -translation[i * 3] * 0.9 + Math.cos(angle) * 0.65
+    hitBody.velocity[1] = Math.max(hitBody.velocity[1] + 3.8, 3.8)
+    hitBody.velocity[2] = -translation[i * 3 + 2] * 0.9 + Math.sin(angle) * 0.65
+  }
+
+  /** Remembers where the eye and the bodies are now, for [bodyNearTouch]. */
+  private fun recordTouchFrame(headPose: XRPose, dt: Double) {
+    touchClock += dt
+    while (touchFrames.isNotEmpty() &&
+      touchClock - touchFrames.first().timeSec > TouchTargets.LOOK_BACK_SEC
+    ) {
+      touchFrames.removeFirst()
+    }
+    if (headPose.position.size < 3) return
+    val eye = worldToScene(headPose.position) ?: return
+    val centers =
+      DoubleArray(dynamicBodies.size * 3) { translation[dynamicBodies[it / 3].nodeIndex * 3 + it % 3] }
+    touchFrames.addLast(TouchTargets.Frame(touchClock, eye, centers))
+  }
+
+  /** Physics runs in scene space, before the root transform. */
+  private fun worldToScene(p: FloatArray): DoubleArray? {
+    val inv = DoubleArray(16)
+    if (!XRSpatialMath.mat4Invert(root, inv)) return null
+    return XRSpatialMath.transformPoint(
+      inv,
+      p[0].toDouble(),
+      p[1].toDouble(),
+      p[2].toDouble(),
+      DoubleArray(3),
+    )
+  }
+
+  /** The body a tap at world point [hitPoint] was probably aimed at, or `null`. */
+  private fun bodyNearTouch(hitPoint: FloatArray?): PhysicsBody? {
+    if (hitPoint == null || hitPoint.size < 3) return null
+    val point = worldToScene(hitPoint) ?: return null
+    val i =
+      TouchTargets.bodyNear(
+        touchFrames,
+        point,
+        DoubleArray(dynamicBodies.size) { dynamicBodies[it].radius },
+        staticColliders,
+      ) {
+        val node = dynamicBodies[it].nodeIndex
+        !grabbed[node] && isEffectivelyVisible(node)
+      }
+    return dynamicBodies.getOrNull(i)
   }
 
   /** Composes the local+ancestor matrix of node [i] without [rootTransform] into [out]. */

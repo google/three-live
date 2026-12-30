@@ -33,6 +33,7 @@ import {
   isInStep,
   resolveOrbitControlsForScene,
   type SceneCameraOptionsExtra,
+  type SceneThreeLiveExtra,
   setInStep,
   setProbedAtZero,
   setSimTimeMs,
@@ -52,6 +53,10 @@ import {
   mat4Multiply,
   resolveNodeWorldMatrices,
 } from './math';
+import {
+  sanitizeSceneCameraOptions,
+  sanitizeSceneThreeLiveExtra,
+} from './scene-three-live';
 import {getSharedRegistry} from './plugin';
 import {embedGltfDataUriImages} from './glb-image-embed';
 import {encodeRgbaToPngDataUri} from './png-encode';
@@ -9078,44 +9083,24 @@ function serializeScene(
   if (Array.isArray(rawBms)) {
     sceneExtras.bookmarks = rawBms.map((b) => normalizeBookmarkForExport(b));
   }
-  const explicitCamOpts = (
-    scene as {userData?: {threeLive?: {cameraOptions?: Record<string, unknown>}}}
-  ).userData?.threeLive?.cameraOptions;
+  const rawThreeLive = (scene as {userData?: {threeLive?: unknown}}).userData?.threeLive;
+  const sanitizedThreeLive = sanitizeSceneThreeLiveExtra(rawThreeLive);
   const harvestedCamOpts = activeOrbitControls
-    ? activeOrbitControls.toCameraOptionsExtra()
+    ? sanitizeSceneCameraOptions(activeOrbitControls.toCameraOptionsExtra())
     : undefined;
-  const mergedCamOpts: SceneCameraOptionsExtra = {};
-  const applyCamOptObj = (src: Record<string, unknown> | undefined) => {
-    if (!src || typeof src !== 'object' || Array.isArray(src)) return;
-    if (typeof src.cameraTarget === 'string' && src.cameraTarget.trim()) {
-      mergedCamOpts.cameraTarget = src.cameraTarget.trim();
-    }
-    if (typeof src.minCameraOrbit === 'string' && src.minCameraOrbit.trim()) {
-      mergedCamOpts.minCameraOrbit = src.minCameraOrbit.trim();
-    }
-    if (typeof src.maxCameraOrbit === 'string' && src.maxCameraOrbit.trim()) {
-      mergedCamOpts.maxCameraOrbit = src.maxCameraOrbit.trim();
-    }
-    if (typeof src.autoRotate === 'boolean') {
-      mergedCamOpts.autoRotate = src.autoRotate;
-    }
-    if (typeof src.rotationPerSecond === 'string' && src.rotationPerSecond.trim()) {
-      mergedCamOpts.rotationPerSecond = src.rotationPerSecond.trim();
-    }
-    if (typeof src.cameraControls === 'boolean') {
-      mergedCamOpts.cameraControls = src.cameraControls;
-    }
-    if (typeof src.disablePan === 'boolean') {
-      mergedCamOpts.disablePan = src.disablePan;
-    }
-    if (typeof src.disableZoom === 'boolean') {
-      mergedCamOpts.disableZoom = src.disableZoom;
-    }
+  const mergedCamOpts: SceneCameraOptionsExtra = {
+    ...(harvestedCamOpts || {}),
+    ...(sanitizedThreeLive?.cameraOptions || {}),
   };
-  applyCamOptObj(harvestedCamOpts as Record<string, unknown> | undefined);
-  applyCamOptObj(explicitCamOpts);
+  const outThreeLive: SceneThreeLiveExtra = {};
+  if (sanitizedThreeLive?.title) outThreeLive.title = sanitizedThreeLive.title;
+  if (sanitizedThreeLive?.subtitle) outThreeLive.subtitle = sanitizedThreeLive.subtitle;
   if (Object.keys(mergedCamOpts).length > 0) {
-    sceneExtras.threeLive = {cameraOptions: mergedCamOpts};
+    outThreeLive.cameraOptions = mergedCamOpts;
+  }
+  if (sanitizedThreeLive?.viewer) outThreeLive.viewer = sanitizedThreeLive.viewer;
+  if (Object.keys(outThreeLive).length > 0) {
+    sceneExtras.threeLive = outThreeLive;
   }
 
   const rawSceneBloom = (
@@ -10437,10 +10422,13 @@ export function extractMeshesFromGLB(
   const activeSceneExtras = gltf?.scenes?.[activeSceneIdx]?.extras;
   const isXrObj = (v: unknown): v is Record<string, unknown> =>
     Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-  const rawUsdCamOpts = activeSceneExtras?.threeLive?.cameraOptions;
-  if (isXrObj(rawUsdCamOpts) && Object.keys(rawUsdCamOpts).length > 0) {
-    (result as {__usdaCameraOptions?: SceneCameraOptionsExtra}).__usdaCameraOptions =
-      rawUsdCamOpts as SceneCameraOptionsExtra;
+  const usdThreeLive = sanitizeSceneThreeLiveExtra(activeSceneExtras?.threeLive);
+  if (usdThreeLive) {
+    (result as {__usdaThreeLive?: SceneThreeLiveExtra}).__usdaThreeLive = usdThreeLive;
+    if (usdThreeLive.cameraOptions) {
+      (result as {__usdaCameraOptions?: SceneCameraOptionsExtra}).__usdaCameraOptions =
+        usdThreeLive.cameraOptions;
+    }
   }
   const rawUsdBloom = activeSceneExtras?.xr?.bloom;
   if (
@@ -10951,11 +10939,20 @@ function generateUSDAChunksFromMeshes(
   const rootPrimType = skeletonDefs ? 'SkelRoot' : 'Xform';
 
   const rootCustomDataBlocks: string[] = [];
-  const usdCamOpts = (meshes as {__usdaCameraOptions?: SceneCameraOptionsExtra})
-    .__usdaCameraOptions;
+  const usdThreeLive = (meshes as {__usdaThreeLive?: SceneThreeLiveExtra}).__usdaThreeLive;
+  const usdCamOpts =
+    usdThreeLive?.cameraOptions ??
+    (meshes as {__usdaCameraOptions?: SceneCameraOptionsExtra}).__usdaCameraOptions;
+  const tlLines: string[] = [];
+  if (usdThreeLive?.title) {
+    tlLines.push(`    string title = "${sanitizeUsdStringLiteral(usdThreeLive.title)}"`);
+  }
+  if (usdThreeLive?.subtitle) {
+    tlLines.push(`    string subtitle = "${sanitizeUsdStringLiteral(usdThreeLive.subtitle)}"`);
+  }
   if (usdCamOpts && typeof usdCamOpts === 'object') {
     const camLines: string[] = [];
-    for (const raw of 'cameraTarget minCameraOrbit maxCameraOrbit !autoRotate rotationPerSecond !cameraControls !disablePan !disableZoom'.split(' ')) {
+    for (const raw of 'cameraOrbit cameraTarget fieldOfView minFieldOfView maxFieldOfView minCameraOrbit maxCameraOrbit !autoRotate rotationPerSecond !cameraControls !disablePan !disableZoom'.split(' ')) {
       const isBool = raw[0] === '!';
       const k = isBool ? raw.slice(1) : raw;
       const v = (usdCamOpts as Record<string, unknown>)[k];
@@ -10968,10 +10965,40 @@ function generateUSDAChunksFromMeshes(
       }
     }
     if (camLines.length > 0) {
-      rootCustomDataBlocks.push(
-        `  dictionary threeLive = {\n    dictionary cameraOptions = {\n      ${camLines.join('\n      ')}\n    }\n  }`,
+      tlLines.push(
+        `    dictionary cameraOptions = {\n      ${camLines.join('\n      ')}\n    }`,
       );
     }
+  }
+  if (usdThreeLive?.viewer) {
+    const viewerLines: string[] = [];
+    for (const [k, v] of Object.entries(usdThreeLive.viewer)) {
+      if (k === 'solar' && v && typeof v === 'object') {
+        const sLines: string[] = [];
+        for (const [sk, sv] of Object.entries(v)) {
+          if (typeof sv === 'number' && Number.isFinite(sv)) {
+            sLines.push(`double ${sk} = ${formatNum(sv)}`);
+          }
+        }
+        if (sLines.length > 0) {
+          viewerLines.push(`dictionary solar = {\n        ${sLines.join('\n        ')}\n      }`);
+        }
+      } else if (typeof v === 'boolean') {
+        viewerLines.push(`bool ${k} = ${v ? 1 : 0}`);
+      } else if (typeof v === 'number' && Number.isFinite(v)) {
+        viewerLines.push(`double ${k} = ${formatNum(v)}`);
+      } else if (typeof v === 'string') {
+        viewerLines.push(`string ${k} = "${sanitizeUsdStringLiteral(v)}"`);
+      }
+    }
+    if (viewerLines.length > 0) {
+      tlLines.push(
+        `    dictionary viewer = {\n      ${viewerLines.join('\n      ')}\n    }`,
+      );
+    }
+  }
+  if (tlLines.length > 0) {
+    rootCustomDataBlocks.push(`  dictionary threeLive = {\n${tlLines.join('\n')}\n  }`);
   }
   const usdSceneBloom = (
     meshes as {

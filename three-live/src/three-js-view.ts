@@ -1312,6 +1312,12 @@ export class ThreeJsView implements WebSceneRenderer {
   public environmentTexture: THREE.Texture | null = null;
   public skyboxTexture: THREE.Texture | null = null;
   public xrSessionActive = false;
+  /** Active `XRWebGLLayer`, which `renderXRView` draws into. */
+  public xrLayer: {
+    framebuffer: WebGLFramebuffer | null;
+    framebufferWidth: number;
+    framebufferHeight: number;
+  } | null = null;
   public followTarget: [number, number, number] | null = null;
   private followActive = false;
   private distanceMode: 'auto' | 'relative' | 'absolute' = 'auto';
@@ -4251,7 +4257,7 @@ export class ThreeJsView implements WebSceneRenderer {
           pr5.ec!.beforeRender?.(now, deltaMs);
           pr5.ec!.render(deltaMs);
         } else {
-          this.renderer.setRenderTarget?.(null);
+          this.renderer.setRenderTarget?.(xrState?.renderTarget ?? null);
           if (!xrOverride) this.renderer.autoClear = true;
           this.renderer.toneMapping = mapToneMappingToThree(this.toneMappingMode);
           this.renderer.render(this.scene, renderCam);
@@ -5997,6 +6003,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.customTarget = this.initialCustomTarget
       ? [...this.initialCustomTarget]
       : null;
+    this.setFramedFieldOfView(this.framedFovDeg);
     this.requestRender();
   }
 
@@ -6330,7 +6337,11 @@ export class ThreeJsView implements WebSceneRenderer {
         : this.camera;
     this.raycaster.setFromCamera(_pickUv.set(ndcX, ndcY), pickCam);
     const visibleMeshes = this.meshObjects.filter(
-      (m) => isEffectivelyVisible(m) && !m.userData?.noHit && (ensureInstancedBounds(m), true),
+      (m) =>
+        isEffectivelyVisible(m) &&
+        !m.userData?.noHit &&
+        m.userData?.xr?.pointerEvents !== 'none' &&
+        (ensureInstancedBounds(m), true),
     );
     const rawHits = this.raycaster.intersectObjects(visibleMeshes, false);
     const hits = clipActive
@@ -10216,8 +10227,13 @@ export class ThreeJsView implements WebSceneRenderer {
             // and dispatches `onMeshSelect` itself, so this never double-fires.
             this.hydrateLateInteractivity?.();
             if (this.destroyed) return;
+            const eye = this.camera?.position;
+            const select =
+              e.pointerType === 'touch' && eye
+                ? {...hit, touchEye: [eye.x, eye.y, eye.z]}
+                : hit;
             for (const plugin of getRegisteredPlugins()) {
-              plugin.onMeshSelect?.(this, hit);
+              plugin.onMeshSelect?.(this, select);
             }
             this.opts.onMeshClick?.(hit);
           }

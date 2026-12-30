@@ -837,7 +837,7 @@
       @discardableResult
       public func handleTapeTap(at point: CGPoint, in arView: ARView) -> Bool {
         guard !disposed, tapeMeasureEnabled, paintColor == nil else { return false }
-        let rkHit = arView.hitTest(point, query: .nearest, mask: .all).first?.position
+        let rkHit = live.nearestPointerHit(at: point, in: arView)?.position
         if let ray = arView.ray(through: point) {
           return handleTapeTap(origin: ray.origin, direction: ray.direction, hitPoint: rkHit)
         }
@@ -856,7 +856,8 @@
       public func pointerDown(at point: CGPoint, in arView: ARView) -> Bool {
         guard let ray = arView.ray(through: point) else { return false }
         return pointerDown(
-          origin: ray.origin, direction: ray.direction, hitEntity: arView.entity(at: point))
+          origin: ray.origin, direction: ray.direction,
+          hitEntity: live.nearestPointerHit(at: point, in: arView)?.entity)
       }
 
       public func pointerMove(at point: CGPoint, in arView: ARView) {

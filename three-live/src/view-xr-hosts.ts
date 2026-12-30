@@ -378,14 +378,45 @@ interface XRViewerState {
   xrEstimateDirLight: any | null;
   // tslint:disable-next-line:no-any
   xrLightProbe: any | null;
+  // tslint:disable-next-line:no-any
+  target: any | null;
 }
 
 const xrViewerStates = /*#__PURE__*/ new WeakMap<object, XRViewerState>();
 
+/**
+ * Render target wrapping the WebXR layer's framebuffer (`viewer.xrLayer`).
+ * Binding that framebuffer by hand is not enough: Three.js rebinds the canvas
+ * whenever it resets state, bakes shadows, or tone maps.
+ */
+// tslint:disable-next-line:no-any
+function acquireXRTarget(viewer: any, T: any): any {
+  const layer = viewer.xrLayer;
+  const r = viewer.renderer;
+  const RT = T.WebGLRenderTarget;
+  if (!layer?.framebuffer || !RT || !r) return null;
+  const w = layer.framebufferWidth;
+  const h = layer.framebufferHeight;
+  if (!(w > 0 && h > 0)) return null;
+  const st = getXRState(viewer);
+  if (st.target && (st.target.width !== w || st.target.height !== h)) {
+    st.target.dispose?.();
+    st.target = null;
+  }
+  if (!st.target) {
+    st.target = new RT(w, h, {colorSpace: r.outputColorSpace, stencilBuffer: false});
+    // Tone map and encode sRGB as if drawing to the screen.
+    st.target.isXRRenderTarget = true;
+    st.target._isOpaqueFramebuffer = true;
+    st.target._hasExternalTextures = false;
+  }
+  return st.target;
+}
+
 function getXRState(viewer: object): XRViewerState {
   let st = xrViewerStates.get(viewer);
   if (!st) {
-    st = {xrCamera: null, xrEstimateDirLight: null, xrLightProbe: null};
+    st = {xrCamera: null, xrEstimateDirLight: null, xrLightProbe: null, target: null};
     xrViewerStates.set(viewer, st);
   }
   return st;
@@ -537,9 +568,24 @@ const xrViewHostImpl: XRViewHost = {
     const cssY = vpY / pr;
     const cssW = vpW / pr;
     const cssH = vpH / pr;
-    viewer.renderer.setViewport?.(cssX, cssY, cssW, cssH);
-    viewer.renderer.setScissor?.(cssX, cssY, cssW, cssH);
-    viewer.renderer.setScissorTest?.(true);
+    const r = viewer.renderer;
+    const target = acquireXRTarget(viewer, T);
+    const usesOutputTarget = Boolean(target && r.setOutputRenderTarget && r.backend?.setXRTarget);
+    if (target) {
+      target.viewport.set(vpX, vpY, vpW, vpH);
+      target.scissor.set(vpX, vpY, vpW, vpH);
+      target.scissorTest = true;
+      if (usesOutputTarget) {
+        r.backend.setXRTarget(viewer.xrLayer.framebuffer);
+        r.setOutputRenderTarget(target);
+      } else {
+        r.setRenderTargetFramebuffer?.(target, viewer.xrLayer.framebuffer);
+      }
+    } else {
+      r.setViewport?.(cssX, cssY, cssW, cssH);
+      r.setScissor?.(cssX, cssY, cssW, cssH);
+      r.setScissorTest?.(true);
+    }
 
     if (xrOverride.clear === false) {
       viewer.renderer.autoClear = false;
@@ -550,7 +596,14 @@ const xrViewHostImpl: XRViewHost = {
 
     return {
       renderCam: cam,
+      renderTarget: usesOutputTarget ? null : target,
       restore() {
+        if (usesOutputTarget) {
+          r.setOutputRenderTarget(null);
+          r.backend.setXRTarget(null);
+        } else if (target) {
+          r.setRenderTarget?.(null);
+        }
         viewer.renderer.autoClear = prevAutoClear;
         viewer.scene.background = prevBg;
         if (xrOverride.isAR) {
@@ -563,7 +616,7 @@ const xrViewHostImpl: XRViewHost = {
             viewer._clearColor[3],
           );
         }
-        viewer.renderer.setScissorTest?.(false);
+        if (!target) viewer.renderer.setScissorTest?.(false);
       },
     };
   },

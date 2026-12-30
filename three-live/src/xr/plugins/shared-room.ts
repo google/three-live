@@ -1870,6 +1870,7 @@ export const sharedRoomPlugin: ThreeLivePlugin = {
       ['xr-select-start', onSelectRay],
       ['xr-select-move', onSelectRay],
       ['xr-select-end', onSelectEnd],
+      ['xr-select-cancel', onSelectEnd],
       ['xrsnap', onNodeSettled],
       ['xr-handles-change', onNodeSettled],
     ];

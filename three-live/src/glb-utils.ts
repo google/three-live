@@ -51,6 +51,8 @@ export interface HitDetail {
   instanceId?: number;
   /** Optional per-instance identifier resolved from `extras.instanceIds[instanceId]`. */
   instanceTag?: string;
+  /** World-space eye position, set only for finger taps so small targets can allow a near miss. */
+  touchEye?: [number, number, number];
 }
 
 const FORBIDDEN_EXTRA_KEYS = new Set([

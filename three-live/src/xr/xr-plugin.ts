@@ -23,6 +23,7 @@
  */
 
 import {MODEL_VIEWER_ELEMENT_TAG, PRIMARY_ELEMENT_TAG} from '../brand';
+import {mat4Create, mat4Invert} from '../math';
 import {
   getSharedRegistry,
   registerPlugin,
@@ -37,7 +38,7 @@ import {
   launchBestMobileOrHeadsetAR,
   type MobileARLaunchReport,
 } from './xr-mobile-bridge';
-import type {XRCameraCollisionContext} from './xr-physics';
+import type {TouchRay, XRCameraCollisionContext} from './xr-physics';
 import {
   getXRExtras,
   onXRExtrasRegistered,
@@ -46,6 +47,21 @@ import {
 } from './xr-registry';
 import {XRSpatialSlotManager} from './xr-spatial-slot';
 import {getMeshXRTraits, XRTraitSystem, type XRPose6DoF} from './xr-traits';
+
+/** The finger tap behind `hit` in model space, where scene physics runs. */
+function touchRay(viewer: any, hit: any): TouchRay | undefined {
+  if (!hit?.touchEye || !hit.hitPoint) return undefined;
+  const root = viewer.modelRootMatrix;
+  const inv = root ? mat4Invert(mat4Create(), root) : null;
+  if (root && !inv) return undefined;
+  const local = (p: [number, number, number]): [number, number, number] =>
+    inv
+      ? [0, 1, 2].map(
+          (k) => inv[k] * p[0] + inv[4 + k] * p[1] + inv[8 + k] * p[2] + inv[12 + k],
+        ) as [number, number, number]
+      : p;
+  return {eye: local(hit.touchEye), point: local(hit.hitPoint)};
+}
 
 registerPlugin(webxrPlugin);
 
@@ -253,12 +269,15 @@ export class XRHostController {
   }
 
   /**
-   * Outside XR sessions and the desktop room simulator (which supply their own
-   * floor and furniture), bodies collide with the scene's own meshes.
+   * Bodies collide with the scene's own meshes, in AR as well as on screen. The
+   * room simulator and depth physics supply a floor and furniture instead.
    */
   private usesScenePhysics(viewer: any): boolean {
+    const depthPhysics =
+      viewer?.xrSessionActive &&
+      this.host.getAttribute?.('xr-depth') === 'occlusion-physics';
     return (
-      !viewer?.xrSessionActive &&
+      !depthPhysics &&
       !this.simulator?.active &&
       typeof this.physics?.stepScene === 'function'
     );
@@ -267,7 +286,7 @@ export class XRHostController {
   public handleMeshSelect(viewer: any, hit: any): void {
     if (!this.usesScenePhysics(viewer)) return;
     const meshes = viewer.meshes || [];
-    if (this.physics.impulseOnSelect(meshes, meshes[hit?.meshIndex])) {
+    if (this.physics.impulseOnSelect(meshes, meshes[hit?.meshIndex], touchRay(viewer, hit))) {
       viewer.requestRender?.();
     }
   }
@@ -343,30 +362,10 @@ export class XRHostController {
 
     const viewer = this.getViewer();
     if (report.platform === 'webxr' && viewer) {
-      const savedVisibility = new Map<any, boolean>();
-      const hideNames = new Set([
-        'Room_Floor',
-        'Pedestal_Table',
-        'Workbench_Pedestal',
-      ]);
-      for (const m of viewer.meshes || []) {
-        if (m && hideNames.has(m.name)) {
-          savedVisibility.set(m, m.visible !== false);
-          (m as any).visible = false;
-        }
-      }
-      const restoreVisibility = () => {
-        for (const [m, vis] of savedVisibility.entries()) {
-          m.visible = vis;
-        }
-        savedVisibility.clear();
-      };
-
       const sessionManager = new WebXRSessionManager({
         arScale: this.host.arScale,
         arPlacement: this.host.arPlacement,
         onExit: () => {
-          restoreVisibility();
           this.host.activeXRSession = null;
           this.host.dispatchEvent?.(
             new CustomEvent('ar-status', {
@@ -377,7 +376,6 @@ export class XRHostController {
           );
         },
         onError: (err) => {
-          restoreVisibility();
           this.host.activeXRSession = null;
           this.host.dispatchEvent?.(
             new CustomEvent('ar-status', {
@@ -393,7 +391,6 @@ export class XRHostController {
       try {
         await sessionManager.start(viewer, this.host);
       } catch (err) {
-        restoreVisibility();
         this.host.activeXRSession = null;
         throw err;
       }
@@ -411,6 +408,7 @@ export class XRHostController {
 const hostControllers = new WeakMap<object, XRHostController>();
 const liveControllers = new Set<XRHostController>();
 const lastXRFrameTimes = new WeakMap<object, number>();
+const screenSelectSessions = new WeakSet<object>();
 
 onXRExtrasRegistered((provider) => {
   for (const ctrl of liveControllers) {
@@ -720,6 +718,20 @@ export const xrEnginePlugin: ThreeLivePlugin = {
     const host = viewer?.container;
     if (!host || typeof host !== 'object') return;
     const ctrl = getXRHostController(host);
+    if (session && !screenSelectSessions.has(session)) {
+      screenSelectSessions.add(session);
+      session.addEventListener?.('select', (e: any) =>
+        ctrl.inputManager.handleScreenSelect(viewer, e, refSpace),
+      );
+      session.addEventListener?.('visibilitychange', () => {
+        if (session.visibilityState === 'hidden') {
+          ctrl.inputManager.cancelActiveSelects(viewer, 'session-hidden');
+        }
+      });
+      session.addEventListener?.('inputsourceschange', (e: any) =>
+        ctrl.inputManager.handleInputSourcesChange(viewer, e),
+      );
+    }
 
     const now =
       typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -809,6 +821,7 @@ export const xrEnginePlugin: ThreeLivePlugin = {
       }
     }
     const entry = resolveXRHost(viewer);
+    entry?.ctrl.inputManager?.cancelActiveSelects?.(viewer, 'session-end');
     entry?.ctrl.depthManager?.clearSessionDepth?.(viewer);
   },
 };
@@ -816,7 +829,7 @@ export const xrEnginePlugin: ThreeLivePlugin = {
 registerPlugin(xrEnginePlugin);
 
 // Wire built-in AR button (`el.activateAR()`) to delegate to `enterSpatialAR()`
-// so floor/pedestal hiding & mobile/headset AR bridges work seamlessly even
+// so mobile/headset AR bridges work seamlessly even
 // when paired with `three-live-viewer.min.js`.
 {
   const reg = getSharedRegistry();

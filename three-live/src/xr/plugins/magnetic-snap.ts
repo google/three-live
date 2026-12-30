@@ -897,6 +897,7 @@ export const magneticSnapPlugin: ThreeLivePlugin = {
     const bound: Array<[string, EventListener]> = [
       ['xr-select-start', step],
       ['xr-select-end', step],
+      ['xr-select-cancel', step],
     ];
     for (const [name, fn] of bound) element.addEventListener(name, fn);
     listeners.set(element, bound);

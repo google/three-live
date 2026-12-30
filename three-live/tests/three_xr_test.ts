@@ -71,6 +71,36 @@ async function runXRTests() {
     typeof isQuickLookSupported() === 'boolean',
     'isQuickLookSupported returns boolean',
   );
+
+  {
+    const g = globalThis as any;
+    const saved = ['window', 'document', 'navigator'].map(
+      (k) => [k, Object.getOwnPropertyDescriptor(g, k)] as const,
+    );
+    const check = (userAgent: string, supportsAr: boolean) => {
+      const set = (k: string, value: unknown) =>
+        Object.defineProperty(g, k, {value, configurable: true, writable: true});
+      set('window', {});
+      set('document', {createElement: () => ({relList: {supports: () => supportsAr}})});
+      set('navigator', {userAgent, platform: 'iPhone', maxTouchPoints: 5});
+      return isQuickLookSupported();
+    };
+    const ios = 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15';
+    const results = [
+      check(`${ios} CriOS/143.0 Mobile/15E148 Safari/604.1`, false),
+      check(`${ios} Version/26.0 Mobile/15E148 Safari/604.1`, true),
+      check(`${ios} Mobile/15E148 SomeApp/1.0`, false),
+      check('Mozilla/5.0 (Linux; Android 16; Pixel 9a) Chrome/143.0 Mobile', false),
+    ];
+    for (const [k, d] of saved) {
+      if (d) Object.defineProperty(g, k, d);
+      else delete g[k];
+    }
+    assert(
+      results.join() === 'true,true,false,false',
+      `Quick Look is offered in Chrome and Safari on iPhone, not in unknown web views or on Android (${results.join()})`,
+    );
+  }
   assert(
     typeof isSceneViewerSupported() === 'boolean',
     'isSceneViewerSupported returns boolean',
@@ -409,7 +439,7 @@ async function runXRTests() {
     let baseLayerAssigned: any = null;
     let requestAttempts = 0;
     let capturedXRCallback: ((time: number, frame: any) => void) | null = null;
-    let selectListener: (() => void) | null = null;
+    let selectListener: ((e?: any) => void) | null = null;
     let renderedViewport: [number, number, number, number] | undefined;
     let renderedMatrix: Float32Array | null = null;
     let xrSessionEnded = false;
@@ -587,7 +617,12 @@ async function runXRTests() {
       'WebXRSessionManager passes full camera XRWebGLLayer viewport and auto-scales oversized scenes (~0.30m tabletop radius)',
     );
 
-    selectListener!();
+    let placingTapStopped = false;
+    selectListener!({stopImmediatePropagation: () => (placingTapStopped = true)});
+    assert(placingTapStopped, 'the tap that places the model does not also select');
+    let laterTapStopped = false;
+    selectListener!({stopImmediatePropagation: () => (laterTapStopped = true)});
+    assert(!laterTapStopped, 'later taps reach the scene');
     assert(
       placedTriggered && mgr.hasPlacedModel(),
       'WebXRSessionManager locks placement matrix on select tap',
@@ -598,6 +633,32 @@ async function runXRTests() {
       xrSessionEnded && !mgr.isSessionActive() && fakeView.xrActive === false,
       'WebXRSessionManager.stop() ends session, cleans up reticle, and resumes inline viewer',
     );
+
+    // A WebGPU viewer has no GL context: the element supplies a WebGL viewer
+    // after the session starts, and gets its own renderer back at the end.
+    {
+      const calls: string[] = [];
+      const gpuView: any = {...fakeView, getGLContext: () => null, gl: null};
+      const mgr2 = new WebXRSessionManager();
+      const el: any = {
+        _acquireXRViewer: async () => {
+          calls.push(mgr2.isSessionActive() ? 'acquire-in-session' : 'acquire-early');
+          return fakeView;
+        },
+        _releaseXRViewer: () => calls.push('release'),
+      };
+      baseLayerAssigned = null;
+      await mgr2.start(gpuView, el);
+      assert(
+        calls[0] === 'acquire-in-session' && baseLayerAssigned !== null,
+        'WebXR asks for a WebGL viewer after the session starts, then attaches its layer',
+      );
+      await mgr2.stop();
+      assert(
+        calls.join() === 'acquire-in-session,release',
+        'ending the WebXR session releases the WebGL viewer exactly once',
+      );
+    }
 
     // Verify setup failure calls session.end() so Chrome never stays wedged
     let brokenEnded = false;

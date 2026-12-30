@@ -43,11 +43,15 @@ import com.google.aetherux.render.StateStore
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import java.util.Calendar
 import java.util.Locale
@@ -295,6 +299,7 @@ object AppHostFunctions {
     val compileMsLabel: String,
     val loadedDemoId: String,
     val loadedDemoSource: String,
+    val modelConfigUrl: String = "",
     val localOverride: Boolean,
     val savedLocalVersions: List<LocalVersion>,
     val savedLocalNextVersion: Int,
@@ -380,8 +385,12 @@ object AppHostFunctions {
   private val pendingPhotoOrientation = AtomicReference<String>("landscape")
   private val pendingPhotoAction = AtomicReference<String>("")
   @Volatile private var lastViewerMood = ""
+  @Volatile private var lastViewerSolar: JSONObject? = null
+  @Volatile private var activeExplicitSidecar: JSONObject? = null
+  @Volatile private var activeSceneThreeLiveApplied = false
   @Volatile private var loadedDemoId = ""
   @Volatile private var loadedDemoSource = ""
+  @Volatile private var activeModelConfigUrl = ""
   private var toastRunnable: Runnable? = null
 
   private lateinit var appContext: Context
@@ -781,7 +790,19 @@ object AppHostFunctions {
       val solar =
         if (!solarJson.isNullOrBlank() && solarJson != "{}") runCatching { JSONObject(solarJson) }.getOrNull()
         else null
+      val rawThreeLiveJson = call.args["threeLiveJson"]?.trim().orEmpty()
+      val threeLiveFallback =
+        if (rawThreeLiveJson.isNotEmpty() && rawThreeLiveJson != "{}") {
+          runCatching { sanitizeSceneThreeLiveToSidecar(JSONObject(rawThreeLiveJson)) }.getOrNull()
+        } else null
       postState(store) { s ->
+        if (!activeSceneThreeLiveApplied) {
+          activeSceneThreeLiveApplied = true
+          if (threeLiveFallback != null) {
+            val merged = mergeSidecarOverGlbDefaults(threeLiveFallback, activeExplicitSidecar)
+            if (merged != null) applySidecarState(s, merged)
+          }
+        }
         if (frameParseTargetMeters(rawSceneTarget) != null) {
           sceneDefaultTarget = rawSceneTarget
           lastCameraTarget = rawSceneTarget
@@ -807,8 +828,14 @@ object AppHostFunctions {
         syncBookmarkState(s, loadedBms, activeSaved)
         applyLayerState(s, effectiveLayers, hidden, soloCur, filter)
         val hadSolar = readBool(s, "hasSolar", false)
+        val fallbackSolar = lastViewerSolar
         if (call.args["hasSolar"] == "true" && solar != null) {
           applySolarMeta(s, solar, preserveUserTime = hadSolar)
+        } else if (
+          fallbackSolar != null &&
+            (fallbackSolar.opt("latitude") as? Number)?.toDouble()?.isFinite() == true
+        ) {
+          applySolarMeta(s, fallbackSolar, preserveUserTime = hadSolar)
         } else if (!hadSolar) {
           s.setState("hasSolar", "false")
           s.setState("timeOfDayExpr", "")
@@ -1704,13 +1731,16 @@ object AppHostFunctions {
         val defOrbit = readStr(s, "defaultCameraOrbit", "")
         val defTarget = readStr(s, "defaultCameraTarget", "")
         val defFov = readStr(s, "defaultFieldOfView", "")
+        val defMinFov = readStr(s, "defaultMinFieldOfView", "")
+        val defMaxFov = readStr(s, "defaultMaxFieldOfView", "")
         s.setState("navigation", "orbit")
         s.setState("pinnedCameraOrbit", defOrbit)
         s.setState("pinnedCameraTarget", defTarget)
         lastCameraTarget = defTarget.ifEmpty { sceneDefaultTarget }
         lastWalkPitchDeg = Double.NaN
+        s.setState("minFieldOfView", defMinFov)
+        s.setState("maxFieldOfView", defMaxFov)
         s.setState("fieldOfView", defFov)
-        s.setState("maxFieldOfView", "")
         s.setState("viewerBookmarkName", "")
         s.setState("cameraLensShift", "0")
         s.setState("hiddenMeshList", "[]")
@@ -1910,13 +1940,16 @@ object AppHostFunctions {
         val defOrbit = readStr(s, "defaultCameraOrbit", "")
         val defTarget = readStr(s, "defaultCameraTarget", "")
         val defFov = readStr(s, "defaultFieldOfView", "")
+        val defMinFov = readStr(s, "defaultMinFieldOfView", "")
+        val defMaxFov = readStr(s, "defaultMaxFieldOfView", "")
         s.setState("navigation", "orbit")
         s.setState("pinnedCameraOrbit", defOrbit)
         s.setState("pinnedCameraTarget", defTarget)
         lastCameraTarget = defTarget.ifEmpty { sceneDefaultTarget }
         lastWalkPitchDeg = Double.NaN
+        s.setState("minFieldOfView", defMinFov)
+        s.setState("maxFieldOfView", defMaxFov)
         s.setState("fieldOfView", defFov)
-        s.setState("maxFieldOfView", "")
         s.setState("viewerBookmarkName", "")
         s.setState("cameraLensShift", "0")
         s.setState("hiddenMeshList", "[]")
@@ -1961,6 +1994,9 @@ object AppHostFunctions {
       lastViewerMood = ""
       loadedDemoId = ""
       loadedDemoSource = ""
+      activeModelConfigUrl = ""
+      activeExplicitSidecar = null
+      activeSceneThreeLiveApplied = false
       clearPendingCompile()
       scriptCompileStartedAt.set(0L)
       applySelection(store, JSONArray())
@@ -2122,7 +2158,12 @@ object AppHostFunctions {
         }
         return@register null
       }
-      showToast(store, "Share link works for single-file .js scenes and demos (export .glb to share binary models)")
+      val remoteShare = buildShareableModelUrl(readStr(store, "modelUrl", ""))
+      if (remoteShare != null) {
+        copyToClipboard(store, remoteShare, "Copied share link")
+        return@register null
+      }
+      showToast(store, "Share link works for single-file .js scenes, demos, and https:// model URLs (export .glb to share local files)")
       null
     }
 
@@ -3691,6 +3732,26 @@ object AppHostFunctions {
       }
       .getOrDefault(false)
 
+  private fun isShareableRemoteModelUrl(raw: String): Boolean =
+    runCatching {
+        val u = URL(raw.trim())
+        u.protocol.equals("https", ignoreCase = true) && !isLoopbackUrl(u.toString())
+      }
+      .getOrDefault(false)
+
+  private fun buildShareableModelUrl(modelUrl: String, configUrl: String = activeModelConfigUrl): String? {
+    val trimmed = modelUrl.trim()
+    if (!isShareableRemoteModelUrl(trimmed)) return null
+    val encModel = URLEncoder.encode(trimmed, "UTF-8").replace("+", "%20")
+    val cfg = configUrl.trim()
+    return if (isShareableRemoteModelUrl(cfg)) {
+      val encCfg = URLEncoder.encode(cfg, "UTF-8").replace("+", "%20")
+      "${PUBLIC_STUDIO_URL}?model=$encModel&config=$encCfg"
+    } else {
+      "${PUBLIC_STUDIO_URL}?model=$encModel"
+    }
+  }
+
   private fun isDirectReady(store: StateStore): Boolean {
     val provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
     val def = providerDefaults[provider] ?: providerDefaults.getValue("gemini")
@@ -4502,9 +4563,24 @@ object AppHostFunctions {
       localOverrideSession.set(false)
       loadedDemoId = ""
       loadedDemoSource = ""
+      activeModelConfigUrl = ""
       if (!preserveView) resetViewState(s)
       val viewerCfg = project.optJSONObject("viewer")
       if (!preserveView) {
+        val explicitSidecar = JSONObject()
+        val rawProjTitle = (project.opt("title") as? String)?.trim().orEmpty()
+        if (rawProjTitle.isNotEmpty()) explicitSidecar.put("title", rawProjTitle)
+        val rawProjSubtitle = (project.opt("subtitle") as? String)?.trim().orEmpty()
+        if (rawProjSubtitle.isNotEmpty()) explicitSidecar.put("subtitle", rawProjSubtitle)
+        if (cam != null && cam.length() > 0) explicitSidecar.put("camera", cam)
+        if (viewerCfg != null && viewerCfg.length() > 0) explicitSidecar.put("viewer", viewerCfg)
+        activeExplicitSidecar = if (explicitSidecar.length() > 0) explicitSidecar else null
+        activeSceneThreeLiveApplied = false
+        val vSolar = viewerCfg?.optJSONObject("solar")
+        lastViewerSolar =
+          if (vSolar != null && (vSolar.opt("latitude") as? Number)?.toDouble()?.isFinite() == true) {
+            vSolar
+          } else null
         s.setState("viewMood", lastViewerMood)
         s.setState("timeOfDayExpr", "")
         applyViewerExposure(s, viewerCfg)
@@ -4586,12 +4662,17 @@ object AppHostFunctions {
         val orbit = cam?.optString("orbit", "") ?: ""
         val target = cam?.optString("target", "") ?: ""
         val fov = cam?.optString("fieldOfView", "") ?: ""
+        val (minFov, maxFov) = resolveDefaultFovBounds(cam, viewerCfg)
         s.setState("defaultCameraOrbit", orbit)
         s.setState("defaultCameraTarget", target)
         sceneDefaultTarget = target
         lastCameraTarget = target
         lastWalkPitchDeg = Double.NaN
+        s.setState("defaultMinFieldOfView", minFov)
+        s.setState("defaultMaxFieldOfView", maxFov)
         s.setState("defaultFieldOfView", fov)
+        s.setState("minFieldOfView", minFov)
+        s.setState("maxFieldOfView", maxFov)
         s.setState("fieldOfView", fov)
         s.setState("minCameraOrbit", cam?.optString("minOrbit", "") ?: "")
         s.setState("maxCameraOrbit", cam?.optString("maxOrbit", "") ?: "")
@@ -6235,6 +6316,7 @@ object AppHostFunctions {
 
   private fun resetViewState(s: StateStore) {
     lastViewerExposure = null
+    lastViewerSolar = null
     s.setState("autoRotate", "false")
     s.setState("viewAmbientOcclusion", "off")
     s.setState("viewAmbientOcclusionIntensity", "")
@@ -6260,13 +6342,8 @@ object AppHostFunctions {
     s.setState("sectionPlane", "none")
     s.setState("spatialMeasure", "none")
     s.setState("measureReadout", "")
-    s.setState("xrMode", "none")
-    s.setState("xrSimulator", "none")
     s.setState("xrDepth", "none")
     s.setState("xrHands", "none")
-    s.setState("sharedRoom", "false")
-    s.setState("sharedRoomInput", "")
-    s.setState("sharedRoomVoice", "false")
   }
 
   private fun copyToClipboard(store: StateStore, text: String, toast: String) {
@@ -6371,9 +6448,13 @@ object AppHostFunctions {
     lastWalkPitchDeg = Double.NaN
     s.setState("defaultCameraOrbit", "")
     s.setState("defaultCameraTarget", "")
+    s.setState("defaultMinFieldOfView", "")
+    s.setState("defaultMaxFieldOfView", "")
     s.setState("defaultFieldOfView", "")
     s.setState("pinnedCameraOrbit", "")
     s.setState("pinnedCameraTarget", "")
+    s.setState("minFieldOfView", "")
+    s.setState("maxFieldOfView", "")
     s.setState("fieldOfView", "")
     s.setState("minCameraOrbit", "")
     s.setState("maxCameraOrbit", "")
@@ -6397,6 +6478,9 @@ object AppHostFunctions {
     lastViewerMood = ""
     loadedDemoId = preset.id
     loadedDemoSource = code
+    activeModelConfigUrl = ""
+    activeExplicitSidecar = null
+    activeSceneThreeLiveApplied = false
     resetLocalVersions(store, "code", code, "Demo: ${preset.name}")
     applySelection(store, JSONArray())
     val sameCode = readStr(store, "inlineCode", "") == code
@@ -6761,7 +6845,7 @@ object AppHostFunctions {
     val rawCam = if (raw.has("camera")) raw.optJSONObject("camera") else null
     if (rawCam != null) {
       val cam = JSONObject()
-      for (k in listOf("orbit", "target", "fieldOfView", "minOrbit", "maxOrbit")) {
+      for (k in listOf("orbit", "target", "fieldOfView", "minFieldOfView", "maxFieldOfView", "minOrbit", "maxOrbit")) {
         if (k in forbidden || !rawCam.has(k) || rawCam.isNull(k)) continue
         val v = (rawCam.opt(k) as? String)?.trim()
         if (!v.isNullOrEmpty()) cam.put(k, v)
@@ -6828,19 +6912,24 @@ object AppHostFunctions {
     return if (out.length() > 0) out else null
   }
 
-  private fun fetchModelSidecarConfig(modelUrl: String): JSONObject? {
-    val sidecarUrl = deriveSidecarUrl(modelUrl) ?: return null
+  private fun fetchModelSidecarConfig(modelUrl: String, explicitConfigUrl: String? = null): JSONObject? {
+    val sidecarUrl =
+      explicitConfigUrl?.trim()?.takeIf { it.isNotEmpty() }?.let { rawCfg ->
+        val path = runCatching { URL(rawCfg).path.lowercase(Locale.US) }.getOrNull() ?: return null
+        if (!path.endsWith(".json")) return null
+        rawCfg
+      } ?: deriveSidecarUrl(modelUrl) ?: return null
     val scheme = runCatching { URL(sidecarUrl).protocol.lowercase(Locale.US) }.getOrNull() ?: return null
     if (scheme != "https" && !(scheme == "http" && isLoopbackUrl(sidecarUrl))) return null
     val maxBytes = 64 * 1024
-    val timeoutMs = 1_500
+    val timeoutMs = 8_000
     var conn: HttpURLConnection? = null
     return try {
       conn = (URL(sidecarUrl).openConnection() as HttpURLConnection).apply {
         requestMethod = "GET"
         connectTimeout = timeoutMs
         readTimeout = timeoutMs
-        useCaches = false
+        useCaches = !isLoopbackUrl(sidecarUrl)
       }
       if (conn.responseCode !in 200..299) return null
       val contentLen = conn.contentLengthLong
@@ -6866,6 +6955,155 @@ object AppHostFunctions {
     }
   }
 
+  private fun resolveDefaultFovBounds(cam: JSONObject?, viewer: JSONObject?): Pair<String, String> {
+    fun pick(key: String): String {
+      val fromCam = cam?.optString(key, "")?.trim().orEmpty()
+      if (fromCam.isNotEmpty()) return fromCam
+      val raw = if (viewer != null && viewer.has(key) && !viewer.isNull(key)) viewer.opt(key) else null
+      return when (raw) {
+        is String -> raw.trim()
+        is Number -> raw.toDouble().takeIf { it.isFinite() }?.toString().orEmpty()
+        else -> ""
+      }
+    }
+    return pick("minFieldOfView") to pick("maxFieldOfView")
+  }
+
+  private fun sanitizeSceneThreeLiveToSidecar(raw: JSONObject?): JSONObject? {
+    if (raw == null) return null
+    val adapted = JSONObject()
+    if (raw.has("title")) adapted.put("title", raw.opt("title"))
+    if (raw.has("subtitle")) adapted.put("subtitle", raw.opt("subtitle"))
+    if (raw.has("viewer")) adapted.put("viewer", raw.opt("viewer"))
+    val co = raw.optJSONObject("cameraOptions")
+    if (co != null) {
+      val cam = JSONObject()
+      if (co.has("cameraOrbit")) cam.put("orbit", co.opt("cameraOrbit"))
+      if (co.has("cameraTarget")) cam.put("target", co.opt("cameraTarget"))
+      if (co.has("fieldOfView")) cam.put("fieldOfView", co.opt("fieldOfView"))
+      if (co.has("minFieldOfView")) cam.put("minFieldOfView", co.opt("minFieldOfView"))
+      if (co.has("maxFieldOfView")) cam.put("maxFieldOfView", co.opt("maxFieldOfView"))
+      if (co.has("minCameraOrbit")) cam.put("minOrbit", co.opt("minCameraOrbit"))
+      if (co.has("maxCameraOrbit")) cam.put("maxOrbit", co.opt("maxCameraOrbit"))
+      adapted.put("camera", cam)
+    }
+    return sanitizeSidecarConfig(adapted)
+  }
+
+  private fun mergeSidecarOverGlbDefaults(glbDefaults: JSONObject?, sidecar: JSONObject?): JSONObject? {
+    if (glbDefaults == null) return sidecar
+    if (sidecar == null) return glbDefaults
+    val merged = JSONObject(glbDefaults.toString())
+    if (sidecar.has("title")) merged.put("title", sidecar.opt("title"))
+    if (sidecar.has("subtitle")) merged.put("subtitle", sidecar.opt("subtitle"))
+    val gCam = merged.optJSONObject("camera") ?: JSONObject()
+    val sCam = sidecar.optJSONObject("camera")
+    if (sCam != null) {
+      val keys = sCam.keys()
+      while (keys.hasNext()) {
+        val k = keys.next()
+        gCam.put(k, sCam.opt(k))
+      }
+    }
+    if (gCam.length() > 0) merged.put("camera", gCam)
+    val gViewer = merged.optJSONObject("viewer") ?: JSONObject()
+    val sViewer = sidecar.optJSONObject("viewer")
+    if (sViewer != null) {
+      val keys = sViewer.keys()
+      while (keys.hasNext()) {
+        val k = keys.next()
+        gViewer.put(k, sViewer.opt(k))
+      }
+    }
+    if (gViewer.length() > 0) merged.put("viewer", gViewer)
+    return if (merged.length() > 0) merged else null
+  }
+
+  private fun readExactBytes(stream: InputStream, count: Int): ByteArray? {
+    val out = ByteArray(count)
+    var off = 0
+    while (off < count) {
+      val n = stream.read(out, off, count - off)
+      if (n <= 0) return null
+      off += n
+    }
+    return out
+  }
+
+  private fun readGlbThreeLiveFromStream(stream: InputStream): JSONObject? {
+    val (parsed, _) = readGlbThreeLiveFromStreamWithNeeded(stream)
+    return parsed
+  }
+
+  private fun readGlbThreeLiveFromStreamWithNeeded(stream: InputStream): Pair<JSONObject?, Int> {
+    val header = readExactBytes(stream, 20) ?: return null to 0
+    val bb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+    val magic = bb.getInt(0)
+    val chunkLen = bb.getInt(12)
+    val chunkType = bb.getInt(16)
+    val maxJsonBytes = 4 * 1024 * 1024
+    if (magic != 0x46546C67 || chunkType != 0x4E4F534A || chunkLen <= 0 || chunkLen > maxJsonBytes) {
+      return null to 0
+    }
+    val jsonBytes = readExactBytes(stream, chunkLen) ?: return null to (20 + chunkLen)
+    val root = runCatching { JSONObject(String(jsonBytes, StandardCharsets.UTF_8)) }.getOrNull() ?: return null to 0
+    val scenes = root.optJSONArray("scenes") ?: return null to 0
+    if (scenes.length() == 0) return null to 0
+    val rawIdx = root.optInt("scene", 0)
+    val idx = if (rawIdx in 0 until scenes.length()) rawIdx else 0
+    val tl = scenes.optJSONObject(idx)?.optJSONObject("extras")?.optJSONObject("threeLive") ?: return null to 0
+    return sanitizeSceneThreeLiveToSidecar(tl) to 0
+  }
+
+  private fun readGlbThreeLiveFromUrl(urlStr: String): JSONObject? {
+    val scheme = runCatching { URL(urlStr).protocol.lowercase(Locale.US) }.getOrNull() ?: return null
+    if (scheme != "https" && !(scheme == "http" && isLoopbackUrl(urlStr))) return null
+    fun fetchRange(endByte: Int): Triple<Int, JSONObject?, Int> {
+      var conn: HttpURLConnection? = null
+      return try {
+        conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+          requestMethod = "GET"
+          connectTimeout = 8_000
+          readTimeout = 8_000
+          useCaches = !isLoopbackUrl(urlStr)
+          setRequestProperty("Range", "bytes=0-$endByte")
+        }
+        val code = conn.responseCode
+        if (code !in 200..299) return Triple(code, null, 0)
+        val (parsed, needed) = conn.inputStream.use { readGlbThreeLiveFromStreamWithNeeded(it) }
+        Triple(code, parsed, needed)
+      } catch (_: Throwable) {
+        Triple(0, null, 0)
+      } finally {
+        conn?.disconnect()
+      }
+    }
+    val initialEnd = 262_143
+    val (code, first, needed) = fetchRange(initialEnd)
+    if (first != null) return first
+    if (code == 206 && needed > initialEnd + 1 && needed <= 20 + 4 * 1024 * 1024) {
+      return fetchRange(needed - 1).second
+    }
+    return null
+  }
+
+  private fun readGlbThreeLiveFromFileUri(uriStr: String): JSONObject? {
+    val parsed = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return null
+    val scheme = (parsed.scheme ?: "").lowercase(Locale.US)
+    return try {
+      when (scheme) {
+        "file" -> {
+          val path = parsed.path ?: return null
+          FileInputStream(File(path)).use { readGlbThreeLiveFromStream(it) }
+        }
+        "content" -> appContext.contentResolver.openInputStream(parsed)?.use { readGlbThreeLiveFromStream(it) }
+        else -> null
+      }
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
   private fun applySidecarState(s: StateStore, sidecar: JSONObject?) {
     if (sidecar == null) return
     val scTitle = sidecar.optString("title", "").trim()
@@ -6873,6 +7111,16 @@ object AppHostFunctions {
     val scSub = sidecar.optString("subtitle", "").trim()
     if (scSub.isNotEmpty()) s.setState("subtitle", scSub)
     val cam = sidecar.optJSONObject("camera")
+    val viewer = sidecar.optJSONObject("viewer")
+    val (minFov, maxFov) = resolveDefaultFovBounds(cam, viewer)
+    if (minFov.isNotEmpty()) {
+      s.setState("defaultMinFieldOfView", minFov)
+      s.setState("minFieldOfView", minFov)
+    }
+    if (maxFov.isNotEmpty()) {
+      s.setState("defaultMaxFieldOfView", maxFov)
+      s.setState("maxFieldOfView", maxFov)
+    }
     if (cam != null) {
       val orbit = cam.optString("orbit", "")
       val target = cam.optString("target", "")
@@ -6897,7 +7145,6 @@ object AppHostFunctions {
       if (minOrbit.isNotEmpty()) s.setState("minCameraOrbit", minOrbit)
       if (maxOrbit.isNotEmpty()) s.setState("maxCameraOrbit", maxOrbit)
     }
-    val viewer = sidecar.optJSONObject("viewer")
     if (viewer != null) {
       applyViewerExposure(s, viewer)
       val tm = viewer.optString("toneMapping", "").trim().lowercase(Locale.US)
@@ -6919,8 +7166,10 @@ object AppHostFunctions {
       applyViewerAmbientOcclusion(s, viewer)
       val solar = viewer.optJSONObject("solar")
       if (solar != null) {
-        (solar.opt("latitude") as? Number)?.toDouble()?.takeIf { it.isFinite() }?.let {
-          s.setState("solarLatitude", it.toString())
+        val lat = (solar.opt("latitude") as? Number)?.toDouble()?.takeIf { it.isFinite() }
+        if (lat != null) {
+          lastViewerSolar = solar
+          s.setState("solarLatitude", lat.toString())
         }
         (solar.opt("longitude") as? Number)?.toDouble()?.takeIf { it.isFinite() }?.let {
           s.setState("solarLongitude", it.toString())
@@ -6935,7 +7184,10 @@ object AppHostFunctions {
   private fun openLocalScriptFile(store: StateStore, name: String, text: String, summary: String, silentLoading: Boolean, sidecar: JSONObject? = null) {
     loadedDemoId = ""
     loadedDemoSource = ""
+    activeModelConfigUrl = ""
     lastViewerMood = ""
+    activeExplicitSidecar = sidecar
+    activeSceneThreeLiveApplied = false
     scriptCompileStartedAt.set(System.currentTimeMillis())
     resetLocalVersions(store, "code", text, summary)
     applySelection(store, JSONArray())
@@ -6990,27 +7242,36 @@ object AppHostFunctions {
     }
   }
 
-  private fun openLocalModelFile(store: StateStore, uriStr: String, name: String, sizeLabel: String, silentLoading: Boolean, sidecar: JSONObject? = null) {
+  private fun openLocalModelFile(store: StateStore, uriStr: String, name: String, sizeLabel: String, silentLoading: Boolean, sidecar: JSONObject? = null, configUrl: String = "") {
     scriptCompileStartedAt.set(0L)
     loadedDemoId = ""
     loadedDemoSource = ""
+    activeModelConfigUrl = if (isShareableRemoteModelUrl(configUrl)) configUrl.trim() else ""
     lastViewerMood = ""
     resetLocalVersions(store, "patch", null, "Initial model")
     applySelection(store, JSONArray())
+    val effectiveSidecar =
+      if (uriStr.startsWith("file://", ignoreCase = true) || uriStr.startsWith("content://", ignoreCase = true)) {
+        mergeSidecarOverGlbDefaults(readGlbThreeLiveFromFileUri(uriStr), sidecar)
+      } else {
+        sidecar
+      }
+    activeExplicitSidecar = sidecar
+    activeSceneThreeLiveApplied = false
     postState(store) { s ->
       resetViewState(s)
       clearCameraState(s)
       s.setState("viewMood", "")
       s.setState("timeOfDayExpr", "")
-      applySidecarState(s, sidecar)
+      applySidecarState(s, effectiveSidecar)
       s.setState("inlineCode", "")
       s.setState("modelUrl", uriStr)
       s.setState("entryFile", "")
       s.setState("modelFile", name)
       s.setState("modelBytesLabel", sizeLabel)
       s.setState("compileMsLabel", "")
-      s.setState("title", sidecar?.optString("title", "")?.takeIf { it.isNotBlank() } ?: name.replace(Regex("\\.gl(b|tf)$", RegexOption.IGNORE_CASE), ""))
-      s.setState("subtitle", sidecar?.optString("subtitle", "") ?: "")
+      s.setState("title", effectiveSidecar?.optString("title", "")?.takeIf { it.isNotBlank() } ?: name.replace(Regex("\\.gl(b|tf)$", RegexOption.IGNORE_CASE), ""))
+      s.setState("subtitle", effectiveSidecar?.optString("subtitle", "") ?: "")
       s.setState("activeDemoId", "")
       s.setState("hasModel", "true")
       s.setState("files", "[]")
@@ -7020,7 +7281,7 @@ object AppHostFunctions {
       s.setState("extraExportsList", "[]")
       s.setState("primaryGlbExportUrl", "")
       s.setState("primaryGlbSizeLabel", sizeLabel)
-      s.setState("canShareLink", "false")
+      s.setState("canShareLink", isShareableRemoteModelUrl(uriStr).toString())
       s.setState("explicitLayersFromBridge", "false")
       applyLayerState(s, emptyList(), emptyList(), "", "")
       s.setState("hasChecks", "false")
@@ -7238,6 +7499,7 @@ object AppHostFunctions {
       compileMsLabel = readStr(store, "compileMsLabel", ""),
       loadedDemoId = loadedDemoId,
       loadedDemoSource = loadedDemoSource,
+      modelConfigUrl = activeModelConfigUrl,
       localOverride = localOverrideSession.get(),
       savedLocalVersions = savedVers,
       savedLocalNextVersion = localNextVersion.get(),
@@ -7253,7 +7515,9 @@ object AppHostFunctions {
   private fun restoreSceneSnapshot(s: StateStore, snap: SceneSnapshot) {
     loadedDemoId = snap.loadedDemoId
     loadedDemoSource = snap.loadedDemoSource
+    activeModelConfigUrl = snap.modelConfigUrl
     localOverrideSession.set(snap.localOverride)
+    activeSceneThreeLiveApplied = true
     synchronized(localVersions) {
       localVersions.clear()
       localVersions.addAll(snap.savedLocalVersions)
@@ -7491,9 +7755,26 @@ object AppHostFunctions {
             }
           }
         }
-        val uri = Uri.parse(raw)
+        val outerUri = Uri.parse(raw)
+        val queryDemo = outerUri.getQueryParameter("demo")?.trim().orEmpty()
+        val queryModel = outerUri.getQueryParameter("model")?.trim().orEmpty()
+        val explicitConfig = outerUri.getQueryParameter("config")?.trim().orEmpty()
+        if (queryModel.isEmpty() && queryDemo.isNotEmpty()) {
+          val ok = loadDemoById(store, queryDemo)
+          postState(store) { s ->
+            s.setState("createUrlBusy", "false")
+            if (ok) {
+              s.setState("createModalOpen", "false")
+            } else {
+              s.setState("createError", "Unknown demo \"$queryDemo\"")
+            }
+          }
+          return
+        }
+        val targetRaw = if (queryModel.isNotEmpty()) queryModel else raw
+        val uri = Uri.parse(targetRaw)
         val scheme = (uri.scheme ?: "").lowercase(Locale.US)
-        if (scheme != "https" && !(scheme == "http" && isLoopbackUrl(raw))) {
+        if (scheme != "https" && !(scheme == "http" && isLoopbackUrl(targetRaw))) {
           error("URL must use https:// or http://localhost")
         }
         val path = uri.path ?: ""
@@ -7504,17 +7785,20 @@ object AppHostFunctions {
             error("Direct .gltf URLs aren't supported on Android yet — use .glb or connect a local Bridge.")
           }
           lower.endsWith(".glb") -> {
-            val sidecar = fetchModelSidecarConfig(raw)
+            val sidecar = fetchModelSidecarConfig(targetRaw, explicitConfig)
             if (gen != urlLoadGen.get()) return
+            val glbDefaults = readGlbThreeLiveFromUrl(targetRaw)
+            if (gen != urlLoadGen.get()) return
+            val mergedConfig = mergeSidecarOverGlbDefaults(glbDefaults, sidecar)
             val prevSnap = captureSceneSnapshot(store)
             localOverrideSession.set(true)
             beginPendingCompile(store, "url", prevSnap, name, false)
-            openLocalModelFile(store, raw, name, "", silentLoading = true, sidecar = sidecar)
+            openLocalModelFile(store, targetRaw, name, "", silentLoading = true, sidecar = mergedConfig, configUrl = explicitConfig)
           }
           lower.endsWith(".js") || lower.endsWith(".mjs") -> {
-            val (code, body) = httpRequest("GET", raw)
+            val (code, body) = httpRequest("GET", targetRaw)
             if (code !in 200..299) error("HTTP $code")
-            val sidecar = fetchModelSidecarConfig(raw)
+            val sidecar = fetchModelSidecarConfig(targetRaw, explicitConfig)
             if (gen != urlLoadGen.get()) return
             val prevSnap = captureSceneSnapshot(store)
             localOverrideSession.set(true)
