@@ -24,6 +24,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-31
+
+### Fixed
+
+- **Android libraries on JitPack:** 2.2.0 failed to build there, so `com.github.google.three-live:*:v2.2.0` doesn't exist. Use `v2.2.1`. The compiled shaders are now part of the repository, so building the Android libraries no longer downloads Filament's shader compiler. Nothing else changed in the engine.
+
 ## [2.2.0] - 2026-12-30
 
 ### Added
