@@ -1473,6 +1473,11 @@
   background-color: rgba(16, 28, 44, 0.88);
 }
 
+.studio-zero-state {
+  width: 94vw;
+  padding: 20px 16px 18px;
+}
+
 .studio-zero-panel {
   position: fixed;
   top: 50%;
@@ -1625,6 +1630,16 @@
   padding: 2px;
   gap: 2px;
   align-items: center;
+}
+
+.studio-ar-hint {
+  position: fixed;
+  top: 96px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 14px;
+  font-size: 13px;
+  color: #e2e8f0;
 }
 
 .studio-ar-pill {

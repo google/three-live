@@ -26,10 +26,12 @@ import {
   isBridgeProjectActive,
   readArray,
   readBool,
+  readNum,
   readStr,
   releaseBlobSafe,
   sctx,
   showToast,
+  write,
 } from './studio_store.mjs';
 import {fitsHostJson, normalizeBaseUrl, parseHttpUrl} from './url_utils.mjs';
 
@@ -161,37 +163,27 @@ export async function exportModel(rawFormat) {
   }
 }
 
+/** Starts AR. In the apps, the same button also leaves it. */
 export async function activateAR() {
-  if (sctx.platform === 'web') {
-    const pre = await callHost('studio.host.viewport', {op: 'arPreflight'}).catch(() => null);
-    if (pre && pre.blockedMessage) {
-      showToast(asStr(pre.blockedMessage, 'AR is unavailable on this device'), Number(pre.durationMs) || 9000);
-      return;
-    }
+  if (sctx.platform !== 'web') {
+    write('drawerOpen', false);
+    write('arKey', readNum('arKey', 0) + 1);
+    return;
+  }
+  const pre = await callHost('studio.host.viewport', {op: 'arPreflight'}).catch(() => null);
+  if (pre && pre.blockedMessage) {
+    showToast(asStr(pre.blockedMessage, 'AR is unavailable on this device'), Number(pre.durationMs) || 9000);
+    return;
   }
   try {
     const res = await callHost('threeLive.activateAR', {});
     if (res && res.supported === false) {
-      if (sctx.platform === 'android') {
-        showToast('Use the AR button in the viewport to launch Scene Viewer');
-      } else if (sctx.platform === 'ios') {
-        showToast('Use the AR button in the viewport to launch Quick Look');
-      } else {
-        showToast('AR is unavailable on this device');
-      }
-      return;
-    }
-    if (res && res.activated === false) {
+      showToast('AR is unavailable on this device');
+    } else if (res && res.activated === false) {
       showToast(asStr(res.reason || res.error || res.status, 'AR session did not start'));
     }
   } catch (err) {
-    if (sctx.platform === 'android') {
-      showToast('Use the AR button in the viewport to launch Scene Viewer');
-    } else if (sctx.platform === 'ios') {
-      showToast('Use the AR button in the viewport to launch Quick Look');
-    } else {
-      showToast('AR unavailable: ' + ((err && err.message) || String(err)));
-    }
+    showToast('AR unavailable: ' + ((err && err.message) || String(err)));
   }
 }
 

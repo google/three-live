@@ -123,7 +123,7 @@ import {
 
 import {BackendModal} from './components/BackendModal';
 import {BookmarkStrip} from './components/BookmarkStrip';
-import {BottomDock, WebArPill} from './components/BottomDock';
+import {BottomDock, ArHint, ArPill} from './components/BottomDock';
 import {CreateModal} from './components/CreateModal';
 import {Drawer} from './components/Drawer';
 import {EmptyGallery} from './components/EmptyGallery';
@@ -240,6 +240,8 @@ export default function StudioApp() {
   const [xrEnterLabel, setXrEnterLabel] = useState('Enter AR');
   const [arPill, setArPill] = useState(false);
   const [arIsStill, setArIsStill] = useState(false);
+  const [arKey, setArKey] = useState(0);
+  const [arStatus, setArStatus] = useState('off');
   const [headsetOptionsOpen, setHeadsetOptionsOpen] = useState(false);
   const [phoneQrOpen, setPhoneQrOpen] = useState(false);
   const [phoneQr, setPhoneQr] = useState('');
@@ -674,6 +676,8 @@ export default function StudioApp() {
         renderer="webgpu"
         cameraControls={true}
         ar={arAvailable}
+        arKey={arKey}
+        arButton={!arPill}
         autoplay={false}
         autoRotate={autoRotate}
         exposure={viewExposureAttr}
@@ -775,6 +779,7 @@ export default function StudioApp() {
           })
         }
         onNavigationChange={(e) => setNavigation(e.mode)}
+        onArStatus={(e) => setArStatus(e.status)}
         onBookmarkChange={(e) => runBookmarkChange({name: e.name, lensShift: e.lensShift})}
         onEditResult={(e) =>
           runOnEditResult({
@@ -903,7 +908,7 @@ export default function StudioApp() {
           />
         )}
 
-        {appReady && !photoMode && hasModel && (
+        {appReady && !photoMode && hasModel && arStatus === 'off' && (
           <BottomDock
             activeBookmark={activeBookmark} activeTab={activeTab} bookmarkNames={bookmarkNames}
             drawerOpen={drawerOpen} hasSolar={hasSolar} isWalking={isWalking} isWide={isWide}
@@ -918,10 +923,13 @@ export default function StudioApp() {
         )}
       </Box>
 
-      {/* Web only: the native apps draw their own AR button in the viewport */}
-      {appReady && hasModel && arPill && arAvailable && !photoMode && !drawerOpen && (
-        <WebArPill xrDevice={xrDevice} xrEnterLabel={xrEnterLabel} onActivateAR={handleActivateAR} />
+      {appReady && hasModel && arPill && arAvailable && !photoMode && !drawerOpen && !sunOpen && (
+        <ArPill
+          arStatus={arStatus} xrDevice={xrDevice} xrEnterLabel={xrEnterLabel}
+          onActivateAR={handleActivateAR}
+        />
       )}
+      {arStatus !== 'off' && <ArHint arStatus={arStatus} />}
 
       {/* Collapsible Edit Surface: Right drawer on desktop/tablet, bottom sheet on phone */}
       {appReady && !photoMode && drawerOpen && isWide && (

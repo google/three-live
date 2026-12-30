@@ -237,7 +237,7 @@ export function CreateModal({
                     Choose files…
                   </Text>
                   <Text className="studio-body-muted">
-                    .glb, .gltf, or .js — select multiple to include linked .bin, textures, or modules
+                    .glb, .gltf, or .js, plus any linked files
                   </Text>
                 </VStack>
               </Button>

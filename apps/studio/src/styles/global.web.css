@@ -135,11 +135,6 @@ html, body {
   max-width: calc(100vw - 396px) !important;
 }
 
-.studio-zero-state {
-  width: 94vw;
-  padding: 20px 16px 18px;
-}
-
 .studio-demo-strip {
   scroll-snap-type: x mandatory;
   -webkit-overflow-scrolling: touch;

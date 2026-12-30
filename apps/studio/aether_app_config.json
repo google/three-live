@@ -26,7 +26,7 @@
     "mode": "none"
   },
   "prefetch": "none",
-  "offline": "none",
+  "offline": "lazy",
   "server": {
     "host": "127.0.0.1",
     "port": 4310,

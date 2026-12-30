@@ -1423,8 +1423,8 @@ test('Studio Project tab & Zero-State UX: closeProject, deduplicated exports, de
   const topHudSrc = readStudioFile('components/TopHud.tsx', STUDIO_ROOT);
   assert.match(
     rootSrc,
-    /\{appReady && !photoMode && hasModel && \(\s*<BottomDock\b/,
-    'index.tsx must gate <BottomDock> until hasModel is true',
+    /\{appReady && !photoMode && hasModel && arStatus === 'off' && \(\s*<BottomDock\b/,
+    'index.tsx must hide <BottomDock> until hasModel is true, and in live AR',
   );
   assert.match(dockSrc, /<HStack\s+id="studio_dock"/, 'BottomDock must render #studio_dock');
   assert.ok(
@@ -3194,6 +3194,18 @@ test('phone AR: Studio draws one AR button clear of the dock, and explains when 
   const web = readHostByPath(WEB_HOST_PATH);
   assert.match(web, /isSessionSupported\('immersive-ar'\)/);
   assert.match(web, /Google Play Services for AR/);
+});
+
+test('native AR: both apps start it from the shared button through arKey', () => {
+  for (const p of [ANDROID_HOST_PATH, IOS_HOST_PATH]) {
+    const src = readHostByPath(p);
+    assert.match(src, /"arPill"(, |: )true/, path.basename(p));
+  }
+  const tsx = readStudioJsx(STUDIO_ROOT);
+  assert.match(tsx, /arKey=\{arKey\}\s+arButton=\{!arPill\}/);
+  const boot = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'lib', 'studio_boot.mjs'), 'utf8');
+  assert.equal(boot.match(/write\('arPill'/g).length, 2, 'web and native both show it');
+  assert.match(tsx, /onArStatus=\{\(e\) => setArStatus\(e\.status\)\}/);
 });
 
 test('phone sheet: nothing that changes shares an id with the desktop drawer', () => {

@@ -141,6 +141,7 @@ export async function bootStudio() {
       write('arIsStill', Boolean(info.arIsStill));
     } else {
       write('arAvailable', Boolean(info.arAvailable));
+      write('arPill', Boolean(info.arPill));
       write('photoCanNativeShare', Boolean(info.photoCanNativeShare));
     }
   });

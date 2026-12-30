@@ -504,17 +504,15 @@ test('scene_actions: activateAR, exportModel, openUrl scheme/userinfo/control-ch
   const env2 = makeAdapter({
     platform: 'android',
     initial: {hasModel: true, bridgeConnected: true, bridgeProjectPath: '/p', exportsList: [{filename: 'a.usdz', url: 'http://127.0.0.1:4310/a.usdz'}]},
-    hostHandlers: {
-      'threeLive.activateAR': () => ({supported: false}),
-    },
   });
   t.after(() => env2.cleanup());
+  env2.state.set('drawerOpen', true);
   await activateAR();
-  assert.match(env2.toasts.at(-1), /Scene Viewer/);
-
+  assert.equal(env2.state.get('arKey'), 1);
+  assert.equal(env2.state.get('drawerOpen'), false);
   sctx.platform = 'ios';
   await activateAR();
-  assert.match(env2.toasts.at(-1), /Quick Look/);
+  assert.equal(env2.state.get('arKey'), 2, 'the same button leaves AR');
 
   await exportModel('usdz');
   assert.ok(env2.hostCalls.some((c) => c.name === 'studio.host.openUrl' && c.args.url === 'http://127.0.0.1:4310/a.usdz'));

@@ -95,7 +95,7 @@ extension StudioHostRuntime {
         "arAvailable": arAvailable,
         "xrDevice": "phone",
         "arPill": true,
-        "arIsStill": true,
+        "arIsStill": false,
         "photoCanNativeShare": true,
         "bundledDemos": bundledMeta,
       ])

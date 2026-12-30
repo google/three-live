@@ -122,13 +122,25 @@ export function BottomDock({
   );
 }
 
-export function WebArPill({xrDevice, xrEnterLabel, onActivateAR}) {
+export function ArPill({arStatus, xrDevice, xrEnterLabel, onActivateAR}) {
   return (
     <Button
       id="studio_ar_pill"
       className="studio-pill studio-interactive studio-btn studio-ar-pill"
       onClick={() => onActivateAR()}>
-      {xrDevice === 'headset' ? xrEnterLabel : 'View in AR'}
+      {arStatus !== 'off' ? 'Exit AR' : xrDevice === 'headset' ? xrEnterLabel : 'View in AR'}
     </Button>
+  );
+}
+
+export function ArHint({arStatus}) {
+  return (
+    <Text id="studio_ar_hint" className="studio-pill studio-ar-hint">
+      {arStatus === 'placed'
+        ? 'Drag to move, pinch to scale, twist to turn'
+        : arStatus === 'ready'
+          ? 'Tap to place'
+          : 'Move your phone slowly over the floor or a table'}
+    </Text>
   );
 }
