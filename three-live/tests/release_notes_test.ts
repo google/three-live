@@ -185,7 +185,24 @@ const changelogText = fs.readFileSync(findChangelogPath(), 'utf8');
   console.log('   [PASS] v2.1.0 extracts isolated 2.1.0 section cleanly');
 }
 
-// 6. Unstamped tag falls back to [Unreleased] with rewritten version heading.
+// 6. Exact v2.2.0 extraction covers 2.2.0 entries without leaking [2.1.0].
+{
+  const notes220 = extractReleaseNotes(changelogText, 'v2.2.0');
+  assert(
+    notes220.startsWith('## [2.2.0] - 2026-12-30\n'),
+    'Expected [2.2.0] heading at start of v2.2.0 notes',
+  );
+  for (const expected of ['XRArPlacementController', ':arcore', 'pointerEvents']) {
+    assert(notes220.includes(expected), `Expected "${expected}" in [2.2.0] section`);
+  }
+  assert(
+    !notes220.includes('## [2.1.0]'),
+    '[2.2.0] extraction must stop before ## [2.1.0]',
+  );
+  console.log('   [PASS] v2.2.0 extracts isolated 2.2.0 section cleanly');
+}
+
+// 7. Unstamped tag falls back to [Unreleased] with rewritten version heading.
 {
   const syntheticChangelog = [
     '## [Unreleased]',

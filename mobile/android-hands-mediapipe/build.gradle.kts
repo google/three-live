@@ -62,7 +62,7 @@ publishing {
     register<MavenPublication>("release") {
       groupId = "com.google.threelive"
       artifactId = "hands-mediapipe"
-      version = "2.1.0"
+      version = "2.2.0"
       afterEvaluate { from(components["release"]) }
 
       pom {

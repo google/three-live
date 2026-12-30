@@ -24,11 +24,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-30
+
 ### Added
 
+- **Live AR in iOS apps:** `XRArPlacementController` places a scene in the room with ARKit: Apple's surface guide, tap to place, drag to move, pinch to scale, twist to turn, and lighting from the camera. Taps and physics keep working in AR. The SwiftUI example app uses it for its View in AR button.
 - **Live AR in Android apps (`:arcore`):** `ThreeLiveArSession` shows a Filament-rendered scene in the room with ARCore: live camera, tap to place, drag to move, pinch to scale, twist to turn, and lighting that follows the room. Taps and physics keep working in AR. Needs Android 8.1 and the `CAMERA` permission. The Compose example app uses it for its View in AR button.
 - **Ballpit demo in Studio, with scene physics on web:** Outside an XR session, `physics: 'dynamic'` objects on web now land on the scene's own floor and props, and tapping tosses them: tap an object to toss it, or anything else to toss them all. This matches the existing Android and iOS behavior. Ballpit replaces Pagoda on Studio's start screen; Pagoda still opens with `?demo=pagoda`.
 - **New Studio XR tab:** One main button for your device: View in AR on a phone, Open on your phone (a QR code) on a desktop, and Enter AR or VR on a headset. On desktop, Show in a room places the scene in a living room at real size. The session mode, simulator, and shared room controls are gone from Studio; the `<three-live>` attributes remain.
+- **Orbit keyboard controls:** `W`/`S` move closer and farther, `A`/`D` and `Q`/`E` pan, and `Shift` plus the arrow keys pan. Browser shortcuts such as `Cmd+Shift+R` no longer move the camera.
+
+### Changed
+
+- **Materials are single-sided by default:** scenes that relied on seeing the back of a surface need `side: THREE.DoubleSide`, as in Three.js.
+- **Tapping a physics object tosses only that object.** Before, its neighbours jumped too. A finger tap that just misses a small object counts for the nearest one, including one that was moving when the finger landed. Tapping anything else still tosses them all.
 
 ### Fixed
 
@@ -43,6 +52,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **WebXR sessions show the scene (Web):** AR and VR sessions now draw into the headset or phone framebuffer; before, every frame went to the page canvas instead. A `renderer="webgpu"` viewer switches to WebGL when a session starts and returns to WebGPU when it ends, so normal viewing stays on WebGPU.
 - **Phone AR touch (Web):** Tapping an object in AR selects it, and only a real drag moves the placed model, following the finger.
 - **Scene physics in AR (Web):** Dynamic objects land on the scene's own floor and props in AR, matching Android and iOS. `xr-depth="occlusion-physics"` still uses the real room.
+- **Taps pass through `pointerEvents: 'none'` objects** on web, iOS, and Android, and hit what is behind them.
+- **AR on Android stays put when tracking drops:** covering the camera for a moment no longer makes the placed model jump.
+- **Grabs in AR (Web):** a grabbed object stays with the hand after the scene is placed, and is let go when hand input is lost.
 
 ### Removed
 
