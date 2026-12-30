@@ -44,6 +44,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Phone AR touch (Web):** Tapping an object in AR selects it, and only a real drag moves the placed model, following the finger.
 - **Scene physics in AR (Web):** Dynamic objects land on the scene's own floor and props in AR, matching Android and iOS. `xr-depth="occlusion-physics"` still uses the real room.
 
+### Removed
+
+-   The standalone Spatial XR page (`/xr/`). Its address now opens Studio:
+    links that carry a scene still open that scene, and all others open the
+    Ballpit demo. Studio's XR tab covers AR and headsets.
+
 ## [2.1.0] - 2026-12-28
 
 ### Breaking Changes

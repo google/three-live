@@ -30,7 +30,7 @@ limitations under the License.
 **[📦 Install](#install-packages-and-bundles)** •
 **[▶ Live 3D Studio](https://google.github.io/three-live/studio/)** •
 **[🧩 Domain Kits Catalog](https://google.github.io/three-live/kits/)** •
-**[🥽 Live Spatial XR Studio](https://google.github.io/three-live/xr/)** •
+**[🥽 AR & XR Demo](https://google.github.io/three-live/studio/?demo=ballpit)** •
 **[📚 Docs](#documentation-guide)**
 
 </div>
@@ -842,7 +842,7 @@ $ make android-demo  # Build JNI .so slices and debug Compose quickstart APK
 $ make ios-demo      # Build XCFramework, generate .xcodeproj, and open in Xcode (macOS)
 $ make test          # Run full Android, iOS, Rust compiler, and Web parity test suites
 $ make web           # Compile all <three-live> JS bundles and embedded engine
-$ make web-demo      # Serve standalone HTML quickstart at /three/ and XR demo at /xr/
+$ make web-demo      # Serve standalone HTML quickstart at /three/
 ```
 
 ---
