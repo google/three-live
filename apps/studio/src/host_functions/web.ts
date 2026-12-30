@@ -641,7 +641,7 @@ function openUpRoom(meshes, clear) {
       const byZ = Math.abs(a[2] - cz) > ROOM.wallZ && Math.abs(n[2]) >= square;
       const longest = Math.max(Math.hypot(...u), Math.hypot(...v), Math.hypot(b[0] - c[0], b[1] - c[1], b[2] - c[2]));
       const isStrip = Math.hypot(...n) < 0.05 * longest;
-      const isEdge = clear && a[1] > 0.15 && (isStrip || (!byX && !byZ));
+      const isEdge = clear && Math.max(a[1], b[1], c[1]) > 0.15 && (isStrip || (!byX && !byZ));
       if (facing < 0 || isEdge) {
         index.setX(t + 1, index.getX(t));
         index.setX(t + 2, index.getX(t));

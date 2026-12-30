@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Room preview (Studio):** "Show in a room" no longer leaves the thin edges of door and window openings standing as dark posts.
 - **Leaving AR (Web):** the 3D view comes back when an AR or VR session ends on a `renderer="webgpu"` viewer; before, it stayed blank until the page was reloaded.
 - **WebXR sessions show the scene (Web):** AR and VR sessions now draw into the headset or phone framebuffer; before, every frame went to the page canvas instead. A `renderer="webgpu"` viewer switches to WebGL when a session starts and returns to WebGPU when it ends, so normal viewing stays on WebGPU.
 - **Phone AR touch (Web):** Tapping an object in AR selects it, and only a real drag moves the placed model, following the finger.
