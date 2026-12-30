@@ -189,6 +189,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private var sceneIndex: GltfSceneIndex? = null
   private var nodeEntities = IntArray(0)
   private val entityToNode = HashMap<Int, Int>()
+  private var pointerTargets = PointerTargets(emptyList())
   private val hiddenEntities = HashSet<Int>()
   private val cutawayShadowSuppressed = HashSet<Int>()
   private var baseCastShadowByNode = BooleanArray(0)
@@ -957,6 +958,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       } catch (e: RuntimeException) {
         emptyList()
       }
+    pointerTargets = PointerTargets(traits)
     val lMap = HashMap<Int, com.google.threelive.XRLightingTrait>()
     val oMap = HashMap<Int, com.google.threelive.XROutlineTrait>()
     val fixtures = ArrayList<Pair<String, com.google.threelive.XRLightingTrait>>()
@@ -2838,6 +2840,12 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         onResult(
           if (node < 0 && instance < 0) {
             null
+          } else if (!pointerTargets.accepts(node)) {
+            // Filament reports only the front-most object, so look behind this one with a ray.
+            val origin = DoubleArray(3)
+            val dir = DoubleArray(3)
+            ray(xPx, yPx, origin, dir)
+            raycastBounds(origin, dir)
           } else {
             ThreeLivePick(node, hitPointForEntity(xPx, yPx, result.renderable, node), instance)
           }
@@ -2923,28 +2931,20 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   /**
    * Synchronous scene raycast using world AABBs for broad-phase culling and cached triangle BVHs
    * for exact surface hits (falling back to world AABB when triangle geometry is unavailable).
+   * Nodes with `userData.xr.pointerEvents: 'none'` are skipped.
    */
   private fun raycastBounds(origin: DoubleArray, dir: DoubleArray): ThreeLivePick? {
     val unitDir = XRSpatialMath.normalizeRayDir(dir.copyOf()) ?: return null
-    var best = Double.POSITIVE_INFINITY
-    var bestNode = -1
-    for ((entity, node) in entityToNode) {
-      val box = worldBounds(entity) ?: continue
-      val boxT = rayBoxEntry(origin, unitDir, box) ?: continue
-      if (boxT >= best) continue
-      val hasBvh = sceneIndex?.collisionBvhForNode(node) != null
-      val t =
-        if (hasBvh) {
-          hitDistanceOnMesh(origin, unitDir, entity, node, best) ?: continue
-        } else {
-          boxT
+    val (bestNode, best) =
+      pointerTargets.nearest(entityToNode) { entity, node, maxDist ->
+        val boxT = worldBounds(entity)?.let { rayBoxEntry(origin, unitDir, it) }
+        when {
+          boxT == null || boxT >= maxDist -> null
+          sceneIndex?.collisionBvhForNode(node) != null ->
+            hitDistanceOnMesh(origin, unitDir, entity, node, maxDist)
+          else -> boxT
         }
-      if (t < best) {
-        best = t
-        bestNode = node
-      }
-    }
-    if (bestNode < 0) return null
+      } ?: return null
     return ThreeLivePick(
       bestNode,
       floatArrayOf(

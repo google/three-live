@@ -232,7 +232,7 @@
         guard r.state == .ended, let view = arView else { return }
         if !view.isFirstResponder { _ = view.becomeFirstResponder() }
         orbit.touch(now: ProcessInfo.processInfo.systemUptime)
-        if let hit = view.hitTest(r.location(in: view), query: .nearest, mask: .all).first {
+        if let hit = session?.nearestPointerHit(at: r.location(in: view), in: view) {
           _ = session?.handleTap(on: hit.entity, hitPoint: hit.position)
           onTapNode?(hit.entity.name.isEmpty ? "mesh" : hit.entity.name)
         }
