@@ -29,7 +29,8 @@ import {
   deriveSidecarUrl,
   sanitizeSceneThreeLiveToSidecar,
   sanitizeSidecarConfig,
-} from '../src/sidecar_config.mjs';
+} from '../src/lib/sidecar_config.mjs';
+import {readHostSource, stageWebHostModule} from './_test_host_loader.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -49,13 +50,12 @@ async function waitFor(predicate, timeoutMs = 2000) {
 }
 
 async function createSidecarWebHarness(opts = {}) {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-sidecar-web-test-'));
-  const rawSrc = fs.readFileSync(WEB_HOST_PATH, 'utf8');
-  const jsSrc = rawSrc
-    .replace(/^import type \{HostFunctions\} from 'aether\/host';\s*$/m, '')
-    .replace(/^\}\s*satisfies\s+HostFunctions;\s*$/m, '};');
-  const modPath = path.join(tmpDir, 'web_host.mjs');
-  fs.writeFileSync(modPath, jsSrc, 'utf8');
+  const staged = stageWebHostModule({
+    studioRoot: STUDIO_ROOT,
+    prefix: 'studio-sidecar-web-test-',
+  });
+  const tmpDir = staged.tmpDir;
+  const modPath = staged.entryPath;
 
   const state = new Map();
   const storage = new Map();
@@ -381,7 +381,7 @@ test('sanitizeSidecarConfig allowlists display-safe fields and strips bridge & p
 });
 
 test('SIDECAR_VIEWER_ATTR_KEYS matches VIEWER_ATTR_MAP in web.ts', () => {
-  const webSrc = fs.readFileSync(WEB_HOST_PATH, 'utf8');
+  const webSrc = readHostSource('web', STUDIO_ROOT);
   const m = webSrc.match(/const VIEWER_ATTR_MAP = \{([\s\S]*?)\n\};/);
   assert.ok(m, 'VIEWER_ATTR_MAP must exist in web.ts');
   const keys = [...m[1].matchAll(/^\s*([a-zA-Z0-9_]+)\s*:/gm)].map((x) => x[1]);
@@ -697,8 +697,10 @@ test('web.ts handles explicit ?config=, drops stale sidecar on rapid switch, and
 });
 
 test('Web, Android, iOS, bridge server, and README maintain sidecar config parity', () => {
+  const sidecarLibSrc = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'lib', 'sidecar_config.mjs'), 'utf8');
   for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
-    const src = fs.readFileSync(hostPath, 'utf8');
+    const rawHost = readHostSource(hostPath === WEB_HOST_PATH ? 'web' : hostPath === ANDROID_HOST_PATH ? 'android' : 'ios', STUDIO_ROOT);
+    const src = hostPath === WEB_HOST_PATH ? rawHost + '\n' + sidecarLibSrc : rawHost;
     for (const token of [
       'deriveSidecarUrl',
       'sanitizeSidecarConfig',
@@ -713,10 +715,10 @@ test('Web, Android, iOS, bridge server, and README maintain sidecar config parit
       assert.ok(src.includes(token), `${path.basename(hostPath)} must implement ${token}`);
     }
   }
-  const androidSrc = fs.readFileSync(ANDROID_HOST_PATH, 'utf8');
+  const androidSrc = readHostSource('android', STUDIO_ROOT);
   assert.ok(androidSrc.includes('urlLoadGen'), 'android.kt must track urlLoadGen');
   assert.ok(androidSrc.includes('applySidecarState'), 'android.kt must call applySidecarState');
-  const iosSrc = fs.readFileSync(IOS_HOST_PATH, 'utf8');
+  const iosSrc = readHostSource('ios', STUDIO_ROOT);
   assert.ok(iosSrc.includes('urlLoadGen'), 'ios.swift must track urlLoadGen');
   assert.ok(iosSrc.includes('applySidecarState'), 'ios.swift must call applySidecarState');
   assert.ok(iosSrc.includes('httpShouldHandleCookies = false'), 'ios.swift must disable cookies on sidecar fetch');
@@ -849,15 +851,19 @@ test('Studio TSX, Web, Android, and iOS maintain solar mood binding parity', () 
   assert.ok(tsxSrc.includes('mood={viewMood}'), 'index.tsx must bind mood={viewMood}');
   assert.ok(tsxSrc.includes("timeOfDay={hasSolar ? (timeOfDayExpr || String(timeOfDay)) : ''}"), 'index.tsx must bind symbolic timeOfDayExpr');
   assert.ok(tsxSrc.includes("{hour: 20.5, mood: 'dusk'}"), 'Dusk chip must pass mood: dusk');
+  const sidecarLibSrc = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'lib', 'sidecar_config.mjs'), 'utf8');
   for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
-    const src = fs.readFileSync(hostPath, 'utf8');
+    const rawHost = readHostSource(hostPath === WEB_HOST_PATH ? 'web' : hostPath === ANDROID_HOST_PATH ? 'android' : 'ios', STUDIO_ROOT);
+    const src = hostPath === WEB_HOST_PATH ? rawHost + '\n' + sidecarLibSrc : rawHost;
     for (const token of ['normalizeSolarMood', 'isNumericMood', 'timeOfDayExpr', 'viewMood']) {
       assert.ok(src.includes(token), `${path.basename(hostPath)} must implement ${token}`);
     }
   }
-  const androidSrc = fs.readFileSync(ANDROID_HOST_PATH, 'utf8');
-  const openModelIdx = androidSrc.indexOf('private fun openLocalModelFile');
-  const applyScIdx = androidSrc.indexOf('applySidecarState(s, sidecar)', openModelIdx);
+  const androidSrc = readHostSource('android', STUDIO_ROOT);
+  const openModelIdx = androidSrc.indexOf('internal fun AppHostFunctions.openLocalModelFile');
+  assert.notEqual(openModelIdx, -1, 'android host must define openLocalModelFile');
+  const applyScIdx = androidSrc.indexOf('applySidecarState(s, effectiveSidecar)', openModelIdx);
+  assert.notEqual(applyScIdx, -1, 'android openLocalModelFile must call applySidecarState');
   const clearAfterSc = androidSrc.indexOf('setState("viewMood", "")', applyScIdx);
   assert.ok(clearAfterSc === -1 || clearAfterSc - applyScIdx > 1500, 'android.kt must not wipe sidecar viewMood after applySidecarState');
 });
@@ -947,7 +953,7 @@ test('sidecar and Studio hosts support exposure="auto" and adaptive exposure bou
     assert.ok(tsxSrc.includes(token), `index.tsx must include ${token}`);
   }
   for (const hostPath of [ANDROID_HOST_PATH, IOS_HOST_PATH]) {
-    const src = fs.readFileSync(hostPath, 'utf8');
+    const src = readHostSource(hostPath === WEB_HOST_PATH ? 'web' : hostPath === ANDROID_HOST_PATH ? 'android' : 'ios', STUDIO_ROOT);
     for (const token of ['"exposureAuto"', '"viewExposureAuto"', '"viewExposureAttr"', '"viewExposureMin"', '"viewExposureMax"', '"viewExposureSpeed"', 'applyViewerExposure', 'lastViewerExposure']) {
       assert.ok(src.includes(token), `${path.basename(hostPath)} must include ${token}`);
     }
@@ -1034,7 +1040,7 @@ test('web.ts studio.renderCycles preserves photoRenderSource on error, toasts wh
     assert.ok(h.toasts.some((t) => /active bridge project/i.test(t)));
 
     // Verify formatPhotoFilename maps 'cycles' -> '_cycles.png'.
-    const {formatPhotoFilename} = await import(pathToFileURL(path.join(STUDIO_ROOT, 'src', 'photoreal_prompt.mjs')).href);
+    const {formatPhotoFilename} = await import(pathToFileURL(path.join(STUDIO_ROOT, 'src', 'lib', 'photoreal_prompt.mjs')).href);
     assert.ok(formatPhotoFilename('House', 'cycles').endsWith('_cycles.png'));
   } finally {
     h.cleanup();
@@ -1043,10 +1049,10 @@ test('web.ts studio.renderCycles preserves photoRenderSource on error, toasts wh
 
 test('sidecar timeout is 8000 ms across platforms, loopback uses no-store, and viewer allowlists stay in lockstep', async () => {
   assert.equal(SIDECAR_TIMEOUT_MS, 8000);
-  const webSrc = fs.readFileSync(WEB_HOST_PATH, 'utf8');
-  const androidSrc = fs.readFileSync(ANDROID_HOST_PATH, 'utf8');
-  const iosSrc = fs.readFileSync(IOS_HOST_PATH, 'utf8');
-  assert.ok(webSrc.includes('const SIDECAR_TIMEOUT_MS = 8000;'), 'web.ts timeout must be 8000 ms');
+  const webSrc = readHostSource('web', STUDIO_ROOT);
+  const androidSrc = readHostSource('android', STUDIO_ROOT);
+  const iosSrc = readHostSource('ios', STUDIO_ROOT);
+  assert.ok(webSrc.includes('SIDECAR_TIMEOUT_MS'), 'web host must reuse shared SIDECAR_TIMEOUT_MS');
   assert.ok(androidSrc.includes('val timeoutMs = 8_000'), 'android.kt timeout must be 8000 ms');
   assert.ok(iosSrc.includes('req.timeoutInterval = 8.0'), 'ios.swift timeout must be 8.0 s');
 
@@ -1387,11 +1393,11 @@ test('Bridge threeLiveJson honors explicit project precedence, one-shot guard on
   }
 
   // Native parity checks for iOS & Android threeLiveJson sidecar precedence + one-shot guard.
-  const androidSrc = fs.readFileSync(ANDROID_HOST_PATH, 'utf8');
-  const iosSrc = fs.readFileSync(IOS_HOST_PATH, 'utf8');
+  const androidSrc = readHostSource('android', STUDIO_ROOT);
+  const iosSrc = readHostSource('ios', STUDIO_ROOT);
 
   // 1. iOS applySidecarState sets title and subtitle when non-empty (matching Android).
-  const iosApplyScMatch = iosSrc.match(/private func applySidecarState\([\s\S]*?\n  \}/);
+  const iosApplyScMatch = iosSrc.match(/(?:private )?func applySidecarState\([\s\S]*?\n  \}/);
   assert.ok(iosApplyScMatch, 'ios.swift must define applySidecarState');
   assert.ok(iosApplyScMatch[0].includes('key: "title"'), 'ios.swift applySidecarState must set title');
   assert.ok(iosApplyScMatch[0].includes('key: "subtitle"'), 'ios.swift applySidecarState must set subtitle');
@@ -1400,8 +1406,8 @@ test('Bridge threeLiveJson honors explicit project precedence, one-shot guard on
   //    populate activeExplicitSidecar from project in applyProject (!preserveView),
   //    and reset activeSceneThreeLiveApplied in scene-open/close paths.
   for (const [label, src, fnPrefix, closeMarker] of [
-    ['android.kt', androidSrc, 'private fun ', 'HostFunctionRegistry.register("studio.closeProject")'],
-    ['ios.swift', iosSrc, 'private func ', 'reg.register("studio.closeProject")'],
+    ['android.kt', androidSrc, 'internal fun AppHostFunctions.', 'HostFunctionRegistry.register("studio.closeProject")'],
+    ['ios.swift', iosSrc, 'func ', 'reg.register("studio.closeProject")'],
   ]) {
     assert.ok(src.includes('activeSceneThreeLiveApplied'), `${label} must declare activeSceneThreeLiveApplied`);
     const onSceneIdx = src.indexOf('studio.onSceneLoaded');

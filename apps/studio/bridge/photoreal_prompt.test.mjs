@@ -40,7 +40,8 @@ import {
   normalizePhotoOrientation,
   humanizeSceneCue,
   resolvePhotorealCapability,
-} from '../src/photoreal_prompt.mjs';
+} from '../src/lib/photoreal_prompt.mjs';
+import {readHostSource} from './_test_host_loader.mjs';
 
 test('buildPhotorealScenePrompt includes geometry lock, lens, solar cue, bookmark, and deduped materials', () => {
   const prompt = buildPhotorealScenePrompt({
@@ -441,9 +442,9 @@ test('Photo Preview UX omits prompt-copy/context clutter and maintains Web, Andr
   const photoOverlaySrc = readStudioFile('components/PhotoOverlay.tsx', studioRoot);
   assert.ok(photoOverlaySrc.includes('id="studio_photo_overlay"'), 'PhotoOverlay must render #studio_photo_overlay');
   assert.ok(readStudioFile('components/BackendModal.tsx', studioRoot).includes('<Dialog open={backendModalOpen}'), 'BackendModal must render <Dialog>');
-  const webSrc = fs.readFileSync(path.join(studioRoot, 'src', 'host_functions', 'web.ts'), 'utf8');
-  const androidSrc = fs.readFileSync(path.join(studioRoot, 'src', 'host_functions', 'android.kt'), 'utf8');
-  const iosSrc = fs.readFileSync(path.join(studioRoot, 'src', 'host_functions', 'ios.swift'), 'utf8');
+  const webSrc = readHostSource('web', studioRoot);
+  const androidSrc = readHostSource('android', studioRoot);
+  const iosSrc = readHostSource('ios', studioRoot);
 
   // Streamlined 1-click Photo UX: no prompt-copying, raw scene context box, or duplicate inline AI setup form
   assert.doesNotMatch(photoOverlaySrc, /Copy Scene Prompt|Copy Prompt|Scene context|Configure Image AI/);

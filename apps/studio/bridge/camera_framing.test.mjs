@@ -19,6 +19,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {readStudioFile, readStudioJsx} from './_test_studio_source.mjs';
+import {readHostSource, stageWebHostModule} from './_test_host_loader.mjs';
 import {createBridgeServer, extractGlbSceneSummary} from './server.mjs';
 import {createStudioMcpHandler, MCP_TOOLS} from './mcp.mjs';
 import {computeRestoreHiddenMeshes, computeToggleCutaway} from '../src/lib/view_options.mjs';
@@ -43,7 +44,7 @@ import {
   tiltToLensShift,
   upsertSavedBookmark,
   vfovDegToFocalLengthMm,
-} from '../src/camera_framing.mjs';
+} from '../src/lib/camera_framing.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -132,12 +133,12 @@ test('Studio Phase A Frame controls maintain Web, Android, and iOS parity', () =
     'studio.selectBookmark',
     'studio.saveBookmarkView',
   ];
-  for (const rel of [
-    'src/host_functions/web.ts',
-    'src/host_functions/android.kt',
-    'src/host_functions/ios.swift',
+  for (const [platform, rel] of [
+    ['web', 'src/host_functions/web.ts'],
+    ['android', 'src/host_functions/android.kt'],
+    ['ios', 'src/host_functions/ios.swift'],
   ]) {
-    const src = fs.readFileSync(path.join(studioDir, rel), 'utf8');
+    const src = readHostSource(platform, studioDir);
     for (const h of expectedHandlers) {
       assert.ok(src.includes(h), `${rel} missing ${h}`);
     }
@@ -218,8 +219,11 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
   assert.doesNotMatch(indexSrc, /setActiveBookmark\(bookmarkNames\[0\]\)/);
 
   // Verify Android and iOS only set viewerBookmarkName = name in the !match branch.
-  for (const rel of ['src/host_functions/android.kt', 'src/host_functions/ios.swift']) {
-    const src = fs.readFileSync(path.join(studioDir, rel), 'utf8');
+  for (const [platform, rel] of [
+    ['android', 'src/host_functions/android.kt'],
+    ['ios', 'src/host_functions/ios.swift'],
+  ]) {
+    const src = readHostSource(platform, studioDir);
     const idx = src.indexOf('studio.selectBookmark');
     assert.ok(idx >= 0, `${rel} missing studio.selectBookmark`);
     const slice = src.slice(idx, idx + 1500);
@@ -229,13 +233,12 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
   }
 
   // Runtime test on web.ts: select embedded Kitchen -> update in place -> select Living -> re-select Kitchen.
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-bm-override-'));
-  const rawSrc = fs.readFileSync(path.join(studioDir, 'src/host_functions/web.ts'), 'utf8');
-  const jsSrc = rawSrc
-    .replace(/^import type \{HostFunctions\} from 'aether\/host';\s*$/m, '')
-    .replace(/^\}\s*satisfies\s+HostFunctions;\s*$/m, '};');
-  const modPath = path.join(tmpDir, 'web_host.mjs');
-  fs.writeFileSync(modPath, jsSrc, 'utf8');
+  const staged = stageWebHostModule({
+    studioRoot: studioDir,
+    prefix: 'studio-bm-override-',
+  });
+  const tmpDir = staged.tmpDir;
+  const modPath = staged.entryPath;
 
   const state = new Map([
     ['hasModel', true],
@@ -804,12 +807,12 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
   assert.match(indexSrc, /AI CONNECTION/);
   assert.doesNotMatch(indexSrc, /3D EDITING BACKEND \(EDIT PANE\)/);
   assert.match(indexSrc, /walkPoseJson:\s*e\.walkPoseJson/);
-  for (const rel of [
-    'src/host_functions/web.ts',
-    'src/host_functions/android.kt',
-    'src/host_functions/ios.swift',
+  for (const [platform, rel] of [
+    ['web', 'src/host_functions/web.ts'],
+    ['android', 'src/host_functions/android.kt'],
+    ['ios', 'src/host_functions/ios.swift'],
   ]) {
-    const src = fs.readFileSync(path.join(studioDir, rel), 'utf8');
+    const src = readHostSource(platform, studioDir);
     for (const h of [
       'studio.autoFrameShot',
       'studio.cancelAutoFrame',
@@ -842,7 +845,7 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
       assert.ok(src.includes('walkPoseJson'), `${rel} missing walkPoseJson`);
     }
   }
-  const webSrc = fs.readFileSync(path.join(studioDir, 'src/host_functions/web.ts'), 'utf8');
+  const webSrc = readHostSource('web', studioDir);
   assert.match(
     webSrc,
     /function callDirectVisionAutoFrame[\s\S]{0,600}anthropic-dangerous-direct-browser-access/,
@@ -1011,12 +1014,12 @@ test('Phase C lens shift, cutaway, hiddenMeshes & bookmark fovDeg/lensShift pari
   assert.match(indexSrc, /cutaway=\{cutawayMode\}/);
   assert.match(indexSrc, /hiddenMeshes=\{hiddenMeshesStr\}/);
 
-  for (const rel of [
-    'src/host_functions/web.ts',
-    'src/host_functions/android.kt',
-    'src/host_functions/ios.swift',
+  for (const [platform, rel] of [
+    ['web', 'src/host_functions/web.ts'],
+    ['android', 'src/host_functions/android.kt'],
+    ['ios', 'src/host_functions/ios.swift'],
   ]) {
-    const src = fs.readFileSync(path.join(studioDir, rel), 'utf8');
+    const src = readHostSource(platform, studioDir);
     assert.ok(!src.includes('studio.setLensShift'), `${rel} should not register studio.setLensShift`);
     for (const h of [
       'frameTiltToLensShift',
@@ -1065,19 +1068,19 @@ test('Phase C lens shift, cutaway, hiddenMeshes & bookmark fovDeg/lensShift pari
 
   // Studio selectBookmark must reset cameraLensShift to 0 when a bookmark omits lensShift,
   // and levelCamera must clear viewerBookmarkName and compute auto tilt-to-shift across all 3 platforms.
-  const webHost = fs.readFileSync(path.join(studioDir, 'src/host_functions/web.ts'), 'utf8');
+  const webHost = readHostSource('web', studioDir);
   assert.match(webHost, /if \(!match\)[\s\S]{0,280}write\('cameraLensShift', 0\)/);
   assert.match(webHost, /'studio\.levelCamera'[\s\S]{0,1600}frameTiltToLensShift/);
   assert.match(webHost, /'studio\.centerOnSelection'[\s\S]{0,800}write\('cameraLensShift', 0\)/);
   assert.match(webHost, /'studio\.squareUpSelection'[\s\S]{0,1200}write\('cameraLensShift', 0\)/);
   assert.match(webHost, /function applyCameraRelayPayload[\s\S]{0,900}write\('cameraLensShift', 0\)/);
-  const ktHost = fs.readFileSync(path.join(studioDir, 'src/host_functions/android.kt'), 'utf8');
+  const ktHost = readHostSource('android', studioDir);
   assert.match(ktHost, /if \(match == null\)[\s\S]{0,280}s\.setState\("cameraLensShift", "0"\)/);
   assert.match(ktHost, /"studio\.levelCamera"[\s\S]{0,1800}frameTiltToLensShift/);
   assert.match(ktHost, /"studio\.centerOnSelection"[\s\S]{0,1200}s\.setState\("cameraLensShift", "0"\)/);
   assert.match(ktHost, /"studio\.squareUpSelection"[\s\S]{0,1600}s\.setState\("cameraLensShift", "0"\)/);
-  assert.match(ktHost, /fun applyCameraRelay[\s\S]{0,600}s\.setState\("cameraLensShift", "0"\)/);
-  const swHost = fs.readFileSync(path.join(studioDir, 'src/host_functions/ios.swift'), 'utf8');
+  assert.match(ktHost, /fun (?:AppHostFunctions\.)?applyCameraRelay[\s\S]{0,600}s\.setState\("cameraLensShift", "0"\)/);
+  const swHost = readHostSource('ios', studioDir);
   assert.match(swHost, /guard let mj = matchJson[\s\S]{0,280}setState\(key: "cameraLensShift", value: "0"\)/);
   assert.match(swHost, /"studio\.levelCamera"[\s\S]{0,1800}frameTiltToLensShift/);
   assert.match(swHost, /"studio\.centerOnSelection"[\s\S]{0,1400}setState\(key: "cameraLensShift", value: "0"\)/);
@@ -1103,15 +1106,12 @@ test('Phase C lens shift, cutaway, hiddenMeshes & bookmark fovDeg/lensShift pari
 });
 
 test('URL deep-link parsing (?demo=, ?model=, ?bridge=, #p=, #s=) and security validation', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-url-params-'));
-  const rawSrc = fs.readFileSync(path.join(studioDir, 'src/host_functions/web.ts'), 'utf8');
-  const jsSrc =
-    rawSrc
-      .replace(/^import type \{HostFunctions\} from 'aether\/host';\s*$/m, '')
-      .replace(/^\}\s*satisfies\s+HostFunctions;\s*$/m, '};') +
-    '\nexport {parseStudioUrl, resolveModelParamUrl, resolveConfigParamUrl, isAllowedBridgeParam};\n';
-  const modPath = path.join(tmpDir, 'web_url.mjs');
-  fs.writeFileSync(modPath, jsSrc, 'utf8');
+  const staged = stageWebHostModule({
+    studioRoot: studioDir,
+    prefix: 'studio-url-params-',
+  });
+  const tmpDir = staged.tmpDir;
+  const modPath = path.join(staged.hostDir, 'web', 'url.mjs');
   const prevWin = globalThis.window;
   const setLoc = (href) => {
     const u = new URL(href);

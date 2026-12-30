@@ -18,11 +18,11 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {fileURLToPath, pathToFileURL} from 'node:url';
+import {stageWebHostModule} from './_test_host_loader.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const STUDIO_ROOT = path.resolve(__dirname, '..');
-const WEB_HOST_PATH = path.join(STUDIO_ROOT, 'src', 'host_functions', 'web.ts');
 
 async function waitFor(predicate, timeoutMs = 2000) {
   const deadline = Date.now() + timeoutMs;
@@ -33,13 +33,12 @@ async function waitFor(predicate, timeoutMs = 2000) {
 }
 
 async function createBrowserHistoryHarness(opts = {}) {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-browser-history-test-'));
-  const rawSrc = fs.readFileSync(WEB_HOST_PATH, 'utf8');
-  const jsSrc = rawSrc
-    .replace(/^import type \{HostFunctions\} from 'aether\/host';\s*$/m, '')
-    .replace(/^\}\s*satisfies\s+HostFunctions;\s*$/m, '};');
-  const modPath = path.join(tmpDir, 'web_host.mjs');
-  fs.writeFileSync(modPath, jsSrc, 'utf8');
+  const staged = stageWebHostModule({
+    studioRoot: STUDIO_ROOT,
+    prefix: 'studio-browser-history-test-',
+  });
+  const tmpDir = staged.tmpDir;
+  const modPath = staged.entryPath;
 
   const state = new Map();
   const storage = new Map();

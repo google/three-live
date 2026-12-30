@@ -37,8 +37,8 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {appendPhotoPromptTweak, DEFAULT_IMAGE_MODELS} from '../src/photoreal_prompt.mjs';
-import {sanitizeSceneThreeLiveToSidecar} from '../src/sidecar_config.mjs';
+import {appendPhotoPromptTweak, DEFAULT_IMAGE_MODELS} from '../src/lib/photoreal_prompt.mjs';
+import {sanitizeSceneThreeLiveToSidecar} from '../src/lib/sidecar_config.mjs';
 import {
   buildAutoFrameSystemPrompt,
   mergeBookmarkNames,
@@ -46,7 +46,7 @@ import {
   sanitizeCameraRelayPayload,
   sanitizeSavedBookmark,
   upsertSavedBookmark,
-} from '../src/camera_framing.mjs';
+} from '../src/lib/camera_framing.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

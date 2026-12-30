@@ -19,6 +19,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {readStudioFile, readStudioJsx} from './_test_studio_source.mjs';
+import {readHostSource, stageWebHostModule} from './_test_host_loader.mjs';
 import {
   computeHideAllLayers,
   computeLayerFilter,
@@ -39,6 +40,8 @@ const STUDIO_ROOT = path.resolve(__dirname, '..');
 const WEB_HOST_PATH = path.join(STUDIO_ROOT, 'src', 'host_functions', 'web.ts');
 const ANDROID_HOST_PATH = path.join(STUDIO_ROOT, 'src', 'host_functions', 'android.kt');
 const IOS_HOST_PATH = path.join(STUDIO_ROOT, 'src', 'host_functions', 'ios.swift');
+const readHostByPath = (p) =>
+  readHostSource(p === WEB_HOST_PATH ? 'web' : p === ANDROID_HOST_PATH ? 'android' : 'ios', STUDIO_ROOT);
 
 function makeMinimalGlb(gltfObj) {
   let json = Buffer.from(JSON.stringify(gltfObj), 'utf8');
@@ -81,12 +84,7 @@ async function startServer(opts) {
  * with mock Aether state store, `<three-live>` viewer, and Direct LLM bundle.
  */
 async function createWebHostHarness(opts = {}) {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-web-host-test-'));
-  const rawSrc = fs.readFileSync(WEB_HOST_PATH, 'utf8');
-  const jsSrc = rawSrc
-    .replace(/^import type \{HostFunctions\} from 'aether\/host';\s*$/m, '')
-    .replace(/^\}\s*satisfies\s+HostFunctions;\s*$/m, '};');
-  const modPath = path.join(tmpDir, 'web_host.mjs');
+  const harnessId = `${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 
   const state = new Map();
   const storage = new Map();
@@ -291,7 +289,7 @@ async function createWebHostHarness(opts = {}) {
   // Bind per-harness browser globals lexically so any unawaited async work
   // settling after cleanup() cannot mutate a later test's globalThis.window
   // or throw ReferenceError: window is not defined.
-  const envKey = `__studioWebHostEnv_${path.basename(tmpDir).replace(/[^a-zA-Z0-9_]/g, '_')}`;
+  const envKey = `__studioWebHostEnv_${harnessId}`;
   globalThis[envKey] = {
     window: win,
     document: doc,
@@ -302,9 +300,14 @@ async function createWebHostHarness(opts = {}) {
     clearTimeout: harnessClearTimeout,
   };
   const envPreamble =
-    `const {window, document, location, localStorage, fetch, setTimeout, clearTimeout} = globalThis.${envKey};\n` +
-    `delete globalThis.${envKey};\n`;
-  fs.writeFileSync(modPath, envPreamble + jsSrc, 'utf8');
+    `const {window, document, location, localStorage, fetch, setTimeout, clearTimeout} = globalThis.${envKey};`;
+  const staged = stageWebHostModule({
+    studioRoot: STUDIO_ROOT,
+    prefix: 'studio-web-host-test-',
+    modulePreamble: envPreamble,
+  });
+  const tmpDir = staged.tmpDir;
+  const modPath = staged.entryPath;
 
   let mod;
   try {
@@ -751,9 +754,9 @@ test('web.ts surfaces Patch replay failed on studio.onSceneLoaded when a queued 
 });
 
 test('Web, Android, and iOS host implementations maintain History + Undo + Tier 2 Bridge sync parity', () => {
-  const webSrc = fs.readFileSync(WEB_HOST_PATH, 'utf8');
-  const androidSrc = fs.readFileSync(ANDROID_HOST_PATH, 'utf8');
-  const iosSrc = fs.readFileSync(IOS_HOST_PATH, 'utf8');
+  const webSrc = readHostByPath(WEB_HOST_PATH);
+  const androidSrc = readHostByPath(ANDROID_HOST_PATH);
+  const iosSrc = readHostByPath(IOS_HOST_PATH);
 
   for (const [label, src] of [
     ['web.ts', webSrc],
@@ -944,9 +947,9 @@ test('web.ts studio.openPhotoAiSettings reuses the single AI dialog over Photo P
 });
 
 test('Web, Android, and iOS host implementations maintain Photo Preview + shared AI dialog parity', () => {
-  const webSrc = fs.readFileSync(WEB_HOST_PATH, 'utf8');
-  const androidSrc = fs.readFileSync(ANDROID_HOST_PATH, 'utf8');
-  const iosSrc = fs.readFileSync(IOS_HOST_PATH, 'utf8');
+  const webSrc = readHostByPath(WEB_HOST_PATH);
+  const androidSrc = readHostByPath(ANDROID_HOST_PATH);
+  const iosSrc = readHostByPath(IOS_HOST_PATH);
 
   for (const [label, src] of [
     ['web.ts', webSrc],
@@ -1192,7 +1195,7 @@ test('Studio Layers host: toggle, solo, exit-solo via row click, hideAll/showAll
 
     // Cross-platform host parity: Web, Android, iOS keep applyLayerState (layer actions live in src/lib/layers.mjs)
     for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
-      const src = fs.readFileSync(hostPath, 'utf8');
+      const src = readHostByPath(hostPath);
       assert.ok(src.includes('applyLayerState'), `${path.basename(hostPath)} must implement applyLayerState`);
       for (const removed of [
         'studio.toggleLayer',
@@ -1279,7 +1282,7 @@ test('Studio Inspect/Edit UX: sectionFlip, persistent measureReadout, clearMeasu
     assert.ok(rootIndexSrc.includes('measureClearRevision={measureClearRevision}'), 'index.tsx must bind measureClearRevision on <ThreeLive>');
     assert.ok(rootIndexSrc.includes('sectionCap={sectionCap}'), 'index.tsx must bind sectionCap on <ThreeLive>');
     for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
-      const src = fs.readFileSync(hostPath, 'utf8');
+      const src = readHostByPath(hostPath);
       for (const token of [
         'sectionFlip',
         'sectionFlipped',
@@ -1351,7 +1354,7 @@ test('Studio Project tab & Zero-State UX: closeProject, deduplicated exports, de
     }
     assert.deepEqual(openedUrls, [['https://google.github.io/three-live/', '_blank', 'noopener,noreferrer']]);
     for (const hostPath of [ANDROID_HOST_PATH, IOS_HOST_PATH]) {
-      const hostSrc = fs.readFileSync(hostPath, 'utf8');
+      const hostSrc = readHostByPath(hostPath);
       assert.ok(hostSrc.includes('studio.openUrl'), `${path.basename(hostPath)} must register studio.openUrl for brand link parity`);
     }
 
@@ -1477,7 +1480,7 @@ test('Studio Project tab & Zero-State UX: closeProject, deduplicated exports, de
     'build.sh should clean Android assets/scenes before staging',
   );
   for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
-    const src = fs.readFileSync(hostPath, 'utf8');
+    const src = readHostByPath(hostPath);
     for (const token of [
       'studio.closeProject',
       'studio.reopenBridgeProject',
@@ -1493,7 +1496,7 @@ test('Studio Project tab & Zero-State UX: closeProject, deduplicated exports, de
       assert.ok(src.includes(token), `${path.basename(hostPath)} must implement ${token}`);
     }
   }
-  const iosSrc = fs.readFileSync(IOS_HOST_PATH, 'utf8');
+  const iosSrc = readHostByPath(IOS_HOST_PATH);
   assert.ok(iosSrc.includes('COMPRESSION_ZLIB'), 'iOS studio.shareLink must use deflate-raw COMPRESSION_ZLIB');
   assert.ok(iosSrc.includes('"z:\\(deflated)"'), 'iOS studio.shareLink must emit z: prefix');
 });
@@ -1550,7 +1553,7 @@ test('Studio syncs viewer ambientOcclusion* state across Web, Android, iOS, and 
     assert.ok(indexSrc.includes(prop), `index.tsx must bind ${prop}`);
   }
   for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
-    const src = fs.readFileSync(hostPath, 'utf8');
+    const src = readHostByPath(hostPath);
     for (const token of [
       'viewAmbientOcclusion',
       'viewAmbientOcclusionIntensity',
@@ -1794,7 +1797,7 @@ test('Closed Bridge + active Demo isolates Edit, Direct Edit, Restore, Undo, Con
 
     // 5. Cross-platform parity: isBridgeProjectActive across Web, Android, and iOS
     for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
-      const src = fs.readFileSync(hostPath, 'utf8');
+      const src = readHostByPath(hostPath);
       assert.ok(src.includes('isBridgeProjectActive'), `${path.basename(hostPath)} must gate outbound bridge actions with isBridgeProjectActive`);
     }
   } finally {
@@ -1812,7 +1815,7 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
   assert.equal(manifest.find((d) => d.id === 'pagoda')?.featured, false, 'pagoda stays linkable but leaves the zero state');
   assert.ok(featured.some((d) => d.id === 'ballpit'), 'ballpit is the zero-state XR demo');
   for (const hostPath of [ANDROID_HOST_PATH, IOS_HOST_PATH]) {
-    const lines = fs.readFileSync(hostPath, 'utf8').split('\n').filter((l) => l.includes('DemoScene('));
+    const lines = readHostByPath(hostPath).split('\n').filter((l) => l.includes('DemoScene('));
     assert.ok(lines.some((l) => l.includes('"ballpit.js"') && !l.includes('featured')), `${path.basename(hostPath)} features ballpit`);
     assert.match(lines.find((l) => l.includes('"pagoda.js"')) || '', /featured\s*[:=]\s*false/);
   }
@@ -2061,7 +2064,7 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
       'studio.revertScript',
     ];
     for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
-      const src = fs.readFileSync(hostPath, 'utf8');
+      const src = readHostByPath(hostPath);
       for (const fn of requiredHosts) {
         assert.ok(src.includes(fn), `${path.basename(hostPath)} missing ${fn}`);
       }
@@ -2070,12 +2073,13 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
       }
       assert.ok(src.includes('featured'), `${path.basename(hostPath)} must filter featured demos`);
     }
-    const ktSrc = fs.readFileSync(ANDROID_HOST_PATH, 'utf8');
-    const swiftSrc = fs.readFileSync(IOS_HOST_PATH, 'utf8');
+    const ktSrc = readHostByPath(ANDROID_HOST_PATH);
+    const swiftSrc = readHostByPath(IOS_HOST_PATH);
     assert.ok(ktSrc.includes('if (files == null)'), 'android.kt must guard nullable showFilePicker files');
-    const ktShareBlock = ktSrc.slice(ktSrc.indexOf('private fun shareTextScript('), ktSrc.indexOf('private fun performSharePhoto('));
-    assert.ok(!ktShareBlock.includes('resolveShareablePhotoUri'), 'android.kt shareTextScript must not save .js via photo gallery fallback');
-    assert.ok(swiftSrc.includes('private func isBridgeProjectActive(_ store: StateStore)'), 'ios.swift isBridgeProjectActive must take StateStore');
+    const ktShareMatch = ktSrc.match(/internal fun AppHostFunctions\.shareTextScript\([\s\S]*?\n\}/);
+    assert.ok(ktShareMatch, 'android host must define shareTextScript');
+    assert.ok(!ktShareMatch[0].includes('resolveShareablePhotoUri'), 'android.kt shareTextScript must not save .js via photo gallery fallback');
+    assert.ok(swiftSrc.includes('func isBridgeProjectActive(_ store: StateStore)'), 'ios.swift isBridgeProjectActive must take StateStore');
     assert.ok(swiftSrc.includes('presentFileShareSheet'), 'ios.swift must share scripts via presentFileShareSheet instead of photo-only helper');
     assert.ok(swiftSrc.includes('maxLinkScriptBytes') && ktSrc.includes('MAX_LINK_SCRIPT_BYTES'), 'native #s= decode must enforce size caps');
     assert.ok(ktSrc.includes('PdfRenderer') && ktSrc.includes('ParcelFileDescriptor'), 'android.kt must rasterize PDFs with PdfRenderer');
@@ -2630,8 +2634,8 @@ test('PR 3 audit regressions: blob picker, scene replacement, providers, cancell
     assert.equal(h.state.get('isEditing'), false);
 
     // 10. Cross-platform parity & build.sh iOS staging-order static guardrails
-    const androidSrc = fs.readFileSync(ANDROID_HOST_PATH, 'utf8');
-    const iosSrc = fs.readFileSync(IOS_HOST_PATH, 'utf8');
+    const androidSrc = readHostByPath(ANDROID_HOST_PATH);
+    const iosSrc = readHostByPath(IOS_HOST_PATH);
     const buildSh = fs.readFileSync(path.join(STUDIO_ROOT, 'build.sh'), 'utf8');
     for (const [label, src] of [
       ['android.kt', androidSrc],
@@ -2871,7 +2875,7 @@ test('Studio Create Prompt tab: text-to-3D from zero state (Direct API, Architec
 
     // 3. Cross-platform parity across Web, Android, and iOS
     for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
-      const src = fs.readFileSync(hostPath, 'utf8');
+      const src = readHostByPath(hostPath);
       for (const token of [
         'studio.setCreatePromptWorkflow',
         'studio.submitCreateFromPrompt',
@@ -2888,30 +2892,31 @@ test('Studio Create Prompt tab: text-to-3D from zero state (Direct API, Architec
   }
 });
 
-test('XR tab: QR codes match the reference encoder, and rooms fit models at real size', () => {
-  const src = fs.readFileSync(WEB_HOST_PATH, 'utf8');
-  const slice = (from, to) => src.slice(src.indexOf(from), src.indexOf(to));
-  const encodeQr = new Function(slice('const QR_ECC_PER_BLOCK', 'function qrDataUrl') + ';return encodeQr;')();
+test('XR tab: QR codes match the reference encoder, and rooms fit models at real size', async () => {
+  const staged = stageWebHostModule({studioRoot: STUDIO_ROOT, prefix: 'studio-qr-room-test-'});
+  try {
+    const {encodeQr} = await import(pathToFileURL(path.join(staged.hostDir, 'web', 'qr.mjs')).href);
+    const {planRoom, ROOM} = await import(pathToFileURL(path.join(staged.hostDir, 'web', 'room_preview.mjs')).href);
 
-  // The same reference matrix that checks the Rust encoder.
-  const rust = fs.readFileSync(path.join(STUDIO_ROOT, '../../compiler/src/scene_link.rs'), 'utf8');
-  const want = [...rust.match(/URL_V1_MASK2[^=]*= \[([\s\S]*?)\];/)[1].matchAll(/"([#.]+)"/g)].map((m) => m[1]);
-  assert.equal(want.length, 21);
-  assert.deepEqual(encodeQr('https://g.co/x', 2).map((row) => row.map((d) => (d ? '#' : '.')).join('')), want);
-  assert.equal(encodeQr('x'.repeat(1150)).length, 129);
-  assert.equal(encodeQr('x'.repeat(4000)), null, 'too long for a code');
+    // The same reference matrix that checks the Rust encoder.
+    const rust = fs.readFileSync(path.join(STUDIO_ROOT, '../../compiler/src/scene_link.rs'), 'utf8');
+    const want = [...rust.match(/URL_V1_MASK2[^=]*= \[([\s\S]*?)\];/)[1].matchAll(/"([#.]+)"/g)].map((m) => m[1]);
+    assert.equal(want.length, 21);
+    assert.deepEqual(encodeQr('https://g.co/x', 2).map((row) => row.map((d) => (d ? '#' : '.')).join('')), want);
+    assert.equal(encodeQr('x'.repeat(1150)).length, 129);
+    assert.equal(encodeQr('x'.repeat(4000)), null, 'too long for a code');
 
-  const {planRoom, ROOM} = new Function(
-    slice('const ROOM = {', 'let roomGlbPromise') + slice('function planRoom', 'function clearRoomPreview') + ';return {planRoom, ROOM};',
-  )();
-  const small = planRoom({min: [-0.2, 1, -0.2], max: [0.2, 1.4, 0.2]});
-  assert.equal(small.clear, false, 'small models go on the coffee table');
-  assert.ok(Math.abs(small.offset[1] + ROOM.table.y - 1) < 1e-9, 'resting on the table top');
-  const large = planRoom({min: [-1.7, -0.9, -1.7], max: [1.7, 0.8, 1.7]});
-  assert.equal(large.clear, true, 'large models get a cleared floor');
-  assert.equal(large.offset[1], -0.9, 'resting on the floor');
-  assert.equal(planRoom({min: [0, 0, 0], max: [12, 3, 9]}), null, 'a house does not fit in a room');
-  assert.equal(planRoom({min: [0, 0, 0], max: [NaN, 1, 1]}), null);
+    const small = planRoom({min: [-0.2, 1, -0.2], max: [0.2, 1.4, 0.2]});
+    assert.equal(small.clear, false, 'small models go on the coffee table');
+    assert.ok(Math.abs(small.offset[1] + ROOM.table.y - 1) < 1e-9, 'resting on the table top');
+    const large = planRoom({min: [-1.7, -0.9, -1.7], max: [1.7, 0.8, 1.7]});
+    assert.equal(large.clear, true, 'large models get a cleared floor');
+    assert.equal(large.offset[1], -0.9, 'resting on the floor');
+    assert.equal(planRoom({min: [0, 0, 0], max: [12, 3, 9]}), null, 'a house does not fit in a room');
+    assert.equal(planRoom({min: [0, 0, 0], max: [NaN, 1, 1]}), null);
+  } finally {
+    staged.cleanup();
+  }
 });
 
 test('XR tab: "Open on your phone" makes a link a phone can open, or says why not', async () => {
@@ -3027,13 +3032,13 @@ test('Remote https:// GLB URLs support Open on your phone QR, Share link (?model
   }
 
   for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
-    const src = fs.readFileSync(hostPath, 'utf8');
+    const src = readHostByPath(hostPath);
     assert.ok(src.includes('isShareableRemoteModelUrl'), `${path.basename(hostPath)} must validate shareable https:// GLB URLs`);
     assert.ok(src.includes('activeModelConfigUrl'), `${path.basename(hostPath)} must track explicit config URLs across share/snapshot`);
     assert.ok(src.includes('?model='), `${path.basename(hostPath)} must emit ?model= share links`);
   }
   for (const nativePath of [ANDROID_HOST_PATH, IOS_HOST_PATH]) {
-    const src = fs.readFileSync(nativePath, 'utf8');
+    const src = readHostByPath(nativePath);
     assert.ok(src.includes('buildShareableModelUrl'), `${path.basename(nativePath)} must build ?model= share links in studio.shareLink`);
     assert.ok(src.includes('explicitConfig'), `${path.basename(nativePath)} must accept Studio ?model=&config= links in openSceneFromUrl`);
   }
@@ -3042,14 +3047,14 @@ test('Remote https:// GLB URLs support Open on your phone QR, Share link (?model
 test('XR tab: one main button per device, and no controls that do nothing', () => {
   const tsx = readStudioJsx(STUDIO_ROOT);
   for (const gone of ['xrMode', 'xrSimulator', 'sharedRoom']) {
-    for (const file of [tsx, fs.readFileSync(WEB_HOST_PATH, 'utf8'), fs.readFileSync(ANDROID_HOST_PATH, 'utf8'), fs.readFileSync(IOS_HOST_PATH, 'utf8')]) {
+    for (const file of [tsx, readHostByPath(WEB_HOST_PATH), readHostByPath(ANDROID_HOST_PATH), readHostByPath(IOS_HOST_PATH)]) {
       assert.ok(!file.includes(gone), `${gone} was removed from the XR tab`);
     }
   }
   assert.match(tsx, /xrDevice !== 'desktop' && arAvailable/);
   // The native hosts never write `xrDevice`, so its default must be a phone.
   assert.match(tsx, /useState\('phone'\)/);
-  const web = fs.readFileSync(WEB_HOST_PATH, 'utf8');
+  const web = readHostByPath(WEB_HOST_PATH);
   const headset = new RegExp(web.match(/isHeadsetUa = \/(.+?)\/i/)[1], 'i');
   assert.ok(headset.test('Mozilla/5.0 (X11; Linux x86_64; Quest 3) OculusBrowser/37.0'));
   assert.ok(!headset.test('Mozilla/5.0 (Linux; Android 16; Pixel 9a) Chrome/143.0 Mobile Safari/537.36'));
@@ -3061,7 +3066,7 @@ test('phone AR: Studio draws one AR button clear of the dock, and explains when 
   assert.match(css, /\.studio-viewport \{\s*--ar-button-display: none;/, 'the built-in button sits under the dock');
   const tsx = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'index.tsx'), 'utf8');
   assert.match(tsx, /arPill && arAvailable && !photoMode && !drawerOpen/);
-  const web = fs.readFileSync(WEB_HOST_PATH, 'utf8');
+  const web = readHostByPath(WEB_HOST_PATH);
   assert.match(web, /isSessionSupported\('immersive-ar'\)/);
   assert.match(web, /Google Play Services for AR/);
 });
@@ -3076,6 +3081,6 @@ test('phone sheet: nothing that changes shares an id with the desktop drawer', (
   // the phone's copy must have no `ae-attr:<id>` binding.
   const fixed = ['studio_prompt_input', 'studio_scene_card', 'studio_replace_scene_btn', 'studio_close_project_btn'];
   assert.deepEqual(ids.filter((id) => !fixed.includes(id)), []);
-  const web = fs.readFileSync(WEB_HOST_PATH, 'utf8');
+  const web = readHostByPath(WEB_HOST_PATH);
   assert.match(web, /setAttribute\?\.\('touch-action', 'none'\)/, 'vertical drags orbit instead of scrolling');
 });

@@ -37,7 +37,7 @@ export const SIDECAR_CAMERA_KEYS = Object.freeze([
   'maxOrbit',
 ]);
 
-/** Must stay in lockstep with `VIEWER_ATTR_MAP` keys in `host_functions/web.ts`. */
+/** Must stay in lockstep with `VIEWER_ATTR_MAP` keys in `host_functions/web/`. */
 export const SIDECAR_VIEWER_ATTR_KEYS = Object.freeze([
   'shadowMaps',
   'shadowIntensity',
@@ -91,7 +91,7 @@ function hasOwn(obj, key) {
   return Boolean(obj) && !FORBIDDEN_KEYS.has(key) && Object.prototype.hasOwnProperty.call(obj, key);
 }
 
-function isPlainObject(val) {
+export function isPlainObject(val) {
   if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
   const proto = Object.getPrototypeOf(val);
   return proto === Object.prototype || proto === null;

@@ -68,7 +68,7 @@ export function closestLensPresetMm(fovDeg, tolDeg = 2.0) {
   return bestMm;
 }
 
-function parseAngleDeg(tok) {
+export function parseAngleDeg(tok) {
   const s = String(tok || '').trim().toLowerCase();
   if (!s || s === 'auto') return null;
   if (s.endsWith('rad')) {
