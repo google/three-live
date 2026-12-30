@@ -387,6 +387,7 @@ object AppHostFunctions {
   @Volatile private var lastViewerMood = ""
   @Volatile private var lastViewerSolar: JSONObject? = null
   @Volatile private var activeExplicitSidecar: JSONObject? = null
+  @Volatile private var activeSceneThreeLiveApplied = false
   @Volatile private var loadedDemoId = ""
   @Volatile private var loadedDemoSource = ""
   @Volatile private var activeModelConfigUrl = ""
@@ -795,9 +796,12 @@ object AppHostFunctions {
           runCatching { sanitizeSceneThreeLiveToSidecar(JSONObject(rawThreeLiveJson)) }.getOrNull()
         } else null
       postState(store) { s ->
-        if (threeLiveFallback != null) {
-          val merged = mergeSidecarOverGlbDefaults(threeLiveFallback, activeExplicitSidecar)
-          if (merged != null) applySidecarState(s, merged)
+        if (!activeSceneThreeLiveApplied) {
+          activeSceneThreeLiveApplied = true
+          if (threeLiveFallback != null) {
+            val merged = mergeSidecarOverGlbDefaults(threeLiveFallback, activeExplicitSidecar)
+            if (merged != null) applySidecarState(s, merged)
+          }
         }
         if (frameParseTargetMeters(rawSceneTarget) != null) {
           sceneDefaultTarget = rawSceneTarget
@@ -1991,6 +1995,8 @@ object AppHostFunctions {
       loadedDemoId = ""
       loadedDemoSource = ""
       activeModelConfigUrl = ""
+      activeExplicitSidecar = null
+      activeSceneThreeLiveApplied = false
       clearPendingCompile()
       scriptCompileStartedAt.set(0L)
       applySelection(store, JSONArray())
@@ -4561,7 +4567,15 @@ object AppHostFunctions {
       if (!preserveView) resetViewState(s)
       val viewerCfg = project.optJSONObject("viewer")
       if (!preserveView) {
-        activeExplicitSidecar = null
+        val explicitSidecar = JSONObject()
+        val rawProjTitle = (project.opt("title") as? String)?.trim().orEmpty()
+        if (rawProjTitle.isNotEmpty()) explicitSidecar.put("title", rawProjTitle)
+        val rawProjSubtitle = (project.opt("subtitle") as? String)?.trim().orEmpty()
+        if (rawProjSubtitle.isNotEmpty()) explicitSidecar.put("subtitle", rawProjSubtitle)
+        if (cam != null && cam.length() > 0) explicitSidecar.put("camera", cam)
+        if (viewerCfg != null && viewerCfg.length() > 0) explicitSidecar.put("viewer", viewerCfg)
+        activeExplicitSidecar = if (explicitSidecar.length() > 0) explicitSidecar else null
+        activeSceneThreeLiveApplied = false
         val vSolar = viewerCfg?.optJSONObject("solar")
         lastViewerSolar =
           if (vSolar != null && (vSolar.opt("latitude") as? Number)?.toDouble()?.isFinite() == true) {
@@ -6465,6 +6479,8 @@ object AppHostFunctions {
     loadedDemoId = preset.id
     loadedDemoSource = code
     activeModelConfigUrl = ""
+    activeExplicitSidecar = null
+    activeSceneThreeLiveApplied = false
     resetLocalVersions(store, "code", code, "Demo: ${preset.name}")
     applySelection(store, JSONArray())
     val sameCode = readStr(store, "inlineCode", "") == code
@@ -7171,6 +7187,7 @@ object AppHostFunctions {
     activeModelConfigUrl = ""
     lastViewerMood = ""
     activeExplicitSidecar = sidecar
+    activeSceneThreeLiveApplied = false
     scriptCompileStartedAt.set(System.currentTimeMillis())
     resetLocalVersions(store, "code", text, summary)
     applySelection(store, JSONArray())
@@ -7240,6 +7257,7 @@ object AppHostFunctions {
         sidecar
       }
     activeExplicitSidecar = sidecar
+    activeSceneThreeLiveApplied = false
     postState(store) { s ->
       resetViewState(s)
       clearCameraState(s)
@@ -7499,6 +7517,7 @@ object AppHostFunctions {
     loadedDemoSource = snap.loadedDemoSource
     activeModelConfigUrl = snap.modelConfigUrl
     localOverrideSession.set(snap.localOverride)
+    activeSceneThreeLiveApplied = true
     synchronized(localVersions) {
       localVersions.clear()
       localVersions.addAll(snap.savedLocalVersions)

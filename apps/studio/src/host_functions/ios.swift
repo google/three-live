@@ -377,6 +377,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
   private var lastViewerMood = ""
   private var lastViewerSolar: [String: Any]? = nil
   private var activeExplicitSidecar: [String: Any]? = nil
+  private var activeSceneThreeLiveApplied = false
   private var loadedDemoId = ""
   private var loadedDemoSource = ""
   private var activeModelConfigUrl = ""
@@ -858,11 +859,15 @@ private final class StudioHostRuntime: @unchecked Sendable {
         : nil
 
       postState(box) { [self] s in
-        if let threeLiveFallback {
-          let explicit = self.lock.withLock { self.activeExplicitSidecar }
-          if let merged = mergeSidecarOverGlbDefaults(threeLiveFallback, explicit) {
-            applySidecarState(s, sidecar: merged)
-          }
+        let (shouldApplyThreeLive, explicit) = self.lock.withLock { () -> (Bool, [String: Any]?) in
+          if self.activeSceneThreeLiveApplied { return (false, nil) }
+          self.activeSceneThreeLiveApplied = true
+          return (true, self.activeExplicitSidecar)
+        }
+        if shouldApplyThreeLive, let threeLiveFallback,
+          let merged = mergeSidecarOverGlbDefaults(threeLiveFallback, explicit)
+        {
+          applySidecarState(s, sidecar: merged)
         }
         lock.withLock {
           if frameParseTargetMeters(rawSceneTarget) != nil {
@@ -2147,6 +2152,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
         loadedDemoId = ""
         loadedDemoSource = ""
         activeModelConfigUrl = ""
+        activeExplicitSidecar = nil
+        activeSceneThreeLiveApplied = false
         scriptCompileStartedAt = 0
       }
       _ = clearPendingCompile()
@@ -5216,11 +5223,31 @@ private final class StudioHostRuntime: @unchecked Sendable {
         loadedDemoSource = ""
         activeModelConfigUrl = ""
       }
+      let camCfg = project["camera"] as? [String: Any]
       let viewerCfg = project["viewer"] as? [String: Any]
       if !preserveView {
         resetViewState(s)
+        var explicitSidecar: [String: Any] = [:]
+        let rawProjTitle = jsonString(project["title"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rawProjTitle.isEmpty { explicitSidecar["title"] = rawProjTitle }
+        let rawProjSubtitle = jsonString(project["subtitle"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rawProjSubtitle.isEmpty { explicitSidecar["subtitle"] = rawProjSubtitle }
+        if let camCfg {
+          var camStrings: [String: String] = [:]
+          for (k, v) in camCfg {
+            if let sVal = v as? String {
+              let t = sVal.trimmingCharacters(in: .whitespacesAndNewlines)
+              if !t.isEmpty { camStrings[k] = t }
+            } else if let nVal = sidecarFiniteNumber(v) {
+              camStrings[k] = String(nVal)
+            }
+          }
+          if !camStrings.isEmpty { explicitSidecar["camera"] = camStrings }
+        }
+        if let viewerCfg, !viewerCfg.isEmpty { explicitSidecar["viewer"] = viewerCfg }
         lock.withLock {
-          activeExplicitSidecar = nil
+          activeExplicitSidecar = explicitSidecar.isEmpty ? nil : explicitSidecar
+          activeSceneThreeLiveApplied = false
           if let vSolar = viewerCfg?["solar"] as? [String: Any],
              sidecarFiniteNumber(vSolar["latitude"]) != nil {
             lastViewerSolar = vSolar
@@ -7338,6 +7365,8 @@ private final class StudioHostRuntime: @unchecked Sendable {
       loadedDemoId = preset.id
       loadedDemoSource = code
       activeModelConfigUrl = ""
+      activeExplicitSidecar = nil
+      activeSceneThreeLiveApplied = false
     }
     resetLocalVersions(box, kind: "code", code: code, summary: "Demo: \(preset.name)")
     applySelection(box, selections: [])
@@ -8325,6 +8354,10 @@ private final class StudioHostRuntime: @unchecked Sendable {
 
   private func applySidecarState(_ s: StateStore, sidecar: [String: Any]?) {
     guard let sidecar else { return }
+    let scTitle = jsonString(sidecar["title"]).trimmingCharacters(in: .whitespacesAndNewlines)
+    if !scTitle.isEmpty { s.setState(key: "title", value: scTitle) }
+    let scSub = jsonString(sidecar["subtitle"]).trimmingCharacters(in: .whitespacesAndNewlines)
+    if !scSub.isEmpty { s.setState(key: "subtitle", value: scSub) }
     let cam = sidecar["camera"] as? [String: String]
     let viewer = sidecar["viewer"] as? [String: Any]
     let (minFov, maxFov) = resolveDefaultFovBounds(cam: cam, viewer: viewer)
@@ -8399,6 +8432,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       activeModelConfigUrl = ""
       lastViewerMood = ""
       activeExplicitSidecar = sidecar
+      activeSceneThreeLiveApplied = false
       scriptCompileStartedAt = Date().timeIntervalSince1970
     }
     resetLocalVersions(box, kind: "code", code: text, summary: summary)
@@ -8471,6 +8505,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       activeModelConfigUrl = isShareableRemoteModelUrl(trimmedCfg) ? trimmedCfg : ""
       lastViewerMood = ""
       activeExplicitSidecar = sidecar
+      activeSceneThreeLiveApplied = false
       scriptCompileStartedAt = 0
     }
     resetLocalVersions(box, kind: "patch", code: nil, summary: "Initial model")
@@ -8774,6 +8809,7 @@ private final class StudioHostRuntime: @unchecked Sendable {
       loadedDemoSource = snap.loadedDemoSource
       activeModelConfigUrl = snap.modelConfigUrl
       localOverrideSession = snap.localOverride
+      activeSceneThreeLiveApplied = true
       localVersions = snap.savedLocalVersions
       localNextVersion = snap.savedLocalNextVersion
       localPatchUndoDepth = snap.savedLocalPatchUndoDepth

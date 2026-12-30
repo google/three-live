@@ -1303,3 +1303,143 @@ test('web.ts loads self-contained GLB scenes[0].extras.threeLive, honors sidecar
     }
   }
 });
+
+test('Bridge threeLiveJson honors explicit project precedence, one-shot guard on preserveView hot-reload, and Android/iOS parity', async () => {
+  const threeLivePayload = JSON.stringify({
+    title: 'Embedded GLB Title',
+    subtitle: 'San Francisco, CA',
+    cameraOptions: {
+      cameraOrbit: '15deg 75deg 18m',
+      fieldOfView: '40deg',
+    },
+    viewer: {
+      exposure: 0.9,
+      toneMapping: 'agx',
+      ambientOcclusion: 'gtao',
+    },
+  });
+  let glbRev = 1;
+  const makeProject = (title = 'Modern Residence') => ({
+    title,
+    subtitle: '',
+    entryFile: 'house.js',
+    modelFile: 'house.glb',
+    glbUrl: `/project/model.glb?v=${glbRev}`,
+    camera: {orbit: '30deg 85deg 22m'},
+    viewer: {exposure: 1.25},
+  });
+
+  const h = await createSidecarWebHarness({
+    href: 'http://127.0.0.1:4310/',
+    onFetch: (u) => {
+      if (u.endsWith('/health')) return new Response(JSON.stringify({ok: true}), {status: 200});
+      if (u.endsWith('/project')) return new Response(JSON.stringify(makeProject()), {status: 200});
+      if (u.endsWith('/project/files')) {
+        glbRev += 1;
+        return new Response(JSON.stringify({ok: true, project: makeProject()}), {status: 200});
+      }
+      return new Response('Not found', {status: 404});
+    },
+  });
+  try {
+    h.hosts['studio.init'].run({});
+    await waitFor(() => h.state.get('bridgeConnected') === true);
+
+    // Initial load: explicit project title/orbit/exposure win, while unset subtitle/FOV/AO inherit threeLiveJson.
+    h.mockViewer.loaded = true;
+    await h.hosts['studio.onSceneLoaded'].run({args: {threeLiveJson: threeLivePayload}});
+    assert.equal(h.state.get('title'), 'Modern Residence');
+    assert.equal(h.state.get('subtitle'), 'San Francisco, CA');
+    assert.equal(h.state.get('defaultCameraOrbit'), '30deg 85deg 22m');
+    assert.equal(h.state.get('defaultFieldOfView'), '40deg');
+    assert.equal(h.state.get('viewExposureAttr'), '1.25');
+    assert.equal(h.state.get('viewToneMapping'), 'agx');
+    assert.equal(h.state.get('viewAmbientOcclusion'), 'gtao');
+
+    // User adjusts sliders before a preserveView=true rebuild.
+    h.hosts['studio.setViewOption'].run({args: {key: 'exposure', value: 1.65}});
+    h.state.set('fieldOfView', '52deg');
+    h.mockViewer.setAttribute('field-of-view', '52deg');
+
+    // Rebuild with preserveView=true must NOT re-apply threeLiveJson over user sliders.
+    h.state.set('scriptModalPath', 'house.js');
+    h.state.set('scriptModalCode', '// rebuilt');
+    await h.hosts['studio.recompileScript'].run({});
+    await h.hosts['studio.onSceneLoaded'].run({args: {threeLiveJson: threeLivePayload}});
+    assert.equal(h.state.get('viewExposureAttr'), '1.65');
+    assert.equal(h.state.get('fieldOfView'), '52deg');
+
+    // Fresh !preserveView project load resets the one-shot guard and re-applies defaults.
+    glbRev += 1;
+    h.hosts['studio.connect'].run({args: {url: 'http://127.0.0.1:4310'}});
+    await waitFor(() => String(h.state.get('modelUrl') || '').includes(`?v=${glbRev}`));
+    await h.hosts['studio.onSceneLoaded'].run({args: {threeLiveJson: threeLivePayload}});
+    assert.equal(h.state.get('viewExposureAttr'), '1.25');
+    assert.equal(h.state.get('fieldOfView'), '40deg');
+  } finally {
+    h.cleanup();
+  }
+
+  // Native parity checks for iOS & Android threeLiveJson sidecar precedence + one-shot guard.
+  const androidSrc = fs.readFileSync(ANDROID_HOST_PATH, 'utf8');
+  const iosSrc = fs.readFileSync(IOS_HOST_PATH, 'utf8');
+
+  // 1. iOS applySidecarState sets title and subtitle when non-empty (matching Android).
+  const iosApplyScMatch = iosSrc.match(/private func applySidecarState\([\s\S]*?\n  \}/);
+  assert.ok(iosApplyScMatch, 'ios.swift must define applySidecarState');
+  assert.ok(iosApplyScMatch[0].includes('key: "title"'), 'ios.swift applySidecarState must set title');
+  assert.ok(iosApplyScMatch[0].includes('key: "subtitle"'), 'ios.swift applySidecarState must set subtitle');
+
+  // 2. Both Android and iOS guard studio.onSceneLoaded with activeSceneThreeLiveApplied,
+  //    populate activeExplicitSidecar from project in applyProject (!preserveView),
+  //    and reset activeSceneThreeLiveApplied in scene-open/close paths.
+  for (const [label, src, fnPrefix, closeMarker] of [
+    ['android.kt', androidSrc, 'private fun ', 'HostFunctionRegistry.register("studio.closeProject")'],
+    ['ios.swift', iosSrc, 'private func ', 'reg.register("studio.closeProject")'],
+  ]) {
+    assert.ok(src.includes('activeSceneThreeLiveApplied'), `${label} must declare activeSceneThreeLiveApplied`);
+    const onSceneIdx = src.indexOf('studio.onSceneLoaded');
+    const onSceneSlice = src.slice(onSceneIdx, onSceneIdx + 2400);
+    assert.ok(
+      onSceneSlice.includes('activeSceneThreeLiveApplied') &&
+        onSceneSlice.indexOf('activeSceneThreeLiveApplied') < onSceneSlice.indexOf('mergeSidecarOverGlbDefaults'),
+      `${label} studio.onSceneLoaded must guard mergeSidecarOverGlbDefaults with activeSceneThreeLiveApplied`,
+    );
+
+    const applyProjIdx = src.indexOf(`${fnPrefix}applyProject(`);
+    assert.ok(applyProjIdx !== -1, `${label} must define applyProject`);
+    const applyProjSlice = src.slice(applyProjIdx, applyProjIdx + 4500);
+    assert.ok(
+      !applyProjSlice.includes('activeExplicitSidecar = null') &&
+        !applyProjSlice.includes('activeExplicitSidecar = nil'),
+      `${label} applyProject must populate activeExplicitSidecar from project instead of clearing to null/nil`,
+    );
+    assert.ok(
+      applyProjSlice.includes('activeExplicitSidecar =') &&
+        applyProjSlice.includes('activeSceneThreeLiveApplied = false'),
+      `${label} applyProject (!preserveView) must populate activeExplicitSidecar and reset activeSceneThreeLiveApplied`,
+    );
+
+    for (const [name, marker] of [
+      ['openLocalScriptFile', `${fnPrefix}openLocalScriptFile`],
+      ['openLocalModelFile', `${fnPrefix}openLocalModelFile`],
+      ['loadDemoById', `${fnPrefix}loadDemoById(`],
+      ['studio.closeProject', closeMarker],
+    ]) {
+      const fnIdx = src.indexOf(marker);
+      assert.ok(fnIdx !== -1, `${label} must contain ${name}`);
+      const fnSlice = src.slice(fnIdx, fnIdx + 1800);
+      assert.ok(
+        fnSlice.includes('activeSceneThreeLiveApplied = false'),
+        `${label} ${name} must reset activeSceneThreeLiveApplied = false`,
+      );
+    }
+
+    const restoreIdx = src.indexOf(`${fnPrefix}restoreSceneSnapshot(`);
+    assert.ok(restoreIdx !== -1, `${label} must define restoreSceneSnapshot`);
+    assert.ok(
+      src.slice(restoreIdx, restoreIdx + 1200).includes('activeSceneThreeLiveApplied = true'),
+      `${label} restoreSceneSnapshot must set activeSceneThreeLiveApplied = true`,
+    );
+  }
+});
