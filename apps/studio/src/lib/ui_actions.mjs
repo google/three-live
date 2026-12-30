@@ -29,14 +29,15 @@ export function clearScheduledToast() {
 }
 
 export function scheduleToast(msg, ms, getToast, setToast) {
-  const text = String(msg || '');
+  const text = msg == null ? '' : String(msg);
   clearScheduledToast();
   setToast(text);
   const delay = typeof ms === 'number' && ms > 0 ? ms : DEFAULT_TOAST_MS;
   if (text && delay > 0 && typeof setTimeout === 'function') {
     toastTimerId = setTimeout(() => {
       toastTimerId = null;
-      if (getToast() === text) setToast('');
+      const cur = getToast();
+      if ((cur == null ? '' : String(cur)) === text) setToast('');
     }, delay);
   }
 }
@@ -66,7 +67,7 @@ export function computeCreateAiSettingsState(rawMode, rawContext, isWeb) {
 
 export function computeRevertScriptState(scriptModalOriginal) {
   return {
-    scriptModalCode: String(scriptModalOriginal || ''),
+    scriptModalCode: scriptModalOriginal == null ? '' : String(scriptModalOriginal),
     scriptModalError: '',
     scriptModalDiskChanged: false,
   };

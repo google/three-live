@@ -16,19 +16,37 @@
  * Pure layer-visibility state transitions shared across Web, Android, and iOS.
  */
 
+// Boa's state bridge JSON-parses raw state strings on Android/iOS, so numeric
+// strings like "0" (e.g. default CAD layer "0" in soloLayer or layerFilter)
+// read back as JS numbers. Normalize scalars via String(v) instead of `|| ''`.
+const asStr = (v) => (v == null ? '' : String(v));
+
+function normalizeLayerList(items) {
+  if (!Array.isArray(items)) return [];
+  const out = [];
+  for (const item of items) {
+    if (typeof item === 'string' || typeof item === 'number') {
+      const s = String(item);
+      if (s.length > 0) out.push(s);
+    }
+  }
+  return out;
+}
+
 export function computeLayerState(layers, hidden, solo, filter) {
-  const list = Array.isArray(layers) ? layers.filter((n) => typeof n === 'string' && n.length > 0) : [];
+  const list = normalizeLayerList(layers);
   const layerSet = new Set(list);
   const seenHidden = new Set();
   const cleanHidden = [];
-  for (const h of Array.isArray(hidden) ? hidden : []) {
+  for (const h of normalizeLayerList(hidden)) {
     if (layerSet.has(h) && !seenHidden.has(h)) {
       seenHidden.add(h);
       cleanHidden.push(h);
     }
   }
-  const cleanSolo = typeof solo === 'string' && layerSet.has(solo) ? solo : '';
-  const cleanFilter = typeof filter === 'string' ? filter : '';
+  const soloStr = asStr(solo);
+  const cleanSolo = layerSet.has(soloStr) ? soloStr : '';
+  const cleanFilter = asStr(filter);
   const q = cleanFilter.trim().toLowerCase();
   const visibleCount = cleanSolo ? 1 : Math.max(0, list.length - cleanHidden.length);
   const hiddenCount = Math.max(0, list.length - visibleCount);
@@ -53,10 +71,10 @@ export function computeLayerState(layers, hidden, solo, filter) {
 }
 
 export function computeToggleLayer(layers, hidden, solo, filter, rawName) {
-  const name = String(rawName || '');
-  const list = Array.isArray(layers) ? layers : [];
+  const name = asStr(rawName);
+  const list = normalizeLayerList(layers);
   if (!name || !list.includes(name)) return null;
-  const curSolo = String(solo || '');
+  const curSolo = asStr(solo);
   let nextHidden;
   if (curSolo && list.includes(curSolo)) {
     // Exiting solo via row click materializes the effective visible set before toggling `name`.
@@ -65,35 +83,35 @@ export function computeToggleLayer(layers, hidden, solo, filter, rawName) {
         ? list.slice()
         : list.filter((l) => l !== curSolo && l !== name);
   } else {
-    const hiddenSet = new Set(Array.isArray(hidden) ? hidden : []);
+    const hiddenSet = new Set(normalizeLayerList(hidden));
     if (hiddenSet.has(name)) hiddenSet.delete(name);
     else hiddenSet.add(name);
     nextHidden = Array.from(hiddenSet);
   }
-  return computeLayerState(list, nextHidden, '', String(filter || ''));
+  return computeLayerState(list, nextHidden, '', asStr(filter));
 }
 
 export function computeSoloLayer(layers, hidden, solo, filter, rawName) {
-  const name = String(rawName || '').trim();
-  const list = Array.isArray(layers) ? layers : [];
-  const curHidden = Array.isArray(hidden) ? hidden : [];
-  const curSolo = String(solo || '');
+  const name = asStr(rawName).trim();
+  const list = normalizeLayerList(layers);
+  const curHidden = normalizeLayerList(hidden);
+  const curSolo = asStr(solo);
   const nextSolo = !name || curSolo === name ? '' : list.includes(name) ? name : curSolo;
-  return computeLayerState(list, curHidden, nextSolo, String(filter || ''));
+  return computeLayerState(list, curHidden, nextSolo, asStr(filter));
 }
 
 export function computeShowAllLayers(layers, filter) {
-  const list = Array.isArray(layers) ? layers : [];
-  return computeLayerState(list, [], '', String(filter || ''));
+  const list = normalizeLayerList(layers);
+  return computeLayerState(list, [], '', asStr(filter));
 }
 
 export function computeHideAllLayers(layers, filter) {
-  const list = Array.isArray(layers) ? layers : [];
-  return computeLayerState(list, list.slice(), '', String(filter || ''));
+  const list = normalizeLayerList(layers);
+  return computeLayerState(list, list.slice(), '', asStr(filter));
 }
 
 export function computeLayerFilter(layers, hidden, solo, rawQuery) {
-  const list = Array.isArray(layers) ? layers : [];
-  const curHidden = Array.isArray(hidden) ? hidden : [];
-  return computeLayerState(list, curHidden, String(solo || ''), String(rawQuery || ''));
+  const list = normalizeLayerList(layers);
+  const curHidden = normalizeLayerList(hidden);
+  return computeLayerState(list, curHidden, asStr(solo), asStr(rawQuery));
 }

@@ -3484,9 +3484,15 @@ object AppHostFunctions {
   private fun showToast(store: StateStore, msg: String) {
     mainHandler.post {
       toastRunnable?.let { mainHandler.removeCallbacks(it) }
+      toastRunnable = null
       store.setState("toastMessage", msg)
       if (msg.isNotEmpty()) {
-        val r = Runnable { store.setState("toastMessage", "") }
+        val r = Runnable {
+          toastRunnable = null
+          if (readStr(store, "toastMessage", "") == msg) {
+            store.setState("toastMessage", "")
+          }
+        }
         toastRunnable = r
         mainHandler.postDelayed(r, 3600L)
       }

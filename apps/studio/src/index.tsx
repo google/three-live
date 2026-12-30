@@ -461,7 +461,12 @@ export default function StudioApp() {
     copyTextWithToast(info.text, info.okToast, info.errToast, showToast);
   };
   const handleCopyScript = (code) => {
-    const text = String((typeof code === 'string' ? code : '') || scriptModalCode);
+    const text =
+      code != null && code !== ''
+        ? String(code)
+        : scriptModalCode == null
+          ? ''
+          : String(scriptModalCode);
     copyTextWithToast(text, 'Copied script', 'Could not copy script', showToast);
   };
 
@@ -522,11 +527,8 @@ export default function StudioApp() {
         proceduralTextures="defer"
         timeOfDay={hasSolar ? (timeOfDayExpr || String(timeOfDay)) : ''}
         mood={viewMood}
-        solarLatitude={hasSolar ? String(solarLatitude) : ''}
-        solarLongitude={hasSolar ? String(solarLongitude) : ''}
         solarDate={hasSolar ? solarDate : ''}
         solarTz={solarTz}
-        northYaw={hasSolar ? String(northYaw) : ''}
         editPayload={editPayload}
         editRevision={editRevision}
         photoCaptureOptions={photoCaptureOptions}

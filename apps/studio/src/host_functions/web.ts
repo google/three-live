@@ -2039,11 +2039,15 @@ function batch(fn) {
 }
 
 function showToast(msg, durationMs = 3600) {
-  write('toastMessage', String(msg || ''));
+  const text = String(msg || '');
+  write('toastMessage', text);
   if (toastTimer) clearTimeout(toastTimer);
-  if (msg) {
+  toastTimer = null;
+  if (text) {
     toastTimer = setTimeout(() => {
-      write('toastMessage', '');
+      if (String(read('toastMessage', '') ?? '') === text) {
+        write('toastMessage', '');
+      }
       toastTimer = null;
     }, durationMs);
   }

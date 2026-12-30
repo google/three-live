@@ -1275,9 +1275,9 @@ test('Studio Inspect/Edit UX: sectionFlip, persistent measureReadout, clearMeasu
     assert.deepEqual(h.state.get('selections'), []);
 
     // 4. Cross-platform parity across Web, Android, and iOS (reactive measureClearRevision, zero 16ms bounce)
-    const indexSrc = readStudioJsx(STUDIO_ROOT);
-    assert.ok(indexSrc.includes('measureClearRevision={measureClearRevision}'), 'index.tsx must bind measureClearRevision on <ThreeLive>');
-    assert.ok(indexSrc.includes('sectionCap={sectionCap}'), 'index.tsx must bind sectionCap on <ThreeLive>');
+    const rootIndexSrc = readStudioFile('index.tsx', STUDIO_ROOT);
+    assert.ok(rootIndexSrc.includes('measureClearRevision={measureClearRevision}'), 'index.tsx must bind measureClearRevision on <ThreeLive>');
+    assert.ok(rootIndexSrc.includes('sectionCap={sectionCap}'), 'index.tsx must bind sectionCap on <ThreeLive>');
     for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
       const src = fs.readFileSync(hostPath, 'utf8');
       for (const token of [
@@ -2051,10 +2051,22 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
       'studio.recompileScript',
       'studio.onSceneError',
     ];
+    const removedHosts = [
+      'studio.copyBridgeCommand',
+      'studio.setSolarDate',
+      'studio.onMeasureStart',
+      'studio.onMeasureComplete',
+      'studio.openCreateAiSettings',
+      'studio.copyScript',
+      'studio.revertScript',
+    ];
     for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
       const src = fs.readFileSync(hostPath, 'utf8');
       for (const fn of requiredHosts) {
         assert.ok(src.includes(fn), `${path.basename(hostPath)} missing ${fn}`);
+      }
+      for (const removed of removedHosts) {
+        assert.ok(!src.includes(removed), `${path.basename(hostPath)} should not register removed ${removed}`);
       }
       assert.ok(src.includes('featured'), `${path.basename(hostPath)} must filter featured demos`);
     }

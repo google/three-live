@@ -81,6 +81,38 @@ test('layers.mjs handles toggle, solo exit, duplicates, empty lists, and filteri
     ['Wall', 'Window'],
   );
   assert.equal(filtered.hiddenLayerCount, 1);
+
+  // Boa's state bridge JSON-parses raw state strings on Android/iOS, so "0"
+  // and "123" arrive as JS numbers. Default CAD layer "0" must still work.
+  const soloZero = computeSoloLayer(['0', 'Walls'], [], 0, 0, '');
+  assert.equal(soloZero.soloLayer, '');
+  assert.equal(soloZero.layerFilter, '0');
+  assert.deepEqual(soloZero.layerRows, [{name: '0', hidden: false, solo: false}]);
+
+  const soloZeroSet = computeSoloLayer(['0', 'Walls'], [], '', '', 0);
+  assert.equal(soloZeroSet.soloLayer, '0');
+  assert.equal(soloZeroSet.visibleLayerCount, 1);
+
+  const soloZeroToggleOff = computeSoloLayer(['0', 'Walls'], [], 0, 0, '0');
+  assert.equal(soloZeroToggleOff.soloLayer, '');
+  assert.equal(soloZeroToggleOff.layerFilter, '0');
+
+  const toggleZeroFromSolo = computeToggleLayer(['0', 'Walls', '123'], [], 0, 123, '0');
+  assert.equal(toggleZeroFromSolo.soloLayer, '');
+  assert.deepEqual(toggleZeroFromSolo.hiddenLayerList, ['0', 'Walls', '123']);
+  assert.equal(toggleZeroFromSolo.layerFilter, '123');
+  assert.deepEqual(toggleZeroFromSolo.layerRows, [{name: '123', hidden: true, solo: false}]);
+
+  const filterZero = computeLayerFilter(['0', 'Walls', '10'], [], 0, 0);
+  assert.equal(filterZero.soloLayer, '0');
+  assert.equal(filterZero.layerFilter, '0');
+  assert.deepEqual(
+    filterZero.layerRows.map((r) => [r.name, r.hidden, r.solo]),
+    [
+      ['0', false, true],
+      ['10', true, false],
+    ],
+  );
 });
 
 test('solar.mjs handles 23:59.99 rollover, zero coordinates, empty date, and solstices', () => {
@@ -157,6 +189,7 @@ test('ui_actions.mjs handles AI settings, revert script, bridge copy, and clipbo
     scriptModalError: '',
     scriptModalDiskChanged: false,
   });
+  assert.equal(computeRevertScriptState(0).scriptModalCode, '0');
 
   assert.equal(computeBridgeCommandCopy('bridge', '', 'mcp-cmd'), null);
   assert.equal(computeBridgeCommandCopy('mcp', 'bridge-cmd', ''), null);

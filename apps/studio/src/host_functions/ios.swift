@@ -3958,9 +3958,11 @@ private final class StudioHostRuntime: @unchecked Sendable {
       box.store.setState(key: "toastMessage", value: msg)
       NotificationCenter.default.post(name: RuntimeEnv.stateStorePatchTrigger, object: nil)
       if !msg.isEmpty {
-        let item = DispatchWorkItem {
-          box.store.setState(key: "toastMessage", value: "")
-          NotificationCenter.default.post(name: RuntimeEnv.stateStorePatchTrigger, object: nil)
+        let item = DispatchWorkItem { [self] in
+          if readStr(box.store, "toastMessage", "") == msg {
+            box.store.setState(key: "toastMessage", value: "")
+            NotificationCenter.default.post(name: RuntimeEnv.stateStorePatchTrigger, object: nil)
+          }
         }
         lock.withLock { toastWorkItem = item }
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.6, execute: item)
