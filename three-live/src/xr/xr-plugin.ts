@@ -293,8 +293,9 @@ export class XRHostController {
 
   public handleTapMiss(viewer: any, tap: any): void {
     if (!this.usesScenePhysics(viewer)) return;
-    const touch = touchRay(viewer, tap);
-    if (touch && this.physics.impulseOnTapMiss(viewer.meshes || [], touch)) {
+    const hitPoint = tap.touchEye.map((v: number, k: number) => v + tap.dir[k]);
+    const touch = touchRay(viewer, {touchEye: tap.touchEye, hitPoint});
+    if (touch && this.physics.impulseOnSelect(viewer.meshes || [], null, touch)) {
       viewer.requestRender?.();
     }
   }

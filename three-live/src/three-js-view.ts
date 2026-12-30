@@ -10238,11 +10238,10 @@ export class ThreeJsView implements WebSceneRenderer {
             this.opts.onMeshClick?.(hit);
           } else if (e.pointerType === 'touch' && this.camera?.position) {
             // `raycastFromScreenPoint` just aimed `raycaster` at the tap.
-            const {origin, direction} = this.raycaster.ray;
-            const p = origin.clone().addScaledVector(direction, 100);
+            const d = this.raycaster.ray.direction;
             const eye = this.camera.position;
             for (const plugin of getRegisteredPlugins()) {
-              plugin.onTapMiss?.(this, {touchEye: [eye.x, eye.y, eye.z], hitPoint: [p.x, p.y, p.z]});
+              plugin.onTapMiss?.(this, {touchEye: [eye.x, eye.y, eye.z], dir: [d.x, d.y, d.z]});
             }
           }
         }

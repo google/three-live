@@ -122,15 +122,16 @@ export function bodyNearTouch(
   blockers: ReadonlyArray<{min: Vec3; max: Vec3}>,
 ): number {
   const {eye, point} = touch;
-  const ray = [point[0] - eye[0], point[1] - eye[1], point[2] - eye[2]];
-  const len = Math.hypot(ray[0], ray[1], ray[2]);
+  const fromEye = (p: Vec3): Vec3 => [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]];
+  const ray = fromEye(point);
+  const len = Math.hypot(...ray);
   if (!(len > 1e-6)) return -1;
   let best = -1;
   let bestMiss = TOUCH_SLOP_RAD;
   bodies.forEach(({centers, radius}, i) => {
     for (const center of centers) {
-      const c = [center[0] - eye[0], center[1] - eye[1], center[2] - eye[2]];
-      const dist = Math.hypot(c[0], c[1], c[2]);
+      const c = fromEye(center);
+      const dist = Math.hypot(...c);
       if (!(dist > radius)) continue;
       const cos = (c[0] * ray[0] + c[1] * ray[1] + c[2] * ray[2]) / (dist * len);
       const miss = Math.acos(Math.max(-1, Math.min(1, cos))) - Math.asin(radius / dist);
@@ -371,7 +372,7 @@ export class XRHeightfieldPhysics {
    * Tapping a dynamic body tosses only that body (others move only if it hits
    * them); tapping anything else tosses every body. Returns `false` when the scene
    * has none. With `touch`, a finger tap that just misses a body still counts as
-   * touching it.
+   * touching it, and one that hit no mesh (`hitMesh` is `null`) does nothing else.
    */
   public impulseOnSelect(meshes: any[], hitMesh: any, touch?: TouchRay): boolean {
     const dyn = meshes.filter((m) => m && m.visible !== false && isDynamicMesh(m));
@@ -379,45 +380,21 @@ export class XRHeightfieldPhysics {
     this.settledTime = 0;
     let idx = dyn.indexOf(hitMesh);
     if (idx < 0 && touch) {
-      idx = this.nearTouch(dyn, touch);
+      const bodies = dyn.map((m) => ({
+        centers: [
+          extractPosition(m.transform),
+          ...this.recent.map((f) => f.centers.get(m)).filter((c) => c !== undefined),
+        ],
+        radius: this.getOrCreateBody(m).radius,
+      }));
+      idx = bodyNearTouch(touch, bodies, this.sceneEnv?.colliders ?? []);
       if (idx >= 0) hitMesh = dyn[idx];
     }
     if (idx < 0) {
+      if (touch && !hitMesh) return false;
       this.tossAll(dyn);
       return true;
     }
-    this.toss(hitMesh, idx);
-    return true;
-  }
-
-  /**
-   * A finger tap that hit no mesh. It still counts for a body it only just missed,
-   * for example a ball in the air with nothing behind it.
-   */
-  public impulseOnTapMiss(meshes: any[], touch: TouchRay): boolean {
-    const dyn = meshes.filter((m) => m && m.visible !== false && isDynamicMesh(m));
-    const idx = this.nearTouch(dyn, touch);
-    if (idx < 0) return false;
-    this.settledTime = 0;
-    this.toss(dyn[idx], idx);
-    return true;
-  }
-
-  private nearTouch(dyn: any[], touch: TouchRay): number {
-    const bodies = dyn.map((m) => ({
-      centers: [
-        extractPosition(m.transform),
-        ...this.recent.flatMap((f) => {
-          const c = f.centers.get(m);
-          return c ? [c] : [];
-        }),
-      ],
-      radius: this.getOrCreateBody(m).radius,
-    }));
-    return bodyNearTouch(touch, bodies, this.sceneEnv?.colliders ?? []);
-  }
-
-  private toss(hitMesh: any, idx: number): void {
     const h = extractPosition(hitMesh.transform);
     const a = idx * GOLDEN_ANGLE + this.elapsed;
     const vy = this.getOrCreateBody(hitMesh).velocity[1];
@@ -427,6 +404,7 @@ export class XRHeightfieldPhysics {
       Math.max(vy + 3.8, 3.8),
       -h[2] * 0.9 + Math.sin(a) * 0.65,
     );
+    return true;
   }
 
   /**
