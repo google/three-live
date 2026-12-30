@@ -1243,24 +1243,17 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     setMaterialFactors(materialIndex, bc, em, met, rgh)
   }
 
-  override fun sceneRootMatrix(out: FloatArray): Boolean {
-    if (asset == null || out.size < 16) return false
-    // Turntable after `orientation` / `scale` (OrbitCameraState.modelRootMatrix).
-    orbit.modelRootMatrix(out)
-    val s = modelScale
-    if (s.isFinite() && s > 0f && kotlin.math.abs(s - 1f) > 1e-4f) {
-      out[0] *= s
-      out[1] *= s
-      out[2] *= s
-      out[4] *= s
-      out[5] *= s
-      out[6] *= s
-      out[8] *= s
-      out[9] *= s
-      out[10] *= s
+  override fun sceneRootMatrix(out: FloatArray): Boolean =
+    resolveSceneRootMatrix(
+      hasAsset = asset != null,
+      isArActive = arTracker != null,
+      arPlaced = arPlaced,
+      arModelMatrix = arModelMatrix,
+      modelScale = modelScale,
+      out = out,
+    ) { orbitOut ->
+      orbit.modelRootMatrix(orbitOut)
     }
-    return true
-  }
 
   override fun cameraMatrices(world: FloatArray, projection: FloatArray): Boolean {
     if (disposed || world.size < 16 || projection.size < 16 || viewportWidth <= 0) return false
@@ -1938,6 +1931,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private var arTracker: FilamentArTracker? = null
   private var arBackground: FilamentArBackground? = null
   private val arModelMatrix = FloatArray(16)
+  private var arPlaced = false
   private var arLight: FilamentArLight? = null
   private var arIndirectLight: IndirectLight? = null
 
@@ -1960,6 +1954,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       }
     val background = FilamentArBackground(engine, scene, payload)
     arBackground = background
+    arPlaced = false
+    arModelMatrix.fill(0f)
     arTracker = tracker
     scene.skybox = null
     tracker.onArViewport(viewportWidth, viewportHeight)
@@ -2004,6 +2000,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   fun stopAr() {
     if (arTracker == null) return
     arTracker = null
+    arPlaced = false
+    arModelMatrix.fill(0f)
     arBackground?.destroy()
     arBackground = null
     scene.skybox = daylightSkybox
@@ -2075,6 +2073,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     }
     arTracker?.let { ar ->
       val placed = ar.onArFrame(camera, near, far, arModelMatrix)
+      arPlaced = placed
       asset?.let { a ->
         val ri = engine.transformManager.getInstance(a.root)
         // Shrink to nothing until there is somewhere to put the model.
@@ -4848,6 +4847,45 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         }
       }
       return tMin
+    }
+
+    /**
+     * Resolves the scene-root matrix written into [out] for [sceneRootMatrix]:
+     * - Returns `false` if no asset is loaded, [out] has fewer than 16 floats, or AR is active
+     *   before the model has been placed on a real surface.
+     * - While AR is active and placed, copies [arModelMatrix] directly (matching `a.root`).
+     * - Otherwise computes the orbit root matrix and applies positive finite [modelScale].
+     */
+    internal fun resolveSceneRootMatrix(
+      hasAsset: Boolean,
+      isArActive: Boolean,
+      arPlaced: Boolean,
+      arModelMatrix: FloatArray,
+      modelScale: Float,
+      out: FloatArray,
+      writeOrbitRoot: (FloatArray) -> Unit,
+    ): Boolean {
+      if (!hasAsset || out.size < 16) return false
+      if (isArActive) {
+        if (!arPlaced || arModelMatrix.size < 16) return false
+        System.arraycopy(arModelMatrix, 0, out, 0, 16)
+        return true
+      }
+      // Turntable after `orientation` / `scale` (OrbitCameraState.modelRootMatrix).
+      writeOrbitRoot(out)
+      val s = modelScale
+      if (s.isFinite() && s > 0f && kotlin.math.abs(s - 1f) > 1e-4f) {
+        out[0] *= s
+        out[1] *= s
+        out[2] *= s
+        out[4] *= s
+        out[5] *= s
+        out[6] *= s
+        out[8] *= s
+        out[9] *= s
+        out[10] *= s
+      }
+      return true
     }
   }
 }

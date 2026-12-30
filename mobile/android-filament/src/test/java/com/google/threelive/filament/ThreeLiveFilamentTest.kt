@@ -546,4 +546,85 @@ class ThreeLiveFilamentTest {
     assertEquals(30.0, orbit.framedFieldOfViewDeg, 1e-9)
     assertFalse(orbit.hasCustomTarget)
   }
+
+  @Test
+  fun resolveSceneRootMatrixUsesArPlacementWhenActiveAndPlaced() {
+    val arMatrix =
+      floatArrayOf(
+        0f, 0f, -2f, 0f,
+        0f, 2f, 0f, 0f,
+        2f, 0f, 0f, 0f,
+        1f, 0.25f, -3f, 1f,
+      )
+    val orbitMatrix =
+      floatArrayOf(
+        1f, 0f, 0f, 0f,
+        0f, 1f, 0f, 0f,
+        0f, 0f, 1f, 0f,
+        0f, 5f, 0f, 1f,
+      )
+    val out = FloatArray(16)
+
+    // No asset or undersized buffer returns false.
+    assertFalse(
+      ThreeLiveFilamentRenderer.resolveSceneRootMatrix(
+        hasAsset = false,
+        isArActive = true,
+        arPlaced = true,
+        arModelMatrix = arMatrix,
+        modelScale = 1f,
+        out = out,
+      ) { System.arraycopy(orbitMatrix, 0, it, 0, 16) }
+    )
+    assertFalse(
+      ThreeLiveFilamentRenderer.resolveSceneRootMatrix(
+        hasAsset = true,
+        isArActive = false,
+        arPlaced = false,
+        arModelMatrix = arMatrix,
+        modelScale = 1f,
+        out = FloatArray(8),
+      ) { System.arraycopy(orbitMatrix, 0, it, 0, 16) }
+    )
+
+    // Active AR before placement returns false instead of orbit or hidden (-1000y) matrix.
+    assertFalse(
+      ThreeLiveFilamentRenderer.resolveSceneRootMatrix(
+        hasAsset = true,
+        isArActive = true,
+        arPlaced = false,
+        arModelMatrix = arMatrix,
+        modelScale = 3f,
+        out = out,
+      ) { System.arraycopy(orbitMatrix, 0, it, 0, 16) }
+    )
+
+    // Active AR once placed returns arModelMatrix directly (ignoring orbit and modelScale).
+    assertTrue(
+      ThreeLiveFilamentRenderer.resolveSceneRootMatrix(
+        hasAsset = true,
+        isArActive = true,
+        arPlaced = true,
+        arModelMatrix = arMatrix,
+        modelScale = 3f,
+        out = out,
+      ) { System.arraycopy(orbitMatrix, 0, it, 0, 16) }
+    )
+    assertArrayEquals(arMatrix, out, 1e-6f)
+
+    // Exiting AR restores orbit root matrix scaled by modelScale.
+    assertTrue(
+      ThreeLiveFilamentRenderer.resolveSceneRootMatrix(
+        hasAsset = true,
+        isArActive = false,
+        arPlaced = false,
+        arModelMatrix = arMatrix,
+        modelScale = 3f,
+        out = out,
+      ) { System.arraycopy(orbitMatrix, 0, it, 0, 16) }
+    )
+    val expectedOrbit = orbitMatrix.copyOf()
+    for (i in intArrayOf(0, 1, 2, 4, 5, 6, 8, 9, 10)) expectedOrbit[i] *= 3f
+    assertArrayEquals(expectedOrbit, out, 1e-6f)
+  }
 }
