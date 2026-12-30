@@ -6170,6 +6170,8 @@ public final class XRLiveRuntimeSession {
     return (r.isFinite && r > 0.01) ? min(r, 1.0) : 0.08
   }
 
+  /// Tapping a dynamic body (or a part inside it) tosses only that body; others move only if it
+  /// hits them. Tapping anything else tosses every body.
   private func impulsePhysicsOnSelect(_ hitNode: Int) {
     var cur: Int? = hitNode
     var depth = 0
@@ -6183,17 +6185,6 @@ public final class XRLiveRuntimeSession {
           st.velocity.z = -hitPos.z * 0.9 + sin(phase) * 0.65
           st.sleepTimer = 0
           physicsStates[c] = st
-          for (otherIdx, var otherState) in physicsStates where otherIdx != c {
-            let delta = otherState.position - hitPos
-            let dist = simd_length(delta)
-            if dist > 0.01 && dist < 0.85 {
-              let falloff = (1.0 - dist / 0.85) * 2.2
-              otherState.velocity += (delta / dist) * falloff
-              otherState.velocity.y += 1.6 * (1.0 - dist / 0.85)
-              otherState.sleepTimer = 0
-              physicsStates[otherIdx] = otherState
-            }
-          }
         }
         return
       }

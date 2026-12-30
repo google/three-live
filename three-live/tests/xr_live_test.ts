@@ -480,6 +480,14 @@ async function runXRLiveTests() {
 
     assert(p3.impulseOnSelect(pair, a) === true, 'Scene physics: tapping a ball is handled');
     assert(p3.getOrCreateBody(a).velocity[1] >= 3.8, 'Scene physics: tapping a ball tosses it upward');
+    const close = [makeBall('C1', [0, 0.85, 0]), makeBall('C2', [0.25, 0.85, 0])];
+    const p5 = new XRHeightfieldPhysics();
+    p5.impulseOnSelect(close, close[0]);
+    assert(
+      p5.getOrCreateBody(close[0]).velocity[1] >= 3.8 &&
+        p5.getOrCreateBody(close[1]).velocity.every((n) => n === 0),
+      'Scene physics: tapping a ball leaves a ball next to it alone',
+    );
     p3.setVelocity(a, 0, 0, 0);
     p3.setVelocity(b, 0, 0, 0);
     p3.impulseOnSelect(pair, tableMesh);

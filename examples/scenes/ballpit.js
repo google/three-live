@@ -63,7 +63,8 @@ const trim = standard(0x5b7cab, 0.35, 0.3);
   panel.name = 'Glass_Panel_' + (i + 1);
   panel.position.set(x, -0.6, z);
   panel.rotation.y = yaw;
-  panel.userData.xr = {collider: false};
+  // Taps pass through the glass to the ball behind it.
+  panel.userData.xr = {collider: false, pointerEvents: 'none'};
   scene.add(panel);
 
   const rail = new THREE.Mesh(new THREE.BoxGeometry(3.18, 0.03, 0.04), trim);

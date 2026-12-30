@@ -3406,6 +3406,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     private var captured = false
     private var longPressPick: ThreeLivePick? = null
 
+    private val tapPicks = TouchDownPicks<ThreeLivePick>()
+
     private val scale =
       ScaleGestureDetector(
         context,
@@ -3421,10 +3423,16 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       GestureDetector(
         context,
         object : GestureDetector.SimpleOnGestureListener() {
+          override fun onDown(e: MotionEvent): Boolean {
+            val id = tapPicks.begin()
+            pick(e.x, e.y) { hit -> tapPicks.resolve(id, hit) }
+            return true
+          }
+
           override fun onSingleTapUp(e: MotionEvent): Boolean {
             if (captured) return false
             orbit.touch(SystemClock.uptimeMillis())
-            pick(e.x, e.y) { hit -> hit?.let { listener?.onPick(it) } }
+            tapPicks.onTap { hit -> hit?.let { listener?.onPick(it) } }
             return true
           }
 

@@ -4874,38 +4874,30 @@ class XRLiveRuntimeSession(gltfJson: String) {
     }
   }
 
+  /**
+   * Tapping a dynamic body (or a part inside it) tosses only that body; others move only if it hits
+   * them. Tapping anything else tosses every body.
+   */
   private fun impulsePhysicsOnSelect(nodeIndex: Int) {
     if (dynamicBodies.isEmpty()) return
-    val hitBody = dynamicBodies.firstOrNull { it.nodeIndex == nodeIndex }
-    if (hitBody != null) {
-      val i = hitBody.nodeIndex
-      val hx = translation[i * 3]
-      val hy = translation[i * 3 + 1]
-      val hz = translation[i * 3 + 2]
-      val angle = i * 2.39996 + elapsed
-      hitBody.velocity[0] = -hx * 0.9 + Math.cos(angle) * 0.65
-      hitBody.velocity[1] = Math.max(hitBody.velocity[1] + 3.8, 3.8)
-      hitBody.velocity[2] = -hz * 0.9 + Math.sin(angle) * 0.65
-      // Radial shockwave to nearby dynamic spheres (matching web Ballpit Lab)
-      for (other in dynamicBodies) {
-        val oi = other.nodeIndex
-        if (oi == i || grabbed[oi]) continue
-        val dx = translation[oi * 3] - hx
-        val dy = translation[oi * 3 + 1] - hy
-        val dz = translation[oi * 3 + 2] - hz
-        val dist = Math.sqrt(dx * dx + dy * dy + dz * dz)
-        if (dist in 0.01..0.85) {
-          val falloff = (1.0 - dist / 0.85) * 2.2
-          other.velocity[0] += (dx / dist) * falloff
-          other.velocity[1] += 1.6 * (1.0 - dist / 0.85)
-          other.velocity[2] += (dz / dist) * falloff
-        }
-      }
-      physicsSettledTime = 0.0
-    } else {
-      fountainLaunchDynamicBodies()
-      physicsSettledTime = 0.0
+    physicsSettledTime = 0.0
+    var hitBody: PhysicsBody? = null
+    var cur = nodeIndex
+    var depth = 0
+    while (hitBody == null && cur in parent.indices && depth < 128) {
+      hitBody = dynamicBodies.firstOrNull { it.nodeIndex == cur }
+      cur = parent[cur]
+      depth++
     }
+    if (hitBody == null) {
+      fountainLaunchDynamicBodies()
+      return
+    }
+    val i = hitBody.nodeIndex
+    val angle = i * 2.39996 + elapsed
+    hitBody.velocity[0] = -translation[i * 3] * 0.9 + Math.cos(angle) * 0.65
+    hitBody.velocity[1] = Math.max(hitBody.velocity[1] + 3.8, 3.8)
+    hitBody.velocity[2] = -translation[i * 3 + 2] * 0.9 + Math.sin(angle) * 0.65
   }
 
   /** Composes the local+ancestor matrix of node [i] without [rootTransform] into [out]. */

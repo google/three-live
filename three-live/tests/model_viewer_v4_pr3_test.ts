@@ -671,6 +671,12 @@ async function run(): Promise<void> {
       Boolean(hit && near(hit.normal[1], 0.2425, 0.02) && near(hit.normal[2], 0.9701, 0.02)),
       `raycastFromScreenPoint uses inverse-transpose normal matrix under non-uniform scale (got ${JSON.stringify(hit?.normal)})`,
     );
+    scaledMesh.userData.xr = {pointerEvents: 'none'};
+    assert(
+      view.raycastFromScreenPoint(320, 240) === null,
+      "taps pass through a mesh with userData.xr.pointerEvents 'none'",
+    );
+    delete scaledMesh.userData.xr;
     const surfHit = view.evaluateSurfaceHotspot('0 0 0 1 2 0.333 0.333 0.334');
     assert(
       Boolean(surfHit && near(surfHit.normal[1], 0.2425, 0.02) && near(surfHit.normal[2], 0.9701, 0.02)),

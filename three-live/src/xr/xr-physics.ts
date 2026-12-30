@@ -70,7 +70,6 @@ interface SceneEnvironment {
 /** Shared with the iOS and Android runtimes. */
 const SCENE_WALL = 1.55;
 const WIDE_FLOOR_SPAN = 1.8;
-const TAP_RADIUS = 0.85;
 const FOUNTAIN_START_S = 2.2;
 const FOUNTAIN_PERIOD_S = 1.8;
 const GOLDEN_ANGLE = 2.39996;
@@ -293,8 +292,9 @@ export class XRHeightfieldPhysics {
   }
 
   /**
-   * Tapping a dynamic body tosses it and nudges its neighbours; tapping anything
-   * else tosses every body. Returns `false` when the scene has none.
+   * Tapping a dynamic body tosses only that body (others move only if it hits
+   * them); tapping anything else tosses every body. Returns `false` when the scene
+   * has none.
    */
   public impulseOnSelect(meshes: any[], hitMesh: any): boolean {
     const dyn = meshes.filter((m) => m && m.visible !== false && isDynamicMesh(m));
@@ -314,18 +314,6 @@ export class XRHeightfieldPhysics {
       Math.max(vy + 3.8, 3.8),
       -h[2] * 0.9 + Math.sin(a) * 0.65,
     );
-    for (const other of dyn) {
-      if (other === hitMesh) continue;
-      const p = extractPosition(other.transform);
-      const d: Vec3 = [p[0] - h[0], p[1] - h[1], p[2] - h[2]];
-      const dist = Math.hypot(d[0], d[1], d[2]);
-      if (dist < 0.01 || dist > TAP_RADIUS) continue;
-      const near = 1 - dist / TAP_RADIUS;
-      const v = this.getOrCreateBody(other).velocity;
-      v[0] += (d[0] / dist) * near * 2.2;
-      v[1] += near * 1.6;
-      v[2] += (d[2] / dist) * near * 2.2;
-    }
     return true;
   }
 

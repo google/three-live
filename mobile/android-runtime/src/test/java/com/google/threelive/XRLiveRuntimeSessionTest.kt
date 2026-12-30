@@ -2001,6 +2001,41 @@ class XRLiveRuntimeSessionTest {
     assertTrue("Tapping the table tosses the ball", peakAfterTap(1) > -0.5f)
   }
 
+  @Test
+  fun tappingABallTossesOnlyThatBall() {
+    val json =
+      """{
+        "nodes": [
+          {"name": "Floor", "mesh": 0, "translation": [0, -0.85, 0]},
+          {"name": "Ball_1", "mesh": 1, "translation": [0, 0.4, 0], "extras": {"xr": {"physics": "dynamic"}}, "children": [3]},
+          {"name": "Ball_2", "mesh": 1, "translation": [0.4, 0.4, 0], "extras": {"xr": {"physics": "dynamic"}}},
+          {"name": "Ball_1_Badge", "mesh": 1, "scale": [0.2, 0.2, 0.2]}
+        ],
+        "meshes": [
+          {"primitives": [{"attributes": {"POSITION": 0}}]},
+          {"primitives": [{"attributes": {"POSITION": 1}}]}
+        ],
+        "accessors": [
+          {"min": [-1.7, -0.04, -1.7], "max": [1.7, 0.04, 1.7]},
+          {"min": [-0.1, -0.1, -0.1], "max": [0.1, 0.1, 0.1]}
+        ]
+      }"""
+    val head = XRPose(floatArrayOf(0f, 1.6f, 0f))
+    fun heightsAfterTap(node: Int?): Pair<Float, Float> {
+      val s = XRLiveRuntimeSession(json)
+      s.step(1.0 / 60.0, head)
+      if (node != null) s.dispatchSelect(node)
+      s.step(1.0 / 60.0, head)
+      return s.nodeTransform(1)!!.translation[1] to s.nodeTransform(2)!!.translation[1]
+    }
+    val (still1, still2) = heightsAfterTap(null)
+    for (node in intArrayOf(1, 3)) {
+      val (y1, y2) = heightsAfterTap(node)
+      assertTrue("node $node tosses its own ball", y1 > still1 + 0.03f)
+      assertEquals("node $node leaves the other ball alone", still2, y2, 1e-5f)
+    }
+  }
+
   /**
    * Golden vectors from the reference meshoptimizer (scalar build); see
    * three-live/tests/meshopt_test.ts.

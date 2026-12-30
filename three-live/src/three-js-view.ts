@@ -6337,7 +6337,11 @@ export class ThreeJsView implements WebSceneRenderer {
         : this.camera;
     this.raycaster.setFromCamera(_pickUv.set(ndcX, ndcY), pickCam);
     const visibleMeshes = this.meshObjects.filter(
-      (m) => isEffectivelyVisible(m) && !m.userData?.noHit && (ensureInstancedBounds(m), true),
+      (m) =>
+        isEffectivelyVisible(m) &&
+        !m.userData?.noHit &&
+        m.userData?.xr?.pointerEvents !== 'none' &&
+        (ensureInstancedBounds(m), true),
     );
     const rawHits = this.raycaster.intersectObjects(visibleMeshes, false);
     const hits = clipActive
