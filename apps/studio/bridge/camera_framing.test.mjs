@@ -778,7 +778,8 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
   const vfBarStart = vfSrc.indexOf('id="studio_viewfinder_bar"');
   assert.ok(framePopStart > 0 && vfBarStart > framePopStart);
   assert.ok(
-    rootSrc.indexOf('<ViewfinderFrameControls') < rootSrc.indexOf('<ViewfinderBottomBar') &&
+    rootSrc.indexOf('<ViewfinderFrameControls') > 0 &&
+      rootSrc.indexOf('<ViewfinderFrameControls') < rootSrc.indexOf('<ViewfinderBottomBar') &&
       rootSrc.indexOf('<ViewfinderBottomBar') < rootSrc.indexOf('<BottomDock') &&
       rootSrc.indexOf('<BottomDock') < rootSrc.indexOf('id="studio_drawer"'),
   );

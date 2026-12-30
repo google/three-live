@@ -471,6 +471,13 @@ test('Photo Preview UX omits prompt-copy/context clutter and maintains Web, Andr
   assert.match(indexSrc, /width:\s*vfPadX,\s*height:\s*vfFrameH/);
   const globalCss = fs.readFileSync(path.join(studioRoot, 'src', 'styles', 'global.css'), 'utf8');
   assert.match(globalCss, /\.studio-viewfinder-matte\s*\{[^}]*height:\s*100vh/s);
+  const busyRuleIdx = globalCss.indexOf('.studio-btn-primary-busy');
+  const primaryRuleIdx = globalCss.search(/\.studio-btn-primary\s*\{/);
+  const vfPrimaryRuleIdx = globalCss.search(/\.studio-btn-vf-primary\s*\{/);
+  assert.ok(
+    primaryRuleIdx >= 0 && vfPrimaryRuleIdx >= 0 && busyRuleIdx > primaryRuleIdx && busyRuleIdx > vfPrimaryRuleIdx,
+    'global.css must declare .studio-btn-primary-busy after both .studio-btn-primary and .studio-btn-vf-primary',
+  );
   assert.match(indexSrc, /id="studio_viewfinder_top"/);
   assert.match(indexSrc, /id="studio_viewfinder_bar"/);
   assert.match(indexSrc, /id="studio_viewfinder_exit_btn"/);

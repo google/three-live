@@ -592,8 +592,6 @@
   font-weight: 600;
 }
 
-.studio-btn-primary-busy { background-color: rgba(56, 189, 248, 0.4); }
-
 .studio-btn-primary-md {
   background-color: #38bdf8;
   color: #0b1120;
@@ -643,6 +641,8 @@
   font-weight: 600;
   white-space: nowrap;
 }
+
+.studio-btn-primary-busy { background-color: rgba(56, 189, 248, 0.4); }
 
 .studio-btn-secondary {
   background-color: rgba(255, 255, 255, 0.14);

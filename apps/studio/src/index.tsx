@@ -700,10 +700,7 @@ export default function StudioApp() {
 
       {/* Toast feedback (rendered at root above Photo Preview overlay across Web, Android, and iOS) */}
       {toastMessage && (
-        <Box
-          id="studio_toast"
-          className="studio-pill studio-interactive studio-toast"
-         >
+        <Box id="studio_toast" className="studio-pill studio-interactive studio-toast">
           <Text className="studio-body-bright">
             {toastMessage}
           </Text>
