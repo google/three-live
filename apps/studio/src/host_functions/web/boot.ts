@@ -17,10 +17,12 @@ import {aether, batch, ctx, isBridgeProjectActive, read, rt, showToast, write} f
 import {
   applyCameraAttrs,
   applyViewerAttrs,
+  cancelQualityRamp,
   cancelSafetyReveal,
   clearSelection,
   isViewportEvent,
   isViewportLoaded,
+  startQualityRamp,
 } from './viewport.ts';
 
 export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
@@ -413,8 +415,6 @@ export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
         }
         const finishLoad = () => {
           cancelSafetyReveal();
-          const gen = ctx.safetyRevealGen;
-          applyViewerAttrs(ctx.lastViewerConfig, tl, true, {preserveSolar: true});
           if (!(ctx.lastViewerConfig && ctx.lastViewerConfig.autoplay === true) && typeof tl.pause === 'function') {
             try {
               tl.pause();
@@ -422,17 +422,10 @@ export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
               // Ignore.
             }
           }
-          // Wait two animation frames so deferred shadows/AO/bloom render behind
-          // the loading curtain before revealing the viewport.
-          if (typeof requestAnimationFrame === 'function') {
-            requestAnimationFrame(() =>
-              requestAnimationFrame(() => {
-                if (gen === ctx.safetyRevealGen) write('isLoadingModel', false);
-              }),
-            );
-          } else {
-            write('isLoadingModel', false);
-          }
+          // Reveal the loading curtain right after Stage 0 renders, then ramp
+          // deferred heavy effects (shadows, AO, bloom, full local lights) only
+          // while settled frame times stay within budget.
+          startQualityRamp(ctx.lastViewerConfig, tl, {reveal: true});
         };
         if (isViewportLoaded(tl)) {
           finishLoad();
@@ -473,6 +466,7 @@ export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
           write('measureReadout', '');
         });
         tl.addEventListener('camera-change', () => {
+          ctx.qualityRamp?.notifyInteraction();
           if (read('bridgeConnected', false)) {
             rt.emitHostEvent({type: 'syncBridgeContext'});
           }
@@ -486,6 +480,7 @@ export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
         tl.addEventListener('three-context-lost', (ev) => {
           const api = ev && ev.detail && ev.detail.api;
           ctx.safeMode = true;
+          cancelQualityRamp();
           applyViewerAttrs(ctx.lastViewerConfig, tl, false, {preserveSolar: true});
           clearContextLostTimer();
           if (api !== 'webgpu') {

@@ -23,6 +23,7 @@ import {aether, ctx, loadPref, read, rt, write} from './state.ts';
 import {ensurePngBlob} from './utils.ts';
 import {
   applyCameraAttrs,
+  cancelQualityRamp,
   ensureCameraOutsideRoomForAutoRotate,
   removeAttrIfPresent,
   resetViewState,
@@ -328,16 +329,21 @@ export const viewportHandlers = {
       }
       if (op === 'syncUserTouched') {
         if (typeof a.userTouchedMood === 'boolean') ctx.userTouchedMood = a.userTouchedMood;
-        if (typeof a.userTouchedView === 'boolean') ctx.userTouchedView = a.userTouchedView;
+        if (typeof a.userTouchedView === 'boolean') {
+          ctx.userTouchedView = a.userTouchedView;
+          if (a.userTouchedView) cancelQualityRamp();
+        }
         return {ok: true};
       }
       if (op === 'autoRotate') {
         ctx.userTouchedView = true;
+        cancelQualityRamp();
         if (a.enabled) ensureCameraOutsideRoomForAutoRotate();
         return {ok: true};
       }
       if (op === 'setExposureAttr') {
         ctx.userTouchedView = true;
+        cancelQualityRamp();
         if (tl && a.value !== undefined) setAttrIfChanged(tl, 'exposure', String(a.value));
         return {ok: true};
       }

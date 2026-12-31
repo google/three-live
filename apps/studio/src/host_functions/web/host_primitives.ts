@@ -60,6 +60,7 @@ import {
   applyCameraAttrs,
   applyViewerAttrs,
   cancelSafetyReveal,
+  startQualityRamp,
   clearCameraAttrs,
   formatBoundsReadout,
   isViewportLoaded,
@@ -417,9 +418,10 @@ export const hostPrimitiveHandlers = {
       }
       if (Array.isArray(a.sceneBookmarkNames)) ctx.sceneBookmarkNames = a.sceneBookmarkNames.slice();
       if (Array.isArray(a.savedBookmarks)) ctx.savedBookmarks = a.savedBookmarks.slice();
-      // Sync deferred DOM attrs while preserving the merged solar StateStore
-      // values already committed by project_lifecycle.mjs.
-      applyViewerAttrs(ctx.lastViewerConfig, tl, true, {preserveSolar: true});
+      // Sync deferred DOM attrs via the progressive quality ramp (preserves an
+      // in-flight ramp when the config is unchanged, and applies synchronously
+      // when requestAnimationFrame is unavailable).
+      startQualityRamp(ctx.lastViewerConfig, tl, {preserveProgress: true});
       if (tl) {
         const lat = read('solarLatitude', '');
         const lon = read('solarLongitude', '');

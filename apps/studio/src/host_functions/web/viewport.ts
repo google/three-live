@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import {computeLayerState} from '../../lib/layers.mjs';
+import {createQualityRampController, STAGE0_MAX_LOCAL_LIGHTS} from '../../lib/quality_ramp.mjs';
 import {
   DEFAULT_SHADOW_INTENSITY,
   DEFAULT_VIEW_EXPOSURE,
@@ -54,8 +55,91 @@ export function removeAttrIfPresent(el, attr) {
   if (el.hasAttribute(attr)) el.removeAttribute(attr);
 }
 
+let activeRampGen = -1;
+
+export function cancelQualityRamp() {
+  activeRampGen = -1;
+  if (ctx.qualityRamp && typeof ctx.qualityRamp.cancel === 'function') {
+    ctx.qualityRamp.cancel();
+  }
+}
+
+function scheduleCurtainReveal(gen) {
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        if (gen === ctx.safetyRevealGen) write('isLoadingModel', false);
+      }),
+    );
+  } else {
+    write('isLoadingModel', false);
+  }
+}
+
+export function startQualityRamp(viewer, el, opts) {
+  const target = el || viewportElement();
+  const o = opts || {};
+  const gen = ctx.safetyRevealGen;
+  if (!target) {
+    if (o.reveal) scheduleCurtainReveal(gen);
+    return;
+  }
+  if (ctx.safeMode) {
+    cancelQualityRamp();
+    applyViewerAttrs(viewer, target, false, {preserveSolar: true});
+    if (o.reveal) scheduleCurtainReveal(gen);
+    return;
+  }
+  if (ctx.userTouchedView) {
+    cancelQualityRamp();
+    applyViewerAttrs(viewer, target, true, {preserveSolar: true});
+    if (o.reveal) scheduleCurtainReveal(gen);
+    return;
+  }
+  if (!ctx.qualityRamp) {
+    ctx.qualityRamp = createQualityRampController({
+      applyStage: (step) => {
+        const cur = viewportElement() || target;
+        applyViewerAttrs(step.viewer, cur, step.includeHeavy, {preserveSolar: true});
+      },
+      onReveal: () => {
+        if (activeRampGen === ctx.safetyRevealGen) write('isLoadingModel', false);
+      },
+      requestRender: () => {
+        const cur = viewportElement() || target;
+        cur?.viewer?.requestRender?.();
+      },
+      getPerfStats: () => {
+        const cur = viewportElement() || target;
+        return typeof cur?.getPerfStats === 'function' ? cur.getPerfStats() : null;
+      },
+      shouldCancel: () => {
+        const cur = viewportElement() || target;
+        if (ctx.safeMode || ctx.userTouchedView) return true;
+        if (cur?.viewer && typeof cur.viewer.isContextLost === 'function' && cur.viewer.isContextLost()) {
+          return true;
+        }
+        return false;
+      },
+      isPaused: () => {
+        const cur = viewportElement() || target;
+        if (typeof document !== 'undefined' && document.hidden) return true;
+        if (read('photoRendering', false) || read('photoBusy', false)) return true;
+        if (cur?.viewer && cur.viewer.inCapture) return true;
+        return false;
+      },
+    });
+  }
+  activeRampGen = gen;
+  ctx.qualityRamp.start(viewer, {
+    reveal: Boolean(o.reveal),
+    preserveProgress: Boolean(o.preserveProgress),
+  });
+}
+
 export function cancelSafetyReveal() {
   ctx.safetyRevealGen += 1;
+  cancelQualityRamp();
   if (ctx.safetyTimer) {
     clearTimeout(ctx.safetyTimer);
     ctx.safetyTimer = null;
@@ -175,6 +259,13 @@ export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
       removeAttrIfPresent(target, attr);
       continue;
     }
+    if (!heavy && key === 'maxActiveLocalLights' && typeof requestAnimationFrame === 'function') {
+      const n = Number(cfg.maxActiveLocalLights);
+      if (Number.isFinite(n) && n > STAGE0_MAX_LOCAL_LIGHTS) {
+        setAttrIfChanged(target, attr, STAGE0_MAX_LOCAL_LIGHTS);
+        continue;
+      }
+    }
     const val = cfg[key];
     if (val === undefined || val === null || val === '') {
       removeAttrIfPresent(target, attr);
@@ -251,7 +342,16 @@ export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
     write('viewExposureMax', nextExpMax);
     write('viewExposureSpeed', nextExpSpeed);
     write('viewDaylightLamps', dlRaw === 'auto' || dlRaw === 'all-punctual' || dlRaw === 'on' || dlRaw === 'off' ? dlRaw : '');
-    write('viewMaxActiveLocalLights', ctx.safeMode ? '8' : (cfg ? fmtInt(cfg.maxActiveLocalLights) : ''));
+    write(
+      'viewMaxActiveLocalLights',
+      ctx.safeMode
+        ? '8'
+        : !heavy && typeof requestAnimationFrame === 'function' && cfg && Number(cfg.maxActiveLocalLights) > STAGE0_MAX_LOCAL_LIGHTS
+          ? String(STAGE0_MAX_LOCAL_LIGHTS)
+          : cfg
+            ? fmtInt(cfg.maxActiveLocalLights)
+            : '',
+    );
     write('viewMaxLocalShadowLights', ctx.safeMode ? '1' : (cfg ? fmtInt(cfg.maxLocalShadowLights) : ''));
     write('viewShadowMaps', ctx.safeMode ? 'off' : (smRaw === 'auto' || smRaw === 'pcf' || smRaw === 'off' ? smRaw : ''));
     write('viewShadowMapSize', heavy && cfg ? fmtInt(cfg.shadowMapSize) : '');
@@ -348,6 +448,7 @@ export function resetViewState(reapplyConfig) {
     write('phoneQrOpen', false);
   });
   clearRoomPreview();
+  cancelQualityRamp();
   if (reapplyConfig) {
     applyViewerAttrs(ctx.lastViewerConfig, null, isViewportLoaded(viewportElement()));
   } else {

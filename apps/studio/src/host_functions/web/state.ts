@@ -38,6 +38,7 @@ export const ctx = {
   activeLocalNavId: 0,
   safetyTimer: null,
   safetyRevealGen: 0,
+  qualityRamp: null,
   cameraActionRev: 0,
   lastCameraTarget: '',
   sceneDefaultTarget: '',

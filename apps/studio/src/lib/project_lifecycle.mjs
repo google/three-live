@@ -446,9 +446,11 @@ export async function onSceneLoaded(rawEv) {
   }
 
   // Promote deferred quality attrs/state now that the scene is loaded.
+  // On Web, `studio.host.sceneLoaded` (commit) drives deferred promotion via
+  // the progressive quality ramp (and respects `safeMode`).
   // Skip writing solar coords here; the merged solar block below writes them
   // atomically with `hasSolar` written last.
-  applyViewerState(sctx.lastViewerConfig, true, {skipSolarCoords: true});
+  applyViewerState(sctx.lastViewerConfig, sctx.platform !== 'web', {skipSolarCoords: true});
 
   const hadSolar = readBool('hasSolar', false);
   const filteredLayers = (Array.isArray(layers) ? layers : []).filter(
