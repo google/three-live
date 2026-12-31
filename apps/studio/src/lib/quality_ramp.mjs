@@ -472,6 +472,7 @@ export function createQualityRampController(opts) {
     const nextSig = qualityRampSignature(viewer);
 
     if (preserveProgress && started && nextSig === signature) {
+      steps = nextSteps;
       if (!shouldCancel() && activeIndex >= 0 && steps[activeIndex]) {
         applyStage(steps[activeIndex]);
       }

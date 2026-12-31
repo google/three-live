@@ -465,6 +465,41 @@ test('applyViewerState(..., false) + preserveProgress keeps Stage 0/halted 16-li
   }
 });
 
+test('preserveProgress with matching ramp signature updates steps so merged non-ramp GLB viewer keys are preserved', () => {
+  const clock = makeFakeClock();
+  const appliedViewers = [];
+  const ctrl = createQualityRampController({
+    applyStage: (step) => appliedViewers.push(step.viewer),
+    raf: clock.raf,
+    caf: clock.caf,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    now: clock.now,
+  });
+
+  // Standalone GLB without sidecar starts ramp with viewer === null.
+  ctrl.start(null, {reveal: true});
+  assert.deepEqual(appliedViewers, [null]);
+
+  // onSceneLoaded merges non-ramp extras.threeLive.viewer keys (same ramp signature).
+  const glbMerged = {daylightLamps: 'all-punctual', sky: 'studio-night', exposure: 1.4};
+  assert.equal(qualityRampSignature(glbMerged), qualityRampSignature(null));
+  ctrl.start(glbMerged, {preserveProgress: true});
+
+  assert.equal(appliedViewers.length, 2);
+  assert.deepEqual(appliedViewers[1], glbMerged);
+
+  // Subsequent stage promotion also carries the merged non-ramp keys.
+  clock.stepRaf(16); // warmup
+  clock.stepRaf(16); // good 1
+  clock.stepRaf(16); // good 2 -> promote to shadows-base
+  assert.equal(appliedViewers.length, 3);
+  assert.equal(appliedViewers[2].daylightLamps, 'all-punctual');
+  assert.equal(appliedViewers[2].sky, 'studio-night');
+  assert.equal(appliedViewers[2].exposure, 1.4);
+  assert.equal(appliedViewers[2].shadowMapSize, 1024);
+});
+
 test('non-rAF environment applies final stage synchronously and reveals immediately', () => {
   const applied = [];
   let reveals = 0;
