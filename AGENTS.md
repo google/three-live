@@ -387,11 +387,24 @@ Every procedural scene and `userData.xr` trait runs across **Web**, **Android**,
         `SynthAudio.swift`, `XRSimRealityKitBridge.swift`), and
         `XRLiveRealityKit.swift`.
 
-**Parity Rule:** Whenever you add or modify a trait in
-`three-live/src/xr-trait-schema.ts`, you must update its handling in Web
-(`three-live/src/xr/plugins/`), Android (`mobile/android-runtime/`), and iOS/visionOS
-(`mobile/ios/Sources/ThreeLiveRuntime/`) and keep the cross-platform trait and
-golden parity tests green.
+### Where code goes
+
+**Platform-independent engine algorithms and simulation state belong in the shared Rust core. Platform integration, presentation and public API design belong in Kotlin and Swift. Web keeps a matching TypeScript version, unless sharing Rust through WASM proves better.**
+
+Never write the same logic separately in Kotlin and Swift. That includes parsing, math, state machines, and file formats. Rust code lives in `compiler/src/`.
+
+- **The mobile Rust library is `kernels`.** It's built without the JavaScript engine or `serde_json`, so modules it uses can't depend on them. `compiler/src/sim_core/` is the example to follow.
+- **State that lasts between calls** uses `compiler/src/native_layer.rs`: the host holds a handle, owns one shared buffer, and makes one call per frame. `ThreeLiveNativeLayer.kt` explains when `@CriticalNative` and `@FastNative` are allowed. Register every JNI function in `native_jni.rs`, because Android 8 to 11 can't find annotated ones.
+- **The core stays portable.** `sim_core` can't depend on Android, iOS, the JavaScript engine, or a renderer. CI also builds it for WebAssembly.
+- **One physics engine per scene.** A scene uses either Three-Live's basic physics (`sim_core`) or, later, the simulation package's Rapier physics, never both. The one in use owns all movement, collisions, and time.
+- **Shared tests** in `testdata/golden/` hold TypeScript and Rust to the same results. Add one for every new shared feature.
+- **Existing Kotlin and Swift pairs** are moving to Rust module by module. Fix bugs in them on both platforms, but don't add features to them. `node scripts/check_mobile_file_pairs.mjs` runs in CI and fails when a new Kotlin and Swift file share a name. If the files only wrap Rust or a platform API, list them under `wrappers` in `scripts/mobile_file_pairs.json`.
+- **Steering agents, spawners, objectives, and hits are frozen.** Make only critical fixes to them, and don't port them to Rust. In 3.0 they move to two optional packages (see [`docs/xr.md`](docs/xr.md#moving-to-optional-packages-in-30)).
+
+**Parity Rule:** A new or changed trait in `three-live/src/xr-trait-schema.ts` needs
+matching handling on Web (`three-live/src/xr/plugins/`), Android, and iOS/visionOS.
+Read it in Rust for both mobile platforms where the feature already runs on Rust.
+Keep the cross-platform trait and golden parity tests green.
 
 ---
 
@@ -483,7 +496,7 @@ three-live-cli mcp
 
 `three-live` targets **web, iOS / visionOS, and Android** at parity. The machine-readable contract lives in [`docs/parity.json`](docs/parity.json), rendered into [`docs/parity.md`](docs/parity.md) by `node scripts/sync_parity_doc.mjs` and enforced in CI by `three-live/tests/parity_manifest_test.ts`.
 
-- **All platforms in the same PR:** Every new `<three-live>` attribute, public element method, optional bundle/plugin, `userData.xr.*` trait, domain kit feature, or **enhancement to an existing cross-platform runtime feature** (e.g. `AssetResolver`, controllers, editors — even when its `docs/parity.json` row is already `"supported"`) must land on **web, iOS, and Android** in the same PR (or same planned PR stack) unless explicitly deferred by the maintainer, with tests on each platform.
+- **All platforms in the same PR:** Every new `<three-live>` attribute, public element method, optional bundle/plugin, `userData.xr.*` trait, domain kit feature, or **enhancement to an existing cross-platform runtime feature** (e.g. `AssetResolver`, controllers, editors — even when its `docs/parity.json` row is already `"supported"`) must land on **web, iOS, and Android** in the same PR (or same planned PR stack) unless explicitly deferred by the maintainer, with tests on each platform. Share the logic between iOS and Android in Rust (see [Where code goes](#where-code-goes)).
 - **No new parity debt:** Never add a `kind: "debt"` entry to `docs/parity.json` to get a PR through CI — the parity test ratchets debt downward and fails if any `debt` entry is added relative to `main`.
 - **Permanent exceptions require maintainer approval:** A new `kind: "permanent"` exception is only allowed when a mobile version may never exist (for example, browser-only Pointer Lock or CLI flags), must state the reason in `docs/parity.json`, and must be explicitly called out in the PR description for maintainer approval.
 - **Closing a gap:** When closing an existing parity gap, flip its platform status from `"gap"` to `"supported"` with the new native test path, delete its `"debt"` entry from `docs/parity.json`, and run `node scripts/sync_parity_doc.mjs` in the same PR.

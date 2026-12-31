@@ -425,12 +425,23 @@ plugins.
 | Plugin | What it does |
 | :--------------------- | :-------------------------------------------------- |
 | `character-controller` | Moves the first `character` node with WASD or arrow keys, a gamepad, or a touch joystick. Jump with Space, sprint with Shift. Slides along `collidable` nodes, follows with the camera, and switches `idle`, `walk`, `run`, and `jump` clips. |
-| `steering-agents` | Moves `agent` nodes with `patrol`, `chase`, `flee`, `follow`, or `wander` steering, with separation and wall push-out. |
+| `steering-agents` | **Deprecated.** Moves `agent` nodes with `patrol`, `chase`, `flee`, `follow`, or `wander` steering, with separation and wall push-out. |
 | `rigid-body` | Steps `rigidBody` / `physics` nodes (`dynamic`, `static`, `kinematic`) and mechanical `joint` constraints (`hinge`, `slider`, `spring`, `ball`) at 60 Hz with a deterministic Sequential Impulse solver (box, sphere, and cylinder colliders, restitution, friction, stacking, sleeping, character push, projectile knockback, joint motors/limits, and USDZ `Physics*Joint` export). |
-| `hit-zones` | Tracks `integrity`, fires projectiles or hitscan rays, applies contact amounts, emits zone enter and exit events, and runs `spawner` nodes. |
-| `objectives` | Tracks pickups, checkpoints, keys, time bonuses, and restores, plus score, attempts, a countdown, and the pass, fail, or timeout outcome. |
+| `hit-zones` | **Deprecated, except zones.** Tracks `integrity`, fires projectiles or hitscan rays, applies contact amounts, emits zone enter and exit events, and runs `spawner` nodes. |
+| `objectives` | **Deprecated.** Tracks pickups, checkpoints, keys, time bonuses, and restores, plus score, attempts, a countdown, and the pass, fail, or timeout outcome. |
 | `synth-audio` | Plays procedural cues (no audio files) mapped per node by the `audioCues` trait. |
 <!-- mdformat on -->
+
+### Moving to optional packages in 3.0
+
+`steering-agents`, `hit-zones`, and `objectives` are deprecated in the core library, along with the `agent`, `spawner`, `integrity`, and `objective` traits. They work as before in 2.x and only get critical fixes. In 3.0 they move to two optional packages:
+
+| Package | Gets |
+| :-- | :-- |
+| Simulation, for factories, robotics, training, and games | Steering agents, spawners, objectives, and timers |
+| Games, built on the simulation package | Launching and projectiles, health and damage (`integrity`), score, and attempts |
+
+Rigid bodies, joints, character movement, trigger zones (the `zone` trait), and sound cues stay in Three-Live.
 
 ### Simulation traits
 
@@ -440,13 +451,13 @@ Add these keys to `userData.xr` on any mesh or group:
 | Trait | Shape |
 | :---------- | :------------------------------------------------- |
 | `character` | `true`, a camera mode, or `{ speed, runMultiplier, jumpVelocity, gravity, radius, height, cameraMode, cameraDistance, cameraHeight, cameraEngage, clips: { idle, walk, run, jump } }`. Camera modes: `third-person`, `first-person`, `top-down`, `fixed`. `cameraEngage: 'on-input'` keeps the initial orbit framing until the first movement or jump input (default `'immediate'`; host override `character-camera="on-input" \| "immediate"`, `characterCamera` natively). |
-| `agent` | A mode string or `{ mode, target, speed, turnSpeed, sightRadius, stopDistance, separationRadius, waypoints, loopWaypoints }`. `target` is a node name or `'user'` (the character, else the viewer). |
+| `agent` | **Deprecated.** A mode string or `{ mode, target, speed, turnSpeed, sightRadius, stopDistance, separationRadius, waypoints, loopWaypoints }`. `target` is a node name or `'user'` (the character, else the viewer). |
 | `rigidBody` / `physics` | `'dynamic' \| 'static' \| 'kinematic' \| true` or `{ body, shape: 'auto' \| 'box' \| 'sphere' \| 'cylinder', mass, restitution, friction, linearDamping, angularDamping, gravityScale, velocity, angularVelocity, lockRotation }`. |
 | `joint` / `constraint` | `'hinge' \| 'slider' \| 'spring' \| 'ball' \| true` or `{ type, target, anchor, axis, limits, stiffness, damping, restLength, motorSpeed, motorMaxForce }`. `target` is another node's `name` or `'world'` (default). |
-| `integrity` | A max number or `{ max, current, group, showBar, cooldownMs, hideOnDepleted, scoreValue, contactAmount }`. Hits skip nodes in the shooter's own `group`. |
+| `integrity` | **Deprecated.** A max number or `{ max, current, group, showBar, cooldownMs, hideOnDepleted, scoreValue, contactAmount }`. Hits skip nodes in the shooter's own `group`. |
 | `zone` | `'box'`, `'sphere'`, or `{ shape, size, radius, watchGroups, color }`. |
-| `spawner` | A template node name or `{ template, intervalSec, maxActive, totalCount, spawnRadius }`. The template node is hidden. |
-| `objective` | A type or `{ type, amount, tag, radius, required, order, spinSpeed, bobAmplitude, respawnSec }`. Types: `pickup`, `checkpoint`, `key`, `time-bonus`, `restore`. `order > 0` enforces ascending order. |
+| `spawner` | **Deprecated.** A template node name or `{ template, intervalSec, maxActive, totalCount, spawnRadius }`. The template node is hidden. |
+| `objective` | **Deprecated.** A type or `{ type, amount, tag, radius, required, order, spinSpeed, bobAmplitude, respawnSec }`. Types: `pickup`, `checkpoint`, `key`, `time-bonus`, `restore`. `order > 0` enforces ascending order. |
 | `audioCues` | `{ onTap, onObjective, onHit, onDepleted, onZoneEnter, onZoneExit, onSpawn, onJump, onLand, pitchJitter, volume, spatial }`. Cue names: `confirm`, `error`, `alarm`, `warning`, `pickup`, `jump`, `beam`, `impact`, `burst`, `powerup`, `step`, `pass`, `fail`. |
 | `collidable` | `true` makes the node a wall or floor for characters and agents. |
 <!-- mdformat on -->
@@ -538,10 +549,9 @@ required steps ends the scenario with `pass`, and the timer ends it with
 ### Native runtimes
 
 The Android (`XRSimWorld.kt`) and iOS or visionOS (`XRSimWorld.swift`) runtimes
-step the same systems at a fixed 60 Hz and match the web runtime on two shared
-golden scenes in `testdata/golden/`: `sim_scene.json` (movement, agents,
-contacts, zones, and scoring) and `sim_visuals_scene.json` (projectiles, bursts,
-spawns, integrity bars, hit flashes, zone outlines, and the follow camera).
+step the same systems at a fixed 60 Hz and match the web runtime on the shared
+golden scenes in `testdata/golden/sim_*`. Where stacked bodies come to rest can
+differ by a few millimeters between platforms.
 
 The shared core also decides what to draw, so every platform shows the same
 feedback:

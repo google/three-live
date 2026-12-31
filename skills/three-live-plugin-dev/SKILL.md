@@ -37,6 +37,12 @@ Every `<three-live>` spatial feature is authored once and executes across **Web 
 
 ---
 
+## Before Steps 3 and 4: Put shared logic in Rust
+
+Android and iOS share logic through Rust (`compiler/src/`). Write parsing, math, and state there once, and keep the Kotlin and Swift files below to rendering, input, and the public API. Follow `compiler/src/sim_core/` and "Where code goes" in `AGENTS.md`. The existing Kotlin and Swift feature files predate this rule, so don't copy their structure for new features. CI fails when a new Kotlin and Swift file share a name.
+
+---
+
 ## Step 3: Native Android Parity (`mobile/android-runtime/`)
 
 Update the Android runtime so compiled `.glb` scenes and scripts execute the trait identically:

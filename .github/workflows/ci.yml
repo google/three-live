@@ -45,6 +45,10 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
+      - name: Check for features written in both Kotlin and Swift
+        if: github.event_name == 'pull_request'
+        run: node scripts/check_mobile_file_pairs.mjs
+
       - name: Classify changed paths
         id: filter
         env:
