@@ -15,8 +15,11 @@
 //! Phase 4: Deterministic 60 Hz Scenario, `KHR_interactivity`, `orbit`/`explode`,
 //! and `xr-live-sim` Time-Stepper for `three-live-cli render` and `three-live-cli sim`.
 
+mod core_bridge;
+
 use crate::glb::read_glb;
 use crate::scene::{SceneGraph, SceneNode};
+use core_bridge::{CoreBridge, Move};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -492,6 +495,8 @@ struct SimLoopState {
     khr_vars: HashMap<usize, Value>,
     khr_emissive_base: HashMap<usize, [f32; 3]>,
     khr_emissive_strength: HashMap<usize, f32>,
+    /// Rigid bodies, joints, characters, and zones, when the shared core covers the scene.
+    core: Option<CoreBridge>,
     /// Last simulated tick.
     tick: usize,
 }
@@ -663,7 +668,9 @@ fn init_sim_loop(
         snapshots.push((0.0, snap));
     }
 
+    let core = CoreBridge::new(&states, &working_scene);
     SimLoopState {
+        core,
         working_scene,
         states,
         objectives,
@@ -711,6 +718,7 @@ fn advance_sim_loop(
     for tick in (start_tick + 1)..=to_tick {
         let t_prev = ((tick - 1) as f64) / 60.0;
         let t_curr = (tick as f64) / 60.0;
+        let mut movement: Option<Move> = None;
 
         // 1. Update base transforms from JS procedural `animate(t)` if available at this tick.
         if let Some((_, js_scene)) = js_time_series.iter().find(|(tk, _)| *tk == tick) {
@@ -920,6 +928,18 @@ fn advance_sim_loop(
                 "moveCharacter" | "move" if fires_now || active_window => {
                     if let Some(char_idx) = find_character_index(&states, act.target.as_deref()) {
                         let dir = act.direction.unwrap_or([act.dx, 0.0, act.dz]);
+                        if st.core.is_some() {
+                            if states[char_idx].is_character {
+                                let m = movement.get_or_insert_with(Move::default);
+                                m.direction = dir;
+                                m.jump |= fires_now && act.jump;
+                                if fires_now {
+                                    let c = &states[char_idx];
+                                    fire_audio_cue(c, "onMove", &mut audio_cues_fired);
+                                }
+                            }
+                            continue;
+                        }
                         let spd = states[char_idx].character_speed;
                         states[char_idx].velocity[0] = dir[0] * spd;
                         states[char_idx].velocity[2] = dir[2] * spd;
@@ -1085,163 +1105,24 @@ fn advance_sim_loop(
             }
         }
 
-        // 5. Step character & dynamic physics (gravity + restitution bounce + pairwise stacking).
-        let dt_f32 = SIM_DT_SEC as f32;
-        for st in &mut states {
-            if st.destroyed {
-                continue;
+        // 5. Step characters, rigid bodies, joints, and zones on the shared core, or on the original
+        //    code for scenes it does not cover.
+        if let Some(core) = &mut st.core {
+            let wanted =
+                core.step(&mut states, movement, &mut triggered_events, &mut audio_cues_fired);
+            for ev in wanted {
+                dispatch_custom_event(
+                    &ev,
+                    &mut states,
+                    &mut working_scene,
+                    &mut tweens,
+                    &mut triggered_events,
+                    0,
+                );
             }
-            if st.invuln_remaining_sec > 0.0 {
-                st.invuln_remaining_sec = (st.invuln_remaining_sec - SIM_DT_SEC).max(0.0);
-            }
-            let is_kinematic = st.physics_mode.as_deref() == Some("kinematic");
-            if is_kinematic && !st.is_character {
-                st.translation[0] += st.velocity[0] * dt_f32;
-                st.translation[1] += st.velocity[1] * dt_f32;
-                st.translation[2] += st.velocity[2] * dt_f32;
-                continue;
-            }
-            let is_dynamic = st.is_character || st.physics_mode.as_deref() == Some("dynamic");
-            if is_dynamic {
-                let g_scale = if st.is_character { 1.0 } else { st.gravity_scale };
-                st.velocity[1] -= 9.81 * g_scale * dt_f32;
-                if st.has_rigid_body_config && !st.is_character {
-                    let lin_damp = (1.0 - st.linear_damping * dt_f32).max(0.0);
-                    st.velocity[0] *= lin_damp;
-                    st.velocity[1] *= lin_damp;
-                    st.velocity[2] *= lin_damp;
-                }
-                st.translation[0] += st.velocity[0] * dt_f32;
-                st.translation[1] += st.velocity[1] * dt_f32;
-                st.translation[2] += st.velocity[2] * dt_f32;
-
-                let floor_y = st.half_extents[1];
-                if st.translation[1] <= floor_y {
-                    let was_airborne = !st.grounded && st.velocity[1] < -0.5;
-                    st.translation[1] = floor_y;
-                    if st.has_rigid_body_config && !st.is_character && -st.velocity[1] > 0.25 {
-                        st.velocity[1] = -st.velocity[1] * st.restitution;
-                        let fric = (1.0 - st.friction * 0.25).max(0.0);
-                        st.velocity[0] *= fric;
-                        st.velocity[2] *= fric;
-                        st.grounded = st.velocity[1].abs() <= 0.05;
-                    } else {
-                        st.velocity[1] = 0.0;
-                        st.grounded = true;
-                    }
-                    if was_airborne {
-                        fire_audio_cue(st, "onLand", &mut audio_cues_fired);
-                    }
-                } else {
-                    st.grounded = false;
-                }
-                if !st.has_rigid_body_config || st.is_character {
-                    // Dampen horizontal velocity when not actively driven.
-                    st.velocity[0] *= 0.85;
-                    st.velocity[2] *= 0.85;
-                }
-            }
+        } else {
+            step_original_physics(&mut states, &mut audio_cues_fired);
         }
-
-        // 5b. Pairwise AABB collision & vertical stacking for rigid bodies.
-        let n_states = states.len();
-        for _iter in 0..4 {
-            for i in 0..n_states {
-                if states[i].destroyed || !states[i].visible {
-                    continue;
-                }
-                for j in (i + 1)..n_states {
-                    if states[j].destroyed || !states[j].visible {
-                        continue;
-                    }
-                    let dyn_i = states[i].physics_mode.as_deref() == Some("dynamic")
-                        && !states[i].is_character;
-                    let dyn_j = states[j].physics_mode.as_deref() == Some("dynamic")
-                        && !states[j].is_character;
-                    let col_i = dyn_i
-                        || states[i].is_character
-                        || states[i].physics_mode.as_deref() == Some("static")
-                        || states[i].physics_mode.as_deref() == Some("kinematic")
-                        || states[i]
-                            .xr
-                            .get("collidable")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false);
-                    let col_j = dyn_j
-                        || states[j].is_character
-                        || states[j].physics_mode.as_deref() == Some("static")
-                        || states[j].physics_mode.as_deref() == Some("kinematic")
-                        || states[j]
-                            .xr
-                            .get("collidable")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false);
-                    if !(dyn_i && col_j) && !(dyn_j && col_i) {
-                        continue;
-                    }
-                    let dx = states[j].translation[0] - states[i].translation[0];
-                    let dy = states[j].translation[1] - states[i].translation[1];
-                    let dz = states[j].translation[2] - states[i].translation[2];
-                    let ox = (states[i].half_extents[0] + states[j].half_extents[0]) - dx.abs();
-                    let oy = (states[i].half_extents[1] + states[j].half_extents[1]) - dy.abs();
-                    let oz = (states[i].half_extents[2] + states[j].half_extents[2]) - dz.abs();
-                    if ox <= 0.0 || oy <= 0.0 || oz <= 0.0 {
-                        continue;
-                    }
-                    let (nx, ny, nz, depth) = if oy <= ox && oy <= oz {
-                        (0.0f32, if dy >= 0.0 { 1.0 } else { -1.0 }, 0.0f32, oy)
-                    } else if ox <= oz {
-                        (if dx >= 0.0 { 1.0 } else { -1.0 }, 0.0f32, 0.0f32, ox)
-                    } else {
-                        (0.0f32, 0.0f32, if dz >= 0.0 { 1.0 } else { -1.0 }, oz)
-                    };
-                    let inv_i = if dyn_i { 1.0 / states[i].mass.max(0.01) } else { 0.0 };
-                    let inv_j = if dyn_j { 1.0 / states[j].mass.max(0.01) } else { 0.0 };
-                    let inv_sum = inv_i + inv_j;
-                    if inv_sum <= 0.0 {
-                        continue;
-                    }
-                    let corr = ((depth - 0.002).max(0.0) / inv_sum) * 0.6;
-                    if inv_i > 0.0 {
-                        states[i].translation[0] -= nx * corr * inv_i;
-                        states[i].translation[1] -= ny * corr * inv_i;
-                        states[i].translation[2] -= nz * corr * inv_i;
-                    }
-                    if inv_j > 0.0 {
-                        states[j].translation[0] += nx * corr * inv_j;
-                        states[j].translation[1] += ny * corr * inv_j;
-                        states[j].translation[2] += nz * corr * inv_j;
-                    }
-                    let rvx = states[j].velocity[0] - states[i].velocity[0];
-                    let rvy = states[j].velocity[1] - states[i].velocity[1];
-                    let rvz = states[j].velocity[2] - states[i].velocity[2];
-                    let vn = rvx * nx + rvy * ny + rvz * nz;
-                    if vn < 0.0 {
-                        let e_raw = (states[i].restitution * states[j].restitution).sqrt();
-                        let e = if -vn > 0.25 { e_raw } else { 0.0 };
-                        let j_n = -(1.0 + e) * vn / inv_sum;
-                        if inv_i > 0.0 {
-                            states[i].velocity[0] -= nx * j_n * inv_i;
-                            states[i].velocity[1] -= ny * j_n * inv_i;
-                            states[i].velocity[2] -= nz * j_n * inv_i;
-                        }
-                        if inv_j > 0.0 {
-                            states[j].velocity[0] += nx * j_n * inv_j;
-                            states[j].velocity[1] += ny * j_n * inv_j;
-                            states[j].velocity[2] += nz * j_n * inv_j;
-                        }
-                    }
-                    if ny > 0.5 && dyn_j {
-                        states[j].grounded = true;
-                    } else if ny < -0.5 && dyn_i {
-                        states[i].grounded = true;
-                    }
-                }
-            }
-        }
-
-        // 5c. Step mechanical joints (`hinge`, `slider`, `spring`, `ball`).
-        step_joints(&mut states, dt_f32);
 
         // 6. Step autonomous agents (`patrol` / `chase` / `flee`).
         let player_pos =
@@ -1293,7 +1174,7 @@ fn advance_sim_loop(
                 let dz = tp[2] - pos[2];
                 let d = (dx * dx + dz * dz).sqrt();
                 if d > 1e-4 {
-                    let step = (spd * dt_f32).min(d);
+                    let step = (spd * SIM_DT_SEC as f32).min(d);
                     states[idx].translation[0] += (dx / d) * step;
                     states[idx].translation[2] += (dz / d) * step;
                 }
@@ -1317,7 +1198,7 @@ fn advance_sim_loop(
             if states[z_idx].destroyed {
                 continue;
             }
-            let Some(z_kind) = states[z_idx].zone_kind.clone() else {
+            let Some(z_kind) = states[z_idx].zone_kind.clone().filter(|_| st.core.is_none()) else {
                 continue;
             };
             states[z_idx].zone_timer_sec = (states[z_idx].zone_timer_sec - SIM_DT_SEC).max(0.0);
@@ -1539,6 +1420,160 @@ fn advance_sim_loop(
     st.khr_emissive_base = khr_emissive_base;
     st.khr_emissive_strength = khr_emissive_strength;
     st.tick = st.tick.max(to_tick);
+}
+
+/// Rigid bodies, joints, and characters for scenes that [`CoreBridge`] does not cover. Kept as it
+/// was until the frozen features are removed.
+fn step_original_physics(states: &mut [NodeSimState], audio_cues_fired: &mut Vec<String>) {
+    // 5. Step character & dynamic physics (gravity + restitution bounce + pairwise stacking).
+    let dt_f32 = SIM_DT_SEC as f32;
+    for st in states.iter_mut() {
+        if st.destroyed {
+            continue;
+        }
+        if st.invuln_remaining_sec > 0.0 {
+            st.invuln_remaining_sec = (st.invuln_remaining_sec - SIM_DT_SEC).max(0.0);
+        }
+        let is_kinematic = st.physics_mode.as_deref() == Some("kinematic");
+        if is_kinematic && !st.is_character {
+            st.translation[0] += st.velocity[0] * dt_f32;
+            st.translation[1] += st.velocity[1] * dt_f32;
+            st.translation[2] += st.velocity[2] * dt_f32;
+            continue;
+        }
+        let is_dynamic = st.is_character || st.physics_mode.as_deref() == Some("dynamic");
+        if is_dynamic {
+            let g_scale = if st.is_character { 1.0 } else { st.gravity_scale };
+            st.velocity[1] -= 9.81 * g_scale * dt_f32;
+            if st.has_rigid_body_config && !st.is_character {
+                let lin_damp = (1.0 - st.linear_damping * dt_f32).max(0.0);
+                st.velocity[0] *= lin_damp;
+                st.velocity[1] *= lin_damp;
+                st.velocity[2] *= lin_damp;
+            }
+            st.translation[0] += st.velocity[0] * dt_f32;
+            st.translation[1] += st.velocity[1] * dt_f32;
+            st.translation[2] += st.velocity[2] * dt_f32;
+
+            let floor_y = st.half_extents[1];
+            if st.translation[1] <= floor_y {
+                let was_airborne = !st.grounded && st.velocity[1] < -0.5;
+                st.translation[1] = floor_y;
+                if st.has_rigid_body_config && !st.is_character && -st.velocity[1] > 0.25 {
+                    st.velocity[1] = -st.velocity[1] * st.restitution;
+                    let fric = (1.0 - st.friction * 0.25).max(0.0);
+                    st.velocity[0] *= fric;
+                    st.velocity[2] *= fric;
+                    st.grounded = st.velocity[1].abs() <= 0.05;
+                } else {
+                    st.velocity[1] = 0.0;
+                    st.grounded = true;
+                }
+                if was_airborne {
+                    fire_audio_cue(st, "onLand", audio_cues_fired);
+                }
+            } else {
+                st.grounded = false;
+            }
+            if !st.has_rigid_body_config || st.is_character {
+                // Dampen horizontal velocity when not actively driven.
+                st.velocity[0] *= 0.85;
+                st.velocity[2] *= 0.85;
+            }
+        }
+    }
+
+    // 5b. Pairwise AABB collision & vertical stacking for rigid bodies.
+    let n_states = states.len();
+    for _iter in 0..4 {
+        for i in 0..n_states {
+            if states[i].destroyed || !states[i].visible {
+                continue;
+            }
+            for j in (i + 1)..n_states {
+                if states[j].destroyed || !states[j].visible {
+                    continue;
+                }
+                let dyn_i =
+                    states[i].physics_mode.as_deref() == Some("dynamic") && !states[i].is_character;
+                let dyn_j =
+                    states[j].physics_mode.as_deref() == Some("dynamic") && !states[j].is_character;
+                let col_i = dyn_i
+                    || states[i].is_character
+                    || states[i].physics_mode.as_deref() == Some("static")
+                    || states[i].physics_mode.as_deref() == Some("kinematic")
+                    || states[i].xr.get("collidable").and_then(|v| v.as_bool()).unwrap_or(false);
+                let col_j = dyn_j
+                    || states[j].is_character
+                    || states[j].physics_mode.as_deref() == Some("static")
+                    || states[j].physics_mode.as_deref() == Some("kinematic")
+                    || states[j].xr.get("collidable").and_then(|v| v.as_bool()).unwrap_or(false);
+                if !(dyn_i && col_j) && !(dyn_j && col_i) {
+                    continue;
+                }
+                let dx = states[j].translation[0] - states[i].translation[0];
+                let dy = states[j].translation[1] - states[i].translation[1];
+                let dz = states[j].translation[2] - states[i].translation[2];
+                let ox = (states[i].half_extents[0] + states[j].half_extents[0]) - dx.abs();
+                let oy = (states[i].half_extents[1] + states[j].half_extents[1]) - dy.abs();
+                let oz = (states[i].half_extents[2] + states[j].half_extents[2]) - dz.abs();
+                if ox <= 0.0 || oy <= 0.0 || oz <= 0.0 {
+                    continue;
+                }
+                let (nx, ny, nz, depth) = if oy <= ox && oy <= oz {
+                    (0.0f32, if dy >= 0.0 { 1.0 } else { -1.0 }, 0.0f32, oy)
+                } else if ox <= oz {
+                    (if dx >= 0.0 { 1.0 } else { -1.0 }, 0.0f32, 0.0f32, ox)
+                } else {
+                    (0.0f32, 0.0f32, if dz >= 0.0 { 1.0 } else { -1.0 }, oz)
+                };
+                let inv_i = if dyn_i { 1.0 / states[i].mass.max(0.01) } else { 0.0 };
+                let inv_j = if dyn_j { 1.0 / states[j].mass.max(0.01) } else { 0.0 };
+                let inv_sum = inv_i + inv_j;
+                if inv_sum <= 0.0 {
+                    continue;
+                }
+                let corr = ((depth - 0.002).max(0.0) / inv_sum) * 0.6;
+                if inv_i > 0.0 {
+                    states[i].translation[0] -= nx * corr * inv_i;
+                    states[i].translation[1] -= ny * corr * inv_i;
+                    states[i].translation[2] -= nz * corr * inv_i;
+                }
+                if inv_j > 0.0 {
+                    states[j].translation[0] += nx * corr * inv_j;
+                    states[j].translation[1] += ny * corr * inv_j;
+                    states[j].translation[2] += nz * corr * inv_j;
+                }
+                let rvx = states[j].velocity[0] - states[i].velocity[0];
+                let rvy = states[j].velocity[1] - states[i].velocity[1];
+                let rvz = states[j].velocity[2] - states[i].velocity[2];
+                let vn = rvx * nx + rvy * ny + rvz * nz;
+                if vn < 0.0 {
+                    let e_raw = (states[i].restitution * states[j].restitution).sqrt();
+                    let e = if -vn > 0.25 { e_raw } else { 0.0 };
+                    let j_n = -(1.0 + e) * vn / inv_sum;
+                    if inv_i > 0.0 {
+                        states[i].velocity[0] -= nx * j_n * inv_i;
+                        states[i].velocity[1] -= ny * j_n * inv_i;
+                        states[i].velocity[2] -= nz * j_n * inv_i;
+                    }
+                    if inv_j > 0.0 {
+                        states[j].velocity[0] += nx * j_n * inv_j;
+                        states[j].velocity[1] += ny * j_n * inv_j;
+                        states[j].velocity[2] += nz * j_n * inv_j;
+                    }
+                }
+                if ny > 0.5 && dyn_j {
+                    states[j].grounded = true;
+                } else if ny < -0.5 && dyn_i {
+                    states[i].grounded = true;
+                }
+            }
+        }
+    }
+
+    // 5c. Step mechanical joints (`hinge`, `slider`, `spring`, `ball`).
+    step_joints(states, dt_f32);
 }
 
 fn sim_loop_report(st: &SimLoopState, duration_sec: f64) -> SimulationReport {
