@@ -23,6 +23,15 @@ export interface PromptContextSource {
   bytes: number;
 }
 
+export type BinaryMode = 'local' | 'published';
+
+export interface BinaryMetadata {
+  mode: BinaryMode;
+  path: string;
+  packageVersion: string | null;
+  requestedVersion?: string;
+}
+
 export interface PromptContextMetadata {
   preset: PromptContextPreset;
   sources: PromptContextSource[];
@@ -300,6 +309,7 @@ export interface EvalSummary {
   unsupportedConstantHistogram: Record<string, number>;
   repairComparison: RepairComparison | null;
   promptContext?: PromptContextMetadata | null;
+  binary?: BinaryMetadata | null;
   items: ScriptEvalResult[];
 }
 
@@ -307,6 +317,9 @@ export interface CliOptions {
   arm: string;
   armExplicit: boolean;
   context: PromptContextPreset | null;
+  binary: BinaryMode;
+  binaryPath: string | null;
+  pkgVersion: string;
   suite: 'prompts' | 'fixtures';
   measureAssets: boolean;
   outDir: string | null;

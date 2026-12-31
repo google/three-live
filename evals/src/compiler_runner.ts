@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {execFile} from 'child_process';
+import {execFile, execFileSync} from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -14,6 +14,8 @@ import {
   stripJsComments,
 } from './symbols.ts';
 import type {
+  BinaryMetadata,
+  BinaryMode,
   CliOptions,
   CompilerValidateReport,
   MisclassifiedTl103Entry,
@@ -147,6 +149,160 @@ export function findCompilerBinary(rootDir = ROOT_DIR): string | null {
     }
   }
   return null;
+}
+
+export interface ResolvedCompilerBinary {
+  binPath: string;
+  metadata: BinaryMetadata;
+  cleanup: () => void;
+}
+
+export function parseBinaryMode(value: string): BinaryMode {
+  if (value !== 'local' && value !== 'published') {
+    throw new Error(`Unknown --binary value "${value}". Expected "local" or "published".`);
+  }
+  return value;
+}
+
+function readPackageVersion(pkgJsonPath: string): string | null {
+  try {
+    if (!fs.existsSync(pkgJsonPath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8')) as {version?: unknown};
+    return typeof parsed.version === 'string' ? parsed.version : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves the `three-live-cli` binary according to `--binary=local|published`
+ * or an explicit `--binary-path`. In `published` mode, installs `three-live`
+ * into an isolated temporary directory without ambient GitHub tokens so the
+ * external unauthenticated npm + GitHub Release download path is exercised.
+ */
+export function resolveCompilerBinary(options: {
+  binary: BinaryMode;
+  binaryPath?: string | null;
+  pkgVersion?: string;
+  rootDir?: string;
+}): ResolvedCompilerBinary {
+  const rootDir = options.rootDir ?? ROOT_DIR;
+  if (options.binaryPath) {
+    const resolved = path.resolve(options.binaryPath);
+    if (!fs.existsSync(resolved)) {
+      throw new Error(`Specified --binary-path does not exist: ${resolved}`);
+    }
+    return {
+      binPath: resolved,
+      metadata: {
+        mode: options.binary,
+        path: resolved,
+        packageVersion:
+          readPackageVersion(path.join(rootDir, 'three-live', 'package.json')) ??
+          readPackageVersion(path.join(rootDir, 'package.json')),
+      },
+      cleanup: () => {},
+    };
+  }
+
+  if (options.binary === 'local') {
+    const binPath = findCompilerBinary(rootDir);
+    if (!binPath) {
+      throw new Error(
+        'Could not find local `three-live-cli` binary.\n' +
+          'Build it first with: cargo build --release --manifest-path compiler/Cargo.toml --bin three-live-cli\n' +
+          'Or run against the published release with: --binary=published',
+      );
+    }
+    return {
+      binPath,
+      metadata: {
+        mode: 'local',
+        path: binPath,
+        packageVersion:
+          readPackageVersion(path.join(rootDir, 'three-live', 'package.json')) ??
+          readPackageVersion(path.join(rootDir, 'package.json')),
+      },
+      cleanup: () => {},
+    };
+  }
+
+  const requestedVersion = (options.pkgVersion ?? 'latest').trim();
+  if (!/^[a-zA-Z0-9._-]+$/.test(requestedVersion)) {
+    throw new Error(`Invalid --pkg-version "${requestedVersion}".`);
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'three-live-eval-published-'));
+  const cleanup = () => {
+    fs.rmSync(tmpDir, {recursive: true, force: true});
+  };
+  try {
+    const tmpHome = path.join(tmpDir, 'home');
+    const tmpCache = path.join(tmpDir, 'npm-cache');
+    fs.mkdirSync(tmpHome, {recursive: true});
+    fs.mkdirSync(tmpCache, {recursive: true});
+
+    const isolatedEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: tmpHome,
+      USERPROFILE: tmpHome,
+      XDG_CACHE_HOME: path.join(tmpHome, '.cache'),
+      NPM_CONFIG_CACHE: tmpCache,
+    };
+    delete isolatedEnv.GITHUB_TOKEN;
+    delete isolatedEnv.GH_TOKEN;
+    delete isolatedEnv.THREE_LIVE_CLI_BIN;
+
+    const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+    console.log(
+      `[evals] Installing published three-live@${requestedVersion} into isolated dir (${tmpDir})...`,
+    );
+    execFileSync(
+      npmCmd,
+      ['install', '--no-audit', '--no-fund', '--no-save', `three-live@${requestedVersion}`],
+      {cwd: tmpDir, env: isolatedEnv, stdio: ['ignore', 'pipe', 'pipe']},
+    );
+
+    const installedPkgDir = path.join(tmpDir, 'node_modules', 'three-live');
+    const installedVersion = readPackageVersion(path.join(installedPkgDir, 'package.json'));
+    const launcherPath = path.join(installedPkgDir, 'dist', 'three-live-cli.js');
+    if (!fs.existsSync(launcherPath)) {
+      throw new Error(`Published package missing CLI launcher at ${launcherPath}`);
+    }
+
+    // Trigger the launcher's first-run GitHub Release download before querying --locate-only.
+    execFileSync(process.execPath, [launcherPath, '--help'], {
+      cwd: tmpDir,
+      env: isolatedEnv,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const locateOut = execFileSync(process.execPath, [launcherPath, '--locate-only'], {
+      cwd: tmpDir,
+      env: isolatedEnv,
+      encoding: 'utf8',
+    });
+    const locateJson = JSON.parse(locateOut) as {resolvedBinary?: string};
+    const resolvedBinary = locateJson.resolvedBinary;
+    if (!resolvedBinary || !fs.existsSync(resolvedBinary)) {
+      throw new Error(
+        `Published CLI launcher did not resolve a valid binary: ${locateOut.trim()}`,
+      );
+    }
+
+    return {
+      binPath: resolvedBinary,
+      metadata: {
+        mode: 'published',
+        path: resolvedBinary,
+        packageVersion: installedVersion,
+        requestedVersion,
+      },
+      cleanup,
+    };
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
 }
 
 /**

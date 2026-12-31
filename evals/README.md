@@ -34,6 +34,12 @@ This seeds 10 representative scripts in `evals/scripts/smoke/` (covering clean C
 - `evals/results/summary_smoke.json`
 - `evals/results/report_smoke.md`
 
+By default, `evals` uses the local Cargo-built `three-live-cli` (`--binary=local` or `THREE_LIVE_CLI_BIN`). To test the latest **published** npm package and GitHub Release binary in an isolated directory (clean `HOME`/`NPM_CONFIG_CACHE`, no ambient `GITHUB_TOKEN`/`GH_TOKEN`):
+
+```bash
+node evals/run_evals.ts --arm=smoke --binary=published --pkg-version=latest
+```
+
 ---
 
 ## Pluggable LLM Codegen Interface

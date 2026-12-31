@@ -24,6 +24,7 @@ import {
   makePngChunk,
   parseCliArgs,
   PROMPT_CONTEXT_PRESETS,
+  resolveCompilerBinary,
   resolveContextPreset,
   ROOT_DIR,
 } from '../src/index.ts';
@@ -154,6 +155,47 @@ function runEvalsHarnessTests(): void {
   } finally {
     fs.rmSync(root, {recursive: true, force: true});
   }
+
+  const binOpts = parseCliArgs(['--binary=published', '--pkg-version=2.2.2', '--binary-path=/tmp/fake-cli']);
+  const binSpOpts = parseCliArgs(['--binary', 'local', '--pkg-version', 'latest']);
+  let badBinThrew = false;
+  try {
+    parseCliArgs(['--binary=remote']);
+  } catch {
+    badBinThrew = true;
+  }
+  let badPkgVerThrew = false;
+  try {
+    resolveCompilerBinary({binary: 'published', pkgVersion: '../evil'});
+  } catch {
+    badPkgVerThrew = true;
+  }
+  let missingBinPathThrew = false;
+  try {
+    resolveCompilerBinary({binary: 'local', binaryPath: '/nonexistent/three-live-cli'});
+  } catch {
+    missingBinPathThrew = true;
+  }
+  const resolvedSelf = resolveCompilerBinary({
+    binary: 'local',
+    binaryPath: process.execPath,
+    rootDir: ROOT_DIR,
+  });
+  resolvedSelf.cleanup();
+  assert(
+    opts.binary === 'local' &&
+      opts.pkgVersion === 'latest' &&
+      binOpts.binary === 'published' &&
+      binOpts.pkgVersion === '2.2.2' &&
+      binOpts.binaryPath === path.resolve('/tmp/fake-cli') &&
+      binSpOpts.binary === 'local' &&
+      badBinThrew &&
+      badPkgVerThrew &&
+      missingBinPathThrew &&
+      resolvedSelf.binPath === path.resolve(process.execPath) &&
+      resolvedSelf.metadata.mode === 'local',
+    'parseCliArgs and resolveCompilerBinary handle --binary, --pkg-version, --binary-path, and reject invalid inputs',
+  );
 
   // 2. Markdown Code Fence Extraction
   const rawMd = [
@@ -398,6 +440,7 @@ function runEvalsHarnessTests(): void {
 
   const summary = aggregateResults('guided', [mockItem], null, {
     promptContext: guidedCtx.metadata,
+    binary: {mode: 'published', path: '/tmp/three-live-cli', packageVersion: '2.2.2'},
   });
   const md = formatMarkdownReport(summary);
   assert(
@@ -405,9 +448,11 @@ function runEvalsHarnessTests(): void {
       summary.visualSummary.visualPassRate === 1 &&
       summary.visualSummary.meanOverallScore === 5.0 &&
       summary.promptContext?.preset === 'guided' &&
+      summary.binary?.mode === 'published' &&
+      md.includes('- **CLI Binary:** `published` (v2.2.2, `/tmp/three-live-cli`)') &&
       md.includes('- **Prompt Context:** `guided`') &&
       md.includes('4-Up Contact Sheet Visual Judge Pass Rate'),
-    'aggregateResults and formatMarkdownReport compute strongly-typed visual, prompt context, and compiler metrics',
+    'aggregateResults and formatMarkdownReport compute strongly-typed visual, prompt context, binary, and compiler metrics',
   );
 
   // 7. Phase G8 Unified 9-Fixture Suite CLI & Loader

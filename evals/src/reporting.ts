@@ -13,6 +13,7 @@ import {
   UNSUPPORTED_CONSTANTS,
 } from './symbols.ts';
 import type {
+  BinaryMetadata,
   CategoryStats,
   EvalSummary,
   PromptContextMetadata,
@@ -22,6 +23,7 @@ import type {
 
 export interface AggregateMetadata {
   promptContext?: PromptContextMetadata | null;
+  binary?: BinaryMetadata | null;
 }
 
 export function aggregateResults(
@@ -220,6 +222,7 @@ export function aggregateResults(
     unsupportedConstantHistogram,
     repairComparison,
     ...(metadata.promptContext ? {promptContext: metadata.promptContext} : {}),
+    ...(metadata.binary ? {binary: metadata.binary} : {}),
     items: itemResults,
   };
 }
@@ -249,6 +252,13 @@ export function formatMarkdownReport(summary: EvalSummary): string {
     `# \`three-live\` Three.js Codegen & Compiler Eval Report — Arm: \`${summary.arm}\``,
     '',
     `- **Generated:** ${summary.timestamp}`,
+    ...(summary.binary
+      ? [
+          `- **CLI Binary:** \`${summary.binary.mode}\` (${
+            summary.binary.packageVersion ? `v${summary.binary.packageVersion}, ` : ''
+          }\`${summary.binary.path}\`)`,
+        ]
+      : []),
     ...(summary.promptContext
       ? [
           `- **Prompt Context:** \`${summary.promptContext.preset}\`${

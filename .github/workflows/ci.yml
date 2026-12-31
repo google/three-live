@@ -133,6 +133,10 @@ jobs:
               examples/scenes/*)
                 JS=true; ANDROID=true; SWIFT=true
                 ;;
+              # Eval smoke scripts, fixtures, and harness logic: run Rust so CI executes the smoke/fixture compile suites.
+              evals/scripts/smoke/*|evals/src/*|evals/run_evals.ts|evals/fixtures/*)
+                JS=true; RUST=true
+                ;;
               # Browser-only viewer, plugins, tests, examples, and evals: JS suite only.
               examples/*|evals/*|Dockerfile|three-live.d.ts|three-live/tests/*|three-live/src/xr.ts|three-live/src/xr-*.ts|three-live/src/xr/*|scripts/test-*-e2e.mjs)
                 JS=true
@@ -352,6 +356,34 @@ jobs:
           fi
           npx --no-install three-live-cli --locate-only
           npx --no-install three-live-cli --help
+
+      - name: Run evals smoke and fixture compile suites
+        env:
+          CARGO_PROFILE: ${{ github.event_name == 'pull_request' && 'ci-release' || 'release' }}
+        run: |
+          set -euo pipefail
+          if [[ "${CARGO_PROFILE}" == "ci-release" ]]; then
+            export THREE_LIVE_CLI_BIN="${PWD}/target/${CARGO_PROFILE}/three-live-cli"
+          fi
+          OUT_DIR="${RUNNER_TEMP}/evals-ci"
+          rm -rf "${OUT_DIR}"
+          mkdir -p "${OUT_DIR}"
+          ./node_modules/.bin/esbuild evals/run_evals.ts --bundle --platform=node --format=cjs --outfile="${OUT_DIR}/run_evals.cjs"
+          node "${OUT_DIR}/run_evals.cjs" --arm=smoke --out-dir="${OUT_DIR}"
+          node "${OUT_DIR}/run_evals.cjs" --suite=fixtures --no-measure-assets --out-dir="${OUT_DIR}"
+          node - "${OUT_DIR}" <<'EOF'
+          const fs = require('fs');
+          const path = require('path');
+          const dir = process.argv[2];
+          for (const name of ['summary_smoke.json', 'summary_fixtures.json']) {
+            const s = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+            console.log(`${name}: ${s.compileSuccessCount}/${s.totalScripts} compiled, ${s.cleanNoDropsCount}/${s.totalScripts} clean`);
+            if (s.totalScripts === 0 || s.compileSuccessCount < s.totalScripts) {
+              console.error(`FAIL: ${name} had compile failures (${s.compileSuccessCount}/${s.totalScripts})`);
+              process.exit(1);
+            }
+          }
+          EOF
 
   test-android:
     name: Android Library Suite (Ubuntu, Java 17)

@@ -9,8 +9,9 @@ import * as path from 'path';
 import {
   DEFAULT_PROMPTS_PATH,
   evaluateSingleScript,
-  findCompilerBinary,
   loadFixturePrompts,
+  parseBinaryMode,
+  resolveCompilerBinary,
   RESULTS_DIR,
   ROOT_DIR,
   SCRIPTS_DIR,
@@ -63,6 +64,9 @@ export function parseCliArgs(argv: string[]): CliOptions {
     arm: 'smoke',
     armExplicit: false,
     context: null,
+    binary: 'local',
+    binaryPath: null,
+    pkgVersion: 'latest',
     suite: 'prompts',
     measureAssets: false,
     outDir: null,
@@ -140,6 +144,18 @@ export function parseCliArgs(argv: string[]): CliOptions {
       opts.context = parseContextPreset(arg.slice('--context='.length));
     } else if (arg === '--context' && i + 1 < argv.length) {
       opts.context = parseContextPreset(argv[++i]);
+    } else if (arg.startsWith('--binary=')) {
+      opts.binary = parseBinaryMode(arg.slice('--binary='.length));
+    } else if (arg === '--binary' && i + 1 < argv.length) {
+      opts.binary = parseBinaryMode(argv[++i]);
+    } else if (arg.startsWith('--binary-path=')) {
+      opts.binaryPath = path.resolve(arg.slice('--binary-path='.length));
+    } else if (arg === '--binary-path' && i + 1 < argv.length) {
+      opts.binaryPath = path.resolve(argv[++i]);
+    } else if (arg.startsWith('--pkg-version=')) {
+      opts.pkgVersion = arg.slice('--pkg-version='.length);
+    } else if (arg === '--pkg-version' && i + 1 < argv.length) {
+      opts.pkgVersion = argv[++i];
     } else if (arg.startsWith('--provider=')) {
       opts.provider = arg.slice('--provider='.length);
     } else if (arg.startsWith('--model=')) {
@@ -216,6 +232,9 @@ Options:
   --out-dir=<path>      Output directory for summary JSON & markdown report (default: evals/results)
   --arm=<name>          Prompt/script arm directory under evals/scripts/<arm> (default: smoke, fixtures for --suite=fixtures, or vanilla with --generate)
   --context=<preset>    Public doc context preset for --generate/--repair: ${PROMPT_CONTEXT_PRESETS.join(' | ')} (default: inferred from --arm, else vanilla)
+  --binary=<mode>       CLI binary source: local (default) | published (isolated npm install, no GitHub token)
+  --pkg-version=<ver>   npm version/tag for --binary=published (default: latest)
+  --binary-path=<path>  Explicit path to a three-live-cli executable
   --generate            Generate Three.js scripts from evals/prompts/prompts_100.json using an LLM
   --evaluate            Compile and evaluate scripts in evals/scripts/<arm> (default: true)
   --repair              Run 1-turn closed-loop self-repair using three-live compiler diagnostics
@@ -265,14 +284,20 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     return;
   }
 
-  const binPath = findCompilerBinary();
-  if (!binPath) {
-    console.error(
-      '[evals] Could not find local `three-live-cli` binary.\n' +
-        'Build it first with: cargo build --release --manifest-path compiler/Cargo.toml --bin three-live-cli',
-    );
+  let resolvedBin: ReturnType<typeof resolveCompilerBinary>;
+  try {
+    resolvedBin = resolveCompilerBinary({
+      binary: opts.binary,
+      binaryPath: opts.binaryPath,
+      pkgVersion: opts.pkgVersion,
+      rootDir: ROOT_DIR,
+    });
+  } catch (err) {
+    console.error(`[evals] ${err instanceof Error ? err.message : String(err)}`);
     process.exit(1);
   }
+  const {binPath, metadata: binaryMeta, cleanup: cleanupBinary} = resolvedBin;
+  try {
 
   const allPrompts: PromptEntry[] =
     opts.suite === 'fixtures'
@@ -481,7 +506,10 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
           currentArm: repairedArm,
         }),
     );
-    const repairedSummary = aggregateResults(repairedArm, repairedResults, null, {promptContext});
+    const repairedSummary = aggregateResults(repairedArm, repairedResults, null, {
+      promptContext,
+      binary: binaryMeta,
+    });
     fs.writeFileSync(
       path.join(outDir, `summary_${repairedArm}.json`),
       JSON.stringify(repairedSummary, null, 2) + '\n',
@@ -548,7 +576,10 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     };
   }
 
-  const summary = aggregateResults(opts.arm, itemResults, repairComparison, {promptContext});
+  const summary = aggregateResults(opts.arm, itemResults, repairComparison, {
+    promptContext,
+    binary: binaryMeta,
+  });
   const summaryJsonPath = path.join(outDir, `summary_${opts.arm}.json`);
   const reportMdPath = path.join(outDir, `report_${opts.arm}.md`);
   fs.writeFileSync(summaryJsonPath, JSON.stringify(summary, null, 2) + '\n', 'utf8');
@@ -622,4 +653,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     console.log(`  Comparison MD:   ${path.relative(ROOT_DIR, cmp.mdPath)}`);
   }
   console.log('====================================================================\n');
+  } finally {
+    cleanupBinary();
+  }
 }
