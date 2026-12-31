@@ -2413,15 +2413,16 @@ its built-in button, manages visibility when `ar` is enabled, and triggers
 
 ## Visual Extensions & Plugins
 
-### 3D Hotspots & Annotations (`three-live/studio`)
+### 3D Hotspots & Annotations
 
-Import `three-live/studio` (or use `three-live-full.min.js`) to attach
-interactive HTML buttons or callouts pinned to 3D surface coordinates. Hotspots
-automatically orbit with the camera and support surface normal occlusion
-culling:
+Slotted hotspots work out of the box in core `<three-live>` (including
+`three-live.min.js` and `three-live-viewer.min.js` — no separate `three-live/studio`
+import required) to attach interactive HTML buttons or callouts pinned to 3D
+surface coordinates. Hotspots automatically orbit with the camera and support
+surface normal occlusion culling:
 
 ```html
-<script src="/dist/three-live-full.min.js"></script>
+<script src="/dist/three-live.min.js"></script>
 
 <three-live src="/models/astronaut.glb" camera-controls camera-target="0 1.2 0" style="width: 100%; height: 500px; display: block;">
   <button slot="hotspot-visor" data-position="0 1.5 0.3" data-normal="0 0 1" class="hotspot">
@@ -2929,7 +2930,7 @@ ThreeLiveElement.sandboxLimits = null;
 
 #### Host GLB asset resolver (`three-live/assets`)
 
-To let sandboxed scenes place approved external `.glb` hero or vendor models via `node.userData.asset = { id, fit, anchor, variant, materialOverrides }` while keeping the sandbox strictly zero-network, import the opt-in **`three-live/assets`** bundle (`dist/three-live-assets.min.js`, `< 18 KB gz`, a-la-carte and not bundled into `three-live` or `three-live-full`) and register a **JS-only** resolver (never an HTML attribute — invalid types throw `SecurityError`):
+To let sandboxed scenes place approved external `.glb` hero or vendor models via `node.userData.asset = { id, fit, anchor, variant, materialOverrides }` while keeping the sandbox strictly zero-network, import the opt-in **`three-live/assets`** bundle (`dist/three-live-assets.min.js`, exposing global `ThreeLiveAssets` when loaded as a classic `<script>`, `< 18 KB gz`, a-la-carte and not bundled into `three-live` or `three-live-full`) and register a **JS-only** resolver (never an HTML attribute — invalid types throw `SecurityError`):
 
 ```js
 import {
@@ -3281,7 +3282,7 @@ Trees, shrubs/grasses/ferns/groundcover patches, heightfield terrain & composabl
 
 Involute spur/bevel/ring gears, racks, pulleys, ISO metric bolts/nuts/washers, stepped shafts, couplers, bearings, pillow blocks, helical springs, flanges, and structural extrusions.
 
-- Use `metricFastener(size)` for ISO thread specs, `gearMeshDistance(z1, z2, module)` for exact center distances, and `motion` helpers for `KHR_interactivity` gear trains, crank-sliders, racks, hinges, and linear slides.
+- Use `metricFastener(size)` for ISO thread specs, `gearMeshDistance(gearA, gearB)` (pass gear geometries or `{ module, teeth, internal? }` objects) for exact center distances, ratio, and phase offset, and `motion` helpers for `KHR_interactivity` gear trains, crank-sliders, racks, hinges, and linear slides.
 
 | Export | Kind | Options Type | Key Option Enums / Fields |
 | :--- | :--- | :--- | :--- |
