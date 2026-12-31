@@ -323,6 +323,11 @@ jobs:
           cargo check --manifest-path compiler/Cargo.toml --no-default-features --features kernels,jni --lib
           cargo build --manifest-path compiler/Cargo.toml --no-default-features --features kernels --lib
 
+      - name: Build the simulation core for WebAssembly, without the JavaScript engine
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo build --manifest-path compiler/Cargo.toml --no-default-features --features kernels --lib --target wasm32-unknown-unknown
+
       - name: Build Boa-free kernels library and assert zero Boa symbols
         run: |
           if cargo tree --manifest-path compiler/Cargo.toml -e normal --no-default-features --features kernels,jni | grep -q "boa_engine"; then

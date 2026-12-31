@@ -77,6 +77,7 @@ pub mod semantic_doc;
 pub mod semantic_domain_types;
 #[cfg(feature = "boa")]
 pub mod sim;
+pub mod sim_core;
 #[cfg(feature = "boa")]
 pub mod spatial_lint;
 #[cfg(feature = "boa")]

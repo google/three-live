@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! JNI functions for `ThreeLiveNativeLayer` in `:mobile:android-kernels`.
+//! JNI functions for `ThreeLiveNativeLayer` and `ThreeLiveNativeSim` in `:mobile:android-kernels`.
 //!
 //! Three kinds of call are used:
 //!
@@ -26,17 +26,18 @@
 //! builds the right form for each platform. Android 8 to 11 can only find the annotated functions
 //! when they are registered by hand, which [`JNI_OnLoad`] does.
 
+use crate::sim_core::ffi as sim;
 use crate::{native_layer, native_probe};
 use jni::sys::{
-    jclass, jfloat, jint, jlong, jobject, jstring, JNIEnv, JNINativeMethod, JavaVM, JNI_OK,
-    JNI_VERSION_1_6,
+    jbyteArray, jclass, jdouble, jfloat, jint, jlong, jobject, jstring, JNIEnv, JNINativeMethod,
+    JavaVM, JNI_OK, JNI_VERSION_1_6,
 };
 use std::ffi::{c_void, CStr};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Matches `ThreeLiveNativeLayer.LAYER_VERSION` in Kotlin. Increase both when adding or changing a
 /// function in this file.
-const LAYER_VERSION: jint = 1;
+const LAYER_VERSION: jint = 2;
 
 /// Whether every function was registered for the classes that the app includes.
 static REGISTERED: AtomicBool = AtomicBool::new(false);
@@ -142,6 +143,181 @@ pub(crate) unsafe fn direct_doubles(
     (!address.is_null() && enough).then_some(address.cast())
 }
 
+critical! {
+    /// `@CriticalNative`: returns a constant.
+    fn Java_com_google_threelive_ThreeLiveNativeSim_nativeLayoutVersion() -> jlong {
+        sim::three_live_kernel_sim_layout_version() as jlong
+    }
+}
+
+/// Copies a Java byte array.
+///
+/// # Safety
+/// `env` must be valid and `array` must be null or a `byte[]`.
+unsafe fn bytes(env: *mut JNIEnv, array: jbyteArray) -> Vec<u8> {
+    if array.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: `env` and `array` are valid, and `out` has room for the whole array.
+    unsafe {
+        let len = ((**env).GetArrayLength.unwrap_unchecked())(env, array).max(0);
+        let mut out = vec![0u8; len as usize];
+        ((**env).GetByteArrayRegion.unwrap_unchecked())(
+            env,
+            array,
+            0,
+            len,
+            out.as_mut_ptr().cast(),
+        );
+        out
+    }
+}
+
+/// Plain JNI: reads a whole scene.
+///
+/// # Safety
+/// Called by the Java runtime, which passes a valid `env` and `json`.
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_google_threelive_ThreeLiveNativeSim_nativeCreate(
+    env: *mut JNIEnv,
+    _class: jclass,
+    json: jbyteArray,
+) -> jlong {
+    // SAFETY: passed on from the caller; the bytes outlive the call.
+    unsafe {
+        let json = bytes(env, json);
+        sim::three_live_kernel_sim_create(json.as_ptr(), json.len())
+    }
+}
+
+/// Plain JNI: looks up a world, which takes a lock.
+#[no_mangle]
+pub extern "system" fn Java_com_google_threelive_ThreeLiveNativeSim_nativeBufferLength(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    handle: jlong,
+) -> jint {
+    sim::three_live_kernel_sim_buffer_len(handle)
+}
+
+/// Plain JNI: reads JSON.
+///
+/// # Safety
+/// Called by the Java runtime, which passes a valid `env` and `json`.
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_google_threelive_ThreeLiveNativeSim_nativeConfigure(
+    env: *mut JNIEnv,
+    _class: jclass,
+    handle: jlong,
+    json: jbyteArray,
+) -> jint {
+    // SAFETY: passed on from the caller; the bytes outlive the call.
+    unsafe {
+        let json = bytes(env, json);
+        sim::three_live_kernel_sim_configure(handle, json.as_ptr(), json.len())
+    }
+}
+
+/// Plain JNI: the one call per frame, which runs the simulation.
+///
+/// # Safety
+/// Called by the Java runtime, which passes a valid `env` and `buffer`.
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_google_threelive_ThreeLiveNativeSim_nativeStep(
+    env: *mut JNIEnv,
+    _class: jclass,
+    handle: jlong,
+    dt: jdouble,
+    buffer: jobject,
+    length: jint,
+) -> jint {
+    // SAFETY: passed on from the caller; `data` is checked to hold `length` doubles.
+    unsafe {
+        let Some(data) = direct_doubles(env, buffer, length) else {
+            return native_layer::ERR_ARGUMENT;
+        };
+        sim::three_live_kernel_sim_step(handle, dt, data, length as usize)
+    }
+}
+
+/// Plain JNI: visits every body.
+///
+/// # Safety
+/// Called by the Java runtime, which passes a valid `env` and `buffer`.
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_google_threelive_ThreeLiveNativeSim_nativeReset(
+    env: *mut JNIEnv,
+    _class: jclass,
+    handle: jlong,
+    buffer: jobject,
+    length: jint,
+) -> jint {
+    // SAFETY: passed on from the caller; `data` is checked to hold `length` doubles.
+    unsafe {
+        let Some(data) = direct_doubles(env, buffer, length) else {
+            return native_layer::ERR_ARGUMENT;
+        };
+        sim::three_live_kernel_sim_reset(handle, data, length as usize)
+    }
+}
+
+/// Plain JNI: reads every body.
+///
+/// # Safety
+/// Called by the Java runtime, which passes a valid `env` and `buffer`.
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_google_threelive_ThreeLiveNativeSim_nativeUpdateCamera(
+    env: *mut JNIEnv,
+    _class: jclass,
+    handle: jlong,
+    buffer: jobject,
+    length: jint,
+) -> jint {
+    // SAFETY: passed on from the caller; `data` is checked to hold `length` doubles.
+    unsafe {
+        let Some(data) = direct_doubles(env, buffer, length) else {
+            return native_layer::ERR_ARGUMENT;
+        };
+        sim::three_live_kernel_sim_update_camera(handle, data, length as usize)
+    }
+}
+
+/// Plain JNI: reads every body.
+///
+/// # Safety
+/// Called by the Java runtime, which passes a valid `env` and `buffer`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "system" fn Java_com_google_threelive_ThreeLiveNativeSim_nativeImpulse(
+    env: *mut JNIEnv,
+    _class: jclass,
+    handle: jlong,
+    buffer: jobject,
+    length: jint,
+    body: jint,
+    x: jdouble,
+    y: jdouble,
+    z: jdouble,
+) -> jint {
+    // SAFETY: passed on from the caller; `data` is checked to hold `length` doubles.
+    unsafe {
+        let Some(data) = direct_doubles(env, buffer, length) else {
+            return native_layer::ERR_ARGUMENT;
+        };
+        sim::three_live_kernel_sim_impulse(handle, data, length as usize, body, x, y, z)
+    }
+}
+
+/// Plain JNI: frees a whole world.
+#[no_mangle]
+pub extern "system" fn Java_com_google_threelive_ThreeLiveNativeSim_nativeDispose(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    handle: jlong,
+) -> jint {
+    sim::three_live_kernel_sim_dispose(handle)
+}
+
 /// Name, signature, and function for `RegisterNatives`.
 type Method = (&'static CStr, &'static CStr, *mut c_void);
 
@@ -218,6 +394,56 @@ pub unsafe extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void
                     c"nativeDoubleAll",
                     c"(Ljava/nio/ByteBuffer;I)I",
                     Java_com_google_threelive_ThreeLiveNativeLayer_nativeDoubleAll as *mut c_void,
+                ),
+            ],
+        ) & register(
+            env.cast(),
+            c"com/google/threelive/ThreeLiveNativeSim",
+            &[
+                (
+                    c"nativeLayoutVersion",
+                    c"()J",
+                    Java_com_google_threelive_ThreeLiveNativeSim_nativeLayoutVersion as *mut c_void,
+                ),
+                (
+                    c"nativeCreate",
+                    c"([B)J",
+                    Java_com_google_threelive_ThreeLiveNativeSim_nativeCreate as *mut c_void,
+                ),
+                (
+                    c"nativeBufferLength",
+                    c"(J)I",
+                    Java_com_google_threelive_ThreeLiveNativeSim_nativeBufferLength as *mut c_void,
+                ),
+                (
+                    c"nativeConfigure",
+                    c"(J[B)I",
+                    Java_com_google_threelive_ThreeLiveNativeSim_nativeConfigure as *mut c_void,
+                ),
+                (
+                    c"nativeStep",
+                    c"(JDLjava/nio/ByteBuffer;I)I",
+                    Java_com_google_threelive_ThreeLiveNativeSim_nativeStep as *mut c_void,
+                ),
+                (
+                    c"nativeReset",
+                    c"(JLjava/nio/ByteBuffer;I)I",
+                    Java_com_google_threelive_ThreeLiveNativeSim_nativeReset as *mut c_void,
+                ),
+                (
+                    c"nativeUpdateCamera",
+                    c"(JLjava/nio/ByteBuffer;I)I",
+                    Java_com_google_threelive_ThreeLiveNativeSim_nativeUpdateCamera as *mut c_void,
+                ),
+                (
+                    c"nativeImpulse",
+                    c"(JLjava/nio/ByteBuffer;IIDDD)I",
+                    Java_com_google_threelive_ThreeLiveNativeSim_nativeImpulse as *mut c_void,
+                ),
+                (
+                    c"nativeDispose",
+                    c"(J)I",
+                    Java_com_google_threelive_ThreeLiveNativeSim_nativeDispose as *mut c_void,
                 ),
             ],
         )

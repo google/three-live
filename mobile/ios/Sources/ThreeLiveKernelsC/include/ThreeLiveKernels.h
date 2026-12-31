@@ -247,6 +247,122 @@ int64_t three_live_kernel_native_probe(int64_t a, int32_t b, float c);
 /** Doubles `len` numbers in place and returns `len`. For tests and timing. */
 int32_t three_live_kernel_native_double_all(double* data, size_t len);
 
+/**
+ * Simulation shared by Android, iOS, and the agent tools: rigid bodies, joints,
+ * character movement, the follow camera, and trigger zones.
+ *
+ * Each world has one buffer of doubles that the host owns, holding
+ * `three_live_kernel_sim_buffer_len` entries: a header, one record per body, and
+ * the events of the latest step. The offsets below are counted in doubles.
+ */
+#define THREE_LIVE_KERNEL_SIM_LAYOUT_VERSION 1
+#define THREE_LIVE_KERNEL_SIM_ERR_USES_FROZEN_FEATURES (-5)
+
+#define THREE_LIVE_KERNEL_SIM_HEADER_LEN 32
+#define THREE_LIVE_KERNEL_SIM_BODY_LEN 40
+#define THREE_LIVE_KERNEL_SIM_EVENT_LEN 8
+
+/* Header, written by the host before a step. */
+#define THREE_LIVE_KERNEL_SIM_MOVE_X 0
+#define THREE_LIVE_KERNEL_SIM_MOVE_Z 1
+#define THREE_LIVE_KERNEL_SIM_SPRINT 2
+#define THREE_LIVE_KERNEL_SIM_JUMP 3 /* Cleared by a step once handled. */
+#define THREE_LIVE_KERNEL_SIM_HEAD_POS 4
+#define THREE_LIVE_KERNEL_SIM_HEAD_QUAT 7
+#define THREE_LIVE_KERNEL_SIM_XR_ACTIVE 11
+#define THREE_LIVE_KERNEL_SIM_RIGID_BODIES_ENABLED 12
+/* Header, written by a step. */
+#define THREE_LIVE_KERNEL_SIM_TIME_MS 16
+#define THREE_LIVE_KERNEL_SIM_CHARACTER 17 /* Body index, or -1. */
+#define THREE_LIVE_KERNEL_SIM_EVENT_COUNT 18
+#define THREE_LIVE_KERNEL_SIM_EVENTS_DROPPED 19
+/* 0 none, 1 third person, 2 first person, 3 top down. */
+#define THREE_LIVE_KERNEL_SIM_CAMERA_MODE 20
+#define THREE_LIVE_KERNEL_SIM_CAMERA_TARGET 21
+#define THREE_LIVE_KERNEL_SIM_CAMERA_PHI 24
+#define THREE_LIVE_KERNEL_SIM_CAMERA_DISTANCE 25
+#define THREE_LIVE_KERNEL_SIM_CAMERA_THETA 26 /* NaN unless first person. */
+#define THREE_LIVE_KERNEL_SIM_GROUNDED 27
+#define THREE_LIVE_KERNEL_SIM_FALL_VELOCITY 28
+#define THREE_LIVE_KERNEL_SIM_ACCUMULATOR 29
+#define THREE_LIVE_KERNEL_SIM_CLIP 30 /* 0 idle, 1 walk, 2 run, 3 jump, or -1. */
+#define THREE_LIVE_KERNEL_SIM_CAMERA_ENGAGED 31
+
+/* Body, read before and written after a step. */
+#define THREE_LIVE_KERNEL_SIM_POS 0
+#define THREE_LIVE_KERNEL_SIM_YAW 3
+#define THREE_LIVE_KERNEL_SIM_ROT 4
+#define THREE_LIVE_KERNEL_SIM_VEL 8
+#define THREE_LIVE_KERNEL_SIM_HIDDEN 11
+/* Body, written by a step. */
+#define THREE_LIVE_KERNEL_SIM_VIEW_HIDDEN 12
+#define THREE_LIVE_KERNEL_SIM_WORLD_QUAT 13
+#define THREE_LIVE_KERNEL_SIM_SLEEPING 17
+#define THREE_LIVE_KERNEL_SIM_SLEEP_TICKS 18
+#define THREE_LIVE_KERNEL_SIM_ANGULAR_VEL 19
+#define THREE_LIVE_KERNEL_SIM_HAS_STATE 22
+#define THREE_LIVE_KERNEL_SIM_HAS_JOINT 23
+#define THREE_LIVE_KERNEL_SIM_JOINT_TARGET_ANCHOR 24
+#define THREE_LIVE_KERNEL_SIM_JOINT_WORLD_ANCHOR 27
+#define THREE_LIVE_KERNEL_SIM_JOINT_REST_LENGTH 30
+#define THREE_LIVE_KERNEL_SIM_JOINT_ANGLE 31
+#define THREE_LIVE_KERNEL_SIM_JOINT_OMEGA 32
+#define THREE_LIVE_KERNEL_SIM_JOINT_SLIDE_POS 33
+#define THREE_LIVE_KERNEL_SIM_JOINT_SLIDE_VEL 34
+#define THREE_LIVE_KERNEL_SIM_JOINT_OMEGA_VEC 35
+
+/* Event: kind, body, other body, x, y, z, amount, time in milliseconds. The
+ * other body is -1 for the ground or none, and -2 for the person in a headset. */
+#define THREE_LIVE_KERNEL_SIM_EVENT_JUMP 1
+#define THREE_LIVE_KERNEL_SIM_EVENT_LAND 2
+#define THREE_LIVE_KERNEL_SIM_EVENT_COLLISION 3
+#define THREE_LIVE_KERNEL_SIM_EVENT_SLEEP 4
+#define THREE_LIVE_KERNEL_SIM_EVENT_ZONE_ENTER 5
+#define THREE_LIVE_KERNEL_SIM_EVENT_ZONE_EXIT 6
+#define THREE_LIVE_KERNEL_SIM_EVENT_CLIP 7
+
+/** Returns `THREE_LIVE_KERNEL_SIM_LAYOUT_VERSION` of the linked library. */
+int32_t three_live_kernel_sim_layout_version(void);
+
+/**
+ * Loads a scene from UTF-8 JSON:
+ * `{"floorY": n, "bodies": [{"name", "xr", "pos", "quat", "center", "half"}]}`.
+ * Returns a handle, or a negative error code.
+ */
+int64_t three_live_kernel_sim_create(const uint8_t* json, size_t len);
+
+/** Number of doubles the world's buffer must hold, or a negative error code. */
+int32_t three_live_kernel_sim_buffer_len(int64_t handle);
+
+/**
+ * Applies UTF-8 JSON settings:
+ * `{characterMode, characterCamera, characterSpeed, characterJump}`.
+ */
+int32_t three_live_kernel_sim_configure(int64_t handle, const uint8_t* json,
+                                        size_t len);
+
+/**
+ * Advances by `dt` seconds of real time. Returns the number of events written,
+ * or a negative error code. The only call needed per frame.
+ */
+int32_t three_live_kernel_sim_step(int64_t handle, double dt, double* data,
+                                   size_t len);
+
+/** Puts everything back where it started. Also fills a new buffer. */
+int32_t three_live_kernel_sim_reset(int64_t handle, double* data, size_t len);
+
+/** Updates the camera fields after a setting or the character moved. */
+int32_t three_live_kernel_sim_update_camera(int64_t handle, double* data,
+                                            size_t len);
+
+/** Pushes one body. Returns 1 if it can be pushed and 0 if not. */
+int32_t three_live_kernel_sim_impulse(int64_t handle, double* data, size_t len,
+                                      int32_t body, double x, double y,
+                                      double z);
+
+/** Frees a world. Later calls with its handle do nothing. */
+int32_t three_live_kernel_sim_dispose(int64_t handle);
+
 #ifdef __cplusplus
 }
 #endif
