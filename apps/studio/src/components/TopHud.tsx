@@ -13,9 +13,9 @@
 // limitations under the License.
 
 export function TopHud({
-  activeTab, appReady, drawerOpen, hasModel, hiddenLayerCount, layerFilter, layerNames,
+  activeTab, appReady, drawerOpen, hasModel, hiddenLayerCount, isWide, layerFilter, layerNames,
   layerRows, layersOpen, photoMode, selectDrawerTab, setDrawerOpen, setFrameOpen, setLayersOpen,
-  setSunOpen, showLayers, soloLayer, subtitle, title, visibleLayerCount,
+  setSunOpen, showLayers, soloLayer, title, visibleLayerCount,
   onToggleLayer, onSoloLayer, onShowAllLayers, onHideAllLayers, onSetLayerFilter, onOpenUrl,
 }) {
   const allLayersVisible = hiddenLayerCount === 0;
@@ -25,13 +25,12 @@ export function TopHud({
     hiddenLayerCount > 0
       ? visibleLayerCount + '/' + layerNames.length
       : String(layerNames.length);
-  const showTitleText = subtitle ? title + ' · ' + subtitle : title;
   return (
     <>
       {appReady && !photoMode && (
         <HStack
           id="studio_top_left_hud"
-          className="studio-top-left-hud">
+          className={drawerOpen && isWide ? 'studio-top-left-hud studio-top-bar-shifted' : 'studio-top-left-hud'}>
           <Button
             id="studio_brand_link"
             className="studio-pill studio-interactive studio-btn studio-brand-btn studio-brand-circle"
@@ -55,6 +54,29 @@ export function TopHud({
               <circle cx="32" cy="32" r="4" fill="#38bdf8" />
             </svg>
           </Button>
+          {hasModel && (
+            <Button
+              id="studio_title_pill"
+              aria-label="Open project details"
+              className={drawerOpen && activeTab === 'project' ? 'studio-pill studio-interactive studio-title-pill studio-btn studio-title-pill-btn studio-title-pill-active' : 'studio-pill studio-interactive studio-title-pill studio-btn studio-title-pill-btn'}
+              onClick={() => {
+                if (drawerOpen && activeTab === 'project') {
+                  setDrawerOpen(false);
+                } else {
+                  setDrawerOpen(true);
+                  selectDrawerTab('project');
+                }
+              }}>
+              <Text
+                className={drawerOpen && activeTab === 'project' ? 'studio-subheading studio-grow studio-truncate studio-c-sky' : 'studio-subheading studio-grow studio-truncate'}>
+                {title}
+              </Text>
+              <Text
+                className={drawerOpen && activeTab === 'project' ? 'studio-caption studio-shrink-0 studio-c-accent' : 'studio-caption studio-shrink-0'}>
+                ▾
+              </Text>
+            </Button>
+          )}
           {showLayers && (
             <VStack
               id="studio_layers_hud"
@@ -106,7 +128,7 @@ export function TopHud({
           )}
           {layersOpen && (
             <VStack
-              className="studio-glass studio-layers-popover"
+              className="studio-glass studio-interactive studio-layers-popover"
              >
               <HStack
                 className="studio-row-between studio-w-full studio-px-2">
@@ -198,31 +220,6 @@ export function TopHud({
             </VStack>
           )}
         </HStack>
-      )}
-
-      {/* Top-Center: Interactive Project Title Pill (shortcut to Project tab; hidden in zero state or Photo viewfinder) */}
-      {appReady && !photoMode && hasModel && (
-        <Button
-          id="studio_title_pill"
-          aria-label="Open project details"
-          className={drawerOpen && activeTab === 'project' ? 'studio-pill studio-interactive studio-title-pill studio-btn studio-title-pill-btn studio-title-pill-active' : 'studio-pill studio-interactive studio-title-pill studio-btn studio-title-pill-btn'}
-          onClick={() => {
-            if (drawerOpen && activeTab === 'project') {
-              setDrawerOpen(false);
-            } else {
-              setDrawerOpen(true);
-              selectDrawerTab('project');
-            }
-          }}>
-          <Text
-            className={drawerOpen && activeTab === 'project' ? 'studio-subheading studio-grow studio-truncate studio-c-sky' : 'studio-subheading studio-grow studio-truncate'}>
-            {showTitleText}
-          </Text>
-          <Text
-            className={drawerOpen && activeTab === 'project' ? 'studio-caption studio-c-accent' : 'studio-caption'}>
-            ▾
-          </Text>
-        </Button>
       )}
     </>
   );

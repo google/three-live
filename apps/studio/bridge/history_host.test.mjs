@@ -1434,8 +1434,31 @@ test('Studio Project tab & Zero-State UX: closeProject, deduplicated exports, de
   assert.ok(indexSrc.includes('studio_title_pill'), 'Studio JSX must render interactive #studio_title_pill');
   assert.match(
     topHudSrc,
-    /\{appReady && !photoMode && \(\s*<HStack\s+id="studio_top_left_hud"[\s\S]*?id="studio_brand_link"[\s\S]*?onOpenUrl\(\{url: 'https:\/\/google\.github\.io\/three-live\/'\}\)/,
-    'TopHud must render upper-left #studio_brand_link hidden in photoMode linking to google.github.io/three-live/',
+    /\{appReady && !photoMode && \(\s*<HStack\s+id="studio_top_left_hud"[\s\S]*?id="studio_brand_link"[\s\S]*?onOpenUrl\(\{url: 'https:\/\/google\.github\.io\/three-live\/'\}\)[\s\S]*?id="studio_title_pill"[\s\S]*?id="studio_layers_hud"/,
+    'TopHud must render #studio_brand_link, #studio_title_pill, and #studio_layers_hud in one inline #studio_top_left_hud flex row',
+  );
+  assert.ok(!topHudSrc.includes('subtitle'), 'TopHud title pill must show only title (no subtitle)');
+  const projectTabSrc = readStudioFile('components/ProjectTab.tsx', STUDIO_ROOT);
+  assert.ok(projectTabSrc.includes('{subtitle && ('), 'ProjectTab must display subtitle inside Project details');
+  const globalCssSrc = readStudioFile('styles/global.css', STUDIO_ROOT);
+  assert.match(
+    globalCssSrc,
+    /\.studio-title-pill-btn\s*\{[^}]*min-width:\s*0;[^}]*\}/,
+    '.studio-title-pill-btn must shrink/truncate inline inside the top bar',
+  );
+  assert.doesNotMatch(
+    globalCssSrc,
+    /\.studio-title-pill-btn\s*\{[^}]*left:\s*50%;/,
+    '.studio-title-pill-btn must not overlap #studio_layers_hud via fixed left: 50% centering',
+  );
+  assert.match(
+    globalCssSrc,
+    /\.studio-layers-popover\s*\{[^}]*position:\s*fixed;/,
+    '.studio-layers-popover must stay out of flex flow so opening Layers never shifts #studio_title_pill',
+  );
+  assert.ok(
+    topHudSrc.includes('studio-top-bar-shifted') && globalCssSrc.includes('.studio-top-bar-shifted'),
+    'TopHud must shift right inset clear of the desktop drawer when drawerOpen && isWide',
   );
   assert.ok(indexSrc.includes('studio_close_project_btn'), 'index.tsx must render Close project button');
   assert.ok(!indexSrc.includes('DEMO SCENES'), 'Project tab must not duplicate DEMO SCENES');

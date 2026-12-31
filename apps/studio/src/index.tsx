@@ -842,11 +842,11 @@ export default function StudioApp() {
       <Box className="studio-overlay-layer">
         <TopHud
           activeTab={activeTab} appReady={appReady} drawerOpen={drawerOpen} hasModel={hasModel}
-          hiddenLayerCount={hiddenLayerCount} layerFilter={layerFilter} layerNames={layerNames}
-          layerRows={layerRows} layersOpen={layersOpen} photoMode={photoMode}
-          selectDrawerTab={selectDrawerTab} setDrawerOpen={setDrawerOpen}
+          hiddenLayerCount={hiddenLayerCount} isWide={isWide} layerFilter={layerFilter}
+          layerNames={layerNames} layerRows={layerRows} layersOpen={layersOpen}
+          photoMode={photoMode} selectDrawerTab={selectDrawerTab} setDrawerOpen={setDrawerOpen}
           setFrameOpen={setFrameOpen} setLayersOpen={setLayersOpen} setSunOpen={setSunOpen}
-          showLayers={showLayers} soloLayer={soloLayer} subtitle={subtitle} title={title}
+          showLayers={showLayers} soloLayer={soloLayer} title={title}
           visibleLayerCount={visibleLayerCount} onToggleLayer={handleToggleLayer}
           onSoloLayer={handleSoloLayer} onShowAllLayers={handleShowAllLayers}
           onHideAllLayers={handleHideAllLayers} onSetLayerFilter={handleSetLayerFilter}
@@ -968,7 +968,7 @@ export default function StudioApp() {
             setHeadsetOptionsOpen={setHeadsetOptionsOpen} setHistoryOpen={setHistoryOpen}
             setPromptText={setPromptText} setSheetDetent={setSheetDetent} setXrDepth={setXrDepth}
             setXrHands={setXrHands} sheetDetent={sheetDetent} sourceFiles={sourceFiles}
-            spatialMeasure={spatialMeasure} title={title} triCount={triCount} versions={versions}
+            spatialMeasure={spatialMeasure} subtitle={subtitle} title={title} triCount={triCount} versions={versions}
             viewBloom={viewBloom} viewBloomLabel={viewBloomLabel} viewExposure={viewExposure}
             viewExposureAuto={viewExposureAuto} viewExposureLabel={viewExposureLabel}
             viewToneMapping={viewToneMapping} xrDepth={xrDepth} xrDevice={xrDevice}
@@ -1018,7 +1018,7 @@ export default function StudioApp() {
             setHeadsetOptionsOpen={setHeadsetOptionsOpen} setHistoryOpen={setHistoryOpen}
             setPromptText={setPromptText} setSheetDetent={setSheetDetent} setXrDepth={setXrDepth}
             setXrHands={setXrHands} sheetDetent={sheetDetent} sourceFiles={sourceFiles}
-            spatialMeasure={spatialMeasure} title={title} triCount={triCount} versions={versions}
+            spatialMeasure={spatialMeasure} subtitle={subtitle} title={title} triCount={triCount} versions={versions}
             viewBloom={viewBloom} viewBloomLabel={viewBloomLabel} viewExposure={viewExposure}
             viewExposureAuto={viewExposureAuto} viewExposureLabel={viewExposureLabel}
             viewToneMapping={viewToneMapping} xrDepth={xrDepth} xrDevice={xrDevice}

@@ -30,7 +30,7 @@ export function Drawer({
   sectionAxis, sectionCap, sectionFlipped, sectionOffset, sectionOffsetLabel, selectDrawerTab,
   selections, setChecksExpanded, setDrawerOpen, setEditLogsOpen, setHeadsetOptionsOpen,
   setHistoryOpen, setPromptText, setSheetDetent, setXrDepth, setXrHands, sheetDetent,
-  sourceFiles, spatialMeasure, title, triCount, versions, viewBloom, viewBloomLabel,
+  sourceFiles, spatialMeasure, subtitle, title, triCount, versions, viewBloom, viewBloomLabel,
   viewExposure, viewExposureAuto, viewExposureLabel, viewToneMapping, xrDepth, xrDevice,
   xrEnterLabel, xrHands, onClearMeasure, onClearSelection, onRemoveSelection,
   onSetEditSpeedMode, onCloseProject, onRestoreVersion, onUndoVersion, onOpenCreateDialog,
@@ -146,8 +146,8 @@ export function Drawer({
           hasModel={hasModel} inlineCode={inlineCode} meshCount={meshCount}
           modelBytesLabel={modelBytesLabel} modelFile={modelFile}
           primaryGlbSizeLabel={primaryGlbSizeLabel} refFiles={refFiles}
-          setChecksExpanded={setChecksExpanded} sourceFiles={sourceFiles} title={title}
-          triCount={triCount} onCloseProject={onCloseProject}
+          setChecksExpanded={setChecksExpanded} sourceFiles={sourceFiles} subtitle={subtitle}
+          title={title} triCount={triCount} onCloseProject={onCloseProject}
           onOpenCreateDialog={onOpenCreateDialog} onOpenScriptModal={onOpenScriptModal}
           onShareLink={onShareLink} onExportModel={onExportModel} onOpenUrl={onOpenUrl} onPickFiles={onPickFiles}
         />

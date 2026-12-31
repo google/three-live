@@ -15,8 +15,9 @@
 export function ProjectTab({
   canShareLink, checksExpanded, checksItems, checksOk, checksSummary, compileMsLabel, entryFile,
   extraExportsList, hasChecks, hasModel, inlineCode, meshCount, modelBytesLabel, modelFile,
-  primaryGlbSizeLabel, refFiles, setChecksExpanded, sourceFiles, title, triCount, onCloseProject,
-  onOpenCreateDialog, onOpenScriptModal, onShareLink, onExportModel, onOpenUrl, onPickFiles,
+  primaryGlbSizeLabel, refFiles, setChecksExpanded, sourceFiles, subtitle, title, triCount,
+  onCloseProject, onOpenCreateDialog, onOpenScriptModal, onShareLink, onExportModel, onOpenUrl,
+  onPickFiles,
 }) {
   const hasScriptSource = Boolean(entryFile || inlineCode);
   const isBridgeScript = Boolean(entryFile && modelFile);
@@ -88,6 +89,12 @@ export function ProjectTab({
                   </Button>
                 )}
               </HStack>
+
+              {subtitle && (
+                <Text className="studio-caption studio-c-slate studio-wrap-text">
+                  {subtitle}
+                </Text>
+              )}
 
               <Text className="studio-tabular studio-caption">
                 {sceneMetaLine}
