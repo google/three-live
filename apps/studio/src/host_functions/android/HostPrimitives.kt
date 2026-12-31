@@ -645,6 +645,7 @@ internal fun AppHostFunctions.registerHostPrimitives() {
     val args = parseCallArgs(call)
     when (args.optString("op", "")) {
       "readInput" -> completeJson(cb, JSONObject().put("value", ""))
+      "decodeLegacyB64" -> completeJson(cb, decodeLegacyB64Payload(args.optString("payload", ""), MAX_LINK_SCRIPT_BYTES))
       "shareMeta" -> {
         postState(store) { s ->
           val src = readStr(s, "inlineCode", "")
@@ -746,10 +747,10 @@ internal fun AppHostFunctions.registerHostPrimitives() {
       return@registerAsync
     }
     val args = parseCallArgs(call)
-    val leaf = args.optString("filename", "scene.js").replace("\\", "/").substringAfterLast('/').trim()
-    val safeName = if (leaf.isEmpty() || leaf == "." || leaf == "..") "scene.js" else leaf
+    val safeName = sanitizeSaveFilename(args.optString("filename", "scene.js"))
+    val mimeType = sanitizeSaveMimeType(args.optString("mimeType", "text/javascript"))
     val text = args.optString("text", "")
-    io.execute { shareTextScript(store, text, safeName) }
+    io.execute { shareTextScript(store, text, safeName, mimeType) }
     completeJson(cb, JSONObject().put("ok", true))
   }
 }

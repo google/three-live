@@ -330,7 +330,7 @@ extension StudioHostRuntime {
   func buildLocalRestorePlanJson(_ versionId: String) -> String {
     let snap = lock.withLock { () -> (LocalVersion?, String?, [String], Int, [String]) in
       let rec = versionId.isEmpty ? nil : localVersions.first(where: { $0.id == versionId })
-      return (rec, activeLocalBaseCode, activeLocalPatchJsons, localPatchUndoDepth, activeBridgePendingPatches)
+      return (rec, activeLocalBaseCode, activeLocalPatchJsons, localPatchUndoDepth, activeBridgePendingPatchJsons)
     }
     guard let rec = snap.0 else {
       return stringifyJson([

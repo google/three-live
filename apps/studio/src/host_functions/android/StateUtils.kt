@@ -25,6 +25,8 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.TimeZone
@@ -500,4 +502,47 @@ internal fun AppHostFunctions.clearCameraState(s: StateStore) {
   s.setState("fieldOfView", "")
   s.setState("minCameraOrbit", "")
   s.setState("maxCameraOrbit", "")
+}
+
+private val SIMPLE_MIME_RE = Regex("^[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*$")
+
+internal fun sanitizeSaveFilename(raw: String, fallback: String = "scene.js"): String {
+  val leaf = raw.replace('\\', '/').substringAfterLast('/')
+  val sb = StringBuilder(leaf.length)
+  for (ch in leaf) {
+    val code = ch.code
+    if (code < 0x20 || code == 0x7f) continue
+    sb.append(if (ch == ':') '_' else ch)
+  }
+  val cleaned = sb.toString().trim().trimStart('.').trim()
+  if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") return fallback
+  if (cleaned.length <= 128) return cleaned
+  val dot = cleaned.lastIndexOf('.')
+  if (dot > 0 && cleaned.length - dot <= 16) {
+    val ext = cleaned.substring(dot)
+    return cleaned.substring(0, 128 - ext.length) + ext
+  }
+  return cleaned.substring(0, 128)
+}
+
+internal fun sanitizeSaveMimeType(raw: String, fallback: String = "text/javascript"): String {
+  val base = raw.substringBefore(';').trim().lowercase(Locale.ROOT)
+  return if (SIMPLE_MIME_RE.matches(base)) base else fallback
+}
+
+internal fun decodeLegacyB64Payload(raw: String, maxBytes: Int): JSONObject {
+  if (raw.isEmpty()) return JSONObject().put("code", "")
+  if (raw.length % 4 == 1 || !raw.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '_' }) {
+    return JSONObject().put("error", "Invalid base64url link.")
+  }
+  if ((raw.length * 3) / 4 > maxBytes) return JSONObject().put("error", "Scene exceeds 128 KB.")
+  return runCatching {
+      val bytes = Base64.decode(raw, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+      val dec =
+        StandardCharsets.UTF_8.newDecoder()
+          .onMalformedInput(CodingErrorAction.REPORT)
+          .onUnmappableCharacter(CodingErrorAction.REPORT)
+      JSONObject().put("code", dec.decode(ByteBuffer.wrap(bytes)).toString())
+    }
+    .getOrElse { JSONObject().put("error", "Invalid UTF-8 in shared link.") }
 }

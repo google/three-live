@@ -34,9 +34,9 @@ import {
   sreg,
   write,
 } from './studio_store.mjs';
-import {apiUrl, normalizeBaseUrl, utf8ByteLength} from './url_utils.mjs';
+import {apiUrl, fitsUtf8Bytes, normalizeBaseUrl} from './url_utils.mjs';
 
-const MAX_MOBILE_HOST_SCRIPT_BYTES = 200_000;
+const MAX_MOBILE_HOST_ARGS_BYTES = 256 * 1024 - 2048;
 
 export function openCreateDialog(args) {
   const a = args || {};
@@ -131,6 +131,11 @@ export async function loadStarterScript() {
 
 export async function compilePastedScript(args) {
   if (readBool('createPasteBusy', false) || readBool('createUrlBusy', false)) return;
+  const gen = ++sctx.hashLoadGen;
+  batch(() => {
+    write('createPasteBusy', true);
+    write('createError', '');
+  });
   const a = args || {};
   let code = typeof a.code === 'string' && a.code ? a.code : '';
   if (!code && sctx.platform === 'web') {
@@ -138,22 +143,30 @@ export async function compilePastedScript(args) {
       op: 'readInput',
       id: 'studio_create_paste_input',
     }).catch(() => null);
+    if (gen !== sctx.hashLoadGen) {
+      write('createPasteBusy', false);
+      return;
+    }
     if (inp && typeof inp.value === 'string' && inp.value) code = inp.value;
   }
   if (!code) code = readStr('createPasteCode', '');
   if (!code.trim()) {
-    write('createError', 'Paste a Three.js script first');
+    batch(() => {
+      write('createPasteBusy', false);
+      write('createError', 'Paste a Three.js script first');
+    });
     return;
   }
-  sctx.hashLoadGen += 1;
   await callHost('studio.host.prepareLoad', {mode: 'cancelDirectMedia'}).catch(() => {});
+  if (gen !== sctx.hashLoadGen) {
+    write('createPasteBusy', false);
+    return;
+  }
   const rawName = asStr(a.filename, readStr('createPasteFilename', 'scene.js')).trim() || 'scene.js';
   const filename = /\.m?js$/i.test(rawName) ? rawName : rawName + '.js';
   batch(() => {
     write('createPasteFilename', filename);
     write('createPasteCode', code);
-    write('createPasteBusy', true);
-    write('createError', '');
   });
 
   if (isBridgeProjectActive() && readStr('createModalIntent', 'create') === 'replace') {
@@ -171,8 +184,16 @@ export async function compilePastedScript(args) {
           summary: 'Pasted ' + filename,
         }),
       });
+      if (gen !== sctx.hashLoadGen) {
+        write('createPasteBusy', false);
+        return;
+      }
       const data = await res.json().catch(() => ({}));
       if (!res || !res.ok) throw new Error((data && data.error) || 'HTTP ' + (res ? res.status : 'error'));
+      if (gen !== sctx.hashLoadGen) {
+        write('createPasteBusy', false);
+        return;
+      }
       if (data && data.project && typeof sreg.applyProject === 'function') {
         await sreg.applyProject(data.project, base, false);
       }
@@ -182,6 +203,10 @@ export async function compilePastedScript(args) {
       });
       showToast('Saved & compiled ' + filename);
     } catch (err) {
+      if (gen !== sctx.hashLoadGen) {
+        write('createPasteBusy', false);
+        return;
+      }
       batch(() => {
         write('createPasteBusy', false);
         write('createError', (err && err.message) || String(err));
@@ -190,38 +215,7 @@ export async function compilePastedScript(args) {
     return;
   }
 
-  if (sctx.platform !== 'web' && utf8ByteLength(code) > MAX_MOBILE_HOST_SCRIPT_BYTES) {
-    batch(() => {
-      write('createPasteBusy', false);
-      write('createError', 'Script exceeds 200 KB limit for in-app compilation — edit via a local Bridge.');
-    });
-    return;
-  }
-
-  const gen = sctx.hashLoadGen;
-  await refreshCurrentLocalNavSnapshot();
-  if (gen !== sctx.hashLoadGen) return;
-  await callHost('studio.host.snapshot', {
-    op: 'beginPending',
-    kind: 'paste',
-    name: filename,
-    pushHistory: false,
-    nextCode: '',
-    pendingUrlUpdate: {clearScene: true, push: true, recordLocalNav: true},
-  });
-  sctx.lastViewerConfig = DEMO_VIEWER_CONFIG;
-  sctx.activeExplicitConfig = null;
-  sctx.activeExplicitTitle = true;
-  sctx.activeExplicitSubtitle = false;
-  sctx.activeSceneThreeLiveApplied = false;
-  sctx.userTouchedMood = false;
-  sctx.userTouchedView = false;
-  sctx.localOverrideSession = true;
-  sctx.explicitLayersFromBridge = false;
-  sctx.loadedDemoId = '';
-  sctx.activeModelConfigUrl = '';
-  sctx.scriptCompileStartedAt = nowMs();
-  await callHost('studio.host.openScene', {
+  const openPayload = {
     op: 'openScript',
     name: filename,
     text: code,
@@ -233,5 +227,57 @@ export async function compilePastedScript(args) {
     sidecar: null,
     silentLoading: true,
     keepBlobUrls: true,
-  });
+  };
+  if (sctx.platform !== 'web' && !fitsUtf8Bytes(JSON.stringify(openPayload), MAX_MOBILE_HOST_ARGS_BYTES)) {
+    batch(() => {
+      write('createPasteBusy', false);
+      write('createError', 'Script exceeds 256 KB IPC limit for in-app compilation — edit via a local Bridge.');
+    });
+    return;
+  }
+
+  let pendingStarted = false;
+  try {
+    await refreshCurrentLocalNavSnapshot();
+    if (gen !== sctx.hashLoadGen) {
+      write('createPasteBusy', false);
+      return;
+    }
+    await callHost('studio.host.snapshot', {
+      op: 'beginPending',
+      kind: 'paste',
+      name: filename,
+      pushHistory: false,
+      nextCode: '',
+      pendingUrlUpdate: {clearScene: true, push: true, recordLocalNav: true},
+    });
+    pendingStarted = true;
+    sctx.lastViewerConfig = DEMO_VIEWER_CONFIG;
+    sctx.activeExplicitConfig = null;
+    sctx.activeExplicitTitle = true;
+    sctx.activeExplicitSubtitle = false;
+    sctx.activeSceneThreeLiveApplied = false;
+    sctx.userTouchedMood = false;
+    sctx.userTouchedView = false;
+    sctx.localOverrideSession = true;
+    sctx.explicitLayersFromBridge = false;
+    sctx.loadedDemoId = '';
+    sctx.activeModelConfigUrl = '';
+    sctx.scriptCompileStartedAt = nowMs();
+    await callHost('studio.host.openScene', openPayload);
+  } catch (err) {
+    if (pendingStarted) {
+      const restored = await callHost('studio.host.snapshot', {
+        op: 'closePending',
+        kinds: ['paste'],
+      }).catch(() => null);
+      if (restored && restored.restored && typeof sreg.syncLifecycleFromRestore === 'function') {
+        sreg.syncLifecycleFromRestore(restored);
+      }
+    }
+    batch(() => {
+      write('createPasteBusy', false);
+      write('createError', (err && err.message) || String(err));
+    });
+  }
 }

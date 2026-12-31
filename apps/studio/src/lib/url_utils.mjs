@@ -21,15 +21,16 @@
 const ABS_URL_RE = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/([^/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/;
 const SCHEME_PREFIX_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 
-export function utf8ByteLength(str) {
-  const s = str == null ? '' : String(str);
+let cachedTextEncoder = null;
+
+function utf8ChunkFallback(chunk) {
   let n = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
+  for (let i = 0; i < chunk.length; i++) {
+    const c = chunk.charCodeAt(i);
     if (c < 0x80) n += 1;
     else if (c < 0x800) n += 2;
-    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
-      const c2 = s.charCodeAt(i + 1);
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < chunk.length) {
+      const c2 = chunk.charCodeAt(i + 1);
       if (c2 >= 0xdc00 && c2 <= 0xdfff) {
         n += 4;
         i += 1;
@@ -41,6 +42,56 @@ export function utf8ByteLength(str) {
     }
   }
   return n;
+}
+
+/**
+ * Exact UTF-8 byte length (counting unpaired surrogates as 3 bytes / U+FFFD,
+ * matching `TextEncoder` and `Buffer.byteLength`).
+ *
+ * Uses `TextEncoder` when available. In Boa (where `TextEncoder` is absent and
+ * any single loop is capped at 10,000 iterations), processes 8,192-char chunks
+ * via native `encodeURIComponent` + `split('%')` (<= 32 iterations for 256 KB,
+ * zero regexes), stepping back 1 code unit when a chunk ends on a high surrogate.
+ */
+export function utf8ByteLength(str) {
+  const s = str == null ? '' : String(str);
+  if (s.length === 0) return 0;
+  if (typeof TextEncoder === 'function') {
+    if (!cachedTextEncoder) cachedTextEncoder = new TextEncoder();
+    return cachedTextEncoder.encode(s).byteLength;
+  }
+  const CHUNK = 8192;
+  let total = 0;
+  let i = 0;
+  while (i < s.length) {
+    let end = Math.min(i + CHUNK, s.length);
+    if (end < s.length) {
+      const last = s.charCodeAt(end - 1);
+      if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+    }
+    const chunk = s.slice(i, end);
+    try {
+      const enc = encodeURIComponent(chunk);
+      const pct = enc.split('%').length - 1;
+      total += enc.length - 2 * pct;
+    } catch {
+      // Unpaired surrogate inside this <= 8,192-char chunk; inner loop is < 10k.
+      total += utf8ChunkFallback(chunk);
+    }
+    i = end;
+  }
+  return total;
+}
+
+/**
+ * Fast-path UTF-8 byte cap check using universal UTF-16 bounds
+ * (`s.length <= utf8ByteLength(s) <= s.length * 3`) before computing exact size.
+ */
+export function fitsUtf8Bytes(str, maxBytes) {
+  const s = str == null ? '' : String(str);
+  if (s.length * 3 <= maxBytes) return true;
+  if (s.length > maxBytes) return false;
+  return utf8ByteLength(s) <= maxBytes;
 }
 
 export function safeDecodeComponent(raw) {

@@ -31,10 +31,10 @@ import {
   sreg,
   write,
 } from './studio_store.mjs';
-import {apiUrl, normalizeBaseUrl, utf8ByteLength} from './url_utils.mjs';
+import {apiUrl, fitsUtf8Bytes, normalizeBaseUrl} from './url_utils.mjs';
 
 const MAX_MOBILE_SCRIPT_BYTES = 240_000;
-const MAX_MOBILE_HOST_SCRIPT_BYTES = 200_000;
+const MAX_MOBILE_HOST_ARGS_BYTES = 256 * 1024 - 2048;
 
 function encodeBridgeRelPath(rel) {
   return asStr(rel, '').replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
@@ -79,7 +79,7 @@ export async function openScriptModal(args) {
       ) {
         return;
       }
-      if (sctx.platform !== 'web' && utf8ByteLength(text) > MAX_MOBILE_SCRIPT_BYTES) {
+      if (sctx.platform !== 'web' && !fitsUtf8Bytes(text, MAX_MOBILE_SCRIPT_BYTES)) {
         batch(() => {
           write('scriptModalCode', '');
           write('scriptModalOriginal', '');
@@ -107,6 +107,7 @@ export async function openScriptModal(args) {
 
   let code = '';
   const meta = await callHost('studio.host.openScene', {op: 'shareMeta'}).catch(() => null);
+  if (reqGen !== sctx.scriptModalReqGen || !readBool('scriptModalOpen', false)) return;
   if (meta && typeof meta.activeDirectSource === 'string' && meta.activeDirectSource) {
     code = meta.activeDirectSource;
   } else {
@@ -143,15 +144,16 @@ export async function downloadScript(args) {
   const filename = sanitizeDownloadName(
     a.filename || readStr('scriptModalPath', '') || readStr('entryFile', 'scene.js'),
   );
-  if (sctx.platform !== 'web' && utf8ByteLength(code) > MAX_MOBILE_HOST_SCRIPT_BYTES) {
-    showToast('Script exceeds 200 KB limit for in-app export');
-    return;
-  }
-  await callHost('studio.host.files.save', {
+  const savePayload = {
     filename,
     text: code,
     mimeType: 'text/javascript;charset=utf-8',
-  }).catch((err) => {
+  };
+  if (sctx.platform !== 'web' && !fitsUtf8Bytes(JSON.stringify(savePayload), MAX_MOBILE_HOST_ARGS_BYTES)) {
+    showToast('Script exceeds 256 KB IPC limit for in-app export');
+    return;
+  }
+  await callHost('studio.host.files.save', savePayload).catch((err) => {
     showToast('Download failed: ' + ((err && err.message) || String(err)));
   });
 }
@@ -178,7 +180,7 @@ export async function reloadScriptFromDisk() {
     ) {
       return;
     }
-    if (sctx.platform !== 'web' && utf8ByteLength(text) > MAX_MOBILE_SCRIPT_BYTES) {
+    if (sctx.platform !== 'web' && !fitsUtf8Bytes(text, MAX_MOBILE_SCRIPT_BYTES)) {
       batch(() => {
         write('scriptModalLoading', false);
         write('scriptModalError', 'Script is too large to open in the editor on mobile (> 240 KB).');
@@ -201,6 +203,12 @@ export async function reloadScriptFromDisk() {
 }
 
 export async function recompileScript(args) {
+  if (readBool('scriptModalBusy', false)) return;
+  const reqGen = sctx.scriptModalReqGen;
+  batch(() => {
+    write('scriptModalBusy', true);
+    write('scriptModalError', '');
+  });
   const a = args || {};
   let code = typeof a.code === 'string' && a.code ? a.code : '';
   if (!code && sctx.platform === 'web') {
@@ -208,20 +216,23 @@ export async function recompileScript(args) {
       op: 'readInput',
       id: 'studio_script_modal_input',
     }).catch(() => null);
+    if (reqGen !== sctx.scriptModalReqGen || !readBool('scriptModalOpen', false)) {
+      write('scriptModalBusy', false);
+      return;
+    }
     if (inp && typeof inp.value === 'string' && inp.value) code = inp.value;
   }
   if (!code) code = readStr('scriptModalCode', '');
   const target =
     asStr(a.path, readStr('scriptModalPath', '') || readStr('entryFile', 'scene.js')).trim() || 'scene.js';
   if (!code.trim()) {
-    write('scriptModalError', 'Script is empty');
+    batch(() => {
+      write('scriptModalBusy', false);
+      write('scriptModalError', 'Script is empty');
+    });
     return;
   }
-  batch(() => {
-    write('scriptModalCode', code);
-    write('scriptModalBusy', true);
-    write('scriptModalError', '');
-  });
+  write('scriptModalCode', code);
 
   if (isBridgeProjectActive()) {
     const fetchFn = getFetch();
@@ -265,29 +276,51 @@ export async function recompileScript(args) {
     return;
   }
 
-  if (sctx.platform !== 'web' && utf8ByteLength(code) > MAX_MOBILE_HOST_SCRIPT_BYTES) {
-    batch(() => {
-      write('scriptModalBusy', false);
-      write('scriptModalError', 'Script exceeds 200 KB limit for in-app recompile — edit via a local Bridge.');
-    });
-    return;
-  }
-
-  const prevInline = readStr('inlineCode', '');
-  await callHost('studio.host.snapshot', {
+  const beginPayload = {
     op: 'beginPending',
     kind: 'script',
     name: target,
     pushHistory: true,
     nextCode: code,
-  });
-  sctx.scriptCompileStartedAt = nowMs();
-  await callHost('studio.host.openScene', {
+  };
+  const execPayload = {
     op: 'executeInline',
     code,
     target,
-    prevInline,
-  });
+  };
+  if (
+    sctx.platform !== 'web' &&
+    (!fitsUtf8Bytes(JSON.stringify(beginPayload), MAX_MOBILE_HOST_ARGS_BYTES) ||
+      !fitsUtf8Bytes(JSON.stringify(execPayload), MAX_MOBILE_HOST_ARGS_BYTES))
+  ) {
+    batch(() => {
+      write('scriptModalBusy', false);
+      write('scriptModalError', 'Script exceeds 256 KB IPC limit for in-app recompile — edit via a local Bridge.');
+    });
+    return;
+  }
+
+  let pendingStarted = false;
+  try {
+    await callHost('studio.host.snapshot', beginPayload);
+    pendingStarted = true;
+    sctx.scriptCompileStartedAt = nowMs();
+    await callHost('studio.host.openScene', execPayload);
+  } catch (err) {
+    if (pendingStarted) {
+      const restored = await callHost('studio.host.snapshot', {
+        op: 'closePending',
+        kinds: ['script'],
+      }).catch(() => null);
+      if (restored && restored.restored && typeof sreg.syncLifecycleFromRestore === 'function') {
+        sreg.syncLifecycleFromRestore(restored);
+      }
+    }
+    batch(() => {
+      write('scriptModalBusy', false);
+      write('scriptModalError', (err && err.message) || String(err));
+    });
+  }
 }
 
 export async function notifyScriptModalDiskChange(baseRaw) {
@@ -311,7 +344,7 @@ export async function notifyScriptModalDiskChange(baseRaw) {
     ) {
       return;
     }
-    if (sctx.platform !== 'web' && utf8ByteLength(text) > MAX_MOBILE_SCRIPT_BYTES) {
+    if (sctx.platform !== 'web' && !fitsUtf8Bytes(text, MAX_MOBILE_SCRIPT_BYTES)) {
       write('scriptModalDiskChanged', true);
       return;
     }

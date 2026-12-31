@@ -236,8 +236,52 @@ export function revokeCreateMediaBlobUrls() {
   }
 }
 
-export function downloadTextScript(code, filename) {
-  const blob = new Blob([String(code || '')], {type: 'text/javascript;charset=utf-8'});
+export function sanitizeSaveFilename(raw, fallback = 'scene.js') {
+  const leaf = String(raw || '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .pop() || '';
+  const cleaned = leaf
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .replace(/:/g, '_')
+    .trim()
+    .replace(/^\.+/, '')
+    .trim();
+  if (!cleaned || cleaned === '.' || cleaned === '..') return fallback;
+  if (cleaned.length <= 128) return cleaned;
+  const dot = cleaned.lastIndexOf('.');
+  if (dot > 0 && cleaned.length - dot <= 16) {
+    const ext = cleaned.slice(dot);
+    return cleaned.slice(0, 128 - ext.length) + ext;
+  }
+  return cleaned.slice(0, 128);
+}
+
+export function sanitizeSaveMimeType(raw, fallback = 'text/javascript;charset=utf-8') {
+  const trimmed = String(raw || '').trim();
+  const base = trimmed.split(';')[0].trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/.test(base)) return fallback;
+  const hasUtf8 = /;\s*charset\s*=\s*utf-8\s*$/i.test(trimmed);
+  return hasUtf8 ? base + ';charset=utf-8' : base;
+}
+
+export function decodeLegacyB64Payload(raw, maxBytes) {
+  const s = String(raw || '');
+  if (!s) return {code: ''};
+  if (s.length % 4 === 1 || !/^[A-Za-z0-9_-]+$/.test(s)) return {error: 'Invalid base64url link.'};
+  if (Math.floor((s.length * 3) / 4) > maxBytes) return {error: 'Scene exceeds 128 KB.'};
+  try {
+    const pad = s.length % 4 === 0 ? '' : '='.repeat(4 - (s.length % 4));
+    const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/') + pad);
+    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    return {code: new TextDecoder('utf-8', {fatal: true}).decode(bytes)};
+  } catch {
+    return {error: 'Invalid UTF-8 in shared link.'};
+  }
+}
+
+export function downloadTextScript(code, filename, mimeType = 'text/javascript;charset=utf-8') {
+  const blob = new Blob([String(code || '')], {type: mimeType || 'text/javascript;charset=utf-8'});
   triggerBlobDownload(URL.createObjectURL(blob), filename || 'scene.js', true);
   showToast('Downloaded ' + (filename || 'scene.js'));
 }

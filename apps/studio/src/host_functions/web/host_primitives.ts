@@ -59,7 +59,14 @@ import {
   savePref,
   write,
 } from './state.ts';
-import {downloadTextScript, revokeCreateMediaBlobUrls, revokeSceneBlobUrls} from './utils.ts';
+import {
+  decodeLegacyB64Payload,
+  downloadTextScript,
+  revokeCreateMediaBlobUrls,
+  revokeSceneBlobUrls,
+  sanitizeSaveFilename,
+  sanitizeSaveMimeType,
+} from './utils.ts';
 import {
   applyCameraAttrs,
   applyViewerAttrs,
@@ -677,6 +684,9 @@ export const hostPrimitiveHandlers = {
         const el = id && typeof document !== 'undefined' ? document.getElementById(id) : null;
         return {value: el && typeof el.value === 'string' ? el.value : ''};
       }
+      if (a.op === 'decodeLegacyB64') {
+        return decodeLegacyB64Payload(a.payload, MAX_LINK_SCRIPT_BYTES);
+      }
       if (a.op === 'shareMeta') {
         const src = ctx.activeDirectSource || String(read('inlineCode', ''));
         const bytes = utf8ByteLength(src);
@@ -750,10 +760,10 @@ export const hostPrimitiveHandlers = {
   'studio.host.files.save': {
     run: ({args}) => {
       const a = args || {};
-      const leaf = (String(a.filename || 'scene.js').replace(/\\/g, '/').split('/').pop() || 'scene.js').trim();
-      const safeName = !leaf || leaf === '.' || leaf === '..' ? 'scene.js' : leaf;
-      downloadTextScript(String(a.text || ''), safeName);
-      return {ok: true};
+      const safeName = sanitizeSaveFilename(a.filename, 'scene.js');
+      const mime = sanitizeSaveMimeType(a.mimeType, 'text/javascript;charset=utf-8');
+      downloadTextScript(String(a.text || ''), safeName, mime);
+      return {ok: true, filename: safeName};
     },
   },
 };

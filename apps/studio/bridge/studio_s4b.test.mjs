@@ -22,6 +22,7 @@ import {
   S4B_HOST_PRIMITIVES,
   S4B_MIGRATED_HANDLERS,
   readHostSource,
+  stageWebHostModule,
 } from './_test_host_loader.mjs';
 import {readStudioJsx} from './_test_studio_source.mjs';
 import {
@@ -39,6 +40,7 @@ import {
   setCreatePromptWorkflow,
 } from '../src/lib/create_controller.mjs';
 import {
+  canonicalPatchKey,
   isPatchPrefix,
   reconcilePatchSequence,
   restoreVersion,
@@ -65,7 +67,7 @@ import {
 } from '../src/lib/share_link.mjs';
 import {startHostEventLoop} from '../src/lib/studio_boot.mjs';
 import {resetStudioControllerState, sctx, setStudioRuntimeAdapter, sreg} from '../src/lib/studio_store.mjs';
-import {parseHttpUrl} from '../src/lib/url_utils.mjs';
+import {fitsUtf8Bytes, parseHttpUrl, utf8ByteLength} from '../src/lib/url_utils.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const STUDIO_ROOT = path.resolve(__dirname, '..');
@@ -409,8 +411,15 @@ test('share_link.mjs encodes z:, decodes legacy b: strict UTF-8 without atob/Tex
   let shareMeta = {undoDepth: 0, loadedDemoId: '', isUnmodifiedDemo: false, activeDirectSource: '', sourceTooLarge: false, activeModelConfigUrl: ''};
   const env = makeAdapter({
     hostHandlers: {
-      'threeLive.encodeSceneLink': ({code}) => ({payload: 'z:' + toB64Url(deflateRawSync(Buffer.from(code, 'utf8')))}),
-      'threeLive.decodeSceneLink': ({payload}) => ({code: inflateRawSync(Buffer.from(payload.slice(2), 'base64url')).toString('utf8')}),
+      'threeLive.encodeSceneLink': ({code}) => {
+        const raw = Buffer.from(code, 'utf8');
+        if (raw.byteLength > MAX_LINK_SCRIPT_BYTES) throw new Error('Scene exceeds 128 KB.');
+        return {payload: 'z:' + toB64Url(deflateRawSync(raw)), byteLength: raw.byteLength};
+      },
+      'threeLive.decodeSceneLink': ({payload}) => {
+        const buf = inflateRawSync(Buffer.from(payload.slice(2), 'base64url'));
+        return {code: buf.toString('utf8'), byteLength: buf.byteLength};
+      },
       'studio.host.openScene': (a) => (a.op === 'shareMeta' ? shareMeta : {ok: true}),
     },
     fetchFn: async (url) => {
@@ -522,13 +531,13 @@ test('create_controller.mjs handles open/close, workflow toggles, starter script
     assert.equal(filePosts[0].path, 'custom.js');
     assert.equal(env.state.get('createModalOpen'), false);
 
-    // Mobile 200 KB cap on local compilePastedScript
+    // Mobile 256 KB serialized JSON IPC cap on local compilePastedScript
     sctx.platform = 'ios';
     env.state.set('bridgeConnected', false);
     openCreateDialog({intent: 'create', tab: 'paste'});
-    await compilePastedScript({filename: 'big.js', code: 'x'.repeat(205_000)});
+    await compilePastedScript({filename: 'big.js', code: 'x'.repeat(262_000)});
     assert.equal(env.state.get('createPasteBusy'), false);
-    assert.match(env.state.get('createError'), /200 KB/);
+    assert.match(env.state.get('createError'), /256 KB/);
 
     // closeCreateDialog restores pending snapshot and clears flags
     await closeCreateDialog();
@@ -617,18 +626,19 @@ test('script_controller.mjs handles open/close, stale reqGen, disk change, reloa
     assert.equal(filePosts[0].content, 'const v = 4;');
     assert.equal(env.state.get('scriptModalOpen'), false);
 
-    // Local recompileScript calls executeInline and enforces mobile 200 KB cap
+    // Local recompileScript calls executeInline (without prevInline) and enforces mobile 256 KB JSON IPC cap
     env.state.set('bridgeConnected', false);
     await openScriptModal({});
     assert.equal(env.state.get('scriptModalCode'), 'const local = 1;');
     sctx.platform = 'android';
-    await recompileScript({code: 'x'.repeat(205_000)});
-    assert.match(env.state.get('scriptModalError'), /200 KB/);
+    await recompileScript({code: 'x'.repeat(262_000)});
+    assert.match(env.state.get('scriptModalError'), /256 KB/);
     sctx.platform = 'web';
     await recompileScript({code: 'const local = 2;'});
     const execCall = env.hostCalls.find((c) => c.name === 'studio.host.openScene' && c.args.op === 'executeInline');
     assert.ok(execCall);
     assert.equal(execCall.args.code, 'const local = 2;');
+    assert.equal('prevInline' in execCall.args, false, 'executeInline must omit prevInline');
   } finally {
     env.cleanup();
   }
@@ -723,4 +733,199 @@ test('S4b lockstep handler parity: 17 removed handlers absent across src/ and st
   }
   assert.deepEqual([...w].filter((x) => !a.has(x)).sort(), ['studio.openOnPhone', 'studio.setRoomPreview']);
   assert.deepEqual([...a].sort(), [...i].sort());
+});
+
+test('S4b audit: utf8ByteLength Boa chunked path matches Buffer.byteLength and fitsUtf8Bytes catches JSON escape expansion', () => {
+  const prevTe = globalThis.TextEncoder;
+  // Build strings > 20 KB including multi-byte UTF-8, surrogate pair split across 8192 boundary, and lone surrogates.
+  const splitEmoji = 'a'.repeat(8191) + '🏠' + 'b'.repeat(8190) + '日本語' + 'é'.repeat(2000);
+  const loneSurr = 'x'.repeat(8190) + '\uD800' + 'y'.repeat(100) + '\uDC00' + 'z'.repeat(10_000);
+  const cases = ['', 'hello', 'Café 🏠 日本語', 'k'.repeat(25_000), splitEmoji, loneSurr];
+  try {
+    for (const s of cases) {
+      assert.equal(utf8ByteLength(s), Buffer.byteLength(s, 'utf8'));
+    }
+    // Disable TextEncoder to exercise Boa chunked encodeURIComponent + split('%') path (<= 8192 per chunk).
+    globalThis.TextEncoder = undefined;
+    for (const s of cases) {
+      assert.equal(utf8ByteLength(s), Buffer.byteLength(s, 'utf8'), `Boa mismatch for len=${s.length}`);
+    }
+    // Dense JSON escapes: '"\n' * 80_000 is 160,000 raw chars, expands to ~320,000 bytes after JSON.stringify.
+    const dense = '"\n'.repeat(80_000);
+    assert.equal(fitsUtf8Bytes(dense, 256 * 1024), true);
+    assert.equal(fitsUtf8Bytes(JSON.stringify({code: dense}), 256 * 1024), false);
+  } finally {
+    globalThis.TextEncoder = prevTe;
+  }
+});
+
+test('S4b audit: decodeBase64UrlToUtf8 rejects malformed padding and routes large legacy b: to decodeLegacyB64 without atob', async () => {
+  for (const bad of ['YQ=', 'YQ===', '====', 'Y===', '=', 'Y=Q=']) {
+    assert.throws(() => decodeBase64UrlToUtf8(bad), /Invalid base64url/, `should reject ${bad}`);
+  }
+  assert.equal(decodeBase64UrlToUtf8('YQ=='), 'a');
+  assert.equal(decodeBase64UrlToUtf8('YWE='), 'aa');
+
+  // Without atob/TextDecoder (Boa), > 4096-char b: payload delegates to studio.host.openScene {op: 'decodeLegacyB64'}.
+  const prevAtob = globalThis.atob;
+  const prevTd = globalThis.TextDecoder;
+  const big = 'const s = "🏠";\n'.repeat(1600); // > 20 KB
+  const bigB64 = toB64Url(Buffer.from(big, 'utf8'));
+  const delegated = [];
+  const env = makeAdapter({
+    platform: 'android',
+    hostHandlers: {
+      'studio.host.openScene': (a) => {
+        if (a.op === 'decodeLegacyB64') {
+          delegated.push(a.payload.length);
+          return {code: Buffer.from(a.payload, 'base64url').toString('utf8')};
+        }
+        return {ok: true};
+      },
+    },
+  });
+  try {
+    globalThis.atob = undefined;
+    globalThis.TextDecoder = undefined;
+    // Small payload still decodes via bounded pure-JS loop (<= 4096 chars)
+    assert.equal(decodeBase64UrlToUtf8(toB64Url(Buffer.from('Café 🏠', 'utf8'))), 'Café 🏠');
+    // Direct large inline call is guarded against Boa's 10k loop limit
+    assert.throws(() => decodeBase64UrlToUtf8(bigB64), /inline decode limit/);
+    // decodeSceneLinkPayload delegates to host decodeLegacyB64
+    const decoded = await decodeSceneLinkPayload('b:' + bigB64);
+    assert.equal(decoded, big);
+    assert.deepEqual(delegated, [bigB64.length]);
+  } finally {
+    globalThis.atob = prevAtob;
+    globalThis.TextDecoder = prevTd;
+    env.cleanup();
+  }
+});
+
+test('S4b audit: recompileScript and compilePastedScript clear busy and roll back via closePending on host rejection', async () => {
+  const closed = [];
+  const restoredCalls = [];
+  const env = makeAdapter({
+    hostHandlers: {
+      'studio.host.snapshot': (a) => {
+        if (a.op === 'closePending') {
+          closed.push(a.kinds);
+          return {restored: true};
+        }
+        return {ok: true};
+      },
+      'studio.host.openScene': (a) => {
+        if (a.op === 'executeInline') throw new Error('IPC executeInline failed');
+        if (a.op === 'openScript') throw new Error('IPC openScript failed');
+        return {ok: true};
+      },
+    },
+  });
+  sreg.syncLifecycleFromRestore = (r) => restoredCalls.push(r);
+  try {
+    await recompileScript({code: 'const x = 1;'});
+    assert.equal(env.state.get('scriptModalBusy'), false);
+    assert.match(env.state.get('scriptModalError'), /IPC executeInline failed/);
+    assert.deepEqual(closed.at(-1), ['script']);
+
+    await compilePastedScript({filename: 'bad.js', code: 'const y = 2;'});
+    assert.equal(env.state.get('createPasteBusy'), false);
+    assert.match(env.state.get('createError'), /IPC openScript failed/);
+    assert.deepEqual(closed.at(-1), ['paste']);
+    assert.equal(restoredCalls.length, 2);
+
+    // Dense escaped payload (160 KB raw < 256 KB, ~320 KB after JSON.stringify) rejected on mobile before IPC
+    sctx.platform = 'ios';
+    await recompileScript({code: '"\n'.repeat(80_000)});
+    assert.equal(env.state.get('scriptModalBusy'), false);
+    assert.match(env.state.get('scriptModalError'), /256 KB/);
+    await compilePastedScript({filename: 'dense.js', code: '"\n'.repeat(80_000)});
+    assert.equal(env.state.get('createPasteBusy'), false);
+    assert.match(env.state.get('createError'), /256 KB/);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('S4b audit: canonicalPatchKey handles 40-level nesting, shared DAG objects, and cycles without throwing', () => {
+  // Shared DAG object (not a cycle) still canonicalizes cleanly
+  const shared = {b: 1, a: 2};
+  assert.equal(canonicalPatchKey({y: shared, x: shared}), '{"x":{"a":2,"b":1},"y":{"a":2,"b":1}}');
+
+  // 40-level nested object falls back cleanly instead of hitting Boa's 64-frame limit
+  let deep = {leaf: 1};
+  for (let i = 0; i < 40; i++) deep = {next: deep};
+  const deepKey = canonicalPatchKey(deep);
+  assert.equal(typeof deepKey, 'string');
+  assert.ok(deepKey.includes('"leaf":1'));
+
+  // Cyclic object falls back cleanly without throwing
+  const cyc = {name: 'loop'};
+  cyc.self = cyc;
+  assert.equal(typeof canonicalPatchKey(cyc), 'string');
+});
+
+test('S4b audit: stale non-bridge openScriptModal ignores shareMeta after closeScriptModal', async () => {
+  let releaseMeta;
+  const metaGate = new Promise((r) => {
+    releaseMeta = r;
+  });
+  const env = makeAdapter({
+    hostHandlers: {
+      'studio.host.openScene': async (a) => {
+        if (a.op === 'shareMeta') {
+          await metaGate;
+          return {activeDirectSource: 'const stale = 1;'};
+        }
+        return {ok: true};
+      },
+    },
+  });
+  try {
+    env.state.set('bridgeConnected', false);
+    const p = openScriptModal({});
+    await closeScriptModal();
+    releaseMeta();
+    await p;
+    assert.equal(env.state.get('scriptModalOpen'), false);
+    assert.equal(env.state.get('scriptModalCode'), undefined);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('S4b audit: studio.host.files.save sanitizes filenames and allowlists mimeType on web, with matching helpers on Android/iOS', async () => {
+  const {pathToFileURL} = await import('node:url');
+  const staged = stageWebHostModule({studioRoot: STUDIO_ROOT, prefix: 'studio-s4b-save-'});
+  try {
+    const {decodeLegacyB64Payload, sanitizeSaveFilename, sanitizeSaveMimeType} = await import(
+      pathToFileURL(path.join(staged.hostDir, 'web', 'utils.mjs')).href
+    );
+    assert.equal(sanitizeSaveFilename('../evil.js'), 'evil.js');
+    assert.equal(sanitizeSaveFilename('/'), 'scene.js');
+    assert.equal(sanitizeSaveFilename('\\'), 'scene.js');
+    assert.equal(sanitizeSaveFilename('.htaccess'), 'htaccess');
+    assert.equal(sanitizeSaveFilename('...'), 'scene.js');
+    assert.equal(sanitizeSaveFilename('a\0b\nc:d.js'), 'abc_d.js');
+    const longName = 'x'.repeat(300) + '.js';
+    const capped = sanitizeSaveFilename(longName);
+    assert.equal(capped.length, 128);
+    assert.ok(capped.endsWith('.js'));
+
+    assert.equal(sanitizeSaveMimeType('text/plain; charset=utf-8'), 'text/plain;charset=utf-8');
+    assert.equal(sanitizeSaveMimeType('text/html\r\nX-Bad: 1'), 'text/javascript;charset=utf-8');
+    assert.equal(sanitizeSaveMimeType('application/json'), 'application/json');
+
+    const b64 = toB64Url(Buffer.from('hello 🏠', 'utf8'));
+    assert.deepEqual(decodeLegacyB64Payload(b64, MAX_LINK_SCRIPT_BYTES), {code: 'hello 🏠'});
+    assert.ok(decodeLegacyB64Payload('bad!', MAX_LINK_SCRIPT_BYTES).error);
+  } finally {
+    staged.cleanup();
+  }
+
+  for (const platform of ['android', 'ios']) {
+    const src = readHostSource(platform, STUDIO_ROOT);
+    assert.ok(src.includes('sanitizeSaveFilename'), `${platform} missing sanitizeSaveFilename`);
+    assert.ok(src.includes('decodeLegacyB64'), `${platform} missing decodeLegacyB64`);
+  }
 });

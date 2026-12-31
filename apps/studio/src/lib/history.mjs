@@ -34,27 +34,50 @@ import {
 import {apiUrl, normalizeBaseUrl} from './url_utils.mjs';
 import {resolveUndoTargetId} from './viewer_state.mjs';
 
-function canonicalizeValue(val) {
-  if (Array.isArray(val)) return val.map(canonicalizeValue);
-  if (val && typeof val === 'object') {
-    const out = {};
-    for (const k of Object.keys(val).sort()) {
-      out[k] = canonicalizeValue(val[k]);
+function canonicalizeValue(val, depth, seen) {
+  if (depth > 16) throw new Error('depth');
+  if (Array.isArray(val)) {
+    if (seen.has(val)) throw new Error('cycle');
+    seen.add(val);
+    try {
+      return val.map((item) => canonicalizeValue(item, depth + 1, seen));
+    } finally {
+      seen.delete(val);
     }
-    return out;
+  }
+  if (val && typeof val === 'object') {
+    if (seen.has(val)) throw new Error('cycle');
+    seen.add(val);
+    try {
+      const out = {};
+      for (const k of Object.keys(val).sort()) {
+        out[k] = canonicalizeValue(val[k], depth + 1, seen);
+      }
+      return out;
+    } finally {
+      seen.delete(val);
+    }
   }
   return val;
 }
 
-function canonicalPatchKey(raw) {
+export function canonicalPatchKey(raw) {
   if (typeof raw === 'string') {
     try {
-      return JSON.stringify(canonicalizeValue(JSON.parse(raw)));
+      return JSON.stringify(canonicalizeValue(JSON.parse(raw), 0, new Set()));
     } catch {
       return raw;
     }
   }
-  return JSON.stringify(canonicalizeValue(raw));
+  try {
+    return JSON.stringify(canonicalizeValue(raw, 0, new Set()));
+  } catch {
+    try {
+      return JSON.stringify(raw);
+    } catch {
+      return String(raw);
+    }
+  }
 }
 
 export function isPatchPrefix(shorter, longer) {
@@ -216,7 +239,7 @@ export async function restoreVersion(rawVersionId) {
               ? sctx.activeBridgePendingPatches
               : [];
         const targetKeys = targetPending.map((p) => canonicalPatchKey(p));
-        const prevKeys = rawPrev.map((k) => canonicalPatchKey(typeof k === 'string' ? k : asStr(k, '')));
+        const prevKeys = rawPrev.map((k) => canonicalPatchKey(k && typeof k === 'object' ? k : asStr(k, '')));
         const reconciled = await reconcilePatchSequence(targetPending, targetKeys, prevKeys, curDepth);
         replayErr = reconciled.error;
       }

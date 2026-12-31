@@ -625,7 +625,12 @@ internal fun AppHostFunctions.exportCurrentScript(store: StateStore, entry: Stri
   shareTextScript(store, code, entry.substringAfterLast('/').ifBlank { "scene.js" })
 }
 
-internal fun AppHostFunctions.shareTextScript(store: StateStore, code: String, filename: String) {
+internal fun AppHostFunctions.shareTextScript(
+  store: StateStore,
+  code: String,
+  filename: String,
+  mimeType: String = "text/javascript",
+) {
   runCatching {
       val shareDir = File(appContext.cacheDir, "studio_scripts").apply { mkdirs() }
       val shareFile = File(shareDir, filename)
@@ -642,7 +647,7 @@ internal fun AppHostFunctions.shareTextScript(store: StateStore, code: String, f
         val send =
           if (shareUri != null) {
             Intent(Intent.ACTION_SEND).apply {
-              type = "text/javascript"
+              type = mimeType.ifBlank { "text/javascript" }
               putExtra(Intent.EXTRA_STREAM, shareUri)
               putExtra(Intent.EXTRA_SUBJECT, filename)
               addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

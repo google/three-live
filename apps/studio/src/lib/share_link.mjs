@@ -45,8 +45,10 @@ export const MAX_LINK_SCRIPT_BYTES = 128 * 1024;
 export const MAX_LINK_PAYLOAD_CHARS = 64 * 1024;
 export const PUBLIC_STUDIO_URL = 'https://google.github.io/three-live/studio/';
 
+const INLINE_B64_MAX_CHARS = 4096;
 const B64URL_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
 let b64UrlTable = null;
+let cachedTextDecoder = null;
 
 function b64Lookup(code) {
   if (!b64UrlTable) {
@@ -60,14 +62,57 @@ function b64Lookup(code) {
 }
 
 /**
- * Decodes a base64url string (with optional `=` padding) into strict UTF-8
- * without `atob` or `TextDecoder` (Boa-safe).
+ * Validates length and optional trailing `=` padding without regexes or
+ * unbounded loops, returning the unpadded base64url body.
  */
-export function decodeBase64UrlToUtf8(raw, maxBytes = MAX_LINK_SCRIPT_BYTES) {
-  let s = asStr(raw, '').replace(/=+$/, '');
+function stripAndValidateB64UrlPadding(raw, maxBytes) {
+  const input = asStr(raw, '');
+  if (input.length === 0) return '';
+  let eq = 0;
+  while (eq < input.length && eq < 3 && input.charCodeAt(input.length - 1 - eq) === 61) {
+    eq += 1;
+  }
+  if (eq > 2) throw new Error('Invalid base64url link.');
+  if (eq > 0 && input.length % 4 !== 0) throw new Error('Invalid base64url link.');
+  const s = eq > 0 ? input.slice(0, input.length - eq) : input;
+  if (eq > 0 && s.length === 0) throw new Error('Invalid base64url link.');
   if (s.length % 4 === 1) throw new Error('Invalid base64url link.');
   const estLen = Math.floor((s.length * 3) / 4);
   if (estLen > maxBytes) throw new Error('Scene exceeds 128 KB.');
+  return s;
+}
+
+/**
+ * Decodes a base64url string (with optional strict `=` padding) into strict UTF-8.
+ * Uses native `atob` + `TextDecoder` on Web/Node, and a bounded pure-JS loop
+ * (<= 4,096 chars / <= 3,072 bytes, safely under Boa's 10,000-iteration limit)
+ * when `atob` is unavailable. Larger legacy `b:` links on Boa are routed through
+ * `studio.host.openScene` `{op: 'decodeLegacyB64'}` by `decodeSceneLinkPayload`.
+ */
+export function decodeBase64UrlToUtf8(raw, maxBytes = MAX_LINK_SCRIPT_BYTES) {
+  const s = stripAndValidateB64UrlPadding(raw, maxBytes);
+  if (s.length === 0) return '';
+  if (typeof atob === 'function' && typeof TextDecoder === 'function') {
+    if (!/^[A-Za-z0-9_-]+$/.test(s)) throw new Error('Invalid base64url link.');
+    const pad = s.length % 4 === 0 ? '' : '='.repeat(4 - (s.length % 4));
+    let bin;
+    try {
+      bin = atob(s.replace(/-/g, '+').replace(/_/g, '/') + pad);
+    } catch {
+      throw new Error('Invalid base64url link.');
+    }
+    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    if (!cachedTextDecoder) cachedTextDecoder = new TextDecoder('utf-8', {fatal: true});
+    try {
+      return cachedTextDecoder.decode(bytes);
+    } catch {
+      throw new Error('Invalid UTF-8 in shared link.');
+    }
+  }
+  if (s.length > INLINE_B64_MAX_CHARS) {
+    throw new Error('Legacy shared link exceeds inline decode limit.');
+  }
+  const estLen = Math.floor((s.length * 3) / 4);
   const bytes = new Uint8Array(estLen);
   let out = 0;
   for (let i = 0; i < s.length; i += 4) {
@@ -131,7 +176,7 @@ export function decodeBase64UrlToUtf8(raw, maxBytes = MAX_LINK_SCRIPT_BYTES) {
 
 export async function encodeSceneLinkPayload(code) {
   const src = asStr(code, '');
-  if (utf8ByteLength(src) > MAX_LINK_SCRIPT_BYTES) {
+  if (src.length > MAX_LINK_SCRIPT_BYTES) {
     throw new Error('Scene exceeds 128 KB.');
   }
   const res = await callHost('threeLive.encodeSceneLink', {code: src});
@@ -156,13 +201,26 @@ export async function decodeSceneLinkPayload(value) {
     if (code === null) {
       throw new Error((res && res.error) || 'Could not decode shared scene link.');
     }
-    if (utf8ByteLength(code) > MAX_LINK_SCRIPT_BYTES) {
+    const byteLen =
+      typeof res.byteLength === 'number' && Number.isFinite(res.byteLength)
+        ? res.byteLength
+        : utf8ByteLength(code);
+    if (byteLen > MAX_LINK_SCRIPT_BYTES) {
       throw new Error('Scene exceeds 128 KB.');
     }
     return code;
   }
   if (str.startsWith('b:')) {
-    return decodeBase64UrlToUtf8(str.slice(2), MAX_LINK_SCRIPT_BYTES);
+    const raw = str.slice(2);
+    const s = stripAndValidateB64UrlPadding(raw, MAX_LINK_SCRIPT_BYTES);
+    if (s.length > INLINE_B64_MAX_CHARS && !(typeof atob === 'function' && typeof TextDecoder === 'function')) {
+      const res = await callHost('studio.host.openScene', {op: 'decodeLegacyB64', payload: s});
+      if (!res || typeof res.code !== 'string') {
+        throw new Error((res && res.error) || 'Could not decode shared scene link.');
+      }
+      return res.code;
+    }
+    return decodeBase64UrlToUtf8(raw, MAX_LINK_SCRIPT_BYTES);
   }
   throw new Error('Unknown shared link format.');
 }

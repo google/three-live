@@ -244,7 +244,6 @@ export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
           write('createPasteCode', val);
           rt.emitHostEvent({
             type: 'compilePastedScript',
-            code: val,
             filename: String(read('createPasteFilename', 'scene.js')),
           });
           return;
@@ -263,7 +262,6 @@ export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
           if (val !== String(read('scriptModalOriginal', '')) || read('scriptModalError', '')) {
             rt.emitHostEvent({
               type: 'recompileScript',
-              code: val,
               path: String(read('scriptModalPath', '') || read('entryFile', 'scene.js')),
             });
           }

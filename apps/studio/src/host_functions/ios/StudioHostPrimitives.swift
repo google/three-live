@@ -652,6 +652,9 @@ extension StudioHostRuntime {
       switch op {
       case "readInput":
         return HostFunctionReply(resultJson: "{\"value\":\"\"}")
+      case "decodeLegacyB64":
+        let payload = { jsonString(parseCallArgsRaw(rawArgsJson, fallbackArgs)["payload"]) }()
+        return HostFunctionReply(resultJson: decodeLegacyB64Json(payload))
       case "shareMeta":
         let replyJson = await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
           postState(box) { [self] s in
@@ -769,10 +772,7 @@ extension StudioHostRuntime {
       let box = StoreBox(rawStore)
       let (safeName, text) = { () -> (String, String) in
         let args = parseCallArgs(call)
-        let raw = jsonString(args["filename"], "scene.js").replacingOccurrences(of: "\\", with: "/")
-        let leaf = (raw as NSString).lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
-        let name = (leaf.isEmpty || leaf == "." || leaf == "..") ? "scene.js" : leaf
-        return (name, jsonString(args["text"]))
+        return (sanitizeSaveFilename(jsonString(args["filename"], "scene.js")), jsonString(args["text"]))
       }()
       let data = Data(text.utf8)
       Task { @MainActor in self.presentFileShareSheet(box, filename: safeName, data: data, isText: true) }

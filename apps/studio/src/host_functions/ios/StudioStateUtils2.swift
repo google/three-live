@@ -342,6 +342,45 @@ extension StudioHostRuntime {
     parseCallArgsRaw(call.rawArgsJson, call.args)
   }
 
+  func sanitizeSaveFilename(_ raw: String, fallback: String = "scene.js") -> String {
+    let normalized = raw.replacingOccurrences(of: "\\", with: "/")
+    let leaf = normalized.split(separator: "/", omittingEmptySubsequences: false).last.map(String.init) ?? ""
+    var scalars = String.UnicodeScalarView()
+    for sc in leaf.unicodeScalars {
+      if sc.value < 0x20 || sc.value == 0x7f { continue }
+      scalars.append(sc == ":" ? "_" : sc)
+    }
+    let trimmed = String(scalars).trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleaned = String(trimmed.drop(while: { $0 == "." })).trimmingCharacters(in: .whitespacesAndNewlines)
+    if cleaned.isEmpty || cleaned == "." || cleaned == ".." { return fallback }
+    if cleaned.count <= 128 { return cleaned }
+    if let dot = cleaned.lastIndex(of: "."), dot > cleaned.startIndex {
+      let ext = String(cleaned[dot...])
+      if ext.count <= 16 {
+        return String(cleaned.prefix(128 - ext.count)) + ext
+      }
+    }
+    return String(cleaned.prefix(128))
+  }
+
+  func decodeLegacyB64Json(_ raw: String) -> String {
+    if raw.isEmpty { return "{\"code\":\"\"}" }
+    let count = raw.utf8.count
+    if count % 4 == 1 { return stringifyJson(["error": "Invalid base64url link."]) }
+    for b in raw.utf8 {
+      let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95
+      if !ok { return stringifyJson(["error": "Invalid base64url link."]) }
+    }
+    if (count * 3) / 4 > maxLinkScriptBytes { return stringifyJson(["error": "Scene exceeds 128 KB."]) }
+    let rem = count % 4
+    let pad = rem == 0 ? "" : String(repeating: "=", count: 4 - rem)
+    let std = raw.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/") + pad
+    guard let data = Data(base64Encoded: std), let decoded = String(data: data, encoding: .utf8) else {
+      return stringifyJson(["error": "Invalid UTF-8 in shared link."])
+    }
+    return stringifyJson(["code": decoded])
+  }
+
   func syncViewerCache(_ viewer: [String: Any]?) {
     guard let viewer else {
       lock.withLock {
