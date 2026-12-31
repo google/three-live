@@ -379,8 +379,8 @@ jobs:
           rm -rf "${OUT_DIR}"
           mkdir -p "${OUT_DIR}"
           ./node_modules/.bin/esbuild evals/run_evals.ts --bundle --platform=node --format=cjs --outfile="${OUT_DIR}/run_evals.cjs"
-          node "${OUT_DIR}/run_evals.cjs" --arm=smoke --out-dir="${OUT_DIR}"
-          node "${OUT_DIR}/run_evals.cjs" --suite=fixtures --no-measure-assets --out-dir="${OUT_DIR}"
+          node "${OUT_DIR}/run_evals.cjs" --arm=smoke --concurrency=2 --out-dir="${OUT_DIR}"
+          node "${OUT_DIR}/run_evals.cjs" --suite=fixtures --no-measure-assets --concurrency=2 --out-dir="${OUT_DIR}"
           node - "${OUT_DIR}" <<'EOF'
           const fs = require('fs');
           const path = require('path');
@@ -388,6 +388,11 @@ jobs:
           for (const name of ['summary_smoke.json', 'summary_fixtures.json']) {
             const s = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
             console.log(`${name}: ${s.compileSuccessCount}/${s.totalScripts} compiled, ${s.cleanNoDropsCount}/${s.totalScripts} clean`);
+            const failed = (s.items || []).filter((it) => !it.compileSucceeded);
+            for (const it of failed) {
+              const errs = (it.diagnostics || []).map((d) => `[${d.code}] ${d.message}`).join('; ');
+              console.error(`  FAIL ${it.id} (${it.executionTimeMs} ms): ${errs || 'no diagnostics'}`);
+            }
             if (s.totalScripts === 0 || s.compileSuccessCount < s.totalScripts) {
               console.error(`FAIL: ${name} had compile failures (${s.compileSuccessCount}/${s.totalScripts})`);
               process.exit(1);

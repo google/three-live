@@ -422,7 +422,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   );
   const itemResults = await runPool(
     scriptsToEval,
-    Math.max(opts.concurrency, 8),
+    opts.concurrency,
     ({scriptPath, promptEntry}) =>
       evaluateSingleScript(binPath, scriptPath, promptEntry, {...opts, currentArm: opts.arm}),
   );
@@ -499,7 +499,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
 
     const repairedResults = await runPool(
       scriptsToEval,
-      Math.max(opts.concurrency, 8),
+      opts.concurrency,
       ({id, promptEntry}) =>
         evaluateSingleScript(binPath, path.join(repairedDir, `${id}.js`), promptEntry, {
           ...opts,
