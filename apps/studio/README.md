@@ -296,40 +296,46 @@ is strictly allowlisted to display-safe fields — dropping all bridge-only keys
 - `camera` (or `cameraOptions` inside GLB `scenes[0].extras.threeLive`): `{ orbit, target, fieldOfView, minFieldOfView, maxFieldOfView, minOrbit, maxOrbit }` (non-empty strings; also populates `defaultCamera*` and `defaultMin/MaxFieldOfView` so **Reset** returns to the authored pose and FOV bounds)
 - `viewer`: `VIEWER_ATTR_MAP` keys (`shadowMaps`, `shadowIntensity`, `shadowSoftness`, `shadowMapSize`, `ambientOcclusion*`, `screenSpaceContactShadow*`, `bloomThreshold`, `bloomRadius`, `exposureMin`, `exposureMax`, `exposureSpeed`, `daylightLamps`, `sky`, `skyClouds`, `iblNeutrality`, `fog`, `mood`, `quality`, `maxActiveLocalLights`, `maxLocalShadowLights`, `autoOpenDoors`, `dragLook`, `hoverRing`, `collision`, `collisionMaxMeshTris`, `interactDistance`, `minFieldOfView`, `maxFieldOfView`), plus `renderer` (`webgl2` | `webgpu` | `auto`), `autoplay` (boolean), `exposure` (finite number or `'auto'`), `toneMapping` (string), `bloom` (finite number), and `solar` (`{ latitude, longitude, northYawDeg }` finite numbers).
 
-## Architecture & contributor guide
+## Architecture & contributing
+
+For coding agents and contributors adding features or fixing bugs in Studio,
+read [`AGENTS.md`](AGENTS.md) first for the complete architecture rules,
+`studio.host.*` contracts, Boa/JSX/Swift/Kotlin guardrails, and verification
+checklist.
 
 Studio shares its UI, styles, and application controllers once across Web,
 Android, and iOS under the AetherUX `parity` compiler profile, delegating only
-platform/OS/viewer-lifecycle primitives to thin host modules.
+platform, OS, and `<ThreeLive>` host primitives to thin modules in
+`src/host_functions/`.
 
 ### Directory layout
 
 ```text
 apps/studio/
+├── AGENTS.md                     # Coding-agent rules, host contracts & verification checklist
 ├── aether_app_config.json        # Parity compiler profile, plugins, sandbox allowed_rpc & trusted_routes
 ├── aetherux.lock.json            # Pinned AetherUX commit & @aether/three-live / three-live versions
 ├── build.sh                      # Builds web dist and stages Android/iOS AetherUX harnesses
 ├── bridge/                       # Zero-dependency local bridge server, CLI, MCP server, Cycles helper & tests
 └── src/
-    ├── index.tsx                 # Thin root shell: state declarations, top-level layout & wiring (0 Aether.host calls)
+    ├── index.tsx                 # Root route: state declarations, top-level layout & callback wiring
     ├── error.tsx                 # Error route
     ├── components/               # 15 UI components (Drawer, tabs, HUDs, modals, PhotoOverlay, etc.)
     ├── styles/
     │   ├── global.css            # Cross-platform parity styles (must emit zero styles.dropped.css)
     │   └── global.web.css        # Web-only polish (e.g. backdrop-filter, hover, scrollbars)
-    ├── lib/                      # Shared pure-ESM controllers & helpers (bridge, lifecycle, nav, history,
+    ├── lib/                      # Shared pure-ESM controllers & utilities (bridge, lifecycle, nav, history,
     │                             # bookmarks, camera, photo/photoreal/cycles, auto-frame, direct LLM & media)
     └── host_functions/
-        ├── web.ts + web/         # Thin Web host entry + modular primitives
-        ├── android.kt + android/ # Thin Android (Kotlin) host entry + modular primitives
-        └── ios.swift + ios/      # Thin iOS (Swift 6) host entry + modular primitives
+        ├── web.ts + web/         # Web host entry + modular thin primitives
+        ├── android.kt + android/ # Android (Kotlin) host entry + modular thin primitives
+        └── ios.swift + ios/      # iOS (Swift 6) host entry + modular thin primitives
 ```
 
 ### Platform & host-function boundary
 
-There are **zero** legacy `studio.*` host handlers remaining across Web,
-Android, and iOS. Cross-platform capabilities come from built-in AetherUX and
-`@aether/three-live` APIs:
+Cross-platform capabilities use built-in AetherUX and `@aether/three-live` APIs
+directly from `src/lib/` and `src/components/`:
 
 - **`@aether/three-live` (`threeLive.*`):** `threeLive.readCamera`,
   `threeLive.getBounds`, `threeLive.capturePhoto`, `threeLive.activateAR`,
@@ -343,70 +349,48 @@ Android, and iOS. Cross-platform capabilities come from built-in AetherUX and
   true`), `Aether.clipboard.writeText`, `Aether.share`, `fetch`, and
   `Aether.subscribe` (SSE).
 
-The remaining **18** thin `studio.host.*` primitives are kept in lockstep
-across Web, Android, and iOS (verified by `bridge/studio_s5b.test.mjs`):
+The **18** thin `studio.host.*` primitives live in lockstep across Web, Android,
+and iOS:
 
-| Group | Primitive | Purpose & why it stays host-side |
+| Group | Primitive | Purpose |
 | :--- | :--- | :--- |
 | **Boot & events** | `studio.host.init` | Returns platform/boot metadata, URL environment, demo catalog, and non-secret prefs (never raw API keys). |
-| | `studio.host.drainEvents` | Long-polling FIFO queue for host-to-script events (e.g. drop, keyboard shortcuts, viewer callbacks); retained pending an upstream `Aether.onHostEvent` API. |
-| **Prefs & migration** | `studio.host.savePref` | Writes non-secret user preferences to the existing unprefixed platform store so persisted settings stay compatible across upgrades. |
-| | `studio.host.keys.migrateLegacy` | One-time in-host migration from legacy preference/Keychain/Keystore slots directly into `Aether.secureStorage`, plus validated `allowedHosts` rebinding (never returns plaintext secrets). |
+| | `studio.host.drainEvents` | Long-polling FIFO queue for host-initiated events (file drops, keyboard shortcuts, viewer callbacks, native file-open intents). |
+| **Prefs & keys** | `studio.host.savePref` | Persists non-secret user preferences in the platform preference store. |
+| | `studio.host.keys.migrateLegacy` | Moves pre-existing stored API keys into `Aether.secureStorage` and rebinds `allowedHosts` inside the host without ever returning plaintext secrets. |
 | **Viewer lifecycle** | `studio.host.prepareLoad` | Prepares platform viewer state/attributes and cancels stale compile timers before opening a bridge or standalone scene. |
 | | `studio.host.sceneLoaded` | Applies post-load viewer attributes, deferred quality promotion, solar metadata, and compile-timer cleanup. |
-| | `studio.host.openScene` | Opens local scripts, blobs, `.gltf` bundles, demos, bundled read-only assets (`readAsset`), resolves active source (`resolveSource`), decodes legacy `b:` links, and returns `shareMeta`. |
+| | `studio.host.openScene` | Opens local scripts, blobs, `.gltf` bundles, demos, bundled read-only assets (`readAsset`), resolves active source (`resolveSource`), decodes `b:` links, and returns `shareMeta`. |
 | | `studio.host.snapshot` | Captures/restores scene & temporary snapshots, manages pending compile rollback, and maintains local version-history records. |
-| | `studio.host.viewport` | 22 small `<ThreeLive>`/window ops (camera relay/lens/shift/level/reset, photo viewport/stage/silent capture, pointer modifiers, allowlisted input reads, document title, selection DOM, AR preflight, image copy). |
-| **OS & binary helpers** | `studio.host.openUrl` | Opens validated `http:`/`https:` URLs (with download filename sanitization and `noopener noreferrer` on Web). |
+| | `studio.host.viewport` | 22 `<ThreeLive>`/window ops (camera relay/lens/shift/level/reset, photo viewport/stage, pointer modifiers, allowlisted input reads, document title, selection DOM, AR preflight, image copy). |
+| **OS & binary** | `studio.host.openUrl` | Opens validated `http:`/`https:` URLs (with download filename sanitization and `noopener noreferrer` on Web). |
 | | `studio.host.files.save` | Saves/shares exported `.js`/`.glb`/`.usdz`/image blobs or text via the native share sheet or browser download. |
 | | `studio.host.image.prepare` | Resizes/crops raster image blobs with pixel/byte caps, extracts allowlisted raster base64 from JSON blobs, and reads bounded UTF-8 error snippets. |
-| | `studio.host.pdf.renderPages` | Rasterizes PDF blobs to PNG page blobs (`PdfRenderer` on Android, `PDFKit` on iOS; returns `{ unsupported: true }` on Web where Gemini/Anthropic accept native PDFs). |
-| **Text & Web-only** | `studio.host.text.extractJsBlock` | Extracts fenced JS blocks (linear-time scan), strips YAML frontmatter, and parses provider LLM JSON (`extractLlmText`) outside Boa's 64 KiB regex and 256 KiB wire caps. |
-| | `studio.host.text.readBlob` | Reads text blobs in UTF-8-aligned chunks sized so the JSON-serialized reply stays within 240 KB. |
-| | `studio.host.text.writeBlob` | Creates/appends text blobs from JSON-safe chunks (with filename/MIME sanitization and a 32 MB total cap). |
-| | `studio.host.qr.encode` | Encodes share URLs into QR PNG data URLs on Web (`{ unsupported: true }` on Android/iOS). |
-| | `studio.host.roomPreview.set` | Toggles the Web room-scale preview mesh (no-op `{ ok: true }` on Android/iOS). |
+| | `studio.host.pdf.renderPages` | Rasterizes PDF blobs to PNG page blobs (`PdfRenderer` on Android, `PDFKit` on iOS; `{ unsupported: true, pages: [] }` on Web where Gemini/Anthropic accept native PDFs). |
+| **Text & Web-only** | `studio.host.text.extractJsBlock` | Extracts fenced JS blocks (linear-time scan), strips YAML frontmatter, and parses provider LLM JSON (`extractLlmText`) outside mobile wire/regex caps. |
+| | `studio.host.text.readBlob` | Reads text blobs in UTF-8-aligned chunks sized so each JSON-serialized reply stays within `240,000` bytes. |
+| | `studio.host.text.writeBlob` | Creates/appends text blobs from JSON-safe chunks (with filename/MIME sanitization and a `32 MiB` cap). |
+| | `studio.host.qr.encode` | Encodes share URLs into QR PNG data URLs on Web (`{ unsupported: true, dataUrl: '' }` on Android/iOS). |
+| | `studio.host.roomPreview.set` | Toggles the Web room-scale preview mesh (`{ ok: true }` no-op on Android/iOS). |
 
-### Contributor guardrails
+### Key contributor rules
 
-- **Share first:** Put new UI in `src/components/` and new logic/controllers in
-  `src/lib/`. Do **not** add triplicated `studio.*` handlers or call
+See [`AGENTS.md`](AGENTS.md) for the complete list. At a glance:
+
+- Put new UI in `src/components/` and shared logic in `src/lib/`; never call
   `Aether.host(...)` directly from `.tsx` files.
-- **File size limit:** Keep every file in `src/lib/` and `src/host_functions/`
-  at **`<= 800` lines** (enforced by `bridge/studio_s5b.test.mjs`).
-- **No dynamic `id` collisions:** `Drawer.tsx` and its tab components render
-  twice (desktop and phone sheet), so never place `id` attributes on reactive
-  elements inside them.
-- **Zero external npm dependencies** in `src/lib/*.mjs` and
-  `bridge/*.test.mjs` (use `node:*` built-ins in tests so CI runs directly on
-  Node 22 without `npm install` in `bridge/`).
-- **Keep `src/host_functions/web/*.ts` type-annotation-free** aside from
-  `import type` / `export type` / `satisfies HostFunctions` so the
-  zero-dependency test loader stages them as native ESM.
-- **Respect Boa 0.21 runtime limits** (used on Android and iOS):
-  - **`10,000` iterations per `CallFrame`** (does not reset between sibling
-    loops in the same function; resets per function call). Use native engine
-    operations or chunked helpers for large strings.
-  - **`64`-frame recursion cap** (guard recursive helpers with an explicit depth
-    limit and cycle set).
-  - **`64 KiB` regex haystack cap** (avoid regexes over large scripts/responses;
-    use linear `indexOf` scans or `studio.host.text.extractJsBlock`).
-  - **`256 KiB` (`262,144`-byte) JSON-serialized UTF-8 wire cap** on
-    `Aether.host` args/results, `StateStore` values, and `http.fetch` `body`.
-    Account for JSON-escape expansion (use `fitsHostJson`, `240,000`-byte budget)
-    and spill larger text/binary payloads through `Aether.blobs`
-    (`text.readBlob` / `text.writeBlob` / `bodyBlobId` /
-    `bodyBlobSubstitutions`). Note that AetherUX treats `bodyBlobId` and
-    `bodyBlobSubstitutions` as **mutually exclusive** (only `body` +
-    `bodyBlobSubstitutions` may be combined).
-  - **Boa JSON coercion:** Raw state strings like `"0"` can read back as numbers
-    in Boa; normalize with `asStr(...)` rather than `typeof x === 'string'`.
-- **Keep changes external-first:** Never add real street addresses, personal
-  coordinates, personal names, or internal-only tool/host references.
-- **Platform safety:** Use `Locale.ROOT` and catch errors inside Android
-  `io.execute` blocks so `Aether.host` callbacks never hang; keep iOS Swift code
-  clean under Swift 6 strict concurrency (`[self]` in escaping closures,
-  `Sendable` continuation values, `autoreleasepool` for multi-page rendering).
+- Keep every file in `src/lib/` and `src/host_functions/` at `<= 800` lines, and
+  keep all `studio.host.*` primitives and `studio.host.viewport` ops in 3-way
+  parity across Web, Android, and iOS.
+- Keep `src/lib/*.mjs` and `bridge/*.test.mjs` free of external npm
+  dependencies, and keep `src/host_functions/web.ts` and `web/*.ts` free of
+  runtime TypeScript type annotations (aside from `import type` / `export type`
+  / `satisfies HostFunctions`).
+- Respect mobile Boa 0.21 limits (`10,000` iterations per `CallFrame`, `64`
+  recursion depth, `256 KiB` JSON-serialized UTF-8 wire cap on `Aether.host` /
+  `StateStore` / `fetch` `body`, `64 KiB` declarative regex haystack cap, and
+  `asStr(...)` normalization for state strings) and AetherUX `parity` CSS rules
+  (zero `styles.dropped.css`, zero `AE[0-9]{4}` diagnostics).
 
 ## Tests & local verification
 
@@ -427,6 +411,6 @@ AETHERUX_DIR=/path/to/aetherux bash apps/studio/build.sh \
 AETHERUX_DIR=/path/to/aetherux bash apps/studio/build.sh \
   --platform ios --clean --out /tmp/studio-dist --native-out /tmp/studio-native
 
-# 4. Shell syntax & external-first hygiene checks (also enforced by .github/workflows/studio.yml)
+# 4. Shell syntax check (also enforced alongside external-first hygiene in .github/workflows/studio.yml)
 bash -n apps/studio/build.sh
 ```
