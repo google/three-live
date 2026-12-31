@@ -320,7 +320,13 @@ internal val snapshotStateKeys =
     "sunriseHour", "sunsetHour", "sunriseLabel", "sunsetLabel", "hasSolar",
     "viewMood", "viewBloomThreshold", "viewBloomRadius", "viewDaylightLamps",
     "viewShadowMaps", "viewShadowMapSize", "viewMaxActiveLocalLights", "viewMaxLocalShadowLights",
-    "hasWalkable", "hasBookmarks", "bookmarkNames", "navigation", "activeBookmark",
+    "hasWalkable", "hasBookmarks", "bookmarkNames", "savedBookmarkCount",
+    "defaultCameraOrbit", "defaultCameraTarget",
+    "defaultMinFieldOfView", "defaultMaxFieldOfView", "defaultFieldOfView",
+    "pinnedCameraOrbit", "pinnedCameraTarget",
+    "minFieldOfView", "maxFieldOfView", "fieldOfView",
+    "minCameraOrbit", "maxCameraOrbit",
+    "navigation", "activeBookmark",
     "viewerBookmarkName", "cameraLensShift", "hiddenMeshList", "hiddenMeshesStr",
     "meshCount", "triCount",
   )
@@ -364,6 +370,18 @@ internal fun AppHostFunctions.captureSceneSnapshot(store: StateStore): SceneSnap
 }
 
 internal fun AppHostFunctions.restoreSceneSnapshot(s: StateStore, snap: SceneSnapshot) {
+  val curHasModel = readBool(s, "hasModel", false)
+  val curModelUrl = readStr(s, "modelUrl", "")
+  val curInlineCode = readStr(s, "inlineCode", "")
+  val willReload =
+    snap.hasModel &&
+      (!curHasModel || curModelUrl != snap.modelUrl || curInlineCode != snap.inlineCode)
+  val replayFromLocal =
+    if (snap.savedQueuedReplayPatches.isEmpty() && willReload && snap.savedActiveLocalPatchJsons.isNotEmpty()) {
+      snap.savedActiveLocalPatchJsons.mapNotNull { runCatching { JSONObject(it) }.getOrNull() }
+    } else {
+      emptyList()
+    }
   loadedDemoId = snap.loadedDemoId
   loadedDemoSource = snap.loadedDemoSource
   activeModelConfigUrl = snap.modelConfigUrl
@@ -379,7 +397,7 @@ internal fun AppHostFunctions.restoreSceneSnapshot(s: StateStore, snap: SceneSna
     localVersions.addAll(snap.savedLocalVersions)
   }
   localNextVersion.set(snap.savedLocalNextVersion)
-  localPatchUndoDepth.set(snap.savedLocalPatchUndoDepth)
+  localPatchUndoDepth.set(if (replayFromLocal.isNotEmpty()) 0 else snap.savedLocalPatchUndoDepth)
   activeLocalBaseCode = snap.savedActiveLocalBaseCode
   synchronized(activeLocalPatchJsons) {
     activeLocalPatchJsons.clear()
@@ -387,7 +405,11 @@ internal fun AppHostFunctions.restoreSceneSnapshot(s: StateStore, snap: SceneSna
   }
   synchronized(queuedReplayPatches) {
     queuedReplayPatches.clear()
-    queuedReplayPatches.addAll(snap.savedQueuedReplayPatches)
+    if (snap.savedQueuedReplayPatches.isNotEmpty()) {
+      queuedReplayPatches.addAll(snap.savedQueuedReplayPatches)
+    } else {
+      queuedReplayPatches.addAll(replayFromLocal)
+    }
   }
   synchronized(activeBridgePendingPatches) {
     activeBridgePendingPatches.clear()

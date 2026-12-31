@@ -234,6 +234,17 @@ export function captureSceneSnapshot() {
 export function restoreSceneSnapshot(snap, opts) {
   if (!snap) return;
   const o = opts || {};
+  const curHasModel = Boolean(read('hasModel', false));
+  const curModelUrl = String(read('modelUrl', ''));
+  const curInlineCode = String(read('inlineCode', ''));
+  const snapModelUrl = String(snap.modelUrl || '');
+  const snapInlineCode = String(snap.inlineCode || '');
+  const snapHasDirectReplay = Boolean(
+    !snapModelUrl && snap.activeDirectSource && snap.activeDirectSource !== snapInlineCode,
+  );
+  const willReload =
+    Boolean(snap.hasModel) &&
+    (!curHasModel || curModelUrl !== snapModelUrl || curInlineCode !== snapInlineCode || snapHasDirectReplay);
   const keepSet = rt.collectPinnedNavBlobUrls();
   for (const u of Array.isArray(snap.blobUrls) ? snap.blobUrls : []) {
     if (u) keepSet.add(u);
@@ -260,7 +271,28 @@ export function restoreSceneSnapshot(snap, opts) {
   ctx.localPatchUndoDepth = snap.localPatchUndoDepth || 0;
   ctx.activeLocalBaseCode = snap.activeLocalBaseCode ?? null;
   ctx.activeLocalPatches = Array.isArray(snap.activeLocalPatches) ? snap.activeLocalPatches.slice() : [];
-  ctx.queuedReplayPatches = Array.isArray(snap.queuedReplayPatches) ? snap.queuedReplayPatches.slice() : [];
+  const savedQueued = Array.isArray(snap.queuedReplayPatches) ? snap.queuedReplayPatches.slice() : [];
+  if (savedQueued.length > 0) {
+    ctx.queuedReplayPatches = savedQueued;
+  } else if (willReload && ctx.activeLocalPatches.length > 0) {
+    const replayFromLocal = [];
+    for (const raw of ctx.activeLocalPatches) {
+      if (raw && typeof raw === 'object') {
+        replayFromLocal.push({...raw});
+      } else if (typeof raw === 'string' && raw.trim()) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') replayFromLocal.push(parsed);
+        } catch {
+          // Ignore malformed patch JSON.
+        }
+      }
+    }
+    ctx.queuedReplayPatches = replayFromLocal;
+    if (replayFromLocal.length > 0) ctx.localPatchUndoDepth = 0;
+  } else {
+    ctx.queuedReplayPatches = [];
+  }
   ctx.activeBridgePendingPatches = Array.isArray(snap.activeBridgePendingPatches)
     ? snap.activeBridgePendingPatches.slice()
     : [];

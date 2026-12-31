@@ -3410,3 +3410,149 @@ test('viewport inset & compact mobile sheet: stage insets clear of drawer/sheet 
     assert.ok(cssSrc.includes(`.${cls}`), `global.css must define .${cls}`);
   }
 });
+
+test('Resume <scene> & Back/Forward replay Tier-1 patches and preserve mobile camera/FOV + savedBookmarkCount parity', async () => {
+  // 1. Cross-platform parity: Android & iOS snapshotStateKeys + restoreSceneSnapshot patch replay
+  const webHistorySrc = readStudioFile('host_functions/web/history.ts', STUDIO_ROOT);
+  const androidHistorySrc = readStudioFile('host_functions/android/History.kt', STUDIO_ROOT);
+  const iosHistorySrc = readStudioFile('host_functions/ios/StudioHistory.swift', STUDIO_ROOT);
+
+  const requiredSnapshotKeys = [
+    'savedBookmarkCount',
+    'defaultCameraOrbit',
+    'defaultCameraTarget',
+    'defaultMinFieldOfView',
+    'defaultMaxFieldOfView',
+    'defaultFieldOfView',
+    'pinnedCameraOrbit',
+    'pinnedCameraTarget',
+    'minFieldOfView',
+    'maxFieldOfView',
+    'fieldOfView',
+    'minCameraOrbit',
+    'maxCameraOrbit',
+  ];
+  for (const [label, src] of [
+    ['android/History.kt', androidHistorySrc],
+    ['ios/StudioHistory.swift', iosHistorySrc],
+  ]) {
+    for (const k of requiredSnapshotKeys) {
+      assert.ok(src.includes(`"${k}"`), `${label} snapshotStateKeys must include ${k}`);
+    }
+  }
+  assert.match(webHistorySrc, /willReload[\s\S]*activeLocalPatches/, 'web/history.ts must replay activeLocalPatches on reload');
+  assert.match(androidHistorySrc, /willReload[\s\S]*savedActiveLocalPatchJsons[\s\S]*queuedReplayPatches\.addAll/, 'android/History.kt must replay savedActiveLocalPatchJsons on reload');
+  assert.match(iosHistorySrc, /willReload[\s\S]*savedActiveLocalPatchJsons[\s\S]*queuedReplayPatchJsons\s*=/, 'ios/StudioHistory.swift must replay savedActiveLocalPatchJsons on reload');
+
+  // 2. End-to-end Web runtime: GLB + Tier-1 fast patch -> Leave -> Resume -> reload -> patch replays + Undo works
+  const patchPayload = {
+    op: 'replace',
+    target: 'Seat',
+    code: 'mesh.material.color.set("#2563eb");',
+    summary: 'Recolor seat blue',
+  };
+  const h = await createWebHostHarness({
+    llmReplies: [JSON.stringify(patchPayload)],
+    fetchWrapper: async (url) => {
+      const u = String(url);
+      if (u.endsWith('/chair.studio.json')) {
+        return new Response(
+          JSON.stringify({
+            title: 'Accent Chair',
+            camera: {
+              orbit: '20deg 70deg 3m',
+              target: '0m 0.5m 0m',
+              fieldOfView: '32deg',
+              minFieldOfView: '18deg',
+              maxFieldOfView: '60deg',
+              minOrbit: 'auto 20deg 1.5m',
+              maxOrbit: 'auto 110deg 8m',
+            },
+          }),
+          {status: 200},
+        );
+      }
+      if (u.endsWith('/lamp.studio.json')) {
+        return new Response(JSON.stringify({title: 'Desk Lamp'}), {status: 200});
+      }
+      return new Response('Not found', {status: 404});
+    },
+  });
+  try {
+    await h.hosts['studio.init'].run({args: {}});
+    h.state.set('backendMode', 'direct');
+    h.state.set('directProvider', 'openai');
+    h.state.set('directApiKey', 'sk-test');
+    await h.hosts['studio.saveDirectSettings'].run({});
+
+    await h.hosts['studio.openFromUrl'].run({args: {url: 'https://example.com/chair.glb'}});
+    await h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 2, triCount: 24, bookmarkNamesJson: '["Front"]'}});
+    h.state.set('savedBookmarkCount', 2);
+
+    // Apply Tier-1 fast patch (leaves modelUrl & inlineCode unchanged)
+    h.state.set('editSpeedMode', 'fast');
+    h.state.set('selections', [{mesh: 'Seat', hitX: 0, hitY: 0, hitZ: 0}]);
+    h.state.set('promptText', 'recolor seat blue');
+    await h.hosts['studio.sendEdit'].run({});
+    assert.equal(h.state.get('activeVersionId'), 'v2');
+    assert.equal(h.state.get('canUndo'), true);
+    assert.equal(h.getUndoStack().length, 1);
+
+    // Leave to Home
+    assert.equal(h.runtime.requestGoHome(), false);
+    assert.equal(h.state.get('leaveConfirmOpen'), true);
+    await h.runtime.confirmLeaveHome();
+    assert.equal(h.state.get('hasModel'), false);
+    assert.equal(h.state.get('resumeLocalTitle'), 'Accent Chair');
+
+    // Simulate clean viewer teardown & Resume <scene>
+    h.setUndoDepth(0);
+    h.editLog.length = 0;
+    const resumed = await h.runtime.resumeLocalScene();
+    assert.equal(resumed, true);
+    assert.equal(h.state.get('hasModel'), true);
+    assert.equal(h.state.get('modelUrl'), 'https://example.com/chair.glb');
+    assert.equal(h.state.get('activeVersionId'), 'v2');
+    assert.equal(h.state.get('canUndo'), true);
+    assert.equal(h.state.get('defaultCameraOrbit'), '20deg 70deg 3m');
+    assert.equal(h.state.get('pinnedCameraOrbit'), '20deg 70deg 3m');
+    assert.equal(h.state.get('minFieldOfView'), '18deg');
+    assert.equal(h.state.get('maxFieldOfView'), '60deg');
+    assert.equal(h.state.get('savedBookmarkCount'), 2);
+
+    // Viewer finishes reloading the base GLB -> queued Tier-1 patch must replay automatically
+    await h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 2, triCount: 24, bookmarkNamesJson: '["Front"]'}});
+    await waitFor(() => h.editLog.some((e) => e.op === 'replace' && e.target === 'Seat'));
+    assert.equal(h.editLog.some((e) => e.op === 'replace' && e.target === 'Seat' && e.autoAccept === true), true);
+    assert.equal(h.getUndoStack().length, 1);
+    assert.equal(h.store.sctx.localPatchUndoDepth, 1);
+    assert.equal(h.state.get('canUndo'), true);
+
+    // Verify Undo still works against v2 -> v1 after Resume
+    h.editLog.length = 0;
+    await h.hosts['studio.undoVersion'].run({});
+    await waitFor(() => h.state.get('activeVersionId') === 'v1');
+    assert.equal(h.editLog[0]?.op, 'undo');
+    assert.equal(h.getUndoStack().length, 0);
+
+    // Re-apply v2, navigate away to another local scene, then verify Back restore also replays the patch
+    await h.hosts['studio.restoreVersion'].run({args: {versionId: 'v2'}});
+    const firstNavId = h.store.sctx.activeLocalNavId;
+    await h.hosts['studio.openFromUrl'].run({args: {url: 'https://example.com/lamp.glb'}});
+    await h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 1, triCount: 10}});
+
+    h.setUndoDepth(0);
+    h.editLog.length = 0;
+    await h.nav.handleHistoryNavigation(
+      {pathname: '/', search: '', hash: ''},
+      {studioNav: 'scene', kind: 'local', navId: firstNavId},
+    );
+    await h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 2, triCount: 24}});
+    await waitFor(() => h.editLog.some((e) => e.op === 'replace' && e.target === 'Seat'));
+    assert.equal(h.editLog.some((e) => e.op === 'replace' && e.target === 'Seat' && e.autoAccept === true), true);
+    assert.equal(h.state.get('activeVersionId'), 'v2');
+    assert.equal(h.getUndoStack().length, 1);
+  } finally {
+    h.cleanup();
+  }
+});

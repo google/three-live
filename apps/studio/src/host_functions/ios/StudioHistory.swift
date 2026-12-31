@@ -312,7 +312,13 @@ extension StudioHostRuntime {
     "sunriseHour", "sunsetHour", "sunriseLabel", "sunsetLabel", "hasSolar",
     "viewMood", "viewBloomThreshold", "viewBloomRadius", "viewDaylightLamps",
     "viewShadowMaps", "viewShadowMapSize", "viewMaxActiveLocalLights", "viewMaxLocalShadowLights",
-    "hasWalkable", "hasBookmarks", "bookmarkNames", "navigation", "activeBookmark",
+    "hasWalkable", "hasBookmarks", "bookmarkNames", "savedBookmarkCount",
+    "defaultCameraOrbit", "defaultCameraTarget",
+    "defaultMinFieldOfView", "defaultMaxFieldOfView", "defaultFieldOfView",
+    "pinnedCameraOrbit", "pinnedCameraTarget",
+    "minFieldOfView", "maxFieldOfView", "fieldOfView",
+    "minCameraOrbit", "maxCameraOrbit",
+    "navigation", "activeBookmark",
     "viewerBookmarkName", "cameraLensShift", "hiddenMeshList", "hiddenMeshesStr",
     "meshCount", "triCount",
   ]
@@ -366,6 +372,12 @@ extension StudioHostRuntime {
   }
 
   func restoreSceneSnapshot(_ s: StateStore, snap: SceneSnapshot) {
+    let curHasModel = readBool(s, "hasModel", false)
+    let curModelUrl = readStr(s, "modelUrl", "")
+    let curInlineCode = readStr(s, "inlineCode", "")
+    let willReload =
+      snap.hasModel &&
+      (!curHasModel || curModelUrl != snap.modelUrl || curInlineCode != snap.inlineCode)
     lock.withLock {
       loadedDemoId = snap.loadedDemoId
       loadedDemoSource = snap.loadedDemoSource
@@ -379,10 +391,11 @@ extension StudioHostRuntime {
       activeSceneThreeLiveApplied = true
       localVersions = snap.savedLocalVersions
       localNextVersion = snap.savedLocalNextVersion
-      localPatchUndoDepth = snap.savedLocalPatchUndoDepth
+      let replayLocal = snap.savedQueuedReplayPatchJsons.isEmpty && willReload && !snap.savedActiveLocalPatchJsons.isEmpty
+      localPatchUndoDepth = replayLocal ? 0 : snap.savedLocalPatchUndoDepth
       activeLocalBaseCode = snap.savedActiveLocalBaseCode
       activeLocalPatchJsons = snap.savedActiveLocalPatchJsons
-      queuedReplayPatchJsons = snap.savedQueuedReplayPatchJsons
+      queuedReplayPatchJsons = replayLocal ? snap.savedActiveLocalPatchJsons : snap.savedQueuedReplayPatchJsons
       activeBridgePendingPatchJsons = snap.savedActiveBridgePendingPatchJsons
     }
     for (k, v) in snap.stateStrings where k != "hasSolar" {
