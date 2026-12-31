@@ -703,6 +703,8 @@ jobs:
             echo "Package.swift is already pinned for ${TAG}; nothing to do."
             exit 0
           fi
+          AUTHOR_NAME="$(git log -1 --format='%an')"
+          AUTHOR_EMAIL="$(git log -1 --format='%ae')"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add Package.swift
@@ -720,7 +722,7 @@ jobs:
             exit 0
           fi
           TITLE="chore: pin the ${TAG} XCFramework checksums on main"
-          git commit -am "${TITLE}"
+          git commit -am "${TITLE}" --author="${AUTHOR_NAME} <${AUTHOR_EMAIL}>"
           if ! git push --force origin "HEAD:refs/heads/${BRANCH}" || ! gh pr create --base main --head "${BRANCH}" \
             --title "${TITLE}" --body "Package.swift on main now matches the ${TAG} release."; then
             echo "::warning::Could not open a pull request for Package.swift on main; open one from ${BRANCH}"
