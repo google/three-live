@@ -13,15 +13,21 @@
 // limitations under the License.
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import {
   buildQualityRampSteps,
   createQualityRampController,
   qualityRampSignature,
+  RAMP_BASE_SHADOW_MAP_SIZE,
+  RAMP_WARMUP_FRAMES,
   STAGE0_MAX_LOCAL_LIGHTS,
 } from '../src/lib/quality_ramp.mjs';
 import {sctx} from '../src/lib/studio_store.mjs';
 import {applyViewerState} from '../src/lib/viewer_state.mjs';
+
+const REPO_ROOT = path.resolve(import.meta.dirname, '../../..');
 
 const HEAVY_CFG = {
   exposure: 'auto',
@@ -65,13 +71,14 @@ function makeFakeClock(startMs = 1000) {
       for (const [, cb] of entries) cb(t);
       return entries.length;
     },
+    stepRafs(dts) {
+      for (const dt of dts) this.stepRaf(dt);
+    },
     advanceTimers(dtMs) {
       t += dtMs;
       const due = [];
       for (const [id, item] of timers.entries()) {
-        if (item.at <= t) {
-          due.push([id, item.cb]);
-        }
+        if (item.at <= t) due.push([id, item.cb]);
       }
       for (const [id] of due) timers.delete(id);
       for (const [, cb] of due) cb();
@@ -82,44 +89,41 @@ function makeFakeClock(startMs = 1000) {
   };
 }
 
-test('buildQualityRampSteps splits heavy config into 5 deduplicated stages', () => {
+test('buildQualityRampSteps keeps 1024 base shadows in Stage 0 and splits heavy config into 4 stages', () => {
   const steps = buildQualityRampSteps(HEAVY_CFG);
-  assert.equal(steps.length, 5);
+  assert.equal(steps.length, 4);
   assert.deepEqual(
     steps.map((s) => s.id),
-    ['base', 'shadows-base', 'shadows-mid-ao-low', 'shadows-full-ao-full', 'post-and-lights'],
+    ['base', 'shadows-mid-ao-low', 'shadows-full-ao-full', 'post-and-lights'],
   );
-  // Stage 0: base, no heavy keys, capped lights.
-  assert.equal(steps[0].includeHeavy, false);
+  // Stage 0: base with 1024 cached shadows enabled, no AO/bloom, capped lights.
+  assert.equal(steps[0].includeHeavy, true);
+  assert.equal(steps[0].viewer.shadowMaps, 'auto');
+  assert.equal(steps[0].viewer.shadowIntensity, 0.88);
+  assert.equal(steps[0].viewer.shadowMapSize, RAMP_BASE_SHADOW_MAP_SIZE);
   assert.equal(steps[0].viewer.maxActiveLocalLights, STAGE0_MAX_LOCAL_LIGHTS);
-  assert.equal(steps[0].viewer.shadowMaps, undefined);
   assert.equal(steps[0].viewer.ambientOcclusion, undefined);
   assert.equal(steps[0].viewer.bloom, undefined);
-  // Stage 1: shadows @ 1024.
-  assert.equal(steps[1].includeHeavy, true);
-  assert.equal(steps[1].viewer.shadowMapSize, 1024);
-  assert.equal(steps[1].viewer.ambientOcclusion, undefined);
-  // Stage 2a: shadows @ 2048 + AO low.
-  assert.equal(steps[2].viewer.shadowMapSize, 2048);
-  assert.equal(steps[2].viewer.ambientOcclusion, 'gtao');
-  assert.equal(steps[2].viewer.ambientOcclusionQuality, 'low');
-  // Stage 2b: shadows @ 4096 + AO medium.
-  assert.equal(steps[3].viewer.shadowMapSize, 4096);
-  assert.equal(steps[3].viewer.ambientOcclusionQuality, 'medium');
-  assert.equal(steps[3].viewer.bloom, undefined);
-  assert.equal(steps[3].viewer.maxActiveLocalLights, STAGE0_MAX_LOCAL_LIGHTS);
+  // Stage 1: shadows @ 2048 + AO low.
+  assert.equal(steps[1].viewer.shadowMapSize, 2048);
+  assert.equal(steps[1].viewer.ambientOcclusion, 'gtao');
+  assert.equal(steps[1].viewer.ambientOcclusionQuality, 'low');
+  // Stage 2: shadows @ 4096 + AO medium.
+  assert.equal(steps[2].viewer.shadowMapSize, 4096);
+  assert.equal(steps[2].viewer.ambientOcclusionQuality, 'medium');
+  assert.equal(steps[2].viewer.bloom, undefined);
+  assert.equal(steps[2].viewer.maxActiveLocalLights, STAGE0_MAX_LOCAL_LIGHTS);
   // Stage 3: full config.
-  assert.equal(steps[4].viewer.bloom, 0.28);
-  assert.equal(steps[4].viewer.maxActiveLocalLights, 44);
+  assert.equal(steps[3].viewer.bloom, 0.28);
+  assert.equal(steps[3].viewer.maxActiveLocalLights, 44);
 });
 
-test('buildQualityRampSteps deduplicates minimal, low-AO, null, and shadows-off configs', () => {
+test('buildQualityRampSteps deduplicates null, shadows-off, shadowIntensity-0, and low-AO configs', () => {
   const nullSteps = buildQualityRampSteps(null);
   assert.deepEqual(
     nullSteps.map((s) => [s.id, s.includeHeavy, s.viewer]),
     [
-      ['base', false, null],
-      ['shadows-base', true, {shadowMapSize: 1024}],
+      ['base', true, {shadowMapSize: RAMP_BASE_SHADOW_MAP_SIZE}],
       ['shadows-mid-ao-low', true, null],
     ],
   );
@@ -127,9 +131,17 @@ test('buildQualityRampSteps deduplicates minimal, low-AO, null, and shadows-off 
   const offSteps = buildQualityRampSteps({shadowMaps: 'off', maxActiveLocalLights: 8});
   assert.deepEqual(
     offSteps.map((s) => s.id),
-    ['base', 'post-and-lights'],
+    ['base'],
   );
+  assert.equal(offSteps[0].viewer.shadowMaps, 'off');
   assert.equal(offSteps[0].viewer.maxActiveLocalLights, 8);
+
+  const zeroSteps = buildQualityRampSteps({shadowIntensity: 0, maxActiveLocalLights: 12});
+  assert.deepEqual(
+    zeroSteps.map((s) => s.id),
+    ['base'],
+  );
+  assert.equal(zeroSteps[0].viewer.shadowIntensity, 0);
 
   const lowAoSteps = buildQualityRampSteps({
     shadowMapSize: 1024,
@@ -139,11 +151,12 @@ test('buildQualityRampSteps deduplicates minimal, low-AO, null, and shadows-off 
   });
   assert.deepEqual(
     lowAoSteps.map((s) => s.id),
-    ['base', 'shadows-base', 'shadows-mid-ao-low'],
+    ['base', 'shadows-mid-ao-low'],
   );
 });
 
-test('fast GPU reveals curtain after Stage 0 (2 rAFs) and promotes to final stage', () => {
+test('fast GPU reveals curtain on Stage 0 2nd rAF (despite 3-frame warmup) and promotes to final stage', () => {
+  assert.equal(RAMP_WARMUP_FRAMES, 3);
   const clock = makeFakeClock();
   const applied = [];
   const states = [];
@@ -165,34 +178,28 @@ test('fast GPU reveals curtain after Stage 0 (2 rAFs) and promotes to final stag
   assert.deepEqual(applied, ['base']);
   assert.equal(reveals, 0);
 
-  clock.stepRaf(16); // warmup frame 1
+  clock.stepRaf(16); // warmup 1
   assert.equal(reveals, 0);
-  clock.stepRaf(16); // frame 2 -> reveals curtain!
+  clock.stepRaf(16); // warmup 2 -> reveals curtain immediately!
   assert.equal(reveals, 1);
   assert.deepEqual(applied, ['base']);
 
-  // Drive enough 16ms frames to complete all 5 stages.
-  for (let i = 0; i < 20; i++) {
+  // Drive enough 16ms frames to complete all 4 stages.
+  for (let i = 0; i < 30; i++) {
     if (!clock.stepRaf(16)) break;
   }
   assert.equal(reveals, 1);
-  assert.deepEqual(applied, [
-    'base',
-    'shadows-base',
-    'shadows-mid-ao-low',
-    'shadows-full-ao-full',
-    'post-and-lights',
-  ]);
+  assert.deepEqual(applied, ['base', 'shadows-mid-ao-low', 'shadows-full-ao-full', 'post-and-lights']);
   assert.equal(states[states.length - 1], 'completed');
-  assert.ok(renders >= 5);
+  assert.ok(renders >= 4);
 });
 
-test('slow GPU (35ms) reveals curtain after Stage 0 and halts without trying shadows', () => {
+test('slow GPU (40ms) reveals on 2nd rAF, halts at Stage 0, and keeps 1024 base shadows enabled', () => {
   const clock = makeFakeClock();
   const applied = [];
   let reveals = 0;
   const ctrl = createQualityRampController({
-    applyStage: (step) => applied.push(step.id),
+    applyStage: (step) => applied.push(step),
     onReveal: () => reveals++,
     raf: clock.raf,
     caf: clock.caf,
@@ -202,22 +209,30 @@ test('slow GPU (35ms) reveals curtain after Stage 0 and halts without trying sha
   });
 
   ctrl.start(HEAVY_CFG, {reveal: true});
-  clock.stepRaf(35); // warmup
-  clock.stepRaf(35); // settled 1 (bad 1) + reveal
+  clock.stepRaf(40); // warmup 1
+  clock.stepRaf(40); // warmup 2 + reveal
   assert.equal(reveals, 1);
-  clock.stepRaf(35); // settled 2 (bad 2) -> halt at Stage 0
-  assert.deepEqual(applied, ['base']);
+  clock.stepRaf(40); // warmup 3
+  clock.stepRaf(40); // bad 1
+  assert.equal(ctrl.getState().halted, false);
+  clock.stepRaf(40); // bad 2 -> halt at Stage 0 (still with 1024 shadows!)
+  assert.deepEqual(
+    applied.map((s) => s.id),
+    ['base'],
+  );
+  assert.equal(applied[0].viewer.shadowMapSize, RAMP_BASE_SHADOW_MAP_SIZE);
+  assert.equal(applied[0].viewer.shadowMaps, 'auto');
   assert.equal(ctrl.getState().halted, true);
   assert.equal(ctrl.getState().activeIndex, 0);
   assert.equal(clock.pendingRafCount(), 0);
 });
 
-test('mid-tier GPU promotes Stage 1 then rolls back Stage 2a when frame time exceeds 28ms', () => {
+test('mid-tier GPU promotes Stage 1 then rolls back to Stage 0 (1024 shadows) after 2 consecutive slow frames', () => {
   const clock = makeFakeClock();
   const applied = [];
   let lastEvent = null;
   const ctrl = createQualityRampController({
-    applyStage: (step) => applied.push(step.id),
+    applyStage: (step) => applied.push(step),
     onStateChange: (s) => { lastEvent = s; },
     raf: clock.raf,
     caf: clock.caf,
@@ -227,30 +242,21 @@ test('mid-tier GPU promotes Stage 1 then rolls back Stage 2a when frame time exc
   });
 
   ctrl.start(HEAVY_CFG, {reveal: true});
-  // Stage 0 fast (3 rAFs: warmup + 2 good)
-  clock.stepRaf(16);
-  clock.stepRaf(16);
-  clock.stepRaf(16);
-  assert.deepEqual(applied, ['base', 'shadows-base']);
+  // Stage 0 fast: 3 warmup + 2 good
+  clock.stepRafs([16, 16, 16, 16, 16]);
+  assert.deepEqual(applied.map((s) => s.id), ['base', 'shadows-mid-ao-low']);
 
-  // Stage 1 fast (3 rAFs)
-  clock.stepRaf(20);
-  clock.stepRaf(16);
-  clock.stepRaf(16);
-  assert.deepEqual(applied, ['base', 'shadows-base', 'shadows-mid-ao-low']);
-
-  // Stage 2a slow (warmup + 2 bad settled frames)
-  clock.stepRaf(45); // warmup ignored
-  clock.stepRaf(34); // bad 1
-  clock.stepRaf(34); // bad 2 -> rollback to shadows-base
-  assert.deepEqual(applied, ['base', 'shadows-base', 'shadows-mid-ao-low', 'shadows-base']);
+  // Stage 1 slow: 3 warmup (ignored) + 2 consecutive bad -> rollback to base (1024 shadows)
+  clock.stepRafs([120, 90, 75, 34, 34]);
+  assert.deepEqual(applied.map((s) => s.id), ['base', 'shadows-mid-ao-low', 'base']);
+  assert.equal(applied[2].viewer.shadowMapSize, RAMP_BASE_SHADOW_MAP_SIZE);
   assert.equal(lastEvent.status, 'halted');
   assert.equal(lastEvent.rolledBack, true);
-  assert.equal(ctrl.getState().activeIndex, 1);
+  assert.equal(ctrl.getState().activeIndex, 0);
   assert.equal(clock.pendingRafCount(), 0);
 });
 
-test('fast-track stall (> 55ms) rolls back after a single settled frame', () => {
+test('warmup spikes, single >55ms spike, and non-consecutive slow frames do not trigger rollback', () => {
   const clock = makeFakeClock();
   const applied = [];
   const ctrl = createQualityRampController({
@@ -263,36 +269,13 @@ test('fast-track stall (> 55ms) rolls back after a single settled frame', () => 
   });
 
   ctrl.start(HEAVY_CFG, {reveal: true});
-  clock.stepRaf(16);
-  clock.stepRaf(16);
-  clock.stepRaf(16);
-  assert.equal(applied[applied.length - 1], 'shadows-base');
-
-  clock.stepRaf(80); // warmup compile spike is ignored
-  clock.stepRaf(65); // first settled frame > 55ms -> immediate rollback
-  assert.deepEqual(applied, ['base', 'shadows-base', 'base']);
-  assert.equal(ctrl.getState().halted, true);
-});
-
-test('single GC blip (32ms) does not spuriously halt promotion', () => {
-  const clock = makeFakeClock();
-  const applied = [];
-  const ctrl = createQualityRampController({
-    applyStage: (step) => applied.push(step.id),
-    raf: clock.raf,
-    caf: clock.caf,
-    setTimeout: clock.setTimeout,
-    clearTimeout: clock.clearTimeout,
-    now: clock.now,
-  });
-
-  ctrl.start(HEAVY_CFG, {reveal: true});
-  clock.stepRaf(16); // warmup
-  clock.stepRaf(32); // single blip (bad=1)
-  clock.stepRaf(16); // good=1
-  clock.stepRaf(16); // good=2 -> promote!
-  assert.deepEqual(applied, ['base', 'shadows-base']);
+  // 3 huge warmup spikes (shader compile / shadow bake)
+  clock.stepRafs([200, 150, 110]);
   assert.equal(ctrl.getState().halted, false);
+  // Single >55ms spike, followed by 1 good frame (resets bad), another slow frame, then 2 good frames
+  clock.stepRafs([95, 16, 40, 16, 16]);
+  assert.equal(ctrl.getState().halted, false);
+  assert.deepEqual(applied, ['base', 'shadows-mid-ao-low']);
 });
 
 test('notifyInteraction still reveals curtain promptly, defers promotion during drag, and resumes after idle', () => {
@@ -312,9 +295,9 @@ test('notifyInteraction still reveals curtain promptly, defers promotion during 
 
   ctrl.start(HEAVY_CFG, {reveal: true});
   ctrl.notifyInteraction();
-  clock.stepRaf(16); // warmup -> still schedules rAF 2 so curtain isn't delayed
+  clock.stepRaf(16); // warmup 1 -> still schedules rAF 2 so curtain isn't delayed
   assert.equal(reveals, 0);
-  clock.stepRaf(16); // rAF 2 -> reveals curtain, then defers promotion via timer
+  clock.stepRaf(16); // warmup 2 -> reveals curtain, then defers warmup 3 via timer
   assert.equal(reveals, 1);
   assert.equal(clock.pendingRafCount(), 0);
   assert.equal(clock.pendingTimerCount(), 1);
@@ -323,10 +306,8 @@ test('notifyInteraction still reveals curtain promptly, defers promotion during 
   // Advance past idle window
   clock.advanceTimers(260);
   assert.equal(clock.pendingRafCount(), 1);
-  clock.stepRaf(16); // re-establish baseline
-  clock.stepRaf(16); // good 1
-  clock.stepRaf(16); // good 2 -> promote
-  assert.deepEqual(applied, ['base', 'shadows-base']);
+  clock.stepRafs([16, 16, 16]); // warmup 3 + 2 good -> promote
+  assert.deepEqual(applied, ['base', 'shadows-mid-ao-low']);
 });
 
 test('isPaused defers promotion during capture/hidden tab without failing on resume', () => {
@@ -345,7 +326,7 @@ test('isPaused defers promotion during capture/hidden tab without failing on res
   });
 
   ctrl.start(HEAVY_CFG, {reveal: true});
-  clock.stepRaf(16); // warmup
+  clock.stepRafs([16, 16, 16]); // 3 warmup
   paused = true;
   clock.stepRaf(500); // paused: huge dt must be ignored
   assert.equal(ctrl.getState().halted, false);
@@ -353,13 +334,11 @@ test('isPaused defers promotion during capture/hidden tab without failing on res
 
   paused = false;
   clock.advanceTimers(110);
-  clock.stepRaf(16); // baseline
-  clock.stepRaf(16); // good 1
-  clock.stepRaf(16); // good 2 -> promote
-  assert.deepEqual(applied, ['base', 'shadows-base']);
+  clock.stepRafs([16, 16, 16]); // baseline + 2 good -> promote
+  assert.deepEqual(applied, ['base', 'shadows-mid-ao-low']);
 });
 
-test('preserveProgress keeps in-flight ramp on matching signature, preserves pending reveal, and respects halted cap', () => {
+test('preserveProgress re-syncs current stage, preserves pending reveal, and respects halted cap', () => {
   const clock = makeFakeClock();
   const applied = [];
   let reveals = 0;
@@ -380,16 +359,14 @@ test('preserveProgress keeps in-flight ramp on matching signature, preserves pen
   ctrl.start(null, {preserveProgress: true});
   assert.deepEqual(applied, ['base', 'base']);
   assert.equal(ctrl.getState().activeIndex, 0);
-  // Merged heavy config arrives before reveal fired -> still reveals!
+  // Merged heavy config arrives before reveal fired -> still reveals on 2nd rAF!
   ctrl.start(HEAVY_CFG, {preserveProgress: true});
-  clock.stepRaf(16);
-  clock.stepRaf(16);
+  clock.stepRafs([16, 16]);
   assert.equal(reveals, 1);
-  // Advance to shadows-base, then halt.
-  clock.stepRaf(16);
+  // Advance to shadows-mid-ao-low, then halt after warmup + 2 consecutive slow frames.
+  clock.stepRafs([16, 16, 16]);
   assert.equal(ctrl.getState().activeIndex, 1);
-  clock.stepRaf(16); // warmup
-  clock.stepRaf(70); // fast-track stall -> rollback to base & halt
+  clock.stepRafs([16, 16, 16, 70, 70]);
   assert.equal(ctrl.getState().halted, true);
   assert.equal(ctrl.getState().activeIndex, 0);
   // Subsequent sceneLoaded commit re-syncs halted stage without re-enabling later stages.
@@ -400,7 +377,37 @@ test('preserveProgress keeps in-flight ramp on matching signature, preserves pen
   assert.notEqual(qualityRampSignature(null), qualityRampSignature(HEAVY_CFG));
 });
 
-test('applyViewerState(..., false) + preserveProgress keeps Stage 0/halted 16-light cap intact on Web', () => {
+test('preserveProgress with matching ramp signature updates steps so merged non-ramp GLB viewer keys are preserved', () => {
+  const clock = makeFakeClock();
+  const appliedViewers = [];
+  const ctrl = createQualityRampController({
+    applyStage: (step) => appliedViewers.push(step.viewer),
+    raf: clock.raf,
+    caf: clock.caf,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
+    now: clock.now,
+  });
+
+  // Standalone GLB without sidecar starts ramp with viewer === null (base 1024 shadow size).
+  ctrl.start(null, {reveal: true});
+  assert.deepEqual(appliedViewers, [{shadowMapSize: RAMP_BASE_SHADOW_MAP_SIZE}]);
+
+  // onSceneLoaded merges non-ramp extras.threeLive.viewer keys (same ramp signature).
+  const glbMerged = {daylightLamps: 'all-punctual', sky: 'studio-night', exposure: 1.4};
+  assert.equal(qualityRampSignature(glbMerged), qualityRampSignature(null));
+  ctrl.start(glbMerged, {preserveProgress: true});
+
+  assert.equal(appliedViewers.length, 2);
+  assert.deepEqual(appliedViewers[1], {...glbMerged, shadowMapSize: RAMP_BASE_SHADOW_MAP_SIZE});
+
+  // Subsequent stage promotion also carries the merged non-ramp keys.
+  clock.stepRafs([16, 16, 16, 16, 16]);
+  assert.equal(appliedViewers.length, 3);
+  assert.deepEqual(appliedViewers[2], glbMerged);
+});
+
+test('applyViewerState(..., false) + preserveProgress keeps Stage 0/halted 16-light and 1024-shadow caps on Web', () => {
   const prevAether = globalThis.Aether;
   const prevPlatform = sctx.platform;
   const prevTouchedView = sctx.userTouchedView;
@@ -412,20 +419,21 @@ test('applyViewerState(..., false) + preserveProgress keeps Stage 0/halted 16-li
     batch: (fn) => fn(),
   };
   try {
-    // 1. On Web, applyViewerState(..., false) caps viewMaxActiveLocalLights at STAGE0_MAX_LOCAL_LIGHTS.
+    // 1. On Web, applyViewerState(..., false) caps lights at 16 and keeps base 1024 shadows.
     sctx.platform = 'web';
     sctx.userTouchedView = false;
     sctx.userTouchedMood = false;
     applyViewerState(HEAVY_CFG, false, {skipSolarCoords: true});
     assert.equal(state.get('viewMaxActiveLocalLights'), String(STAGE0_MAX_LOCAL_LIGHTS));
+    assert.equal(state.get('viewShadowMaps'), 'auto');
+    assert.equal(state.get('viewShadowMapSize'), String(RAMP_BASE_SHADOW_MAP_SIZE));
 
-    // Non-web platforms still receive the full configured light count.
+    // Non-web platforms keep full local lights and defer heavy shadow state until includeHeavy=true.
     sctx.platform = 'android';
     applyViewerState(HEAVY_CFG, false, {skipSolarCoords: true});
     assert.equal(state.get('viewMaxActiveLocalLights'), '44');
 
-    // 2. Even if StateStore drifted to '44', preserveProgress re-syncs the active Stage 0
-    //    and halted stages back to 16 lights without restarting or promoting the ramp.
+    // 2. Even if StateStore drifted to '44', preserveProgress re-syncs Stage 0 and halted stages back to 16.
     sctx.platform = 'web';
     const clock = makeFakeClock();
     const ctrl = createQualityRampController({
@@ -443,15 +451,13 @@ test('applyViewerState(..., false) + preserveProgress keeps Stage 0/halted 16-li
     ctrl.start(HEAVY_CFG, {reveal: true});
     assert.equal(state.get('viewMaxActiveLocalLights'), String(STAGE0_MAX_LOCAL_LIGHTS));
 
-    // Simulate StateStore drift before async sceneLoaded commit with matching signature.
     state.set('viewMaxActiveLocalLights', '44');
     ctrl.start(HEAVY_CFG, {preserveProgress: true});
     assert.equal(state.get('viewMaxActiveLocalLights'), String(STAGE0_MAX_LOCAL_LIGHTS));
     assert.equal(ctrl.getState().activeIndex, 0);
 
-    // Halt at Stage 0 on a slow GPU, then simulate drift + another preserveProgress commit.
-    clock.stepRaf(16); // warmup
-    clock.stepRaf(70); // fast-track halt at Stage 0
+    // Halt at Stage 0 on a slow GPU (3 warmup + 2 consecutive slow frames), then simulate drift.
+    clock.stepRafs([16, 16, 16, 70, 70]);
     assert.equal(ctrl.getState().halted, true);
     state.set('viewMaxActiveLocalLights', '44');
     ctrl.start({...HEAVY_CFG, bloom: 0.35}, {preserveProgress: true});
@@ -463,41 +469,6 @@ test('applyViewerState(..., false) + preserveProgress keeps Stage 0/halted 16-li
     sctx.userTouchedView = prevTouchedView;
     sctx.userTouchedMood = prevTouchedMood;
   }
-});
-
-test('preserveProgress with matching ramp signature updates steps so merged non-ramp GLB viewer keys are preserved', () => {
-  const clock = makeFakeClock();
-  const appliedViewers = [];
-  const ctrl = createQualityRampController({
-    applyStage: (step) => appliedViewers.push(step.viewer),
-    raf: clock.raf,
-    caf: clock.caf,
-    setTimeout: clock.setTimeout,
-    clearTimeout: clock.clearTimeout,
-    now: clock.now,
-  });
-
-  // Standalone GLB without sidecar starts ramp with viewer === null.
-  ctrl.start(null, {reveal: true});
-  assert.deepEqual(appliedViewers, [null]);
-
-  // onSceneLoaded merges non-ramp extras.threeLive.viewer keys (same ramp signature).
-  const glbMerged = {daylightLamps: 'all-punctual', sky: 'studio-night', exposure: 1.4};
-  assert.equal(qualityRampSignature(glbMerged), qualityRampSignature(null));
-  ctrl.start(glbMerged, {preserveProgress: true});
-
-  assert.equal(appliedViewers.length, 2);
-  assert.deepEqual(appliedViewers[1], glbMerged);
-
-  // Subsequent stage promotion also carries the merged non-ramp keys.
-  clock.stepRaf(16); // warmup
-  clock.stepRaf(16); // good 1
-  clock.stepRaf(16); // good 2 -> promote to shadows-base
-  assert.equal(appliedViewers.length, 3);
-  assert.equal(appliedViewers[2].daylightLamps, 'all-punctual');
-  assert.equal(appliedViewers[2].sky, 'studio-night');
-  assert.equal(appliedViewers[2].exposure, 1.4);
-  assert.equal(appliedViewers[2].shadowMapSize, 1024);
 });
 
 test('non-rAF environment applies final stage synchronously and reveals immediately', () => {
@@ -512,7 +483,7 @@ test('non-rAF environment applies final stage synchronously and reveals immediat
   ctrl.start(HEAVY_CFG, {reveal: true});
   assert.deepEqual(applied, ['post-and-lights']);
   assert.equal(reveals, 1);
-  assert.equal(ctrl.getState().activeIndex, 4);
+  assert.equal(ctrl.getState().activeIndex, 3);
 });
 
 test('shouldCancel stops ramp without applying further stages', () => {
@@ -535,4 +506,22 @@ test('shouldCancel stops ramp without applying further stages', () => {
   clock.stepRaf(16);
   assert.deepEqual(applied, ['base']);
   assert.equal(clock.pendingRafCount(), 0);
+});
+
+test('cross-platform shadow parity: Android/iOS default to auto shadows and Web only disables in safeMode or opt-out', () => {
+  const androidRenderer = fs.readFileSync(
+    path.join(REPO_ROOT, 'mobile/android-filament/src/main/java/com/google/threelive/filament/ThreeLiveFilamentRenderer.kt'),
+    'utf8',
+  );
+  const iosSession = fs.readFileSync(
+    path.join(REPO_ROOT, 'mobile/ios/Sources/ThreeLiveRuntime/XRLiveRealityKitSession.swift'),
+    'utf8',
+  );
+  const lifecycle = fs.readFileSync(
+    path.join(REPO_ROOT, 'apps/studio/src/lib/project_lifecycle.mjs'),
+    'utf8',
+  );
+  assert.match(androidRenderer, /var shadowMapsMode: String = "auto"/);
+  assert.match(iosSession, /var shadowMapsMode: XRShadowMapsMode = \.auto/);
+  assert.match(lifecycle, /applyViewerState\(sctx\.lastViewerConfig,\s*sctx\.platform !== 'web'/);
 });

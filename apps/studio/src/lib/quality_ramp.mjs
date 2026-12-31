@@ -23,7 +23,7 @@ export const STAGE0_MAX_LOCAL_LIGHTS = 16;
 export const RAMP_BASE_SHADOW_MAP_SIZE = 1024;
 export const RAMP_MID_SHADOW_MAP_SIZE = 2048;
 export const RAMP_BUDGET_MS = 28;
-export const RAMP_FAST_TRACK_MS = 55;
+export const RAMP_WARMUP_FRAMES = 3;
 export const RAMP_IDLE_RESUME_MS = 250;
 export const RAMP_GOOD_FRAMES_REQUIRED = 2;
 export const RAMP_BAD_FRAMES_REQUIRED = 2;
@@ -141,43 +141,35 @@ function pushUnique(steps, step) {
 export function buildQualityRampSteps(viewer) {
   const cfg = viewer && typeof viewer === 'object' ? viewer : null;
   const steps = [];
+  const wantShadows = shadowsEnabled(cfg);
+  const reqSize = requestedShadowSize(cfg);
+  const wantAo = hasAo(cfg);
+  const reqAoQ = aoQuality(cfg);
+  const baseSize = wantShadows
+    ? reqSize !== null
+      ? Math.min(reqSize, RAMP_BASE_SHADOW_MAP_SIZE)
+      : RAMP_BASE_SHADOW_MAP_SIZE
+    : undefined;
 
-  // Stage 0: base geometry, IBL, sky, and capped local lights (no deferred heavy effects).
+  // Stage 0: base geometry, IBL, sky, cached <= 1024 shadows (unless explicitly
+  // disabled via shadowMaps: "off" or shadowIntensity: 0), and capped local lights.
+  // Keeping shadows enabled in Stage 0 avoids flipping WebGPU's shadowMap.enabled
+  // cache key from 0 -> 1 (which forces a full pipeline rebuild of all materials)
+  // and ensures slow GPUs never get stuck in a shadowless scene.
   pushUnique(steps, {
     id: 'base',
     stage: 0,
-    includeHeavy: false,
+    includeHeavy: true,
     viewer: makeStageViewer(cfg, {
-      includeShadows: false,
+      includeShadows: true,
+      shadowMapSize: baseSize,
       includeAo: false,
       includePost: false,
       capLights: true,
     }),
   });
 
-  const wantShadows = shadowsEnabled(cfg);
-  const reqSize = requestedShadowSize(cfg);
-  const wantAo = hasAo(cfg);
-  const reqAoQ = aoQuality(cfg);
-
-  // Stage 1: shadows at <= 1024.
-  if (wantShadows) {
-    const baseSize = reqSize !== null ? Math.min(reqSize, RAMP_BASE_SHADOW_MAP_SIZE) : RAMP_BASE_SHADOW_MAP_SIZE;
-    pushUnique(steps, {
-      id: 'shadows-base',
-      stage: 1,
-      includeHeavy: true,
-      viewer: makeStageViewer(cfg, {
-        includeShadows: true,
-        shadowMapSize: baseSize,
-        includeAo: false,
-        includePost: false,
-        capLights: true,
-      }),
-    });
-  }
-
-  // Stage 2a: step shadows up toward 2048 (or runtime default if unspecified) and enable AO at low.
+  // Stage 1: step shadows up toward 2048 (or runtime default if unspecified) and enable AO at low.
   if (wantShadows || wantAo) {
     const midSize = wantShadows
       ? reqSize !== null
@@ -187,10 +179,10 @@ export function buildQualityRampSteps(viewer) {
     const lowAoQ = wantAo && reqAoQ !== 'low' ? 'low' : undefined;
     pushUnique(steps, {
       id: 'shadows-mid-ao-low',
-      stage: 2,
+      stage: 1,
       includeHeavy: true,
       viewer: makeStageViewer(cfg, {
-        includeShadows: wantShadows,
+        includeShadows: true,
         shadowMapSize: midSize,
         includeAo: wantAo,
         aoQualityOverride: lowAoQ,
@@ -199,13 +191,13 @@ export function buildQualityRampSteps(viewer) {
       }),
     });
 
-    // Stage 2b: requested shadow resolution (e.g. 4096) and requested AO quality.
+    // Stage 2: requested shadow resolution (e.g. 4096) and requested AO quality.
     pushUnique(steps, {
       id: 'shadows-full-ao-full',
       stage: 2,
       includeHeavy: true,
       viewer: makeStageViewer(cfg, {
-        includeShadows: wantShadows,
+        includeShadows: true,
         shadowMapSize: wantShadows ? reqSize : undefined,
         includeAo: wantAo,
         includePost: false,
@@ -264,7 +256,7 @@ export function createQualityRampController(opts) {
         ? globalThis.performance.now()
         : Date.now());
   const budgetMs = Number.isFinite(o.budgetMs) ? o.budgetMs : RAMP_BUDGET_MS;
-  const fastTrackMs = Number.isFinite(o.fastTrackMs) ? o.fastTrackMs : RAMP_FAST_TRACK_MS;
+  const warmupFrames = Number.isFinite(o.warmupFrames) ? Math.max(0, Math.round(o.warmupFrames)) : RAMP_WARMUP_FRAMES;
   const idleResumeMs = Number.isFinite(o.idleResumeMs) ? o.idleResumeMs : RAMP_IDLE_RESUME_MS;
   const goodFramesRequired = Number.isFinite(o.goodFramesRequired)
     ? o.goodFramesRequired
@@ -349,7 +341,8 @@ export function createQualityRampController(opts) {
       emit('cancelled');
       return;
     }
-    let warmupLeft = 1;
+    let warmupLeft = warmupFrames;
+    let framesSeen = 0;
     let good = 0;
     let bad = 0;
     let lastTs = 0;
@@ -392,22 +385,29 @@ export function createQualityRampController(opts) {
         emit('cancelled');
         return;
       }
+      framesSeen += 1;
+      // Reveal the loading curtain on Stage 0's 2nd rAF even while warmup continues.
+      if (needsReveal && !revealed && framesSeen >= 2) {
+        fireReveal();
+      }
+      if (activeIndex + 1 >= steps.length && activeIndex === 0) {
+        if (!needsReveal || revealed) {
+          emit('completed', 0, false);
+          return;
+        }
+        scheduleNext();
+        return;
+      }
       if (warmupLeft > 0) {
         warmupLeft -= 1;
         lastTs = cur;
         scheduleNext();
         return;
       }
-      if (needsReveal && !revealed) {
-        fireReveal();
-      }
-      if (activeIndex + 1 >= steps.length && activeIndex === 0) {
-        emit('completed', 0, false);
-        return;
-      }
       if (isPaused() || now() < interactUntil) {
         lastTs = 0;
         good = 0;
+        bad = 0;
         if (isPaused()) {
           timerId = setTimer(() => {
             timerId = null;
@@ -432,12 +432,9 @@ export function createQualityRampController(opts) {
         : 0;
       const frameMs = Math.max(dt, submitMs);
 
-      if (frameMs > fastTrackMs) {
-        failStage(frameMs);
-        return;
-      }
       if (frameMs <= budgetMs) {
         good += 1;
+        bad = 0;
         if (good >= goodFramesRequired) {
           if (activeIndex + 1 < steps.length) {
             activeIndex += 1;

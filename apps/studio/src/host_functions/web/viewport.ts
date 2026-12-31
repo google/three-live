@@ -13,7 +13,11 @@
 // limitations under the License.
 
 import {computeLayerState} from '../../lib/layers.mjs';
-import {createQualityRampController, STAGE0_MAX_LOCAL_LIGHTS} from '../../lib/quality_ramp.mjs';
+import {
+  createQualityRampController,
+  RAMP_BASE_SHADOW_MAP_SIZE,
+  STAGE0_MAX_LOCAL_LIGHTS,
+} from '../../lib/quality_ramp.mjs';
 import {
   DEFAULT_SHADOW_INTENSITY,
   DEFAULT_VIEW_EXPOSURE,
@@ -230,6 +234,13 @@ export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
     }
   }
   const heavy = Boolean(includeHeavy) && !ctx.safeMode;
+  const hasRaf = typeof requestAnimationFrame === 'function';
+  const hasBaseShadows = !ctx.safeMode && (heavy || hasRaf);
+  const cfgSm = cfg && typeof cfg.shadowMaps === 'string' ? cfg.shadowMaps.trim().toLowerCase() : '';
+  const cfgSi = cfg ? cfg.shadowIntensity : undefined;
+  const cfgShadowsOptedOut = cfgSm === 'off' || cfgSi === 0 || cfgSi === '0';
+  const isShadowKey = (k) =>
+    k === 'shadowMaps' || k === 'shadowIntensity' || k === 'shadowSoftness' || k === 'shadowMapSize';
   for (const [key, attr] of Object.entries(VIEWER_ATTR_MAP)) {
     // Keep `mood`, `exposureMin`/`Max`/`Speed`, and `min/maxFieldOfView` in
     // VIEWER_ATTR_MAP for sidecar allowlisting, but drive them via validated
@@ -255,11 +266,21 @@ export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
       else setAttrIfChanged(target, attr, '1');
       continue;
     }
-    if (!cfg || (!heavy && DEFERRED_QUALITY_KEYS.has(key))) {
+    if (!cfg || (!heavy && DEFERRED_QUALITY_KEYS.has(key) && !(hasBaseShadows && isShadowKey(key)))) {
       removeAttrIfPresent(target, attr);
       continue;
     }
-    if (!heavy && key === 'maxActiveLocalLights' && typeof requestAnimationFrame === 'function') {
+    if (!heavy && hasBaseShadows && key === 'shadowMapSize') {
+      if (cfgShadowsOptedOut) {
+        removeAttrIfPresent(target, attr);
+        continue;
+      }
+      const n = Number(cfg.shadowMapSize);
+      const capped = Number.isFinite(n) && n > 0 ? Math.min(Math.round(n), RAMP_BASE_SHADOW_MAP_SIZE) : RAMP_BASE_SHADOW_MAP_SIZE;
+      setAttrIfChanged(target, attr, capped);
+      continue;
+    }
+    if (!heavy && key === 'maxActiveLocalLights' && hasRaf) {
       const n = Number(cfg.maxActiveLocalLights);
       if (Number.isFinite(n) && n > STAGE0_MAX_LOCAL_LIGHTS) {
         setAttrIfChanged(target, attr, STAGE0_MAX_LOCAL_LIGHTS);
@@ -281,17 +302,26 @@ export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
     setAttrIfChanged(target, 'ambient-occlusion', 'off');
     setAttrIfChanged(target, 'shadow-maps', 'off');
   }
-  if (heavy) {
+  if (hasBaseShadows) {
     // Match Android/iOS (`shadowMapsMode = "auto"`) and DEMO_VIEWER_CONFIG:
     // Web defaults `shadowIntensity` to 0 (disabling shadow maps completely),
     // which lets directional sunlight pass through walls on standalone GLBs
     // and scripts unless a scene explicitly opts out with `shadowIntensity: 0`
-    // or `shadowMaps: "off"`.
+    // or `shadowMaps: "off"`. Keeping base 1024 shadows active before load
+    // avoids flipping WebGPU's shadowMap.enabled cache key from 0 -> 1.
     const sm = cfg && typeof cfg.shadowMaps === 'string' ? cfg.shadowMaps.trim().toLowerCase() : '';
     const si = cfg ? cfg.shadowIntensity : undefined;
     const hasExplicitSi = si !== undefined && si !== null && si !== '';
-    if (sm !== 'off' && !hasExplicitSi) {
-      setAttrIfChanged(target, 'shadow-intensity', DEFAULT_SHADOW_INTENSITY);
+    const shadowsOptedOut = sm === 'off' || si === 0 || si === '0';
+    if (!shadowsOptedOut) {
+      if (!hasExplicitSi) {
+        setAttrIfChanged(target, 'shadow-intensity', DEFAULT_SHADOW_INTENSITY);
+      }
+      if (!heavy) {
+        const n = Number(cfg && cfg.shadowMapSize);
+        const capped = Number.isFinite(n) && n > 0 ? Math.min(Math.round(n), RAMP_BASE_SHADOW_MAP_SIZE) : RAMP_BASE_SHADOW_MAP_SIZE;
+        setAttrIfChanged(target, 'shadow-map-size', capped);
+      }
     }
   }
   if (!ctx.userTouchedMood) {
@@ -332,7 +362,16 @@ export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
   const fmtInt = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? String(Math.round(v)) : '');
   const fmtNum = (v) => (typeof v === 'number' && Number.isFinite(v) ? String(v) : '');
   const dlRaw = cfg && typeof cfg.daylightLamps === 'string' ? cfg.daylightLamps.trim().toLowerCase() : '';
-  const smRaw = heavy && cfg && typeof cfg.shadowMaps === 'string' ? cfg.shadowMaps.trim().toLowerCase() : '';
+  const smRaw = hasBaseShadows && cfg && typeof cfg.shadowMaps === 'string' ? cfg.shadowMaps.trim().toLowerCase() : '';
+  const rawSmSize = cfg ? fmtInt(cfg.shadowMapSize) : '';
+  const shadowsOptedOut = smRaw === 'off' || (cfg && (cfg.shadowIntensity === 0 || cfg.shadowIntensity === '0'));
+  const nextSmSize = ctx.safeMode
+    ? ''
+    : heavy
+      ? rawSmSize
+      : hasBaseShadows && !shadowsOptedOut
+        ? String(rawSmSize ? Math.min(Number(rawSmSize), RAMP_BASE_SHADOW_MAP_SIZE) : RAMP_BASE_SHADOW_MAP_SIZE)
+        : '';
   batch(() => {
     write('viewAmbientOcclusion', nextAo.mode);
     write('viewAmbientOcclusionIntensity', nextAo.intensity);
@@ -354,7 +393,7 @@ export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
     );
     write('viewMaxLocalShadowLights', ctx.safeMode ? '1' : (cfg ? fmtInt(cfg.maxLocalShadowLights) : ''));
     write('viewShadowMaps', ctx.safeMode ? 'off' : (smRaw === 'auto' || smRaw === 'pcf' || smRaw === 'off' ? smRaw : ''));
-    write('viewShadowMapSize', heavy && cfg ? fmtInt(cfg.shadowMapSize) : '');
+    write('viewShadowMapSize', nextSmSize);
     write('viewBloomThreshold', heavy && cfg ? fmtNum(cfg.bloomThreshold) : '');
     write('viewBloomRadius', heavy && cfg ? fmtNum(cfg.bloomRadius) : '');
   });
