@@ -41,21 +41,6 @@ if (typeof ClippingGroup === 'function') {
   getSharedRegistry().webgpuClippingGroupCtor = ClippingGroup;
 }
 
-/**
- * Returns true on iOS/iPadOS browsers (all WebKit-backed: Safari, CriOS,
- * FxiOS, EdgiOS), where native WebGPU still suffers heavy shader-compile
- * stalls and GPU-process device loss under complex multi-pass scenes.
- */
-export function isIOSWebKit(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  const ua = String(navigator.userAgent || '');
-  if (/iPad|iPhone|iPod/.test(ua)) return true;
-  const platform = String(
-    (navigator as Navigator & {platform?: string}).platform || '',
-  );
-  return platform === 'MacIntel' && Number(navigator.maxTouchPoints || 0) > 1;
-}
-
 export function createWebGPURendererBackend(
   canvas: HTMLCanvasElement,
   preferWebGPU = true,
@@ -63,7 +48,6 @@ export function createWebGPURendererBackend(
 ): ThreeRendererBackendHandle {
   const hasWebGPU =
     preferWebGPU &&
-    !isIOSWebKit() &&
     typeof navigator !== 'undefined' &&
     'gpu' in navigator &&
     Boolean((navigator as Navigator & {gpu?: unknown}).gpu);

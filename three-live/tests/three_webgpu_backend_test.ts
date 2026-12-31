@@ -25,10 +25,7 @@ import {
   getWebRendererFactory,
 } from '../src/renderer-adapter';
 import {ThreeJsView} from '../src/three-js-view';
-import {
-  createWebGPURendererBackend,
-  isIOSWebKit,
-} from '../src/three-renderer-backend-webgpu';
+import {createWebGPURendererBackend} from '../src/three-renderer-backend-webgpu';
 import {
   createWebGPUThreeJsRenderer,
   registerWebGPURenderer,
@@ -215,35 +212,7 @@ async function main(): Promise<void> {
     }
   }
 
-  // 5. isIOSWebKit() identifies iOS/iPadOS browsers (including iPadOS MacIntel)
-  //    and excludes desktop & Android so native WebGPU stays off on WebKit iOS.
-  {
-    const origDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
-    const setNav = (nav: Record<string, unknown>) => {
-      Object.defineProperty(globalThis, 'navigator', {
-        value: nav,
-        configurable: true,
-        writable: true,
-      });
-    };
-    try {
-      setNav({userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_4 like Mac OS X) CriOS/134.0.0.0 Mobile/15E148 Safari/604.1', platform: 'iPhone', maxTouchPoints: 5});
-      assert(isIOSWebKit() === true, 'isIOSWebKit detects Chrome on iPhone (CriOS)');
-      setNav({userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_4 like Mac OS X) AppleWebKit/605.1.15', platform: 'iPad', maxTouchPoints: 5});
-      assert(isIOSWebKit() === true, 'isIOSWebKit detects iPad');
-      setNav({userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15', platform: 'MacIntel', maxTouchPoints: 5});
-      assert(isIOSWebKit() === true, 'isIOSWebKit detects iPadOS desktop-mode UA');
-      setNav({userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15', platform: 'MacIntel', maxTouchPoints: 0});
-      assert(isIOSWebKit() === false, 'isIOSWebKit excludes macOS Safari');
-      setNav({userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/134.0.0.0 Mobile Safari/537.36', platform: 'Linux armv8l', maxTouchPoints: 5});
-      assert(isIOSWebKit() === false, 'isIOSWebKit excludes Android Chrome');
-    } finally {
-      if (origDesc) Object.defineProperty(globalThis, 'navigator', origDesc);
-      else delete (globalThis as Record<string, unknown>)['navigator'];
-    }
-  }
-
-  // 6. ThreeJsView handles WebGPU GPUDevice.lost (including reason: 'destroyed'
+  // 5. ThreeJsView handles WebGPU GPUDevice.lost (including reason: 'destroyed'
   //    from WebKit GPU-process kills), ignores loss after dispose(), catches
   //    synchronous createCommandEncoder errors, and resyncs stale layout in render().
   {

@@ -3158,8 +3158,9 @@ function reportSizes() {
     // (`three-live/lighting`; 0 B in `three-live-viewer.min.js`).
     // +1.5 KB gz for persistent WebGPU scene.environmentNode, observer epoch hook, & shared dual-lightmap refs.
     // +0.7 KB gz for Orbit keyboard pan/dolly & modifier guard.
-    {name: 'three-live-webgpu.min.js', budgetKb: '459', noMangleBudgetKb: '461', noTerserBudgetKb: '472'},
-    {name: 'three-live.min.js', budgetKb: '509', noMangleBudgetKb: '512', noTerserBudgetKb: '523'},
+    // +0.4 KB gz for WebGPU GPUDevice.lost -> WebGL2 recovery, pre-render size sync, & visualViewport resize listener.
+    {name: 'three-live-webgpu.min.js', budgetKb: '460', noMangleBudgetKb: '462', noTerserBudgetKb: '473'},
+    {name: 'three-live.min.js', budgetKb: '510', noMangleBudgetKb: '513', noTerserBudgetKb: '524'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
     {name: 'three-live-kit-mechanical.min.js', budgetKb: '20'},

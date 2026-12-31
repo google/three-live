@@ -2108,15 +2108,8 @@ export class ThreeLiveElement extends BaseElement {
             this.isModelLoaded = false;
             recordExtras(this, []);
             this.syncModelVisibility();
-            if (
-              this.viewer &&
-              (this.viewer as unknown as {backendType?: string}).backendType === 'webgpu' &&
-              (this.viewer as unknown as {isContextLost?: () => boolean}).isContextLost?.()
-            ) {
-              this.handleWebGPUDeviceLost(
-                {reason: 'unknown', message: 'WebGPU device lost before clear'},
-                {skipReload: true},
-              );
+            if (this.isLostWebGPUViewer()) {
+              this.handleWebGPUDeviceLost({reason: 'unknown'}, true);
             } else {
               this.viewer?.requestRender?.();
             }
@@ -4134,15 +4127,8 @@ export class ThreeLiveElement extends BaseElement {
       await loadExtRenderer(this);
       return undefined;
     }
-    if (
-      this.viewer &&
-      (this.viewer as unknown as {backendType?: string}).backendType === 'webgpu' &&
-      (this.viewer as unknown as {isContextLost?: () => boolean}).isContextLost?.()
-    ) {
-      this.handleWebGPUDeviceLost(
-        {reason: 'unknown', message: 'WebGPU device lost before load'},
-        {skipReload: true},
-      );
+    if (this.isLostWebGPUViewer()) {
+      this.handleWebGPUDeviceLost({reason: 'unknown'}, true);
       current.signal.throwIfAborted();
     }
     if (!this.viewer) {
@@ -5705,99 +5691,59 @@ export class ThreeLiveElement extends BaseElement {
     this.fireEvent('three-context-restored', {originalEvent});
   }
 
+  private isLostWebGPUViewer(): boolean {
+    const v = this.viewer as unknown as {backendType?: string; isContextLost?: () => boolean} | null;
+    return v?.backendType === 'webgpu' && Boolean(v.isContextLost?.());
+  }
+
   private handleWebGPUDeviceLost(
     info?: {reason?: string; message?: string},
-    opts?: {skipReload?: boolean},
+    skipReload = false,
   ): void {
-    if (
-      this.webgpuRecovering ||
-      this.evictedByPool ||
-      !this.isConnectedEl ||
-      !this.viewer
-    ) {
-      return;
-    }
-    const wasWebGPU =
-      (this.viewer as unknown as {backendType?: string}).backendType === 'webgpu';
+    if (this.webgpuRecovering || this.evictedByPool || !this.isConnectedEl || !this.viewer) return;
+    const wasWebGPU = (this.viewer as unknown as {backendType?: string}).backendType === 'webgpu';
     const alreadyFellBack = this.webgpuFallbackToWebGL;
     this.webgpuRecovering = true;
     let saved: ViewerSnapshot | null = null;
     try {
-      const hadInFlightLoad = getElPr5(this).lp;
+      const inFlight = getElPr5(this).lp;
       saved = this.captureViewerSnapshot();
-      if (this.contextLostSnapshot && this.contextLostSnapshot !== saved) {
-        this.disposeSnapshot(this.contextLostSnapshot);
-      }
-      this.contextLostSnapshot = null;
-      const model = opts?.skipReload
-        ? null
-        : hadInFlightLoad
-          ? (this.getAttr('src') || this.currentModel)
-          : this.currentModel;
+      const model = skipReload ? null : inFlight ? (this.getAttr('src') || this.currentModel) : this.currentModel;
       const limits = this.currentModelLimits;
-
-      this.fireEvent('three-context-lost', {
-        originalEvent: info,
-        reason: info?.reason,
-        api: 'webgpu',
-      });
-
-      if (wasWebGPU) {
-        this.webgpuFallbackToWebGL = true;
-      }
-
+      this.fireEvent('three-context-lost', {originalEvent: info, reason: info?.reason, api: 'webgpu'});
+      if (wasWebGPU) this.webgpuFallbackToWebGL = true;
       if (saved?.materials) {
-        (this.viewer as {detachMaterialEditResources?: (s: unknown) => void} | null)
-          ?.detachMaterialEditResources?.(saved.materials);
+        (this.viewer as {detachMaterialEditResources?: (s: unknown) => void}).detachMaterialEditResources?.(saved.materials);
       }
-      if (hadInFlightLoad && !opts?.skipReload) {
-        this.beginLoad().abort();
-      }
+      if (inFlight && !skipReload) this.beginLoad().abort();
       const prevFactory = this.activeRendererFactory;
       this.viewer.destroy?.();
-      this.viewer = null;
-      this.activeRendererFactory = null;
+      this.viewer = this.activeRendererFactory = null;
       this.isModelLoaded = false;
       this.replaceCanvasForRehydration();
 
       const nextFactory = this.resolveRendererFactory();
-      const canFallback =
-        !wasWebGPU ||
-        (!alreadyFellBack && Boolean(nextFactory) && nextFactory !== prevFactory);
-      if (!this.isRevealed || !canFallback) {
+      if (!this.isRevealed || (wasWebGPU && (alreadyFellBack || !nextFactory || nextFactory === prevFactory))) {
         getWebGLContextBudgetManager().release(this.getPoolClient());
         this.disposeSnapshot(saved);
         return;
       }
 
       this.initViewer({skipModelLoad: true});
-      if (!this.isInViewport) {
-        this.viewer?.setPaused?.(true);
-      }
+      if (!this.isInViewport) (this.viewer as ThreeView | null)?.setPaused?.(true);
+      const snap = saved;
+      saved = null;
       if (model) {
         const load = this.beginLoad();
         this.disposeSnapshot(this.pendingRestoreSnapshot);
-        this.pendingRestoreSnapshot = saved ? {...saved, forLoad: load} : null;
-        saved = null;
-        this.trackLoad(this.loadModelInto(model, limits, load))
-          .then(() => {
-            this.viewer?.render();
-          })
-          .catch(() => {});
+        this.pendingRestoreSnapshot = snap ? {...snap, forLoad: load} : null;
+        this.trackLoad(this.loadModelInto(model, limits, load)).then(() => this.viewer?.render()).catch(() => {});
       } else {
-        const snapToApply = saved;
-        saved = null;
-        void this.applyViewerSnapshot(snapToApply).then(() => this.viewer?.render());
+        void this.applyViewerSnapshot(snap).then(() => this.viewer?.render());
       }
-      this.fireEvent('three-context-restored', {
-        originalEvent: info,
-        fallback: wasWebGPU ? 'webgl2' : undefined,
-        api: 'webgpu',
-      });
+      this.fireEvent('three-context-restored', {originalEvent: info, fallback: wasWebGPU ? 'webgl2' : undefined, api: 'webgpu'});
     } catch {
-      if (!this.viewer) {
-        getWebGLContextBudgetManager().release(this.getPoolClient());
-      }
+      if (!this.viewer) getWebGLContextBudgetManager().release(this.getPoolClient());
       this.disposeSnapshot(saved);
       this.clearRestoreSnapshots();
     } finally {

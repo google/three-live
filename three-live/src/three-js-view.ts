@@ -2921,25 +2921,22 @@ export class ThreeJsView implements WebSceneRenderer {
     getSharedRegistry().xrViewHost?.setEnvironmentSH(this, shCoeffs, HOST_THREE);
   }
 
+  private measureCssRect(): {width: number; height: number} | null {
+    const cr = this.container?.getBoundingClientRect?.();
+    if (cr && cr.width > 0 && cr.height > 0) return cr;
+    const vr = this.canvas?.getBoundingClientRect?.();
+    return vr && vr.width > 0 && vr.height > 0 ? vr : null;
+  }
+
   public resize(): void {
     if (this.inCapture) {
       this.capturePendingResize = true;
       return;
     }
-    const containerRect =
-      typeof this.container?.getBoundingClientRect === 'function'
-        ? this.container.getBoundingClientRect()
-        : null;
-    const canvasRect =
-      typeof this.canvas?.getBoundingClientRect === 'function'
-        ? this.canvas.getBoundingClientRect()
-        : null;
-    const rect =
-      containerRect && containerRect.width > 0 && containerRect.height > 0
-        ? containerRect
-        : canvasRect && canvasRect.width > 0 && canvasRect.height > 0
-          ? canvasRect
-          : {width: this.canvas.width || 300, height: this.canvas.height || 150};
+    const rect = this.measureCssRect() ?? {
+      width: this.canvas.width || 300,
+      height: this.canvas.height || 150,
+    };
     const w = Math.max(1, Math.round(rect.width || this.canvas.clientWidth || this.canvas.width || 300));
     const h = Math.max(1, Math.round(rect.height || this.canvas.clientHeight || this.canvas.height || 150));
     this.lastCssWidth = w;
@@ -4047,24 +4044,10 @@ export class ThreeJsView implements WebSceneRenderer {
     this.hydrateLateInteractivity?.();
     if (this.destroyed) return;
     if (!xrOverride && !this.inCapture) {
-      // Guard against missed ResizeObserver events (e.g. initial 0x0 -> 300x150
-      // fallback or mobile visualViewport shifts) before committing a frame.
-      const cRect =
-        typeof this.container?.getBoundingClientRect === 'function'
-          ? this.container.getBoundingClientRect()
-          : null;
-      const vRect =
-        cRect && cRect.width > 0 && cRect.height > 0
-          ? cRect
-          : typeof this.canvas?.getBoundingClientRect === 'function'
-            ? this.canvas.getBoundingClientRect()
-            : null;
-      if (vRect && vRect.width > 0 && vRect.height > 0) {
-        const cw = Math.max(1, Math.round(vRect.width));
-        const ch = Math.max(1, Math.round(vRect.height));
-        if (cw !== this.lastCssWidth || ch !== this.lastCssHeight) {
-          this.resize?.();
-        }
+      // Guard against missed ResizeObserver events before committing a frame.
+      const r = this.measureCssRect?.();
+      if (r && (Math.max(1, Math.round(r.width)) !== this.lastCssWidth || Math.max(1, Math.round(r.height)) !== this.lastCssHeight)) {
+        this.resize?.();
       }
       if (this.pendingPixelRatioSync) {
         this.syncPixelRatio(undefined, undefined, false);
@@ -4443,12 +4426,12 @@ export class ThreeJsView implements WebSceneRenderer {
       }
     }
     } catch (err) {
-      if (this.isWebGPUDeviceLostError?.(err)) {
-        this.handleDeviceLost?.({
-          reason: 'unknown',
-          message: err instanceof Error ? err.message : String(err),
-        });
-        return;
+      if (HAS_WEBGPU && this.isWebGPURenderer && this.backendType === 'webgpu') {
+        const message = err instanceof Error ? err.message : String(err ?? '');
+        if (/createCommandEncoder|device\s*(is|was)?\s*lost|unable to make command encoder/i.test(message)) {
+          this.handleDeviceLost?.({reason: 'unknown', message});
+          return;
+        }
       }
       throw err;
     } finally {
@@ -4853,24 +4836,12 @@ export class ThreeJsView implements WebSceneRenderer {
     );
   }
 
-  private isWebGPUDeviceLostError(err: unknown): boolean {
-    if (!HAS_WEBGPU || !this.isWebGPURenderer || this.backendType !== 'webgpu') {
-      return false;
-    }
-    const msg = err instanceof Error ? err.message : String(err ?? '');
-    return /createCommandEncoder|device\s*(is|was)?\s*lost|unable to make command encoder/i.test(
-      msg,
-    );
-  }
-
   private handleDeviceLost(info?: {reason?: string; message?: string}): void {
     if (this.destroyed || this.contextLost) return;
     this.flushPendingCompile();
     this.contextLost = true;
-    if (HAS_WEBGPU && this.isWebGPURenderer && this.renderer) {
-      // tslint:disable-next-line:no-any
-      (this.renderer as any)._isDeviceLost = true;
-    }
+    // tslint:disable-next-line:no-any
+    if (HAS_WEBGPU && this.isWebGPURenderer && this.renderer) (this.renderer as any)._isDeviceLost = true;
     this.stop();
     this.opts.onDeviceLost?.(info ?? {});
   }
