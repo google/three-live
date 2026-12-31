@@ -19,7 +19,6 @@
  * light counts only while settled frame times stay within budget.
  */
 
-export const STAGE0_MAX_LOCAL_LIGHTS = 16;
 export const RAMP_BASE_SHADOW_MAP_SIZE = 1024;
 export const RAMP_MID_SHADOW_MAP_SIZE = 2048;
 export const RAMP_BUDGET_MS = 28;
@@ -73,15 +72,7 @@ function requestedShadowSize(cfg) {
   return Number.isFinite(n) && n > 0 ? Math.round(n) : null;
 }
 
-function requestedLocalLights(cfg) {
-  if (!cfg || typeof cfg !== 'object') return null;
-  const raw = cfg.maxActiveLocalLights;
-  if (raw === undefined || raw === null || raw === '' || typeof raw === 'boolean') return null;
-  const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
-}
-
-function makeStageViewer(cfg, {includeShadows, shadowMapSize, includeAo, aoQualityOverride, includePost, capLights}) {
+function makeStageViewer(cfg, {includeShadows, shadowMapSize, includeAo, aoQualityOverride, includePost}) {
   const base = cfg && typeof cfg === 'object' ? {...cfg} : {};
   if (!includeShadows) {
     for (const k of SHADOW_KEYS) delete base[k];
@@ -96,12 +87,6 @@ function makeStageViewer(cfg, {includeShadows, shadowMapSize, includeAo, aoQuali
   }
   if (!includePost) {
     for (const k of POST_KEYS) delete base[k];
-  }
-  if (capLights) {
-    const reqL = requestedLocalLights(cfg);
-    if (reqL !== null && reqL > STAGE0_MAX_LOCAL_LIGHTS) {
-      base.maxActiveLocalLights = STAGE0_MAX_LOCAL_LIGHTS;
-    }
   }
   if ((!cfg || typeof cfg !== 'object') && Object.keys(base).length === 0) return null;
   return base;
@@ -125,7 +110,6 @@ function stepKey(step) {
     v ? v.screenSpaceContactShadows ?? null : null,
     v ? v.screenSpaceContactShadowDistance ?? null : null,
     v ? v.screenSpaceContactShadowIntensity ?? null : null,
-    v ? v.maxActiveLocalLights ?? null : null,
   ]);
 }
 
@@ -151,11 +135,11 @@ export function buildQualityRampSteps(viewer) {
       : RAMP_BASE_SHADOW_MAP_SIZE
     : undefined;
 
-  // Stage 0: base geometry, IBL, sky, cached <= 1024 shadows (unless explicitly
-  // disabled via shadowMaps: "off" or shadowIntensity: 0), and capped local lights.
-  // Keeping shadows enabled in Stage 0 avoids flipping WebGPU's shadowMap.enabled
-  // cache key from 0 -> 1 (which forces a full pipeline rebuild of all materials)
-  // and ensures slow GPUs never get stuck in a shadowless scene.
+  // Stage 0: base geometry, IBL, sky, and cached <= 1024 shadows (unless
+  // explicitly disabled via shadowMaps: "off" or shadowIntensity: 0). Keeps
+  // maxActiveLocalLights at the requested value and shadows enabled from Stage 0
+  // so WebGPU's shadowMap.enabled and LightsNode.getCacheKey() stay stable and
+  // only shader-stable resolution/post effects ramp after load.
   pushUnique(steps, {
     id: 'base',
     stage: 0,
@@ -165,7 +149,6 @@ export function buildQualityRampSteps(viewer) {
       shadowMapSize: baseSize,
       includeAo: false,
       includePost: false,
-      capLights: true,
     }),
   });
 
@@ -187,7 +170,6 @@ export function buildQualityRampSteps(viewer) {
         includeAo: wantAo,
         aoQualityOverride: lowAoQ,
         includePost: false,
-        capLights: true,
       }),
     });
 
@@ -201,14 +183,13 @@ export function buildQualityRampSteps(viewer) {
         shadowMapSize: wantShadows ? reqSize : undefined,
         includeAo: wantAo,
         includePost: false,
-        capLights: true,
       }),
     });
   }
 
-  // Stage 3: bloom, screen-space contact shadows, and full requested local lights.
+  // Stage 3: bloom and screen-space contact shadows (shader-stable post passes).
   pushUnique(steps, {
-    id: 'post-and-lights',
+    id: 'post',
     stage: 3,
     includeHeavy: true,
     viewer: cfg,

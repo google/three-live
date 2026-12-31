@@ -13,11 +13,7 @@
 // limitations under the License.
 
 import {computeLayerState} from '../../lib/layers.mjs';
-import {
-  createQualityRampController,
-  RAMP_BASE_SHADOW_MAP_SIZE,
-  STAGE0_MAX_LOCAL_LIGHTS,
-} from '../../lib/quality_ramp.mjs';
+import {createQualityRampController, RAMP_BASE_SHADOW_MAP_SIZE} from '../../lib/quality_ramp.mjs';
 import {
   DEFAULT_SHADOW_INTENSITY,
   DEFAULT_VIEW_EXPOSURE,
@@ -280,13 +276,6 @@ export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
       setAttrIfChanged(target, attr, capped);
       continue;
     }
-    if (!heavy && key === 'maxActiveLocalLights' && hasRaf) {
-      const n = Number(cfg.maxActiveLocalLights);
-      if (Number.isFinite(n) && n > STAGE0_MAX_LOCAL_LIGHTS) {
-        setAttrIfChanged(target, attr, STAGE0_MAX_LOCAL_LIGHTS);
-        continue;
-      }
-    }
     const val = cfg[key];
     if (val === undefined || val === null || val === '') {
       removeAttrIfPresent(target, attr);
@@ -381,16 +370,7 @@ export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
     write('viewExposureMax', nextExpMax);
     write('viewExposureSpeed', nextExpSpeed);
     write('viewDaylightLamps', dlRaw === 'auto' || dlRaw === 'all-punctual' || dlRaw === 'on' || dlRaw === 'off' ? dlRaw : '');
-    write(
-      'viewMaxActiveLocalLights',
-      ctx.safeMode
-        ? '8'
-        : !heavy && typeof requestAnimationFrame === 'function' && cfg && Number(cfg.maxActiveLocalLights) > STAGE0_MAX_LOCAL_LIGHTS
-          ? String(STAGE0_MAX_LOCAL_LIGHTS)
-          : cfg
-            ? fmtInt(cfg.maxActiveLocalLights)
-            : '',
-    );
+    write('viewMaxActiveLocalLights', ctx.safeMode ? '8' : cfg ? fmtInt(cfg.maxActiveLocalLights) : '');
     write('viewMaxLocalShadowLights', ctx.safeMode ? '1' : (cfg ? fmtInt(cfg.maxLocalShadowLights) : ''));
     write('viewShadowMaps', ctx.safeMode ? 'off' : (smRaw === 'auto' || smRaw === 'pcf' || smRaw === 'off' ? smRaw : ''));
     write('viewShadowMapSize', nextSmSize);

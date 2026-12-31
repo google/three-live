@@ -22,7 +22,6 @@ import {
   qualityRampSignature,
   RAMP_BASE_SHADOW_MAP_SIZE,
   RAMP_WARMUP_FRAMES,
-  STAGE0_MAX_LOCAL_LIGHTS,
 } from '../src/lib/quality_ramp.mjs';
 import {sctx} from '../src/lib/studio_store.mjs';
 import {applyViewerState} from '../src/lib/viewer_state.mjs';
@@ -94,14 +93,14 @@ test('buildQualityRampSteps keeps 1024 base shadows in Stage 0 and splits heavy 
   assert.equal(steps.length, 4);
   assert.deepEqual(
     steps.map((s) => s.id),
-    ['base', 'shadows-mid-ao-low', 'shadows-full-ao-full', 'post-and-lights'],
+    ['base', 'shadows-mid-ao-low', 'shadows-full-ao-full', 'post'],
   );
-  // Stage 0: base with 1024 cached shadows enabled, no AO/bloom, capped lights.
+  // Stage 0: base with 1024 cached shadows enabled, no AO/bloom, requested local lights kept stable.
   assert.equal(steps[0].includeHeavy, true);
   assert.equal(steps[0].viewer.shadowMaps, 'auto');
   assert.equal(steps[0].viewer.shadowIntensity, 0.88);
   assert.equal(steps[0].viewer.shadowMapSize, RAMP_BASE_SHADOW_MAP_SIZE);
-  assert.equal(steps[0].viewer.maxActiveLocalLights, STAGE0_MAX_LOCAL_LIGHTS);
+  assert.equal(steps[0].viewer.maxActiveLocalLights, 44);
   assert.equal(steps[0].viewer.ambientOcclusion, undefined);
   assert.equal(steps[0].viewer.bloom, undefined);
   // Stage 1: shadows @ 2048 + AO low.
@@ -112,8 +111,8 @@ test('buildQualityRampSteps keeps 1024 base shadows in Stage 0 and splits heavy 
   assert.equal(steps[2].viewer.shadowMapSize, 4096);
   assert.equal(steps[2].viewer.ambientOcclusionQuality, 'medium');
   assert.equal(steps[2].viewer.bloom, undefined);
-  assert.equal(steps[2].viewer.maxActiveLocalLights, STAGE0_MAX_LOCAL_LIGHTS);
-  // Stage 3: full config.
+  assert.equal(steps[2].viewer.maxActiveLocalLights, 44);
+  // Stage 3: bloom and contact shadows (full config).
   assert.equal(steps[3].viewer.bloom, 0.28);
   assert.equal(steps[3].viewer.maxActiveLocalLights, 44);
 });
@@ -189,7 +188,7 @@ test('fast GPU reveals curtain on Stage 0 2nd rAF (despite 3-frame warmup) and p
     if (!clock.stepRaf(16)) break;
   }
   assert.equal(reveals, 1);
-  assert.deepEqual(applied, ['base', 'shadows-mid-ao-low', 'shadows-full-ao-full', 'post-and-lights']);
+  assert.deepEqual(applied, ['base', 'shadows-mid-ao-low', 'shadows-full-ao-full', 'post']);
   assert.equal(states[states.length - 1], 'completed');
   assert.ok(renders >= 4);
 });
@@ -407,7 +406,7 @@ test('preserveProgress with matching ramp signature updates steps so merged non-
   assert.deepEqual(appliedViewers[2], glbMerged);
 });
 
-test('applyViewerState(..., false) + preserveProgress keeps Stage 0/halted 16-light and 1024-shadow caps on Web', () => {
+test('applyViewerState(..., false) + preserveProgress keeps Stage 0/halted 1024-shadow cap and stable local lights on Web', () => {
   const prevAether = globalThis.Aether;
   const prevPlatform = sctx.platform;
   const prevTouchedView = sctx.userTouchedView;
@@ -419,12 +418,13 @@ test('applyViewerState(..., false) + preserveProgress keeps Stage 0/halted 16-li
     batch: (fn) => fn(),
   };
   try {
-    // 1. On Web, applyViewerState(..., false) caps lights at 16 and keeps base 1024 shadows.
+    // 1. On Web, applyViewerState(..., false) keeps base 1024 shadows and leaves maxActiveLocalLights
+    //    uncapped so LightsNode.getCacheKey() does not trigger a second WebGPU shader recompile.
     sctx.platform = 'web';
     sctx.userTouchedView = false;
     sctx.userTouchedMood = false;
     applyViewerState(HEAVY_CFG, false, {skipSolarCoords: true});
-    assert.equal(state.get('viewMaxActiveLocalLights'), String(STAGE0_MAX_LOCAL_LIGHTS));
+    assert.equal(state.get('viewMaxActiveLocalLights'), '44');
     assert.equal(state.get('viewShadowMaps'), 'auto');
     assert.equal(state.get('viewShadowMapSize'), String(RAMP_BASE_SHADOW_MAP_SIZE));
 
@@ -433,13 +433,13 @@ test('applyViewerState(..., false) + preserveProgress keeps Stage 0/halted 16-li
     applyViewerState(HEAVY_CFG, false, {skipSolarCoords: true});
     assert.equal(state.get('viewMaxActiveLocalLights'), '44');
 
-    // 2. Even if StateStore drifted to '44', preserveProgress re-syncs Stage 0 and halted stages back to 16.
+    // 2. Even if StateStore drifted to '4096', preserveProgress re-syncs Stage 0 and halted stages back to 1024.
     sctx.platform = 'web';
     const clock = makeFakeClock();
     const ctrl = createQualityRampController({
       applyStage: (step) => {
-        const lights = step.viewer && step.viewer.maxActiveLocalLights;
-        state.set('viewMaxActiveLocalLights', lights !== undefined ? String(lights) : '');
+        const smSize = step.viewer && step.viewer.shadowMapSize;
+        state.set('viewShadowMapSize', smSize !== undefined ? String(smSize) : '');
       },
       raf: clock.raf,
       caf: clock.caf,
@@ -449,20 +449,20 @@ test('applyViewerState(..., false) + preserveProgress keeps Stage 0/halted 16-li
     });
 
     ctrl.start(HEAVY_CFG, {reveal: true});
-    assert.equal(state.get('viewMaxActiveLocalLights'), String(STAGE0_MAX_LOCAL_LIGHTS));
+    assert.equal(state.get('viewShadowMapSize'), String(RAMP_BASE_SHADOW_MAP_SIZE));
 
-    state.set('viewMaxActiveLocalLights', '44');
+    state.set('viewShadowMapSize', '4096');
     ctrl.start(HEAVY_CFG, {preserveProgress: true});
-    assert.equal(state.get('viewMaxActiveLocalLights'), String(STAGE0_MAX_LOCAL_LIGHTS));
+    assert.equal(state.get('viewShadowMapSize'), String(RAMP_BASE_SHADOW_MAP_SIZE));
     assert.equal(ctrl.getState().activeIndex, 0);
 
     // Halt at Stage 0 on a slow GPU (3 warmup + 2 consecutive slow frames), then simulate drift.
     clock.stepRafs([16, 16, 16, 70, 70]);
     assert.equal(ctrl.getState().halted, true);
-    state.set('viewMaxActiveLocalLights', '44');
+    state.set('viewShadowMapSize', '4096');
     ctrl.start({...HEAVY_CFG, bloom: 0.35}, {preserveProgress: true});
     assert.equal(ctrl.getState().halted, true);
-    assert.equal(state.get('viewMaxActiveLocalLights'), String(STAGE0_MAX_LOCAL_LIGHTS));
+    assert.equal(state.get('viewShadowMapSize'), String(RAMP_BASE_SHADOW_MAP_SIZE));
   } finally {
     globalThis.Aether = prevAether;
     sctx.platform = prevPlatform;
@@ -481,7 +481,7 @@ test('non-rAF environment applies final stage synchronously and reveals immediat
   });
 
   ctrl.start(HEAVY_CFG, {reveal: true});
-  assert.deepEqual(applied, ['post-and-lights']);
+  assert.deepEqual(applied, ['post']);
   assert.equal(reveals, 1);
   assert.equal(ctrl.getState().activeIndex, 3);
 });
