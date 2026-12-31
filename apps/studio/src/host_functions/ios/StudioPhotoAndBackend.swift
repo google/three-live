@@ -40,7 +40,8 @@ extension StudioHostRuntime {
         let bounds =
           scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.bounds
           ?? scenes.flatMap(\.windows).first?.bounds
-          ?? UIScreen.main.bounds
+          ?? scenes.first?.screen.bounds
+          ?? CGRect(x: 0, y: 0, width: 390, height: 844)
         return (Double(bounds.width), Double(bounds.height))
       }
     #elseif canImport(AppKit)
