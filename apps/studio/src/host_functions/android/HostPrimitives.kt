@@ -604,10 +604,12 @@ internal fun AppHostFunctions.registerHostPrimitives() {
             completeJson(cb, JSONObject().put("code", "").put("blobId", "").put("owned", false))
             return@postState
           }
-          val inlineReply = JSONObject().put("code", src).put("blobId", "").put("owned", false)
-          if (fitsHostJsonReply(inlineReply)) {
-            completeJson(cb, inlineReply)
-            return@postState
+          if (src.length <= MAX_HOST_WIRE_BYTES) {
+            val inlineReply = JSONObject().put("code", src).put("blobId", "").put("owned", false)
+            if (fitsHostJsonReply(inlineReply)) {
+              completeJson(cb, inlineReply)
+              return@postState
+            }
           }
           val bytes = src.toByteArray(StandardCharsets.UTF_8)
           io.execute {
@@ -695,10 +697,10 @@ internal fun AppHostFunctions.registerHostPrimitives() {
               .put("undoDepth", localPatchUndoDepth.get())
               .put("loadedDemoId", loadedDemoId)
               .put("isUnmodifiedDemo", loadedDemoId.isNotEmpty() && src == loadedDemoSource)
-              .put("activeDirectSource", src)
+              .put("activeDirectSource", if (bytes <= MAX_HOST_WIRE_BYTES) src else "")
               .put("sourceTooLarge", bytes > MAX_LINK_SCRIPT_BYTES)
               .put("activeModelConfigUrl", activeModelConfigUrl)
-          if (!fitsHostJsonReply(reply)) reply.put("activeDirectSource", "")
+          if (bytes <= MAX_HOST_WIRE_BYTES && !fitsHostJsonReply(reply)) reply.put("activeDirectSource", "")
           completeJson(cb, reply)
         }
       }

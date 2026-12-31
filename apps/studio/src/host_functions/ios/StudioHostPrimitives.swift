@@ -555,9 +555,11 @@ extension StudioHostRuntime {
           }
         }
         if src.isEmpty { return HostFunctionReply(resultJson: "{\"code\":\"\",\"blobId\":\"\",\"owned\":false}") }
-        let inlineJson = stringifyJson(["code": src, "blobId": "", "owned": false])
-        if studioFitsHostJson(inlineJson) {
-          return HostFunctionReply(resultJson: inlineJson)
+        if src.utf8.count <= studioMaxHostWireBytes {
+          let inlineJson = stringifyJson(["code": src, "blobId": "", "owned": false])
+          if studioFitsHostJson(inlineJson) {
+            return HostFunctionReply(resultJson: inlineJson)
+          }
         }
         let data = Data(src.utf8)
         do {
@@ -657,15 +659,16 @@ extension StudioHostRuntime {
             }
             let src = !meta.4.isEmpty ? meta.4 : readStr(s, "inlineCode", "")
             let bytes = src.utf8.count
+            let candidate = bytes <= studioMaxHostWireBytes ? src : ""
             let fullJson = stringifyJson([
               "undoDepth": meta.0,
               "loadedDemoId": meta.1,
               "isUnmodifiedDemo": !meta.1.isEmpty && src == meta.2,
-              "activeDirectSource": src,
+              "activeDirectSource": candidate,
               "sourceTooLarge": bytes > maxLinkScriptBytes,
               "activeModelConfigUrl": meta.3,
             ])
-            let safeJson = studioFitsHostJson(fullJson)
+            let safeJson = (candidate.isEmpty || studioFitsHostJson(fullJson))
               ? fullJson
               : stringifyJson([
                 "undoDepth": meta.0,

@@ -217,8 +217,10 @@ export async function runDirectEdit(prompt, selections, speedMode, directMediaJo
                   headers: {'Content-Type': 'application/json'},
                   body: JSON.stringify({...patch, summary}),
                 });
+                if (myGen !== sctx.directMediaJobGen) return;
                 if (pRes && pRes.ok) {
                   const pJson = await pRes.json();
+                  if (myGen !== sctx.directMediaJobGen) return;
                   if (pJson && pJson.project && Array.isArray(pJson.project.versions)) {
                     const mapped = pJson.project.versions.map((v, idx, arr) => ({
                       id: v.id,

@@ -72,12 +72,17 @@ async function parseLlmResponseBlob(provider, respBlobId, label) {
   const byteLength = Number(res.byteLength) || 0;
   let text = typeof res.text === 'string' ? res.text : '';
   if (!text && outBlobId && byteLength > 0 && byteLength <= MAX_INLINE_REGEX_CHARS) {
-    const rd = await callHost('studio.host.text.readBlob', {
-      blobId: outBlobId,
-      offset: 0,
-      maxBytes: MAX_INLINE_REGEX_CHARS,
-    });
-    if (rd && typeof rd.text === 'string') text = rd.text;
+    try {
+      const rd = await callHost('studio.host.text.readBlob', {
+        blobId: outBlobId,
+        offset: 0,
+        maxBytes: MAX_INLINE_REGEX_CHARS,
+      });
+      if (rd && typeof rd.text === 'string') text = rd.text;
+    } catch (err) {
+      await releaseBlobSafe(outBlobId);
+      throw err;
+    }
   }
   return {text, blobId: outBlobId, byteLength};
 }

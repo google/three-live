@@ -380,7 +380,7 @@ export async function runDirectMediaBuild(cfg, job, prompt, existingGen) {
         const sid = snapId;
         snapId = '';
         const restored = await callHost('studio.host.snapshot', {op: 'restoreTemp', snapId: sid}).catch(() => null);
-        if (restored && restored.restored && typeof sreg.syncLifecycleFromRestore === 'function') {
+        if (myGen === sctx.directMediaJobGen && restored && restored.restored && typeof sreg.syncLifecycleFromRestore === 'function') {
           sreg.syncLifecycleFromRestore(restored);
         }
       }
@@ -523,7 +523,7 @@ export async function runDirectMediaBuild(cfg, job, prompt, existingGen) {
       snapId = '';
       if (myGen === sctx.directMediaJobGen) {
         const restored = await callHost('studio.host.snapshot', {op: 'restoreTemp', snapId: sid}).catch(() => null);
-        if (restored && restored.restored && typeof sreg.syncLifecycleFromRestore === 'function') {
+        if (myGen === sctx.directMediaJobGen && restored && restored.restored && typeof sreg.syncLifecycleFromRestore === 'function') {
           sreg.syncLifecycleFromRestore(restored);
         }
       } else {

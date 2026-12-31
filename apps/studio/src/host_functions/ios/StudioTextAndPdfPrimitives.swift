@@ -82,15 +82,17 @@ private func stripFrontmatter(_ raw: String) -> String {
 
 private func extractJsFence(_ raw: String) -> String {
   let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-  guard !s.isEmpty, let openRange = s.range(of: "```") else { return s }
+  guard !s.isEmpty, let openRange = s.range(of: "```", options: .literal) else { return s }
   var after = openRange.upperBound
   let rest = s[after...]
   let lowerPrefix = String(rest.prefix(11)).lowercased()
   func skipLang(_ count: Int) {
-    let boundary = lowerPrefix.count > count
+    let boundary: Character = lowerPrefix.count > count
       ? lowerPrefix[lowerPrefix.index(lowerPrefix.startIndex, offsetBy: count)]
       : "\0"
-    if boundary == "\0" || boundary == "\n" || boundary == "\r" || boundary == " " || boundary == "\t" || boundary == "`" {
+    if boundary == "\0" || boundary == "\n" || boundary == "\r" || boundary == "\r\n"
+      || boundary == " " || boundary == "\t" || boundary == "`"
+    {
       after = s.index(after, offsetBy: count)
     }
   }
@@ -102,10 +104,12 @@ private func extractJsFence(_ raw: String) -> String {
     skipLang(2)
   }
   let body = s[after...]
-  if let closeRange = body.range(of: "```") {
+  if let closeRange = body.range(of: "```", options: .literal) {
     return String(body[..<closeRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
   }
-  if openRange.lowerBound == s.startIndex, let nl = body.firstIndex(of: "\n") {
+  if openRange.lowerBound == s.startIndex,
+    let nl = body.firstIndex(where: { $0 == "\n" || $0 == "\r\n" })
+  {
     if body[..<nl].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       return String(body[body.index(after: nl)...]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -260,7 +264,7 @@ extension StudioHostRuntime {
       }
       #if canImport(PDFKit) && canImport(CoreGraphics)
         let replyJson = await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
-          DispatchQueue.global(qos: .userInitiated).async {
+          DispatchQueue.global(qos: .userInitiated).async { [self] in
             guard let doc = PDFDocument(data: data) else {
               cont.resume(returning: stringifyJson(["error": "Could not read PDF"]))
               return

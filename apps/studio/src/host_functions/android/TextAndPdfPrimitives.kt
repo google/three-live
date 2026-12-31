@@ -350,47 +350,44 @@ internal fun AppHostFunctions.registerTextAndPdfPrimitives() {
       return@registerAsync
     }
     io.execute {
-      val stat = AetherBlobRegistry.stat(store, blobId, TRUSTED_OWNER)
-      if (stat == null) {
-        completeJson(cb, JSONObject().put("error", "Blob not found"))
-        return@execute
-      }
-      if (stat.byteLength > MAX_TEXT_BLOB_BYTES.toLong()) {
-        completeJson(cb, JSONObject().put("error", "Blob exceeds 32 MB limit"))
-        return@execute
-      }
-      val bytes = AetherBlobRegistry.read(store, blobId, TRUSTED_OWNER)
-      if (bytes == null) {
-        completeJson(cb, JSONObject().put("error", "Blob not found"))
-        return@execute
-      }
-      val total = bytes.size
-      val offset = args.optInt("offset", 0).coerceIn(0, total)
-      val maxBytes = args.optInt("maxBytes", MAX_CHUNK_BYTES).coerceIn(1, MAX_CHUNK_BYTES)
-      fun alignEnd(candidate: Int): Int {
-        if (candidate <= offset || candidate >= total) return candidate
-        var adj = candidate
-        while (adj > offset && adj >= candidate - 3 && (bytes[adj].toInt() and 0xC0) == 0x80) adj -= 1
-        return if (adj > offset) adj else candidate
-      }
-      var end = alignEnd(min(total, offset + maxBytes))
-      while (true) {
-        val sliceLen = end - offset
-        val text = String(bytes, offset, sliceLen, StandardCharsets.UTF_8)
-        val reply =
-          JSONObject()
-            .put("text", text)
-            .put("offset", offset)
-            .put("byteLength", sliceLen)
-            .put("totalBytes", total)
-            .put("done", end >= total)
-        if (end <= offset + 1 || fitsHostJsonReply(reply)) {
-          completeJson(cb, reply)
-          break
+      runCatching {
+        val stat = AetherBlobRegistry.stat(store, blobId, TRUSTED_OWNER)
+          ?: throw IllegalStateException("Blob not found")
+        if (stat.byteLength > MAX_TEXT_BLOB_BYTES.toLong()) {
+          throw IllegalStateException("Blob exceeds 32 MB limit")
         }
-        val nextLen = max(1, (end - offset) / 2)
-        val nextEnd = alignEnd(offset + nextLen)
-        end = if (nextEnd < end) nextEnd else offset + nextLen
+        val bytes = AetherBlobRegistry.read(store, blobId, TRUSTED_OWNER)
+          ?: throw IllegalStateException("Blob not found")
+        val total = bytes.size
+        val offset = args.optInt("offset", 0).coerceIn(0, total)
+        val maxBytes = args.optInt("maxBytes", MAX_CHUNK_BYTES).coerceIn(1, MAX_CHUNK_BYTES)
+        fun alignEnd(candidate: Int): Int {
+          if (candidate <= offset || candidate >= total) return candidate
+          var adj = candidate
+          while (adj > offset && adj >= candidate - 3 && (bytes[adj].toInt() and 0xC0) == 0x80) adj -= 1
+          return if (adj > offset) adj else candidate
+        }
+        var end = alignEnd(min(total, offset + maxBytes))
+        while (true) {
+          val sliceLen = end - offset
+          val text = String(bytes, offset, sliceLen, StandardCharsets.UTF_8)
+          val reply =
+            JSONObject()
+              .put("text", text)
+              .put("offset", offset)
+              .put("byteLength", sliceLen)
+              .put("totalBytes", total)
+              .put("done", end >= total)
+          if (end <= offset + 1 || fitsHostJsonReply(reply)) {
+            completeJson(cb, reply)
+            break
+          }
+          val nextLen = max(1, (end - offset) / 2)
+          val nextEnd = alignEnd(offset + nextLen)
+          end = if (nextEnd < end) nextEnd else offset + nextLen
+        }
+      }.onFailure { e ->
+        completeJson(cb, JSONObject().put("error", e.message ?: "Failed to read blob"))
       }
     }
   }

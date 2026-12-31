@@ -330,12 +330,17 @@ export async function extractJsBlockSafe(opts) {
     let outText = typeof res.text === 'string' ? res.text : '';
     const byteLength = Number(res.byteLength) || outText.length;
     if (!outText && outBlobId && byteLength > 0 && byteLength <= MAX_INLINE_REGEX_CHARS) {
-      const rd = await callHost('studio.host.text.readBlob', {
-        blobId: outBlobId,
-        offset: 0,
-        maxBytes: MAX_INLINE_REGEX_CHARS,
-      });
-      if (rd && typeof rd.text === 'string') outText = rd.text;
+      try {
+        const rd = await callHost('studio.host.text.readBlob', {
+          blobId: outBlobId,
+          offset: 0,
+          maxBytes: MAX_INLINE_REGEX_CHARS,
+        });
+        if (rd && typeof rd.text === 'string') outText = rd.text;
+      } catch (err) {
+        if (outBlobId !== blobId) await releaseBlobSafe(outBlobId);
+        throw err;
+      }
     }
     return {
       text: outText,
