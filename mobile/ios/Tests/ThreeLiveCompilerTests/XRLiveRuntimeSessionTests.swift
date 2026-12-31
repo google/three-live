@@ -20,6 +20,7 @@
 import XCTest
 import simd
 #if canImport(RealityKit)
+  import Metal
   import RealityKit
 #endif
 
@@ -3766,6 +3767,10 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
   #if canImport(RealityKit)
     @MainActor
     func testRealityKitTapeMeasureTwoTapSurfacePickingPreservesOrbitAndOverlayDepth() throws {
+      // RealityKit aborts the process when it builds a mesh without a GPU.
+      guard MTLCreateSystemDefaultDevice() != nil else {
+        throw XCTSkip("RealityKit meshes need a Metal device")
+      }
       // Sloped ramp triangle: v0=(-2,0,-2), v1=(2,0,-2), v2=(0,2,2).
       // World AABB spans z in [-2, 2], while surface satisfies z = -2 + 2*y.
       let positions: [Float] = [
