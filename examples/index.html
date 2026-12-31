@@ -99,12 +99,12 @@ limitations under the License.
       background: var(--bg); color: var(--text);
       font-family: var(--font-sans); -webkit-font-smoothing: antialiased;
     }
-    a:focus-visible, button:focus-visible, [tabindex]:focus-visible {
+    a:focus-visible, button:focus-visible, select:focus-visible, [tabindex]:focus-visible {
       outline: 2px solid var(--accent); outline-offset: 2px;
     }
 
     /* Shared micro-transitions */
-    .nav-link, .btn, .btn .glyph, .spec-link, .vp-btn, .seg-label, a.env-card, .card-arrow, .footer-links a {
+    .nav-link, .theme-select, .btn, .btn .glyph, .spec-link, .vp-btn, .seg-label, a.env-card, .card-arrow, .footer-links a {
       transition: color 0.14s ease, background-color 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
     }
 
@@ -141,6 +141,12 @@ limitations under the License.
     .theme-select:hover {
       color: var(--text);
       background: var(--surface);
+      border-color: var(--border-hover);
+    }
+
+    .theme-select option {
+      background: var(--surface);
+      color: var(--text);
     }
 
     /* Page Shell & Asymmetric Split Hero */
@@ -317,7 +323,7 @@ limitations under the License.
       .llm-bar { margin-top: 32px; padding-bottom: 28px; }
     }
     @media (prefers-reduced-motion: reduce) {
-      .carousel-track, .nav-link, .btn, .btn .glyph, .spec-link, .vp-btn, .seg-label, a.env-card, .card-arrow, .footer-links a {
+      .carousel-track, .nav-link, .theme-select, .btn, .btn .glyph, .spec-link, .vp-btn, .seg-label, a.env-card, .card-arrow, .footer-links a {
         transition: none;
       }
       .segment-list.is-playing .seg-btn.active .seg-fill { animation: none; transform: scaleX(1); }
