@@ -38,9 +38,19 @@ import {
 } from './utils.ts';
 
 const MAX_JSON_BLOB_BYTES = 32 * 1024 * 1024;
+const MAX_ERROR_BLOB_BYTES = 4 * 1024 * 1024;
 const MAX_DECODED_IMAGE_BYTES = 24 * 1024 * 1024;
+const MAX_RESIZE_EDGE = 8192;
 const SECRET_KEY_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const PRINTABLE_ASCII_RE = /^[\x20-\x7e]{1,16384}$/;
+const ALLOWED_HOST_RE = /^[a-z0-9.-]+$/;
+const PORT_RE = /^[0-9]{1,5}$/;
+const SAFE_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif']);
+const DIRECT_REBIND_DEFAULTS = Object.assign(Object.create(null), {
+  'studio.direct.gemini': 'generativelanguage.googleapis.com',
+  'studio.direct.openai': 'api.openai.com',
+  'studio.direct.anthropic': 'api.anthropic.com',
+});
 
 function removeLegacyPref(key) {
   try {
@@ -50,17 +60,81 @@ function removeLegacyPref(key) {
   }
 }
 
+function normalizeAllowedHost(raw) {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim().toLowerCase();
+  if (!s || s.length > 253) return null;
+  if (s === '[::1]' || s === '::1') return '::1';
+  if (s.startsWith('[') || s.endsWith(']') || s.includes(':')) return null;
+  if (s.startsWith('.') || s.endsWith('.') || s.includes('..')) return null;
+  if (!ALLOWED_HOST_RE.test(s)) return null;
+  return s;
+}
+
 function sanitizeHostList(raw) {
   if (!Array.isArray(raw)) return [];
   const out = [];
   const seen = new Set();
   for (let i = 0; i < raw.length && out.length < 32; i++) {
-    const h = String(raw[i] || '').trim().toLowerCase();
-    if (!h || seen.has(h) || h.length > 253) continue;
+    const h = normalizeAllowedHost(raw[i]);
+    if (!h || seen.has(h)) continue;
     seen.add(h);
     out.push(h);
   }
   return out;
+}
+
+function deriveRebindAllowedHost(secretKey, rawEndpoint) {
+  const defaultHost = DIRECT_REBIND_DEFAULTS[secretKey];
+  if (!defaultHost) return null;
+  const ep = String(rawEndpoint == null ? '' : rawEndpoint).trim();
+  if (!ep) return defaultHost;
+  if (ep.length > 4096 || /[\x00-\x1f\x7f\s\\]/.test(ep)) return null;
+  const lower = ep.toLowerCase();
+  let scheme = '';
+  let rest = '';
+  if (lower.startsWith('https://')) {
+    scheme = 'https:';
+    rest = ep.slice(8);
+  } else if (lower.startsWith('http://')) {
+    scheme = 'http:';
+    rest = ep.slice(7);
+  } else {
+    return null;
+  }
+  const cut = rest.search(/[/?#]/);
+  const authority = cut >= 0 ? rest.slice(0, cut) : rest;
+  if (!authority || authority.includes('@')) return null;
+  let hostPart = '';
+  let portPart = '';
+  if (authority.startsWith('[')) {
+    const end = authority.indexOf(']');
+    if (end <= 1) return null;
+    hostPart = authority.slice(0, end + 1);
+    const tail = authority.slice(end + 1);
+    if (tail) {
+      if (!tail.startsWith(':')) return null;
+      portPart = tail.slice(1);
+    }
+  } else {
+    const firstColon = authority.indexOf(':');
+    if (firstColon >= 0) {
+      if (authority.indexOf(':', firstColon + 1) >= 0) return null;
+      hostPart = authority.slice(0, firstColon);
+      portPart = authority.slice(firstColon + 1);
+    } else {
+      hostPart = authority;
+    }
+  }
+  if (portPart !== '') {
+    if (!PORT_RE.test(portPart)) return null;
+    const p = Number(portPart);
+    if (!(p >= 1 && p <= 65535)) return null;
+  }
+  const host = normalizeAllowedHost(hostPart);
+  if (!host) return null;
+  if (scheme === 'http:' && host !== '127.0.0.1' && host !== 'localhost' && host !== '::1') return null;
+  return host;
 }
 
 function getBlobsApi() {
@@ -72,8 +146,11 @@ function extractByDotPath(root, dotPath) {
   const parts = String(dotPath || '').split('.').filter(Boolean);
   let cur = root;
   for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (part === '__proto__' || part === 'constructor' || part === 'prototype') return undefined;
     if (cur === null || cur === undefined || typeof cur !== 'object') return undefined;
-    cur = cur[parts[i]];
+    if (!Object.prototype.hasOwnProperty.call(cur, part)) return undefined;
+    cur = cur[part];
   }
   return cur;
 }
@@ -103,11 +180,11 @@ export const mediaPrimitiveHandlers = {
       const op = String(a.op || 'migrate');
       if (op === 'rebind') {
         const key = String(a.secretKey || '');
-        const hosts = sanitizeHostList(a.allowedHosts);
-        if (!SECRET_KEY_RE.test(key) || hosts.length === 0) return {ok: false};
+        const host = deriveRebindAllowedHost(key, a.endpoint);
+        if (!host) return {ok: false, error: 'Invalid secret key or endpoint'};
         const existing = readHostSecureEntry(key);
-        if (!existing || !existing.value) return {ok: false};
-        return {ok: writeHostSecureEntry(key, existing.value, hosts)};
+        if (!existing || !existing.value) return {ok: false, error: 'No stored key to rebind'};
+        return {ok: writeHostSecureEntry(key, existing.value, [host])};
       }
       const migrated = [];
       const tryMigrate = (legacyPref, secretKey, rawHosts) => {
@@ -146,6 +223,9 @@ export const mediaPrimitiveHandlers = {
       if (!srcBlob) return {error: 'Blob not found'};
 
       if (op === 'readErrorText') {
+        if (Number(srcBlob.size) > MAX_ERROR_BLOB_BYTES) {
+          return {ok: false, error: 'Error response exceeds 4 MB limit', text: ''};
+        }
         const maxBytes = Math.max(256, Math.min(16384, Number(a.maxBytes) || 4096));
         const slice = typeof srcBlob.slice === 'function' ? srcBlob.slice(0, maxBytes) : srcBlob;
         const text = typeof slice.text === 'function' ? await slice.text() : '';
@@ -163,7 +243,8 @@ export const mediaPrimitiveHandlers = {
           return {error: 'Invalid JSON response'};
         }
         const path = String(a.path || '');
-        const fallbackMime = sanitizeSaveMimeType(a.fallbackMime, 'image/png').split(';')[0];
+        const rawFallback = sanitizeSaveMimeType(a.fallbackMime, 'image/png').split(';')[0];
+        const fallbackMime = SAFE_IMAGE_MIMES.has(rawFallback) ? rawFallback : 'image/png';
         let b64 = '';
         let mime = fallbackMime;
         if (path === 'geminiInlineData') {
@@ -201,6 +282,9 @@ export const mediaPrimitiveHandlers = {
         if (!b64) {
           return {error: extractJsonError(parsed) || 'Response contained no image data'};
         }
+        if (!SAFE_IMAGE_MIMES.has(mime)) {
+          return {ok: false, error: 'Unsupported image MIME type: ' + mime};
+        }
         const comma = b64.startsWith('data:') ? b64.indexOf(',') : -1;
         const clean = (comma >= 0 ? b64.slice(comma + 1) : b64).trim();
         if (estimateBase64Bytes(clean) > MAX_DECODED_IMAGE_BYTES) {
@@ -225,18 +309,39 @@ export const mediaPrimitiveHandlers = {
       }
 
       if (op === 'resize') {
+        if (Number(srcBlob.size) > MAX_JSON_BLOB_BYTES) {
+          return {ok: false, error: 'Image exceeds 32 MB limit'};
+        }
+        let maxEdge = 0;
+        if (a.maxEdge !== undefined && a.maxEdge !== null && a.maxEdge !== '') {
+          if (typeof a.maxEdge === 'boolean') {
+            return {ok: false, error: 'maxEdge must be between 1 and 8192'};
+          }
+          const parsedEdge = Number(a.maxEdge);
+          if (!Number.isFinite(parsedEdge) || parsedEdge <= 0 || parsedEdge > MAX_RESIZE_EDGE) {
+            return {ok: false, error: 'maxEdge must be between 1 and 8192'};
+          }
+          maxEdge = Math.round(parsedEdge);
+        }
         const aspect = Number(a.aspectRatio);
-        const maxEdge = Number(a.maxEdge) || 0;
         const targetMime = sanitizeSaveMimeType(a.mimeType, 'image/png').split(';')[0];
         const quality = Math.max(0.1, Math.min(1.0, Number(a.quality) || 0.92));
         const safeName = sanitizeSaveFilename(a.name, targetMime === 'image/jpeg' ? 'photo.jpg' : 'photo.png');
+        const probe = await loadBlobAsImage(srcBlob);
+        if (!(Number(probe.naturalWidth || probe.width || 0) > 0) || !(Number(probe.naturalHeight || probe.height || 0) > 0)) {
+          return {ok: false, error: 'Could not decode image dimensions'};
+        }
         let workBlob = srcBlob;
+        let img = probe;
         if (Number.isFinite(aspect) && aspect > 0) {
           workBlob = await cropBlobToAspect(workBlob, aspect, maxEdge);
+          if (workBlob !== srcBlob) img = await loadBlobAsImage(workBlob);
         }
-        const img = await loadBlobAsImage(workBlob);
-        let w = Math.max(1, img.naturalWidth || img.width || 1);
-        let h = Math.max(1, img.naturalHeight || img.height || 1);
+        let w = Number(img.naturalWidth || img.width || 0);
+        let h = Number(img.naturalHeight || img.height || 0);
+        if (!(w > 0) || !(h > 0)) {
+          return {ok: false, error: 'Could not decode image dimensions'};
+        }
         let outBlob = workBlob;
         const needsScale = maxEdge > 0 && Math.max(w, h) > maxEdge;
         const needsReencode = targetMime && workBlob.type && workBlob.type !== targetMime;
@@ -245,15 +350,20 @@ export const mediaPrimitiveHandlers = {
           w = Math.max(1, Math.round(w * scale));
           h = Math.max(1, Math.round(h * scale));
           const canvas = document.createElement('canvas');
-          canvas.width = w;
-          canvas.height = h;
-          const ctx2d = canvas.getContext('2d');
-          if (ctx2d) {
-            ctx2d.drawImage(img, 0, 0, w, h);
-            const encoded = await new Promise((resolve) =>
-              canvas.toBlob(resolve, targetMime, targetMime === 'image/jpeg' ? quality : undefined),
-            );
-            if (encoded) outBlob = encoded;
+          try {
+            canvas.width = w;
+            canvas.height = h;
+            const ctx2d = canvas.getContext('2d');
+            if (ctx2d) {
+              ctx2d.drawImage(img, 0, 0, w, h);
+              const encoded = await new Promise((resolve) =>
+                canvas.toBlob(resolve, targetMime, targetMime === 'image/jpeg' ? quality : undefined),
+              );
+              if (encoded) outBlob = encoded;
+            }
+          } finally {
+            canvas.width = 0;
+            canvas.height = 0;
           }
         }
         const handle = await blobs.register(outBlob, {mimeType: targetMime, name: safeName});

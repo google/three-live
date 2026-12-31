@@ -311,18 +311,25 @@ export function apiUrl(base, endpoint) {
   return b ? b + p : p;
 }
 
+export function isStrictLoopbackHost(raw) {
+  const h = String(raw == null ? '' : raw).trim().toLowerCase();
+  return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]';
+}
+
 export function isLoopbackUrl(raw) {
   const u = typeof raw === 'object' && raw && raw.hostname ? raw : parseHttpUrl(raw);
   if (!u) return false;
   const h = u.hostname.toLowerCase();
-  return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]' || h.endsWith('.localhost');
+  return isStrictLoopbackHost(h) || h.endsWith('.localhost');
 }
 
 export function isAllowedDirectEndpoint(raw) {
-  const u = parseHttpUrl(raw);
+  const s = String(raw == null ? '' : raw).trim();
+  if (!s || /[\x00-\x1f\x7f\\]/.test(s)) return false;
+  const u = parseHttpUrl(s);
   if (!u) return false;
   if (u.protocol === 'https:') return true;
-  return u.protocol === 'http:' && isLoopbackUrl(u);
+  return u.protocol === 'http:' && isStrictLoopbackHost(u.hostname);
 }
 
 export function isShareableRemoteModelUrl(raw) {

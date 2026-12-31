@@ -42,9 +42,22 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private const val MAX_JSON_BLOB_BYTES = 32 * 1024 * 1024
+private const val MAX_ERROR_BLOB_BYTES = 4 * 1024 * 1024
 private const val MAX_DECODED_IMAGE_BYTES = 24 * 1024 * 1024
+private const val MAX_RESIZE_EDGE = 8192
+private const val MAX_DECODE_DIM = 16384
+private const val MAX_DECODE_PIXELS = 100_000_000L
 private val SECRET_KEY_RE = Regex("^[A-Za-z0-9._-]{1,64}$")
 private val PRINTABLE_ASCII_RE = Regex("^[\\x20-\\x7e]{1,16384}$")
+private val ALLOWED_HOST_RE = Regex("^[a-z0-9.-]+$")
+private val PORT_RE = Regex("^[0-9]{1,5}$")
+private val SAFE_IMAGE_MIMES = setOf("image/png", "image/jpeg", "image/webp", "image/gif", "image/avif")
+private val DIRECT_REBIND_DEFAULTS =
+  mapOf(
+    "studio.direct.gemini" to "generativelanguage.googleapis.com",
+    "studio.direct.openai" to "api.openai.com",
+    "studio.direct.anthropic" to "api.anthropic.com",
+  )
 private val TRUSTED_OWNER = BlobOwner(isTrusted = true, isMcpGuest = false, sessionOrigin = null)
 
 private val secureBackendLock = Any()
@@ -70,17 +83,78 @@ internal fun AppHostFunctions.readHostDirectApiKey(store: StateStore): String {
   }.getOrDefault("")
 }
 
+private fun normalizeAllowedHost(raw: String): String? {
+  val s = raw.trim().lowercase(Locale.ROOT)
+  if (s.isEmpty() || s.toByteArray(StandardCharsets.UTF_8).size > 253) return null
+  if (s == "[::1]" || s == "::1") return "::1"
+  if (s.startsWith('[') || s.endsWith(']') || s.contains(':')) return null
+  if (s.startsWith('.') || s.endsWith('.') || s.contains("..")) return null
+  if (!ALLOWED_HOST_RE.matches(s)) return null
+  return s
+}
+
 private fun sanitizeHostList(arr: JSONArray?): List<String> {
   if (arr == null) return emptyList()
   val out = mutableListOf<String>()
   val seen = hashSetOf<String>()
   for (i in 0 until arr.length()) {
     if (out.size >= 32) break
-    val h = arr.optString(i, "").trim().lowercase(Locale.ROOT)
-    if (h.isEmpty() || h.length > 253 || !seen.add(h)) continue
+    val raw = arr.opt(i) as? String ?: continue
+    val h = normalizeAllowedHost(raw) ?: continue
+    if (!seen.add(h)) continue
     out.add(h)
   }
   return out
+}
+
+private fun deriveRebindAllowedHost(secretKey: String, rawEndpoint: String): String? {
+  val defaultHost = DIRECT_REBIND_DEFAULTS[secretKey] ?: return null
+  val ep = rawEndpoint.trim()
+  if (ep.isEmpty()) return defaultHost
+  if (ep.length > 4096) return null
+  for (ch in ep) {
+    if (ch.code <= 0x20 || ch.code == 0x7f || ch == '\\') return null
+  }
+  val lower = ep.lowercase(Locale.ROOT)
+  val (scheme, rest) =
+    when {
+      lower.startsWith("https://") -> "https:" to ep.substring(8)
+      lower.startsWith("http://") -> "http:" to ep.substring(7)
+      else -> return null
+    }
+  val cut = rest.indexOfAny(charArrayOf('/', '?', '#'))
+  val authority = if (cut >= 0) rest.substring(0, cut) else rest
+  if (authority.isEmpty() || authority.contains('@')) return null
+  val hostPart: String
+  val portPart: String
+  if (authority.startsWith('[')) {
+    val end = authority.indexOf(']')
+    if (end <= 1) return null
+    hostPart = authority.substring(0, end + 1)
+    val tail = authority.substring(end + 1)
+    portPart =
+      if (tail.isEmpty()) ""
+      else if (tail.startsWith(':')) tail.substring(1)
+      else return null
+  } else {
+    val firstColon = authority.indexOf(':')
+    if (firstColon >= 0) {
+      if (authority.indexOf(':', firstColon + 1) >= 0) return null
+      hostPart = authority.substring(0, firstColon)
+      portPart = authority.substring(firstColon + 1)
+    } else {
+      hostPart = authority
+      portPart = ""
+    }
+  }
+  if (portPart.isNotEmpty()) {
+    if (!PORT_RE.matches(portPart)) return null
+    val p = portPart.toIntOrNull() ?: return null
+    if (p !in 1..65535) return null
+  }
+  val host = normalizeAllowedHost(hostPart) ?: return null
+  if (scheme == "http:" && host != "127.0.0.1" && host != "localhost" && host != "::1") return null
+  return host
 }
 
 private fun extractByDotPath(root: Any?, path: String): Any? {
@@ -203,20 +277,25 @@ internal fun AppHostFunctions.registerMediaPrimitives() {
       val op = args.optString("op", "migrate")
       if (op == "rebind") {
         val key = args.optString("secretKey", "")
-        val hosts = sanitizeHostList(args.optJSONArray("allowedHosts"))
-        if (!SECRET_KEY_RE.matches(key) || hosts.isEmpty()) {
-          completeJson(cb, JSONObject().put("ok", false))
+        val endpoint = if (args.has("endpoint") && !args.isNull("endpoint")) args.optString("endpoint", "") else ""
+        val host = deriveRebindAllowedHost(key, endpoint)
+        if (host == null) {
+          completeJson(cb, JSONObject().put("ok", false).put("error", "Invalid secret key or endpoint"))
           return@execute
         }
         val ok =
           runCatching {
               val existing = backend.get(ns, key) ?: return@runCatching false
               if (existing.value.isEmpty()) return@runCatching false
-              backend.set(ns, key, SecureStorageEntry(existing.value, hosts))
+              backend.set(ns, key, SecureStorageEntry(existing.value, listOf(host)))
               true
             }
             .getOrDefault(false)
-        completeJson(cb, JSONObject().put("ok", ok))
+        completeJson(
+          cb,
+          if (ok) JSONObject().put("ok", true)
+          else JSONObject().put("ok", false).put("error", "No stored key to rebind"),
+        )
         return@execute
       }
       val migrated = JSONArray()
@@ -269,6 +348,10 @@ internal fun AppHostFunctions.registerMediaPrimitives() {
       }
       when (op) {
         "readErrorText" -> {
+          if (stat.byteLength > MAX_ERROR_BLOB_BYTES.toLong()) {
+            completeJson(cb, JSONObject().put("ok", false).put("error", "Error response exceeds 4 MB limit").put("text", ""))
+            return@execute
+          }
           val maxBytes = args.optInt("maxBytes", 4096).coerceIn(256, 16384)
           val bytes = AetherBlobRegistry.read(store, blobId, TRUSTED_OWNER) ?: ByteArray(0)
           val sliceLen = minOf(bytes.size, maxBytes)
@@ -291,7 +374,8 @@ internal fun AppHostFunctions.registerMediaPrimitives() {
             return@execute
           }
           val path = args.optString("path", "")
-          val fallbackMime = sanitizeSaveMimeType(args.optString("fallbackMime", "image/png"), "image/png").substringBefore(';')
+          val rawFallback = sanitizeSaveMimeType(args.optString("fallbackMime", "image/png"), "image/png").substringBefore(';')
+          val fallbackMime = if (rawFallback in SAFE_IMAGE_MIMES) rawFallback else "image/png"
           var b64 = ""
           var mime = fallbackMime
           when (path) {
@@ -341,6 +425,10 @@ internal fun AppHostFunctions.registerMediaPrimitives() {
             completeJson(cb, JSONObject().put("error", extractJsonError(parsed).ifEmpty { "Response contained no image data" }))
             return@execute
           }
+          if (mime !in SAFE_IMAGE_MIMES) {
+            completeJson(cb, JSONObject().put("ok", false).put("error", "Unsupported image MIME type: $mime"))
+            return@execute
+          }
           val comma = if (b64.startsWith("data:")) b64.indexOf(',') else -1
           val clean = (if (comma >= 0) b64.substring(comma + 1) else b64).trim()
           if (estimateBase64Bytes(clean) > MAX_DECODED_IMAGE_BYTES.toLong()) {
@@ -371,50 +459,93 @@ internal fun AppHostFunctions.registerMediaPrimitives() {
           )
         }
         "resize" -> {
+          if (stat.byteLength > MAX_JSON_BLOB_BYTES.toLong()) {
+            completeJson(cb, JSONObject().put("ok", false).put("error", "Image exceeds 32 MB limit"))
+            return@execute
+          }
+          var maxEdge = 0
+          if (args.has("maxEdge") && !args.isNull("maxEdge")) {
+            val rawEdge: Any? = args.opt("maxEdge")
+            if (rawEdge != null && rawEdge != "") {
+              val parsedEdge: Double =
+                if (rawEdge is Boolean) Double.NaN
+                else if (rawEdge is Number) rawEdge.toDouble()
+                else if (rawEdge is String) rawEdge.trim().toDoubleOrNull() ?: Double.NaN
+                else Double.NaN
+              if (!parsedEdge.isFinite() || parsedEdge <= 0.0 || parsedEdge > MAX_RESIZE_EDGE.toDouble()) {
+                completeJson(cb, JSONObject().put("ok", false).put("error", "maxEdge must be between 1 and 8192"))
+                return@execute
+              }
+              maxEdge = parsedEdge.roundToInt()
+            }
+          }
           val rawBytes = AetherBlobRegistry.read(store, blobId, TRUSTED_OWNER)
           if (rawBytes == null || rawBytes.isEmpty()) {
-            completeJson(cb, JSONObject().put("error", "Blob not found"))
+            completeJson(cb, JSONObject().put("ok", false).put("error", "Blob not found"))
+            return@execute
+          }
+          if (rawBytes.size > MAX_JSON_BLOB_BYTES) {
+            completeJson(cb, JSONObject().put("ok", false).put("error", "Image exceeds 32 MB limit"))
             return@execute
           }
           val targetMime = sanitizeSaveMimeType(args.optString("mimeType", "image/png"), "image/png").substringBefore(';')
           val quality = (args.optDouble("quality", 0.92).coerceIn(0.1, 1.0) * 100.0).roundToInt()
-          val maxEdge = args.optInt("maxEdge", 0)
           val aspect = if (args.has("aspectRatio") && !args.isNull("aspectRatio")) args.optDouble("aspectRatio", 0.0) else 0.0
           val safeName = sanitizeSaveFilename(args.optString("name", "photo.png"), "photo.png")
           runCatching {
-              val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: error("Could not decode image")
-              val cropped = if (aspect.isFinite() && aspect > 0.0) cropBitmapToAspect(decoded, rawBytes, aspect).first else decoded
-              val w0 = max(1, cropped.width)
-              val h0 = max(1, cropped.height)
-              val largest = max(w0, h0)
-              val scaled =
-                if (maxEdge > 0 && largest > maxEdge) {
-                  val k = maxEdge.toFloat() / largest.toFloat()
-                  Bitmap.createScaledBitmap(cropped, max(1, (w0 * k).roundToInt()), max(1, (h0 * k).roundToInt()), true)
-                } else {
-                  cropped
-                }
-              val outW = max(1, scaled.width)
-              val outH = max(1, scaled.height)
-              val baos = ByteArrayOutputStream()
-              val fmt = if (targetMime == "image/jpeg") Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG
-              scaled.compress(fmt, if (fmt == Bitmap.CompressFormat.JPEG) quality else 100, baos)
-              if (scaled !== cropped) scaled.recycle()
-              cropped.recycle()
-              val outBytes = baos.toByteArray()
-              val outMime = if (fmt == Bitmap.CompressFormat.JPEG) "image/jpeg" else "image/png"
-              val handle = AetherBlobRegistry.register(store, outBytes, outMime, safeName, appContext, TRUSTED_OWNER)
-              completeJson(
-                cb,
-                JSONObject()
-                  .put("blobId", handle.blobId)
-                  .put("mimeType", handle.mimeType)
-                  .put("byteLength", handle.byteLength)
-                  .put("width", outW)
-                  .put("height", outH),
-              )
+              val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+              BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+              if (
+                bounds.outWidth <= 0 ||
+                  bounds.outHeight <= 0 ||
+                  bounds.outWidth > MAX_DECODE_DIM ||
+                  bounds.outHeight > MAX_DECODE_DIM ||
+                  bounds.outWidth.toLong() * bounds.outHeight.toLong() > MAX_DECODE_PIXELS
+              ) {
+                error("Unsupported image dimensions")
+              }
+              var decoded: Bitmap? = null
+              var cropped: Bitmap? = null
+              var scaled: Bitmap? = null
+              try {
+                decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: error("Could not decode image")
+                if (decoded.width <= 0 || decoded.height <= 0) error("Unsupported image dimensions")
+                cropped = if (aspect.isFinite() && aspect > 0.0) cropBitmapToAspect(decoded, rawBytes, aspect).first else decoded
+                val w0 = cropped.width
+                val h0 = cropped.height
+                if (w0 <= 0 || h0 <= 0) error("Unsupported image dimensions")
+                val largest = max(w0, h0)
+                scaled =
+                  if (maxEdge > 0 && largest > maxEdge) {
+                    val k = maxEdge.toFloat() / largest.toFloat()
+                    Bitmap.createScaledBitmap(cropped, max(1, (w0 * k).roundToInt()), max(1, (h0 * k).roundToInt()), true)
+                  } else {
+                    cropped
+                  }
+                val outW = scaled.width
+                val outH = scaled.height
+                val baos = ByteArrayOutputStream()
+                val fmt = if (targetMime == "image/jpeg") Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG
+                scaled.compress(fmt, if (fmt == Bitmap.CompressFormat.JPEG) quality else 100, baos)
+                val outBytes = baos.toByteArray()
+                val outMime = if (fmt == Bitmap.CompressFormat.JPEG) "image/jpeg" else "image/png"
+                val handle = AetherBlobRegistry.register(store, outBytes, outMime, safeName, appContext, TRUSTED_OWNER)
+                completeJson(
+                  cb,
+                  JSONObject()
+                    .put("blobId", handle.blobId)
+                    .put("mimeType", handle.mimeType)
+                    .put("byteLength", handle.byteLength)
+                    .put("width", outW)
+                    .put("height", outH),
+                )
+              } finally {
+                if (scaled != null && scaled !== cropped && !scaled.isRecycled) scaled.recycle()
+                if (cropped != null && cropped !== decoded && !cropped.isRecycled) cropped.recycle()
+                if (decoded != null && !decoded.isRecycled) decoded.recycle()
+              }
             }
-            .onFailure { e -> completeJson(cb, JSONObject().put("error", e.message ?: "Image resize failed")) }
+            .onFailure { e -> completeJson(cb, JSONObject().put("ok", false).put("error", e.message ?: "Image resize failed")) }
         }
         else -> completeJson(cb, JSONObject().put("error", "Unsupported image.prepare op: $op"))
       }

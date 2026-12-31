@@ -205,18 +205,10 @@ async function applyCapturedPhoto(cap, orient, targetAspect, gen, canShare) {
     if (gen !== sctx.photoCaptureGen) return false;
     if (!previewUrl) throw new Error('Could not build preview URL for captured photo');
 
-    const prev3d = sctx.photo3dBlobId;
-    const prevUp = sctx.photo3dUploadBlobId;
-    sctx.photo3dBlobId = fullBlobId;
-    sctx.photo3dUploadBlobId = uploadBlobId;
-    committed = true;
-    if (prev3d && prev3d !== fullBlobId && prev3d !== uploadBlobId) await releaseBlobSafe(prev3d);
-    if (prevUp && prevUp !== prev3d && prevUp !== fullBlobId && prevUp !== uploadBlobId) await releaseBlobSafe(prevUp);
-
     const wp = cap && cap.walkPose && typeof cap.walkPose === 'object' ? cap.walkPose : null;
-    sctx.lastWalkPose = wp && Array.isArray(wp.eyePosition) && wp.eyePosition.length >= 3 ? wp : null;
+    const nextWalkPose = wp && Array.isArray(wp.eyePosition) && wp.eyePosition.length >= 3 ? wp : null;
     const rawFov = Number(cap && cap.fovDeg);
-    sctx.lastCapturedFovDeg = Number.isFinite(rawFov) && rawFov > 0 ? rawFov : NaN;
+    const nextCapturedFov = Number.isFinite(rawFov) && rawFov > 0 ? rawFov : NaN;
     const nav = readStr('navigation', 'orbit') || 'orbit';
     const rawFieldFov = parseFloat(readStr('fieldOfView', ''));
     const resolvedFov =
@@ -245,6 +237,15 @@ async function applyCapturedPhoto(cap, orient, targetAspect, gen, canShare) {
       mood: activeNamedMood(sctx.lastViewerConfig && sctx.lastViewerConfig.mood),
       visibleNames,
     });
+
+    if (gen !== sctx.photoCaptureGen) return false;
+    const prev3d = sctx.photo3dBlobId;
+    const prevUp = sctx.photo3dUploadBlobId;
+    sctx.lastWalkPose = nextWalkPose;
+    sctx.lastCapturedFovDeg = nextCapturedFov;
+    sctx.photo3dBlobId = fullBlobId;
+    sctx.photo3dUploadBlobId = uploadBlobId;
+    committed = true;
     batch(() => {
       write('photo3dDataUrl', previewUrl);
       write('photoWidth', width);
@@ -253,6 +254,8 @@ async function applyCapturedPhoto(cap, orient, targetAspect, gen, canShare) {
       write('photoCanNativeShare', canShare);
       write('photoBusy', false);
     });
+    if (prev3d && prev3d !== fullBlobId && prev3d !== uploadBlobId) await releaseBlobSafe(prev3d);
+    if (prevUp && prevUp !== prev3d && prevUp !== fullBlobId && prevUp !== uploadBlobId) await releaseBlobSafe(prevUp);
     void callHost('studio.host.photo', {op: 'syncStage', photoWidth: width, photoHeight: height}).catch(() => {});
     return true;
   } finally {
@@ -287,7 +290,6 @@ export async function startPhotoCapture(orientationOverride, openOverlay = true)
   sctx.photoRenderGen += 1;
   const prevReal = sctx.photoRealBlobId;
   sctx.photoRealBlobId = '';
-  if (prevReal) void releaseBlobSafe(prevReal);
   batch(() => {
     if (openOverlay) write('photoOpen', true);
     write('photoBusy', true);
@@ -305,6 +307,7 @@ export async function startPhotoCapture(orientationOverride, openOverlay = true)
     write('photoHeight', targetH);
     write('photoCanNativeShare', canShare);
   });
+  if (prevReal) void releaseBlobSafe(prevReal);
   void callHost('studio.host.photo', {op: 'syncStage', photoWidth: targetW, photoHeight: targetH}).catch(() => {});
   try {
     if (sctx.platform === 'web' && typeof requestAnimationFrame === 'function') {
@@ -386,7 +389,9 @@ export async function onPhotoCaptured(args) {
   const ev = args || {};
   // TEMPORARY(S5a->S5b): Forward mobile silent captures triggered by S5b
   // DirectLlm visual turns and bridge capture requests to the host waiter.
-  const rev = Number(ev.revision);
+  const hasRev =
+    ev.revision !== undefined && ev.revision !== null && ev.revision !== '' && typeof ev.revision !== 'boolean';
+  const rev = hasRev ? Number(ev.revision) : NaN;
   if (sctx.platform !== 'web' && Number.isFinite(rev) && rev >= 0) {
     const res = await callHost('studio.host.photo', {
       op: 'silentCapture',
@@ -399,7 +404,11 @@ export async function onPhotoCaptured(args) {
       walkPoseJson: asStr(ev.walkPoseJson, ''),
       error: asStr(ev.error, ''),
     }).catch(() => null);
-    if (res && res.consumed) return;
+    if (res && res.consumed) {
+      const bid = asStr(ev.blobId, '').trim();
+      if (bid) await releaseBlobSafe(bid);
+      return;
+    }
   }
   const blobId = asStr(ev.blobId, '').trim();
   if (blobId) {

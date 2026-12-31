@@ -23,7 +23,17 @@ import aether_client_core_shared
 #endif
 
 private let maxJsonBlobBytes = 32 * 1024 * 1024
+private let maxErrorBlobBytes = 4 * 1024 * 1024
 private let maxDecodedImageBytes = 24 * 1024 * 1024
+private let maxResizeEdge = 8192
+private let safeImageMimes: Set<String> = [
+  "image/png", "image/jpeg", "image/webp", "image/gif", "image/avif",
+]
+private let directRebindDefaults: [String: String] = [
+  "studio.direct.gemini": "generativelanguage.googleapis.com",
+  "studio.direct.openai": "api.openai.com",
+  "studio.direct.anthropic": "api.anthropic.com",
+]
 private let trustedBlobOwner = BlobOwner(isTrusted: true, isMcpGuest: false, sessionOrigin: nil)
 
 private func isValidSecretKey(_ key: String) -> Bool {
@@ -45,19 +55,109 @@ private func isPrintableAsciiSecret(_ value: String) -> Bool {
   return true
 }
 
+private func normalizeAllowedHost(_ raw: String) -> String? {
+  let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+  guard !s.isEmpty, s.utf8.count <= 253 else { return nil }
+  if s == "[::1]" || s == "::1" { return "::1" }
+  if s.hasPrefix("[") || s.hasSuffix("]") || s.contains(":") { return nil }
+  if s.hasPrefix(".") || s.hasSuffix(".") || s.contains("..") { return nil }
+  for b in s.utf8 {
+    let ok = (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 46 || b == 45
+    if !ok { return nil }
+  }
+  return s
+}
+
 private func sanitizeHostList(_ raw: Any?) -> [String] {
   guard let arr = raw as? [Any] else { return [] }
   var out: [String] = []
   var seen: Set<String> = []
   for item in arr {
     if out.count >= 32 { break }
-    guard let s = item as? String else { continue }
-    let h = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    if h.isEmpty || h.utf8.count > 253 || seen.contains(h) { continue }
+    guard let s = item as? String, let h = normalizeAllowedHost(s) else { continue }
+    if seen.contains(h) { continue }
     seen.insert(h)
     out.append(h)
   }
   return out
+}
+
+private func deriveRebindAllowedHost(_ secretKey: String, _ rawEndpoint: String) -> String? {
+  guard let defaultHost = directRebindDefaults[secretKey] else { return nil }
+  let ep = rawEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+  if ep.isEmpty { return defaultHost }
+  guard ep.utf8.count <= 4096 else { return nil }
+  for b in ep.utf8 {
+    if b <= 0x20 || b == 0x7f || b == 92 { return nil }
+  }
+  let lower = ep.lowercased()
+  let scheme: String
+  let rest: String
+  if lower.hasPrefix("https://") {
+    scheme = "https:"
+    rest = String(ep.dropFirst(8))
+  } else if lower.hasPrefix("http://") {
+    scheme = "http:"
+    rest = String(ep.dropFirst(7))
+  } else {
+    return nil
+  }
+  let authority: String
+  if let cut = rest.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) {
+    authority = String(rest[..<cut])
+  } else {
+    authority = rest
+  }
+  guard !authority.isEmpty, !authority.contains("@") else { return nil }
+  let hostPart: String
+  let portPart: String
+  if authority.hasPrefix("[") {
+    guard let end = authority.firstIndex(of: "]"),
+      authority.distance(from: authority.startIndex, to: end) > 1
+    else { return nil }
+    let afterEnd = authority.index(after: end)
+    hostPart = String(authority[..<afterEnd])
+    let tail = authority[afterEnd...]
+    if tail.isEmpty {
+      portPart = ""
+    } else if tail.hasPrefix(":") {
+      portPart = String(tail.dropFirst())
+    } else {
+      return nil
+    }
+  } else if let firstColon = authority.firstIndex(of: ":") {
+    let afterColon = authority.index(after: firstColon)
+    if authority[afterColon...].contains(":") { return nil }
+    hostPart = String(authority[..<firstColon])
+    portPart = String(authority[afterColon...])
+  } else {
+    hostPart = authority
+    portPart = ""
+  }
+  if !portPart.isEmpty {
+    guard portPart.utf8.count <= 5, portPart.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }),
+      let p = Int(portPart), p >= 1, p <= 65535
+    else { return nil }
+  }
+  guard let host = normalizeAllowedHost(hostPart) else { return nil }
+  if scheme == "http:", host != "127.0.0.1", host != "localhost", host != "::1" { return nil }
+  return host
+}
+
+private func parseOptionalMaxEdge(_ raw: Any?) -> (valid: Bool, value: Int) {
+  guard let raw, !(raw is NSNull) else { return (true, 0) }
+  if let s = raw as? String {
+    if s.isEmpty { return (true, 0) }
+    guard let v = Double(s.trimmingCharacters(in: .whitespacesAndNewlines)),
+      v.isFinite, v > 0, v <= Double(maxResizeEdge)
+    else { return (false, 0) }
+    return (true, Int(v.rounded()))
+  }
+  guard let n = raw as? NSNumber else { return (false, 0) }
+  if type(of: n) == type(of: NSNumber(value: true)) { return (false, 0) }
+  let v = n.doubleValue
+  guard v.isFinite, v > 0, v <= Double(maxResizeEdge) else { return (false, 0) }
+  return (true, Int(v.rounded()))
 }
 
 private func sanitizeSimpleMime(_ raw: String, fallback: String) -> String {
@@ -123,8 +223,9 @@ private func encodeResizedImageData(
 ) -> (data: Data, width: Int, height: Int, mime: String)? {
   #if canImport(UIKit)
     guard let image = UIImage(data: data) else { return nil }
-    let srcW = max(1.0, Double(image.size.width * image.scale))
-    let srcH = max(1.0, Double(image.size.height * image.scale))
+    let srcW = Double(image.size.width * image.scale)
+    let srcH = Double(image.size.height * image.scale)
+    guard srcW > 0, srcH > 0 else { return nil }
     let largest = max(srcW, srcH)
     let factor = (maxEdge > 0 && largest > Double(maxEdge)) ? (Double(maxEdge) / largest) : 1.0
     let outW = max(1, Int((srcW * factor).rounded()))
@@ -149,8 +250,9 @@ private func encodeResizedImageData(
       let tiff = image.tiffRepresentation,
       let rep = NSBitmapImageRep(data: tiff)
     else { return nil }
-    let srcW = max(1, rep.pixelsWide)
-    let srcH = max(1, rep.pixelsHigh)
+    let srcW = rep.pixelsWide
+    let srcH = rep.pixelsHigh
+    guard srcW > 0, srcH > 0 else { return nil }
     let largest = max(srcW, srcH)
     let factor = (maxEdge > 0 && largest > maxEdge) ? (Double(maxEdge) / Double(largest)) : 1.0
     let outW = max(1, Int((Double(srcW) * factor).rounded()))
@@ -246,6 +348,9 @@ extension StudioHostRuntime {
       let err = extractJsonErrorMessage(obj)
       return (nil, fallbackMime, "", err.isEmpty ? "Response contained no image data" : err)
     }
+    guard safeImageMimes.contains(mime) else {
+      return (nil, fallbackMime, "", "Unsupported image MIME type: \(mime)")
+    }
     let clean: String
     if b64.hasPrefix("data:"), let comma = b64.firstIndex(of: ",") {
       clean = String(b64[b64.index(after: comma)...]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -266,13 +371,13 @@ extension StudioHostRuntime {
 
   func registerMediaPrimitives(_ reg: HostFunctionRegistry) {
     reg.registerAsync("studio.host.keys.migrateLegacy") { [self] call in
-      let (op, rebindKey, rebindHosts, directKey, directHosts, photoKey, photoHosts) = {
-        () -> (String, String, [String], String, [String], String, [String]) in
+      let (op, rebindKey, rebindEndpoint, directKey, directHosts, photoKey, photoHosts) = {
+        () -> (String, String, String, String, [String], String, [String]) in
         let args = parseCallArgs(call)
         return (
           jsonString(args["op"], "migrate"),
           jsonString(args["secretKey"]),
-          sanitizeHostList(args["allowedHosts"]),
+          jsonString(args["endpoint"]),
           jsonString(args["directSecretKey"]),
           sanitizeHostList(args["directAllowedHosts"]),
           jsonString(args["photoSecretKey"]),
@@ -282,21 +387,21 @@ extension StudioHostRuntime {
       let backend = SecureStorageRegistry.shared.backend
       let ns = studioSecureNamespace()
       if op == "rebind" {
-        guard isValidSecretKey(rebindKey), !rebindHosts.isEmpty else {
-          return HostFunctionReply(resultJson: "{\"ok\":false}")
+        guard let host = deriveRebindAllowedHost(rebindKey, rebindEndpoint) else {
+          return HostFunctionReply(resultJson: stringifyJson(["ok": false, "error": "Invalid secret key or endpoint"]))
         }
         guard let existing = try? backend.get(namespace: ns, key: rebindKey), !existing.value.isEmpty else {
-          return HostFunctionReply(resultJson: "{\"ok\":false}")
+          return HostFunctionReply(resultJson: stringifyJson(["ok": false, "error": "No stored key to rebind"]))
         }
         do {
           try backend.set(
             namespace: ns,
             key: rebindKey,
-            entry: SecureStorageEntry(value: existing.value, allowedHosts: rebindHosts)
+            entry: SecureStorageEntry(value: existing.value, allowedHosts: [host])
           )
           return HostFunctionReply(resultJson: "{\"ok\":true}")
         } catch {
-          return HostFunctionReply(resultJson: "{\"ok\":false}")
+          return HostFunctionReply(resultJson: stringifyJson(["ok": false, "error": "Failed to store rebound key"]))
         }
       }
       var migrated: [String] = []
@@ -330,7 +435,7 @@ extension StudioHostRuntime {
       }
       let box = StoreBox(rawStore)
       let parsed = {
-        () -> (String, String, Int, String, String, String, String, Double?, Double, Int) in
+        () -> (String, String, Int, String, String, String, String, Double?, Double, Bool, Int) in
         let args = parseCallArgs(call)
         let aspect: Double? =
           (args["aspectRatio"] as? NSNumber).flatMap {
@@ -338,6 +443,7 @@ extension StudioHostRuntime {
             return v.isFinite && v > 0 ? v : nil
           }
         let quality = (args["quality"] as? NSNumber)?.doubleValue ?? 0.92
+        let edge = parseOptionalMaxEdge(args["maxEdge"])
         return (
           jsonString(args["op"]),
           jsonString(args["blobId"]).trimmingCharacters(in: .whitespacesAndNewlines),
@@ -348,11 +454,12 @@ extension StudioHostRuntime {
           jsonString(args["name"]),
           aspect,
           quality,
-          jsonInt(args["maxEdge"], 0)
+          edge.valid,
+          edge.value
         )
       }()
       let targetMimeRaw = { jsonString(parseCallArgs(call)["mimeType"], "image/png") }()
-      let (op, blobId, maxErrBytes, path, mimeField, fallbackMimeRaw, rawName, aspect, quality, maxEdge) = parsed
+      let (op, blobId, maxErrBytes, path, mimeField, fallbackMimeRaw, rawName, aspect, quality, maxEdgeValid, maxEdge) = parsed
       guard !blobId.isEmpty else {
         return HostFunctionReply(resultJson: stringifyJson(["error": "Missing blobId"]))
       }
@@ -360,6 +467,9 @@ extension StudioHostRuntime {
         return HostFunctionReply(resultJson: stringifyJson(["error": "Blob not found"]))
       }
       if op == "readErrorText" {
+        if stat.byteLength > Int64(maxErrorBlobBytes) {
+          return HostFunctionReply(resultJson: stringifyJson(["ok": false, "error": "Error response exceeds 4 MB limit", "text": ""]))
+        }
         let data = AetherBlobRegistry.shared.read(store: box.store, blobId: blobId, owner: trustedBlobOwner) ?? Data()
         let prefix = data.prefix(maxErrBytes)
         let text = String(decoding: prefix, as: UTF8.self)
@@ -374,7 +484,8 @@ extension StudioHostRuntime {
         else {
           return HostFunctionReply(resultJson: stringifyJson(["error": "Response exceeds 32 MB limit"]))
         }
-        let fallbackMime = sanitizeSimpleMime(fallbackMimeRaw, fallback: "image/png")
+        let rawFallback = sanitizeSimpleMime(fallbackMimeRaw, fallback: "image/png")
+        let fallbackMime = safeImageMimes.contains(rawFallback) ? rawFallback : "image/png"
         let res = extractJsonBase64Payload(data: data, path: path, mimeField: mimeField, fallbackMime: fallbackMime)
         if !res.url.isEmpty {
           return HostFunctionReply(resultJson: stringifyJson(["url": res.url]))
@@ -403,15 +514,24 @@ extension StudioHostRuntime {
         }
       }
       if op == "resize" {
+        guard maxEdgeValid else {
+          return HostFunctionReply(resultJson: stringifyJson(["ok": false, "error": "maxEdge must be between 1 and 8192"]))
+        }
+        if stat.byteLength > Int64(maxJsonBlobBytes) {
+          return HostFunctionReply(resultJson: stringifyJson(["ok": false, "error": "Image exceeds 32 MB limit"]))
+        }
         guard let rawData = AetherBlobRegistry.shared.read(store: box.store, blobId: blobId, owner: trustedBlobOwner),
           !rawData.isEmpty
         else {
-          return HostFunctionReply(resultJson: stringifyJson(["error": "Blob not found"]))
+          return HostFunctionReply(resultJson: stringifyJson(["ok": false, "error": "Blob not found"]))
+        }
+        if rawData.count > maxJsonBlobBytes {
+          return HostFunctionReply(resultJson: stringifyJson(["ok": false, "error": "Image exceeds 32 MB limit"]))
         }
         let targetMime = sanitizeSimpleMime(targetMimeRaw, fallback: "image/png")
         let cropped = (aspect.flatMap { cropPngToAspect(rawData, targetAspect: $0) }) ?? rawData
         guard let encoded = encodeResizedImageData(cropped, maxEdge: maxEdge, targetMime: targetMime, quality: quality) else {
-          return HostFunctionReply(resultJson: stringifyJson(["error": "Could not decode image"]))
+          return HostFunctionReply(resultJson: stringifyJson(["ok": false, "error": "Could not decode image"]))
         }
         let defName = encoded.mime == "image/jpeg" ? "photo.jpg" : "photo.png"
         let safeName = sanitizeSaveFilename(rawName.isEmpty ? defName : rawName, fallback: defName)

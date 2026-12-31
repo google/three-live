@@ -83,11 +83,12 @@ async function commitPhotoResultBlob(blobId, source, gen, toastText) {
     await releaseBlobSafe(blobId);
     throw new Error('Could not build preview URL for rendered image');
   }
+  if (gen !== sctx.photoRenderGen) {
+    await releaseBlobSafe(blobId);
+    return false;
+  }
   const prevReal = sctx.photoRealBlobId;
   sctx.photoRealBlobId = blobId;
-  if (prevReal && prevReal !== blobId) {
-    await releaseBlobSafe(prevReal);
-  }
   batch(() => {
     write('photoRealDataUrl', url);
     write('photoRenderSource', source);
@@ -98,6 +99,9 @@ async function commitPhotoResultBlob(blobId, source, gen, toastText) {
     write('photoError', '');
     write('photoErrorSource', '');
   });
+  if (prevReal && prevReal !== blobId) {
+    await releaseBlobSafe(prevReal);
+  }
   void callHost('studio.host.photo', {
     op: 'syncStage',
     photoWidth: readNum('photoWidth', 0),
@@ -179,6 +183,7 @@ export async function photorealRender(args) {
         bodyBlobSubstitutions: {[placeholder]: {blobId: uploadBlobId, encoding: 'base64'}},
         responseType: 'blob',
         maxBytes: 32 * 1024 * 1024,
+        timeoutMs: 180000,
       });
       const respBlobId = res && res.blob ? asStr(res.blob.blobId, '') : '';
       try {

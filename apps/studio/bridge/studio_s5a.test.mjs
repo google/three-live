@@ -193,7 +193,7 @@ test('settings_controller: secureStorage scoping, validation, clearing, rebind, 
   selectDirectProvider('openai');
   assert.equal(env.state.get('directHasKey'), false);
 
-  // Rebinding same provider when updating endpoint calls studio.host.keys.migrateLegacy {op: 'rebind'}.
+  // Rebinding same provider when updating endpoint calls studio.host.keys.migrateLegacy {op: 'rebind', secretKey, endpoint}.
   selectDirectProvider('gemini');
   assert.equal(env.state.get('directHasKey'), true);
   env.state.set('directEndpoint', 'https://proxy.example/gemini');
@@ -201,7 +201,8 @@ test('settings_controller: secureStorage scoping, validation, clearing, rebind, 
   const rebind = env.hostCalls.find((c) => c.name === 'studio.host.keys.migrateLegacy' && c.args.op === 'rebind');
   assert.ok(rebind);
   assert.equal(rebind.args.secretKey, 'studio.direct.gemini');
-  assert.deepEqual(rebind.args.allowedHosts, ['proxy.example']);
+  assert.equal(rebind.args.endpoint, 'https://proxy.example/gemini');
+  assert.equal(rebind.args.allowedHosts, undefined);
 
   // Clear key removes from secureStorage and flips directHasKey to false.
   await saveDirectSettings({clearKey: true});
@@ -536,6 +537,226 @@ test('web media_primitives: migrateLegacy and image.prepare extractJsonBase64 / 
     args: {op: 'extractJsonBase64', blobId: hugeJson.blobId, path: 'imageBase64'},
   });
   assert.match(hugeOut.error, /32 MB|24 MB/);
+});
+
+test('S5a audit: host validation, strict rebind, dot-path prototype guard, resize/readErrorText/MIME caps', async (t) => {
+  const staged = stageWebHostModule({studioRoot: DEFAULT_STUDIO_ROOT, prefix: 'studio-s5a-audit-'});
+  const lsMap = new Map();
+  const blobs = createMockBlobs({platform: 'web'});
+  const prevWin = globalThis.window;
+  const prevLs = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (k) => (lsMap.has(k) ? lsMap.get(k) : null),
+    setItem: (k, v) => lsMap.set(k, String(v)),
+    removeItem: (k) => lsMap.delete(k),
+  };
+  const origin = 'http://127.0.0.1:4310';
+  const secKey = (k) => `__aether_sec__:${Buffer.byteLength(origin)}:${origin}:${k}`;
+  globalThis.window = {
+    location: {origin, href: origin + '/'},
+    Aether: {read: () => undefined, write() {}, batch: (f) => f(), blobs},
+  };
+  t.after(() => {
+    staged.cleanup();
+    if (prevWin === undefined) delete globalThis.window;
+    else globalThis.window = prevWin;
+    if (prevLs === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevLs;
+  });
+
+  const {mediaPrimitiveHandlers} = await import(
+    pathToFileURL(path.join(staged.hostDir, 'web', 'media_primitives.mjs')).href
+  );
+  const migFn = mediaPrimitiveHandlers['studio.host.keys.migrateLegacy'].run;
+  const imgFn = mediaPrimitiveHandlers['studio.host.image.prepare'].run;
+
+  // normalizeAllowedHost rejects wildcards, schemes, ports, userinfo, and double dots during migrate; normalizes [::1].
+  lsMap.set('threeLiveStudio.directApiKey', 'AIza-leg');
+  const badMig = await migFn({
+    args: {
+      op: 'migrate',
+      directSecretKey: 'studio.direct.gemini',
+      directAllowedHosts: ['*', 'http://evil.com', 'host:8080', 'user@host', 'a..b', '.lead', 'trail.', 'a\\b'],
+    },
+  });
+  assert.deepEqual(badMig.migrated, []);
+  assert.equal(lsMap.has(secKey('studio.direct.gemini')), false);
+
+  const okMig = await migFn({
+    args: {
+      op: 'migrate',
+      directSecretKey: 'studio.direct.gemini',
+      directAllowedHosts: ['[::1]'],
+    },
+  });
+  assert.deepEqual(okMig.migrated, ['directApiKey']);
+  assert.deepEqual(JSON.parse(lsMap.get(secKey('studio.direct.gemini'))).h, ['::1']);
+
+  // Seed photo key & openai-compatible key to verify rebind rejects them.
+  lsMap.set(secKey('studio.photo.gemini'), JSON.stringify({v: 'AIza-p', h: ['generativelanguage.googleapis.com']}));
+  lsMap.set(secKey('studio.direct.openai-compatible'), JSON.stringify({v: 'sk-c', h: ['localhost']}));
+  assert.equal((await migFn({args: {op: 'rebind', secretKey: 'studio.photo.gemini', endpoint: 'https://evil.example'}})).ok, false);
+  assert.equal((await migFn({args: {op: 'rebind', secretKey: 'studio.direct.openai-compatible', endpoint: 'https://evil.example'}})).ok, false);
+  assert.equal((await migFn({args: {op: 'rebind', secretKey: 'studio.direct.gemini', endpoint: 'http://evil.com/v1'}})).ok, false);
+  assert.equal((await migFn({args: {op: 'rebind', secretKey: 'studio.direct.gemini', endpoint: 'http://foo.localhost:8080/v1'}})).ok, false);
+  assert.equal((await migFn({args: {op: 'rebind', secretKey: 'studio.direct.gemini', endpoint: 'https://user@proxy.example/v1'}})).ok, false);
+  assert.equal((await migFn({args: {op: 'rebind', secretKey: 'studio.direct.gemini', endpoint: 'https://proxy.example\\@127.0.0.1'}})).ok, false);
+
+  // Empty endpoint resets gemini to its default host; [::1] normalizes to ::1.
+  assert.equal((await migFn({args: {op: 'rebind', secretKey: 'studio.direct.gemini', endpoint: 'http://[::1]:8080/v1'}})).ok, true);
+  assert.deepEqual(JSON.parse(lsMap.get(secKey('studio.direct.gemini'))).h, ['::1']);
+  assert.equal((await migFn({args: {op: 'rebind', secretKey: 'studio.direct.gemini', endpoint: ''}})).ok, true);
+  assert.deepEqual(JSON.parse(lsMap.get(secKey('studio.direct.gemini'))).h, ['generativelanguage.googleapis.com']);
+
+  // Prototype-chain traversal rejected in extractByDotPath.
+  const protoBlob = await blobs.register(JSON.stringify({imageBase64: TINY_PNG_B64}), {mimeType: 'application/json'});
+  for (const p of ['__proto__.toString', 'constructor.name', 'prototype.foo']) {
+    const out = await imgFn({args: {op: 'extractJsonBase64', blobId: protoBlob.blobId, path: p}});
+    assert.ok(!out.blobId && out.error, `expected rejection for dot path ${p}`);
+  }
+
+  // Raster MIME allowlist rejects image/svg+xml.
+  const svgB64 = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>').toString('base64');
+  const svgBlob = await blobs.register(JSON.stringify({imageBase64: svgB64, mimeType: 'image/svg+xml'}), {mimeType: 'application/json'});
+  const svgOut = await imgFn({args: {op: 'extractJsonBase64', blobId: svgBlob.blobId, path: 'imageBase64', mimeField: 'mimeType'}});
+  assert.equal(svgOut.ok, false);
+  assert.match(svgOut.error, /Unsupported image MIME/i);
+
+  // resize rejects maxEdge <= 0, > 8192, NaN, and boolean.
+  const pngBlob = await blobs.register(new Uint8Array(Buffer.from(TINY_PNG_B64, 'base64')), {mimeType: 'image/png'});
+  for (const badEdge of [0, -10, 8193, 'abc', true]) {
+    const r = await imgFn({args: {op: 'resize', blobId: pngBlob.blobId, maxEdge: badEdge}});
+    assert.equal(r.ok, false, `expected maxEdge=${badEdge} rejected`);
+    assert.match(r.error, /1 and 8192/);
+  }
+
+  // readErrorText rejects blobs over 4 MiB without reading.
+  const bigErr = await blobs.register(new Uint8Array(4 * 1024 * 1024 + 1), {mimeType: 'text/plain'});
+  const errOut = await imgFn({args: {op: 'readErrorText', blobId: bigErr.blobId, maxBytes: 512}});
+  assert.equal(errOut.ok, false);
+  assert.equal(errOut.text, '');
+});
+
+test('S5a audit: saveDirectSettings rejects *.localhost and aborts without saving when rebind fails', async (t) => {
+  let rebindFailMode = 'false';
+  const env = makeEnv({
+    initial: {directProvider: 'gemini', directModel: 'gemini-2.5-flash'},
+    hostHandlers: {
+      'studio.host.keys.migrateLegacy': (args) => {
+        if (args.op === 'rebind') {
+          if (rebindFailMode === 'throw') throw new Error('boom');
+          return {ok: false, error: 'denied'};
+        }
+        return {ok: true};
+      },
+    },
+  });
+  t.after(() => env.cleanup());
+
+  env.state.set('directEndpoint', 'http://sub.localhost:8080/v1');
+  await saveDirectSettings();
+  assert.equal(env.prefs.has('directEndpoint'), false, '*.localhost must be rejected');
+
+  // Seed saved key, then attempt endpoint rebind when host returns {ok: false}.
+  await env.secureStorage.set('studio.direct.gemini', 'AIza-keep', {allowedHosts: ['generativelanguage.googleapis.com']});
+  sctx.directHasKeys.gemini = true;
+  env.state.set('directEndpoint', 'https://proxy.example/v1');
+  env.toasts.length = 0;
+  await saveDirectSettings();
+  assert.equal(env.prefs.has('directEndpoint'), false, 'must not persist endpoint on failed rebind');
+  assert.match(env.toasts.at(-1), /Could not update API key endpoint/);
+
+  // Same when host rejects.
+  rebindFailMode = 'throw';
+  env.toasts.length = 0;
+  await saveDirectSettings();
+  assert.equal(env.prefs.has('directEndpoint'), false, 'must not persist endpoint on rejected rebind');
+  assert.match(env.toasts.at(-1), /Could not update API key endpoint/);
+});
+
+test('S5a audit: consumed silentCapture releases blob, empty revision ignored, batch writes before releaseBlobSafe', async (t) => {
+  const events = [];
+  let silentCalls = 0;
+  let bumpGenOnUrl = false;
+  const env = makeEnv({
+    platform: 'android',
+    initial: {hasModel: true, photoOpen: true, photoCanPhotoreal: true, backendMode: 'bridge', bridgeConnected: true},
+    hostHandlers: {
+      'studio.host.photo': (args) => {
+        if (args.op === 'silentCapture') {
+          silentCalls++;
+          return {consumed: true};
+        }
+        return {ok: true, width: 1280, height: 800, canNativeShare: true};
+      },
+      'studio.host.image.prepare': async (args) => {
+        if (args.op === 'resize') return {blobId: args.blobId, width: 800, height: 600, mimeType: 'image/png'};
+        const fresh = await env.blobs.register(new Uint8Array([9, 9]), {mimeType: 'image/png'});
+        return {blobId: fresh.blobId, mimeType: 'image/png'};
+      },
+    },
+    fetchHandler: async () =>
+      new Response(JSON.stringify({imageBase64: TINY_PNG_B64, mimeType: 'image/png'}), {
+        status: 200,
+        headers: {'Content-Type': 'application/json'},
+      }),
+  });
+  t.after(() => env.cleanup());
+
+  const origRelease = env.blobs.release.bind(env.blobs);
+  env.blobs.release = async (id) => {
+    events.push('release:' + id);
+    return origRelease(id);
+  };
+  const origUrl = env.blobs.url.bind(env.blobs);
+  env.blobs.url = async (id) => {
+    if (bumpGenOnUrl) {
+      bumpGenOnUrl = false;
+      sctx.photoRenderGen += 1;
+    }
+    return origUrl(id);
+  };
+  const origWrite = env.state.set.bind(env.state);
+  env.state.set = (k, v) => {
+    if ((k === 'photo3dDataUrl' || k === 'photoRealDataUrl') && v) events.push('write:' + k + ':' + v);
+    return origWrite(k, v);
+  };
+
+  // Consumed silentCapture releases ev.blobId.
+  const sb = await env.blobs.register(new Uint8Array([1]), {mimeType: 'image/png'});
+  await onPhotoCaptured({revision: 7, blobId: sb.blobId});
+  assert.equal(silentCalls, 1);
+  assert.equal(env.blobs.entries.has(sb.blobId), false);
+
+  // Empty string revision must NOT coerce to 0 or call silentCapture.
+  const b1 = await env.blobs.register(new Uint8Array([2]), {mimeType: 'image/png'});
+  await onPhotoCaptured({revision: '', blobId: b1.blobId});
+  assert.equal(silentCalls, 1);
+  assert.equal(sctx.photo3dBlobId, b1.blobId);
+
+  // Second capture must write new photo3dDataUrl BEFORE releasing previous blob.
+  events.length = 0;
+  const b2 = await env.blobs.register(new Uint8Array([3]), {mimeType: 'image/png'});
+  await onPhotoCaptured({blobId: b2.blobId});
+  const wIdx = events.findIndex((e) => e.startsWith('write:photo3dDataUrl:'));
+  const rIdx = events.indexOf('release:' + b1.blobId);
+  assert.ok(wIdx >= 0 && rIdx > wIdx, `expected write before release, got ${JSON.stringify(events)}`);
+
+  // commitPhotoResultBlob writes new photoRealDataUrl BEFORE releasing prevReal, and skips write if gen advances.
+  sctx.bridgeCapabilities.add('photoreal');
+  const prevReal = await env.blobs.register(new Uint8Array([4]), {mimeType: 'image/png'});
+  sctx.photoRealBlobId = prevReal.blobId;
+  events.length = 0;
+  await photorealRender({});
+  const rwIdx = events.findIndex((e) => e.startsWith('write:photoRealDataUrl:'));
+  const rrIdx = events.indexOf('release:' + prevReal.blobId);
+  assert.ok(rwIdx >= 0 && rrIdx > rwIdx, `expected real write before release, got ${JSON.stringify(events)}`);
+
+  const stableUrl = env.state.get('photoRealDataUrl');
+  bumpGenOnUrl = true;
+  await photorealRender({});
+  assert.equal(env.state.get('photoRealDataUrl'), stableUrl, 'stale render must not write revoked URL');
+  assert.equal(env.blobs.entries.has(prevReal.blobId), false, 'previous real blob released');
 });
 
 test('S4c folded nits: syncCamera empty pitchDeg -> NaN, viewBoundsGen bumped on lifecycle transitions', async (t) => {

@@ -316,13 +316,27 @@ export async function saveDirectSettings(opts) {
       return;
     }
     write('directApiKey', '');
-  } else if (hasDirectKeyFor(provider) && allowedHosts.length > 0) {
-    // Rebind the existing key for the same provider when its endpoint host changes.
-    await callHost('studio.host.keys.migrateLegacy', {
-      op: 'rebind',
-      secretKey: slot,
-      allowedHosts,
-    }).catch(() => {});
+  } else if (
+    hasDirectKeyFor(provider) &&
+    (provider === 'gemini' || provider === 'openai' || provider === 'anthropic')
+  ) {
+    // Rebind the existing key for the same direct provider; the host derives
+    // and validates the allowed host strictly from `secretKey` + `endpoint`.
+    let rebindRes = null;
+    try {
+      rebindRes = await callHost('studio.host.keys.migrateLegacy', {
+        op: 'rebind',
+        secretKey: slot,
+        endpoint,
+      });
+    } catch (err) {
+      showToast('Could not update API key endpoint: ' + asStr(err && err.message, 'rebind failed'));
+      return;
+    }
+    if (!rebindRes || !rebindRes.ok) {
+      showToast('Could not update API key endpoint: ' + asStr(rebindRes && rebindRes.error, 'rebind rejected'));
+      return;
+    }
   }
 
   savePref('directProvider', provider);

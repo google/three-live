@@ -84,7 +84,7 @@ export function normalizePhotoProvider(raw) {
 
 export function normalizeAllowedHost(raw) {
   const s = asStr(raw, '').trim().toLowerCase();
-  if (!s) return '';
+  if (!s || s.length > 253) return '';
   if (s === '[::1]' || s === '::1') return '::1';
   if (s.startsWith('[') || s.endsWith(']') || s.includes(':')) return '';
   if (s.startsWith('.') || s.endsWith('.') || s.includes('..')) return '';
@@ -337,6 +337,7 @@ export async function callDirectGeminiPhotoreal(cfg, uploadBlobId, fullPrompt, o
     bodyBlobSubstitutions: {[placeholder]: {blobId: uploadBlobId, encoding: 'base64'}},
     responseType: 'blob',
     maxBytes: 32 * 1024 * 1024,
+    timeoutMs: 180000,
   });
   const respBlobId = res && res.blob ? asStr(res.blob.blobId, '') : '';
   try {
@@ -378,6 +379,7 @@ export async function callDirectOpenAiPhotoreal(cfg, uploadBlobId, fullPrompt, o
     ],
     responseType: 'blob',
     maxBytes: 32 * 1024 * 1024,
+    timeoutMs: 180000,
   });
   const respBlobId = res && res.blob ? asStr(res.blob.blobId, '') : '';
   try {
@@ -400,7 +402,11 @@ export async function callDirectOpenAiPhotoreal(cfg, uploadBlobId, fullPrompt, o
       if (!parsed || parsed.protocol !== 'https:') {
         throw new Error('OpenAI output image URL must use https://');
       }
-      const imgRes = await fetchFn(parsed.href, {responseType: 'blob', maxBytes: 24 * 1024 * 1024});
+      const imgRes = await fetchFn(parsed.href, {
+        responseType: 'blob',
+        maxBytes: 24 * 1024 * 1024,
+        timeoutMs: 60000,
+      });
       const imgBlobId = imgRes && imgRes.blob ? asStr(imgRes.blob.blobId, '') : '';
       if (!imgRes || !imgRes.ok || !imgBlobId) {
         await releaseBlobSafe(imgBlobId);
