@@ -135,8 +135,17 @@ export const viewportHandlers = {
       }
       if (op === 'readInput') {
         const id = String(a.id || '');
-        const el = id && typeof document !== 'undefined' ? document.getElementById(id) : null;
-        return {value: el && typeof el.value === 'string' ? el.value : ''};
+        if (
+          id !== 'studio_create_prompt_input' &&
+          id !== 'studio_create_paste_input' &&
+          id !== 'studio_create_url_input' &&
+          id !== 'studio_script_modal_input'
+        ) {
+          return {value: ''};
+        }
+        const el = typeof document !== 'undefined' ? document.getElementById(id) : null;
+        if (!el || el.type === 'password' || typeof el.value !== 'string') return {value: ''};
+        return {value: el.value};
       }
       if (op === 'consumePointerMods') {
         const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -213,7 +222,7 @@ export const viewportHandlers = {
         return {ok: true};
       }
       if (op === 'setNavigation') {
-        ctx.lastWalkPitchDeg = NaN;
+        if (!a.preservePitch) ctx.lastWalkPitchDeg = NaN;
         if (tl) {
           if (a.mode === 'orbit') exitWalkthroughIfEnteringOrbit(tl, 'orbit');
           else if (a.mode === 'walkthrough' || a.mode === 'fly') tl.setAttribute('navigation', String(a.mode));

@@ -34,13 +34,41 @@ import org.json.JSONObject
 private const val MAX_TEXT_BLOB_BYTES = 32 * 1024 * 1024
 private const val MAX_PDF_BLOB_BYTES = 32 * 1024 * 1024
 private const val MAX_CHUNK_BYTES = 240 * 1024
+internal const val MAX_HOST_WIRE_BYTES = 240_000
+private const val EXTRACT_LLM_INLINE_ONLY_BYTES = 16_384
 private const val MAX_PDF_PAGES = 20
 private const val MAX_PDF_EDGE = 4096
 private val SAFE_ASSET_LEAF_RE = Regex("^[A-Za-z0-9._-]{1,128}$")
 private val FRONTMATTER_RE = Regex("^---\\r?\\n[\\s\\S]*?\\r?\\n---\\r?\\n*")
-private val FENCED_JS_RE = Regex("```(?:js|javascript|mjs)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE)
-private val OPEN_FENCE_JS_RE = Regex("^```(?:js|javascript|mjs)?\\s*\\r?\\n([\\s\\S]*)$", RegexOption.IGNORE_CASE)
 private val GEMINI_STOP_REASONS = setOf("SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII")
+
+internal fun fitsHostJsonReply(obj: JSONObject, maxBytes: Int = MAX_HOST_WIRE_BYTES): Boolean =
+  obj.toString().toByteArray(StandardCharsets.UTF_8).size <= maxBytes
+
+private fun extractJsFence(raw: String): String {
+  val s = raw.trim()
+  if (s.isEmpty()) return ""
+  val openIdx = s.indexOf("```")
+  if (openIdx < 0) return s
+  var after = openIdx + 3
+  val tail = s.substring(after, min(s.length, after + 11)).lowercase(Locale.ROOT)
+  fun skipLang(len: Int) {
+    val ch = if (len < tail.length) tail[len] else '\u0000'
+    if (ch == '\u0000' || ch == '\n' || ch == '\r' || ch == ' ' || ch == '\t' || ch == '`') after += len
+  }
+  when {
+    tail.startsWith("javascript") -> skipLang(10)
+    tail.startsWith("mjs") -> skipLang(3)
+    tail.startsWith("js") -> skipLang(2)
+  }
+  val closeIdx = s.indexOf("```", after)
+  if (closeIdx >= 0) return s.substring(after, closeIdx).trim()
+  if (openIdx == 0) {
+    val nl = s.indexOf('\n', after)
+    if (nl >= 0 && s.substring(after, nl).isBlank()) return s.substring(nl + 1).trim()
+  }
+  return s
+}
 
 internal fun readBlobUtf8(store: StateStore, blobId: String): String? {
   val id = blobId.trim()
@@ -91,12 +119,13 @@ private fun extractLlmTextFromJson(provider: String, rawText: String): Pair<Stri
     ?: return null to "Invalid JSON response from model"
   val p = provider.lowercase(Locale.ROOT)
   if (p == "gemini") {
-    val blockReason = json.optJSONObject("promptFeedback")?.optString("blockReason", "").orEmpty()
+    val pf = json.optJSONObject("promptFeedback")
+    val blockReason = if (pf != null && !pf.isNull("blockReason")) (pf.opt("blockReason") as? String).orEmpty() else ""
     if (blockReason.isNotEmpty() && blockReason != "BLOCK_REASON_UNSPECIFIED") {
       return null to "Gemini blocked the request ($blockReason)."
     }
     val first = json.optJSONArray("candidates")?.optJSONObject(0)
-    val finishReason = first?.optString("finishReason", "").orEmpty()
+    val finishReason = if (first != null && !first.isNull("finishReason")) (first.opt("finishReason") as? String).orEmpty() else ""
     if (finishReason in GEMINI_STOP_REASONS) {
       return null to "Gemini stopped generating ($finishReason)."
     }
@@ -105,8 +134,9 @@ private fun extractLlmTextFromJson(provider: String, rawText: String): Pair<Stri
     if (parts != null) {
       for (i in 0 until parts.length()) {
         val part = parts.optJSONObject(i) ?: continue
-        if (!part.optBoolean("thought", false) && part.has("text") && !part.isNull("text")) {
-          sb.append(part.optString("text", ""))
+        val t = part.opt("text") as? String
+        if (!part.optBoolean("thought", false) && t != null) {
+          sb.append(t)
         }
       }
     }
@@ -122,15 +152,16 @@ private fun extractLlmTextFromJson(provider: String, rawText: String): Pair<Stri
     if (blocks != null) {
       for (i in 0 until blocks.length()) {
         val b = blocks.optJSONObject(i) ?: continue
-        if (b.optString("type", "") == "text" && b.has("text") && !b.isNull("text")) {
-          sb.append(b.optString("text", ""))
+        val t = b.opt("text") as? String
+        if ((b.opt("type") as? String) == "text" && t != null) {
+          sb.append(t)
         }
       }
     }
     return sb.toString() to null
   }
   val msg = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-  val content = if (msg != null && msg.has("content") && !msg.isNull("content")) msg.optString("content", "") else ""
+  val content = (msg?.opt("content") as? String).orEmpty()
   return content to null
 }
 
@@ -191,7 +222,8 @@ internal fun AppHostFunctions.registerTextAndPdfPrimitives() {
       }
       val createdIds = mutableListOf<String>()
       var tmp: File? = null
-      runCatching {
+      try {
+        runCatching {
           val pdfFile = File.createTempFile("studio_pdf_", ".pdf", appContext.cacheDir)
           tmp = pdfFile
           pdfFile.writeBytes(bytes)
@@ -233,7 +265,9 @@ internal fun AppHostFunctions.registerTextAndPdfPrimitives() {
           for (id in createdIds) runCatching { AetherBlobRegistry.release(store, id, TRUSTED_OWNER) }
           completeJson(cb, JSONObject().put("error", e.message ?: "Could not render PDF"))
         }
-      tmp?.delete()
+      } finally {
+        tmp?.delete()
+      }
     }
   }
 
@@ -250,59 +284,56 @@ internal fun AppHostFunctions.registerTextAndPdfPrimitives() {
     val provider = args.optString("provider", "")
     val stripFm = args.optBoolean("stripFrontmatter", false)
     io.execute {
-      val input =
-        if (blobId.isNotEmpty()) {
-          val stat = AetherBlobRegistry.stat(store, blobId, TRUSTED_OWNER)
-          if (stat == null) {
-            completeJson(cb, JSONObject().put("error", "Blob not found"))
-            return@execute
+      runCatching {
+        val input =
+          if (blobId.isNotEmpty()) {
+            val stat = AetherBlobRegistry.stat(store, blobId, TRUSTED_OWNER)
+              ?: throw IllegalStateException("Blob not found")
+            if (stat.byteLength > MAX_TEXT_BLOB_BYTES.toLong()) {
+              throw IllegalStateException("Text exceeds 32 MB limit")
+            }
+            readBlobUtf8(store, blobId) ?: throw IllegalStateException("Blob not found")
+          } else {
+            inlineText
           }
-          if (stat.byteLength > MAX_TEXT_BLOB_BYTES.toLong()) {
-            completeJson(cb, JSONObject().put("error", "Text exceeds 32 MB limit"))
-            return@execute
+        if (op == "extractLlmText") {
+          val (out, err) = extractLlmTextFromJson(provider, input)
+          if (err != null) {
+            completeJson(cb, JSONObject().put("error", err))
+            return@runCatching
           }
-          readBlobUtf8(store, blobId) ?: run {
-            completeJson(cb, JSONObject().put("error", "Blob not found"))
-            return@execute
+          val text = out ?: ""
+          val bytes = text.toByteArray(StandardCharsets.UTF_8)
+          if (bytes.size <= EXTRACT_LLM_INLINE_ONLY_BYTES) {
+            val inlineReply = JSONObject().put("text", text).put("blobId", "").put("byteLength", bytes.size)
+            if (fitsHostJsonReply(inlineReply)) {
+              completeJson(cb, inlineReply)
+              return@runCatching
+            }
           }
-        } else {
-          inlineText
+          val handle = AetherBlobRegistry.register(store, bytes, "text/plain", "llm-reply.txt", appContext, TRUSTED_OWNER)
+          val withText = JSONObject().put("text", text).put("blobId", handle.blobId).put("byteLength", handle.byteLength)
+          completeJson(
+            cb,
+            if (fitsHostJsonReply(withText)) withText
+            else JSONObject().put("text", "").put("blobId", handle.blobId).put("byteLength", handle.byteLength),
+          )
+          return@runCatching
         }
-      if (op == "extractLlmText") {
-        val (out, err) = extractLlmTextFromJson(provider, input)
-        if (err != null) {
-          completeJson(cb, JSONObject().put("error", err))
-          return@execute
-        }
-        val text = out ?: ""
-        val bytes = text.toByteArray(StandardCharsets.UTF_8)
-        if (bytes.size <= 200_000) {
-          completeJson(cb, JSONObject().put("text", text).put("blobId", "").put("byteLength", bytes.size))
-          return@execute
-        }
-        val handle = AetherBlobRegistry.register(store, bytes, "text/plain", "llm-reply.txt", appContext, TRUSTED_OWNER)
-        completeJson(cb, JSONObject().put("text", "").put("blobId", handle.blobId).put("byteLength", handle.byteLength))
-        return@execute
+        val extracted = if (stripFm) input.replaceFirst(FRONTMATTER_RE, "").trim() else extractJsFence(input)
+        val bytes = extracted.toByteArray(StandardCharsets.UTF_8)
+        val handle = AetherBlobRegistry.register(store, bytes, "text/javascript", "extracted.js", appContext, TRUSTED_OWNER)
+        val withText =
+          JSONObject()
+            .put("blobId", handle.blobId)
+            .put("byteLength", handle.byteLength)
+            .put("found", extracted.isNotEmpty())
+            .put("text", extracted)
+        if (!fitsHostJsonReply(withText)) withText.put("text", "")
+        completeJson(cb, withText)
+      }.onFailure { e ->
+        completeJson(cb, JSONObject().put("error", e.message ?: "Failed to extract text"))
       }
-      val extracted =
-        if (stripFm) {
-          input.replaceFirst(FRONTMATTER_RE, "").trim()
-        } else {
-          val s = input.trim()
-          val m = FENCED_JS_RE.find(s)
-          if (m != null) m.groupValues[1].trim()
-          else OPEN_FENCE_JS_RE.find(s)?.groupValues?.get(1)?.trim() ?: s
-        }
-      val bytes = extracted.toByteArray(StandardCharsets.UTF_8)
-      val handle = AetherBlobRegistry.register(store, bytes, "text/javascript", "extracted.js", appContext, TRUSTED_OWNER)
-      completeJson(
-        cb,
-        JSONObject()
-          .put("blobId", handle.blobId)
-          .put("byteLength", handle.byteLength)
-          .put("found", extracted.isNotEmpty())
-          .put("text", if (bytes.size <= 200_000) extracted else ""),
-      )
     }
   }
 
@@ -336,23 +367,31 @@ internal fun AppHostFunctions.registerTextAndPdfPrimitives() {
       val total = bytes.size
       val offset = args.optInt("offset", 0).coerceIn(0, total)
       val maxBytes = args.optInt("maxBytes", MAX_CHUNK_BYTES).coerceIn(1, MAX_CHUNK_BYTES)
-      var end = min(total, offset + maxBytes)
-      if (end > offset && end < total) {
-        var adj = end
-        while (adj > offset && adj >= end - 3 && (bytes[adj].toInt() and 0xC0) == 0x80) adj -= 1
-        if (adj > offset) end = adj
+      fun alignEnd(candidate: Int): Int {
+        if (candidate <= offset || candidate >= total) return candidate
+        var adj = candidate
+        while (adj > offset && adj >= candidate - 3 && (bytes[adj].toInt() and 0xC0) == 0x80) adj -= 1
+        return if (adj > offset) adj else candidate
       }
-      val sliceLen = end - offset
-      val text = String(bytes, offset, sliceLen, StandardCharsets.UTF_8)
-      completeJson(
-        cb,
-        JSONObject()
-          .put("text", text)
-          .put("offset", offset)
-          .put("byteLength", sliceLen)
-          .put("totalBytes", total)
-          .put("done", offset + sliceLen >= total),
-      )
+      var end = alignEnd(min(total, offset + maxBytes))
+      while (true) {
+        val sliceLen = end - offset
+        val text = String(bytes, offset, sliceLen, StandardCharsets.UTF_8)
+        val reply =
+          JSONObject()
+            .put("text", text)
+            .put("offset", offset)
+            .put("byteLength", sliceLen)
+            .put("totalBytes", total)
+            .put("done", end >= total)
+        if (end <= offset + 1 || fitsHostJsonReply(reply)) {
+          completeJson(cb, reply)
+          break
+        }
+        val nextLen = max(1, (end - offset) / 2)
+        val nextEnd = alignEnd(offset + nextLen)
+        end = if (nextEnd < end) nextEnd else offset + nextLen
+      }
     }
   }
 
@@ -373,41 +412,37 @@ internal fun AppHostFunctions.registerTextAndPdfPrimitives() {
     val name = sanitizeSaveFilename(args.optString("name", "text.txt"), "text.txt")
     val appendTo = args.optString("appendToBlobId", "").trim()
     io.execute {
-      val combined =
-        if (appendTo.isNotEmpty()) {
-          val stat = AetherBlobRegistry.stat(store, appendTo, TRUSTED_OWNER)
-          if (stat == null) {
-            completeJson(cb, JSONObject().put("error", "Source blob not found"))
-            return@execute
+      runCatching {
+        val combined =
+          if (appendTo.isNotEmpty()) {
+            val stat = AetherBlobRegistry.stat(store, appendTo, TRUSTED_OWNER)
+              ?: throw IllegalStateException("Source blob not found")
+            if (stat.byteLength + chunk.size.toLong() > MAX_TEXT_BLOB_BYTES.toLong()) {
+              throw IllegalStateException("Blob exceeds 32 MB limit")
+            }
+            val prev = AetherBlobRegistry.read(store, appendTo, TRUSTED_OWNER)
+              ?: throw IllegalStateException("Source blob not found")
+            if (prev.size + chunk.size > MAX_TEXT_BLOB_BYTES) {
+              throw IllegalStateException("Blob exceeds 32 MB limit")
+            }
+            val out = ByteArray(prev.size + chunk.size)
+            System.arraycopy(prev, 0, out, 0, prev.size)
+            System.arraycopy(chunk, 0, out, prev.size, chunk.size)
+            out
+          } else {
+            chunk
           }
-          if (stat.byteLength + chunk.size.toLong() > MAX_TEXT_BLOB_BYTES.toLong()) {
-            completeJson(cb, JSONObject().put("error", "Blob exceeds 32 MB limit"))
-            return@execute
-          }
-          val prev = AetherBlobRegistry.read(store, appendTo, TRUSTED_OWNER)
-          if (prev == null) {
-            completeJson(cb, JSONObject().put("error", "Source blob not found"))
-            return@execute
-          }
-          if (prev.size + chunk.size > MAX_TEXT_BLOB_BYTES) {
-            completeJson(cb, JSONObject().put("error", "Blob exceeds 32 MB limit"))
-            return@execute
-          }
-          val out = ByteArray(prev.size + chunk.size)
-          System.arraycopy(prev, 0, out, 0, prev.size)
-          System.arraycopy(chunk, 0, out, prev.size, chunk.size)
-          out
-        } else {
-          chunk
-        }
-      val handle = AetherBlobRegistry.register(store, combined, mime, name, appContext, TRUSTED_OWNER)
-      completeJson(
-        cb,
-        JSONObject()
-          .put("blobId", handle.blobId)
-          .put("byteLength", handle.byteLength)
-          .put("mimeType", handle.mimeType),
-      )
+        val handle = AetherBlobRegistry.register(store, combined, mime, name, appContext, TRUSTED_OWNER)
+        completeJson(
+          cb,
+          JSONObject()
+            .put("blobId", handle.blobId)
+            .put("byteLength", handle.byteLength)
+            .put("mimeType", handle.mimeType),
+        )
+      }.onFailure { e ->
+        completeJson(cb, JSONObject().put("error", e.message ?: "Failed to write blob"))
+      }
     }
   }
 

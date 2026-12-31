@@ -94,6 +94,21 @@ export function fitsUtf8Bytes(str, maxBytes) {
   return utf8ByteLength(s) <= maxBytes;
 }
 
+export const MAX_HOST_WIRE_BYTES = 240_000;
+
+/**
+ * Checks whether the JSON-serialized UTF-8 representation of `value` fits
+ * within `maxBytes` (default `240_000`, below AetherUX's `262_144`-byte
+ * `Aether.host` wire cap).
+ */
+export function fitsHostJson(value, maxBytes = MAX_HOST_WIRE_BYTES) {
+  try {
+    return fitsUtf8Bytes(JSON.stringify(value), maxBytes);
+  } catch {
+    return false;
+  }
+}
+
 export function safeDecodeComponent(raw) {
   const s = raw == null ? '' : String(raw);
   try {
@@ -175,10 +190,11 @@ function normalizeDotSegments(pathname) {
 }
 
 function parseAuthority(authority, protocol) {
-  // Reject whitespace, backslashes, angle brackets, control chars, and `@`/userinfo
-  // on the full authority before splitting so parser differentials (e.g. `evil\@127.0.0.1`)
-  // and credential-bearing URLs cannot bypass scheme/host checks.
-  if (!authority || /[\s\\<>@\x00-\x1f\x7f]/.test(authority)) return null;
+  // Reject whitespace, backslashes, angle brackets, control chars, non-ASCII
+  // (e.g. Kelvin sign `\u212a` before `.toLowerCase()`), and `@`/userinfo on
+  // the full authority before splitting so parser differentials cannot bypass
+  // scheme/host checks.
+  if (!authority || /[\s\\<>@\x00-\x1f\x7f]|[^\x21-\x7e]/.test(authority)) return null;
   let hostname = '';
   let port = '';
   if (authority.startsWith('[')) {

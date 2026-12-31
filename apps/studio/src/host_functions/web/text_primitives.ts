@@ -18,15 +18,26 @@
  * room preview.
  */
 
+import {utf8ByteLength} from '../../lib/url_utils.mjs';
 import {qrDataUrl} from './qr.ts';
 import {applyRoomPreview, clearRoomPreview} from './room_preview.ts';
 import {aether, write} from './state.ts';
-import {sanitizeSaveMimeType, studioAssetUrl} from './utils.ts';
+import {sanitizeSaveFilename, sanitizeSaveMimeType, studioAssetUrl} from './utils.ts';
 import {viewportElement} from './viewport.ts';
 
 const MAX_TEXT_BLOB_BYTES = 32 * 1024 * 1024;
 const MAX_CHUNK_BYTES = 240 * 1024;
+export const MAX_HOST_WIRE_BYTES = 240_000;
+const EXTRACT_LLM_INLINE_ONLY_BYTES = 16_384;
 const SAFE_ASSET_LEAF_RE = /^[A-Za-z0-9._-]{1,128}$/;
+
+export function fitsHostJsonReply(obj, maxBytes = MAX_HOST_WIRE_BYTES) {
+  try {
+    return utf8ByteLength(JSON.stringify(obj)) <= maxBytes;
+  } catch {
+    return false;
+  }
+}
 
 function getBlobs() {
   const a = aether();
@@ -41,10 +52,26 @@ function stripYamlFrontmatter(raw) {
 
 function extractJsBlock(raw) {
   const s = String(raw || '').trim();
-  const match = s.match(/```(?:js|javascript|mjs)?\s*([\s\S]*?)```/i);
-  if (match) return match[1].trim();
-  const open = s.match(/^```(?:js|javascript|mjs)?\s*\r?\n([\s\S]*)$/i);
-  return open ? open[1].trim() : s;
+  if (!s) return '';
+  const openIdx = s.indexOf('```');
+  if (openIdx < 0) return s;
+  let after = openIdx + 3;
+  const tail = s.slice(after, after + 11).toLowerCase();
+  const skipLang = (len) => {
+    const ch = tail.charAt(len);
+    if (!ch || ch === '\n' || ch === '\r' || ch === ' ' || ch === '\t' || ch === '`') after += len;
+  };
+  if (tail.startsWith('javascript')) skipLang(10);
+  else if (tail.startsWith('mjs')) skipLang(3);
+  else if (tail.startsWith('js')) skipLang(2);
+  const rest = s.slice(after);
+  const closeRel = rest.indexOf('```');
+  if (closeRel >= 0) return rest.slice(0, closeRel).trim();
+  if (openIdx === 0) {
+    const nl = rest.indexOf('\n');
+    if (nl >= 0 && rest.slice(0, nl).trim() === '') return rest.slice(nl + 1).trim();
+  }
+  return s;
 }
 
 function extractLlmTextFromJson(provider, rawText) {
@@ -164,26 +191,32 @@ export const textAndPdfPrimitiveHandlers = {
         if (res.error) return {error: res.error};
         const out = res.text || '';
         const bytes = new Blob([out], {type: 'text/plain;charset=utf-8'});
-        if (bytes.size <= 200_000) {
-          return {text: out, blobId: '', byteLength: bytes.size};
+        if (bytes.size <= EXTRACT_LLM_INLINE_ONLY_BYTES) {
+          const inlineReply = {text: out, blobId: '', byteLength: bytes.size};
+          if (fitsHostJsonReply(inlineReply)) return inlineReply;
         }
-        if (!blobs) return {error: 'Aether.blobs unavailable'};
+        if (!blobs) {
+          const inlineReply = {text: out, blobId: '', byteLength: bytes.size};
+          return fitsHostJsonReply(inlineReply) ? inlineReply : {error: 'Aether.blobs unavailable'};
+        }
         const handle = await blobs.register(bytes, {mimeType: 'text/plain', name: 'llm-reply.txt'});
-        return {text: '', blobId: handle.blobId, byteLength: handle.byteLength};
+        const withText = {text: out, blobId: handle.blobId, byteLength: handle.byteLength};
+        return fitsHostJsonReply(withText)
+          ? withText
+          : {text: '', blobId: handle.blobId, byteLength: handle.byteLength};
       }
       const extracted = a.stripFrontmatter ? stripYamlFrontmatter(input) : extractJsBlock(input);
       const found = Boolean(extracted);
       const bytes = new Blob([extracted], {type: 'text/javascript;charset=utf-8'});
       if (blobs) {
         const handle = await blobs.register(bytes, {mimeType: 'text/javascript', name: 'extracted.js'});
-        return {
-          blobId: handle.blobId,
-          byteLength: handle.byteLength,
-          found,
-          text: bytes.size <= 200_000 ? extracted : '',
-        };
+        const withText = {blobId: handle.blobId, byteLength: handle.byteLength, found, text: extracted};
+        return fitsHostJsonReply(withText)
+          ? withText
+          : {blobId: handle.blobId, byteLength: handle.byteLength, found, text: ''};
       }
-      return {blobId: '', byteLength: bytes.size, found, text: extracted};
+      const inlineOnly = {blobId: '', byteLength: bytes.size, found, text: extracted};
+      return fitsHostJsonReply(inlineOnly) ? inlineOnly : {error: 'Aether.blobs unavailable'};
     },
   },
 
@@ -199,18 +232,29 @@ export const textAndPdfPrimitiveHandlers = {
       const total = Number(blob.size) || 0;
       if (total > MAX_TEXT_BLOB_BYTES) return {error: 'Blob exceeds 32 MB limit'};
       const offset = Math.max(0, Math.min(total, Math.floor(Number(a.offset) || 0)));
-      const maxBytes = Math.max(1, Math.min(MAX_CHUNK_BYTES, Math.floor(Number(a.maxBytes) || MAX_CHUNK_BYTES)));
-      let end = Math.min(total, offset + maxBytes);
-      if (end > offset && end < total) {
-        const probeStart = Math.max(offset, end - 3);
-        const tail = new Uint8Array(await blob.slice(probeStart, end + 1).arrayBuffer());
-        let adj = end;
+      const rawMax =
+        a.maxBytes === undefined || a.maxBytes === null || a.maxBytes === ''
+          ? MAX_CHUNK_BYTES
+          : Number(a.maxBytes);
+      const maxBytes = Math.max(1, Math.min(MAX_CHUNK_BYTES, Math.floor(Number.isFinite(rawMax) ? rawMax : MAX_CHUNK_BYTES)));
+      const alignEnd = async (candidate) => {
+        if (candidate <= offset || candidate >= total) return candidate;
+        const probeStart = Math.max(offset, candidate - 3);
+        const tail = new Uint8Array(await blob.slice(probeStart, candidate + 1).arrayBuffer());
+        let adj = candidate;
         while (adj > offset && (tail[adj - probeStart] & 0xc0) === 0x80) adj -= 1;
-        if (adj > offset) end = adj;
+        return adj > offset ? adj : candidate;
+      };
+      let end = await alignEnd(Math.min(total, offset + maxBytes));
+      while (true) {
+        const slice = blob.slice(offset, end);
+        const text = await slice.text();
+        const reply = {text, offset, byteLength: slice.size, totalBytes: total, done: end >= total};
+        if (end <= offset + 1 || fitsHostJsonReply(reply)) return reply;
+        const nextLen = Math.max(1, Math.floor((end - offset) / 2));
+        const nextEnd = await alignEnd(offset + nextLen);
+        end = nextEnd < end ? nextEnd : offset + nextLen;
       }
-      const slice = blob.slice(offset, end);
-      const text = await slice.text();
-      return {text, offset, byteLength: slice.size, totalBytes: total, done: end >= total};
     },
   },
 
@@ -223,7 +267,7 @@ export const textAndPdfPrimitiveHandlers = {
       const chunk = new Blob([text], {type: 'text/plain;charset=utf-8'});
       if (chunk.size > MAX_CHUNK_BYTES) return {error: 'Chunk exceeds 240 KB limit'};
       const mime = sanitizeSaveMimeType(a.mimeType, 'text/plain').split(';')[0];
-      const name = String(a.name || 'text.txt').slice(0, 128);
+      const name = sanitizeSaveFilename(a.name, 'text.txt');
       let combined = chunk;
       const appendTo = String(a.appendToBlobId || '').trim();
       if (appendTo) {

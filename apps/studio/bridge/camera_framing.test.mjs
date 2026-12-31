@@ -151,7 +151,7 @@ test('Studio Phase A Frame controls maintain Web, Android, and iOS parity', () =
     ['ios', 'src/host_functions/ios.swift'],
   ]) {
     const src = readHostSource(platform, studioDir);
-    assert.ok(src.includes('studio.host.viewport'), `${rel} missing studio.host.camera`);
+    assert.ok(src.includes('studio.host.viewport'), `${rel} missing studio.host.viewport`);
     assert.ok(src.includes('maxFieldOfView'), `${rel} missing maxFieldOfView`);
     assert.ok(src.includes('cameraAction'), `${rel} missing cameraAction`);
     assert.ok(src.includes('viewerBookmarkName'), `${rel} missing viewerBookmarkName`);

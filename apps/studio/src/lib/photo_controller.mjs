@@ -387,8 +387,6 @@ export async function shootPhoto(args) {
 
 export async function onPhotoCaptured(args) {
   const ev = args || {};
-  // TEMPORARY(S5a->S5b): Forward mobile silent captures triggered by S5b
-  // DirectLlm visual turns and bridge capture requests to the host waiter.
   const hasRev =
     ev.revision !== undefined && ev.revision !== null && ev.revision !== '' && typeof ev.revision !== 'boolean';
   const rev = hasRev ? Number(ev.revision) : NaN;

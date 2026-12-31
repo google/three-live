@@ -37,11 +37,11 @@ import {
   MAX_DIRECT_MEDIA_TOTAL_BYTES,
   MAX_DIRECT_PDF_PAGES,
   MAX_DIRECT_RASTER_PARTS,
-  MAX_INLINE_HOST_TEXT_BYTES,
   extractJsBlockSafe,
   guessMediaMime,
   slugFromPrompt,
   stripYamlFrontmatter,
+  writeTextToBlob,
 } from './llm_prompts.mjs';
 import {isAbortError} from './llm_providers.mjs';
 import {pushLocalNavEntry, refreshCurrentLocalNavSnapshot} from './navigation.mjs';
@@ -56,7 +56,7 @@ import {
   sreg,
   write,
 } from './studio_store.mjs';
-import {resolveStudioAssetUrl} from './url_utils.mjs';
+import {fitsHostJson, resolveStudioAssetUrl} from './url_utils.mjs';
 
 export async function loadArchSkillGuidance() {
   if (typeof sctx.cachedArchSkillText === 'string') return sctx.cachedArchSkillText;
@@ -86,8 +86,15 @@ export async function loadArchSkillGuidance() {
 
 async function prepareDirectMediaParts(items, provider, tempBlobs) {
   const nativePdf = provider === 'gemini' || provider === 'anthropic';
+  let fixedPartCount = 0;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const name = asStr(it && it.name, 'file');
+    const isPdf = Boolean(it && it.isPdf) || name.toLowerCase().endsWith('.pdf');
+    if (!isPdf || nativePdf) fixedPartCount += 1;
+  }
   const out = [];
-  let rasterBudget = MAX_DIRECT_RASTER_PARTS;
+  let rasterBudget = Math.max(0, MAX_DIRECT_RASTER_PARTS - fixedPartCount);
   let totalBytes = 0;
   for (let i = 0; i < items.length; i++) {
     const it = items[i];
@@ -102,9 +109,10 @@ async function prepareDirectMediaParts(items, provider, tempBlobs) {
     const isPdf = Boolean(it && it.isPdf) || name.toLowerCase().endsWith('.pdf');
     if (isPdf) {
       if (nativePdf) {
-        out.push({blobId, mimeType: 'application/pdf', name});
+        if (out.length < MAX_DIRECT_RASTER_PARTS) out.push({blobId, mimeType: 'application/pdf', name});
       } else {
-        const take = Math.min(MAX_DIRECT_PDF_PAGES, rasterBudget);
+        const remainingSlots = MAX_DIRECT_RASTER_PARTS - out.length;
+        const take = Math.min(MAX_DIRECT_PDF_PAGES, rasterBudget, remainingSlots);
         if (take <= 0) {
           appendEditLog('Skipped remaining PDF ' + name + ' (page raster cap reached)');
           continue;
@@ -126,10 +134,16 @@ async function prepareDirectMediaParts(items, provider, tempBlobs) {
           const pgId = asStr(pg && pg.blobId, '');
           if (!pgId) continue;
           tempBlobs.push(pgId);
-          out.push({blobId: pgId, mimeType: asStr(pg.mimeType, 'image/png'), name: name + '#p' + (p + 1)});
+          if (out.length < MAX_DIRECT_RASTER_PARTS) {
+            out.push({blobId: pgId, mimeType: asStr(pg.mimeType, 'image/png'), name: name + '#p' + (p + 1)});
+          }
         }
         rasterBudget -= pages.length;
       }
+      continue;
+    }
+    if (out.length >= MAX_DIRECT_RASTER_PARTS) {
+      appendEditLog('Skipped ' + name + ' (attachment cap reached)');
       continue;
     }
     const mime = guessMediaMime(name, it && it.mimeType);
@@ -156,44 +170,50 @@ async function prepareDirectMediaParts(items, provider, tempBlobs) {
 }
 
 export async function compileCandidateScript(code, codeBlobId, scriptName, summary, myGen) {
-  if (sctx.platform === 'web') {
-    const res = await callHost('studio.host.openScene', {
+  let effectiveBlobId = asStr(codeBlobId, '').trim();
+  let tempBlobId = '';
+  try {
+    if (!effectiveBlobId && !fitsHostJson({op: 'executeScript', code, blobId: '', name: scriptName, summary})) {
+      tempBlobId = await writeTextToBlob(code, 'text/javascript', scriptName || 'scene.js');
+      effectiveBlobId = tempBlobId;
+    }
+    const payload = {
       op: 'executeScript',
-      code: codeBlobId ? '' : code,
-      blobId: codeBlobId || '',
+      code: effectiveBlobId ? '' : code,
+      blobId: effectiveBlobId,
       name: scriptName,
       summary,
-    });
+    };
+    if (sctx.platform === 'web') {
+      const res = await callHost('studio.host.openScene', payload);
+      if (myGen !== sctx.directMediaJobGen) return {ok: false, cancelled: true, error: 'Cancelled'};
+      if (res && res.ok) return {ok: true, error: ''};
+      return {ok: false, error: asStr(res && res.error, 'Script compile error')};
+    }
+    const wait = beginSceneCompileWait(25000);
+    const res = await callHost('studio.host.openScene', payload);
+    if (res && res.error) {
+      cancelSceneCompileWait(res.error);
+      return {ok: false, error: asStr(res.error, 'Script compile error')};
+    }
+    const settled = await wait;
     if (myGen !== sctx.directMediaJobGen) return {ok: false, cancelled: true, error: 'Cancelled'};
-    if (res && res.ok) return {ok: true, error: ''};
-    return {ok: false, error: asStr(res && res.error, 'Script compile error')};
+    return settled;
+  } finally {
+    if (tempBlobId) await releaseBlobSafe(tempBlobId);
   }
-  const wait = beginSceneCompileWait(25000);
-  const res = await callHost('studio.host.openScene', {
-    op: 'executeScript',
-    code: codeBlobId ? '' : code,
-    blobId: codeBlobId || '',
-    name: scriptName,
-    summary,
-  });
-  if (res && res.error) {
-    cancelSceneCompileWait(res.error);
-    return {ok: false, error: asStr(res.error, 'Script compile error')};
-  }
-  const settled = await wait;
-  if (myGen !== sctx.directMediaJobGen) return {ok: false, cancelled: true, error: 'Cancelled'};
-  return settled;
 }
 
 export async function extractCodeFromReply(reply, tempBlobs) {
+  const replyBlobId = asStr(reply && reply.blobId, '').trim();
   const ext = await extractJsBlockSafe({
-    text: reply && reply.text ? reply.text : '',
-    blobId: reply && reply.blobId && (!reply.text || reply.text.length > MAX_INLINE_HOST_TEXT_BYTES) ? reply.blobId : '',
+    text: replyBlobId ? '' : reply && reply.text ? reply.text : '',
+    blobId: replyBlobId,
   });
-  if (ext.blobId && (!reply || ext.blobId !== reply.blobId)) tempBlobs.push(ext.blobId);
+  if (ext.blobId && ext.blobId !== replyBlobId) tempBlobs.push(ext.blobId);
   return {
     code: ext.text || '',
-    blobId: ext.text ? '' : ext.blobId || '',
+    blobId: ext.blobId || '',
   };
 }
 
@@ -223,12 +243,13 @@ async function captureViewportBlob(tempBlobs) {
   }
 }
 
-export async function runDirectMediaBuild(cfg, job, prompt) {
-  const myGen = ++sctx.directMediaJobGen;
+export async function runDirectMediaBuild(cfg, job, prompt, existingGen) {
+  const myGen = typeof existingGen === 'number' ? existingGen : ++sctx.directMediaJobGen;
   const ac = typeof AbortController === 'function' ? new AbortController() : null;
   sctx.directMediaAbort = ac;
   const signal = ac ? ac.signal : undefined;
   const tempBlobs = [];
+  let snapId = '';
   const items = Array.isArray(job && job.items) ? job.items : [];
   if (job && job.ownsBlobs) {
     for (let i = 0; i < items.length; i++) {
@@ -296,7 +317,8 @@ export async function runDirectMediaBuild(cfg, job, prompt) {
     try {
       reply = await callDirectMultimodalLlm(cfg, systemPrompt, turns, signal);
     } catch (err) {
-      if (myGen !== sctx.directMediaJobGen || isAbortError(err)) return;
+      if (myGen !== sctx.directMediaJobGen) return;
+      if (isAbortError(err)) throw err;
       throw err;
     }
     if (reply && reply.blobId) tempBlobs.push(reply.blobId);
@@ -306,7 +328,7 @@ export async function runDirectMediaBuild(cfg, job, prompt) {
 
     await refreshCurrentLocalNavSnapshot();
     const snapRes = await callHost('studio.host.snapshot', {op: 'captureTemp'}).catch(() => null);
-    const snapId = asStr(snapRes && snapRes.snapId, '');
+    snapId = asStr(snapRes && snapRes.snapId, '');
     await callHost('studio.host.openScene', {op: 'prepareDirectMedia', label, scriptName});
     if (myGen !== sctx.directMediaJobGen) return;
 
@@ -322,6 +344,11 @@ export async function runDirectMediaBuild(cfg, job, prompt) {
       compileErr = asStr(compiled.error, 'Compile error');
       appendEditLog('Compile error: ' + compileErr);
       if (attempt >= DIRECT_MEDIA_REPAIR_TURNS) break;
+      const priorAssistant = (reply && reply.text ? reply.text : extracted.code).trim();
+      if (!priorAssistant) {
+        appendEditLog('Generated script is too large for inline compile repair; skipping repair.');
+        break;
+      }
       turns.push(
         {role: 'assistant', text: reply && reply.text ? reply.text : extracted.code, parts: []},
         {
@@ -336,7 +363,7 @@ export async function runDirectMediaBuild(cfg, job, prompt) {
       try {
         reply = await callDirectMultimodalLlm(cfg, systemPrompt, turns, signal);
       } catch (rErr) {
-        if (myGen !== sctx.directMediaJobGen || isAbortError(rErr)) return;
+        if (myGen !== sctx.directMediaJobGen) return;
         throw rErr;
       }
       if (reply && reply.blobId) tempBlobs.push(reply.blobId);
@@ -350,18 +377,28 @@ export async function runDirectMediaBuild(cfg, job, prompt) {
     if (myGen !== sctx.directMediaJobGen) return;
     if (compileErr) {
       if (snapId) {
-        const restored = await callHost('studio.host.snapshot', {op: 'restoreTemp', snapId}).catch(() => null);
+        const sid = snapId;
+        snapId = '';
+        const restored = await callHost('studio.host.snapshot', {op: 'restoreTemp', snapId: sid}).catch(() => null);
         if (restored && restored.restored && typeof sreg.syncLifecycleFromRestore === 'function') {
           sreg.syncLifecycleFromRestore(restored);
         }
       }
       throw new Error('Generated script failed to compile: ' + compileErr);
     }
-    if (snapId) void callHost('studio.host.snapshot', {op: 'releaseTemp', snapId}).catch(() => {});
+    if (snapId) {
+      const sid = snapId;
+      snapId = '';
+      void callHost('studio.host.snapshot', {op: 'releaseTemp', snapId: sid}).catch(() => {});
+    }
 
     let best = extracted;
     let visualUsed = 0;
     for (let v = 1; v <= DIRECT_MEDIA_VISUAL_TURNS; v++) {
+      if (!best.code.trim()) {
+        appendEditLog('Generated script is too large for inline visual refinement; skipping.');
+        break;
+      }
       setEditStep('Visual check ' + v + '/' + DIRECT_MEDIA_VISUAL_TURNS + '...', 'running');
       const shotBlobId = await captureViewportBlob(tempBlobs);
       if (myGen !== sctx.directMediaJobGen) return;
@@ -381,7 +418,8 @@ export async function runDirectMediaBuild(cfg, job, prompt) {
       try {
         vReply = await callDirectMultimodalLlm(cfg, systemPrompt, [{role: 'user', text: critiqueText, parts: turnParts}], signal);
       } catch (err) {
-        if (myGen !== sctx.directMediaJobGen || isAbortError(err)) return;
+        if (myGen !== sctx.directMediaJobGen) return;
+        if (isAbortError(err)) throw err;
         appendEditLog('Visual pass ' + v + ' skipped: ' + asStr(err && err.message, String(err)));
         break;
       }
@@ -398,7 +436,8 @@ export async function runDirectMediaBuild(cfg, job, prompt) {
       let candErr = compiled.ok ? '' : asStr(compiled.error, 'Compile error');
       if (candErr) {
         appendEditLog('Visual pass ' + v + ' compile error: ' + candErr);
-        try {
+        const priorCandText = (vReply && vReply.text ? vReply.text : cand.code).trim();
+        if (priorCandText) try {
           const rep = await callDirectMultimodalLlm(
             cfg,
             systemPrompt,
@@ -423,7 +462,8 @@ export async function runDirectMediaBuild(cfg, job, prompt) {
             }
           }
         } catch (repErr) {
-          if (myGen !== sctx.directMediaJobGen || isAbortError(repErr)) return;
+          if (myGen !== sctx.directMediaJobGen) return;
+          if (isAbortError(repErr)) throw repErr;
           candErr = asStr(repErr && repErr.message, String(repErr));
         }
       }
@@ -436,10 +476,16 @@ export async function runDirectMediaBuild(cfg, job, prompt) {
     }
     if (myGen !== sctx.directMediaJobGen) return;
 
+    let finalBlobId = best.blobId || '';
+    if (!finalBlobId && !fitsHostJson({op: 'finalizeDirectMedia', code: best.code, blobId: '', label, summary})) {
+      finalBlobId = await writeTextToBlob(best.code, 'text/javascript', scriptName || 'scene.js');
+      tempBlobs.push(finalBlobId);
+      if (myGen !== sctx.directMediaJobGen) return;
+    }
     await callHost('studio.host.openScene', {
       op: 'finalizeDirectMedia',
-      code: best.blobId ? '' : best.code,
-      blobId: best.blobId || '',
+      code: finalBlobId ? '' : best.code,
+      blobId: finalBlobId,
       label,
       summary,
     });
@@ -462,10 +508,28 @@ export async function runDirectMediaBuild(cfg, job, prompt) {
         : 'Generated 3D scene from ' + (items.length === 1 ? asStr(items[0].name, 'file') : items.length + ' reference files'),
     );
   } catch (err) {
-    if (myGen !== sctx.directMediaJobGen || isAbortError(err)) return;
+    if (myGen !== sctx.directMediaJobGen) return;
+    if (isAbortError(err)) {
+      batch(() => {
+        write('isEditing', false);
+        write('isLoadingModel', false);
+      });
+    }
     throw err;
   } finally {
     if (sctx.directMediaAbort === ac) sctx.directMediaAbort = null;
+    if (snapId) {
+      const sid = snapId;
+      snapId = '';
+      if (myGen === sctx.directMediaJobGen) {
+        const restored = await callHost('studio.host.snapshot', {op: 'restoreTemp', snapId: sid}).catch(() => null);
+        if (restored && restored.restored && typeof sreg.syncLifecycleFromRestore === 'function') {
+          sreg.syncLifecycleFromRestore(restored);
+        }
+      } else {
+        await callHost('studio.host.snapshot', {op: 'releaseTemp', snapId: sid}).catch(() => {});
+      }
+    }
     const seen = new Set();
     for (let i = 0; i < tempBlobs.length; i++) {
       const id = tempBlobs[i];

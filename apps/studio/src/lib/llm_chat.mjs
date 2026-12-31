@@ -19,8 +19,9 @@
  */
 
 import {
-  MAX_INLINE_HOST_TEXT_BYTES,
+  MAX_INLINE_REGEX_CHARS,
   resolveAnthropicMaxTokens,
+  writeTextToBlob,
 } from './llm_prompts.mjs';
 import {
   DIRECT_PROVIDER_DEFAULTS,
@@ -36,11 +37,11 @@ import {
   releaseBlobSafe,
   sctx,
 } from './studio_store.mjs';
-import {isAllowedDirectEndpoint} from './url_utils.mjs';
+import {MAX_HOST_WIRE_BYTES, fitsUtf8Bytes, isAllowedDirectEndpoint} from './url_utils.mjs';
 
 const MAX_BLOB_SUBSTITUTIONS = 16;
 
-function registerPartSubstitution(subs, seed, blobId) {
+function registerPartSubstitution(subs, haystacks, blobId) {
   const id = asStr(blobId, '').trim();
   if (!id) throw new Error('Missing attachment blobId');
   const keys = Object.keys(subs);
@@ -53,7 +54,7 @@ function registerPartSubstitution(subs, seed, blobId) {
   if (keys.length >= MAX_BLOB_SUBSTITUTIONS) {
     throw new Error('Too many attachments (maximum 16 images per request).');
   }
-  const token = makeUniqueBlobPlaceholder(seed);
+  const token = makeUniqueBlobPlaceholder(haystacks, subs);
   subs[token] = {blobId: id, encoding: 'base64'};
   return token;
 }
@@ -70,11 +71,11 @@ async function parseLlmResponseBlob(provider, respBlobId, label) {
   const outBlobId = asStr(res.blobId, '');
   const byteLength = Number(res.byteLength) || 0;
   let text = typeof res.text === 'string' ? res.text : '';
-  if (!text && outBlobId && byteLength > 0 && byteLength <= MAX_INLINE_HOST_TEXT_BYTES) {
+  if (!text && outBlobId && byteLength > 0 && byteLength <= MAX_INLINE_REGEX_CHARS) {
     const rd = await callHost('studio.host.text.readBlob', {
       blobId: outBlobId,
       offset: 0,
-      maxBytes: MAX_INLINE_HOST_TEXT_BYTES,
+      maxBytes: MAX_INLINE_REGEX_CHARS,
     });
     if (rd && typeof rd.text === 'string') text = rd.text;
   }
@@ -84,8 +85,12 @@ async function parseLlmResponseBlob(provider, respBlobId, label) {
 function buildRequestSpec(cfg, systemPrompt, turns) {
   const provider = cfg.provider;
   const subs = {};
-  const seed = asStr(systemPrompt, '').slice(0, 4096);
   const safeTurns = Array.isArray(turns) ? turns : [];
+  const seed = [asStr(systemPrompt, '')];
+  for (let i = 0; i < safeTurns.length; i++) {
+    const txt = asStr(safeTurns[i] && safeTurns[i].text, '');
+    if (txt) seed.push(txt);
+  }
 
   if (provider === 'gemini') {
     if (!cfg.hasKey || !cfg.secretKey) throw new Error('Gemini API key required');
@@ -213,21 +218,34 @@ export async function callDirectMultimodalLlm(cfg, systemPrompt, turns, signal) 
   const fetchFn = getFetch();
   if (!fetchFn) throw new Error('Network fetch unavailable');
   const spec = buildRequestSpec(cfg, systemPrompt, turns);
+  const hasSubs = Object.keys(spec.subs).length > 0;
   const init = {
     method: 'POST',
     headers: spec.headers,
-    body: spec.body,
     responseType: 'blob',
     maxBytes: 32 * 1024 * 1024,
     timeoutMs: 180000,
   };
-  if (spec.secretHeaders) init.secretHeaders = spec.secretHeaders;
-  if (Object.keys(spec.subs).length > 0) init.bodyBlobSubstitutions = spec.subs;
-  if (signal) init.signal = signal;
-
-  const res = await fetchFn(spec.url, init);
-  const respBlobId = res && res.blob ? asStr(res.blob.blobId, '') : '';
+  let bodyBlobId = '';
+  let respBlobId = '';
   try {
+    if (fitsUtf8Bytes(spec.body, MAX_HOST_WIRE_BYTES)) {
+      init.body = spec.body;
+      if (hasSubs) init.bodyBlobSubstitutions = spec.subs;
+    } else if (hasSubs) {
+      // AetherUX rejects combining `bodyBlobId` with `bodyBlobSubstitutions`.
+      throw new Error(
+        'Request template exceeds the 240 KB limit with attachments; shorten the prompt or script size.',
+      );
+    } else {
+      bodyBlobId = await writeTextToBlob(spec.body, 'application/json', 'llm-request.json');
+      init.bodyBlobId = bodyBlobId;
+    }
+    if (spec.secretHeaders) init.secretHeaders = spec.secretHeaders;
+    if (signal) init.signal = signal;
+
+    const res = await fetchFn(spec.url, init);
+    respBlobId = res && res.blob ? asStr(res.blob.blobId, '') : '';
     if (!res || !res.ok) {
       const status = res ? res.status : 'error';
       const snippet = await readBlobErrorSnippet(respBlobId, 'HTTP ' + status);
@@ -238,6 +256,7 @@ export async function callDirectMultimodalLlm(cfg, systemPrompt, turns, signal) 
     }
     return await parseLlmResponseBlob(spec.provider, respBlobId, spec.label);
   } finally {
+    if (bodyBlobId) await releaseBlobSafe(bodyBlobId);
     if (respBlobId) await releaseBlobSafe(respBlobId);
   }
 }

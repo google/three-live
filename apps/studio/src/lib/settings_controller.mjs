@@ -252,7 +252,6 @@ export function updateBackendStatus() {
       photoHeight: readNum('photoHeight', 0),
     }).catch(() => {});
   }
-  // TEMPORARY(S5a->S5b): Keep host-owned Create modal capability pills in sync.
   if (typeof sreg.syncCreateMediaCapability === 'function') sreg.syncCreateMediaCapability();
 }
 

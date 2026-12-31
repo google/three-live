@@ -19,6 +19,7 @@
  */
 
 import {resolveCurrentSource} from './direct_edit.mjs';
+import {writeTextToBlob} from './llm_prompts.mjs';
 import {
   asStr,
   callHost,
@@ -30,7 +31,7 @@ import {
   sctx,
   showToast,
 } from './studio_store.mjs';
-import {normalizeBaseUrl, parseHttpUrl} from './url_utils.mjs';
+import {fitsHostJson, normalizeBaseUrl, parseHttpUrl} from './url_utils.mjs';
 
 export function slugifyFilename(raw, fallback = 'scene') {
   const s = asStr(raw, '')
@@ -73,6 +74,7 @@ export async function exportModel(rawFormat) {
   );
   if (format === 'js') {
     let srcInfo = null;
+    let tempBlobId = '';
     try {
       srcInfo = await resolveCurrentSource();
       const code = asStr(srcInfo && srcInfo.code, '');
@@ -83,13 +85,24 @@ export async function exportModel(rawFormat) {
       }
       const rawEntry = readStr('entryFile', '').trim();
       const fn = (rawEntry ? rawEntry.split('/').pop() : '') || slug + '.js';
-      const payload = srcBlobId && !code
-        ? {blobId: srcBlobId, filename: fn, mimeType: 'text/javascript;charset=utf-8'}
-        : {text: code, filename: fn, mimeType: 'text/javascript;charset=utf-8'};
+      const mimeType = 'text/javascript;charset=utf-8';
+      let payload;
+      if (srcBlobId) {
+        payload = {blobId: srcBlobId, filename: fn, mimeType};
+      } else {
+        const inlinePayload = {text: code, filename: fn, mimeType};
+        if (fitsHostJson(inlinePayload)) {
+          payload = inlinePayload;
+        } else {
+          tempBlobId = await writeTextToBlob(code, 'text/javascript', fn);
+          payload = {blobId: tempBlobId, filename: fn, mimeType};
+        }
+      }
       await callHost('studio.host.files.save', payload);
     } catch (err) {
       showToast('Export failed: ' + asStr(err && err.message, String(err)));
     } finally {
+      if (tempBlobId) await releaseBlobSafe(tempBlobId);
       if (srcInfo && srcInfo.owned && srcInfo.blobId) await releaseBlobSafe(srcInfo.blobId);
     }
     return;

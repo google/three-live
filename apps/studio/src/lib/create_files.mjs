@@ -55,8 +55,12 @@ import {
 
 export async function pickFiles(args) {
   const mode = asStr(args && args.mode, 'all');
-  const mimeTypes =
-    mode === 'model'
+  const isAndroid = sctx.platform === 'android';
+  const mimeTypes = isAndroid
+    ? mode === 'reference'
+      ? ['image/*', 'application/pdf']
+      : ['*/*', 'application/octet-stream']
+    : mode === 'model'
       ? ['.glb', '.gltf', '.js', '.mjs', '.bin', 'model/gltf-binary', 'model/gltf+json', 'text/javascript', 'image/*']
       : mode === 'source'
         ? ['.js', '.mjs', 'application/javascript', 'text/javascript']
@@ -73,8 +77,12 @@ export async function pickFiles(args) {
 
 export async function pickCreateFiles(args) {
   const kind = asStr(args && args.kind, 'open');
-  const mimeTypes =
-    kind === 'media'
+  const isAndroid = sctx.platform === 'android';
+  const mimeTypes = isAndroid
+    ? kind === 'media'
+      ? ['image/*', 'application/pdf']
+      : ['*/*', 'application/octet-stream']
+    : kind === 'media'
       ? ['.png', '.jpg', '.jpeg', '.webp', '.pdf', 'image/*', 'application/pdf']
       : [
           '.glb', '.gltf', '.js', '.mjs', '.bin', '.png', '.jpg', '.jpeg', '.webp',
@@ -128,6 +136,7 @@ export async function submitCreateFiles() {
   const entryItem = entries.find((e) => e.isEntry);
   cancelDirectMediaBuild(true);
   write('createError', '');
+  sctx.submitCreateOpenInFlight = true;
   try {
     const ok = await uploadOrOpenEntries(entries, {
       entryName: entryItem ? entryItem.name : '',
@@ -145,6 +154,8 @@ export async function submitCreateFiles() {
     }
   } catch (err) {
     write('createError', asStr(err && err.message, String(err)));
+  } finally {
+    sctx.submitCreateOpenInFlight = false;
   }
 }
 
@@ -343,6 +354,7 @@ export async function submitCreateFromMedia(args) {
         throw new Error('Direct API supports up to ' + MAX_DIRECT_MEDIA_FILES + ' files at once.');
       }
       let totalBytes = 0;
+      const resolvedSizes = [];
       const blobs = getBlobs();
       for (let i = 0; i < items.length; i++) {
         let sz = Number(items[i].size) || 0;
@@ -353,6 +365,7 @@ export async function submitCreateFromMedia(args) {
         if (sz <= 0) {
           throw new Error(items[i].name + ' is empty.');
         }
+        resolvedSizes.push(sz);
         totalBytes += sz;
       }
       if (totalBytes > MAX_DIRECT_MEDIA_TOTAL_BYTES) {
@@ -365,10 +378,10 @@ export async function submitCreateFromMedia(args) {
             ? SAMPLE_ADU_PROMPT
             : DEFAULT_ARCH_PROMPT
           : 'Build a detailed 3D scene matching ' + (items.length === 1 ? 'this reference image.' : 'these reference files.');
-      const transferred = items.map((it) => ({
+      const transferred = items.map((it, idx) => ({
         blobId: it.blobId,
         name: it.name,
-        size: it.size,
+        size: resolvedSizes[idx],
         mimeType: it.mimeType,
         isPdf: it.isPdf,
       }));

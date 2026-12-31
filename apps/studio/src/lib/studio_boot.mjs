@@ -280,9 +280,9 @@ async function dispatchHostEvents(events) {
       } else if (ev.type === 'photorealRender') {
         await photorealRender(ev.args || ev);
       } else if (ev.type === 'sendEdit') {
-        await sendEdit();
+        void sendEdit().catch(() => {});
       } else if (ev.type === 'submitCreateFromPrompt') {
-        await submitCreateFromPrompt(ev.args || ev);
+        void submitCreateFromPrompt(ev.args || ev).catch(() => {});
       } else if (ev.type === 'droppedFiles' && Array.isArray(ev.handles)) {
         await handleDroppedFiles(ev.handles);
       } else if (ev.type === 'updateBackend') {

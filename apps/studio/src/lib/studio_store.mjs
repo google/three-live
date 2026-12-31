@@ -351,6 +351,7 @@ export const sctx = {
   sampleAduReqGen: 0,
   submitCreatePromptInFlight: false,
   submitCreateMediaInFlight: false,
+  submitCreateOpenInFlight: false,
 };
 
 /** Late-bound cross-module callbacks (prevents circular ES module imports). */
@@ -477,4 +478,5 @@ export function resetStudioControllerState() {
   sctx.sampleAduReqGen += 1;
   sctx.submitCreatePromptInFlight = false;
   sctx.submitCreateMediaInFlight = false;
+  sctx.submitCreateOpenInFlight = false;
 }

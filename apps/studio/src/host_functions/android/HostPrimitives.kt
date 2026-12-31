@@ -604,14 +604,19 @@ internal fun AppHostFunctions.registerHostPrimitives() {
             completeJson(cb, JSONObject().put("code", "").put("blobId", "").put("owned", false))
             return@postState
           }
-          val bytes = src.toByteArray(StandardCharsets.UTF_8)
-          if (bytes.size <= 200_000) {
-            completeJson(cb, JSONObject().put("code", src).put("blobId", "").put("owned", false))
+          val inlineReply = JSONObject().put("code", src).put("blobId", "").put("owned", false)
+          if (fitsHostJsonReply(inlineReply)) {
+            completeJson(cb, inlineReply)
             return@postState
           }
+          val bytes = src.toByteArray(StandardCharsets.UTF_8)
           io.execute {
-            val handle = AetherBlobRegistry.register(store, bytes, "text/javascript", "scene.js", appContext, TRUSTED_OWNER)
-            completeJson(cb, JSONObject().put("code", "").put("blobId", handle.blobId).put("owned", true))
+            runCatching {
+              val handle = AetherBlobRegistry.register(store, bytes, "text/javascript", "scene.js", appContext, TRUSTED_OWNER)
+              completeJson(cb, JSONObject().put("code", "").put("blobId", handle.blobId).put("owned", true))
+            }.onFailure { e ->
+              completeJson(cb, JSONObject().put("error", e.message ?: "Failed to register source blob"))
+            }
           }
         }
       }
@@ -676,22 +681,25 @@ internal fun AppHostFunctions.registerHostPrimitives() {
         val gltfBlobId = args.optString("gltfBlobId", "").trim()
         val gltfName = args.optString("gltfName", "scene.gltf")
         val entries = args.optJSONArray("entries")
-        io.execute { openGltfBundleAndroid(store, gltfBlobId, gltfName, entries) { completeJson(cb, it) } }
+        io.execute {
+          runCatching { openGltfBundleAndroid(store, gltfBlobId, gltfName, entries) { completeJson(cb, it) } }
+            .onFailure { e -> completeJson(cb, JSONObject().put("error", e.message ?: "Failed to open glTF bundle")) }
+        }
       }
       "shareMeta" -> {
         postState(store) { s ->
           val src = activeDirectSource.ifEmpty { readStr(s, "inlineCode", "") }
           val bytes = src.toByteArray(StandardCharsets.UTF_8).size
-          completeJson(
-            cb,
+          val reply =
             JSONObject()
               .put("undoDepth", localPatchUndoDepth.get())
               .put("loadedDemoId", loadedDemoId)
               .put("isUnmodifiedDemo", loadedDemoId.isNotEmpty() && src == loadedDemoSource)
-              .put("activeDirectSource", if (bytes <= 200_000) src else "")
+              .put("activeDirectSource", src)
               .put("sourceTooLarge", bytes > MAX_LINK_SCRIPT_BYTES)
-              .put("activeModelConfigUrl", activeModelConfigUrl),
-          )
+              .put("activeModelConfigUrl", activeModelConfigUrl)
+          if (!fitsHostJsonReply(reply)) reply.put("activeDirectSource", "")
+          completeJson(cb, reply)
         }
       }
       "executeInline" -> {

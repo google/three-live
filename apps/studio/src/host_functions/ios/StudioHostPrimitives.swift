@@ -426,7 +426,7 @@ extension StudioHostRuntime {
           )
         }()
         await postStateAsync(box) { [self] s in
-          beginPendingCompile(
+          _ = beginPendingCompile(
             box, kind: kind, prev: captureSceneSnapshot(s), name: name,
             pushHistory: pushHistory, nextCode: nextCode, pendingUrlUpdateJson: pendingUrlJson)
         }
@@ -555,10 +555,11 @@ extension StudioHostRuntime {
           }
         }
         if src.isEmpty { return HostFunctionReply(resultJson: "{\"code\":\"\",\"blobId\":\"\",\"owned\":false}") }
-        let data = Data(src.utf8)
-        if data.count <= 200_000 {
-          return HostFunctionReply(resultJson: stringifyJson(["code": src, "blobId": "", "owned": false]))
+        let inlineJson = stringifyJson(["code": src, "blobId": "", "owned": false])
+        if studioFitsHostJson(inlineJson) {
+          return HostFunctionReply(resultJson: inlineJson)
         }
+        let data = Data(src.utf8)
         do {
           let handle = try AetherBlobRegistry.shared.register(
             store: box.store, data: data, mimeType: "text/javascript", name: "scene.js", owner: studioTrustedBlobOwner
@@ -656,15 +657,25 @@ extension StudioHostRuntime {
             }
             let src = !meta.4.isEmpty ? meta.4 : readStr(s, "inlineCode", "")
             let bytes = src.utf8.count
-            cont.resume(
-              returning: stringifyJson([
+            let fullJson = stringifyJson([
+              "undoDepth": meta.0,
+              "loadedDemoId": meta.1,
+              "isUnmodifiedDemo": !meta.1.isEmpty && src == meta.2,
+              "activeDirectSource": src,
+              "sourceTooLarge": bytes > maxLinkScriptBytes,
+              "activeModelConfigUrl": meta.3,
+            ])
+            let safeJson = studioFitsHostJson(fullJson)
+              ? fullJson
+              : stringifyJson([
                 "undoDepth": meta.0,
                 "loadedDemoId": meta.1,
                 "isUnmodifiedDemo": !meta.1.isEmpty && src == meta.2,
-                "activeDirectSource": bytes <= 200_000 ? src : "",
+                "activeDirectSource": "",
                 "sourceTooLarge": bytes > maxLinkScriptBytes,
                 "activeModelConfigUrl": meta.3,
-              ]))
+              ])
+            cont.resume(returning: safeJson)
           }
         }
         return HostFunctionReply(resultJson: replyJson)

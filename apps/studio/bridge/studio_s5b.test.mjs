@@ -53,14 +53,24 @@ import {
   setEditStep,
   updateRunningStep,
 } from '../src/lib/edit_dispatch.mjs';
-import {normalizeAllowedHost} from '../src/lib/llm_providers.mjs';
+import {
+  extractAllowedHostFromEndpoint,
+  makeUniqueBlobPlaceholder,
+  normalizeAllowedHost,
+} from '../src/lib/llm_providers.mjs';
+import {
+  extractJsBlockLocal,
+  readBlobUtf8Chunked,
+  writeTextToBlob,
+} from '../src/lib/llm_prompts.mjs';
 import {clearNavSessionCache} from '../src/lib/navigation.mjs';
 import {photorealRender} from '../src/lib/photo_render.mjs';
 import {exportModel, setRoomPreview} from '../src/lib/scene_actions.mjs';
 import {saveDirectSettings} from '../src/lib/settings_controller.mjs';
 import {openOnPhone} from '../src/lib/share_link.mjs';
+import {drainHostEvents} from '../src/lib/studio_boot.mjs';
 import {resetStudioControllerState, sctx, setStudioRuntimeAdapter, sreg} from '../src/lib/studio_store.mjs';
-import {isAllowedDirectEndpoint} from '../src/lib/url_utils.mjs';
+import {isAllowedDirectEndpoint, parseHttpUrl} from '../src/lib/url_utils.mjs';
 
 const TINY_PNG_BYTES = new Uint8Array(
   Buffer.from(
@@ -130,40 +140,101 @@ function makeEnv({platform = 'web', initial = {}, hostHandlers = {}, fetchHandle
     device: aether.device,
     host: async (name, args) => {
       const a = args || {};
+      const argBytes = Buffer.byteLength(JSON.stringify(a), 'utf8');
+      if (argBytes > 262_144) {
+        throw new RangeError(`Aether.host(${name}) args exceed 262144 JSON bytes (${argBytes})`);
+      }
       hostCalls.push({name, args: a});
-      if (hostHandlers[name]) return hostHandlers[name](a);
-      if (name === 'studio.host.text.extractJsBlock' && a.op === 'extractLlmText') {
+      let result;
+      if (hostHandlers[name]) {
+        result = await hostHandlers[name](a);
+      } else if (name === 'studio.host.text.extractJsBlock' && a.op === 'extractLlmText') {
         const b = await blobs.read(a.blobId);
         const raw = b ? JSON.parse(await b.text()) : {};
+        let text = '';
         if (a.provider === 'gemini') {
-          const text = ((raw.candidates?.[0]?.content?.parts) || []).map((p) => p.text || '').join('');
-          return {text, blobId: '', byteLength: Buffer.byteLength(text, 'utf8')};
+          text = ((raw.candidates?.[0]?.content?.parts) || []).map((p) => p.text || '').join('');
+        } else if (a.provider === 'anthropic') {
+          text = (raw.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('');
+        } else {
+          text = raw.choices?.[0]?.message?.content || '';
         }
-        if (a.provider === 'anthropic') {
-          const text = (raw.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('');
-          return {text, blobId: '', byteLength: Buffer.byteLength(text, 'utf8')};
+        const byteLength = Buffer.byteLength(text, 'utf8');
+        if (byteLength > 16_384) {
+          const h = await blobs.register(text, {mimeType: 'text/plain', name: 'llm-reply.txt'});
+          const withText = {text, blobId: h.blobId, byteLength: h.byteLength};
+          result = Buffer.byteLength(JSON.stringify(withText), 'utf8') <= 240_000
+            ? withText
+            : {text: '', blobId: h.blobId, byteLength: h.byteLength};
+        } else {
+          result = {text, blobId: '', byteLength};
         }
-        const text = raw.choices?.[0]?.message?.content || '';
-        return {text, blobId: '', byteLength: Buffer.byteLength(text, 'utf8')};
-      }
-      if (name === 'studio.host.text.readBlob') {
+      } else if (name === 'studio.host.text.extractJsBlock') {
+        let input = String(a.text || '');
+        if (a.blobId) {
+          const b = await blobs.read(a.blobId);
+          if (!b) result = {error: 'Blob not found'};
+          else input = await b.text();
+        }
+        if (!result) {
+          const extracted = extractJsBlockLocal(input);
+          const h = await blobs.register(extracted, {mimeType: 'text/javascript', name: 'extracted.js'});
+          const withText = {blobId: h.blobId, byteLength: h.byteLength, found: Boolean(extracted), text: extracted};
+          result = Buffer.byteLength(JSON.stringify(withText), 'utf8') <= 240_000
+            ? withText
+            : {blobId: h.blobId, byteLength: h.byteLength, found: Boolean(extracted), text: ''};
+        }
+      } else if (name === 'studio.host.text.readBlob') {
         const b = await blobs.read(a.blobId);
-        if (!b) return {error: 'Blob not found'};
-        const buf = Buffer.from(await b.arrayBuffer());
-        const offset = Math.max(0, Math.min(buf.length, Math.floor(Number(a.offset) || 0)));
-        const maxBytes = Math.max(1, Math.min(240 * 1024, Math.floor(Number(a.maxBytes) || 240 * 1024)));
-        const end = Math.min(buf.length, offset + maxBytes);
-        return {
-          text: buf.subarray(offset, end).toString('utf8'),
-          offset,
-          byteLength: end - offset,
-          totalBytes: buf.length,
-          done: end >= buf.length,
-        };
+        if (!b) {
+          result = {error: 'Blob not found'};
+        } else {
+          const buf = Buffer.from(await b.arrayBuffer());
+          const offset = Math.max(0, Math.min(buf.length, Math.floor(Number(a.offset) || 0)));
+          const maxBytes = Math.max(1, Math.min(240 * 1024, Math.floor(Number(a.maxBytes) || 240 * 1024)));
+          let end = Math.min(buf.length, offset + maxBytes);
+          while (true) {
+            const rep = {
+              text: buf.subarray(offset, end).toString('utf8'),
+              offset,
+              byteLength: end - offset,
+              totalBytes: buf.length,
+              done: end >= buf.length,
+            };
+            if (end <= offset + 1 || Buffer.byteLength(JSON.stringify(rep), 'utf8') <= 240_000) {
+              result = rep;
+              break;
+            }
+            end = offset + Math.max(1, Math.floor((end - offset) / 2));
+          }
+        }
+      } else if (name === 'studio.host.text.writeBlob') {
+        const chunk = Buffer.from(String(a.text || ''), 'utf8');
+        let combined = chunk;
+        if (a.appendToBlobId) {
+          const prev = await blobs.read(a.appendToBlobId);
+          combined = Buffer.concat([Buffer.from(await prev.arrayBuffer()), chunk]);
+        }
+        const h = await blobs.register(combined, {mimeType: String(a.mimeType || 'text/plain'), name: String(a.name || 'text.txt')});
+        result = {blobId: h.blobId, byteLength: h.byteLength, mimeType: h.mimeType};
+      } else {
+        result = {ok: true};
       }
-      return {ok: true};
+      const resBytes = Buffer.byteLength(JSON.stringify(result === undefined ? null : result), 'utf8');
+      if (resBytes > 262_144) {
+        throw new RangeError(`Aether.host(${name}) result exceeds 262144 JSON bytes (${resBytes})`);
+      }
+      return result;
     },
-    fetch: (url, init) => dispatchFetchWithAetherOptions(baseFetch, url, init, {secureStorage, blobs}),
+    fetch: async (url, init) => {
+      if (init && typeof init.body === 'string') {
+        const bodyBytes = Buffer.byteLength(init.body, 'utf8');
+        if (bodyBytes > 262_144) {
+          throw new RangeError(`http.fetch body exceeds 262144 UTF-8 bytes (${bodyBytes})`);
+        }
+      }
+      return dispatchFetchWithAetherOptions(baseFetch, url, init, {secureStorage, blobs});
+    },
     subscribe: () => () => {},
   });
 
@@ -246,7 +317,7 @@ test('direct_edit: clearPendingImage, cancelDirectMediaBuild preserves bridge is
   const filePosts = [];
   const executed = [];
   let hugeBlobId = '';
-  const hugeScript = '// ' + 'x'.repeat(210_000) + '\nscene.add(new THREE.Mesh());\n';
+  const hugeScript = '// ' + 'x'.repeat(260_000) + '\nscene.add(new THREE.Mesh());\n';
 
   const env = makeEnv({
     platform: 'web',
@@ -285,13 +356,15 @@ test('direct_edit: clearPendingImage, cancelDirectMediaBuild preserves bridge is
         filePosts.push(JSON.parse(String(init.body)));
         return new Response(JSON.stringify({ok: true, project: {title: 'Updated'}}), {status: 200});
       }
-      const body = JSON.parse(String(init.body));
+      const rawBody = init.body instanceof Blob ? await init.body.text() : String(init.body);
+      const body = JSON.parse(rawBody);
       if (llmMode === 'tier1') {
         return new Response(
           JSON.stringify({choices: [{message: {content: JSON.stringify({op: 'remove', target: 'Box', summary: 'Remove box'})}}]}),
           {status: 200},
         );
       }
+      assert.ok(init.body instanceof Blob, 'Tier 2 > 240 KB request spilled to bodyBlobId');
       assert.ok(body.messages[1].content.includes('x'.repeat(1000)), 'Tier 2 receives chunk-read huge source');
       return new Response(
         JSON.stringify({choices: [{message: {content: '```js\nscene.add(new THREE.Group());\n```'}}]}),
@@ -736,4 +809,236 @@ test('S5b final lockstep parity: 0/0/0 studio.*, 18/18/18 studio.host.*, 0 Aethe
       assert.ok(lines <= 800, path.relative(srcDir, f) + ' is ' + lines + ' lines (> 800)');
     }
   }
+});
+
+test('S5b audit blockers 1, 2, 9: 256 KiB JSON-escape wire cap, readBlob shrink, writeTextToBlob, linear fence', async (t) => {
+  // Blocker #1: 60,000 control chars escape to 360,000 JSON bytes (> 262,144).
+  const staged = stageWebHostModule({studioRoot: DEFAULT_STUDIO_ROOT});
+  const blobs = createMockBlobs({platform: 'web'});
+  const prevWin = globalThis.window;
+  globalThis.window = {
+    location: {origin: 'http://127.0.0.1:4310', href: 'http://127.0.0.1:4310/'},
+    Aether: {read: () => undefined, write() {}, batch: (f) => f(), blobs},
+  };
+  t.after(() => {
+    staged.cleanup();
+    if (prevWin === undefined) delete globalThis.window;
+    else globalThis.window = prevWin;
+  });
+
+  const {textAndPdfPrimitiveHandlers: h} = await import(
+    pathToFileURL(path.join(staged.hostDir, 'web', 'text_primitives.mjs')).href
+  );
+  const ctrl = '\u0001'.repeat(60_000);
+  const llmJson = await blobs.register(JSON.stringify({choices: [{message: {content: ctrl}}]}), {mimeType: 'application/json'});
+  const extLlm = await h['studio.host.text.extractJsBlock'].run({args: {op: 'extractLlmText', provider: 'openai', blobId: llmJson.blobId}});
+  assert.ok(extLlm.blobId, 'oversized-JSON-escaped extractLlmText spills to blobId');
+  assert.equal(extLlm.text, '', 'oversized-JSON-escaped extractLlmText omits inline text');
+  assert.ok(Buffer.byteLength(JSON.stringify(extLlm), 'utf8') <= 262_144);
+
+  // readBlob shrinks slice so serialized JSON stays <= 240,000 bytes, and clamps maxBytes: 0 to 1.
+  const ctrlBlob = await blobs.register(ctrl, {mimeType: 'text/plain'});
+  const r0 = await h['studio.host.text.readBlob'].run({args: {blobId: ctrlBlob.blobId, offset: 0, maxBytes: 0}});
+  assert.equal(r0.byteLength, 1);
+  const r1 = await h['studio.host.text.readBlob'].run({args: {blobId: ctrlBlob.blobId, offset: 0, maxBytes: 240_000}});
+  assert.ok(r1.byteLength >= 1 && r1.byteLength < 60_000);
+  assert.ok(Buffer.byteLength(JSON.stringify(r1), 'utf8') <= 240_000);
+
+  // writeBlob sanitizes filename & readBlob/writeTextToBlob round-trip under strict 262 KiB cap.
+  const wb = await h['studio.host.text.writeBlob'].run({args: {text: 'hi', name: '../../. .evil.txt'}});
+  assert.ok(wb.blobId);
+  const wbStat = await blobs.stat(wb.blobId);
+  assert.equal(wbStat.name.startsWith('.'), false);
+
+  const env = makeEnv({platform: 'web'});
+  t.after(() => env.cleanup());
+  const bigEscaped = '\u0002'.repeat(70_000);
+  const writtenId = await writeTextToBlob(bigEscaped, 'text/plain', 'esc.txt');
+  assert.equal(env.blobs.entries.size, 1, 'intermediate writeBlob chunks released');
+  const roundTripped = await readBlobUtf8Chunked(writtenId, 1024 * 1024);
+  assert.equal(roundTripped, bigEscaped);
+
+  // Blocker #9: linear fence scan on 100 KB of backticks/spaces completes quickly (no ReDoS).
+  const evil = '```js' + ' '.repeat(100_000);
+  const t0 = Date.now();
+  assert.equal(extractJsBlockLocal(evil), evil.trim());
+  assert.ok(Date.now() - t0 < 200, 'extractJsBlockLocal is linear-time');
+  assert.equal(extractJsBlockLocal('```js\nlet x = 1;\n```'), 'let x = 1;');
+  assert.equal(extractJsBlockLocal('```json\n{"a":1}\n```'), 'json\n{"a":1}');
+});
+
+test('S5b audit blockers 4, 5, 6, 7: raster cap, full-template placeholder entropy, Android MIME, non-ASCII URL', async (t) => {
+  withLocalStorage(t);
+  // Blocker #7: Kelvin sign & control chars before trim rejected in parseHttpUrl & extractAllowedHostFromEndpoint.
+  assert.equal(parseHttpUrl('https://\u212a.com/v1'), null);
+  assert.equal(extractAllowedHostFromEndpoint('https://\u212a.com/v1'), '');
+  assert.equal(extractAllowedHostFromEndpoint('https://example.com\n'), '');
+  assert.equal(extractAllowedHostFromEndpoint('\thttps://example.com'), '');
+
+  // Blocker #5: placeholder includes entropy and checks full haystacks beyond 4096 chars + existingKeys.
+  const tok = makeUniqueBlobPlaceholder(['a'.repeat(10_000), 'user turn text'], {existing: true});
+  assert.match(tok, /^__TL_STUDIO_BLOB_\d+_[a-z0-9]+_[a-z0-9]+__$/);
+
+  // Blocker #6: Android pickFiles & pickCreateFiles send valid MIME types (no dot-extensions).
+  const seenMimes = [];
+  const env = makeEnv({
+    platform: 'android',
+    initial: {backendMode: 'direct', directProvider: 'openai', directApiKey: 'sk-oa-3'},
+    picker: async (opts) => {
+      seenMimes.push(opts.mimeTypes);
+      return [];
+    },
+    hostHandlers: {
+      'studio.host.pdf.renderPages': async (a) => {
+        const pages = [];
+        for (let i = 0; i < a.maxPages; i++) {
+          const p = await env.blobs.register(TINY_PNG_BYTES, {mimeType: 'image/png', name: `p${i}.png`});
+          pages.push({...p, width: 100, height: 100, mimeType: 'image/png'});
+        }
+        return {pages};
+      },
+      'studio.host.image.prepare': async (a) => ({blobId: a.blobId, width: 100, height: 100, mimeType: 'image/png'}),
+      'studio.host.openScene': (a) => {
+        if (a.op === 'executeScript') queueMicrotask(() => notifySceneCompileResult(true));
+        return {ok: true};
+      },
+      'threeLive.capturePhoto': async () => {
+        const h = await env.blobs.register(TINY_PNG_BYTES, {mimeType: 'image/png', name: 'vp.png'});
+        return {...h, width: 100, height: 100};
+      },
+      'studio.host.snapshot': () => ({ok: true, snapId: 't_1'}),
+    },
+    fetchHandler: async (_u, init) => {
+      const body = JSON.parse(String(init.body));
+      const parts = body.messages[1].content.filter((c) => c.type === 'image_url');
+      assert.ok(parts.length <= 16, 'never exceed 16 image substitutions including viewport shot');
+      return new Response(JSON.stringify({choices: [{message: {content: '```js\nscene.add(new THREE.Mesh());\n```'}}]}), {status: 200});
+    },
+  });
+  t.after(() => env.cleanup());
+  await saveDirectSettings();
+  await pickFiles({mode: 'model'});
+  await pickCreateFiles({kind: 'open'});
+  await pickCreateFiles({kind: 'media'});
+  assert.ok(seenMimes[0].includes('*/*') && seenMimes[0].includes('application/octet-stream'));
+  assert.ok(seenMimes[0].every((m) => !m.startsWith('.')));
+  assert.ok(seenMimes[1].includes('*/*'));
+  assert.deepEqual(seenMimes[2], ['image/*', 'application/pdf']);
+
+  // Blocker #4: 3 images + 1 PDF -> PDF maxPages capped at 15 - 3 = 12 (so +3 images +1 viewport = 16).
+  const pdfCalls = [];
+  const origHost = env.hostCalls;
+  const img1 = await env.blobs.register(TINY_PNG_BYTES, {mimeType: 'image/png', name: '1.png'});
+  const img2 = await env.blobs.register(TINY_PNG_BYTES, {mimeType: 'image/png', name: '2.png'});
+  const img3 = await env.blobs.register(TINY_PNG_BYTES, {mimeType: 'image/png', name: '3.png'});
+  const pdf = await env.blobs.register(new Uint8Array([0x25, 0x50]), {mimeType: 'application/pdf', name: 'a.pdf'});
+  await runDirectEdit('build', [], 'full', {
+    items: [
+      {blobId: img1.blobId, name: '1.png', size: img1.byteLength, mimeType: 'image/png', isPdf: false},
+      {blobId: pdf.blobId, name: 'a.pdf', size: pdf.byteLength, mimeType: 'application/pdf', isPdf: true},
+      {blobId: img2.blobId, name: '2.png', size: img2.byteLength, mimeType: 'image/png', isPdf: false},
+      {blobId: img3.blobId, name: '3.png', size: img3.byteLength, mimeType: 'image/png', isPdf: false},
+    ],
+    workflow: 'general',
+    ownsBlobs: true,
+  });
+  for (const c of origHost) if (c.name === 'studio.host.pdf.renderPages') pdfCalls.push(c.args.maxPages);
+  assert.deepEqual(pdfCalls, [12]);
+  assert.equal(env.blobs.entries.size, 0);
+});
+
+test('S5b audit blockers 10, 11, 12 + static guards 3, 8, 13: snapId cleanup, abort isEditing, leaked blobs, non-blocking pump', async (t) => {
+  withLocalStorage(t);
+  let resolveFetch;
+  const env = makeEnv({
+    platform: 'web',
+    initial: {hasModel: true, backendMode: 'direct', directProvider: 'openai', directApiKey: ''},
+    hostHandlers: {
+      'studio.host.snapshot': (a) => (a.op === 'captureTemp' ? {snapId: 'snap_9'} : {ok: true}),
+      'studio.host.openScene': () => ({ok: true}),
+      'studio.host.drainEvents': () => (env._queuedEvents && env._queuedEvents.length ? {events: env._queuedEvents.splice(0)} : {events: []}),
+    },
+    fetchHandler: () =>
+      new Promise((resolve) => {
+        resolveFetch = resolve;
+      }),
+  });
+  t.after(() => env.cleanup());
+
+  // Blocker #11: unconfigured runDirectEdit releases owned override blobs before returning early.
+  const b1 = await env.blobs.register(TINY_PNG_BYTES, {mimeType: 'image/png', name: 'x.png'});
+  await runDirectEdit('hi', [], 'full', {items: [{blobId: b1.blobId, name: 'x.png'}], ownsBlobs: true});
+  assert.ok(env.blobs.released.has(b1.blobId));
+
+  // Blocker #11: non-user AbortError clears isEditing & isLoadingModel (no stuck busy state).
+  env.state.set('directApiKey', 'sk-oa-4');
+  await saveDirectSettings();
+  const abortRun = runDirectEdit('chair', [], 'full', {items: [], workflow: 'general', isPromptOnly: true});
+  for (let i = 0; i < 40 && !resolveFetch; i++) await new Promise((r) => setTimeout(r, 5));
+  resolveFetch(Promise.reject(new DOMException('Timeout abort', 'AbortError')));
+  await abortRun;
+  assert.equal(env.state.get('isEditing'), false);
+  assert.equal(env.state.get('isLoadingModel'), false);
+
+  // Blocker #12: drainHostEvents does not await sendEdit / submitCreateFromPrompt.
+  resolveFetch = null;
+  env.state.set('promptText', 'lamp');
+  env._queuedEvents = [{type: 'sendEdit'}];
+  const pumpDone = await Promise.race([
+    drainHostEvents().then(() => 'returned'),
+    new Promise((r) => setTimeout(() => r('blocked'), 100)),
+  ]);
+  assert.equal(pumpDone, 'returned');
+  cancelDirectMediaBuild(true);
+
+  // Blocker #10: snapId is released in finally when build is cancelled after captureTemp.
+  let holdExec;
+  const releasedSnaps = [];
+  const envSnap = makeEnv({
+    platform: 'web',
+    initial: {hasModel: true, backendMode: 'direct', directProvider: 'openai', directApiKey: 'sk-oa-5'},
+    hostHandlers: {
+      'studio.host.snapshot': (a) => {
+        if (a.op === 'captureTemp') return {snapId: 'snap_99'};
+        if (a.op === 'releaseTemp') releasedSnaps.push(a.snapId);
+        return {ok: true};
+      },
+      'studio.host.openScene': (a) => {
+        if (a.op === 'executeScript') return new Promise((r) => { holdExec = r; });
+        return {ok: true};
+      },
+    },
+    fetchHandler: async () =>
+      new Response(JSON.stringify({choices: [{message: {content: '```js\nscene.add(new THREE.Mesh());\n```'}}]}), {status: 200}),
+  });
+  t.after(() => envSnap.cleanup());
+  await saveDirectSettings();
+  const buildToCancel = runDirectEdit('desk', [], 'full', {items: [], workflow: 'general', isPromptOnly: true});
+  for (let i = 0; i < 40 && !holdExec; i++) await new Promise((r) => setTimeout(r, 5));
+  cancelDirectMediaBuild(true);
+  holdExec({ok: true});
+  await buildToCancel;
+  assert.deepEqual(releasedSnaps, ['snap_99']);
+
+  // Blockers #10 (tempSnapshots cap), #3 (Android runCatching + finally), #8 (iOS PDFKit safety), #13 (Android isNull).
+  const webSrc = readHostSource('web');
+  const andSrc = readHostSource('android');
+  const iosSrc = readHostSource('ios');
+  assert.match(webSrc, /tempSnapshots\.size >= 16/);
+  assert.match(webSrc, /studio_create_prompt_input/);
+  assert.match(webSrc, /el\.type === 'password'/);
+  assert.match(andSrc, /!pf\.isNull\("blockReason"\)/);
+  assert.match(andSrc, /tmp\?\.delete\(\)/);
+  assert.match(andSrc, /replace\("\+", "%2B"\)/);
+  assert.match(iosSrc, /guard !doc\.isLocked/);
+  assert.match(iosSrc, /autoreleasepool/);
+  assert.match(iosSrc, /\.mediaBox\)\.standardized/);
+  assert.match(iosSrc, /DispatchQueue\.global\(qos: \.userInitiated\)/);
+
+  // edit_dispatch revision matching ignores stale revision.
+  const p = dispatchSceneEdit({op: 'remove', target: 'A'});
+  const rev = envSnap.state.get('editRevision');
+  onEditResult({applied: false, op: 'remove', error: 'stale', revision: rev - 1});
+  onEditResult({applied: true, op: 'remove', revision: rev});
+  assert.equal((await p).applied, true);
 });

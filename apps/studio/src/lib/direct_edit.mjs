@@ -36,6 +36,8 @@ import {
   classifyEditTier,
   guessMediaMime,
   parsePatchJson,
+  readBlobUtf8Chunked,
+  writeTextToBlob,
 } from './llm_prompts.mjs';
 import {getDirectConfigMeta, isDirectConfiguredMeta} from './llm_providers.mjs';
 import {applySelection} from './selection.mjs';
@@ -55,7 +57,7 @@ import {
   sreg,
   write,
 } from './studio_store.mjs';
-import {apiUrl, fitsUtf8Bytes, normalizeBaseUrl} from './url_utils.mjs';
+import {MAX_HOST_WIRE_BYTES, apiUrl, fitsHostJson, fitsUtf8Bytes, normalizeBaseUrl} from './url_utils.mjs';
 import {buildHistoryState, resolveUndoTargetId} from './viewer_state.mjs';
 
 export function clearPendingImage() {
@@ -84,25 +86,6 @@ export function cancelDirectMediaBuild(resetEditing = true) {
   }
 }
 
-async function readBlobUtf8Chunked(blobId, maxTotalBytes = 1024 * 1024) {
-  const id = asStr(blobId, '').trim();
-  if (!id) return '';
-  let offset = 0;
-  const parts = [];
-  for (let i = 0; i < 16; i++) {
-    const rd = await callHost('studio.host.text.readBlob', {blobId: id, offset, maxBytes: 200000});
-    if (!rd || rd.error || typeof rd.text !== 'string') break;
-    parts.push(rd.text);
-    const step = Number(rd.byteLength) || 0;
-    if (rd.done || step <= 0) break;
-    offset += step;
-    if (offset >= maxTotalBytes) {
-      throw new Error('Scene script exceeds 1 MB direct-edit limit.');
-    }
-  }
-  return parts.join('');
-}
-
 export async function resolveCurrentSource() {
   const meta = await callHost('studio.host.openScene', {op: 'resolveSource'}).catch(() => null);
   const inline = asStr(meta && meta.code, '') || readStr('inlineCode', '');
@@ -125,14 +108,24 @@ export async function resolveCurrentSource() {
   return {code: '', blobId: '', owned: false};
 }
 
+async function releaseOwnedJobItems(job) {
+  if (!job || !job.ownsBlobs || !Array.isArray(job.items)) return;
+  for (let i = 0; i < job.items.length; i++) {
+    const bid = asStr(job.items[i] && job.items[i].blobId, '').trim();
+    if (bid) await releaseBlobSafe(bid);
+  }
+}
+
 export async function runDirectEdit(prompt, selections, speedMode, directMediaJobOverride) {
   const cfg = getDirectConfigMeta();
   if (!isDirectConfiguredMeta(cfg)) {
+    await releaseOwnedJobItems(directMediaJobOverride);
     write('backendModalOpen', true);
     showToast('Configure your Direct API provider, endpoint, and key first.');
     return;
   }
   cancelDirectMediaBuild(false);
+  const myGen = ++sctx.directMediaJobGen;
   batch(() => {
     write('isEditing', true);
     write('editError', '');
@@ -141,9 +134,12 @@ export async function runDirectEdit(prompt, selections, speedMode, directMediaJo
   });
 
   const tempBlobs = [];
+  let handedOffOverride = false;
+  let tierAc = null;
   try {
     if (directMediaJobOverride) {
-      await runDirectMediaBuild(cfg, directMediaJobOverride, prompt);
+      handedOffOverride = true;
+      await runDirectMediaBuild(cfg, directMediaJobOverride, prompt, myGen);
       return;
     }
     if (sctx.pendingImageBlobId) {
@@ -157,12 +153,17 @@ export async function runDirectEdit(prompt, selections, speedMode, directMediaJo
         cfg,
         {items: [{blobId: bid, name, mimeType: mime, isPdf: false}], workflow: 'general', ownsBlobs: true},
         prompt,
+        myGen,
       );
       return;
     }
 
+    tierAc = typeof AbortController === 'function' ? new AbortController() : null;
+    sctx.directMediaAbort = tierAc;
+    const tierSignal = tierAc ? tierAc.signal : undefined;
     const srcInfo = await resolveCurrentSource();
     if (srcInfo.owned && srcInfo.blobId) tempBlobs.push(srcInfo.blobId);
+    if (myGen !== sctx.directMediaJobGen) return;
     const source = srcInfo.code || '';
     const hasSource = Boolean(source.trim() || srcInfo.blobId);
     const hasModel = readBool('hasModel', false);
@@ -181,16 +182,24 @@ export async function runDirectEdit(prompt, selections, speedMode, directMediaJo
       let patch = null;
       let patchErr = null;
       try {
-        const reply = await callDirectTextLlm(cfg, TIER1_PATCH_SYSTEM_PROMPT, userMsg);
+        const reply = await callDirectTextLlm(cfg, TIER1_PATCH_SYSTEM_PROMPT, userMsg, tierSignal);
         if (reply && reply.blobId) tempBlobs.push(reply.blobId);
-        patch = parsePatchJson(reply ? reply.text : '');
+        if (myGen !== sctx.directMediaJobGen) return;
+        let replyText = reply && reply.text ? reply.text : '';
+        if (!replyText && reply && reply.blobId) {
+          replyText = await readBlobUtf8Chunked(reply.blobId, 512 * 1024);
+          if (myGen !== sctx.directMediaJobGen) return;
+        }
+        patch = parsePatchJson(replyText);
       } catch (e) {
+        if (myGen !== sctx.directMediaJobGen) return;
         patchErr = e;
       }
 
       if (patch) {
         setEditStep('Applying ' + patch.op + ' patch...', 'running');
         const receipt = await dispatchSceneEdit({...patch, autoAccept: true});
+        if (myGen !== sctx.directMediaJobGen) return;
         if (receipt && receipt.applied) {
           sctx.localPatchUndoDepth =
             typeof receipt.undoDepth === 'number' && Number.isFinite(receipt.undoDepth)
@@ -265,6 +274,7 @@ export async function runDirectEdit(prompt, selections, speedMode, directMediaJo
             const remaining = curSels.filter((s) => !removed.has(String(s && s.mesh)));
             if (remaining.length !== curSels.length) applySelection(remaining);
           }
+          if (myGen !== sctx.directMediaJobGen) return;
           setEditStep('Applied fast patch', 'done');
           batch(() => {
             write('isEditing', false);
@@ -285,19 +295,29 @@ export async function runDirectEdit(prompt, selections, speedMode, directMediaJo
 
     setEditStep('Editing scene via ' + cfg.label + '...', 'running');
     const sourceText = source.trim() ? source : srcInfo.blobId ? await readBlobUtf8Chunked(srcInfo.blobId) : '';
+    if (myGen !== sctx.directMediaJobGen) return;
     const selNames = safeSels.map((s) => asStr(s && s.mesh, '')).filter(Boolean);
     const userMsg =
       (selNames.length ? 'Selected meshes: ' + selNames.join(', ') + '\n\n' : '') +
       'Instruction: ' + prompt + '\n\nCurrent script:\n```js\n' + sourceText + '\n```';
-    const reply = await callDirectTextLlm(cfg, TIER2_EDIT_SYSTEM_PROMPT, userMsg);
+    const reply = await callDirectTextLlm(cfg, TIER2_EDIT_SYSTEM_PROMPT, userMsg, tierSignal);
     if (reply && reply.blobId) tempBlobs.push(reply.blobId);
+    if (myGen !== sctx.directMediaJobGen) return;
     const extracted = await extractCodeFromReply(reply, tempBlobs);
+    if (myGen !== sctx.directMediaJobGen) return;
     if (!extracted.code.trim() && !extracted.blobId) throw new Error('Model returned an empty script');
+    let outBlobId = extracted.blobId || '';
+    if (!outBlobId && !fitsHostJson({op: 'executeScript', code: extracted.code, blobId: '', name: 'scene.js', summary: ''})) {
+      outBlobId = await writeTextToBlob(extracted.code, 'text/javascript', 'scene.js');
+      tempBlobs.push(outBlobId);
+      if (myGen !== sctx.directMediaJobGen) return;
+    }
 
     const cam = await callHost('threeLive.readCamera', {}).catch(() => null);
-    const myGen = sctx.directMediaJobGen;
+    if (myGen !== sctx.directMediaJobGen) return;
     const entryName = readStr('entryFile', '').trim() || 'scene.js';
-    const compiled = await compileCandidateScript(extracted.code, extracted.blobId, entryName, asStr(prompt, '').slice(0, 64), myGen);
+    const compiled = await compileCandidateScript(extracted.code, outBlobId, entryName, asStr(prompt, '').slice(0, 64), myGen);
+    if (compiled.cancelled || myGen !== sctx.directMediaJobGen) return;
     if (!compiled.ok) throw new Error(asStr(compiled.error, 'Scene edit failed validation'));
 
     sctx.localPatchUndoDepth = 0;
@@ -307,22 +327,31 @@ export async function runDirectEdit(prompt, selections, speedMode, directMediaJo
       const fetchFn = getFetch();
       const base = normalizeBaseUrl(readStr('bridgeUrl', sctx.defaultBridgeUrl));
       const targetName = entryName.split('/').pop() || 'scene.js';
-      const uploadCode = extracted.code || (extracted.blobId ? await readBlobUtf8Chunked(extracted.blobId, 4 * 1024 * 1024).catch(() => '') : '');
+      const uploadCode = extracted.code || (outBlobId ? await readBlobUtf8Chunked(outBlobId, 4 * 1024 * 1024).catch(() => '') : '');
+      if (myGen !== sctx.directMediaJobGen) return;
       if (fetchFn && uploadCode) {
+        let upBodyBlobId = '';
         try {
-          const upRes = await fetchFn(apiUrl(base, '/project/files?rebuild=1'), {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({
-              rebuild: true,
-              summary: asStr(prompt, '').slice(0, 72),
-              files: [{path: entryName, name: targetName, kind: 'source', content: uploadCode, activate: true}],
-            }),
+          const upBody = JSON.stringify({
+            rebuild: true,
+            summary: asStr(prompt, '').slice(0, 72),
+            files: [{path: entryName, name: targetName, kind: 'source', content: uploadCode, activate: true}],
           });
+          const upInit = {method: 'POST', headers: {'Content-Type': 'application/json'}};
+          if (fitsUtf8Bytes(upBody, MAX_HOST_WIRE_BYTES)) {
+            upInit.body = upBody;
+          } else {
+            upBodyBlobId = await writeTextToBlob(upBody, 'application/json', 'project-files.json');
+            upInit.bodyBlobId = upBodyBlobId;
+          }
+          const upRes = await fetchFn(apiUrl(base, '/project/files?rebuild=1'), upInit);
+          if (myGen !== sctx.directMediaJobGen) return;
           if (upRes && upRes.ok) {
             const upJson = await upRes.json();
+            if (myGen !== sctx.directMediaJobGen) return;
             if (upJson && upJson.project && typeof sreg.applyProject === 'function') {
-              await sreg.applyProject(upJson.project, base, true);
+              await sreg.applyProject(upJson.project, base, true, {skipCancelDirect: true});
+              if (myGen !== sctx.directMediaJobGen) return;
               if (typeof sreg.notifyScriptModalDiskChange === 'function') {
                 void sreg.notifyScriptModalDiskChange(base);
               }
@@ -331,24 +360,30 @@ export async function runDirectEdit(prompt, selections, speedMode, directMediaJo
           }
         } catch {
           // Keep hot-swapped preview even if bridge persistence fails.
+        } finally {
+          if (upBodyBlobId) await releaseBlobSafe(upBodyBlobId);
         }
       }
       if (!syncedToBridge) write('modelUrl', '');
     } else {
-      await callHost('studio.host.snapshot', {
+      const pushArgs = {
         op: 'pushLocalVersion',
         kind: 'code',
-        code: extracted.blobId ? '' : extracted.code,
-        blobId: extracted.blobId || '',
-        initialSource: fitsUtf8Bytes(source, 200_000) ? source : '',
+        code: outBlobId ? '' : extracted.code,
+        blobId: outBlobId,
+        initialSource: source,
         summary: asStr(prompt, '').slice(0, 64),
-      }).catch(() => {});
+      };
+      if (!fitsHostJson(pushArgs, MAX_HOST_WIRE_BYTES)) pushArgs.initialSource = '';
+      await callHost('studio.host.snapshot', pushArgs).catch(() => {});
+      if (myGen !== sctx.directMediaJobGen) return;
     }
     await callHost('studio.host.snapshot', {
       op: 'setActiveDirectSource',
-      code: extracted.blobId ? '' : extracted.code,
-      blobId: extracted.blobId || '',
+      code: outBlobId ? '' : extracted.code,
+      blobId: outBlobId,
     }).catch(() => {});
+    if (myGen !== sctx.directMediaJobGen) return;
     batch(() => {
       if (cam && cam.orbit) write('pinnedCameraOrbit', String(cam.orbit));
       if (cam && cam.target) write('pinnedCameraTarget', String(cam.target));
@@ -364,6 +399,7 @@ export async function runDirectEdit(prompt, selections, speedMode, directMediaJo
         : 'Scene updated via ' + cfg.label,
     );
   } catch (err) {
+    if (myGen !== sctx.directMediaJobGen) return;
     setEditStep('Failed', 'error');
     batch(() => {
       if (!sctx.pendingImageBlobId) write('directPendingImage', '');
@@ -371,6 +407,8 @@ export async function runDirectEdit(prompt, selections, speedMode, directMediaJo
       write('editError', asStr(err && err.message, String(err)));
     });
   } finally {
+    if (tierAc && sctx.directMediaAbort === tierAc) sctx.directMediaAbort = null;
+    if (!handedOffOverride) await releaseOwnedJobItems(directMediaJobOverride);
     const seen = new Set();
     for (let i = 0; i < tempBlobs.length; i++) {
       const id = tempBlobs[i];

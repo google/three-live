@@ -17,7 +17,8 @@
  * Direct LLM edits and media-to-3D builds.
  */
 
-import {asStr, callHost} from './studio_store.mjs';
+import {asStr, callHost, releaseBlobSafe} from './studio_store.mjs';
+import {MAX_HOST_WIRE_BYTES, fitsHostJson} from './url_utils.mjs';
 
 export const MAX_DIRECT_MEDIA_FILES = 8;
 export const MAX_DIRECT_MEDIA_TOTAL_BYTES = 20 * 1024 * 1024;
@@ -196,10 +197,103 @@ export function stripYamlFrontmatter(raw) {
 export function extractJsBlockLocal(raw) {
   const s = asStr(raw, '').trim();
   if (!s) return '';
-  const match = s.match(/```(?:js|javascript|mjs)?\s*([\s\S]*?)```/i);
-  if (match) return match[1].trim();
-  const open = s.match(/^```(?:js|javascript|mjs)?\s*\r?\n([\s\S]*)$/i);
-  return open ? open[1].trim() : s;
+  const openIdx = s.indexOf('```');
+  if (openIdx < 0) return s;
+  let after = openIdx + 3;
+  const tail = s.slice(after, after + 11).toLowerCase();
+  const skipLang = (len) => {
+    const ch = tail.charAt(len);
+    if (!ch || ch === '\n' || ch === '\r' || ch === ' ' || ch === '\t' || ch === '`') after += len;
+  };
+  if (tail.startsWith('javascript')) skipLang(10);
+  else if (tail.startsWith('mjs')) skipLang(3);
+  else if (tail.startsWith('js')) skipLang(2);
+  const rest = s.slice(after);
+  const closeRel = rest.indexOf('```');
+  if (closeRel >= 0) return rest.slice(0, closeRel).trim();
+  if (openIdx === 0) {
+    const nl = rest.indexOf('\n');
+    if (nl >= 0 && rest.slice(0, nl).trim() === '') return rest.slice(nl + 1).trim();
+  }
+  return s;
+}
+
+/**
+ * Reads a text blob across `studio.host.text.readBlob` in UTF-8-aligned chunks
+ * until `done`, throwing if the blob exceeds `maxTotalBytes` before EOF.
+ */
+export async function readBlobUtf8Chunked(blobId, maxTotalBytes = 1024 * 1024) {
+  const id = asStr(blobId, '').trim();
+  if (!id) return '';
+  let offset = 0;
+  const parts = [];
+  for (let i = 0; i < 500; i++) {
+    const rd = await callHost('studio.host.text.readBlob', {
+      blobId: id,
+      offset,
+      maxBytes: MAX_HOST_WIRE_BYTES,
+    });
+    if (!rd || rd.error || typeof rd.text !== 'string') {
+      throw new Error(asStr(rd && rd.error, 'Failed to read text blob'));
+    }
+    const step = Number(rd.byteLength) || 0;
+    if (offset + step > maxTotalBytes) {
+      throw new Error('Text blob exceeds ' + Math.round(maxTotalBytes / (1024 * 1024)) + ' MB limit.');
+    }
+    parts.push(rd.text);
+    offset += step;
+    if (rd.done) return parts.join('');
+    if (step <= 0) break;
+  }
+  throw new Error('Text blob read exceeded maximum chunk count.');
+}
+
+/**
+ * Writes an arbitrary UTF-8 string into a native/web `BlobHandle` using
+ * `studio.host.text.writeBlob` chunks whose JSON-serialized wire args strictly
+ * fit within `MAX_HOST_WIRE_BYTES` (240 KB). Releases intermediate blobs.
+ */
+export async function writeTextToBlob(text, mimeType = 'text/plain', name = 'payload.txt') {
+  const s = asStr(text, '');
+  const mime = asStr(mimeType, 'text/plain') || 'text/plain';
+  const safeName = asStr(name, 'payload.txt') || 'payload.txt';
+  let prevBlobId = '';
+  let pos = 0;
+  try {
+    if (s.length === 0) {
+      const res = await callHost('studio.host.text.writeBlob', {text: '', mimeType: mime, name: safeName});
+      if (!res || res.error || !res.blobId) throw new Error(asStr(res && res.error, 'Failed to write blob'));
+      return asStr(res.blobId, '');
+    }
+    while (pos < s.length) {
+      let end = Math.min(s.length, pos + 32000);
+      while (end > pos + 1) {
+        if (end < s.length) {
+          const code = s.charCodeAt(end - 1);
+          if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+        }
+        const args = {text: s.slice(pos, end), mimeType: mime, name: safeName};
+        if (prevBlobId) args.appendToBlobId = prevBlobId;
+        if (fitsHostJson(args, MAX_HOST_WIRE_BYTES)) break;
+        end = pos + Math.max(1, Math.floor((end - pos) / 2));
+      }
+      const chunk = s.slice(pos, end);
+      const args = {text: chunk, mimeType: mime, name: safeName};
+      if (prevBlobId) args.appendToBlobId = prevBlobId;
+      const res = await callHost('studio.host.text.writeBlob', args);
+      if (!res || res.error || !res.blobId) {
+        throw new Error(asStr(res && res.error, 'Failed to write blob chunk'));
+      }
+      const nextId = asStr(res.blobId, '');
+      if (prevBlobId && prevBlobId !== nextId) await releaseBlobSafe(prevBlobId);
+      prevBlobId = nextId;
+      pos = end;
+    }
+    return prevBlobId;
+  } catch (err) {
+    if (prevBlobId) await releaseBlobSafe(prevBlobId);
+    throw err;
+  }
 }
 
 /**
@@ -218,27 +312,38 @@ export async function extractJsBlockSafe(opts) {
     return {text: out, blobId: '', byteLength: out.length, found: Boolean(out)};
   }
   const payload = {stripFrontmatter: stripFm};
-  if (blobId) payload.blobId = blobId;
-  else payload.text = text;
-  const res = await callHost('studio.host.text.extractJsBlock', payload);
-  if (!res || res.error) {
-    throw new Error(asStr(res && res.error, 'Failed to extract script block'));
-  }
-  const outBlobId = asStr(res.blobId, '');
-  let outText = typeof res.text === 'string' ? res.text : '';
-  const byteLength = Number(res.byteLength) || outText.length;
-  if (!outText && outBlobId && byteLength > 0 && byteLength <= MAX_INLINE_HOST_TEXT_BYTES) {
-    const rd = await callHost('studio.host.text.readBlob', {
+  let tempInBlobId = '';
+  try {
+    if (blobId) {
+      payload.blobId = blobId;
+    } else if (fitsHostJson({stripFrontmatter: stripFm, text}, MAX_HOST_WIRE_BYTES)) {
+      payload.text = text;
+    } else {
+      tempInBlobId = await writeTextToBlob(text, 'text/plain', 'extract-input.txt');
+      payload.blobId = tempInBlobId;
+    }
+    const res = await callHost('studio.host.text.extractJsBlock', payload);
+    if (!res || res.error) {
+      throw new Error(asStr(res && res.error, 'Failed to extract script block'));
+    }
+    const outBlobId = asStr(res.blobId, '');
+    let outText = typeof res.text === 'string' ? res.text : '';
+    const byteLength = Number(res.byteLength) || outText.length;
+    if (!outText && outBlobId && byteLength > 0 && byteLength <= MAX_INLINE_REGEX_CHARS) {
+      const rd = await callHost('studio.host.text.readBlob', {
+        blobId: outBlobId,
+        offset: 0,
+        maxBytes: MAX_INLINE_REGEX_CHARS,
+      });
+      if (rd && typeof rd.text === 'string') outText = rd.text;
+    }
+    return {
+      text: outText,
       blobId: outBlobId,
-      offset: 0,
-      maxBytes: MAX_INLINE_HOST_TEXT_BYTES,
-    });
-    if (rd && typeof rd.text === 'string') outText = rd.text;
+      byteLength,
+      found: Boolean(res.found || outText || byteLength > 0),
+    };
+  } finally {
+    if (tempInBlobId) await releaseBlobSafe(tempInBlobId);
   }
-  return {
-    text: outText,
-    blobId: outBlobId,
-    byteLength,
-    found: Boolean(res.found || outText || byteLength > 0),
-  };
 }

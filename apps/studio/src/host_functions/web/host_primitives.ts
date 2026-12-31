@@ -55,7 +55,7 @@ import {
   savePref,
   write,
 } from './state.ts';
-import {readBlobUtf8, readBundledAssetWeb} from './text_primitives.ts';
+import {fitsHostJsonReply, readBlobUtf8, readBundledAssetWeb} from './text_primitives.ts';
 import {decodeLegacyB64Payload, revokeSceneBlobUrls} from './utils.ts';
 import {
   applyCameraAttrs,
@@ -572,6 +572,10 @@ export const hostPrimitiveHandlers = {
       }
       if (a.op === 'captureTemp') {
         const snapId = 't_' + ++tempSnapSeq;
+        if (tempSnapshots.size >= 16) {
+          const oldest = tempSnapshots.keys().next().value;
+          if (oldest !== undefined) tempSnapshots.delete(oldest);
+        }
         tempSnapshots.set(snapId, captureSceneSnapshot());
         return {snapId};
       }
@@ -595,8 +599,12 @@ export const hostPrimitiveHandlers = {
           pushLocalVersion('patch', null, String(a.summary || ''), patchObj);
         } else {
           const code = a.blobId ? (await readBlobUtf8(a.blobId)) || '' : String(a.code || '');
-          if (ctx.localVersions.length === 0 && typeof a.initialSource === 'string' && a.initialSource) {
-            resetLocalVersions('code', a.initialSource, 'Initial script');
+          if (ctx.localVersions.length === 0) {
+            const seed =
+              (typeof a.initialSource === 'string' && a.initialSource) ||
+              ctx.activeDirectSource ||
+              String(read('inlineCode', ''));
+            if (seed) resetLocalVersions('code', seed, 'Initial script');
           }
           pushLocalVersion('code', code, String(a.summary || ''));
         }
@@ -619,14 +627,14 @@ export const hostPrimitiveHandlers = {
       if (a.op === 'resolveSource') {
         const src = ctx.activeDirectSource || String(read('inlineCode', ''));
         if (!src) return {code: '', blobId: '', owned: false};
-        const bytes = utf8ByteLength(src);
-        if (bytes <= 200_000) return {code: src, blobId: '', owned: false};
+        const inlineReply = {code: src, blobId: '', owned: false};
+        if (fitsHostJsonReply(inlineReply)) return inlineReply;
         const blobs = aether() && aether().blobs;
         if (blobs && typeof blobs.register === 'function') {
           const h = await blobs.register(new Blob([src], {type: 'text/javascript'}), {mimeType: 'text/javascript', name: 'scene.js'});
           return {code: '', blobId: h.blobId, owned: true};
         }
-        return {code: src, blobId: '', owned: false};
+        return {error: 'Source exceeds host reply limit and Aether.blobs is unavailable'};
       }
       if (a.op === 'readAsset') {
         return await readBundledAssetWeb(a.path, Boolean(a.asBlob), a.mimeType);
@@ -644,6 +652,7 @@ export const hostPrimitiveHandlers = {
         const tl = viewportElement();
         if (!tl || typeof tl.executeScript !== 'function') return {ok: false, error: 'Viewer executeScript unavailable'};
         const code = a.blobId ? (await readBlobUtf8(a.blobId)) || '' : String(a.code || '');
+        if (!code) return {ok: false, error: 'Empty script'};
         if (typeof tl.setAttribute === 'function') tl.setAttribute('allow-client-scripts', '');
         ctx.suppressDirectMediaCompileToast = true;
         try {
@@ -683,14 +692,16 @@ export const hostPrimitiveHandlers = {
       if (a.op === 'shareMeta') {
         const src = ctx.activeDirectSource || String(read('inlineCode', ''));
         const bytes = utf8ByteLength(src);
-        return {
+        const reply = {
           undoDepth: ctx.localPatchUndoDepth,
           loadedDemoId: ctx.loadedDemoId,
           isUnmodifiedDemo: Boolean(ctx.loadedDemoId && ctx.activeDirectSource === ctx.loadedDemoSource),
-          activeDirectSource: bytes <= 200_000 ? src : '',
+          activeDirectSource: src,
           sourceTooLarge: bytes > MAX_LINK_SCRIPT_BYTES,
           activeModelConfigUrl: ctx.activeModelConfigUrl,
         };
+        if (!fitsHostJsonReply(reply)) reply.activeDirectSource = '';
+        return reply;
       }
       if (a.op === 'executeInline') {
         const code = String(a.code || '');

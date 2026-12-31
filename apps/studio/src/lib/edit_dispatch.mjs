@@ -127,6 +127,12 @@ export function onEditResult(args) {
     write('canUndo', Boolean(resolveUndoTargetId(versions)) || sctx.localPatchUndoDepth > 0);
   }
   if (sctx.pendingEditPromise) {
+    const hasRev =
+      raw.revision !== undefined && raw.revision !== null && raw.revision !== '' && typeof raw.revision !== 'boolean';
+    const incomingRev = hasRev ? Number(raw.revision) : NaN;
+    if (Number.isFinite(incomingRev) && incomingRev !== sctx.pendingEditPromise.revision) {
+      return;
+    }
     const pending = sctx.pendingEditPromise;
     sctx.pendingEditPromise = null;
     pending.resolve(receipt);

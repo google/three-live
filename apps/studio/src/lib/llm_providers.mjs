@@ -94,8 +94,10 @@ export function normalizeAllowedHost(raw) {
 }
 
 export function extractAllowedHostFromEndpoint(raw) {
-  const s = asStr(raw, '').trim();
-  if (!s || /[\x00-\x1f\x7f\\]/.test(s)) return '';
+  const rawStr = asStr(raw, '');
+  if (!rawStr || /[\x00-\x1f\x7f\\]|[^\x20-\x7e]/.test(rawStr)) return '';
+  const s = rawStr.trim();
+  if (!s) return '';
   const u = parseHttpUrl(s);
   if (!u || !isAllowedDirectEndpoint(u.href)) return '';
   return normalizeAllowedHost(u.hostname);
@@ -275,14 +277,50 @@ export function buildSecretHeaders(headerName, secretKey, prefix) {
   return [entry];
 }
 
-export function makeUniqueBlobPlaceholder(seedText) {
-  const haystack = asStr(seedText, '');
-  for (let i = 0; i < 16; i++) {
-    sctx.blobPlaceholderSeq += 1;
-    const token = '__TL_STUDIO_BLOB_' + sctx.blobPlaceholderSeq + '_' + (Date.now() & 0xfffff) + '__';
-    if (!haystack.includes(token)) return token;
+function randomPlaceholderEntropy() {
+  try {
+    const c = typeof crypto !== 'undefined' ? crypto : null;
+    if (c && typeof c.getRandomValues === 'function') {
+      const buf = new Uint8Array(9);
+      c.getRandomValues(buf);
+      let hex = '';
+      for (let i = 0; i < buf.length; i++) hex += buf[i].toString(16).padStart(2, '0');
+      return hex;
+    }
+  } catch {
+    // Fall back to Math.random below.
   }
-  return '__TL_STUDIO_BLOB_' + Date.now() + '_X__';
+  return (
+    Math.random().toString(36).slice(2, 10) +
+    Math.random().toString(36).slice(2, 10)
+  );
+}
+
+export function makeUniqueBlobPlaceholder(seedText, existingKeys = null) {
+  const haystacks = Array.isArray(seedText)
+    ? seedText.map((h) => asStr(h, '')).filter(Boolean)
+    : [asStr(seedText, '')].filter(Boolean);
+  for (let i = 0; i < 32; i++) {
+    sctx.blobPlaceholderSeq += 1;
+    const token =
+      '__TL_STUDIO_BLOB_' +
+      sctx.blobPlaceholderSeq +
+      '_' +
+      Date.now().toString(36) +
+      '_' +
+      randomPlaceholderEntropy() +
+      '__';
+    if (existingKeys && Object.prototype.hasOwnProperty.call(existingKeys, token)) continue;
+    let collides = false;
+    for (let j = 0; j < haystacks.length; j++) {
+      if (haystacks[j].includes(token)) {
+        collides = true;
+        break;
+      }
+    }
+    if (!collides) return token;
+  }
+  throw new Error('Could not generate a unique blob substitution placeholder.');
 }
 
 export function isAbortError(err) {

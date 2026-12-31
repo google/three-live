@@ -72,6 +72,11 @@ export function openCreateDialog(args) {
 
 export async function closeCreateDialog() {
   sctx.hashLoadGen += 1;
+  sctx.sampleAduReqGen += 1;
+  write('createMediaSampleBusy', false);
+  if (!sctx.submitCreateOpenInFlight && typeof sreg.clearCreateOpenEntries === 'function') {
+    sreg.clearCreateOpenEntries();
+  }
   if (typeof sreg.clearCreateMediaEntries === 'function') sreg.clearCreateMediaEntries();
   const restored = await callHost('studio.host.snapshot', {
     op: 'closePending',

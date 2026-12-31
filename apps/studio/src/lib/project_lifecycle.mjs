@@ -135,7 +135,7 @@ export async function applyProject(project, base, preserveView, navOpts) {
     ? project.pendingPatches.map((p) => JSON.stringify(p))
     : [];
   sctx.activeBridgePendingPatches = nextPendingPatchKeys;
-  if (typeof sreg.cancelDirectMediaBuild === 'function') sreg.cancelDirectMediaBuild(true);
+  if (!(navOpts && navOpts.skipCancelDirect) && typeof sreg.cancelDirectMediaBuild === 'function') sreg.cancelDirectMediaBuild(true);
   const prep = await callHost('studio.host.prepareLoad', {
     mode: 'bridge',
     preserveView: Boolean(preserveView),

@@ -415,7 +415,11 @@ export async function applyCameraRelay(raw) {
     void callHost('studio.host.viewport', {op: 'setLensShift', shift: 0}).catch(() => {});
   }
   if (cam.navigation) {
-    void callHost('studio.host.viewport', {op: 'setNavigation', mode: cam.navigation}).catch(() => {});
+    await callHost('studio.host.viewport', {
+      op: 'setNavigation',
+      mode: cam.navigation,
+      preservePitch: cam.pitchDeg !== undefined,
+    }).catch(() => {});
   }
   if (cam.orbit || cam.target || cam.eyePosition || cam.eyeHeight !== undefined || cam.jump !== undefined) {
     await callHost('studio.host.viewport', {

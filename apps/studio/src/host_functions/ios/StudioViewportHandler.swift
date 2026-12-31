@@ -121,7 +121,8 @@ extension StudioHostRuntime {
         }
         return HostFunctionReply(resultJson: "{\"ok\":true}")
       case "setNavigation":
-        lock.withLock { lastWalkPitchDeg = .nan }
+        let preservePitch = { jsonBool(parseCallArgsRaw(rawArgsJson, fallbackArgs)["preservePitch"]) }()
+        if !preservePitch { lock.withLock { lastWalkPitchDeg = .nan } }
         return HostFunctionReply(resultJson: "{\"ok\":true}")
       case "bookmarkCamera":
         let (embedded, target, pitch, actionJson) = { () -> (Bool, String, Double?, String?) in

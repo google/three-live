@@ -33,11 +33,17 @@ import aether_client_core_shared
 private let maxTextBlobBytes = 32 * 1024 * 1024
 private let maxPdfBlobBytes = 32 * 1024 * 1024
 private let maxChunkBytes = 240 * 1024
+internal let studioMaxHostWireBytes = 240_000
+private let extractLlmInlineOnlyBytes = 16_384
 private let maxPdfPages = 20
 private let maxPdfEdge = 4096
 private let geminiStopReasons: Set<String> = [
   "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII",
 ]
+
+internal func studioFitsHostJson(_ json: String, maxBytes: Int = studioMaxHostWireBytes) -> Bool {
+  json.utf8.count <= maxBytes
+}
 
 private func isSafeAssetLeaf(_ leaf: String) -> Bool {
   guard !leaf.isEmpty, leaf.utf8.count <= 128, leaf != ".", !leaf.contains("..") else { return false }
@@ -76,19 +82,33 @@ private func stripFrontmatter(_ raw: String) -> String {
 
 private func extractJsFence(_ raw: String) -> String {
   let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-  let ns = s as NSString
-  let full = NSRange(location: 0, length: ns.length)
-  if let re = try? NSRegularExpression(pattern: "```(?:js|javascript|mjs)?\\s*([\\s\\S]*?)```", options: [.caseInsensitive]),
-    let m = re.firstMatch(in: s, options: [], range: full),
-    m.numberOfRanges > 1, m.range(at: 1).location != NSNotFound
-  {
-    return ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+  guard !s.isEmpty, let openRange = s.range(of: "```") else { return s }
+  var after = openRange.upperBound
+  let rest = s[after...]
+  let lowerPrefix = String(rest.prefix(11)).lowercased()
+  func skipLang(_ count: Int) {
+    let boundary = lowerPrefix.count > count
+      ? lowerPrefix[lowerPrefix.index(lowerPrefix.startIndex, offsetBy: count)]
+      : "\0"
+    if boundary == "\0" || boundary == "\n" || boundary == "\r" || boundary == " " || boundary == "\t" || boundary == "`" {
+      after = s.index(after, offsetBy: count)
+    }
   }
-  if let open = try? NSRegularExpression(pattern: "^```(?:js|javascript|mjs)?\\s*\\r?\\n([\\s\\S]*)$", options: [.caseInsensitive]),
-    let m = open.firstMatch(in: s, options: [], range: full),
-    m.numberOfRanges > 1, m.range(at: 1).location != NSNotFound
-  {
-    return ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+  if lowerPrefix.hasPrefix("javascript") {
+    skipLang(10)
+  } else if lowerPrefix.hasPrefix("mjs") {
+    skipLang(3)
+  } else if lowerPrefix.hasPrefix("js") {
+    skipLang(2)
+  }
+  let body = s[after...]
+  if let closeRange = body.range(of: "```") {
+    return String(body[..<closeRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+  if openRange.lowerBound == s.startIndex, let nl = body.firstIndex(of: "\n") {
+    if body[..<nl].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      return String(body[body.index(after: nl)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
   }
   return s
 }
@@ -239,61 +259,83 @@ extension StudioHostRuntime {
         return HostFunctionReply(resultJson: stringifyJson(["error": "PDF exceeds 32 MB limit"]))
       }
       #if canImport(PDFKit) && canImport(CoreGraphics)
-        guard let doc = PDFDocument(data: data) else {
-          return HostFunctionReply(resultJson: stringifyJson(["error": "Could not read PDF"]))
-        }
-        let count = min(doc.pageCount, maxPages)
-        var pagesOut: [[String: Any]] = []
-        var createdIds: [String] = []
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
-        do {
-          for i in 0..<count {
-            guard let page = doc.page(at: i) else { continue }
-            let bounds = page.bounds(for: .mediaBox)
-            let rotated = abs(page.rotation) % 180 != 0
-            let bw = max(1.0, Double(rotated ? bounds.height : bounds.width))
-            let bh = max(1.0, Double(rotated ? bounds.width : bounds.height))
-            let scale = min(2.0, Double(maxEdge) / max(bw, bh))
-            let w = max(1, Int((bw * scale).rounded()))
-            let h = max(1, Int((bh * scale).rounded()))
-            guard let ctx = CGContext(
-              data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-              space: colorSpace, bitmapInfo: bitmapInfo
-            ) else { continue }
-            ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
-            ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
-            ctx.scaleBy(x: CGFloat(w) / CGFloat(bw), y: CGFloat(h) / CGFloat(bh))
-            ctx.concatenate(page.transform(for: .mediaBox))
-            page.draw(with: .mediaBox, to: ctx)
-            guard let cg = ctx.makeImage() else { continue }
-            #if canImport(UIKit)
-              let png = UIImage(cgImage: cg).pngData()
-            #elseif canImport(AppKit)
-              let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])
-            #else
-              let png: Data? = nil
-            #endif
-            guard let png, !png.isEmpty else { continue }
-            let handle = try AetherBlobRegistry.shared.register(
-              store: box.store, data: png, mimeType: "image/png", name: "page-\(i + 1).png",
-              owner: studioTrustedBlobOwner
-            )
-            createdIds.append(handle.blobId)
-            pagesOut.append([
-              "blobId": handle.blobId,
-              "width": w,
-              "height": h,
-              "mimeType": "image/png",
-            ])
+        let replyJson = await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
+          DispatchQueue.global(qos: .userInitiated).async {
+            guard let doc = PDFDocument(data: data) else {
+              cont.resume(returning: stringifyJson(["error": "Could not read PDF"]))
+              return
+            }
+            guard !doc.isLocked else {
+              cont.resume(returning: stringifyJson(["error": "PDF is password-protected"]))
+              return
+            }
+            let count = min(doc.pageCount, maxPages)
+            var pagesOut: [[String: Any]] = []
+            var createdIds: [String] = []
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+            var loopError: Error?
+            for i in 0..<count {
+              autoreleasepool {
+                guard let page = doc.page(at: i) else { return }
+                let bounds = page.bounds(for: .mediaBox).standardized
+                let rotated = abs(page.rotation) % 180 != 0
+                let bw = Double(rotated ? bounds.height : bounds.width)
+                let bh = Double(rotated ? bounds.width : bounds.height)
+                guard bw.isFinite, bh.isFinite, bw > 0, bh > 0 else { return }
+                let scale = min(2.0, Double(maxEdge) / max(bw, bh))
+                let sw = (bw * scale).rounded()
+                let sh = (bh * scale).rounded()
+                guard sw.isFinite, sh.isFinite else { return }
+                let w = max(1, min(maxEdge, Int(sw)))
+                let h = max(1, min(maxEdge, Int(sh)))
+                guard let ctx = CGContext(
+                  data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                  space: colorSpace, bitmapInfo: bitmapInfo
+                ) else { return }
+                ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+                ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+                ctx.scaleBy(x: CGFloat(w) / CGFloat(bw), y: CGFloat(h) / CGFloat(bh))
+                ctx.concatenate(page.transform(for: .mediaBox))
+                page.draw(with: .mediaBox, to: ctx)
+                guard let cg = ctx.makeImage() else { return }
+                #if canImport(UIKit)
+                  let png = UIImage(cgImage: cg).pngData()
+                #elseif canImport(AppKit)
+                  let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])
+                #else
+                  let png: Data? = nil
+                #endif
+                guard let png, !png.isEmpty else { return }
+                do {
+                  let handle = try AetherBlobRegistry.shared.register(
+                    store: box.store, data: png, mimeType: "image/png", name: "page-\(i + 1).png",
+                    owner: studioTrustedBlobOwner
+                  )
+                  createdIds.append(handle.blobId)
+                  pagesOut.append([
+                    "blobId": handle.blobId,
+                    "width": w,
+                    "height": h,
+                    "mimeType": "image/png",
+                  ])
+                } catch {
+                  loopError = error
+                }
+              }
+              if loopError != nil { break }
+            }
+            if let err = loopError {
+              for id in createdIds {
+                _ = AetherBlobRegistry.shared.release(store: box.store, blobId: id, owner: studioTrustedBlobOwner)
+              }
+              cont.resume(returning: stringifyJson(["error": err.localizedDescription]))
+              return
+            }
+            cont.resume(returning: stringifyJson(["pages": pagesOut]))
           }
-          return HostFunctionReply(resultJson: stringifyJson(["pages": pagesOut]))
-        } catch {
-          for id in createdIds {
-            _ = AetherBlobRegistry.shared.release(store: box.store, blobId: id, owner: studioTrustedBlobOwner)
-          }
-          return HostFunctionReply(resultJson: stringifyJson(["error": error.localizedDescription]))
         }
+        return HostFunctionReply(resultJson: replyJson)
       #else
         return HostFunctionReply(resultJson: stringifyJson(["unsupported": true, "pages": []]))
       #endif
@@ -336,15 +378,22 @@ extension StudioHostRuntime {
         }
         let out = res.text ?? ""
         let data = Data(out.utf8)
-        if data.count <= 200_000 {
-          return HostFunctionReply(resultJson: stringifyJson(["text": out, "blobId": "", "byteLength": data.count]))
+        if data.count <= extractLlmInlineOnlyBytes {
+          let inlineJson = stringifyJson(["text": out, "blobId": "", "byteLength": data.count])
+          if studioFitsHostJson(inlineJson) {
+            return HostFunctionReply(resultJson: inlineJson)
+          }
         }
         do {
           let handle = try AetherBlobRegistry.shared.register(
             store: box.store, data: data, mimeType: "text/plain", name: "llm-reply.txt",
             owner: studioTrustedBlobOwner
           )
-          return HostFunctionReply(resultJson: stringifyJson(["text": "", "blobId": handle.blobId, "byteLength": handle.byteLength]))
+          let withText = stringifyJson(["text": out, "blobId": handle.blobId, "byteLength": handle.byteLength])
+          let finalJson = studioFitsHostJson(withText)
+            ? withText
+            : stringifyJson(["text": "", "blobId": handle.blobId, "byteLength": handle.byteLength])
+          return HostFunctionReply(resultJson: finalJson)
         } catch {
           return HostFunctionReply(resultJson: stringifyJson(["error": error.localizedDescription]))
         }
@@ -356,14 +405,21 @@ extension StudioHostRuntime {
           store: box.store, data: data, mimeType: "text/javascript", name: "extracted.js",
           owner: studioTrustedBlobOwner
         )
-        return HostFunctionReply(
-          resultJson: stringifyJson([
+        let withText = stringifyJson([
+          "blobId": handle.blobId,
+          "byteLength": handle.byteLength,
+          "found": !extracted.isEmpty,
+          "text": extracted,
+        ])
+        let finalJson = studioFitsHostJson(withText)
+          ? withText
+          : stringifyJson([
             "blobId": handle.blobId,
             "byteLength": handle.byteLength,
             "found": !extracted.isEmpty,
-            "text": data.count <= 200_000 ? extracted : "",
+            "text": "",
           ])
-        )
+        return HostFunctionReply(resultJson: finalJson)
       } catch {
         return HostFunctionReply(resultJson: stringifyJson(["error": error.localizedDescription]))
       }
@@ -398,22 +454,29 @@ extension StudioHostRuntime {
       let base = data.startIndex
       let offset = max(0, min(total, rawOffset))
       let limit = max(1, min(maxChunkBytes, rawMax))
-      var end = min(total, offset + limit)
-      if end > offset && end < total {
-        var adj = end
-        while adj > offset && adj >= end - 3 && (data[base + adj] & 0xC0) == 0x80 { adj -= 1 }
-        if adj > offset { end = adj }
+      func alignEnd(_ candidate: Int) -> Int {
+        guard candidate > offset, candidate < total else { return candidate }
+        var adj = candidate
+        while adj > offset && adj >= candidate - 3 && (data[base + adj] & 0xC0) == 0x80 { adj -= 1 }
+        return adj > offset ? adj : candidate
       }
-      let slice = data.subdata(in: (base + offset)..<(base + end))
-      return HostFunctionReply(
-        resultJson: stringifyJson([
+      var end = alignEnd(min(total, offset + limit))
+      while true {
+        let slice = data.subdata(in: (base + offset)..<(base + end))
+        let replyJson = stringifyJson([
           "text": String(decoding: slice, as: UTF8.self),
           "offset": offset,
           "byteLength": slice.count,
           "totalBytes": total,
           "done": end >= total,
         ])
-      )
+        if end <= offset + 1 || studioFitsHostJson(replyJson) {
+          return HostFunctionReply(resultJson: replyJson)
+        }
+        let nextLen = max(1, (end - offset) / 2)
+        let nextEnd = alignEnd(offset + nextLen)
+        end = nextEnd < end ? nextEnd : offset + nextLen
+      }
     }
 
     reg.registerAsync("studio.host.text.writeBlob") { [self] call in

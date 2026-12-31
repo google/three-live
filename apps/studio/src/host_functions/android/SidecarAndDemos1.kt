@@ -682,7 +682,7 @@ internal fun AppHostFunctions.openGltfBundleAndroid(
             val item = arr.optJSONObject(i) ?: continue
             val u = item.optString("uri", "").trim()
             if (u.isEmpty() || u.startsWith("data:", true) || u.startsWith("http://", true) || u.startsWith("https://", true)) continue
-            val decoded = runCatching { URLDecoder.decode(u, "UTF-8") }.getOrDefault(u)
+            val decoded = runCatching { URLDecoder.decode(u.replace("+", "%2B"), "UTF-8") }.getOrDefault(u)
             val stripped = decoded.substringBefore('?').substringBefore('#').replace('\\', '/').removePrefix("./")
             val mapped = safeByName[stripped.lowercase(Locale.ROOT)]
               ?: safeByName[stripped.substringAfterLast('/').lowercase(Locale.ROOT)]

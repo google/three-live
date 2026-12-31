@@ -102,8 +102,9 @@ internal fun AppHostFunctions.registerViewportHandlers() {
         }
       }
       "setNavigation" -> {
+        val preservePitch = args.optBoolean("preservePitch", false)
         postState(store) {
-          lastWalkPitchDeg = Double.NaN
+          if (!preservePitch) lastWalkPitchDeg = Double.NaN
           completeJson(cb, JSONObject().put("ok", true))
         }
       }
