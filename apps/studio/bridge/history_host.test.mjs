@@ -3368,3 +3368,45 @@ test('Studio Home navigation: context-aware logo, leave confirm, Resume snapshot
     h.cleanup();
   }
 });
+
+test('viewport inset & compact mobile sheet: stage insets clear of drawer/sheet with static ThreeLive class', () => {
+  const indexSrc = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'index.tsx'), 'utf8');
+  const drawerSrc = readStudioFile('components/Drawer.tsx', STUDIO_ROOT);
+  const cssSrc = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'styles', 'global.css'), 'utf8');
+
+  // 1. Dynamic inset lives on the <Box id="studio_viewport_stage"> wrapper (so AetherUX
+  //    style_switch updates classes cleanly across Web/Android/iOS) while <ThreeLive> keeps
+  //    a static className for native-view materialization & global.web.css hooks.
+  assert.match(
+    indexSrc,
+    /<Box\s+id="studio_viewport_stage"\s+className=\{\s*appReady && !photoMode && hasModel && arStatus === 'off' && drawerOpen\s*\?\s*isWide\s*\?\s*'studio-viewport-stage studio-viewport-stage-drawer'\s*:\s*sheetDetent === 'peek'\s*\?\s*'studio-viewport-stage studio-viewport-stage-sheet-peek'\s*:\s*'studio-viewport-stage studio-viewport-stage-sheet-half'\s*:\s*'studio-viewport-stage'\s*\}>[\s\S]*?<ThreeLive[\s\S]*?id="studio_viewport"[\s\S]*?className="studio-viewport studio-full"/,
+    'index.tsx must wrap <ThreeLive> in #studio_viewport_stage with reactive drawer/sheet inset classes',
+  );
+
+  // 2. Stage CSS must use opposing fixed insets without explicit width/height so Web CSS,
+  //    Android Compose OutOfFlowLayout, and iOS SwiftUI UpbTreeLayout all stretch-size it.
+  const stageRule = cssSrc.match(/\.studio-viewport-stage\s*\{([^}]*)\}/);
+  assert.ok(stageRule, 'global.css must define .studio-viewport-stage');
+  assert.match(stageRule[1], /position:\s*fixed;/);
+  assert.match(stageRule[1], /top:\s*0;/);
+  assert.match(stageRule[1], /right:\s*0;/);
+  assert.match(stageRule[1], /bottom:\s*0;/);
+  assert.match(stageRule[1], /left:\s*0;/);
+  assert.doesNotMatch(stageRule[1], /\bwidth:/, '.studio-viewport-stage must omit width for opposing-inset sizing');
+  assert.doesNotMatch(stageRule[1], /\bheight:/, '.studio-viewport-stage must omit height for opposing-inset sizing');
+  assert.match(cssSrc, /\.studio-viewport-stage-drawer\s*\{\s*right:\s*372px;\s*\}/);
+  assert.match(cssSrc, /\.studio-viewport-stage-sheet-peek\s*\{\s*bottom:\s*156px;\s*\}/);
+  assert.match(cssSrc, /\.studio-viewport-stage-sheet-half\s*\{\s*bottom:\s*42%;\s*\}/);
+
+  // 3. Mobile sheet uses percentage height (42% half / 82% full) to match bottom: 42% pixel-for-pixel
+  //    even when mobile browser toolbars expand/collapse, and Drawer applies compact mobile classes.
+  assert.match(
+    indexSrc,
+    /id="studio_sheet"[\s\S]*?height:\s*sheetDetent === 'peek' \? '156px' : sheetDetent === 'full' \? '82%' : '42%'/,
+    '#studio_sheet must use 42% half / 82% full heights to align with .studio-viewport-stage-sheet-half',
+  );
+  for (const cls of ['studio-drawer-header-mobile', 'studio-btn-status-pill-mobile', 'studio-seg-item-mobile']) {
+    assert.ok(drawerSrc.includes(cls), `Drawer.tsx must apply ${cls} on mobile`);
+    assert.ok(cssSrc.includes(`.${cls}`), `global.css must define .${cls}`);
+  }
+});

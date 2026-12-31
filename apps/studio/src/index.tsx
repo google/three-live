@@ -683,11 +683,22 @@ export default function StudioApp() {
 
   return (
     <Box className="studio-root">
-      {/* Full-bleed 3D Viewport */}
-      <ThreeLive
-        id="studio_viewport"
-        aria-label="Interactive 3D scene viewport"
-        className="studio-viewport studio-full"
+      {/* 3D Viewport stage (insets clear of the desktop drawer or mobile sheet when open) */}
+      <Box
+        id="studio_viewport_stage"
+        className={
+          appReady && !photoMode && hasModel && arStatus === 'off' && drawerOpen
+            ? isWide
+              ? 'studio-viewport-stage studio-viewport-stage-drawer'
+              : sheetDetent === 'peek'
+                ? 'studio-viewport-stage studio-viewport-stage-sheet-peek'
+                : 'studio-viewport-stage studio-viewport-stage-sheet-half'
+            : 'studio-viewport-stage'
+        }>
+        <ThreeLive
+          id="studio_viewport"
+          aria-label="Interactive 3D scene viewport"
+          className="studio-viewport studio-full"
         sceneSrc={modelUrl}
         code={inlineCode}
         kits="all"
@@ -826,7 +837,8 @@ export default function StudioApp() {
         }
         onMeasureStart={handleMeasureStart}
         onMeasureComplete={(e) => handleMeasureComplete(e.formatted, e.distanceMeters)}
-      />
+        />
+      </Box>
 
       {/* Opaque backdrop on zero state so a cleared or lost-context frame never bleeds through */}
       {appReady && !hasModel && (
@@ -1011,7 +1023,7 @@ export default function StudioApp() {
           id="studio_sheet"
           className="studio-sheet studio-glass"
           style={{
-            height: sheetDetent === 'peek' ? '156px' : sheetDetent === 'full' ? '82vh' : '50vh',
+            height: sheetDetent === 'peek' ? '156px' : sheetDetent === 'full' ? '82%' : '42%',
           }}>
           <Drawer
             isMobile={true} activeTab={activeTab} activeVersionId={activeVersionId}

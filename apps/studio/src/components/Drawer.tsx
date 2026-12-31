@@ -42,11 +42,11 @@ export function Drawer({
     <VStack className="studio-drawer-shell">
       {/* Drawer Header: status bar + 4-tab recessed segmented nav */}
       <VStack
-        className="studio-drawer-header">
+        className={isMobile ? 'studio-drawer-header studio-drawer-header-mobile' : 'studio-drawer-header'}>
         <HStack
           className="studio-row-between studio-g-8 studio-w-full">
           <Button
-            className="studio-btn studio-btn-status-pill"
+            className={isMobile ? 'studio-btn studio-btn-status-pill studio-btn-status-pill-mobile' : 'studio-btn studio-btn-status-pill'}
             aria-label="Configure AI backend"
             onClick={openBackendModal}>
             <span className="studio-dot-sm" style={{color: backendDotColor}}>●</span>
@@ -79,22 +79,22 @@ export function Drawer({
 
         <HStack className="studio-seg-track studio-g-2 studio-w-full">
           <Button
-            className={activeTab === 'edit' ? 'studio-btn studio-seg-item-active' : 'studio-btn studio-seg-item'}
+            className={activeTab === 'edit' ? (isMobile ? 'studio-btn studio-seg-item-active studio-seg-item-mobile' : 'studio-btn studio-seg-item-active') : (isMobile ? 'studio-btn studio-seg-item studio-seg-item-mobile' : 'studio-btn studio-seg-item')}
             onClick={() => selectDrawerTab('edit')}>
             ✦ Edit
           </Button>
           <Button
-            className={activeTab === 'inspect' ? 'studio-btn studio-seg-item-active' : 'studio-btn studio-seg-item'}
+            className={activeTab === 'inspect' ? (isMobile ? 'studio-btn studio-seg-item-active studio-seg-item-mobile' : 'studio-btn studio-seg-item-active') : (isMobile ? 'studio-btn studio-seg-item studio-seg-item-mobile' : 'studio-btn studio-seg-item')}
             onClick={() => selectDrawerTab('inspect')}>
             ⊞ Inspect
           </Button>
           <Button
-            className={activeTab === 'xr' ? 'studio-btn studio-seg-item-active' : 'studio-btn studio-seg-item'}
+            className={activeTab === 'xr' ? (isMobile ? 'studio-btn studio-seg-item-active studio-seg-item-mobile' : 'studio-btn studio-seg-item-active') : (isMobile ? 'studio-btn studio-seg-item studio-seg-item-mobile' : 'studio-btn studio-seg-item')}
             onClick={() => selectDrawerTab('xr')}>
             XR
           </Button>
           <Button
-            className={activeTab === 'project' ? 'studio-btn studio-seg-item-active' : 'studio-btn studio-seg-item'}
+            className={activeTab === 'project' ? (isMobile ? 'studio-btn studio-seg-item-active studio-seg-item-mobile' : 'studio-btn studio-seg-item-active') : (isMobile ? 'studio-btn studio-seg-item studio-seg-item-mobile' : 'studio-btn studio-seg-item')}
             onClick={() => selectDrawerTab('project')}>
             ◫ Project
           </Button>

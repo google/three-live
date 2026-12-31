@@ -24,13 +24,13 @@ export function InspectTab({
      >
       <VStack className="studio-tab-stack">
         {/* Card 1: Geometry (Measure, Section Cut, Explode) */}
-        <VStack className="studio-card studio-g-12 studio-w-full">
+        <VStack className="studio-card studio-g-6 studio-w-full">
           <Text className="studio-section-label">
             GEOMETRY
           </Text>
 
           {/* Measure */}
-          <VStack className="studio-g-6 studio-w-full">
+          <VStack className="studio-g-4 studio-w-full">
             <Text className="studio-label">Measure</Text>
             <HStack className="studio-seg-track studio-g-2 studio-w-full">
               <Button
@@ -74,7 +74,7 @@ export function InspectTab({
           </VStack>
 
           {/* Section Cut */}
-          <VStack className="studio-g-6 studio-w-full">
+          <VStack className="studio-g-4 studio-w-full">
             <Text className="studio-label">Section cut</Text>
             <HStack className="studio-seg-track studio-g-2 studio-w-full">
               <Button
