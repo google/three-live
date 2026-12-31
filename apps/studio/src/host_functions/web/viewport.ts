@@ -145,6 +145,7 @@ export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
       setAttrIfChanged(target, 'renderer', ctx.defaultRendererAttr);
     }
   }
+  const heavy = Boolean(includeHeavy) && !ctx.safeMode;
   for (const [key, attr] of Object.entries(VIEWER_ATTR_MAP)) {
     // Keep `mood`, `exposureMin`/`Max`/`Speed`, and `min/maxFieldOfView` in
     // VIEWER_ATTR_MAP for sidecar allowlisting, but drive them via validated
@@ -159,7 +160,15 @@ export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
       key === 'minFieldOfView' ||
       key === 'maxFieldOfView'
     ) continue;
-    if (!cfg || (!includeHeavy && DEFERRED_QUALITY_KEYS.has(key))) {
+    if (
+      ctx.safeMode &&
+      (key === 'quality' || key === 'maxActiveLocalLights' || key === 'maxLocalShadowLights')
+    ) {
+      if (key === 'quality') setAttrIfChanged(target, attr, 'low');
+      else removeAttrIfPresent(target, attr);
+      continue;
+    }
+    if (!cfg || (!heavy && DEFERRED_QUALITY_KEYS.has(key))) {
       removeAttrIfPresent(target, attr);
       continue;
     }
@@ -173,7 +182,7 @@ export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
       setAttrIfChanged(target, attr, val);
     }
   }
-  if (includeHeavy) {
+  if (heavy) {
     // Match Android/iOS (`shadowMapsMode = "auto"`) and DEMO_VIEWER_CONFIG:
     // Web defaults `shadowIntensity` to 0 (disabling shadow maps completely),
     // which lets directional sunlight pass through walls on standalone GLBs

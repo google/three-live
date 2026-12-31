@@ -1893,6 +1893,16 @@ export class ThreeJsView implements WebSceneRenderer {
           this.requestRender();
         }
       }
+    }, (err) => {
+      if (this.destroyed) return;
+      if (HAS_WEBGPU && this.isWebGPURenderer && this.backendType === 'webgpu') {
+        this.handleDeviceLost({
+          reason: 'unknown',
+          message: err instanceof Error ? err.message : String(err ?? ''),
+        });
+        return;
+      }
+      throw err;
     });
     this.pendingLoadPromise = this.backendReadyPromise;
 
@@ -4428,7 +4438,8 @@ export class ThreeJsView implements WebSceneRenderer {
     } catch (err) {
       if (HAS_WEBGPU && this.isWebGPURenderer && this.backendType === 'webgpu') {
         const message = err instanceof Error ? err.message : String(err ?? '');
-        if (/createCommandEncoder|device\s*(is|was)?\s*lost|unable to make command encoder/i.test(message)) {
+        // tslint:disable-next-line:no-any
+        if ((this.renderer as any)?._isDeviceLost || /createCommandEncoder|createBuffer|createTexture|device\s*(is|was)?\s*lost|unable to make|instance dropped|gpudevice|invalidstateerror|operationerror/i.test(message)) {
           this.handleDeviceLost?.({reason: 'unknown', message});
           return;
         }
@@ -4770,8 +4781,8 @@ export class ThreeJsView implements WebSceneRenderer {
       try {
         this.stepFrame(dt);
       } catch (err) {
-        // Keep the loop alive to retry if update/render threw mid-frame.
-        this.renderDirty = true;
+        // Keep the loop alive to retry if update/render threw mid-frame (unless context is lost).
+        if (!this.isContextLost?.()) this.renderDirty = true;
         if (!this.frameErrorWarned) {
           this.frameErrorWarned = true;
           console.warn('[ThreeJsView] Render frame error:', err);

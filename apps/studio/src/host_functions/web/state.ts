@@ -27,6 +27,8 @@ export const ctx = {
   hostOpenedScene: false,
   explicitLayersFromBridge: false,
   defaultRendererAttr: null,
+  safeMode: false,
+  contextLostTimer: null,
   userTouchedView: false,
   userTouchedMood: false,
   loadedDemoId: '',

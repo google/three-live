@@ -216,7 +216,10 @@ async function main(): Promise<void> {
   //    from WebKit GPU-process kills), ignores loss after dispose(), catches
   //    synchronous createCommandEncoder errors, and resyncs stale layout in render().
   {
-    const mkView = (initialRect: {width: number; height: number}, opts?: {throwOnRender?: boolean}) => {
+    const mkView = (
+      initialRect: {width: number; height: number},
+      opts?: {throwOnRender?: boolean | string; rejectReady?: Error},
+    ) => {
       let rect = {...initialRect};
       let renderCalls = 0;
       let setSizeCalls: Array<[number, number]> = [];
@@ -243,7 +246,11 @@ async function main(): Promise<void> {
         clear() {},
         render() {
           if (opts?.throwOnRender) {
-            throw new Error('GPUDevice.createCommandEncoder: Unable to make command encoder.');
+            const msg =
+              typeof opts.throwOnRender === 'string'
+                ? opts.throwOnRender
+                : 'GPUDevice.createCommandEncoder: Unable to make command encoder.';
+            throw new Error(msg);
           }
           renderCalls++;
         },
@@ -283,9 +290,9 @@ async function main(): Promise<void> {
           backendFactory: () => ({
             renderer: fakeRenderer as unknown as import('three').WebGLRenderer,
             backendType: 'webgpu',
-            isAsync: false,
+            isAsync: Boolean(opts?.rejectReady),
             isWebGPURenderer: true,
-            ready: Promise.resolve(),
+            ready: opts?.rejectReady ? Promise.reject(opts.rejectReady) : Promise.resolve(),
           }),
         } as unknown as import('../src/glb-utils').ViewOptions,
       );
@@ -354,6 +361,21 @@ async function main(): Promise<void> {
       `render() resyncs stale 300x150 layout to 390x844 (got ${d.canvas.width}x${d.canvas.height}, aspect=${camAspect.toFixed(4)})`,
     );
     d.view.dispose();
+
+    // 5e. WebGPU backendHandle.ready rejection triggers onDeviceLost instead of stalling backendReady=false.
+    const e = mkView({width: 390, height: 844}, {rejectReady: new TypeError("Cannot read properties of null (reading 'getSupportedExtensions')")});
+    await e.view.backendReadyPromise;
+    assert(e.view.isContextLost() === true, 'rejected WebGPU init marks context lost');
+    assert(e.lostEvents.length === 1, 'rejected WebGPU init fires onDeviceLost once');
+    e.view.dispose();
+
+    // 5f. Synchronous createBuffer RangeError triggers onDeviceLost without throwing.
+    const f = mkView({width: 390, height: 844}, {throwOnRender: "Failed to execute 'createBuffer' on 'GPUDevice': createBuffer failed"});
+    await f.view.backendReadyPromise;
+    let fThrew = false;
+    try { f.view.render(); } catch { fThrew = true; }
+    assert(!fThrew && f.view.isContextLost() === true && f.lostEvents.length === 1, 'sync createBuffer error triggers onDeviceLost');
+    f.view.dispose();
   }
 
   console.log(`\nResults: ${passed} passed, ${failed} failed`);

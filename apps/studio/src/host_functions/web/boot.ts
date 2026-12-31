@@ -458,6 +458,46 @@ export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
         tl.addEventListener('camera-change', () => {
           rt.emitHostEvent({type: 'syncBridgeContext'});
         });
+        const clearContextLostTimer = () => {
+          if (ctx.contextLostTimer) {
+            clearTimeout(ctx.contextLostTimer);
+            ctx.contextLostTimer = null;
+          }
+        };
+        tl.addEventListener('three-context-lost', (ev) => {
+          const api = ev && ev.detail && ev.detail.api;
+          ctx.safeMode = true;
+          applyViewerAttrs(ctx.lastViewerConfig, tl, false, {preserveSolar: true});
+          clearContextLostTimer();
+          if (api !== 'webgpu') {
+            showToast('Graphics context lost — restoring at reduced quality…');
+            ctx.contextLostTimer = setTimeout(() => {
+              ctx.contextLostTimer = null;
+              if (tl.viewer && typeof tl.viewer.isContextLost === 'function' && tl.viewer.isContextLost()) {
+                showToast('Graphics context lost — reload or close the scene.');
+              }
+            }, 3000);
+          } else {
+            ctx.contextLostTimer = setTimeout(() => {
+              ctx.contextLostTimer = null;
+              if (!tl.viewer || (typeof tl.viewer.isContextLost === 'function' && tl.viewer.isContextLost())) {
+                showToast('WebGPU device lost — reload to recover.');
+              }
+            }, 1500);
+          }
+        });
+        tl.addEventListener('three-context-restored', (ev) => {
+          clearContextLostTimer();
+          const detail = ev && ev.detail;
+          if (ctx.safeMode) {
+            applyViewerAttrs(ctx.lastViewerConfig, tl, false, {preserveSolar: true});
+          }
+          if (detail && detail.fallback === 'webgl2') {
+            showToast('WebGPU lost — switched to WebGL2 (reduced quality).');
+          } else if (ctx.safeMode) {
+            showToast('Graphics context restored (reduced quality).');
+          }
+        });
       };
       const existingTl = document.querySelector('three-live');
       if (existingTl) {

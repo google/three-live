@@ -102,10 +102,17 @@ export function createWebGPURendererBackend(
         : 'webgl2';
     } catch (err) {
       if (hasWebGPU) {
-        // Adapter unavailable / blocked in this browser session: retry with WebGLBackend.
+        // Once `canvas.getContext('webgpu')` has locked the canvas, `getContext('webgl2')`
+        // returns null on the same element; let the host swap in a fresh canvas.
+        const canvasLocked = Boolean(
+          renderer.backend?.context ||
+            renderer.backend?.get?.(renderer.getCanvasTarget?.())?.context,
+        );
         try {
           renderer.dispose?.();
         } catch {}
+        if (canvasLocked) throw err;
+        // Adapter unavailable / blocked before locking canvas: retry with WebGLBackend.
         renderer = makeRenderer(true);
         handle.renderer = renderer;
         if (typeof renderer.init === 'function') {
