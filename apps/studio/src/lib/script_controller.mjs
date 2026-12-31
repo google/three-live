@@ -310,7 +310,12 @@ export async function recompileScript(args) {
     await callHost('studio.host.snapshot', beginPayload);
     pendingStarted = true;
     if (reqGen !== sctx.scriptModalReqGen) {
-      await callHost('studio.host.snapshot', {op: 'closePending', kinds: ['script']}).catch(() => null);
+      const restored = await callHost('studio.host.snapshot', {op: 'closePending', kinds: ['script']}).catch(
+        () => null,
+      );
+      if (restored && restored.restored && typeof sreg.syncLifecycleFromRestore === 'function') {
+        sreg.syncLifecycleFromRestore(restored);
+      }
       return;
     }
     sctx.scriptCompileStartedAt = nowMs();

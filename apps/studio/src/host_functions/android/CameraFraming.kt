@@ -200,6 +200,16 @@ internal fun AppHostFunctions.applyCameraRelay(store: StateStore, raw: JSONObjec
     }
     if (cam.has("pitchDeg")) lastWalkPitchDeg = cam.optDouble("pitchDeg", Double.NaN)
     else if (resetsShift) lastWalkPitchDeg = Double.NaN
+    if (target.isNotEmpty() || cam.has("pitchDeg") || resetsShift) {
+      val syncEv = JSONObject().put("type", "syncCamera")
+      if (target.isNotEmpty()) syncEv.put("hasTarget", true).put("target", target)
+      if (cam.has("pitchDeg") || resetsShift) {
+        syncEv.put("hasPitch", true)
+        if (cam.has("pitchDeg") && lastWalkPitchDeg.isFinite()) syncEv.put("pitchDeg", lastWalkPitchDeg)
+        else syncEv.put("pitchDeg", JSONObject.NULL)
+      }
+      emitHostEvent(syncEv)
+    }
     if (cam.has("fovDeg")) {
       val fov = cam.optDouble("fovDeg")
       s.setState("maxFieldOfView", "100deg")

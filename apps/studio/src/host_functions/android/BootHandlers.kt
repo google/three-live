@@ -227,9 +227,19 @@ internal fun AppHostFunctions.registerBootHandlers() {
     }
 
     HostFunctionRegistry.registerAsync("studio.host.openUrl") { call, cb ->
-      val url = parseCallArgs(call).optString("url", "").trim()
+      val raw = parseCallArgs(call).optString("url", "")
+      val hasBadChar = raw.any { it.code <= 0x1F || it.code == 0x7F || it == '\\' }
+      val url = raw.trim()
       val lower = url.lowercase(Locale.ROOT)
-      if (!lower.startsWith("https://") && !lower.startsWith("http://")) {
+      val afterScheme =
+        when {
+          lower.startsWith("https://") -> url.substring(8)
+          lower.startsWith("http://") -> url.substring(7)
+          else -> ""
+        }
+      val authEnd = afterScheme.indexOfFirst { it == '/' || it == '?' || it == '#' }
+      val authority = if (authEnd >= 0) afterScheme.substring(0, authEnd) else afterScheme
+      if (hasBadChar || afterScheme.isEmpty() || authority.isEmpty() || authority.contains('@')) {
         completeJson(cb, JSONObject().put("ok", false))
         return@registerAsync
       }

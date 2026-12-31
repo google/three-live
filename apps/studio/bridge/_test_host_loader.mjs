@@ -311,7 +311,7 @@ export function createMockThreeLiveHosts({getViewport = null} = {}) {
     'threeLive.readCamera': {
       async run() {
         const node = resolveNode();
-        let orbit = '';
+        let orbit = '0deg 90deg 3m';
         const o = node && typeof node.getCameraOrbit === 'function' ? node.getCameraOrbit() : null;
         if (o && Number.isFinite(o.theta) && Number.isFinite(o.phi) && Number.isFinite(o.radius)) {
           const thetaDeg = ((((o.theta * 180) / Math.PI) % 360) + 360) % 360;
@@ -323,7 +323,7 @@ export function createMockThreeLiveHosts({getViewport = null} = {}) {
             fmtOrbitNum(o.radius) +
             'm';
         }
-        let target = '';
+        let target = '0.0000m 0.0000m 0.0000m';
         const t = node && typeof node.getCameraTarget === 'function' ? node.getCameraTarget() : null;
         if (t && Number.isFinite(t.x) && Number.isFinite(t.y) && Number.isFinite(t.z)) {
           target = t.x.toFixed(4) + 'm ' + t.y.toFixed(4) + 'm ' + t.z.toFixed(4) + 'm';

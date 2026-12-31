@@ -262,6 +262,7 @@ export const sctx = {
   sceneDefaultTarget: '',
   lastWalkPitchDeg: NaN,
   lastSceneBounds: null,
+  viewBoundsGen: 0,
 };
 
 /** Late-bound cross-module callbacks (prevents circular ES module imports). */
@@ -336,4 +337,5 @@ export function resetStudioControllerState() {
   sctx.sceneDefaultTarget = '';
   sctx.lastWalkPitchDeg = NaN;
   sctx.lastSceneBounds = null;
+  sctx.viewBoundsGen += 1;
 }

@@ -36,6 +36,7 @@ import {
   showToast,
   write,
 } from './state.ts';
+import {sanitizeSaveFilename} from './utils.ts';
 
 export const editHandlers = {
   'studio.selectDirectProvider': {
@@ -216,12 +217,20 @@ export const editHandlers = {
   },
   'studio.host.openUrl': {
     run: ({args}) => {
-      const url = String((args && args.url) || '').trim();
+      const rawUrl = String((args && args.url) || '');
+      if (/[\x00-\x1f\x7f\\]/.test(rawUrl)) return {ok: false};
+      const url = rawUrl.trim();
       if (!url || !/^https?:\/\//i.test(url)) return {ok: false};
+      const afterScheme = url.slice(url.indexOf('://') + 3);
+      const authEnd = afterScheme.search(/[/?#]/);
+      const authority = authEnd >= 0 ? afterScheme.slice(0, authEnd) : afterScheme;
+      if (!authority || authority.includes('@')) return {ok: false};
       if (args && args.download) {
         const link = document.createElement('a');
         link.href = url;
-        link.download = String(args.filename || '');
+        link.rel = 'noopener noreferrer';
+        const rawFn = String(args.filename || '');
+        link.download = rawFn ? sanitizeSaveFilename(rawFn, 'download') : '';
         document.body.appendChild(link);
         link.click();
         link.remove();

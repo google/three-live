@@ -28,7 +28,7 @@ import {
   sctx,
   showToast,
 } from './studio_store.mjs';
-import {parseHttpUrl} from './url_utils.mjs';
+import {normalizeBaseUrl, parseHttpUrl} from './url_utils.mjs';
 
 export function slugifyFilename(raw, fallback = 'scene') {
   const s = asStr(raw, '')
@@ -41,9 +41,15 @@ export function slugifyFilename(raw, fallback = 'scene') {
 
 export function openUrl(args) {
   const a = args || {};
-  const raw = asStr(a.url, '').trim();
-  if (!raw) return false;
-  const parsed = parseHttpUrl(raw);
+  const rawInput = asStr(a.url, '');
+  if (/[\x00-\x1f\x7f\\]/.test(rawInput)) return false;
+  const raw = rawInput.trim();
+  if (!raw || raw.startsWith('//')) return false;
+  const base =
+    sctx.platform === 'web'
+      ? sctx.baseHref || sctx.href
+      : normalizeBaseUrl(readStr('bridgeUrl', sctx.defaultBridgeUrl));
+  const parsed = parseHttpUrl(raw, base || undefined);
   if (!parsed) return false;
   void callHost('studio.host.openUrl', {
     url: parsed.href,

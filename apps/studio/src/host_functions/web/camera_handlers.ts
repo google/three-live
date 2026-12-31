@@ -59,6 +59,13 @@ export const cameraHandlers = {
       const a = args || {};
       const op = String(a.op || '');
       const tl = viewportElement();
+      if (op === 'syncCamera') {
+        if (a.hasTarget && typeof a.target === 'string') ctx.lastCameraTarget = a.target;
+        if (a.hasPitch) {
+          ctx.lastWalkPitchDeg = typeof a.pitchDeg === 'number' && Number.isFinite(a.pitchDeg) ? a.pitchDeg : NaN;
+        }
+        return {ok: true};
+      }
       if (op === 'setNavigation') {
         ctx.lastWalkPitchDeg = NaN;
         syncWebLensShiftAttr(tl, 0);
@@ -67,7 +74,7 @@ export const cameraHandlers = {
       if (op === 'level') {
         if (tl) tl.removeAttribute('data-bookmark-name');
         if (typeof a.target === 'string' && a.target) ctx.lastCameraTarget = a.target;
-        else if (a.hasShift) ctx.lastWalkPitchDeg = 0;
+        else if (a.isWalk && a.hasShift) ctx.lastWalkPitchDeg = 0;
         if (a.hasShift) syncWebLensShiftAttr(tl, Number(a.shift) || 0);
         if (a.action && typeof a.action === 'object') emitCameraAction(a.action);
         return {ok: true};

@@ -260,12 +260,21 @@ extension StudioHostRuntime {
     }
 
     reg.registerAsync("studio.host.openUrl") { [self] call in
-      let raw = {
-        jsonString(parseCallArgs(call)["url"]).trimmingCharacters(in: .whitespacesAndNewlines)
-      }()
-      let lower = raw.lowercased()
-      guard lower.hasPrefix("https://") || lower.hasPrefix("http://"),
-        let url = URL(string: raw)
+      let raw = { jsonString(parseCallArgs(call)["url"]) }()
+      let hasBadChar = raw.unicodeScalars.contains { $0.value <= 0x1F || $0.value == 0x7F || $0.value == 0x5C }
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      let lower = trimmed.lowercased()
+      let afterScheme: Substring
+      if lower.hasPrefix("https://") {
+        afterScheme = trimmed.dropFirst(8)
+      } else if lower.hasPrefix("http://") {
+        afterScheme = trimmed.dropFirst(7)
+      } else {
+        afterScheme = ""
+      }
+      let authority = afterScheme.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+      guard !hasBadChar, !authority.isEmpty, !authority.contains("@"),
+        let url = URL(string: trimmed)
       else { return HostFunctionReply(resultJson: "{\"ok\":false}") }
       Task { @MainActor in
         #if canImport(UIKit)

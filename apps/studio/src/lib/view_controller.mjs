@@ -18,7 +18,7 @@
  */
 
 import {DEFAULT_VIEW_EXPOSURE} from './bridge_setup.mjs';
-import {resetCamera} from './camera_controller.mjs';
+import {resetCamera, resolveLiveOrbitAndTarget} from './camera_controller.mjs';
 import {formatHour} from './solar.mjs';
 import {
   asStr,
@@ -33,7 +33,13 @@ import {
   showToast,
   write,
 } from './studio_store.mjs';
-import {resetViewStateKeys} from './viewer_state.mjs';
+import {applyViewerState, resetViewStateKeys} from './viewer_state.mjs';
+
+function parseFiniteNum(v) {
+  if (v === '' || v === null || v === undefined || typeof v === 'boolean') return NaN;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : NaN;
+}
 
 export function normalizeSolarMood(raw) {
   const s = asStr(raw, '').trim().toLowerCase();
@@ -102,7 +108,7 @@ async function fetchSceneBounds() {
 
 export function setTimeOfDay(args) {
   const a = args || {};
-  const raw = a.hour === '' || a.hour === null || a.hour === undefined ? NaN : Number(a.hour);
+  const raw = parseFiniteNum(a.hour);
   if (!Number.isFinite(raw)) return;
   const h = Math.max(0, Math.min(24, raw));
   const mood = normalizeSolarMood(a.mood);
@@ -141,7 +147,7 @@ export async function setViewOption(keyRaw, raw) {
       enabled: next,
     }).catch(() => {});
   } else if (key === 'exposure') {
-    const n = raw === '' || raw === null || raw === undefined ? NaN : Number(raw);
+    const n = parseFiniteNum(raw);
     if (!Number.isFinite(n)) return;
     const clamped = Math.max(0.4, Math.min(2.5, n));
     sctx.userTouchedView = true;
@@ -171,7 +177,7 @@ export async function setViewOption(keyRaw, raw) {
     write('viewToneMapping', s);
     void callHost('studio.host.camera', {op: 'syncUserTouched', userTouchedView: true}).catch(() => {});
   } else if (key === 'bloom') {
-    const n = raw === '' || raw === null || raw === undefined ? NaN : Number(raw);
+    const n = parseFiniteNum(raw);
     if (!Number.isFinite(n)) return;
     const clamped = Math.max(0, Math.min(1, n));
     sctx.userTouchedView = true;
@@ -181,7 +187,7 @@ export async function setViewOption(keyRaw, raw) {
     });
     void callHost('studio.host.camera', {op: 'syncUserTouched', userTouchedView: true}).catch(() => {});
   } else if (key === 'explode') {
-    const n = raw === '' || raw === null || raw === undefined ? NaN : Number(raw);
+    const n = parseFiniteNum(raw);
     if (!Number.isFinite(n)) return;
     const clamped = Math.max(0, Math.min(1, n));
     batch(() => {
@@ -192,6 +198,7 @@ export async function setViewOption(keyRaw, raw) {
     const axis = asStr(raw, 'none').trim().toLowerCase() || 'none';
     if (axis !== 'none' && axis !== 'x' && axis !== 'y' && axis !== 'z') return;
     if (axis === 'none') {
+      sctx.viewBoundsGen += 1;
       batch(() => {
         write('sectionAxis', 'none');
         write('sectionOffset', 0.5);
@@ -200,7 +207,9 @@ export async function setViewOption(keyRaw, raw) {
         write('sectionPlane', 'none');
       });
     } else {
+      const gen = ++sctx.viewBoundsGen;
       const bounds = await fetchSceneBounds();
+      if (gen !== sctx.viewBoundsGen) return;
       const offset = 0.5;
       const flipped = readBool('sectionFlipped', false);
       const resolved = computeSectionPlane(axis, offset, flipped, bounds);
@@ -212,13 +221,15 @@ export async function setViewOption(keyRaw, raw) {
       });
     }
   } else if (key === 'sectionOffset') {
-    const n = raw === '' || raw === null || raw === undefined ? NaN : Number(raw);
+    const n = parseFiniteNum(raw);
     if (!Number.isFinite(n)) return;
     const clamped = Math.max(0, Math.min(1, n));
     const axis = readStr('sectionAxis', 'none');
     if (axis !== 'x' && axis !== 'y' && axis !== 'z') return;
     const flipped = readBool('sectionFlipped', false);
+    const gen = ++sctx.viewBoundsGen;
     const bounds = sctx.lastSceneBounds || (await fetchSceneBounds());
+    if (gen !== sctx.viewBoundsGen) return;
     const resolved = computeSectionPlane(axis, clamped, flipped, bounds);
     batch(() => {
       write('sectionOffset', clamped);
@@ -233,7 +244,9 @@ export async function setViewOption(keyRaw, raw) {
       return;
     }
     const offset = readNum('sectionOffset', 0.5);
+    const gen = ++sctx.viewBoundsGen;
     const bounds = sctx.lastSceneBounds || (await fetchSceneBounds());
+    if (gen !== sctx.viewBoundsGen) return;
     const resolved = computeSectionPlane(axis, Number.isFinite(offset) ? offset : 0.5, nextFlipped, bounds);
     batch(() => {
       write('sectionFlipped', nextFlipped);
@@ -254,9 +267,11 @@ export async function setViewOption(keyRaw, raw) {
   } else if (key === 'spatialMeasure') {
     const mode = asStr(raw, 'none').trim().toLowerCase() || 'none';
     if (mode !== 'none' && mode !== 'bounds' && mode !== 'tape') return;
+    const gen = ++sctx.viewBoundsGen;
     let readout = '';
     if (mode === 'bounds') {
       const bounds = await fetchSceneBounds();
+      if (gen !== sctx.viewBoundsGen) return;
       readout = formatBoundsDimensions(bounds) || (sctx.platform === 'web' ? '' : 'Bounds overlay active');
     }
     batch(() => {
@@ -280,8 +295,17 @@ export async function setViewOption(keyRaw, raw) {
 }
 
 export function resetView() {
+  sctx.viewBoundsGen += 1;
+  const loadGen = sctx.hashLoadGen;
   resetViewStateKeys();
-  void callHost('studio.host.camera', {op: 'resetView'}).catch(() => {});
+  const p = callHost('studio.host.camera', {op: 'resetView'}).catch(() => {});
+  if (sctx.platform !== 'web' && sctx.lastViewerConfig) {
+    void p.then(() => {
+      if (loadGen === sctx.hashLoadGen && sctx.lastViewerConfig && !sctx.userTouchedView) {
+        applyViewerState(sctx.lastViewerConfig, true, {skipSolarCoords: true, skipMood: true});
+      }
+    });
+  }
   resetCamera();
 }
 
@@ -322,7 +346,7 @@ export function buildCopyPromptText(liveOrbit) {
 
 export async function copyPrompt() {
   const live = await callHost('threeLive.readCamera', {}).catch(() => null);
-  const text = buildCopyPromptText(live && typeof live.orbit === 'string' ? live.orbit : '');
+  const text = buildCopyPromptText(resolveLiveOrbitAndTarget(live).orbit);
   if (!text) return;
   copyText(text, 'Copied context prompt', 'Could not write to clipboard');
 }

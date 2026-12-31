@@ -210,6 +210,22 @@ extension StudioHostRuntime {
         if let p = relayPitch, p.isFinite { lastWalkPitchDeg = p }
         else if resetsShift { lastWalkPitchDeg = .nan }
       }
+      if !target.isEmpty || relayPitch != nil || resetsShift {
+        var syncEv: [String: Any] = ["type": "syncCamera"]
+        if !target.isEmpty {
+          syncEv["hasTarget"] = true
+          syncEv["target"] = target
+        }
+        if relayPitch != nil || resetsShift {
+          syncEv["hasPitch"] = true
+          if let p = relayPitch, p.isFinite {
+            syncEv["pitchDeg"] = p
+          } else {
+            syncEv["pitchDeg"] = NSNull()
+          }
+        }
+        emitHostEvent(syncEv)
+      }
       if let fov = (cam["fovDeg"] as? NSNumber)?.doubleValue {
         s.setState(key: "maxFieldOfView", value: "100deg")
         if nav == "walkthrough" || nav == "fly" { s.setState(key: "walkFov", value: String(Int(fov.rounded()))) }

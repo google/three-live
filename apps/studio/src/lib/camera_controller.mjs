@@ -44,6 +44,33 @@ import {
   write,
 } from './studio_store.mjs';
 
+const SYNTHETIC_DEFAULT_ORBIT = '0deg 90deg 3m';
+const SYNTHETIC_DEFAULT_TARGET = '0.0000m 0.0000m 0.0000m';
+
+export function resolveLiveOrbitAndTarget(live) {
+  const rawOrbit = live && typeof live.orbit === 'string' ? live.orbit : '';
+  const rawTarget = live && typeof live.target === 'string' ? live.target : '';
+  const hasModel = readBool('hasModel', false);
+  const cachedOrbit = readStr('lastCameraOrbit', '') || readStr('pinnedCameraOrbit', '');
+  const cachedTarget = sctx.lastCameraTarget || readStr('pinnedCameraTarget', '');
+  const isSyntheticDefault = rawOrbit === SYNTHETIC_DEFAULT_ORBIT && rawTarget === SYNTHETIC_DEFAULT_TARGET;
+  const orbit =
+    !rawOrbit || (isSyntheticDefault && cachedOrbit && cachedOrbit !== SYNTHETIC_DEFAULT_ORBIT)
+      ? cachedOrbit
+      : rawOrbit;
+  let target = rawTarget;
+  if (!rawTarget || isSyntheticDefault) {
+    if (cachedTarget && cachedTarget !== SYNTHETIC_DEFAULT_TARGET) {
+      target = cachedTarget;
+    } else if (!hasModel && !cachedTarget) {
+      target = '';
+    }
+  } else if (!hasModel && rawTarget === SYNTHETIC_DEFAULT_TARGET && !cachedTarget) {
+    target = '';
+  }
+  return {orbit, target};
+}
+
 function resolveVfovDeg(liveFov, isWalk) {
   if (typeof liveFov === 'number' && Number.isFinite(liveFov) && liveFov >= 12 && liveFov <= 110) {
     return liveFov;
@@ -73,17 +100,28 @@ export function onCameraChange(args) {
       ? Number(rawPitch)
       : NaN;
   if ((nav === 'walkthrough' || nav === 'fly') && Number.isFinite(pitchDeg)) {
+    const prevPitch = sctx.lastWalkPitchDeg;
     sctx.lastWalkPitchDeg = pitchDeg;
     write('frameIsLevel', Math.abs(pitchDeg) <= 0.75);
+    if (prevPitch !== pitchDeg) {
+      void callHost('studio.host.camera', {op: 'syncCamera', hasPitch: true, pitchDeg}).catch(() => {});
+    }
     return;
   }
-  if (parseTargetMeters(target)) sctx.lastCameraTarget = target;
+  let targetChanged = false;
+  if (parseTargetMeters(target) && sctx.lastCameraTarget !== target) {
+    sctx.lastCameraTarget = target;
+    targetChanged = true;
+  }
   batch(() => {
     if (orbit) write('lastCameraOrbit', orbit);
     const leveled =
       phi !== null ? Math.abs(phi - 90) <= 0.75 : orbit ? isOrbitLevel(orbit) : readBool('frameIsLevel', false);
     write('frameIsLevel', leveled);
   });
+  if (targetChanged) {
+    void callHost('studio.host.camera', {op: 'syncCamera', hasTarget: true, target}).catch(() => {});
+  }
 }
 
 export function setNavigation(rawMode) {
@@ -125,6 +163,7 @@ export async function levelCamera() {
     });
     void callHost('studio.host.camera', {
       op: 'level',
+      isWalk: true,
       hasShift: hasPitch,
       shift: hasPitch ? nextShift : existingShift,
       action: {level: true, jump: true},
@@ -132,15 +171,7 @@ export async function levelCamera() {
     return;
   }
 
-  const liveOrbit = live && typeof live.orbit === 'string' ? live.orbit : '';
-  const rawLiveTarget = live && typeof live.target === 'string' ? live.target : '';
-  const hasModel = readBool('hasModel', false);
-  const pinnedTarget = readStr('pinnedCameraTarget', '');
-  const isSyntheticOrigin =
-    !hasModel && rawLiveTarget === '0.0000m 0.0000m 0.0000m' && !sctx.lastCameraTarget && !pinnedTarget;
-  const liveTarget = isSyntheticOrigin ? '' : rawLiveTarget;
-  const curOrbit = liveOrbit || readStr('lastCameraOrbit', '') || readStr('pinnedCameraOrbit', '');
-  const curTarget = liveTarget || sctx.lastCameraTarget || pinnedTarget;
+  const {orbit: curOrbit, target: curTarget} = resolveLiveOrbitAndTarget(live);
   const parsedOrbit = parseOrbitString(curOrbit);
 
   if (parsedOrbit && Math.abs(parsedOrbit.phiDeg - 90) > 0.75) {
@@ -205,10 +236,13 @@ export async function levelCamera() {
 }
 
 export function setLensMm(rawMm) {
-  const mm = rawMm === '' || rawMm === null || rawMm === undefined ? NaN : Number(rawMm);
+  const mm =
+    rawMm === '' || rawMm === null || rawMm === undefined || typeof rawMm === 'boolean' ? NaN : Number(rawMm);
   if (!Number.isFinite(mm) || mm <= 0) return;
   const deg = focalLengthToVfovDeg(mm);
   const nav = readStr('navigation', 'orbit') || 'orbit';
+  // Widen max-field-of-view synchronously on Web before flushing batched fieldOfView state.
+  void callHost('studio.host.camera', {op: 'setLens', deg, nav}).catch(() => {});
   batch(() => {
     write('viewerBookmarkName', '');
     write('maxFieldOfView', '100deg');
@@ -219,11 +253,13 @@ export function setLensMm(rawMm) {
       write('fieldOfView', deg + 'deg');
     }
   });
-  void callHost('studio.host.camera', {op: 'setLens', deg, nav}).catch(() => {});
 }
 
 export function setEyeHeight(rawMeters) {
-  const raw = rawMeters === '' || rawMeters === null || rawMeters === undefined ? NaN : Number(rawMeters);
+  const raw =
+    rawMeters === '' || rawMeters === null || rawMeters === undefined || typeof rawMeters === 'boolean'
+      ? NaN
+      : Number(rawMeters);
   if (!Number.isFinite(raw)) return;
   const meters = Math.max(0.4, Math.min(4.0, raw));
   batch(() => {
@@ -239,8 +275,7 @@ export async function centerOnSelection() {
   const sel = sels[sels.length - 1];
   const target = formatTargetMeters(sel.hitX, sel.hitY, sel.hitZ);
   const live = await callHost('threeLive.readCamera', {}).catch(() => null);
-  const liveOrbit = live && typeof live.orbit === 'string' ? live.orbit : '';
-  const curOrbit = liveOrbit || readStr('lastCameraOrbit', '') || readStr('pinnedCameraOrbit', '');
+  const {orbit: curOrbit} = resolveLiveOrbitAndTarget(live);
   const orbit = readBool('frameIsLevel', false) ? levelOrbitString(curOrbit) : curOrbit;
   sctx.lastCameraTarget = target;
   sctx.lastWalkPitchDeg = NaN;
@@ -263,8 +298,7 @@ export async function squareUpSelection() {
   const sel = sels[sels.length - 1];
   const target = formatTargetMeters(sel.hitX, sel.hitY, sel.hitZ);
   const live = await callHost('threeLive.readCamera', {}).catch(() => null);
-  const liveOrbit = live && typeof live.orbit === 'string' ? live.orbit : '';
-  const curOrbit = liveOrbit || readStr('lastCameraOrbit', '') || readStr('pinnedCameraOrbit', '');
+  const {orbit: curOrbit} = resolveLiveOrbitAndTarget(live);
   const parsed = parseOrbitString(curOrbit);
   const squared = squareUpOrbitFromNormal(
     [Number(sel.hitNX) || 0, 0, Number(sel.hitNZ) || 0],

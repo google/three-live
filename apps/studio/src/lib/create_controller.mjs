@@ -158,7 +158,6 @@ export async function compilePastedScript(args) {
   }
   await callHost('studio.host.prepareLoad', {mode: 'cancelDirectMedia'}).catch(() => {});
   if (gen !== sctx.hashLoadGen) {
-    write('createPasteBusy', false);
     return;
   }
   const rawName = asStr(a.filename, readStr('createPasteFilename', 'scene.js')).trim() || 'scene.js';
@@ -184,17 +183,18 @@ export async function compilePastedScript(args) {
         }),
       });
       if (gen !== sctx.hashLoadGen) {
-        write('createPasteBusy', false);
         return;
       }
       const data = await res.json().catch(() => ({}));
       if (!res || !res.ok) throw new Error((data && data.error) || 'HTTP ' + (res ? res.status : 'error'));
       if (gen !== sctx.hashLoadGen) {
-        write('createPasteBusy', false);
         return;
       }
       if (data && data.project && typeof sreg.applyProject === 'function') {
         await sreg.applyProject(data.project, base, false);
+        if (gen !== sctx.hashLoadGen) {
+          return;
+        }
       }
       batch(() => {
         write('createPasteBusy', false);
@@ -203,7 +203,6 @@ export async function compilePastedScript(args) {
       showToast('Saved & compiled ' + filename);
     } catch (err) {
       if (gen !== sctx.hashLoadGen) {
-        write('createPasteBusy', false);
         return;
       }
       batch(() => {
@@ -251,7 +250,12 @@ export async function compilePastedScript(args) {
     });
     pendingStarted = true;
     if (gen !== sctx.hashLoadGen) {
-      await callHost('studio.host.snapshot', {op: 'closePending', kinds: ['paste']}).catch(() => null);
+      const restored = await callHost('studio.host.snapshot', {op: 'closePending', kinds: ['paste']}).catch(
+        () => null,
+      );
+      if (restored && restored.restored && typeof sreg.syncLifecycleFromRestore === 'function') {
+        sreg.syncLifecycleFromRestore(restored);
+      }
       return;
     }
     sctx.lastViewerConfig = DEMO_VIEWER_CONFIG;

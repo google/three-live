@@ -29,6 +29,19 @@ internal fun AppHostFunctions.registerCameraHandlers() {
       }
       val args = parseCallArgs(call)
       when (args.optString("op", "")) {
+        "syncCamera" -> {
+          val hasTarget = args.optBoolean("hasTarget", false) && !args.isNull("target")
+          val target = if (hasTarget) args.optString("target", "") else ""
+          val hasPitch = args.optBoolean("hasPitch", false)
+          val pitch =
+            if (hasPitch && args.has("pitchDeg") && !args.isNull("pitchDeg")) args.optDouble("pitchDeg", Double.NaN)
+            else Double.NaN
+          postState(store) {
+            if (hasTarget) lastCameraTarget = target
+            if (hasPitch) lastWalkPitchDeg = if (pitch.isFinite()) pitch else Double.NaN
+            completeJson(cb, JSONObject().put("ok", true))
+          }
+        }
         "setNavigation" -> {
           postState(store) {
             lastWalkPitchDeg = Double.NaN
@@ -37,11 +50,12 @@ internal fun AppHostFunctions.registerCameraHandlers() {
         }
         "level" -> {
           val target = args.optString("target", "")
+          val isWalk = args.optBoolean("isWalk", false)
           val hasShift = args.optBoolean("hasShift", false)
           val action = args.optJSONObject("action")
           postState(store) { s ->
             if (target.isNotEmpty()) lastCameraTarget = target
-            else if (hasShift) lastWalkPitchDeg = 0.0
+            else if (isWalk && hasShift) lastWalkPitchDeg = 0.0
             if (action != null) emitCameraAction(s, action)
             completeJson(cb, JSONObject().put("ok", true))
           }

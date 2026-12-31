@@ -152,6 +152,18 @@ export function applyCameraRelayPayload(raw) {
     }
     if (cam.pitchDeg !== undefined) ctx.lastWalkPitchDeg = cam.pitchDeg;
     else if (resetsShift) ctx.lastWalkPitchDeg = NaN;
+    if (cam.target || cam.pitchDeg !== undefined || resetsShift) {
+      const syncEv = {type: 'syncCamera'};
+      if (cam.target) {
+        syncEv.hasTarget = true;
+        syncEv.target = cam.target;
+      }
+      if (cam.pitchDeg !== undefined || resetsShift) {
+        syncEv.hasPitch = true;
+        syncEv.pitchDeg = cam.pitchDeg !== undefined ? cam.pitchDeg : null;
+      }
+      rt.emitHostEvent(syncEv);
+    }
     if (cam.fovDeg !== undefined) {
       write('maxFieldOfView', '100deg');
       if (nav === 'walkthrough' || nav === 'fly') write('walkFov', Math.round(cam.fovDeg));

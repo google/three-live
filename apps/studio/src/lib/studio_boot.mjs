@@ -261,6 +261,15 @@ async function dispatchHostEvents(events) {
         exitPhotoMode();
       } else if (ev.type === 'openAutoFrameAiSettings') {
         openAutoFrameAiSettings();
+      } else if (ev.type === 'syncCamera') {
+        if (ev.hasTarget && typeof ev.target === 'string') sctx.lastCameraTarget = ev.target;
+        if (ev.hasPitch) {
+          const p = ev.pitchDeg;
+          sctx.lastWalkPitchDeg =
+            p !== null && p !== undefined && typeof p !== 'boolean' && Number.isFinite(Number(p))
+              ? Number(p)
+              : NaN;
+        }
       } else if (ev.type === 'syncUserTouched') {
         if (typeof ev.userTouchedMood === 'boolean') sctx.userTouchedMood = ev.userTouchedMood;
         if (typeof ev.userTouchedView === 'boolean') sctx.userTouchedView = ev.userTouchedView;

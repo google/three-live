@@ -48,22 +48,36 @@ extension StudioHostRuntime {
       let fallbackArgs = call.args
       let op = { jsonString(parseCallArgsRaw(rawArgsJson, fallbackArgs)["op"]) }()
       switch op {
+      case "syncCamera":
+        let (hasTarget, target, hasPitch, pitch) = { () -> (Bool, String, Bool, Double?) in
+          let args = parseCallArgsRaw(rawArgsJson, fallbackArgs)
+          let ht = jsonBool(args["hasTarget"]) && args["target"] is String
+          let hp = jsonBool(args["hasPitch"])
+          let p = (args["pitchDeg"] as? NSNumber).flatMap { $0.doubleValue.isFinite ? $0.doubleValue : nil }
+          return (ht, jsonString(args["target"]), hp, p)
+        }()
+        lock.withLock {
+          if hasTarget { lastCameraTarget = target }
+          if hasPitch { lastWalkPitchDeg = pitch ?? .nan }
+        }
+        return HostFunctionReply(resultJson: "{\"ok\":true}")
       case "setNavigation":
         lock.withLock { lastWalkPitchDeg = .nan }
         return HostFunctionReply(resultJson: "{\"ok\":true}")
       case "level":
-        let (target, hasShift, actionJson) = { () -> (String, Bool, String?) in
+        let (target, isWalk, hasShift, actionJson) = { () -> (String, Bool, Bool, String?) in
           let args = parseCallArgsRaw(rawArgsJson, fallbackArgs)
           let t = jsonString(args["target"])
+          let iw = jsonBool(args["isWalk"])
           let hs = jsonBool(args["hasShift"])
           let aj = (args["action"] as? [String: Any]).map { stringifyJson($0) }
-          return (t, hs, aj)
+          return (t, iw, hs, aj)
         }()
         await postStateAsync(box) { [self] s in
           lock.withLock {
             if !target.isEmpty {
               lastCameraTarget = target
-            } else if hasShift {
+            } else if isWalk && hasShift {
               lastWalkPitchDeg = 0.0
             }
           }

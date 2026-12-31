@@ -32,6 +32,7 @@ import {
   levelCamera,
   onCameraChange,
   resetCamera,
+  resolveLiveOrbitAndTarget,
   setEyeHeight,
   setLensMm,
   setNavigation,
@@ -55,6 +56,7 @@ import {
   decodeBase64UrlToUtf8,
   encodeSceneLinkPayload,
 } from '../src/lib/share_link.mjs';
+import {drainHostEvents} from '../src/lib/studio_boot.mjs';
 import {resetStudioControllerState, sctx, setStudioRuntimeAdapter, sreg} from '../src/lib/studio_store.mjs';
 import {
   buildCopyPromptText,
@@ -215,6 +217,10 @@ test('camera_controller: levelCamera applies tilt-shift in orbit and walk, guard
   assert.notEqual(env.state.get('cameraLensShift'), 0);
   assert.equal(sctx.lastWalkPitchDeg, 0);
   assert.equal(env.state.get('frameIsLevel'), true);
+  const walkLvl = env.hostCalls.filter((c) => c.name === 'studio.host.camera' && c.args.op === 'level').at(-1);
+  assert.equal(walkLvl.args.isWalk, true);
+  const orbitLvl = env.hostCalls.find((c) => c.name === 'studio.host.camera' && c.args.op === 'level');
+  assert.equal(orbitLvl.args.isWalk, undefined);
 });
 
 test('camera_controller: centerOnSelection, squareUpSelection, resetCamera preserves 38deg bounds', async (t) => {
@@ -498,8 +504,6 @@ test('scene_actions: activateAR, exportModel, openUrl scheme/userinfo/control-ch
   await activateAR();
   assert.match(env.toasts.at(-1), /Google Play Services for AR/);
 
-  sctx.platform = 'android';
-  await activateAR();
   const env2 = makeAdapter({
     platform: 'android',
     initial: {hasModel: true, bridgeConnected: true, bridgeProjectPath: '/p', exportsList: [{filename: 'a.usdz', url: 'http://127.0.0.1:4310/a.usdz'}]},
@@ -547,6 +551,7 @@ test('S4b nits: CJK 128 KB link check, decodeBase64UrlToUtf8 pre-slice cap, sani
   assert.equal(utils.sanitizeSaveFilename('. . .'), 'scene.js');
 
   let resolveBegin;
+  const restoredCalls = [];
   const envRace = makeAdapter({
     platform: 'web',
     initial: {createPasteCode: 'export default () => {};'},
@@ -555,6 +560,9 @@ test('S4b nits: CJK 128 KB link check, decodeBase64UrlToUtf8 pre-slice cap, sani
         if (args.op === 'beginPending') {
           return new Promise((r) => { resolveBegin = r; });
         }
+        if (args.op === 'closePending') {
+          return {restored: true, loadedDemoId: 'prev-demo'};
+        }
         return {ok: true};
       },
       'studio.host.openScene': () => {
@@ -562,6 +570,7 @@ test('S4b nits: CJK 128 KB link check, decodeBase64UrlToUtf8 pre-slice cap, sani
       },
     },
   });
+  sreg.syncLifecycleFromRestore = (r) => restoredCalls.push(r);
   t.after(() => envRace.cleanup());
 
   const p1 = compilePastedScript({code: 'export default () => {};'});
@@ -571,8 +580,10 @@ test('S4b nits: CJK 128 KB link check, decodeBase64UrlToUtf8 pre-slice cap, sani
   await p1;
   assert.ok(envRace.hostCalls.some((c) => c.name === 'studio.host.snapshot' && c.args.op === 'closePending'));
   assert.equal(envRace.state.get('createPasteBusy'), true);
+  assert.equal(restoredCalls.length, 1);
 
   let resolveBegin2;
+  const restoredCalls2 = [];
   const envRace2 = makeAdapter({
     platform: 'web',
     initial: {scriptModalCode: 'export default () => {};', scriptModalMode: 'inline'},
@@ -581,6 +592,9 @@ test('S4b nits: CJK 128 KB link check, decodeBase64UrlToUtf8 pre-slice cap, sani
         if (args.op === 'beginPending') {
           return new Promise((r) => { resolveBegin2 = r; });
         }
+        if (args.op === 'closePending') {
+          return {restored: true, loadedDemoId: 'prev-demo-2'};
+        }
         return {ok: true};
       },
       'studio.host.openScene': () => {
@@ -588,6 +602,7 @@ test('S4b nits: CJK 128 KB link check, decodeBase64UrlToUtf8 pre-slice cap, sani
       },
     },
   });
+  sreg.syncLifecycleFromRestore = (r) => restoredCalls2.push(r);
   t.after(() => envRace2.cleanup());
   const p2 = recompileScript({code: 'export default () => {};'});
   await flushMicrotasks();
@@ -596,6 +611,175 @@ test('S4b nits: CJK 128 KB link check, decodeBase64UrlToUtf8 pre-slice cap, sani
   await p2;
   assert.ok(envRace2.hostCalls.some((c) => c.name === 'studio.host.snapshot' && c.args.op === 'closePending'));
   assert.equal(envRace2.state.get('scriptModalBusy'), true);
+  assert.equal(restoredCalls2.length, 1);
+});
+
+test('S4c audit: openUrl relative/same-origin resolution, host defense-in-depth, syncCamera, setLensMm order, viewBoundsGen race, booleans', async (t) => {
+  const env = makeAdapter({
+    platform: 'web',
+    initial: {bridgeUrl: '', navigation: 'orbit', timeOfDay: 12, viewExposure: 1, viewBloom: 0, explode: 0, frameLensMm: 35, frameEyeHeight: 1.65},
+  });
+  t.after(() => env.cleanup());
+  sctx.baseHref = 'http://127.0.0.1:4310/app/';
+  sctx.href = 'http://127.0.0.1:4310/app/';
+
+  // Blocker 1: same-origin & relative paths resolve; protocol-relative, backslash, control chars rejected.
+  assert.equal(openUrl({url: '/files/model.glb?download=1', download: true, filename: 'model.glb'}), true);
+  assert.equal(env.hostCalls.at(-1).args.url, 'http://127.0.0.1:4310/files/model.glb?download=1');
+  assert.equal(openUrl({url: './exports/house.glb'}), true);
+  assert.equal(env.hostCalls.at(-1).args.url, 'http://127.0.0.1:4310/app/exports/house.glb');
+  assert.equal(openUrl({url: '//evil.com/x.glb'}), false);
+  assert.equal(openUrl({url: 'https://example.com/a\\b'}), false);
+  assert.equal(openUrl({url: '\nhttps://example.com/a'}), false);
+
+  // Blocker 2: Web studio.host.openUrl rel, filename sanitization, and defense-in-depth.
+  const staged = stageWebHostModule({studioRoot: DEFAULT_STUDIO_ROOT});
+  t.after(() => staged.cleanup());
+  const editMod = await import(pathToFileURL(path.join(staged.hostDir, 'web', 'edit_handlers.mjs')).href);
+  const hostOpen = editMod.default ? editMod.default['studio.host.openUrl'] : editMod.editHandlers['studio.host.openUrl'];
+  const createdLinks = [];
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.document = {
+    createElement: (tag) => {
+      const el = {tag, clicked: false, removed: false, click() { this.clicked = true; }, remove() { this.removed = true; }};
+      createdLinks.push(el);
+      return el;
+    },
+    body: {appendChild() {}},
+  };
+  globalThis.window = {open() { throw new Error('should not open window for rejected or download URL'); }};
+  try {
+    assert.deepEqual(hostOpen.run({args: {url: 'https://user@example.com/a'}}), {ok: false});
+    assert.deepEqual(hostOpen.run({args: {url: 'https://example.com/a\\b'}}), {ok: false});
+    assert.deepEqual(hostOpen.run({args: {url: 'https://example.com/a\rb'}}), {ok: false});
+    assert.deepEqual(
+      hostOpen.run({args: {url: 'https://example.com/m.glb', download: true, filename: '../../. .evil.glb'}}),
+      {ok: true},
+    );
+    assert.equal(createdLinks[0].rel, 'noopener noreferrer');
+    assert.equal(createdLinks[0].download, 'evil.glb');
+    assert.deepEqual(
+      hostOpen.run({args: {url: 'https://example.com/m.glb', download: true, filename: '. . .'}}),
+      {ok: true},
+    );
+    assert.equal(createdLinks[1].download, 'download');
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+  }
+
+  // Blocker 3: syncCamera round-trip without echo loop.
+  env.hostCalls.length = 0;
+  onCameraChange({orbit: '10deg 90deg 4m', target: '1.0000m 2.0000m 3.0000m'});
+  onCameraChange({orbit: '12deg 90deg 4m', target: '1.0000m 2.0000m 3.0000m'});
+  const targetSyncs = env.hostCalls.filter((c) => c.name === 'studio.host.camera' && c.args.op === 'syncCamera');
+  assert.equal(targetSyncs.length, 1);
+  assert.equal(targetSyncs[0].args.target, '1.0000m 2.0000m 3.0000m');
+
+  env.state.set('navigation', 'walkthrough');
+  onCameraChange({pitchDeg: -7.5});
+  onCameraChange({pitchDeg: -7.5});
+  const pitchSyncs = env.hostCalls.filter((c) => c.name === 'studio.host.camera' && c.args.op === 'syncCamera' && c.args.hasPitch);
+  assert.equal(pitchSyncs.length, 1);
+  assert.equal(pitchSyncs[0].args.pitchDeg, -7.5);
+
+  const envDrain = makeAdapter({
+    hostHandlers: {
+      'studio.host.drainEvents': () => ({
+        events: [{type: 'syncCamera', hasTarget: true, target: '4.0000m 5.0000m 6.0000m', hasPitch: true, pitchDeg: 3.25}],
+      }),
+    },
+  });
+  t.after(() => envDrain.cleanup());
+  await drainHostEvents();
+  assert.equal(sctx.lastCameraTarget, '4.0000m 5.0000m 6.0000m');
+  assert.equal(sctx.lastWalkPitchDeg, 3.25);
+  assert.equal(envDrain.hostCalls.filter((c) => c.name === 'studio.host.camera').length, 0);
+
+  // setLensMm widens synchronously before batch() writes fieldOfView.
+  const order = [];
+  resetStudioControllerState();
+  sctx.platform = 'web';
+  const st = new Map([['navigation', 'orbit']]);
+  setStudioRuntimeAdapter({
+    read: (k) => st.get(k),
+    write: (k, v) => {
+      st.set(k, v);
+      order.push('write:' + k);
+    },
+    batch: (fn) => {
+      order.push('batch:start');
+      fn();
+      order.push('batch:end');
+    },
+    host: async (name, args) => {
+      order.push('host:' + name + ':' + args.op);
+      return {ok: true};
+    },
+    fetch: async () => ({ok: false}),
+    subscribe: () => () => {},
+  });
+  setLensMm(24);
+  assert.equal(order[0], 'host:studio.host.camera:setLens');
+  assert.equal(order[1], 'batch:start');
+
+  // Booleans rejected in numeric camera/view setters.
+  const envBool = makeAdapter({
+    initial: {timeOfDay: 12, viewExposure: 1, viewBloom: 0.2, explode: 0.3, frameLensMm: 35, frameEyeHeight: 1.65},
+  });
+  t.after(() => envBool.cleanup());
+  setTimeOfDay({hour: false});
+  await setViewOption('exposure', false);
+  await setViewOption('bloom', true);
+  await setViewOption('explode', false);
+  setLensMm(true);
+  setEyeHeight(false);
+  assert.equal(envBool.state.get('timeOfDay'), 12);
+  assert.equal(envBool.state.get('viewExposure'), 1);
+  assert.equal(envBool.state.get('viewBloom'), 0.2);
+  assert.equal(envBool.state.get('explode'), 0.3);
+  assert.equal(envBool.state.get('frameLensMm'), 35);
+  assert.equal(envBool.state.get('frameEyeHeight'), 1.65);
+
+  // resolveLiveOrbitAndTarget substitutes cached orbit/target on untouched synthetic default.
+  envBool.state.set('hasModel', true);
+  envBool.state.set('lastCameraOrbit', '40deg 102deg 5.0m');
+  sctx.lastCameraTarget = '0.0000m 1.5500m 0.0000m';
+  assert.deepEqual(
+    resolveLiveOrbitAndTarget({orbit: '0deg 90deg 3m', target: '0.0000m 0.0000m 0.0000m'}),
+    {orbit: '40deg 102deg 5.0m', target: '0.0000m 1.5500m 0.0000m'},
+  );
+
+  // viewBoundsGen rapid-toggle race: stale getBounds() does not overwrite 'none'.
+  let resolveBounds;
+  const envBounds = makeAdapter({
+    hostHandlers: {
+      'threeLive.getBounds': () => new Promise((r) => { resolveBounds = r; }),
+    },
+  });
+  t.after(() => envBounds.cleanup());
+  const pAxis = setViewOption('sectionAxis', 'y');
+  await flushMicrotasks();
+  await setViewOption('sectionAxis', 'none');
+  resolveBounds({center: [0, 2, 0], size: [4, 4, 4]});
+  await pAxis;
+  assert.equal(envBounds.state.get('sectionAxis'), 'none');
+  assert.equal(envBounds.state.get('sectionPlane'), 'none');
+
+  // resetView on non-Web restores lastViewerConfig without clearing solar coords.
+  const envReset = makeAdapter({
+    platform: 'android',
+    initial: {hasSolar: true, solarLatitude: '37.8', solarLongitude: '-122.25', viewToneMapping: 'reinhard', viewBloom: 0.9},
+  });
+  t.after(() => envReset.cleanup());
+  sctx.lastViewerConfig = {toneMapping: 'aces', bloom: 0.25, shadowMaps: 'pcf'};
+  resetView();
+  await flushMicrotasks();
+  assert.equal(envReset.state.get('viewToneMapping'), 'aces');
+  assert.equal(envReset.state.get('viewBloom'), 0.25);
+  assert.equal(envReset.state.get('viewShadowMaps'), 'pcf');
+  assert.equal(envReset.state.get('solarLatitude'), '37.8');
 });
 
 test('S4c lockstep handler parity: 25 removed handlers absent, studio.* 23/21/21, studio.host.* 18/18/18', () => {
