@@ -164,7 +164,7 @@ const steel = new THREE.MeshStandardMaterial({color: 0x94a3b8, metalness: 0.85, 
 const g1 = new THREE.Mesh(pinion, steel);
 const g2 = new THREE.Mesh(wheel, steel);
 g2.position.x = mesh.centerDistance;
-g2.rotation.z = mesh.phaseOffsetRad;
+g2.rotation.y = mesh.phaseOffsetRad;
 scene.add(g1, g2);
 ```
 

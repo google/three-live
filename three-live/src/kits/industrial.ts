@@ -476,10 +476,10 @@ export function installIndustrialKit(threeNs: any, reg?: any): any {
       if (!Number.isFinite(minX)) {
         minX = minY = minZ = maxX = maxY = maxZ = 0;
       }
-      geom.boundingBox = {
-        min: new Vector3(minX, minY, minZ),
-        max: new Vector3(maxX, maxY, maxZ),
-      };
+      const lo = new Vector3(minX, minY, minZ);
+      const hi = new Vector3(maxX, maxY, maxZ);
+      const B3 = threeNs.Box3;
+      geom.boundingBox = B3 ? new B3(lo, hi) : {min: lo, max: hi};
     } else if (typeof geom.computeBoundingBox === 'function') {
       geom.computeBoundingBox();
     }

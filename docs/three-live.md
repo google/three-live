@@ -335,7 +335,10 @@ JavaScript configurators, hotspot managers, and AR launchers:
     `{initialValue, keyframes: [{frames, value, ease?}]}` in fractions of the
     element size; style the fingers with `slot="finger0"` / `"finger1"`) and
     fires `interact-stopped`.
--   **AR Status, USDZ Preparation & Activation:** `viewer.canActivateAR` (boolean getter),
+-   **AR Status, USDZ Preparation & Activation:** `viewer.canActivateAR` (boolean
+    getter — returns `true` whenever an `ARProvider` is registered, including on
+    desktop where `activateAR()` can fall back to USDZ download, rather than
+    gating solely on device AR hardware),
     `await viewer.prepareUSDZ()` (returns a USDZ `blob:` URL respecting
     `orientation`/`scale`, `ar-placement`, and `ar-usdz-max-texture-size`; caller
     revokes via `URL.revokeObjectURL()`), `quick-look-button-tapped` event on
