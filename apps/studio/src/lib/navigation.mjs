@@ -26,11 +26,13 @@ import {
   asStr,
   callHost,
   getRouter,
+  isBridgeProjectActive,
   readBool,
   readStr,
   sctx,
   showToast,
   sreg,
+  write,
 } from './studio_store.mjs';
 import {
   getQueryParam,
@@ -136,6 +138,39 @@ export function computeNavKey(parsed, navState) {
   return 'home';
 }
 
+export function syncResumeLocalState() {
+  let lastEntry = null;
+  for (const entry of navSessionCache.values()) {
+    if (entry && entry.kind === 'local' && entry.navId > 0) {
+      lastEntry = entry;
+    }
+  }
+  if (lastEntry) {
+    sctx.resumeLocalNavId = lastEntry.navId;
+    const label = asStr(lastEntry.title, '').trim();
+    write('resumeLocalTitle', label && label !== 'Three-Live Studio' ? label : 'scene');
+  } else {
+    sctx.resumeLocalNavId = 0;
+    write('resumeLocalTitle', '');
+  }
+}
+
+export function hasUnsavedStudioWork() {
+  if (!readBool('hasModel', false)) return false;
+  if (
+    readBool('isEditing', false) ||
+    readBool('frameAutoBusy', false) ||
+    readBool('createMediaBusy', false)
+  ) {
+    return true;
+  }
+  if (isBridgeProjectActive()) return false;
+  if (readBool('canUndo', false) || sctx.localPatchUndoDepth > 0) return true;
+  const demoId = readStr('activeDemoId', '').trim();
+  const inlineCode = readStr('inlineCode', '').trim();
+  return Boolean(inlineCode && !demoId);
+}
+
 function pruneNavSessionCache() {
   const evicted = [];
   while (navSessionCache.size > MAX_NAV_SESSION_ENTRIES) {
@@ -153,6 +188,7 @@ function pruneNavSessionCache() {
   if (evicted.length > 0) {
     void callHost('studio.host.snapshot', {op: 'release', ids: evicted}).catch(() => {});
   }
+  syncResumeLocalState();
 }
 
 export function refreshCurrentLocalNavSnapshot() {
@@ -162,7 +198,73 @@ export function refreshCurrentLocalNavSnapshot() {
   const prev = navSessionCache.get(navId);
   navSessionCache.delete(navId);
   navSessionCache.set(navId, {...prev, title: readStr('title', '')});
+  syncResumeLocalState();
   return callHost('studio.host.snapshot', {op: 'capture', navId}).catch(() => {});
+}
+
+export async function captureLocalSnapshotBeforeClose() {
+  if (!readBool('hasModel', false) || isBridgeProjectActive()) return;
+  if (sctx.activeLocalNavId > 0 && navSessionCache.has(sctx.activeLocalNavId)) {
+    await refreshCurrentLocalNavSnapshot();
+    return;
+  }
+  if (!hasUnsavedStudioWork()) return;
+  const navId = sctx.navNextId++;
+  await callHost('studio.host.snapshot', {op: 'capture', navId}).catch(() => {});
+  navSessionCache.set(navId, {kind: 'local', navId, title: readStr('title', '')});
+  pruneNavSessionCache();
+}
+
+export function requestGoHome() {
+  if (!readBool('hasModel', false)) return false;
+  if (hasUnsavedStudioWork()) {
+    write('leaveConfirmOpen', true);
+    return false;
+  }
+  if (typeof sreg.closeProject === 'function') {
+    void sreg.closeProject();
+  }
+  return true;
+}
+
+export function confirmLeaveHome() {
+  write('leaveConfirmOpen', false);
+  if (typeof sreg.closeProject === 'function') {
+    return sreg.closeProject();
+  }
+  return Promise.resolve();
+}
+
+export async function resumeLocalScene() {
+  const navId = sctx.resumeLocalNavId;
+  if (navId <= 0 || !navSessionCache.has(navId)) {
+    syncResumeLocalState();
+    return false;
+  }
+  const res = await callHost('studio.host.snapshot', {op: 'restore', navId}).catch(() => null);
+  if (res && res.restored) {
+    const entry = navSessionCache.get(navId);
+    if (entry) {
+      navSessionCache.delete(navId);
+      navSessionCache.set(navId, entry);
+    }
+    sctx.hashLoadGen += 1;
+    sctx.activeLocalNavId = navId;
+    if (typeof sreg.syncLifecycleFromRestore === 'function') {
+      sreg.syncLifecycleFromRestore(res);
+    }
+    updateStudioUrl({
+      clearScene: true,
+      push: true,
+      navState: {studioNav: 'scene', kind: 'local', navId},
+    });
+    syncResumeLocalState();
+    return true;
+  }
+  navSessionCache.delete(navId);
+  syncResumeLocalState();
+  showToast('Local model is no longer cached in this tab');
+  return false;
 }
 
 export async function pushLocalNavEntry() {
@@ -352,6 +454,7 @@ export async function handleHistoryNavigation(locOverride, stateOverride) {
         return;
       }
       navSessionCache.delete(navState.navId);
+      syncResumeLocalState();
     }
     if (typeof sreg.closeProjectToHome === 'function') {
       await sreg.closeProjectToHome({pushHistory: false, replaceHistory: true});
@@ -393,6 +496,8 @@ export function subscribeNavigation() {
 export function clearNavSessionCache() {
   navSessionCache.clear();
   sctx.activeLocalNavId = 0;
+  sctx.resumeLocalNavId = 0;
   sctx.activeNavKey = '';
   sctx.navNextId = 1;
+  write('resumeLocalTitle', '');
 }

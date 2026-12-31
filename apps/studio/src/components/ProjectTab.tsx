@@ -332,14 +332,21 @@ export function ProjectTab({
 
         {/* Close Project action (separated at bottom to avoid misclicks) */}
         {hasModel && (
-          <Box className="studio-pt-4 studio-w-full">
+          <VStack className="studio-pt-4 studio-g-8 studio-w-full">
             <Button
               id="studio_close_project_btn"
               className="studio-btn-danger-subtle"
               onClick={() => onCloseProject()}>
               Close project
             </Button>
-          </Box>
+            <HStack className="studio-justify-end studio-w-full">
+              <Button
+                className="studio-text-action studio-text-action-muted"
+                onClick={() => onOpenUrl({url: 'https://google.github.io/three-live/'})}>
+                Three-Live Home ↗
+              </Button>
+            </HStack>
+          </VStack>
         )}
       </VStack>
     </ScrollView>

@@ -14,7 +14,8 @@
 
 export function EmptyGallery({
   backendDotColor, backendStatusLabel, bridgeConnected, demoScenes, openBackendModal,
-  reopenBridgeTitle, onLoadDemo, onReopenBridgeProject, onOpenCreateDialog,
+  reopenBridgeTitle, resumeLocalTitle, onLoadDemo, onOpenCreateDialog, onOpenUrl,
+  onReopenBridgeProject, onResumeLocalScene,
 }) {
   return (
     <VStack
@@ -38,6 +39,14 @@ export function EmptyGallery({
               className="studio-btn studio-chip-pill-active"
               onClick={() => onReopenBridgeProject()}>
               {'Reopen ' + reopenBridgeTitle}
+            </Button>
+          )}
+          {resumeLocalTitle && (
+            <Button
+              id="studio_resume_local_btn"
+              className="studio-btn studio-chip-pill-active"
+              onClick={() => onResumeLocalScene()}>
+              {'Resume ' + resumeLocalTitle}
             </Button>
           )}
           <Button
@@ -120,6 +129,32 @@ export function EmptyGallery({
           ))}
         </HStack>
       </VStack>
+
+      <HStack className="studio-row-between studio-g-8 studio-wrap studio-w-full studio-zero-footer">
+        <Text className="studio-caption-dim">
+          Powered by Three-Live
+        </Text>
+        <HStack className="studio-g-6 studio-items-center studio-wrap">
+          <Button
+            id="studio_home_website_link"
+            className="studio-text-action studio-text-action-muted"
+            onClick={() => onOpenUrl({url: 'https://google.github.io/three-live/'})}>
+            Three-Live Home ↗
+          </Button>
+          <Text className="studio-caption-slate">·</Text>
+          <Button
+            className="studio-text-action studio-text-action-muted"
+            onClick={() => onOpenUrl({url: 'https://google.github.io/three-live/kits/'})}>
+            Kits ↗
+          </Button>
+          <Text className="studio-caption-slate">·</Text>
+          <Button
+            className="studio-text-action studio-text-action-muted"
+            onClick={() => onOpenUrl({url: 'https://github.com/google/three-live'})}>
+            GitHub ↗
+          </Button>
+        </HStack>
+      </HStack>
     </VStack>
   );
 }

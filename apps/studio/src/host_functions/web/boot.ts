@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import {syncPhotoStageLayout} from './photo.ts';
-import {aether, batch, ctx, read, rt, showToast, write} from './state.ts';
+import {aether, batch, ctx, isBridgeProjectActive, read, rt, showToast, write} from './state.ts';
 import {
   applyCameraAttrs,
   applyViewerAttrs,
@@ -47,6 +47,23 @@ export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
       window.addEventListener('resize', () => {
         if (read('photoOpen', false) || read('photoMode', false)) {
           syncPhotoStageLayout();
+        }
+      });
+
+      window.addEventListener('beforeunload', (e) => {
+        if (!read('hasModel', false)) return;
+        const busy =
+          Boolean(read('isEditing', false)) ||
+          Boolean(read('frameAutoBusy', false)) ||
+          Boolean(read('createMediaBusy', false));
+        const hasLocalEdits =
+          !isBridgeProjectActive() &&
+          (Boolean(read('canUndo', false)) ||
+            (Boolean(String(read('inlineCode', '') || '').trim()) &&
+              !String(read('activeDemoId', '') || '').trim()));
+        if (busy || hasLocalEdits) {
+          e.preventDefault();
+          e.returnValue = '';
         }
       });
 
