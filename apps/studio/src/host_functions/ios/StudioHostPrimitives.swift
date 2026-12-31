@@ -32,17 +32,17 @@ private let allowedNonSecretPrefs: Set<String> = [
 extension StudioHostRuntime {
   func registerHostPrimitives(_ reg: HostFunctionRegistry) {
     reg.registerAsync("studio.host.init") { [self] call in
-      let alreadyReply = {
-        HostFunctionReply(
-          resultJson: stringifyJson([
-            "alreadyInitialized": true,
-            "platform": "ios",
-            "origin": "",
-            "href": "",
-            "baseHref": "",
-            "isHostedCrossOrigin": false,
-            "defaultBridgeUrl": defaultBridgeUrl,
-          ]))
+      let alreadyReply: () -> HostFunctionReply = { [self] in
+        let payload: [String: Any] = [
+          "alreadyInitialized": true,
+          "platform": "ios",
+          "origin": "",
+          "href": "",
+          "baseHref": "",
+          "isHostedCrossOrigin": false,
+          "defaultBridgeUrl": self.defaultBridgeUrl,
+        ]
+        return HostFunctionReply(resultJson: self.stringifyJson(payload))
       }
       guard let rawStore = call.stateStore else { return alreadyReply() }
       let box = StoreBox(rawStore)
@@ -73,7 +73,19 @@ extension StudioHostRuntime {
       let demos = loadDemoManifest()
       let featuredJson = serializeDemos(demos.filter { $0.featured })
       let bundledMeta = serializeDemosMeta(demos)
-      let replyJson = stringifyJson([
+      let prefs: [String: String] = [
+        "bridgeUrl": savedUrl,
+        "backendMode": savedMode,
+        "bridgeSetupRunner": savedSetupRunner,
+        "editSpeedMode": savedSpeed,
+        "directProvider": savedProvider,
+        "directEndpoint": savedEndpoint,
+        "directModel": savedModel,
+        "directImageModel": savedImageModel,
+        "photoProvider": savedPhotoProvider,
+        "photoImageModel": savedPhotoImageModel,
+      ]
+      let replyPayload: [String: Any] = [
         "alreadyInitialized": false,
         "platform": "ios",
         "origin": "",
@@ -81,25 +93,15 @@ extension StudioHostRuntime {
         "baseHref": "",
         "isHostedCrossOrigin": false,
         "defaultBridgeUrl": defaultBridgeUrl,
-        "prefs": [
-          "bridgeUrl": savedUrl,
-          "backendMode": savedMode,
-          "bridgeSetupRunner": savedSetupRunner,
-          "editSpeedMode": savedSpeed,
-          "directProvider": savedProvider,
-          "directEndpoint": savedEndpoint,
-          "directModel": savedModel,
-          "directImageModel": savedImageModel,
-          "photoProvider": savedPhotoProvider,
-          "photoImageModel": savedPhotoImageModel,
-        ],
+        "prefs": prefs,
         "arAvailable": arAvailable,
         "xrDevice": "phone",
         "arPill": true,
         "arIsStill": false,
         "photoCanNativeShare": true,
         "bundledDemos": bundledMeta,
-      ])
+      ]
+      let replyJson = stringifyJson(replyPayload)
 
       await postStateAsync(box) { [self] s in
         s.setState(key: "directProvider", value: savedProvider)
@@ -219,12 +221,13 @@ extension StudioHostRuntime {
           let prevModelUrl = jsonString(args["prevModelUrl"])
           let resolvedGlb = jsonString(args["resolvedGlb"])
           let alreadyLoaded = !resolvedGlb.isEmpty && prevModelUrl == resolvedGlb
-          return stringifyJson([
+          let payload: [String: Any] = [
             "alreadyLoaded": alreadyLoaded,
             "localPatchUndoDepth": depth,
             "capturedOrbit": "",
             "capturedTarget": "",
-          ])
+          ]
+          return stringifyJson(payload)
         }
       }()
       return HostFunctionReply(resultJson: replyJson)
@@ -305,7 +308,11 @@ extension StudioHostRuntime {
             let pendingUrlJson = completePendingCompileOnMain(box, store: s, elapsedLabel: jsonString(args["elapsedLabel"]))
             let queuedObjs: [[String: Any]] = queuedJsons.compactMap { parseJsonObject($0) }
             let pendingUrlObj: Any = pendingUrlJson.flatMap { parseJsonObject($0) } ?? NSNull()
-            cont.resume(returning: stringifyJson(["pendingUrlUpdate": pendingUrlObj, "queuedReplayPatches": queuedObjs]))
+            let payload: [String: Any] = [
+              "pendingUrlUpdate": pendingUrlObj,
+              "queuedReplayPatches": queuedObjs,
+            ]
+            cont.resume(returning: stringifyJson(payload))
           }
         }
       }
@@ -612,24 +619,31 @@ extension StudioHostRuntime {
             let src = !meta.4.isEmpty ? meta.4 : readStr(s, "inlineCode", "")
             let bytes = src.utf8.count
             let candidate = bytes <= studioMaxHostWireBytes ? src : ""
-            let fullJson = stringifyJson([
+            let isUnmodifiedDemo = !meta.1.isEmpty && src == meta.2
+            let sourceTooLarge = bytes > maxLinkScriptBytes
+            let fullPayload: [String: Any] = [
               "undoDepth": meta.0,
               "loadedDemoId": meta.1,
-              "isUnmodifiedDemo": !meta.1.isEmpty && src == meta.2,
+              "isUnmodifiedDemo": isUnmodifiedDemo,
               "activeDirectSource": candidate,
-              "sourceTooLarge": bytes > maxLinkScriptBytes,
+              "sourceTooLarge": sourceTooLarge,
               "activeModelConfigUrl": meta.3,
-            ])
-            let safeJson = (candidate.isEmpty || studioFitsHostJson(fullJson))
-              ? fullJson
-              : stringifyJson([
+            ]
+            let fullJson = stringifyJson(fullPayload)
+            let safeJson: String
+            if candidate.isEmpty || studioFitsHostJson(fullJson) {
+              safeJson = fullJson
+            } else {
+              let trimmedPayload: [String: Any] = [
                 "undoDepth": meta.0,
                 "loadedDemoId": meta.1,
-                "isUnmodifiedDemo": !meta.1.isEmpty && src == meta.2,
+                "isUnmodifiedDemo": isUnmodifiedDemo,
                 "activeDirectSource": "",
-                "sourceTooLarge": bytes > maxLinkScriptBytes,
+                "sourceTooLarge": sourceTooLarge,
                 "activeModelConfigUrl": meta.3,
-              ])
+              ]
+              safeJson = stringifyJson(trimmedPayload)
+            }
             cont.resume(returning: safeJson)
           }
         }
@@ -681,7 +695,9 @@ extension StudioHostRuntime {
       case "readGlbHeader":
         let url = { jsonString(parseCallArgs(call)["url"]) }()
         let tlJson = url.isEmpty ? nil : await readGlbThreeLiveJsonFromUrl(url)
-        return HostFunctionReply(resultJson: stringifyJson(["threeLive": tlJson.flatMap { parseJsonObject($0) } ?? NSNull()]))
+        let tlObj: Any = tlJson.flatMap { parseJsonObject($0) } ?? NSNull()
+        let payload: [String: Any] = ["threeLive": tlObj]
+        return HostFunctionReply(resultJson: stringifyJson(payload))
       case "openScript":
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
           let args = parseCallArgsRaw(rawArgsJson, fallbackArgs)

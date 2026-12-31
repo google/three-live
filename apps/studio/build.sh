@@ -421,6 +421,7 @@ with open(p, 'wb') as f:
     plistlib.dump(data, f)
 PYEOF
     fi
+    mkdir -p "$NATIVE_OUT_DIR/apps/studio/ios/Frameworks-iphoneos"
     echo "Done: $NATIVE_OUT_DIR/apps/studio/ios"
     echo "Next (on macOS): build via 'xcodebuild -project ThreeLiveStudio.xcodeproj -scheme ThreeLiveStudio -configuration Debug -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO build'."
   fi
