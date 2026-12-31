@@ -320,7 +320,7 @@ if [ "$PLATFORM" = "android" ] || [ "$PLATFORM" = "ios" ]; then
     --mode "$MODE"
   )
   # For iOS, stage examples/scenes/ into Resources/scenes BEFORE scaffolder.py
-  # writes AetherApp.xcodeproj so Copy Bundle Resources indexes `scenes` as a
+  # writes ThreeLiveStudio.xcodeproj so Copy Bundle Resources indexes `scenes` as a
   # folder reference (matching Bundle.main.url(..., subdirectory: "scenes")).
   # Because scaffolder.py deletes dest_ios when --clean is passed, handle
   # --clean here for iOS and omit --clean from PREBUILD_ARGS.
@@ -401,16 +401,28 @@ import plistlib, sys
 p = sys.argv[1]
 with open(p, 'rb') as f:
     data = plistlib.load(f)
-data.setdefault(
-    'NSPhotoLibraryAddUsageDescription',
-    'Three-Live Studio saves rendered 3D and photoreal PNG photos to your Photos library.',
+data['NSCameraUsageDescription'] = (
+    'Three-Live Studio uses the camera for AR placement and capturing reference photos.'
 )
+data['NSPhotoLibraryUsageDescription'] = (
+    'Three-Live Studio imports reference images from your Photos library.'
+)
+data['NSPhotoLibraryAddUsageDescription'] = (
+    'Three-Live Studio saves rendered 3D and photoreal PNG photos to your Photos library.'
+)
+for unused_key in (
+    'NSFaceIDUsageDescription',
+    'NSLocationWhenInUseUsageDescription',
+    'NSMicrophoneUsageDescription',
+    'NSSpeechRecognitionUsageDescription',
+):
+    data.pop(unused_key, None)
 with open(p, 'wb') as f:
     plistlib.dump(data, f)
 PYEOF
     fi
     echo "Done: $NATIVE_OUT_DIR/apps/studio/ios"
-    echo "Next (on macOS): build via 'xcodebuild -project AetherApp.xcodeproj -scheme AetherApp -configuration Debug -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO build'."
+    echo "Next (on macOS): build via 'xcodebuild -project ThreeLiveStudio.xcodeproj -scheme ThreeLiveStudio -configuration Debug -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO build'."
   fi
 else
   echo "Done: $OUT_DIR"

@@ -209,7 +209,7 @@ AETHERUX_DIR=/path/to/aetherux bash apps/studio/build.sh --platform ios --mode d
 
 Build the Aether native core library once inside `AETHERUX_DIR`
 (`bin/aether build --platform=android` or `--platform=ios` on macOS) and
-assemble with Gradle (`:app:assembleDebug`) or Xcode (`xcodebuild -project AetherApp.xcodeproj -scheme AetherApp -configuration Debug -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO build`).
+assemble with Gradle (`:app:assembleDebug`) or Xcode (`xcodebuild -project ThreeLiveStudio.xcodeproj -scheme ThreeLiveStudio -configuration Debug -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO build`).
 
 ## Static hosting (GitHub Pages / Netlify / self-hosted)
 
