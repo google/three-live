@@ -1113,7 +1113,7 @@ function ensureDaylightRig(viewer: any, st: LightingViewerState, T: Record<strin
   const sun = new T.DirectionalLight(0xffffff, 2.5);
   sun.castShadow = Boolean(viewer.renderer?.shadowMap?.enabled);
   sun.shadow.mapSize.set(1024, 1024);
-  sun.shadow.bias = -0.0005;
+  sun.shadow.bias = -0.0002;
   sun.shadow.normalBias = 0.015;
   sun.shadow.radius = initShadowFilter.radius;
   sun.shadow.blurSamples = initShadowFilter.blurSamples;
@@ -2324,8 +2324,8 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     shadowCam.right = span;
     shadowCam.top = span;
     shadowCam.bottom = -span;
-    shadowCam.near = 0.1;
-    shadowCam.far = dist + span * 2;
+    shadowCam.near = Math.max(0.1, dist - span);
+    shadowCam.far = dist + span;
     shadowCam.updateProjectionMatrix();
     syncSunShadow(st.sun, sunActive);
     if (sunActive) dirtyRendererShadows(viewer);

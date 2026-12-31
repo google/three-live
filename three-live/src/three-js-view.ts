@@ -1080,11 +1080,20 @@ const readShd = (ex: unknown, k1: string, k2: string): boolean | undefined => {
 const readCast = (ex: unknown): boolean | undefined => readShd(ex, 'cast', 'castShadow');
 const readRecv = (ex: unknown): boolean | undefined => readShd(ex, 'receive', 'receiveShadow');
 
+// Preserve `material.side` in the shadow pass so Three.js does not flip `FrontSide -> BackSide`
+// (which culls sun-facing fascia/overhangs and leaks light under eaves at low sun angles).
+const syncShadowSide = (m: THREE.Mesh): void => {
+  for (const mat of materialsOf(m)) {
+    if (mat && mat.shadowSide == null) mat.shadowSide = mat.side ?? _T_FrontSide;
+  }
+};
+
 const applyMeshCast = (m: THREE.Mesh, enabled: boolean, f: number): boolean => {
   meshShd.set(m, f);
   const next = enabled && !(f & 15);
   const ch = m.castShadow !== next;
   m.castShadow = next;
+  if (next) syncShadowSide(m);
   return ch;
 };
 
@@ -1155,6 +1164,7 @@ const refreshVariantShd = (v: ThreeJsView): void => {
     if (f !== undefined && !(f & 16) && applyMeshCast(m, en, (f & ~8) | (isGlassMesh(m) ? 8 : 0))) {
       ch = true;
     }
+    if (m.castShadow) syncShadowSide(m);
   }
   if (ch) self.invalidateShadowMap?.();
 };
@@ -1918,7 +1928,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.studioKeyLight.castShadow = this.renderer.shadowMap.enabled;
     const initShadowFilter = resolveShadowFilterConfig(this.shadowMapsMode);
     this.studioKeyLight.shadow.mapSize.set(1024, 1024);
-    this.studioKeyLight.shadow.bias = -0.0005;
+    this.studioKeyLight.shadow.bias = -0.0002;
     this.studioKeyLight.shadow.normalBias = 0.015;
     this.studioKeyLight.shadow.radius = initShadowFilter.radius;
     this.studioKeyLight.shadow.blurSamples = initShadowFilter.blurSamples;
@@ -9242,6 +9252,7 @@ export class ThreeJsView implements WebSceneRenderer {
     };
     for (const m of this.meshObjects) {
       m.castShadow = enabled && !(getMeshShd(m) & 15);
+      if (m.castShadow) syncShadowSide(m);
       syncRecv(m);
     }
     for (const b of this.backdropMeshes) {

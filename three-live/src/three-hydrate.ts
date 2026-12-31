@@ -523,12 +523,14 @@ export function hydrateGLBDataToThree(
       ? THREE.MeshPhysicalMaterial
       : THREE.MeshStandardMaterial;
 
+    const side = gm.doubleSided ? THREE.DoubleSide : THREE.FrontSide;
     // tslint:disable-next-line:no-any
     const params: Record<string, any> = {
       name: gm.name || '',
       metalness: typeof pbr.metallicFactor === 'number' ? pbr.metallicFactor : 1,
       roughness: typeof pbr.roughnessFactor === 'number' ? pbr.roughnessFactor : 1,
-      side: gm.doubleSided ? THREE.DoubleSide : THREE.FrontSide,
+      side,
+      shadowSide: side,
     };
 
     const mkCol = (a: unknown) =>
@@ -660,6 +662,7 @@ export function hydrateGLBDataToThree(
         color: 0xcccccc,
         metalness: 0.1,
         roughness: 0.5,
+        shadowSide: THREE.FrontSide,
       });
       ownedMaterials.push(defaultMaterial);
     }

@@ -421,6 +421,61 @@ async function run(): Promise<void> {
           (view as any).studioKeyLight.shadow.normalBias >= 0.001,
         `fitStudioKeyShadowBounds caps normalBias <= 0.02m (got ${(view as any).studioKeyLight.shadow.normalBias})`,
       );
+      // Directional bias & tight daylight depth range (prevents eave light leaks at low sun angles).
+      assert(
+        (view as any).daylightSun.shadow.bias === -0.0002 &&
+          (view as any).studioKeyLight.shadow.bias === -0.0002,
+        'daylightSun and studioKeyLight match fitShadowCastingLight bias (-0.0002)',
+      );
+      (view as any).bounds.radius = 23.52;
+      (view as any).timeOfDay = 13;
+      (view as any).applyDaylight();
+      const dayCam = (view as any).daylightSun.shadow.camera;
+      const expectedDist = 23.52 * 3;
+      const expectedSpan = 23.52 * 1.6;
+      const depthShiftM =
+        Math.abs((view as any).daylightSun.shadow.bias) * (dayCam.far - dayCam.near);
+      assert(
+        Math.abs(dayCam.near - (expectedDist - expectedSpan)) < 1e-4 &&
+          Math.abs(dayCam.far - (expectedDist + expectedSpan)) < 1e-4 &&
+          depthShiftM < 0.02,
+        `daylight shadow camera brackets dist±span for r=23.52m (near=${dayCam.near.toFixed(2)}, far=${dayCam.far.toFixed(2)}, shift=${(depthShiftM * 100).toFixed(2)}cm)`,
+      );
+      (view as any).bounds.radius = 1;
+      (view as any).applyDaylight();
+      assert(
+        Math.abs(dayCam.near - 3) < 1e-4 && Math.abs(dayCam.far - 13) < 1e-4,
+        `daylight shadow camera stays centered for r=1m (near=${dayCam.near}, far=${dayCam.far})`,
+      );
+      (view as any).timeOfDay = null;
+      (view as any).applyDaylight();
+      // Preserve material.side in the shadow pass instead of Three.js's FrontSide -> BackSide flip,
+      // while keeping explicit author shadowSide overrides intact.
+      const frontMat = new THREE.MeshStandardMaterial({side: THREE.FrontSide});
+      const doubleMat = new THREE.MeshStandardMaterial({side: THREE.DoubleSide});
+      const customBackMat = new THREE.MeshStandardMaterial({
+        side: THREE.FrontSide,
+        shadowSide: THREE.BackSide,
+      });
+      const frontMesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), frontMat);
+      const doubleMesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), doubleMat);
+      const customMesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), customBackMat);
+      const prevMeshes = (view as any).meshObjects;
+      (view as any).meshObjects = [frontMesh, doubleMesh, customMesh];
+      (view as any).syncShadowState();
+      assert(
+        frontMat.shadowSide === THREE.FrontSide &&
+          doubleMat.shadowSide === THREE.DoubleSide &&
+          customBackMat.shadowSide === THREE.BackSide,
+        'syncShadowState sets shadowSide=material.side when null and preserves explicit shadowSide',
+      );
+      (view as any).meshObjects = prevMeshes;
+      frontMesh.geometry.dispose();
+      doubleMesh.geometry.dispose();
+      customMesh.geometry.dispose();
+      frontMat.dispose();
+      doubleMat.dispose();
+      customBackMat.dispose();
       (view as any).scene.remove(sceneDir, sceneDir.target);
 
       view.dispose();
