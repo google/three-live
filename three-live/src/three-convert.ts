@@ -60,11 +60,11 @@ import {
 import {getSharedRegistry} from './plugin';
 import {embedGltfDataUriImages} from './glb-image-embed';
 import {encodeRgbaToPngDataUri} from './png-encode';
+import type {Object3D} from 'three';
 import type {
   InstancedMesh,
   Material,
   Mesh,
-  Object3D,
   Scene,
 } from './three-author';
 import {

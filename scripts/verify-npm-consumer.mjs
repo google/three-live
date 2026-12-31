@@ -121,6 +121,51 @@ function verifyExportsExist(pkgDir) {
   console.log(`[ok] Verified ${new Set(targets).size} package.json export targets exist on disk.`);
 }
 
+function verifyDtsRelativeImports(pkgDir) {
+  const distDir = path.join(pkgDir, 'dist');
+  const broken = [];
+  let checkedFiles = 0;
+  function walk(dir) {
+    for (const ent of fs.readdirSync(dir, {withFileTypes: true})) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        walk(full);
+      } else if (/\.d\.[cm]?ts$/.test(ent.name)) {
+        checkedFiles++;
+        const src = fs.readFileSync(full, 'utf8');
+        const re = /(?:from\s+|import\s*\(\s*)['"]([^'"]+)['"]/g;
+        let m;
+        while ((m = re.exec(src))) {
+          const spec = m[1];
+          if (!spec.startsWith('.')) continue;
+          const base = path.resolve(path.dirname(full), spec);
+          const inside = base === pkgDir || base.startsWith(pkgDir + path.sep);
+          const candidates = [
+            base,
+            `${base}.d.ts`,
+            `${base}.d.mts`,
+            `${base}.d.cts`,
+            base.replace(/\.js$/, '.d.ts'),
+            base.replace(/\.mjs$/, '.d.mts'),
+            base.replace(/\.cjs$/, '.d.cts'),
+            path.join(base, 'index.d.ts'),
+          ];
+          if (!inside || !candidates.some((c) => fs.existsSync(c))) {
+            broken.push(`${path.relative(pkgDir, full)} -> ${spec}`);
+          }
+        }
+      }
+    }
+  }
+  walk(distDir);
+  if (broken.length > 0) {
+    throw new Error(
+      `Broken relative imports in published .d.ts files (${broken.length}):\n  - ${broken.slice(0, 30).join('\n  - ')}`,
+    );
+  }
+  console.log(`[ok] Verified ${checkedFiles} published .d.ts files have zero broken relative imports.`);
+}
+
 async function verifyMcpRoundTrip(cliBin, cwd, env) {
   const requests = [
     {
@@ -269,21 +314,29 @@ async function main() {
     );
 
     const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-    console.log(`[info] Installing ${spec} + esbuild + typescript + three into ${tmpDir}...`);
+    console.log(`[info] Installing ${spec} + esbuild + typescript + three + @types/three into ${tmpDir}...`);
     execFileSync(
       npmCmd,
-      ['install', '--no-audit', '--no-fund', spec, 'three', 'esbuild', 'typescript'],
+      ['install', '--no-audit', '--no-fund', spec, 'three', '@types/three', 'esbuild', 'typescript'],
       {cwd: tmpDir, env, stdio: 'inherit'},
     );
 
     const pkgDir = path.join(tmpDir, 'node_modules', 'three-live');
     verifyExportsExist(pkgDir);
+    verifyDtsRelativeImports(pkgDir);
 
     const importLines = SUBPATHS.map((s, i) => `import * as m${i} from '${s}';`);
+    const typeChecks = [
+      "import {ThreeLiveElement, type ThreeLiveAttributes} from 'three-live';",
+      'type IsAny<T> = 0 extends 1 & T ? true : false;',
+      'export const threeLiveElementNotAny: IsAny<typeof ThreeLiveElement> = false;',
+      'export const sampleAttrs: ThreeLiveAttributes = {src: "model.glb"};',
+      'export const elCtor: typeof ThreeLiveElement = ThreeLiveElement;',
+    ];
     const refLines = `export const loaded = [${SUBPATHS.map((_, i) => `m${i}`).join(', ')}];`;
     fs.writeFileSync(
       path.join(tmpDir, 'index.ts'),
-      [...importLines, refLines, ''].join('\n'),
+      [...importLines, ...typeChecks, refLines, ''].join('\n'),
     );
     fs.writeFileSync(
       path.join(tmpDir, 'tsconfig.json'),
@@ -308,6 +361,28 @@ async function main() {
     const tscBin = path.join(tmpDir, 'node_modules', '.bin', `tsc${binExt}`);
     execFileSync(tscBin, ['--noEmit'], {cwd: tmpDir, env, stdio: 'inherit'});
     console.log(`[ok] tsc --noEmit passed across ${SUBPATHS.length} subpath imports.`);
+
+    // Also type-check with skipLibCheck disabled, failing only on diagnostics
+    // inside `node_modules/three-live/` (ignoring unrelated third-party @types).
+    try {
+      execFileSync(tscBin, ['--noEmit', '--skipLibCheck', 'false', '--pretty', 'false'], {
+        cwd: tmpDir,
+        env,
+        encoding: 'utf8',
+        stdio: 'pipe',
+      });
+    } catch (err) {
+      const out = `${err.stdout ?? ''}\n${err.stderr ?? ''}`;
+      const ownErrors = out
+        .split('\n')
+        .filter((l) => /node_modules[\\/]three-live[\\/].*error TS\d+:/.test(l));
+      if (ownErrors.length > 0) {
+        throw new Error(
+          `tsc --skipLibCheck false reported ${ownErrors.length} error(s) in three-live .d.ts:\n${ownErrors.slice(0, 40).join('\n')}`,
+        );
+      }
+    }
+    console.log('[ok] tsc --noEmit --skipLibCheck false passed with zero errors in three-live declarations.');
 
     const esbuildBin = path.join(tmpDir, 'node_modules', '.bin', `esbuild${binExt}`);
     execFileSync(

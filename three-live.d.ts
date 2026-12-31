@@ -37,6 +37,7 @@ import type {
   ThreeLiveElement,
 } from './three-live/src/three-live-element';
 import type {ExtraModelElement} from './three-live/src/extra-model';
+import type {WalkthroughArrowKeysMode} from './three-live/src/plugins/walkthrough';
 
 export type {
   EffectComposerInterface,
@@ -70,8 +71,7 @@ import type {
   CameraDetail,
   GLBData,
   HitDetail,
-  ThreeView,
-} from './three-live/src/three-view';
+} from './three-live/src/glb-utils';
 import type {ARLaunchResult, ARMode} from './three-live/src/three-xr';
 import type {
   Detection3D,
@@ -533,10 +533,6 @@ export {
 export {installAnimationPointer} from './three-live/src/khr-animation-pointer';
 export {installUsdzAnimExt} from './three-live/src/usdz-anim-ext';
 export {
-  extractNodeInstancing,
-  instancingPlugin,
-} from './three-live/src/plugins/instancing';
-export {
   getInteractivityVM,
   interactivityPlugin,
   InteractivityVM,
@@ -566,52 +562,9 @@ export {
   type LodOptions,
 } from './three-live/src/plugins/lod';
 export {
-  applyMeshoptFilter,
-  decodeMeshoptBuffer,
-  decodeMeshoptGLB,
-  encodeMeshoptBuffer,
-  meshoptDecoder,
-  meshoptPlugin,
-  type MeshoptFilter,
-  type MeshoptMode,
-} from './three-live/src/plugins/meshopt';
-export {
-  computeOutlineClipOffset,
-  evaluateKawaseBloom,
-  parseHexRgb,
-  postprocessingPlugin,
-  resolveViewerBloom,
-} from './three-live/src/plugins/postprocessing';
-export {
   installProceduralExtension,
   proceduralPlugin,
 } from './three-live/src/plugins/procedural';
-export {
-  computePcssPenumbraUv,
-  computeWorldSceneBounds,
-  doesMeshCastShadow,
-  doesMeshReceiveShadow,
-  fitDirectionalShadowMatrix,
-  fitSpotShadowMatrix,
-  getShadowMapStats,
-  MAX_SHADOW_LIGHTS,
-  normalizeShadowMapsMode,
-  resolveActiveShadowLights,
-  SHADOW_DEPTH_TEXTURE_UNIT,
-  SHADOW_MAP_TEXTURE_UNIT,
-  shadowMapsPlugin,
-  type ResolvedShadowPlan,
-  type ResolvedShadowSlice,
-  type ShadowMapStats,
-  type WorldSceneBounds,
-} from './three-live/src/plugins/shadow-maps';
-export {
-  extractMaterialVariants,
-  extractPrimitiveVariantMappings,
-  selectMaterialVariant,
-  variantsPlugin,
-  type VariantMapping,
-} from './three-live/src/plugins/variants';
 export {
   defineModelViewer,
   ThreeLiveElement,
@@ -770,21 +723,12 @@ export * from './three-live/src/xr-spatial';
 export * from './three-live/src/xr-sim';
 /** Optional WebGPU Gaussian Splatting compute & render accelerator (`three-live/splat-webgpu`, `three-live-splat-webgpu.min.js`). */
 export * from './three-live/src/xr-webgpu';
-/** Optional WebGPU `GPURenderBundle` scene accelerator (`three-live/webgpu`, `three-live-webgpu.min.js`). */
-export * from './three-live/src/webgpu';
 /** Optional Loop-Free `THREE.TSL` & `MeshStandardNodeMaterial` compiler (`three-live/tsl`, `three-live-tsl.min.js`). */
 export * from './three-live/src/tsl';
 /** Optional targeted glTF sub-node scene editing & constraint add-on (`three-live/edits`, `three-live-edits.min.js`). */
 export * from './three-live/src/edits';
 /** Optional studio lighting add-on (`three-live/lighting`, `three-live-lighting.min.js`): cross-platform BVH vertex AO baker (real-time GTAO is built into `three-live`, `three-live-full`, and `three-live-webgpu`). */
 export * from './three-live/src/lighting';
-export {
-  buildFlatBVH,
-  type BVHRayHit,
-  FlatBVH,
-  MAX_BVH_DEPTH,
-  MAX_BVH_TRIANGLES,
-} from './three-live/src/bvh';
 
 /**
  * Declarative JSX / HTML attributes supported by the <three-live> custom element.

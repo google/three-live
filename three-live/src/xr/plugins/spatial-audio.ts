@@ -35,9 +35,11 @@ import {
   checkPluginCapability,
   hasPluginCapability,
   ThreeLivePlugin,
-  ThreeLiveViewer,
   type MeshHit,
 } from '../../plugin';
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type ThreeLiveViewer = any;
 import {
   AMBIENT_SOUND_PRESETS,
   asRecord,
