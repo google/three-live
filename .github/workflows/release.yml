@@ -676,6 +676,7 @@ jobs:
     needs: [build-ios, github-release]
     permissions:
       contents: write
+      pull-requests: write
     steps:
       - name: Checkout tag
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -690,8 +691,9 @@ jobs:
           KERNELS_CHECKSUM: ${{ needs.build-ios.outputs.kernels_checksum }}
         run: bash scripts/update_spm_binary_target.sh "${TAG}" "${CHECKSUM}" "${KERNELS_CHECKSUM}"
 
-      - name: Commit, move tag, and update main
+      - name: Commit, move tag, and open a pull request for main
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           CHECKSUM: ${{ needs.build-ios.outputs.checksum }}
           KERNELS_CHECKSUM: ${{ needs.build-ios.outputs.kernels_checksum }}
@@ -708,14 +710,20 @@ jobs:
           git tag -f "${TAG}"
           git push --force origin "refs/tags/${TAG}"
 
-          # Also update Package.swift on main so main carries the latest release checksums
+          # Main only accepts pull requests, so open one with the same checksums. Checks do not start
+          # on pull requests that Actions opens; close and reopen it to start them.
           git fetch origin main
-          git checkout -B main origin/main
+          BRANCH="chore/pin-spm-${TAG}"
+          git checkout -B "${BRANCH}" origin/main
           bash scripts/update_spm_binary_target.sh "${TAG}" "${CHECKSUM}" "${KERNELS_CHECKSUM}"
-          if ! git diff --quiet -- Package.swift; then
-            git add Package.swift
-            git commit -m "chore: pin ThreeLiveCompiler and ThreeLiveKernels XCFramework checksums for ${TAG} [skip ci]"
-            git push origin HEAD:refs/heads/main || echo "::warning::Could not push Package.swift update to main"
+          if git diff --quiet -- Package.swift; then
+            exit 0
+          fi
+          TITLE="chore: pin the ${TAG} XCFramework checksums on main"
+          git commit -am "${TITLE}"
+          if ! git push --force origin "HEAD:refs/heads/${BRANCH}" || ! gh pr create --base main --head "${BRANCH}" \
+            --title "${TITLE}" --body "Package.swift on main now matches the ${TAG} release."; then
+            echo "::warning::Could not open a pull request for Package.swift on main; open one from ${BRANCH}"
           fi
 
   # End-to-end proof that the published package is installable. This resolves the release
