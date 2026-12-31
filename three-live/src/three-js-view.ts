@@ -1290,6 +1290,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private lastWebGpuFrameId = -1;
   public readonly backendReadyPromise: Promise<void>;
   private backendReady = true;
+  private contextLost = false;
   public scene: THREE.Scene;
   public camera: THREE.PerspectiveCamera;
   private modelRoot: THREE.Group;
@@ -1868,10 +1869,10 @@ export class ThreeJsView implements WebSceneRenderer {
       if (gpuDevice?.lost && typeof gpuDevice.lost.then === 'function') {
         gpuDevice.lost.then((info: {reason?: string; message?: string}) => {
           if (this.destroyed) return;
+          // WebKit resolves `device.lost` with `reason: 'destroyed'` when the
+          // GPU process is killed; intentional teardown already sets `this.destroyed`.
           this.flushPendingCompile();
-          if (info?.reason === 'destroyed') return;
-          this.contextLost = true;
-          this.stop();
+          this.handleDeviceLost(info);
         });
       }
       if (backendHandle.isAsync) {
@@ -2647,10 +2648,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.flushPendingCompile();
     // tslint:disable-next-line:no-any Three.js WebGLRenderer & WebGPURenderer expose compileAsync.
     const r = this.renderer as any;
-    const isLost = () =>
-      this.contextLost ||
-      this.gl?.isContextLost?.() === true ||
-      (HAS_WEBGPU && this.isWebGPURenderer && r?._isDeviceLost === true);
+    const isLost = () => this.isContextLost?.() === true;
     const done = (ready: boolean, flushDirect = false) => {
       try {
         if (ready && !this.destroyed && generation === this.glbLoadGeneration) {
@@ -4030,7 +4028,7 @@ export class ThreeJsView implements WebSceneRenderer {
     clear?: boolean;
     isAR?: boolean;
   }): void {
-    if (this.destroyed || this.backendReady === false) return;
+    if (this.destroyed || this.backendReady === false || this.isContextLost?.()) return;
     if (this.captureHold || (this.cancelPendingCompile && !this.inCapture && !xrOverride)) {
       this.renderDirty = true;
       if (this.cancelPendingCompile) this.deferredRenderDuringCompile = true;
@@ -4048,8 +4046,29 @@ export class ThreeJsView implements WebSceneRenderer {
     try {
     this.hydrateLateInteractivity?.();
     if (this.destroyed) return;
-    if (this.pendingPixelRatioSync && !xrOverride && !this.inCapture) {
-      this.syncPixelRatio(undefined, undefined, false);
+    if (!xrOverride && !this.inCapture) {
+      // Guard against missed ResizeObserver events (e.g. initial 0x0 -> 300x150
+      // fallback or mobile visualViewport shifts) before committing a frame.
+      const cRect =
+        typeof this.container?.getBoundingClientRect === 'function'
+          ? this.container.getBoundingClientRect()
+          : null;
+      const vRect =
+        cRect && cRect.width > 0 && cRect.height > 0
+          ? cRect
+          : typeof this.canvas?.getBoundingClientRect === 'function'
+            ? this.canvas.getBoundingClientRect()
+            : null;
+      if (vRect && vRect.width > 0 && vRect.height > 0) {
+        const cw = Math.max(1, Math.round(vRect.width));
+        const ch = Math.max(1, Math.round(vRect.height));
+        if (cw !== this.lastCssWidth || ch !== this.lastCssHeight) {
+          this.resize?.();
+        }
+      }
+      if (this.pendingPixelRatioSync) {
+        this.syncPixelRatio(undefined, undefined, false);
+      }
     }
     if (!xrOverride) this.hasRenderedFrame = true;
 
@@ -4423,6 +4442,15 @@ export class ThreeJsView implements WebSceneRenderer {
         this.lastRenderSubmitMs = Math.max(0, performance.now() - renderSubmitT0);
       }
     }
+    } catch (err) {
+      if (this.isWebGPUDeviceLostError?.(err)) {
+        this.handleDeviceLost?.({
+          reason: 'unknown',
+          message: err instanceof Error ? err.message : String(err),
+        });
+        return;
+      }
+      throw err;
     } finally {
       if (prevAutoReset !== undefined) rInfo.autoReset = prevAutoReset;
       this.inRender = prevInRender;
@@ -4813,6 +4841,38 @@ export class ThreeJsView implements WebSceneRenderer {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+  }
+
+  /** Returns true when the active WebGL2 context or WebGPU `GPUDevice` is lost. */
+  public isContextLost(): boolean {
+    return (
+      this.contextLost ||
+      this.gl?.isContextLost?.() === true ||
+      // tslint:disable-next-line:no-any
+      (HAS_WEBGPU && this.isWebGPURenderer && (this.renderer as any)?._isDeviceLost === true)
+    );
+  }
+
+  private isWebGPUDeviceLostError(err: unknown): boolean {
+    if (!HAS_WEBGPU || !this.isWebGPURenderer || this.backendType !== 'webgpu') {
+      return false;
+    }
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    return /createCommandEncoder|device\s*(is|was)?\s*lost|unable to make command encoder/i.test(
+      msg,
+    );
+  }
+
+  private handleDeviceLost(info?: {reason?: string; message?: string}): void {
+    if (this.destroyed || this.contextLost) return;
+    this.flushPendingCompile();
+    this.contextLost = true;
+    if (HAS_WEBGPU && this.isWebGPURenderer && this.renderer) {
+      // tslint:disable-next-line:no-any
+      (this.renderer as any)._isDeviceLost = true;
+    }
+    this.stop();
+    this.opts.onDeviceLost?.(info ?? {});
   }
 
   public destroy(): void {

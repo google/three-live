@@ -298,6 +298,8 @@ export interface ViewOptions {
   onAnimationFrame?: () => void;
   /** Called when the active material variant changes (create/rename/delete/switch). */
   onVariantChange?: (name: string | null) => void;
+  /** Called when the underlying WebGPU `GPUDevice` is unexpectedly lost. */
+  onDeviceLost?: (info: {reason?: string; message?: string}) => void;
 }
 
 /** `render-scale` event detail (`<model-viewer>` parity). */

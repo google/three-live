@@ -358,6 +358,74 @@ async function run(): Promise<void> {
         el.disconnectedCallback();
       }
       assert(pool.activeCount === 0, 'disconnecting all elements releases all pool slots');
+
+      // 4. WebGPU GPUDevice loss replaces canvas and falls back to 'webgl2' factory.
+      {
+        const {
+          getWebRendererFactory,
+          registerWebRendererFactory,
+        } = await import('../src/renderer-adapter');
+        const {createHeadlessFallbackRenderer} = await import(
+          '../src/three-renderer-backend'
+        );
+        const prevWebgpu = getWebRendererFactory('webgpu');
+        const prevWebgl2 = getWebRendererFactory('webgl2');
+        let lastWebgpuOpts: {onDeviceLost?: (info: {reason?: string; message?: string}) => void} | null = null;
+        let webgpuBuilds = 0;
+        let webgl2Builds = 0;
+        try {
+          registerWebRendererFactory('webgpu', (container, canvas, opts) => {
+            webgpuBuilds++;
+            lastWebgpuOpts = opts;
+            return new (ThreeJsView as any)(container, canvas, {
+              ...opts,
+              backendFactory: (c: HTMLCanvasElement) => ({
+                renderer: createHeadlessFallbackRenderer(c, null),
+                backendType: 'webgpu',
+                isAsync: false,
+                isWebGPURenderer: true,
+                ready: Promise.resolve(),
+              }),
+            });
+          });
+          registerWebRendererFactory('webgl2', (container, canvas, opts) => {
+            webgl2Builds++;
+            return new (ThreeJsView as any)(container, canvas, {
+              ...opts,
+              backendFactory: (c: HTMLCanvasElement) => ({
+                renderer: createHeadlessFallbackRenderer(c, null),
+                backendType: 'webgl2',
+                isAsync: false,
+                isWebGPURenderer: false,
+                ready: Promise.resolve(),
+              }),
+            });
+          });
+          const wgEl = new GridThreeLive();
+          wgEl.setAttribute('renderer', 'webgpu');
+          wgEl.connectedCallback();
+          await wgEl.loadModel(glb);
+          const firstCanvas = wgEl.querySelector('canvas');
+          const firstViewer = wgEl.viewer;
+          assert(webgpuBuilds === 1 && webgl2Builds === 0, 'WebGPU element starts on webgpu factory');
+
+          lastWebgpuOpts?.onDeviceLost?.({reason: 'destroyed', message: 'GPU jetsam'});
+          await wgEl.whenReady(2000);
+          assert(webgl2Builds === 1 && webgpuBuilds === 1, 'WebGPU device loss switches to webgl2 factory');
+          assert(wgEl.viewer !== firstViewer && wgEl.viewer !== null, 'WebGPU device loss creates a fresh viewer');
+          assert(wgEl.querySelector('canvas') !== firstCanvas, 'WebGPU device loss replaces the dead canvas');
+          assert(wgEl.events.includes('three-context-lost'), 'WebGPU device loss fires three-context-lost');
+          assert(wgEl.events.includes('three-context-restored'), 'WebGPU device loss fires three-context-restored');
+
+          // Subsequent loads stay latched on webgl2 and succeed.
+          await wgEl.loadModel(glb);
+          assert(webgpuBuilds === 1 && wgEl.isModelLoaded, 'subsequent model load succeeds on latched webgl2 fallback');
+          wgEl.disconnectedCallback();
+        } finally {
+          if (prevWebgpu) registerWebRendererFactory('webgpu', prevWebgpu);
+          if (prevWebgl2) registerWebRendererFactory('webgl2', prevWebgl2);
+        }
+      }
     } finally {
       pool.reset();
       ThreeLiveElement.maxActiveWebGLContexts = DEFAULT_MAX_ACTIVE_WEBGL_CONTEXTS;

@@ -814,6 +814,11 @@ export default function StudioApp() {
         onMeasureComplete={(e) => handleMeasureComplete(e.formatted, e.distanceMeters)}
       />
 
+      {/* Opaque backdrop on zero state so a cleared or lost-context frame never bleeds through */}
+      {appReady && !hasModel && (
+        <Box className="studio-zero-backdrop" />
+      )}
+
       {/* Boot / loading curtain hiding initial zero-state layout shift & shader hydration flicker */}
       {(!appReady || isLoadingModel) && (
         <Box id="studio_loading_curtain" className="studio-loading-curtain">

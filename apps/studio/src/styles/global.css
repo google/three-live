@@ -25,6 +25,14 @@
   display: block;
 }
 
+.studio-zero-backdrop {
+  position: fixed;
+  inset: 0;
+  background: #0d1016;
+  pointer-events: none;
+  z-index: 2;
+}
+
 .studio-loading-curtain {
   position: fixed;
   inset: 0;
