@@ -230,12 +230,12 @@ if [ "${BUILT_JNI}" -eq 0 ]; then
             target="${TARGETS[$i]}"
             abi="${ABI_NAMES[$i]}"
             echo "  Building Boa-free kernels for ${abi} (${target}) via cargo-ndk..."
-            cargo ndk -t "${abi}" -o "${local_tmp}/kernels" build --release --no-default-features --features kernels,jni
+            cargo ndk --platform 26 -t "${abi}" -o "${local_tmp}/kernels" build --release --no-default-features --features kernels,jni
             mkdir -p "${KERNELS_JNILIBS_DIR}/${abi}"
             cp "${local_tmp}/kernels/${abi}/libthree_live_compiler.so" "${KERNELS_JNILIBS_DIR}/${abi}/libthree_live_kernels.so"
 
             echo "  Building compiler for ${abi} (${target}) via cargo-ndk..."
-            cargo ndk -t "${abi}" -o "${JNILIBS_DIR}" build --release --features jni
+            cargo ndk --platform 26 -t "${abi}" -o "${JNILIBS_DIR}" build --release --features jni
         done
         rm -rf "${local_tmp}"
     else
@@ -246,12 +246,12 @@ if [ "${BUILT_JNI}" -eq 0 ]; then
             exit 1
         fi
         export PATH="${TOOLCHAIN_BIN}:${PATH}"
-        export CC_aarch64_linux_android="${TOOLCHAIN_BIN}/aarch64-linux-android24-clang"
-        export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${TOOLCHAIN_BIN}/aarch64-linux-android24-clang"
-        export CC_x86_64_linux_android="${TOOLCHAIN_BIN}/x86_64-linux-android24-clang"
-        export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="${TOOLCHAIN_BIN}/x86_64-linux-android24-clang"
-        export CC_armv7_linux_androideabi="${TOOLCHAIN_BIN}/armv7a-linux-androideabi24-clang"
-        export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="${TOOLCHAIN_BIN}/armv7a-linux-androideabi24-clang"
+        export CC_aarch64_linux_android="${TOOLCHAIN_BIN}/aarch64-linux-android26-clang"
+        export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="${TOOLCHAIN_BIN}/aarch64-linux-android26-clang"
+        export CC_x86_64_linux_android="${TOOLCHAIN_BIN}/x86_64-linux-android26-clang"
+        export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="${TOOLCHAIN_BIN}/x86_64-linux-android26-clang"
+        export CC_armv7_linux_androideabi="${TOOLCHAIN_BIN}/armv7a-linux-androideabi26-clang"
+        export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="${TOOLCHAIN_BIN}/armv7a-linux-androideabi26-clang"
         export AR="${TOOLCHAIN_BIN}/llvm-ar"
 
         for i in "${!TARGETS[@]}"; do

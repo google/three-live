@@ -17,6 +17,8 @@
   global:
     three_live_kernel*;
     Java_com_google_threelive_ThreeLiveKernels_*;
+    Java_com_google_threelive_ThreeLiveNative*;
+    JNI_OnLoad*;
   local:
     *;
 };

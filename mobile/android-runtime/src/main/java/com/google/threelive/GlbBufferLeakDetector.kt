@@ -101,7 +101,7 @@ internal class TrackedAllocation(
  * ### Implementation note
  *
  * `java.lang.ref.Cleaner` would be the natural tool here, but it requires API 33 and this library
- * supports API 24, so the equivalent machinery is built directly on [PhantomReference] and a
+ * supports API 26, so the equivalent machinery is built directly on [PhantomReference] and a
  * [ReferenceQueue] drained by a lazily started daemon thread.
  */
 object GlbBufferLeakDetector {

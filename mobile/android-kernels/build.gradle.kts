@@ -31,10 +31,11 @@ android {
   compileSdk = 34
 
   defaultConfig {
-    minSdk = 24
+    minSdk = 26
     targetSdk = 34
     ndk { abiFilters.addAll(listOf("arm64-v8a", "x86_64", "armeabi-v7a")) }
     consumerProguardFiles("consumer-rules.pro")
+    testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
   buildTypes {
@@ -49,7 +50,18 @@ android {
     targetCompatibility = JavaVersion.VERSION_17
   }
 
-  sourceSets { getByName("main") { jniLibs.srcDirs("src/main/jniLibs") } }
+  sourceSets {
+    getByName("main") { jniLibs.srcDirs("src/main/jniLibs") }
+    getByName("test") { java.srcDir("src/sharedTest/java") }
+    getByName("androidTest") { java.srcDir("src/sharedTest/java") }
+  }
+
+  // Unit tests run on desktop Java with the library from scripts/build_host_kernels.sh, if built.
+  testOptions.unitTests.all {
+    val library = rootProject.file("target/host-kernels")
+    it.systemProperty("java.library.path", library.path)
+    it.inputs.dir(library).optional()
+  }
 
   publishing {
     singleVariant("release") {
@@ -65,7 +77,11 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach 
   }
 }
 
-dependencies { testImplementation("junit:junit:4.13.2") }
+dependencies {
+  testImplementation("junit:junit:4.13.2")
+  androidTestImplementation("androidx.test:runner:1.5.2")
+  androidTestImplementation("androidx.test.ext:junit:1.1.5")
+}
 
 publishing {
   publications {

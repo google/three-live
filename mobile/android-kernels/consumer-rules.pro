@@ -17,3 +17,6 @@
     native <methods>;
     *;
 }
+-keep class com.google.threelive.ThreeLiveNative* {
+    native <methods>;
+}

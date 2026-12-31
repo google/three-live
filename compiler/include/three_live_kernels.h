@@ -227,6 +227,26 @@ ThreeLiveKernelBuffer three_live_kernel_material_preset_ext(
     uint32_t grain, double waviness, double grout_width, double bevel,
     double variation, uint32_t weave);
 
+/**
+ * Native modules that keep state between calls.
+ *
+ * These functions return a negative code on failure. Hosts refer to objects by
+ * handle; using a handle after its object is disposed returns
+ * `THREE_LIVE_KERNEL_NATIVE_ERR_HANDLE` and does nothing. Shared buffers belong
+ * to the host and are only used during the call they are passed to.
+ */
+#define THREE_LIVE_KERNEL_NATIVE_OK 0
+#define THREE_LIVE_KERNEL_NATIVE_ERR_HANDLE (-1)
+#define THREE_LIVE_KERNEL_NATIVE_ERR_ARGUMENT (-2)
+#define THREE_LIVE_KERNEL_NATIVE_ERR_PANIC (-3)
+#define THREE_LIVE_KERNEL_NATIVE_ERR_BUSY (-4)
+
+/** Returns `a ^ b ^ bits(c)`, for checking the calling convention at startup. */
+int64_t three_live_kernel_native_probe(int64_t a, int32_t b, float c);
+
+/** Doubles `len` numbers in place and returns `len`. For tests and timing. */
+int32_t three_live_kernel_native_double_all(double* data, size_t len);
+
 #ifdef __cplusplus
 }
 #endif

@@ -19,21 +19,21 @@ package com.google.threelive
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ThreeLiveKernelsTest {
 
   @Test
-  fun hostJvmWithoutJniReturnsCleanZeroFallbacks() {
+  fun reportsTheLibraryOrCleanZeroFallbacksWithoutIt() {
     assertEquals(1, ThreeLiveKernels.ABI_VERSION)
     assertEquals("material_preset", ThreeLiveKernels.MATERIAL_PRESET_KERNEL_NAME)
     assertEquals("material_preset_ext", ThreeLiveKernels.MATERIAL_PRESET_EXT_KERNEL_NAME)
-    assertFalse(ThreeLiveKernels.ensureLoaded())
-    assertEquals(0, ThreeLiveKernels.abiVersion())
-    assertEquals(0, ThreeLiveKernels.kernelCount())
-    assertEquals(0L, ThreeLiveKernels.tableAddress())
+    // Loaded when scripts/build_host_kernels.sh has been run.
+    val loaded = ThreeLiveKernels.ensureLoaded()
+    assertEquals(if (loaded) ThreeLiveKernels.ABI_VERSION else 0, ThreeLiveKernels.abiVersion())
+    assertEquals(loaded, ThreeLiveKernels.kernelCount() > 0)
+    assertEquals(loaded, ThreeLiveKernels.tableAddress() != 0L)
   }
 
   @Test

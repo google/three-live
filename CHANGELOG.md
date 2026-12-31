@@ -24,6 +24,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Android 8 is now the minimum (API 26).** Android 7 can't use the faster native calls that Three-Live is moving to.
+
 ## [2.2.2] - 2026-12-31
 
 ### Fixed

@@ -110,6 +110,10 @@ jobs:
               compiler/src/jni.rs|compiler/include/*)
                 RUST=true; ANDROID=true; SWIFT=true
                 ;;
+              # The small Rust library is called by the Android unit tests too.
+              compiler/src/native_*|compiler/src/sim_core/*|compiler/src/kernels.rs|compiler/exported_symbols_kernels.lds|scripts/*_kernels.sh)
+                RUST=true; ANDROID=true; SWIFT=true
+                ;;
               # Rust compiler & Cargo config affect Rust + Apple XCFramework.
               Cargo.toml|Cargo.lock|.cargo/*|compiler/*)
                 RUST=true; SWIFT=true
@@ -136,6 +140,10 @@ jobs:
               # Eval smoke scripts, fixtures, and harness logic: run Rust so CI executes the smoke/fixture compile suites.
               evals/scripts/smoke/*|evals/src/*|evals/run_evals.ts|evals/fixtures/*)
                 JS=true; RUST=true
+                ;;
+              # Expected results shared by every platform.
+              testdata/*)
+                JS=true; RUST=true; ANDROID=true; SWIFT=true
                 ;;
               # Browser-only viewer, plugins, tests, examples, and evals: JS suite only.
               examples/*|evals/*|Dockerfile|three-live.d.ts|three-live/tests/*|three-live/src/xr.ts|three-live/src/xr-*.ts|three-live/src/xr/*|scripts/test-*-e2e.mjs|scripts/verify-npm-consumer.mjs)
@@ -313,6 +321,7 @@ jobs:
           cargo check --manifest-path compiler/Cargo.toml --all-targets
           cargo check --manifest-path compiler/Cargo.toml --features jni
           cargo check --manifest-path compiler/Cargo.toml --no-default-features --features kernels,jni --lib
+          cargo build --manifest-path compiler/Cargo.toml --no-default-features --features kernels --lib
 
       - name: Build Boa-free kernels library and assert zero Boa symbols
         run: |
@@ -427,10 +436,23 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master; stable toolchain below
+        with:
+          toolchain: stable
+          targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
+
+      - name: Build the small Rust library for this computer and for every Android processor type
+        run: |
+          bash scripts/build_host_kernels.sh
+          bash scripts/check_android_kernels.sh | tee -a "${GITHUB_STEP_SUMMARY}"
+
       # Single Gradle invocation pays configuration/daemon startup once while running unit tests,
       # assembling all release AARs, and compiling the Compose example app (which catches Filament
       # and public API surface regressions before they reach HEAD).
       - name: Run Android unit tests, assemble release AARs, and build Compose example app
+        env:
+          THREE_LIVE_REQUIRE_NATIVE: '1'
         run: >
           gradle
           :mobile:android-runtime:testReleaseUnitTest
@@ -444,6 +466,7 @@ jobs:
           :mobile:android-hands-mediapipe:testReleaseUnitTest
           :mobile:android-runtime:assembleRelease
           :mobile:android-kernels:assembleRelease
+          :mobile:android-kernels:assembleDebugAndroidTest
           :mobile:android:assembleRelease
           :mobile:android-filament:assembleRelease
           :mobile:android-arcore:assembleRelease
