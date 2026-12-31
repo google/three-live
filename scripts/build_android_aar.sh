@@ -109,7 +109,7 @@ if [ ! -f "${ROOT_DIR}/gradle/wrapper/gradle-wrapper.jar" ]; then
     bash "${SCRIPT_DIR}/bootstrap_gradle_wrapper.sh"
 fi
 
-PREBUILT_JNI_VERSION="v2.2.1"
+PREBUILT_JNI_VERSION="v2.2.2"
 
 download_prebuilt_jnilibs() {
     if [ -f "${JNILIBS_DIR}/.prebuilt-version" ] && \
