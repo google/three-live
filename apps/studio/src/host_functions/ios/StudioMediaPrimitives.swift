@@ -530,15 +530,20 @@ extension StudioHostRuntime {
         return HostFunctionReply(resultJson: "{\"ok\":false}")
       }
       let box = StoreBox(rawStore)
-      let (blobId, rawFilename, rawMime, text) = { () -> (String, String, String, String) in
+      let (hasUrl, blobId, rawFilename, rawMime, text) = { () -> (Bool, String, String, String, String) in
         let args = parseCallArgs(call)
+        let urlPresent = args["url"] != nil && !(args["url"] is NSNull)
         return (
+          urlPresent,
           jsonString(args["blobId"]).trimmingCharacters(in: .whitespacesAndNewlines),
           jsonString(args["filename"]),
           jsonString(args["mimeType"]),
           jsonString(args["text"])
         )
       }()
+      if hasUrl {
+        return HostFunctionReply(resultJson: "{\"ok\":false}")
+      }
       if !blobId.isEmpty {
         let safeName = sanitizeSaveFilename(rawFilename.isEmpty ? "download.bin" : rawFilename, fallback: "download.bin")
         let mime = studioSanitizeSimpleMime(rawMime, fallback: "application/octet-stream")

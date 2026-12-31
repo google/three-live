@@ -65,7 +65,7 @@ import {
   encodeSceneLinkPayload,
   shareLink,
 } from '../src/lib/share_link.mjs';
-import {stopHostEventListener, subscribeHostEvents} from '../src/lib/studio_boot.mjs';
+import {bootStudio, stopHostEventListener, subscribeHostEvents} from '../src/lib/studio_boot.mjs';
 import {resetStudioControllerState, sctx, setStudioRuntimeAdapter, sreg} from '../src/lib/studio_store.mjs';
 import {fitsUtf8Bytes, parseHttpUrl, utf8ByteLength} from '../src/lib/url_utils.mjs';
 
@@ -710,8 +710,97 @@ test('S4a audit nit regressions: empty [] host, hostEventListener teardown, and 
     assert.equal(active, 1);
     subscribeHostEvents();
     assert.equal(active, 1, 're-subscribing replaces previous listener');
+    // Stale unsubscribe must not clobber the newer subscription.
+    unsubs[0]();
+    assert.equal(active, 1, 'stale unsub must not affect active listener');
+    assert.ok(typeof sctx.hostEventUnsub === 'function', 'newer hostEventUnsub remains registered');
     stopHostEventListener();
     assert.equal(active, 0);
+
+    // 2a. Post-boot unmount + remount in the same JS realm re-subscribes studio.event.
+    sctx.initialized = true;
+    sctx.booted = true;
+    subscribeHostEvents();
+    assert.equal(active, 1);
+    stopHostEventListener();
+    assert.equal(active, 0);
+    assert.equal(sctx.initialized, true);
+    await bootStudio();
+    assert.equal(active, 1, 'remount after post-boot unmount must re-subscribe');
+    stopHostEventListener();
+    assert.equal(active, 0);
+
+    // 2b. Unmount during in-flight bootStudio() + remount does not drop or double-subscribe.
+    resetStudioControllerState();
+    let resolveFirstInit;
+    let initCalls = 0;
+    let inflightActive = 0;
+    setStudioRuntimeAdapter({
+      read: (k) => env.state.get(k),
+      write: (k, v) => env.state.set(k, v),
+      batch: (fn) => fn(),
+      onHostEvent: () => {
+        inflightActive += 1;
+        let removed = false;
+        return () => {
+          if (!removed) {
+            removed = true;
+            inflightActive -= 1;
+          }
+        };
+      },
+      host: async (name) => {
+        if (name === 'studio.host.init') {
+          initCalls += 1;
+          if (initCalls === 1) {
+            return new Promise((r) => {
+              resolveFirstInit = r;
+            });
+          }
+          return {
+            alreadyInitialized: true,
+            platform: 'ios',
+            origin: '',
+            href: '',
+            baseHref: '',
+            isHostedCrossOrigin: false,
+            defaultBridgeUrl: 'http://127.0.0.1:4310',
+          };
+        }
+        return {ok: true};
+      },
+    });
+    const firstBoot = bootStudio();
+    assert.equal(sctx.initialized, true);
+    stopHostEventListener();
+    assert.equal(sctx.initialized, false, 'unmount during in-flight boot clears initialized');
+    await bootStudio();
+    assert.equal(sctx.booted, true);
+    assert.equal(inflightActive, 1, 'remounted boot must subscribe exactly once');
+    resolveFirstInit({
+      alreadyInitialized: false,
+      platform: 'ios',
+      origin: '',
+      href: '',
+      baseHref: '',
+      isHostedCrossOrigin: false,
+      defaultBridgeUrl: 'http://127.0.0.1:4310',
+      prefs: {},
+    });
+    await firstBoot;
+    assert.equal(inflightActive, 1, 'aborted first boot resolving must not double-subscribe');
+    stopHostEventListener();
+    assert.equal(inflightActive, 0);
+
+    // Restore adapter for section 3.
+    const env3 = makeAdapter({
+      hostHandlers: {
+        'studio.host.snapshot': (a) => (a.op === 'capture' && env.onCapture ? env.onCapture(a) : {ok: true}),
+        'studio.host.openScene': (a) => (env.onOpenScene ? env.onOpenScene(a) : {ok: true}),
+      },
+      fetchFn: async () => new Response('scene.add(new THREE.Mesh());', {status: 200}),
+    });
+    env.state = env3.state;
 
     // 3. hashLoadGen bump during await refreshCurrentLocalNavSnapshot() aborts openModelFromUrl / loadDemoById / openFromUrl
     env.state.set('hasModel', true);

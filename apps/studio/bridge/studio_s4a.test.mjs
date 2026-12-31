@@ -35,7 +35,7 @@ import {applyProject, closeProjectToHome, onSceneLoaded} from '../src/lib/projec
 import {fetchModelSidecarConfig, openModelFromUrl} from '../src/lib/scene_open.mjs';
 import {hideSelectedMeshes, onMeshClick, removeSelection} from '../src/lib/selection.mjs';
 import {deriveSidecarUrl} from '../src/lib/sidecar_config.mjs';
-import {bootStudio, stopHostEventListener, subscribeHostEvents} from '../src/lib/studio_boot.mjs';
+import {bootStudio, dispatchHostEvent, stopHostEventListener, subscribeHostEvents} from '../src/lib/studio_boot.mjs';
 import {resetStudioControllerState, sctx, setStudioRuntimeAdapter, sreg} from '../src/lib/studio_store.mjs';
 import {
   apiUrl,
@@ -679,16 +679,30 @@ test('subscribeHostEvents preserves FIFO, unsubscribes on re-init, isolates thro
     assert.equal(subCount, 2);
     assert.equal(unsubCount, 1);
 
-    // Per-event exception does not break subsequent delivery; FIFO order preserved.
+    // Non-serializable payload is rejected cleanly by emitHostEvent.
     const badProject = {};
-    Object.defineProperty(badProject, 'files', {get() { throw new Error('boom'); }});
-    // Also check sendEdit and submitCreateFromPrompt do not block subsequent syncUserTouched.
-    state.set('editPrompt', 'add a lamp');
-    bus.emitHostEvent('studio.event', {type: 'applyProject', project: badProject});
-    bus.emitHostEvent('studio.event', {type: 'sendEdit'});
-    bus.emitHostEvent('studio.event', {type: 'submitCreateFromPrompt', prompt: 'a chair'});
-    bus.emitHostEvent('studio.event', {type: 'syncUserTouched', userTouchedMood: true, userTouchedView: true});
+    Object.defineProperty(badProject, 'files', {enumerable: true, get() { throw new Error('boom'); }});
+    assert.equal(bus.emitHostEvent('studio.event', {type: 'applyProject', project: badProject}), false);
+
+    // Direct dispatchHostEvent isolates throwing getter on a payload without rejecting.
+    await assert.doesNotReject(() => dispatchHostEvent({type: 'applyProject', project: badProject}));
+
+    // Per-event handler exception on a valid serializable event does not break subsequent delivery;
+    // sendEdit and submitCreateFromPrompt do not block subsequent syncUserTouched.
+    let fetchThrew = false;
+    const prevFetch = adapter.fetch;
+    adapter.fetch = () => {
+      fetchThrew = true;
+      throw new Error('sync fetch boom');
+    };
+    state.set('promptText', 'add a lamp');
+    assert.equal(bus.emitHostEvent('studio.event', {type: 'reloadBridgeProject', base: 'http://127.0.0.1:4310'}), true);
+    assert.equal(bus.emitHostEvent('studio.event', {type: 'sendEdit'}), true);
+    assert.equal(bus.emitHostEvent('studio.event', {type: 'submitCreateFromPrompt', prompt: 'a chair'}), true);
+    assert.equal(bus.emitHostEvent('studio.event', {type: 'syncUserTouched', userTouchedMood: true, userTouchedView: true}), true);
     await bus.flush();
+    adapter.fetch = prevFetch;
+    assert.equal(fetchThrew, true, 'throwing handler must actually execute');
     assert.equal(sctx.userTouchedMood, true, 'event after throwing event must still dispatch');
     assert.equal(sctx.userTouchedView, true, 'event after sendEdit/submitCreateFromPrompt must still dispatch');
 

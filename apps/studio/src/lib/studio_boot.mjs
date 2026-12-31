@@ -75,10 +75,14 @@ import {apiUrl} from './url_utils.mjs';
 const HOST_EVENT_CHANNEL = 'studio.event';
 
 export async function bootStudio() {
-  if (sctx.initialized) return;
+  if (sctx.initialized) {
+    if (sctx.booted && !sctx.hostEventUnsub) subscribeHostEvents();
+    return;
+  }
   sctx.initialized = true;
   const bootGen = sctx.hostEventGen;
   const info = await callHost('studio.host.init', {}).catch(() => null);
+  if (bootGen !== sctx.hostEventGen) return;
   if (!info) {
     write('appReady', true);
     return;
@@ -93,15 +97,12 @@ export async function bootStudio() {
       sctx.defaultBridgeUrl = asStr(info.defaultBridgeUrl, '');
       sctx.booted = true;
       subscribeNavigation();
-      if (sctx.initialized && bootGen === sctx.hostEventGen) {
-        subscribeHostEvents();
-      }
+      subscribeHostEvents();
       void refreshStoredKeyFlags().then(() => updateBackendStatus());
     }
     write('appReady', true);
     return;
   }
-  sctx.booted = true;
   sctx.platform = asStr(info.platform, 'web');
   sctx.origin = asStr(info.origin, '');
   sctx.href = asStr(info.href, '');
@@ -152,12 +153,12 @@ export async function bootStudio() {
     }
   });
   await migrateLegacyKeys();
+  if (bootGen !== sctx.hostEventGen) return;
+  sctx.booted = true;
   updateBackendStatus();
   refreshBridgeSetupUi(savedSetupRunner, initialBridgeUrl);
   subscribeNavigation();
-  if (sctx.initialized && bootGen === sctx.hostEventGen) {
-    subscribeHostEvents();
-  }
+  subscribeHostEvents();
 
   const initialUrl = parseStudioUrl();
   if (initialUrl.invalidBridge) {
@@ -310,8 +311,7 @@ export async function dispatchHostEvent(ev) {
   }
 }
 
-export function stopHostEventListener() {
-  sctx.hostEventGen += 1;
+function clearHostEventUnsub() {
   if (sctx.hostEventUnsub) {
     const unsub = sctx.hostEventUnsub;
     sctx.hostEventUnsub = null;
@@ -323,8 +323,17 @@ export function stopHostEventListener() {
   }
 }
 
+export function stopHostEventListener() {
+  sctx.hostEventGen += 1;
+  clearHostEventUnsub();
+  if (!sctx.booted) {
+    sctx.initialized = false;
+  }
+}
+
 export function subscribeHostEvents() {
-  stopHostEventListener();
+  sctx.hostEventGen += 1;
+  clearHostEventUnsub();
   const unsub = onHostEvent(HOST_EVENT_CHANNEL, (ev) => {
     void dispatchHostEvent(ev);
   });

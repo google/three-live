@@ -523,6 +523,10 @@ internal fun AppHostFunctions.registerMediaPrimitives() {
       return@registerAsync
     }
     val args = parseCallArgs(call)
+    if (args.has("url") && !args.isNull("url")) {
+      completeJson(cb, JSONObject().put("ok", false))
+      return@registerAsync
+    }
     val blobId = args.optString("blobId", "").trim()
     val toastPrefix = args.optString("toastPrefix", "").ifEmpty { "Saved " }
     if (blobId.isNotEmpty()) {
