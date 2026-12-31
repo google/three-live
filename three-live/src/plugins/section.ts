@@ -109,8 +109,17 @@ export class SectionController {
 
   constructor(private readonly host: SectionHostElement) {
     if (typeof MutationObserver !== 'undefined' && host instanceof Node) {
-      this.observer = new MutationObserver(() => {
-        if (!this.internalWrite) this.syncFromAttributes();
+      this.observer = new MutationObserver((records) => {
+        if (this.internalWrite) return;
+        // MutationObserver delivers records asynchronously (after `finally`
+        // clears `internalWrite`), so ignore `section-plane` records that only
+        // reflect our own last write while preserving any external mutations.
+        const hasExternal = records.some(
+          (r) =>
+            r.attributeName !== 'section-plane' ||
+            this.host.getAttribute?.('section-plane') !== this.lastWrittenPlane,
+        );
+        if (hasExternal) this.syncFromAttributes();
       });
       this.observer.observe(host, {
         attributes: true,
@@ -171,11 +180,13 @@ export class SectionController {
 
   private writeHostAttr(val: string): void {
     this.lastWrittenPlane = val;
-    this.internalWrite = true;
-    try {
-      this.host.setAttribute?.('section-plane', val);
-    } finally {
-      this.internalWrite = false;
+    if (this.host.getAttribute?.('section-plane') !== val) {
+      this.internalWrite = true;
+      try {
+        this.host.setAttribute?.('section-plane', val);
+      } finally {
+        this.internalWrite = false;
+      }
     }
     this.host.viewer?.render?.();
   }

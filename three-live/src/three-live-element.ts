@@ -1791,12 +1791,27 @@ export class ThreeLiveElement extends BaseElement {
 
     if (this.reveal === 'auto') {
       this.isRevealed = true;
-      this.initViewer();
-      if (this.loading === 'lazy' && !this.isInViewport) {
-        this.deferredLazyLoad = true;
+      const startAutoReveal = () => {
+        this.initViewer();
+        if (this.loading === 'lazy' && !this.isInViewport) {
+          this.deferredLazyLoad = true;
+        } else {
+          this.deferredLazyLoad = false;
+          this.triggerInitialLoad();
+        }
+      };
+      if (this.resolveRendererFactory()) {
+        startAutoReveal();
       } else {
-        this.deferredLazyLoad = false;
-        this.triggerInitialLoad();
+        // In ESM/deferred bundles, `three-live-element.ts` defines `<three-live>`
+        // before the entry module (`index.ts` / `viewer.ts` / `webgpu-viewer.ts`)
+        // calls `registerRenderer()`. Deferring one microtask lets the entry
+        // module finish evaluating before upgrading static HTML elements
+        // (matching `scheduleScriptSrc()`).
+        queueMicrotask(() => {
+          if (!this.isConnectedEl || !this.isRevealed || this.viewer) return;
+          startAutoReveal();
+        });
       }
     } else {
       this.isRevealed = false;

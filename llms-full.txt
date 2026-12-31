@@ -2390,7 +2390,7 @@ JavaScript configurators, hotspot managers, and AR launchers:
 | `camera-change` | `{ theta, phi, distance, source }` | Fired whenever the camera orbit changes; `source` is `'user-interaction'`, `'automatic'` (`interact()`), or `'none'`. |
 | `interact-stopped` | `{ source }` | `interact()` finished (`'automatic'`) or was cancelled by user input (`'user-interaction'`), a camera attribute change (`'none'`), or disconnect. |
 | `ar-status` | `{ status: 'session-started' \| 'not-presenting' \| 'failed', error? }` | Fired when AR session status transitions (`<model-viewer>` standard). |
-| `meshclick` | `{ meshName, hitPoint, normal, distance }` | Fired when a user clicks or taps a sub-mesh. |
+| `meshclick` | `{ meshIndex, meshName, nodeIndex?, hitPoint, normal, distance, screenX, screenY, extras? }` (`hitPoint` and `normal` are `[x, y, z]` tuples, not `{x, y, z}` objects) | Fired when a user clicks or taps a sub-mesh. |
 
 --------------------------------------------------------------------------------
 
@@ -2910,14 +2910,15 @@ bundle Three-Live with webpack, Vite or Rollup, set it explicitly:
 
 ```js
 import {ThreeLiveElement} from 'three-live';
+// Vite (or any bundler supporting `?url` / `new URL(..., import.meta.url)`):
+import engineUrl from 'three-live/sandbox-engine.min.js?url';
+import iframeUrl from 'three-live/three-live-sandbox.html?url';
 
-ThreeLiveElement.sandboxEngineSrc =
-    new URL('three-live/dist/three-live.min.js', import.meta.url).href;
+ThreeLiveElement.sandboxEngineSrc = engineUrl;
 
 // Optional: enable opaque-origin <iframe sandbox="allow-scripts"> isolation
 // across all <three-live> elements on strict-CSP pages:
-ThreeLiveElement.sandboxIframeSrc =
-    new URL('three-live/dist/three-live-sandbox.html', import.meta.url).href;
+ThreeLiveElement.sandboxIframeSrc = iframeUrl;
 
 // Optional: relax (or tighten) sandbox resource quotas page-wide (fail-closed,
 // trusted JS only — never configurable via HTML attributes or scene scripts):
@@ -2965,9 +2966,11 @@ next to the engine bundle. Override individual kit URLs when they live
 elsewhere:
 
 ```js
+// Copy `node_modules/three-live/dist/three-live-kit-*.min.js` into your static
+// assets directory (or point at a CDN URL); raw `dist/` paths are not in
+// `package.json` `exports`.
 ThreeLiveElement.sandboxKitSrcs = {
-  architecture: new URL('three-live/dist/three-live-kit-architecture.min.js',
-                        import.meta.url).href,
+  architecture: '/assets/three-live-kit-architecture.min.js',
 };
 ```
 

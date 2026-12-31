@@ -386,4 +386,85 @@ function makeHouseFixture(container: unknown) {
   console.log('   ✅ layers-ui position / collapsed tokens parse');
 }
 
-console.log('✅ All layers & section plugin tests passed!');
+// Regression test: async MutationObserver must not loop infinitely when
+// SectionController writes `section-plane` for `section-axis`.
+(async () => {
+  const prevNode = (globalThis as Record<string, unknown>).Node;
+  const prevMO = (globalThis as Record<string, unknown>).MutationObserver;
+  class FakeNode {}
+  let observerCb: ((records: Array<{attributeName: string}>) => void) | null = null;
+  let queued: Array<{attributeName: string}> = [];
+  let flushScheduled = false;
+  let observerCalls = 0;
+  let setAttrCalls = 0;
+  class FakeMutationObserver {
+    constructor(cb: (records: Array<{attributeName: string}>) => void) {
+      observerCb = cb;
+    }
+    observe() {}
+    disconnect() {
+      observerCb = null;
+      queued = [];
+    }
+  }
+  const notify = (attributeName: string) => {
+    if (!observerCb) return;
+    queued.push({attributeName});
+    if (!flushScheduled) {
+      flushScheduled = true;
+      queueMicrotask(() => {
+        flushScheduled = false;
+        const batch = queued;
+        queued = [];
+        if (observerCb && batch.length > 0 && observerCalls < 20) {
+          observerCalls++;
+          observerCb(batch);
+        }
+      });
+    }
+  };
+  (globalThis as Record<string, unknown>).Node = FakeNode;
+  (globalThis as Record<string, unknown>).MutationObserver = FakeMutationObserver;
+  try {
+    const attrs = new Map<string, string>([['section-axis', 'y']]);
+    const host = Object.assign(new FakeNode(), {
+      viewer: {bounds: {min: [0, 0, 0], max: [0, 4, 0]}, render: () => {}},
+      getAttribute: (k: string) => attrs.get(k) ?? null,
+      setAttribute: (k: string, v: string) => {
+        setAttrCalls++;
+        attrs.set(k, String(v));
+        notify(k);
+      },
+      hasAttribute: (k: string) => attrs.has(k),
+      removeAttribute: (k: string) => {
+        attrs.delete(k);
+        notify(k);
+      },
+    });
+    const ctrl = new SectionController(host as unknown as SectionHostElement);
+    // Let several microtask turns drain; a re-entrancy loop would keep calling setAttribute.
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    assert.strictEqual(attrs.get('section-plane'), 'y:2.0000');
+    assert.strictEqual(setAttrCalls, 1, `expected 1 setAttribute call, got ${setAttrCalls}`);
+    assert.ok(observerCalls <= 1, `expected at most 1 observer flush, got ${observerCalls}`);
+
+    // External attribute change must still propagate.
+    attrs.set('section-axis', 'x');
+    notify('section-axis');
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    assert.strictEqual(ctrl.getState().axis, 'x');
+    assert.strictEqual(setAttrCalls, 2);
+
+    ctrl.dispose();
+    console.log('   ✅ SectionController async MutationObserver does not loop infinitely');
+  } finally {
+    if (prevNode === undefined) delete (globalThis as Record<string, unknown>).Node;
+    else (globalThis as Record<string, unknown>).Node = prevNode;
+    if (prevMO === undefined) delete (globalThis as Record<string, unknown>).MutationObserver;
+    else (globalThis as Record<string, unknown>).MutationObserver = prevMO;
+  }
+  console.log('✅ All layers & section plugin tests passed!');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
