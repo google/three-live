@@ -1,0 +1,56 @@
+{
+  "description": "Character movement: a turned camera, sprinting, diagonal movement, sliding along walls, climbing a step, jumping onto and falling off platforms, pushing a crate, animation-ready facing for a rotated model, the on-input follow camera, and a reset.",
+  "gltf": {
+    "asset": {"version": "2.0"},
+    "scene": 0,
+    "scenes": [{"nodes": [0, 1, 3, 4, 5, 6, 7]}],
+    "nodes": [
+      {"name": "Ground", "translation": [0, -0.125, 0], "mesh": 0, "extras": {"xr": {"collidable": true}}},
+      {"name": "Hero", "translation": [0, 0, 0], "rotation": [0, 0.7071067811865475, 0, 0.7071067811865476], "extras": {"xr": {"character": {"speed": 3, "runMultiplier": 1.5, "radius": 0.25, "height": 1, "jumpVelocity": 5.9, "gravity": 14.3, "cameraEngage": "on-input", "cameraDistance": 3, "cameraHeight": 1.5}}}, "children": [2]},
+      {"name": "HeroMesh", "mesh": 1, "translation": [0, 0.5, 0]},
+      {"name": "Curb", "translation": [1.5, 0.015625, -1], "mesh": 2, "extras": {"xr": {"collidable": true}}},
+      {"name": "Wall", "translation": [0, 0.5, -3], "mesh": 3, "extras": {"xr": {"collidable": true}}},
+      {"name": "Platform", "translation": [3, 0.25, -3], "mesh": 4, "extras": {"xr": {"rigidBody": "static"}}},
+      {"name": "Crate", "translation": [-1.5, 0.25, 0.5], "mesh": 5, "extras": {"xr": {"rigidBody": {"mass": 2, "friction": 0.6, "restitution": 0}}}},
+      {"name": "Overhang", "translation": [-3, 2, -1], "mesh": 6, "extras": {"xr": {"collidable": true}}}
+    ],
+    "meshes": [
+      {"name": "Box0", "primitives": [{"attributes": {"POSITION": 0}}]},
+      {"name": "Box1", "primitives": [{"attributes": {"POSITION": 1}}]},
+      {"name": "Box2", "primitives": [{"attributes": {"POSITION": 2}}]},
+      {"name": "Box3", "primitives": [{"attributes": {"POSITION": 3}}]},
+      {"name": "Box4", "primitives": [{"attributes": {"POSITION": 4}}]},
+      {"name": "Box5", "primitives": [{"attributes": {"POSITION": 5}}]},
+      {"name": "Box6", "primitives": [{"attributes": {"POSITION": 6}}]}
+    ],
+    "accessors": [
+      {"componentType": 5126, "count": 24, "type": "VEC3", "min": [-6, -0.125, -6], "max": [6, 0.125, 6]},
+      {"componentType": 5126, "count": 24, "type": "VEC3", "min": [-0.25, -0.5, -0.25], "max": [0.25, 0.5, 0.25]},
+      {"componentType": 5126, "count": 24, "type": "VEC3", "min": [-0.5, -0.015625, -1], "max": [0.5, 0.015625, 1]},
+      {"componentType": 5126, "count": 24, "type": "VEC3", "min": [-1.5, -0.5, -0.125], "max": [1.5, 0.5, 0.125]},
+      {"componentType": 5126, "count": 24, "type": "VEC3", "min": [-0.75, -0.25, -0.75], "max": [0.75, 0.25, 0.75]},
+      {"componentType": 5126, "count": 24, "type": "VEC3", "min": [-0.25, -0.25, -0.25], "max": [0.25, 0.25, 0.25]},
+      {"componentType": 5126, "count": 24, "type": "VEC3", "min": [-1, -0.125, -1], "max": [1, 0.125, 1]}
+    ]
+  },
+  "headPose": {"position": [1, 1.75, 4], "quaternion": [0, 0.17364817766693033, 0, 0.984807753012208]},
+  "config": {"hitMode": "off", "objectives": false},
+  "details": true,
+  "tolerance": 1.5e-06,
+  "frames": 540,
+  "inputs": [
+    {"frame": 20, "moveX": 0, "moveZ": 1},
+    {"frame": 70, "moveX": 1, "moveZ": 1, "sprint": true},
+    {"frame": 95, "moveX": 1, "moveZ": 0, "jump": true},
+    {"frame": 150, "moveX": 0, "moveZ": 0},
+    {"frame": 170, "moveX": 0, "moveZ": -1, "sprint": true},
+    {"frame": 200, "moveX": -1, "moveZ": 0, "jump": true},
+    {"frame": 204, "moveX": -1, "moveZ": 0, "jump": true},
+    {"frame": 290, "moveX": 0, "moveZ": 0},
+    {"frame": 320, "reset": true},
+    {"frame": 340, "moveX": -1, "moveZ": 0},
+    {"frame": 430, "moveX": 0, "moveZ": 0, "jump": true}
+  ],
+  "checkpoints": [1, 20, 21, 40, 70, 95, 110, 130, 169, 200, 240, 290, 320, 321, 341, 380, 430, 450, 540],
+  "events": ["characterjump", "characterland", "xrcollision", "xrsleep"]
+}

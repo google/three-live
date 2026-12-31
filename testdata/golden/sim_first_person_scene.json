@@ -1,0 +1,55 @@
+{
+  "description": "First-person character with host overrides, uneven frame times, and a jump: checks fixed-step accumulation and the camera angle.",
+  "gltf": {
+    "asset": {"version": "2.0"},
+    "scene": 0,
+    "scenes": [{"nodes": [0, 2, 3]}],
+    "nodes": [
+      {"name": "Hero", "translation": [0.5, 0, 0.5], "rotation": [0, -0.3826834323650898, 0, 0.9238795325112867], "extras": {"xr": {"character": {"radius": 0.25}}}, "children": [1]},
+      {"name": "HeroMesh", "mesh": 0, "translation": [0, 0.75, 0]},
+      {"name": "Pillar", "translation": [0.5, 1, -2], "mesh": 1, "extras": {"xr": {"collidable": true}}},
+      {"name": "Ball", "translation": [-1, 1, -1], "mesh": 2, "extras": {"xr": {"rigidBody": {"restitution": 0.75}}}}
+    ],
+    "meshes": [
+      {"name": "Box0", "primitives": [{"attributes": {"POSITION": 0}}]},
+      {"name": "Box1", "primitives": [{"attributes": {"POSITION": 1}}]},
+      {"name": "Box2", "primitives": [{"attributes": {"POSITION": 2}}]}
+    ],
+    "accessors": [
+      {"componentType": 5126, "count": 24, "type": "VEC3", "min": [-0.25, -0.75, -0.25], "max": [0.25, 0.75, 0.25]},
+      {"componentType": 5126, "count": 24, "type": "VEC3", "min": [-0.25, -1, -0.25], "max": [0.25, 1, 0.25]},
+      {"componentType": 5126, "count": 24, "type": "VEC3", "min": [-0.25, -0.25, -0.25], "max": [0.25, 0.25, 0.25]}
+    ]
+  },
+  "headPose": {
+    "position": [0, 1.5, 3],
+    "quaternion": [0, -0.13052619222005157, 0, 0.9914448613738104]
+  },
+  "config": {
+    "hitMode": "off",
+    "objectives": false,
+    "characterMode": "first-person",
+    "characterSpeed": 2.5,
+    "characterJump": 4,
+    "characterCamera": "immediate"
+  },
+  "details": true,
+  "tolerance": 1.5e-06,
+  "frameTimes": [
+    0.008333333333333333,
+    0.03333333333333333,
+    0.011111111111111112,
+    0.016666666666666666,
+    0.25,
+    0,
+    0.022222222222222223
+  ],
+  "frames": 140,
+  "inputs": [
+    {"frame": 10, "moveX": 0, "moveZ": 1},
+    {"frame": 40, "moveX": 1, "moveZ": 0, "jump": true},
+    {"frame": 90, "moveX": 0, "moveZ": 0}
+  ],
+  "checkpoints": [1, 2, 3, 5, 6, 10, 41, 45, 60, 90, 140],
+  "events": ["characterjump", "characterland", "xrcollision", "xrsleep"]
+}

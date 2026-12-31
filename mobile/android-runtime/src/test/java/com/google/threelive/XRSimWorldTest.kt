@@ -601,16 +601,16 @@ class XRSimWorldTest {
   }
 
   /** Deep comparison with a numeric tolerance (goldens round to 1e-6). */
-  private fun assertNear(path: String, expected: Any?, actual: Any?) {
+  private fun assertNear(path: String, expected: Any?, actual: Any?, eps: Double = 1e-4) {
     when (expected) {
       is Number -> {
         assertTrue("$path: expected number, got $actual", actual is Number)
-        assertEquals(path, expected.toDouble(), (actual as Number).toDouble(), 1e-4)
+        assertEquals(path, expected.toDouble(), (actual as Number).toDouble(), eps)
       }
       is List<*> -> {
         val a = actual as? List<*> ?: error("$path: expected list, got $actual")
         assertEquals("$path size", expected.size, a.size)
-        expected.forEachIndexed { i, e -> assertNear("$path[$i]", e, a[i]) }
+        expected.forEachIndexed { i, e -> assertNear("$path[$i]", e, a[i], eps) }
       }
       is Map<*, *> -> {
         val a = actual as? Map<*, *> ?: error("$path: expected object, got $actual")
@@ -619,32 +619,114 @@ class XRSimWorldTest {
           expected.keys.map { "$it" }.sorted(),
           a.keys.map { "$it" }.sorted(),
         )
-        for ((k, e) in expected) assertNear("$path.$k", e, a[k])
+        for ((k, e) in expected) assertNear("$path.$k", e, a[k], eps)
       }
       else -> assertEquals(path, expected, actual)
     }
   }
 
+  private fun goldenDir(): java.io.File =
+    listOfNotNull(
+        System.getenv("THREE_LIVE_GOLDEN_DIR")?.let { java.io.File(it) },
+        java.io.File("testdata/golden"),
+        java.io.File("../../testdata/golden"),
+      )
+      .firstOrNull { java.io.File(it, "sim_scene.json").isFile }
+      ?: error("testdata/golden/sim_scene.json not found")
+
+  @Test
+  fun matchesSharedTraitGoldens() {
+    val root =
+      MiniJson.parseObjectOrNull(
+        "{\"cases\":" + java.io.File(goldenDir(), "sim_traits.json").readText() + "}"
+      )!!
+    for (c in MiniJson.asList(root["cases"])!!.map { MiniJson.asMap(it)!! }) {
+      val t = XRSimTraits.parse(c["xr"])
+      val actual =
+        mapOf(
+          "character" to
+            t?.character?.let {
+              mapOf(
+                "speed" to it.speed,
+                "runMultiplier" to it.runMultiplier,
+                "jumpVelocity" to it.jumpVelocity,
+                "gravity" to it.gravity,
+                "radius" to it.radius,
+                "height" to it.height,
+                "cameraMode" to it.cameraMode,
+                "cameraDistance" to it.cameraDistance,
+                "cameraHeight" to it.cameraHeight,
+                "cameraEngage" to it.cameraEngage,
+                "clips" to it.clips,
+              )
+            },
+          "zone" to
+            t?.zone?.let {
+              mapOf(
+                "shape" to it.shape,
+                "size" to it.size.toList(),
+                "radius" to it.radius,
+                "watchGroups" to it.watchGroups,
+                "color" to it.color,
+              )
+            },
+          "rigidBody" to
+            t?.rigidBody?.let {
+              mapOf(
+                "body" to it.body,
+                "shape" to it.shape,
+                "mass" to it.mass,
+                "restitution" to it.restitution,
+                "friction" to it.friction,
+                "linearDamping" to it.linearDamping,
+                "angularDamping" to it.angularDamping,
+                "gravityScale" to it.gravityScale,
+                "velocity" to it.velocity.toList(),
+                "angularVelocity" to it.angularVelocity.toList(),
+                "lockRotation" to it.lockRotation,
+              )
+            },
+          "joint" to
+            t?.joint?.let {
+              mapOf(
+                "type" to it.type,
+                "target" to it.target,
+                "anchor" to it.anchor.toList(),
+                "axis" to it.axis.toList(),
+                "limits" to it.limits?.toList(),
+                "stiffness" to it.stiffness,
+                "damping" to it.damping,
+                "restLength" to it.restLength,
+                "motorSpeed" to it.motorSpeed,
+                "motorMaxForce" to it.motorMaxForce,
+              )
+            },
+          "collidable" to (t?.collidable == true),
+        )
+      assertNear("traits of ${c["xr"]}", c["expected"], actual, 1e-9)
+    }
+  }
+
   @Test
   fun matchesWebParityGoldens() {
-    val dir =
-      listOfNotNull(
-          System.getenv("THREE_LIVE_GOLDEN_DIR")?.let { java.io.File(it) },
-          java.io.File("testdata/golden"),
-          java.io.File("../../testdata/golden"),
-        )
-        .firstOrNull { java.io.File(it, "sim_scene.json").isFile }
-        ?: error("testdata/golden/sim_scene.json not found")
+    val dir = goldenDir()
     for ((sceneFile, expectedFile) in
       listOf(
         "sim_scene.json" to "sim_expected.json",
         "sim_visuals_scene.json" to "sim_visuals_expected.json",
         "sim_physics_scene.json" to "sim_physics_expected.json",
+        "sim_joints_scene.json" to "sim_joints_expected.json",
+        "sim_rigid_body_scene.json" to "sim_rigid_body_expected.json",
+        "sim_stack_scene.json" to "sim_stack_expected.json",
+        "sim_character_scene.json" to "sim_character_expected.json",
+        "sim_first_person_scene.json" to "sim_first_person_expected.json",
+        "sim_zones_scene.json" to "sim_zones_expected.json",
+        "sim_xr_zone_scene.json" to "sim_xr_zone_expected.json",
       )) {
       val scene = MiniJson.parseObjectOrNull(java.io.File(dir, sceneFile).readText())!!
       val expected = MiniJson.parseObjectOrNull(java.io.File(dir, expectedFile).readText())!!
       val actual = XRSimParity.run(scene)
-      assertNear(sceneFile, expected, actual)
+      assertNear(sceneFile, expected, actual, (scene["tolerance"] as? Number)?.toDouble() ?: 1e-4)
     }
   }
 
