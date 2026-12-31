@@ -50,7 +50,7 @@ export function setAttrIfChanged(el, attr, value) {
   if (el.getAttribute(attr) !== next) el.setAttribute(attr, next);
 }
 
-function removeAttrIfPresent(el, attr) {
+export function removeAttrIfPresent(el, attr) {
   if (el.hasAttribute(attr)) el.removeAttribute(attr);
 }
 
@@ -87,12 +87,6 @@ function normalizeViewerAmbientOcclusion(cfg, includeHeavy) {
   const rawQ = String(cfg.ambientOcclusionQuality ?? '').trim().toLowerCase();
   const quality = rawQ === 'low' || rawQ === 'medium' || rawQ === 'high' ? rawQ : 'auto';
   return {mode, intensity, radius, quality};
-}
-
-export function normalizeSolarMood(raw) {
-  const s = String(raw ?? '').trim().toLowerCase();
-  if (!s || s === 'off' || s === 'none' || s === 'false' || /^-?\d+(\.\d+)?$/.test(s)) return '';
-  return /^[a-z][a-z0-9_-]{0,31}$/.test(s) ? s : '';
 }
 
 export function isNumericMood(raw) {
@@ -347,83 +341,6 @@ export function resetViewState(reapplyConfig) {
       removeAttrIfPresent(vp, 'exposure-speed');
     }
   }
-}
-
-export function resetCameraToDefault() {
-  const defOrbit = String(read('defaultCameraOrbit', ''));
-  const defTarget = String(read('defaultCameraTarget', ''));
-  const defFov = String(read('defaultFieldOfView', ''));
-  const defMinFov = String(read('defaultMinFieldOfView', ''));
-  const defMaxFov = String(read('defaultMaxFieldOfView', ''));
-  ctx.lastCameraTarget = defTarget || ctx.sceneDefaultTarget;
-  ctx.lastWalkPitchDeg = NaN;
-  clearSelection();
-  batch(() => {
-    write('navigation', 'orbit');
-    write('pinnedCameraOrbit', defOrbit);
-    write('pinnedCameraTarget', defTarget);
-    write('minFieldOfView', defMinFov);
-    write('maxFieldOfView', defMaxFov);
-    write('fieldOfView', defFov);
-    write('viewerBookmarkName', '');
-    write('cameraLensShift', 0);
-    write('hiddenMeshList', []);
-    write('hiddenMeshesStr', '');
-    write('frameLensMm', 0);
-    write('frameIsLevel', false);
-    write('cameraResetKey', Number(read('cameraResetKey', 0)) + 1);
-  });
-  const tl = viewportElement();
-  rt.syncWebLensShiftAttr(tl, 0);
-  if (tl) {
-    if (defMinFov) setAttrIfChanged(tl, 'min-field-of-view', defMinFov);
-    else removeAttrIfPresent(tl, 'min-field-of-view');
-    if (defMaxFov) setAttrIfChanged(tl, 'max-field-of-view', defMaxFov);
-    else removeAttrIfPresent(tl, 'max-field-of-view');
-  }
-  if (tl && typeof tl.resetTurntableRotation === 'function') {
-    try {
-      tl.resetTurntableRotation(0);
-    } catch {
-      // Ignore if viewer not ready.
-    }
-  }
-  if (defOrbit || defTarget || defFov || defMinFov || defMaxFov) {
-    applyCameraAttrs({
-      orbit: defOrbit,
-      target: defTarget,
-      minFieldOfView: defMinFov,
-      maxFieldOfView: defMaxFov,
-      fieldOfView: defFov,
-    });
-  }
-}
-
-export function computeSectionPlaneValue(axis, normOffset, flipped = false) {
-  const t = Math.max(0, Math.min(1, Number(normOffset)));
-  if (axis !== 'x' && axis !== 'y' && axis !== 'z') {
-    return {spec: 'none', label: '50%'};
-  }
-  const signedAxis = flipped ? '-' + axis : axis;
-  const tl = viewportElement();
-  try {
-    const center = tl && typeof tl.getBoundingBoxCenter === 'function' ? tl.getBoundingBoxCenter() : null;
-    const dims = tl && typeof tl.getDimensions === 'function' ? tl.getDimensions() : null;
-    const c = center ? Number(center[axis]) : NaN;
-    const d = dims ? Number(dims[axis]) : NaN;
-    if (Number.isFinite(c) && Number.isFinite(d) && d > 1e-4) {
-      const minV = c - d * 0.5;
-      const val = minV + t * d;
-      return {spec: signedAxis + ':' + val.toFixed(3), label: val.toFixed(2) + ' m'};
-    }
-  } catch {
-    // Fall back to model-midpoint bare axis or normalized offset.
-  }
-  if (Math.abs(t - 0.5) < 0.005) {
-    return {spec: signedAxis, label: '50%'};
-  }
-  const fallbackVal = (t - 0.5) * 10;
-  return {spec: signedAxis + ':' + fallbackVal.toFixed(2), label: Math.round(t * 100) + '%'};
 }
 
 export function ensureCameraOutsideRoomForAutoRotate() {

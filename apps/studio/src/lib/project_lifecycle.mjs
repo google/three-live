@@ -103,6 +103,11 @@ export async function applyProject(project, base, preserveView, navOpts) {
     sctx.activeExplicitSubtitle = Boolean(project.subtitle);
     sctx.activeSceneThreeLiveApplied = false;
     sctx.userTouchedMood = false;
+    sctx.lastSceneBounds = null;
+    sctx.lastWalkPitchDeg = NaN;
+    const projTarget = projCam && typeof projCam.target === 'string' ? projCam.target.trim() : '';
+    sctx.sceneDefaultTarget = projTarget;
+    sctx.lastCameraTarget = projTarget;
     write('viewMood', '');
     write('timeOfDayExpr', '');
     resetViewStateKeys();
@@ -454,6 +459,13 @@ export async function onSceneLoaded(rawEv) {
       ? liveTarget
       : '';
 
+  if (resolvedSceneTarget) {
+    sctx.sceneDefaultTarget = resolvedSceneTarget;
+    sctx.lastCameraTarget = resolvedSceneTarget;
+  }
+  sctx.lastWalkPitchDeg = NaN;
+  sctx.lastSceneBounds = null;
+
   const compileStart = sctx.scriptCompileStartedAt || (meta && Number(meta.compileStartedAt)) || 0;
   const pendingKind = asStr(meta && meta.pendingCompileKind, '');
   let elapsedLabel = '';
@@ -603,6 +615,8 @@ export function syncLifecycleFromRestore(res) {
   sctx.sceneBookmarkNames = Array.isArray(res.sceneBookmarkNames) ? res.sceneBookmarkNames : [];
   sctx.savedBookmarks = Array.isArray(res.savedBookmarks) ? res.savedBookmarks : [];
   sctx.userTouchedMood = false;
+  sctx.lastSceneBounds = null;
+  sctx.lastWalkPitchDeg = NaN;
 }
 
 export async function closeProjectToHome(opts) {
@@ -626,6 +640,10 @@ export async function closeProjectToHome(opts) {
   sctx.scriptCompileStartedAt = 0;
   sctx.activeLocalNavId = 0;
   sctx.activeNavKey = 'home';
+  sctx.lastCameraTarget = '';
+  sctx.sceneDefaultTarget = '';
+  sctx.lastWalkPitchDeg = NaN;
+  sctx.lastSceneBounds = null;
 
   await callHost('studio.host.prepareLoad', {mode: 'close'}).catch(() => {});
   clearSelection();

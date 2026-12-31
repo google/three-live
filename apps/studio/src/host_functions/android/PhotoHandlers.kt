@@ -23,67 +23,75 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal fun AppHostFunctions.registerPhotoHandlers() {
-    HostFunctionRegistry.register("studio.enterPhotoMode") { call ->
-      val store = call.stateStore ?: return@register null
-      if (!readBool(store, "hasModel", false)) {
-        showToast(store, "Open a model before opening Photo mode")
-        return@register null
+    HostFunctionRegistry.registerAsync("studio.host.photo") { call, cb ->
+      val store = call.stateStore
+      if (store == null) {
+        completeJson(cb, JSONObject().put("ok", false))
+        return@registerAsync
       }
-      val orient = resolvePhotoOrientation(store, null)
-      postState(store) { s ->
-        s.setState("photoMode", "true")
-        s.setState("photoOpen", "false")
-        s.setState("photoOrientation", orient)
-        s.setState("photoCanNativeShare", "true")
-        s.setState("layersOpen", "false")
-        s.setState("sunOpen", "false")
-        s.setState("frameOpen", "false")
-        s.setState("frameSaveOpen", "false")
-        s.setState("frameAutoError", "")
-        s.setState("photoError", "")
-        updateBackendStatus(s)
-        syncPhotoStageLayout(s, 0, 0)
+      val args = parseCallArgs(call)
+      when (args.optString("op", "")) {
+        "enter" -> {
+          val orient = resolvePhotoOrientation(store, null)
+          postState(store) { s ->
+            s.setState("photoOrientation", orient)
+            s.setState("photoCanNativeShare", "true")
+            updateBackendStatus(s)
+            syncPhotoStageLayout(s, 0, 0)
+            completeJson(cb, JSONObject().put("ok", true))
+          }
+        }
+        "reframe" -> {
+          photoCaptureGen.incrementAndGet()
+          photoRenderGen.incrementAndGet()
+          pendingPhotoAction.set("")
+          postState(store) { s ->
+            syncPhotoStageLayout(s, 0, 0)
+            completeJson(cb, JSONObject().put("ok", true))
+          }
+        }
+        "exit" -> {
+          frameAutoGen.incrementAndGet()
+          photoCaptureGen.incrementAndGet()
+          photoRenderGen.incrementAndGet()
+          pendingPhotoAction.set("")
+          completeJson(cb, JSONObject().put("ok", true))
+        }
+        "setOrientation" -> {
+          val raw = args.optString("orientation", "").ifEmpty { null }
+          val recapture = args.optBoolean("recapture", false)
+          val next = resolvePhotoOrientation(store, raw)
+          if (readStr(store, "photoOrientation", "") == next &&
+            readBool(store, "photoOpen", false) &&
+            !readBool(store, "photoBusy", false)
+          ) {
+            completeJson(cb, JSONObject().put("ok", true))
+            return@registerAsync
+          }
+          if (recapture) {
+            pendingPhotoAction.set("")
+            startPhotoCapture(store, next, openOverlay = true)
+            completeJson(cb, JSONObject().put("ok", true))
+          } else {
+            postState(store) { s ->
+              s.setState("photoOrientation", next)
+              syncPhotoStageLayout(s, 0, 0)
+              completeJson(cb, JSONObject().put("ok", true))
+            }
+          }
+        }
+        "syncStage" -> {
+          postState(store) { s ->
+            syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
+            completeJson(cb, JSONObject().put("ok", true))
+          }
+        }
+        "startCapture" -> {
+          startPhotoCapture(store, null)
+          completeJson(cb, JSONObject().put("ok", true))
+        }
+        else -> completeJson(cb, JSONObject().put("ok", false))
       }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.reframePhoto") { call ->
-      val store = call.stateStore ?: return@register null
-      photoCaptureGen.incrementAndGet()
-      photoRenderGen.incrementAndGet()
-      pendingPhotoAction.set("")
-      postState(store) { s ->
-        s.setState("photoRendering", "false")
-        s.setState("photoBusy", "false")
-        s.setState("photoOpen", "false")
-        s.setState("photoError", "")
-        syncPhotoStageLayout(s, 0, 0)
-      }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.exitPhotoMode") { call ->
-      val store = call.stateStore ?: return@register null
-      frameAutoGen.incrementAndGet()
-      photoCaptureGen.incrementAndGet()
-      photoRenderGen.incrementAndGet()
-      pendingPhotoAction.set("")
-      val keepSel = readBool(store, "drawerOpen", false) && readStr(store, "activeTab", "edit") == "edit"
-      if (!keepSel) applySelection(store, JSONArray())
-      postState(store) { s ->
-        s.setState("photoMode", "false")
-        s.setState("photoOpen", "false")
-        s.setState("photoBusy", "false")
-        s.setState("photoRendering", "false")
-        s.setState("photoError", "")
-        s.setState("frameOpen", "false")
-        s.setState("frameSaveOpen", "false")
-        s.setState("sunOpen", "false")
-        s.setState("frameAutoBusy", "false")
-        s.setState("frameAutoError", "")
-        s.setState("frameAutoStatus", "")
-      }
-      null
     }
 
     HostFunctionRegistry.register("studio.shootPhoto") { call ->
@@ -135,27 +143,6 @@ internal fun AppHostFunctions.registerPhotoHandlers() {
       }
       pendingPhotoAction.set(action)
       startPhotoCapture(store, null, openOverlay = (action == "photoreal" || action == "cycles"))
-      null
-    }
-
-    HostFunctionRegistry.register("studio.setPhotoOrientation") { call ->
-      val store = call.stateStore ?: return@register null
-      val next = resolvePhotoOrientation(store, call.args["orientation"])
-      if (readStr(store, "photoOrientation", "") == next &&
-        readBool(store, "photoOpen", false) &&
-        !readBool(store, "photoBusy", false)
-      ) {
-        return@register null
-      }
-      if (readBool(store, "photoOpen", false) && readBool(store, "hasModel", false)) {
-        pendingPhotoAction.set("")
-        startPhotoCapture(store, next, openOverlay = true)
-      } else {
-        postState(store) { s ->
-          s.setState("photoOrientation", next)
-          syncPhotoStageLayout(s, 0, 0)
-        }
-      }
       null
     }
 
@@ -351,41 +338,6 @@ internal fun AppHostFunctions.registerPhotoHandlers() {
         return@register null
       }
       performSharePhoto(store, useReal, bytes)
-      null
-    }
-
-    HostFunctionRegistry.register("studio.openPhotoAiSettings") { call ->
-      val store = call.stateStore ?: return@register null
-      // Reuse the single AI Backend dialog on top of Photo Preview without
-      // closing the captured photo or changing the Edit pane's `backendMode`.
-      postState(store) { s ->
-        s.setState("backendModalTab", "")
-        s.setState("backendModalNotice", "")
-        s.setState("backendModalContext", "")
-        s.setState("photoSettingsOpen", "true")
-        s.setState("backendModalOpen", "true")
-        updateBackendStatus(s)
-      }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.openAutoFrameAiSettings") { call ->
-      val store = call.stateStore ?: return@register null
-      // Open the single AI Backend dialog without changing live or persisted
-      // `backendMode` (so dismissing preserves Bridge/Offline).
-      postState(store) { s -> openAutoFrameBackendModal(s) }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.dismissPhotoError") { call ->
-      val store = call.stateStore ?: return@register null
-      postState(store) { s ->
-        s.setState("photoError", "")
-        s.setState("photoErrorSource", "")
-        if (readBool(s, "photoOpen", false)) {
-          syncPhotoStageLayout(s, readInt(s, "photoWidth", 0), readInt(s, "photoHeight", 0))
-        }
-      }
       null
     }
 }

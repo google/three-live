@@ -47,6 +47,7 @@ import {syncPhotoStageLayout, updateBackendStatus} from './photo.ts';
 import {openLocalScript} from './project.ts';
 import {openStandaloneGlb} from './project_open.ts';
 import {applyRoomPreview} from './room_preview.ts';
+import {arPreflightWeb, exportModelWeb} from './scene_handlers.ts';
 import {readSceneThreeLiveFromViewport} from './sidecar.ts';
 import {
   batch,
@@ -686,6 +687,13 @@ export const hostPrimitiveHandlers = {
       }
       if (a.op === 'decodeLegacyB64') {
         return decodeLegacyB64Payload(a.payload, MAX_LINK_SCRIPT_BYTES);
+      }
+      if (a.op === 'arPreflight') {
+        return await arPreflightWeb();
+      }
+      if (a.op === 'exportModel') {
+        await exportModelWeb(a.format, a.slug);
+        return {ok: true};
       }
       if (a.op === 'shareMeta') {
         const src = ctx.activeDirectSource || String(read('inlineCode', ''));

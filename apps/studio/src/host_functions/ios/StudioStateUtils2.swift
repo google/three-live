@@ -83,13 +83,6 @@ extension StudioHostRuntime {
     return slug.isEmpty ? "prompt_scene" : slug
   }
 
-  func normalizeSolarMood(_ raw: String?) -> String {
-    let s = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    if s.isEmpty || s == "off" || s == "none" || s == "false" || isNumericMood(s) { return "" }
-    guard s.count <= 32, let first = s.first, first >= "a", first <= "z" else { return "" }
-    return s.allSatisfy { ($0 >= "a" && $0 <= "z") || ($0 >= "0" && $0 <= "9") || $0 == "_" || $0 == "-" } ? s : ""
-  }
-
   func isNumericMood(_ raw: String?) -> Bool {
     let s = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     guard !s.isEmpty else { return false }
@@ -350,8 +343,9 @@ extension StudioHostRuntime {
       if sc.value < 0x20 || sc.value == 0x7f { continue }
       scalars.append(sc == ":" ? "_" : sc)
     }
-    let trimmed = String(scalars).trimmingCharacters(in: .whitespacesAndNewlines)
-    let cleaned = String(trimmed.drop(while: { $0 == "." })).trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleaned = String(
+      String(scalars).drop(while: { $0 == "." || $0.isWhitespace })
+    ).trimmingCharacters(in: .whitespacesAndNewlines)
     if cleaned.isEmpty || cleaned == "." || cleaned == ".." { return fallback }
     if cleaned.count <= 128 { return cleaned }
     if let dot = cleaned.lastIndex(of: "."), dot > cleaned.startIndex {

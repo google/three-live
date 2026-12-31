@@ -16,7 +16,7 @@ export function TopHud({
   activeTab, appReady, drawerOpen, hasModel, hiddenLayerCount, layerFilter, layerNames,
   layerRows, layersOpen, photoMode, selectDrawerTab, setDrawerOpen, setFrameOpen, setLayersOpen,
   setSunOpen, showLayers, soloLayer, subtitle, title, visibleLayerCount,
-  onToggleLayer, onSoloLayer, onShowAllLayers, onHideAllLayers, onSetLayerFilter,
+  onToggleLayer, onSoloLayer, onShowAllLayers, onHideAllLayers, onSetLayerFilter, onOpenUrl,
 }) {
   const allLayersVisible = hiddenLayerCount === 0;
   const allLayersHidden = layerNames.length > 0 && visibleLayerCount === 0;
@@ -36,7 +36,7 @@ export function TopHud({
             id="studio_brand_link"
             className="studio-pill studio-interactive studio-btn studio-brand-btn studio-brand-circle"
             aria-label="Three-Live homepage (opens in new tab)"
-            onClick={() => Aether.host('studio.openUrl', {url: 'https://google.github.io/three-live/'})}>
+            onClick={() => onOpenUrl({url: 'https://google.github.io/three-live/'})}>
             <svg width={20} height={20} viewBox="0 0 64 64" fill="none">
               <path
                 d="M32 10L52 21V43L32 54L12 43V21L32 10Z"

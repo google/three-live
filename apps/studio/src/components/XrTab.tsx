@@ -15,7 +15,7 @@
 export function XrTab({
   arAvailable, arIsStill, hasModel, headsetOptionsOpen, modelSize, phoneQr, phoneQrNote,
   phoneQrOpen, roomBusy, roomPreview, setHeadsetOptionsOpen, setXrDepth, setXrHands, xrDepth,
-  xrDevice, xrEnterLabel, xrHands,
+  xrDevice, xrEnterLabel, xrHands, onActivateAR,
 }) {
   return (
     <ScrollView
@@ -29,7 +29,7 @@ export function XrTab({
         {hasModel && xrDevice !== 'desktop' && arAvailable && (
           <Button
             className="studio-btn studio-xr-primary-btn"
-            onClick={() => Aether.host('studio.activateAR')}>
+            onClick={() => onActivateAR()}>
             {xrDevice === 'headset' ? xrEnterLabel : 'View in AR'}
           </Button>
         )}

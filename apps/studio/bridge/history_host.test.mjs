@@ -991,13 +991,15 @@ test('Web, Android, and iOS host implementations maintain Photo Preview + shared
   const androidSrc = readHostByPath(ANDROID_HOST_PATH);
   const iosSrc = readHostByPath(IOS_HOST_PATH);
 
+  const sharedLibSrc = readSharedLibSource(STUDIO_ROOT);
+  assert.match(sharedLibSrc, /export function openPhotoAiSettings/, 'shared src/lib/ must implement openPhotoAiSettings');
   for (const [label, src] of [
     ['web.ts', webSrc],
     ['android.kt', androidSrc],
     ['ios.swift', iosSrc],
   ]) {
     assert.match(src, /photoBackendLabel/, `${label} must populate photoBackendLabel`);
-    assert.match(src, /studio\.openPhotoAiSettings/, `${label} must implement studio.openPhotoAiSettings`);
+    assert.match(src, /studio\.host\.photo/, `${label} must implement studio.host.photo`);
     assert.doesNotMatch(src, /photoSetupOpen|studio\.togglePhotoSetup|studio\.saveAndRenderPhoto/, `${label} must not keep removed inline photo setup`);
     assert.match(src, /studio\.savePhotoAiSettings/, `${label} must implement studio.savePhotoAiSettings`);
     assert.match(src, /studio\.selectPhotoProvider/, `${label} must implement studio.selectPhotoProvider`);
@@ -1262,34 +1264,34 @@ test('Studio Inspect/Edit UX: sectionFlip, persistent measureReadout, clearMeasu
     h.mockViewer.getDimensions = () => ({x: 10, y: 6, z: 8});
 
     // 1. Section axis + offset + Flip ± updates sectionPlane sign cleanly
-    h.hosts['studio.setViewOption'].run({args: {key: 'sectionAxis', value: 'y'}});
+    await h.hosts['studio.setViewOption'].run({args: {key: 'sectionAxis', value: 'y'}});
     assert.equal(h.state.get('sectionAxis'), 'y');
     assert.equal(h.state.get('sectionFlipped'), undefined);
     assert.equal(h.state.get('sectionPlane'), 'y:3.000');
 
-    h.hosts['studio.setViewOption'].run({args: {key: 'sectionFlip', value: true}});
+    await h.hosts['studio.setViewOption'].run({args: {key: 'sectionFlip', value: true}});
     assert.equal(h.state.get('sectionFlipped'), true);
     assert.equal(h.state.get('sectionPlane'), '-y:3.000');
 
-    h.hosts['studio.setViewOption'].run({args: {key: 'sectionOffset', value: 0.25}});
+    await h.hosts['studio.setViewOption'].run({args: {key: 'sectionOffset', value: 0.25}});
     assert.equal(h.state.get('sectionPlane'), '-y:1.500');
 
-    h.hosts['studio.setViewOption'].run({args: {key: 'sectionCap', value: 'none'}});
+    await h.hosts['studio.setViewOption'].run({args: {key: 'sectionCap', value: 'none'}});
     assert.equal(h.state.get('sectionCap'), 'none');
-    h.hosts['studio.setViewOption'].run({args: {key: 'sectionCap', value: 'solid'}});
+    await h.hosts['studio.setViewOption'].run({args: {key: 'sectionCap', value: 'solid'}});
     assert.equal(h.state.get('sectionCap'), 'solid');
-    h.hosts['studio.setViewOption'].run({args: {key: 'sectionCap', value: 'invalid'}});
+    await h.hosts['studio.setViewOption'].run({args: {key: 'sectionCap', value: 'invalid'}});
     assert.equal(h.state.get('sectionCap'), 'solid');
 
-    h.hosts['studio.setViewOption'].run({args: {key: 'sectionAxis', value: 'none'}});
+    await h.hosts['studio.setViewOption'].run({args: {key: 'sectionAxis', value: 'none'}});
     assert.equal(h.state.get('sectionFlipped'), false);
     assert.equal(h.state.get('sectionPlane'), 'none');
 
     // 2. Measure Bounds computes persistent W x H x D readout; Tape updates on start/complete & clearMeasure resets
-    h.hosts['studio.setViewOption'].run({args: {key: 'spatialMeasure', value: 'bounds'}});
+    await h.hosts['studio.setViewOption'].run({args: {key: 'spatialMeasure', value: 'bounds'}});
     assert.equal(h.state.get('measureReadout'), '10.00 m × 6.00 m × 8.00 m');
 
-    h.hosts['studio.setViewOption'].run({args: {key: 'spatialMeasure', value: 'tape'}});
+    await h.hosts['studio.setViewOption'].run({args: {key: 'spatialMeasure', value: 'tape'}});
     assert.equal(h.state.get('measureReadout'), '');
     const mStart = computeMeasureStart(h.state.get('spatialMeasure'), true);
     h.state.set('measureReadout', mStart.measureReadout);
@@ -1306,7 +1308,7 @@ test('Studio Inspect/Edit UX: sectionFlip, persistent measureReadout, clearMeasu
     assert.equal(h.state.get('measureClearRevision'), 1, 'clearMeasure must bump measureClearRevision');
 
     // 3. Only activeTab === 'edit' allows click-to-select (inspect/xr/project ignore & clear selection)
-    h.hosts['studio.setViewOption'].run({args: {key: 'spatialMeasure', value: 'none'}});
+    await h.hosts['studio.setViewOption'].run({args: {key: 'spatialMeasure', value: 'none'}});
     h.state.set('drawerOpen', true);
     h.state.set('activeTab', 'edit');
     await h.hosts['studio.onMeshClick'].run({args: {mesh: 'RoofMesh', nodeIndex: 1}});
@@ -1321,16 +1323,12 @@ test('Studio Inspect/Edit UX: sectionFlip, persistent measureReadout, clearMeasu
     const rootIndexSrc = readStudioFile('index.tsx', STUDIO_ROOT);
     assert.ok(rootIndexSrc.includes('measureClearRevision={measureClearRevision}'), 'index.tsx must bind measureClearRevision on <ThreeLive>');
     assert.ok(rootIndexSrc.includes('sectionCap={sectionCap}'), 'index.tsx must bind sectionCap on <ThreeLive>');
+    const sharedLibSrc = readSharedLibSource(STUDIO_ROOT);
+    for (const token of ['sectionFlip', 'sectionFlipped', 'sectionCap', 'measureReadout']) {
+      assert.ok(sharedLibSrc.includes(token), `shared src/lib/ must implement ${token}`);
+    }
     for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
       const src = readHostByPath(hostPath);
-      for (const token of [
-        'sectionFlip',
-        'sectionFlipped',
-        'sectionCap',
-        'measureReadout',
-      ]) {
-        assert.ok(src.includes(token), `${path.basename(hostPath)} must implement ${token}`);
-      }
       assert.ok(!src.includes('studio.clearMeasure'), `${path.basename(hostPath)} should not register removed studio.clearMeasure`);
       assert.ok(!src.includes('postDelayed({ store.setState("spatialMeasure"'), `${path.basename(hostPath)} must not use 16ms bounce`);
     }
@@ -1374,7 +1372,7 @@ test('Studio Project tab & Zero-State UX: closeProject, deduplicated exports, de
   assert.ok(indexSrc.includes('studio_title_pill'), 'Studio JSX must render interactive #studio_title_pill');
   assert.match(
     topHudSrc,
-    /\{appReady && !photoMode && \(\s*<HStack\s+id="studio_top_left_hud"[\s\S]*?id="studio_brand_link"[\s\S]*?studio\.openUrl', \{url: 'https:\/\/google\.github\.io\/three-live\/'\}/,
+    /\{appReady && !photoMode && \(\s*<HStack\s+id="studio_top_left_hud"[\s\S]*?id="studio_brand_link"[\s\S]*?onOpenUrl\(\{url: 'https:\/\/google\.github\.io\/three-live\/'\}\)/,
     'TopHud must render upper-left #studio_brand_link hidden in photoMode linking to google.github.io/three-live/',
   );
   assert.ok(indexSrc.includes('studio_close_project_btn'), 'index.tsx must render Close project button');
@@ -1395,7 +1393,7 @@ test('Studio Project tab & Zero-State UX: closeProject, deduplicated exports, de
     assert.deepEqual(openedUrls, [['https://google.github.io/three-live/', '_blank', 'noopener,noreferrer']]);
     for (const hostPath of [ANDROID_HOST_PATH, IOS_HOST_PATH]) {
       const hostSrc = readHostByPath(hostPath);
-      assert.ok(hostSrc.includes('studio.openUrl'), `${path.basename(hostPath)} must register studio.openUrl for brand link parity`);
+      assert.ok(hostSrc.includes('studio.host.openUrl'), `${path.basename(hostPath)} must register studio.host.openUrl for brand link parity`);
     }
 
     h.state.set('bridgeConnected', true);

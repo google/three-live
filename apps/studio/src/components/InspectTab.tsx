@@ -15,7 +15,8 @@
 export function InspectTab({
   autoRotate, explode, explodeLabel, measureReadout, sectionAxis, sectionCap, sectionFlipped,
   sectionOffset, sectionOffsetLabel, spatialMeasure, viewBloom, viewBloomLabel, viewExposure,
-  viewExposureAuto, viewExposureLabel, viewToneMapping, onClearMeasure,
+  viewExposureAuto, viewExposureLabel, viewToneMapping, onClearMeasure, onSetViewOption,
+  onResetView,
 }) {
   return (
     <ScrollView
@@ -34,17 +35,17 @@ export function InspectTab({
             <HStack className="studio-seg-track studio-g-2 studio-w-full">
               <Button
                 className={spatialMeasure === 'none' ? 'studio-btn studio-seg-item-active' : 'studio-btn studio-seg-item'}
-                onClick={() => Aether.host('studio.setViewOption', {key: 'spatialMeasure', value: 'none'})}>
+                onClick={() => onSetViewOption('spatialMeasure', 'none')}>
                 Off
               </Button>
               <Button
                 className={spatialMeasure === 'bounds' ? 'studio-btn studio-seg-item-active' : 'studio-btn studio-seg-item'}
-                onClick={() => Aether.host('studio.setViewOption', {key: 'spatialMeasure', value: 'bounds'})}>
+                onClick={() => onSetViewOption('spatialMeasure', 'bounds')}>
                 Bounds
               </Button>
               <Button
                 className={spatialMeasure === 'tape' ? 'studio-btn studio-seg-item-active' : 'studio-btn studio-seg-item'}
-                onClick={() => Aether.host('studio.setViewOption', {key: 'spatialMeasure', value: 'tape'})}>
+                onClick={() => onSetViewOption('spatialMeasure', 'tape')}>
                 Tape
               </Button>
             </HStack>
@@ -78,22 +79,22 @@ export function InspectTab({
             <HStack className="studio-seg-track studio-g-2 studio-w-full">
               <Button
                 className={sectionAxis === 'none' ? 'studio-btn studio-seg-item-active' : 'studio-btn studio-seg-item'}
-                onClick={() => Aether.host('studio.setViewOption', {key: 'sectionAxis', value: 'none'})}>
+                onClick={() => onSetViewOption('sectionAxis', 'none')}>
                 Off
               </Button>
               <Button
                 className={sectionAxis === 'x' ? 'studio-btn studio-seg-item-active' : 'studio-btn studio-seg-item'}
-                onClick={() => Aether.host('studio.setViewOption', {key: 'sectionAxis', value: 'x'})}>
+                onClick={() => onSetViewOption('sectionAxis', 'x')}>
                 X
               </Button>
               <Button
                 className={sectionAxis === 'y' ? 'studio-btn studio-seg-item-active' : 'studio-btn studio-seg-item'}
-                onClick={() => Aether.host('studio.setViewOption', {key: 'sectionAxis', value: 'y'})}>
+                onClick={() => onSetViewOption('sectionAxis', 'y')}>
                 Y
               </Button>
               <Button
                 className={sectionAxis === 'z' ? 'studio-btn studio-seg-item-active' : 'studio-btn studio-seg-item'}
-                onClick={() => Aether.host('studio.setViewOption', {key: 'sectionAxis', value: 'z'})}>
+                onClick={() => onSetViewOption('sectionAxis', 'z')}>
                 Z
               </Button>
             </HStack>
@@ -108,17 +109,14 @@ export function InspectTab({
                     <Button
                       className={sectionCap === 'solid' ? 'studio-btn studio-seg-mini-active' : 'studio-btn studio-chip-btn'}
                       onClick={() =>
-                        Aether.host('studio.setViewOption', {
-                          key: 'sectionCap',
-                          value: sectionCap === 'solid' ? 'none' : 'solid',
-                        })
+                        onSetViewOption('sectionCap', sectionCap === 'solid' ? 'none' : 'solid')
                       }>
                       Solid cap
                     </Button>
                     <Button
                       className={sectionFlipped ? 'studio-btn studio-seg-mini-active' : 'studio-btn studio-chip-btn'}
                       onClick={() =>
-                        Aether.host('studio.setViewOption', {key: 'sectionFlip', value: !sectionFlipped})
+                        onSetViewOption('sectionFlip', !sectionFlipped)
                       }>
                       Flip ±
                     </Button>
@@ -131,7 +129,7 @@ export function InspectTab({
                   value={sectionOffset}
                   aria-label="Section cut position"
                   onChange={(e) =>
-                    Aether.host('studio.setViewOption', {key: 'sectionOffset', value: Number(e.target.value)})
+                    onSetViewOption('sectionOffset', Number(e.target.value))
                   }
                 />
               </VStack>
@@ -152,7 +150,7 @@ export function InspectTab({
               step={0.02}
               value={explode}
               aria-label="Explode"
-              onChange={(e) => Aether.host('studio.setViewOption', {key: 'explode', value: Number(e.target.value)})}
+              onChange={(e) => onSetViewOption('explode', Number(e.target.value))}
             />
           </VStack>
         </VStack>
@@ -165,7 +163,7 @@ export function InspectTab({
             </Text>
             <Button
               className="studio-text-action"
-              onClick={() => Aether.host('studio.resetView')}>
+              onClick={() => onResetView()}>
               Reset
             </Button>
           </HStack>
@@ -176,7 +174,7 @@ export function InspectTab({
               checked={autoRotate}
               aria-label="Auto-rotate"
               onChange={(e) =>
-                Aether.host('studio.setViewOption', {key: 'autoRotate', value: Boolean(e.target.checked)})
+                onSetViewOption('autoRotate', Boolean(e.target.checked))
               }
             />
           </HStack>
@@ -188,7 +186,7 @@ export function InspectTab({
                 <Button
                   className={viewExposureAuto ? 'studio-btn studio-seg-mini-active' : 'studio-btn studio-seg-mini'}
                   onClick={() =>
-                    Aether.host('studio.setViewOption', {key: 'exposureAuto', value: !viewExposureAuto})
+                    onSetViewOption('exposureAuto', !viewExposureAuto)
                   }>
                   Auto
                 </Button>
@@ -205,7 +203,7 @@ export function InspectTab({
               className={viewExposureAuto ? 'studio-slider-dim' : 'studio-slider-full'}
               aria-label="Exposure"
               onChange={(e) =>
-                Aether.host('studio.setViewOption', {key: 'exposure', value: Number(e.target.value)})
+                onSetViewOption('exposure', Number(e.target.value))
               }
             />
           </VStack>
@@ -223,7 +221,7 @@ export function InspectTab({
               step={0.02}
               value={viewBloom}
               aria-label="Bloom"
-              onChange={(e) => Aether.host('studio.setViewOption', {key: 'bloom', value: Number(e.target.value)})}
+              onChange={(e) => onSetViewOption('bloom', Number(e.target.value))}
             />
           </VStack>
 
@@ -232,22 +230,22 @@ export function InspectTab({
             <HStack className="studio-seg-track studio-g-2 studio-w-full">
               <Button
                 className={viewToneMapping === 'neutral' ? 'studio-btn studio-seg-item-active' : 'studio-btn studio-seg-item'}
-                onClick={() => Aether.host('studio.setViewOption', {key: 'toneMapping', value: 'neutral'})}>
+                onClick={() => onSetViewOption('toneMapping', 'neutral')}>
                 Neutral
               </Button>
               <Button
                 className={viewToneMapping === 'aces' ? 'studio-btn studio-seg-item-active' : 'studio-btn studio-seg-item'}
-                onClick={() => Aether.host('studio.setViewOption', {key: 'toneMapping', value: 'aces'})}>
+                onClick={() => onSetViewOption('toneMapping', 'aces')}>
                 ACES
               </Button>
               <Button
                 className={viewToneMapping === 'agx' ? 'studio-btn studio-seg-item-active' : 'studio-btn studio-seg-item'}
-                onClick={() => Aether.host('studio.setViewOption', {key: 'toneMapping', value: 'agx'})}>
+                onClick={() => onSetViewOption('toneMapping', 'agx')}>
                 AgX
               </Button>
               <Button
                 className={viewToneMapping === 'reinhard' ? 'studio-btn studio-seg-item-active' : 'studio-btn studio-seg-item'}
-                onClick={() => Aether.host('studio.setViewOption', {key: 'toneMapping', value: 'reinhard'})}>
+                onClick={() => onSetViewOption('toneMapping', 'reinhard')}>
                 Reinhard
               </Button>
             </HStack>

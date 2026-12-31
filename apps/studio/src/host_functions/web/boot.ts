@@ -17,7 +17,7 @@ import {
   handleCreateOpenPicked,
   queueCreateMediaEntries,
 } from './create.ts';
-import {exitPhotoMode, reframePhoto, syncPhotoStageLayout} from './photo.ts';
+import {syncPhotoStageLayout} from './photo.ts';
 import {uploadOrOpenEntries} from './project_open.ts';
 import {aether, batch, ctx, read, rt, showToast, write} from './state.ts';
 import {
@@ -322,13 +322,13 @@ export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
           } else if (read('createModalOpen', false)) {
             rt.emitHostEvent({type: 'closeCreateDialog'});
           } else if (read('photoOpen', false)) {
-            if (read('photoMode', false)) reframePhoto();
+            if (read('photoMode', false)) rt.emitHostEvent({type: 'reframePhoto'});
             else write('photoOpen', false);
           } else if (read('frameSaveOpen', false)) {
             write('frameSaveOpen', false);
           } else if (read('frameOpen', false)) write('frameOpen', false);
           else if (read('sunOpen', false)) write('sunOpen', false);
-          else if (read('photoMode', false)) exitPhotoMode();
+          else if (read('photoMode', false)) rt.emitHostEvent({type: 'exitPhotoMode'});
           else if (read('layersOpen', false)) write('layersOpen', false);
           else if (clearSelection()) return;
           else if (read('navigation', 'orbit') !== 'orbit') {

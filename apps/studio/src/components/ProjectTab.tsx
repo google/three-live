@@ -16,7 +16,7 @@ export function ProjectTab({
   canShareLink, checksExpanded, checksItems, checksOk, checksSummary, compileMsLabel, entryFile,
   extraExportsList, hasChecks, hasModel, inlineCode, meshCount, modelBytesLabel, modelFile,
   primaryGlbSizeLabel, refFiles, setChecksExpanded, sourceFiles, title, triCount, onCloseProject,
-  onOpenCreateDialog, onOpenScriptModal, onShareLink,
+  onOpenCreateDialog, onOpenScriptModal, onShareLink, onExportModel, onOpenUrl,
 }) {
   const hasScriptSource = Boolean(entryFile || inlineCode);
   const isBridgeScript = Boolean(entryFile && modelFile);
@@ -150,7 +150,7 @@ export function ProjectTab({
                   </VStack>
                   <Button
                     className="studio-text-action studio-text-action-accent"
-                    onClick={() => Aether.host('studio.exportModel', {format: 'js'})}>
+                    onClick={() => onExportModel('js')}>
                     Download
                   </Button>
                 </HStack>
@@ -169,7 +169,7 @@ export function ProjectTab({
                 </VStack>
                 <Button
                   className="studio-text-action studio-text-action-accent"
-                  onClick={() => Aether.host('studio.exportModel', {format: 'glb'})}>
+                  onClick={() => onExportModel('glb')}>
                   Download
                 </Button>
               </HStack>
@@ -187,7 +187,7 @@ export function ProjectTab({
                 </VStack>
                 <Button
                   className="studio-text-action studio-text-action-accent"
-                  onClick={() => Aether.host('studio.exportModel', {format: 'usdz'})}>
+                  onClick={() => onExportModel('usdz')}>
                   Export
                 </Button>
               </HStack>
@@ -209,7 +209,7 @@ export function ProjectTab({
                   <Button
                     className="studio-text-action studio-text-action-accent"
                     onClick={() =>
-                      Aether.host('studio.openUrl', {url: ex.url, download: true, filename: ex.filename})
+                      onOpenUrl({url: ex.url, download: true, filename: ex.filename})
                     }>
                     Download
                   </Button>
@@ -274,7 +274,7 @@ export function ProjectTab({
                   </Text>
                   <Button
                     className="studio-text-action"
-                    onClick={() => Aether.host('studio.openUrl', {url: f.url})}>
+                    onClick={() => onOpenUrl({url: f.url})}>
                     Open
                   </Button>
                 </HStack>

@@ -74,6 +74,7 @@ export function selectBookmark(rawName) {
   const lower = name.toLowerCase();
   const match = sctx.savedBookmarks.find((b) => b && asStr(b.name, '').toLowerCase() === lower) || null;
   if (!match) {
+    sctx.lastWalkPitchDeg = NaN;
     batch(() => {
       write('activeBookmark', name);
       write('viewerBookmarkName', name);
@@ -97,6 +98,8 @@ export function selectBookmark(rawName) {
   const sh = clampLensShift(match.lensShift);
   const lensShift = sh !== null ? sh : 0;
 
+  if (target) sctx.lastCameraTarget = target;
+  sctx.lastWalkPitchDeg = pitchDeg !== null ? pitchDeg : NaN;
   batch(() => {
     write('activeBookmark', name);
     write('viewerBookmarkName', '');

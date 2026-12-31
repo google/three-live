@@ -129,15 +129,18 @@ test('Studio Phase A Frame controls maintain Web, Android, and iOS parity', () =
   assert.match(indexSrc, /hitNX:\s*e\.hitNX/);
   assert.match(indexSrc, /min=\{20\}[\s\S]{0,180}aria-label="Walk field of view"/);
 
-  const expectedHandlers = [
-    'studio.onCameraChange',
-    'studio.levelCamera',
-    'studio.setLensMm',
-    'studio.setEyeHeight',
-    'studio.centerOnSelection',
-    'studio.squareUpSelection',
+  const sharedCameraFns = [
+    'export function onCameraChange',
+    'export async function levelCamera',
+    'export function setLensMm',
+    'export function setEyeHeight',
+    'export async function centerOnSelection',
+    'export async function squareUpSelection',
   ];
   const sharedLibSrc = readSharedLibSource(studioDir);
+  for (const fn of sharedCameraFns) {
+    assert.ok(sharedLibSrc.includes(fn), `shared src/lib/ missing ${fn}`);
+  }
   assert.ok(sharedLibSrc.includes('export function selectBookmark'), 'shared src/lib/ missing selectBookmark');
   assert.ok(sharedLibSrc.includes('export async function saveBookmarkView'), 'shared src/lib/ missing saveBookmarkView');
   assert.ok(sharedLibSrc.includes('/project/bookmarks'), 'shared src/lib/ missing /project/bookmarks');
@@ -148,9 +151,7 @@ test('Studio Phase A Frame controls maintain Web, Android, and iOS parity', () =
     ['ios', 'src/host_functions/ios.swift'],
   ]) {
     const src = readHostSource(platform, studioDir);
-    for (const h of expectedHandlers) {
-      assert.ok(src.includes(h), `${rel} missing ${h}`);
-    }
+    assert.ok(src.includes('studio.host.camera'), `${rel} missing studio.host.camera`);
     assert.ok(src.includes('maxFieldOfView'), `${rel} missing maxFieldOfView`);
     assert.ok(src.includes('cameraAction'), `${rel} missing cameraAction`);
     assert.ok(src.includes('viewerBookmarkName'), `${rel} missing viewerBookmarkName`);
@@ -369,7 +370,7 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
     assert.equal(state.get('viewerBookmarkName'), 'Kitchen');
 
     // 2. Framing edit clears viewerBookmarkName while keeping activeBookmark for Update button.
-    hosts['studio.levelCamera'].run({args: {}});
+    await hosts['studio.levelCamera'].run({args: {}});
     assert.equal(state.get('activeBookmark'), 'Kitchen');
     assert.equal(state.get('viewerBookmarkName'), '');
 
@@ -596,7 +597,7 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
       state.set('navigation', 'orbit');
       state.set('cameraLensShift', 0);
       state.set('pinnedCameraTarget', '');
-      hosts['studio.levelCamera'].run({args: {}});
+      await hosts['studio.levelCamera'].run({args: {}});
       const upShift = state.get('cameraLensShift');
       assert.ok(Math.abs(upShift - 0.1504) < 1e-3, `expected ~0.1504, got ${upShift}`);
       assert.equal(attrs.get('camera-lens-shift'), upShift.toFixed(4));
@@ -610,19 +611,19 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
       // Repeat click while already level preserves existing shift.
       mockOrbit = {theta: 0, phi: Math.PI / 2, radius: parseMeters(upOrbit.radiusStr)};
       mockTarget = upTarget;
-      hosts['studio.levelCamera'].run({args: {}});
+      await hosts['studio.levelCamera'].run({args: {}});
       assert.equal(state.get('cameraLensShift'), upShift);
 
       // Sequential downward tilt cancels the existing positive shift back to 0.
       mockOrbit = {theta: 0, phi: ((90 - 8.5308) * Math.PI) / 180, radius: 10};
-      hosts['studio.levelCamera'].run({args: {}});
+      await hosts['studio.levelCamera'].run({args: {}});
       assert.equal(state.get('cameraLensShift'), 0);
       assert.equal(attrs.has('camera-lens-shift'), false);
 
       // Orbit looking down (eye y=4.5 -> target y=3.0) produces negative lens shift (fall).
       mockOrbit = {theta: 0, phi: (81.4692 * Math.PI) / 180, radius: Math.hypot(10, 1.5)};
       mockTarget = {x: 0, y: 3, z: 0};
-      hosts['studio.levelCamera'].run({args: {}});
+      await hosts['studio.levelCamera'].run({args: {}});
       assert.ok(Math.abs(state.get('cameraLensShift') + 0.1504) < 1e-3);
       assert.ok(Math.abs(parseTargetMeters(state.get('pinnedCameraTarget')).y - 4.5) < 0.01);
 
@@ -631,7 +632,7 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
       mockFov = 30;
       mockOrbit = {theta: 0, phi: Math.PI / 4, radius: 10};
       mockTarget = {x: 0, y: 3, z: 0};
-      hosts['studio.levelCamera'].run({args: {}});
+      await hosts['studio.levelCamera'].run({args: {}});
       assert.equal(state.get('cameraLensShift'), -MAX_LENS_SHIFT);
       const steepR = parseMeters(parseOrbitString(state.get('pinnedCameraOrbit')).radiusStr);
       const steepTy = parseTargetMeters(state.get('pinnedCameraTarget')).y;
@@ -644,7 +645,7 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
       state.set('pinnedCameraTarget', '');
       state.set('cameraLensShift', -0.2);
       mockOrbit = {theta: 0, phi: (102 * Math.PI) / 180, radius: 10};
-      hosts['studio.levelCamera'].run({args: {}});
+      await hosts['studio.levelCamera'].run({args: {}});
       assert.equal(state.get('cameraLensShift'), 0);
       assert.equal(attrs.has('camera-lens-shift'), false);
 
@@ -653,7 +654,7 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
       state.set('navigation', 'walkthrough');
       mockFov = 53;
       mockPitch = 10;
-      hosts['studio.levelCamera'].run({args: {}});
+      await hosts['studio.levelCamera'].run({args: {}});
       const walkShift = state.get('cameraLensShift');
       const expectedWalk = tiltToLensShift(10, 53, 0).shift;
       assert.equal(walkShift, expectedWalk);
@@ -662,13 +663,13 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
 
       // centerOnSelection, squareUpSelection, and resetCamera clear cameraLensShift.
       state.set('selections', [{mesh: 'window', hitX: 1, hitY: 2, hitZ: 3, hitNX: 0, hitNY: 0, hitNZ: 1}]);
-      hosts['studio.centerOnSelection'].run({args: {}});
+      await hosts['studio.centerOnSelection'].run({args: {}});
       assert.equal(state.get('cameraLensShift'), 0);
       assert.equal(attrs.has('camera-lens-shift'), false);
 
       state.set('cameraLensShift', 0.2);
       attrs.set('camera-lens-shift', '0.2000');
-      hosts['studio.squareUpSelection'].run({args: {}});
+      await hosts['studio.squareUpSelection'].run({args: {}});
       assert.equal(state.get('cameraLensShift'), 0);
       assert.equal(attrs.has('camera-lens-shift'), false);
 
@@ -694,7 +695,7 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
         });
         assert.equal(state.get('pinnedCameraTarget'), '');
         hosts['studio.onCameraChange'].run({args: {orbit: '40deg 102deg 5.0m', phi: 102}});
-        hosts['studio.levelCamera'].run({args: {}});
+        await hosts['studio.levelCamera'].run({args: {}});
         assert.ok(state.get('cameraLensShift') > 0.2, `expected >0.2 shift, got ${state.get('cameraLensShift')}`);
         const leveledDemoTarget = parseTargetMeters(state.get('pinnedCameraTarget'));
         assert.ok(leveledDemoTarget && leveledDemoTarget.y < 1.55);
@@ -704,7 +705,7 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
         assert.equal(state.get('pinnedCameraTarget'), '');
         assert.equal(state.get('cameraLensShift'), 0);
         hosts['studio.onCameraChange'].run({args: {orbit: '40deg 78deg 5.0m', phi: 78}});
-        hosts['studio.levelCamera'].run({args: {}});
+        await hosts['studio.levelCamera'].run({args: {}});
         assert.ok(state.get('cameraLensShift') < -0.2);
 
         // Walkthrough pitchDeg event drives levelCamera when live getPose() is unavailable,
@@ -717,7 +718,7 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
         hosts['studio.onCameraChange'].run({args: {orbit: '', phi: 80, pitchDeg: 10}});
         assert.equal(state.get('lastCameraOrbit'), savedOrbit);
         assert.equal(state.get('frameIsLevel'), false);
-        hosts['studio.levelCamera'].run({args: {}});
+        await hosts['studio.levelCamera'].run({args: {}});
         assert.equal(state.get('cameraLensShift'), tiltToLensShift(10, 53, 0).shift);
         // Switching back to Orbit clears Walk's shift (no manual slider to clear it otherwise).
         state.set('defaultFieldOfView', '30deg');
@@ -796,7 +797,7 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
   assert.match(indexSrc, /id="studio_frame_undo_btn"/);
   assert.match(indexSrc, /id="studio_frame_auto_error"/);
   assert.doesNotMatch(indexSrc, /studio_frame_auto_prompt|studio_frame_prompt_input/);
-  assert.match(indexSrc, /id="studio_frame_error_settings_btn"[\s\S]{0,200}studio\.openAutoFrameAiSettings/);
+  assert.match(indexSrc, /id="studio_frame_error_settings_btn"[\s\S]{0,200}onOpenAutoFrameAiSettings/);
   // Auto-frame lives inside the Live Viewfinder bar (not inside #studio_frame_popover or normal #studio_dock).
   const rootSrc = readStudioFile('index.tsx', studioDir);
   const vfSrc = readStudioFile('components/ViewfinderHud.tsx', studioDir);
@@ -814,7 +815,7 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
   const vfBarSrc = vfSrc.slice(vfBarStart);
   assert.doesNotMatch(framePopoverSrc, /studio_frame_auto_btn|studio\.autoFrameShot/);
   assert.doesNotMatch(dockSrc, /studio_frame_btn|studio_frame_auto_btn|studio\.autoFrameShot/);
-  assert.match(dockSrc, /id="studio_photo_btn"[\s\S]{0,200}studio\.enterPhotoMode/);
+  assert.match(dockSrc, /id="studio_photo_btn"[\s\S]{0,200}onEnterPhotoMode/);
   assert.match(vfBarSrc, /id="studio_frame_auto_btn"[\s\S]{0,400}studio\.autoFrameShot/);
   assert.match(vfBarSrc, /id="studio_frame_btn"[\s\S]{0,400}Adjust ▾/);
   assert.match(indexSrc, /const showBookmarkStrip = !photoMode && bookmarkNames\.length > 0/);
@@ -838,23 +839,16 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
     const src = readHostSource(platform, studioDir);
     for (const h of [
       'studio.autoFrameShot',
-      'studio.cancelAutoFrame',
-      'studio.undoFrame',
-      'studio.dismissFrameError',
-      'studio.openAutoFrameAiSettings',
-      'studio.setPhotoOrientation',
+      'studio.host.camera',
+      'studio.host.photo',
       'bridgeHasAgent',
       'bridgeHasPhotoreal',
       'bridgeHasAutoFrame',
       'backendModalNotice',
       'backendModalContext',
-      'bridgeSetupOpen',
       'photoOrientation',
       'photoMode',
       'aspectRatio',
-      'studio.enterPhotoMode',
-      'studio.exitPhotoMode',
-      'studio.reframePhoto',
       'studio.shootPhoto',
       '/project/frame',
       '/project/scene-summary',
@@ -869,6 +863,7 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
   }
   const sharedLibSrc = readSharedLibSource(studioDir);
   assert.ok(sharedLibSrc.includes("'appReady'"), 'shared src/lib/ must manage appReady');
+  assert.ok(sharedLibSrc.includes("'bridgeSetupOpen'"), 'shared src/lib/ must manage bridgeSetupOpen');
   const webSrc = readHostSource('web', studioDir);
   assert.match(
     webSrc,
@@ -1027,7 +1022,7 @@ test('Phase C lens shift, cutaway, hiddenMeshes & bookmark fovDeg/lensShift pari
   assert.doesNotMatch(indexSrc, /aria-label="Vertical lens shift"/);
   assert.doesNotMatch(indexSrc, /id="studio_frame_shift_reset_btn"/);
   assert.doesNotMatch(indexSrc, /studio\.setLensShift/);
-  assert.match(indexSrc, /Aether\.host\('studio\.setNavigation'/);
+  assert.match(indexSrc, /onSetNavigation\('orbit'\)/);
   assert.match(indexSrc, /cameraTarget:\s*e\.cameraTarget/);
   assert.match(indexSrc, /target:\s*e\.target/);
   assert.match(indexSrc, /pitchDeg:\s*e\.pitchDeg/);
@@ -1038,6 +1033,10 @@ test('Phase C lens shift, cutaway, hiddenMeshes & bookmark fovDeg/lensShift pari
   assert.match(indexSrc, /cutaway=\{cutawayMode\}/);
   assert.match(indexSrc, /hiddenMeshes=\{hiddenMeshesStr\}/);
 
+  const sharedLib = readSharedLibSource(studioDir);
+  assert.ok(sharedLib.includes('tiltToLensShift'), 'shared src/lib/ missing tiltToLensShift');
+  assert.ok(sharedLib.includes('parseTargetMeters'), 'shared src/lib/ missing parseTargetMeters');
+  assert.ok(sharedLib.includes('export function setNavigation'), 'shared src/lib/ missing setNavigation');
   for (const [platform, rel] of [
     ['web', 'src/host_functions/web.ts'],
     ['android', 'src/host_functions/android.kt'],
@@ -1046,9 +1045,7 @@ test('Phase C lens shift, cutaway, hiddenMeshes & bookmark fovDeg/lensShift pari
     const src = readHostSource(platform, studioDir);
     assert.ok(!src.includes('studio.setLensShift'), `${rel} should not register studio.setLensShift`);
     for (const h of [
-      'frameTiltToLensShift',
-      'frameParseTargetMeters',
-      'studio.setNavigation',
+      'studio.host.camera',
       'lastCameraTarget',
       'sceneDefaultTarget',
       'lastWalkPitchDeg',
@@ -1094,20 +1091,15 @@ test('Phase C lens shift, cutaway, hiddenMeshes & bookmark fovDeg/lensShift pari
   // and levelCamera clears viewerBookmarkName and computes auto tilt-to-shift across all 3 platforms.
   const bmLib = fs.readFileSync(path.join(studioDir, 'src/lib/bookmarks.mjs'), 'utf8');
   assert.match(bmLib, /if \(!match\)[\s\S]{0,280}write\('cameraLensShift', 0\)/);
+  const camLib = fs.readFileSync(path.join(studioDir, 'src/lib/camera_controller.mjs'), 'utf8');
+  assert.match(camLib, /export async function levelCamera[\s\S]{0,1800}tiltToLensShift/);
+  assert.match(camLib, /export async function centerOnSelection[\s\S]{0,800}write\('cameraLensShift', 0\)/);
+  assert.match(camLib, /export async function squareUpSelection[\s\S]{0,1200}write\('cameraLensShift', 0\)/);
   const webHost = readHostSource('web', studioDir);
-  assert.match(webHost, /'studio\.levelCamera'[\s\S]{0,1600}frameTiltToLensShift/);
-  assert.match(webHost, /'studio\.centerOnSelection'[\s\S]{0,800}write\('cameraLensShift', 0\)/);
-  assert.match(webHost, /'studio\.squareUpSelection'[\s\S]{0,1200}write\('cameraLensShift', 0\)/);
   assert.match(webHost, /function applyCameraRelayPayload[\s\S]{0,900}write\('cameraLensShift', 0\)/);
   const ktHost = readHostSource('android', studioDir);
-  assert.match(ktHost, /"studio\.levelCamera"[\s\S]{0,1800}frameTiltToLensShift/);
-  assert.match(ktHost, /"studio\.centerOnSelection"[\s\S]{0,1200}s\.setState\("cameraLensShift", "0"\)/);
-  assert.match(ktHost, /"studio\.squareUpSelection"[\s\S]{0,1600}s\.setState\("cameraLensShift", "0"\)/);
   assert.match(ktHost, /fun (?:AppHostFunctions\.)?applyCameraRelay[\s\S]{0,600}s\.setState\("cameraLensShift", "0"\)/);
   const swHost = readHostSource('ios', studioDir);
-  assert.match(swHost, /"studio\.levelCamera"[\s\S]{0,1800}frameTiltToLensShift/);
-  assert.match(swHost, /"studio\.centerOnSelection"[\s\S]{0,1400}setState\(key: "cameraLensShift", value: "0"\)/);
-  assert.match(swHost, /"studio\.squareUpSelection"[\s\S]{0,1800}setState\(key: "cameraLensShift", value: "0"\)/);
   assert.match(swHost, /func applyCameraRelay[\s\S]{0,600}setState\(key: "cameraLensShift", value: "0"\)/);
   const webEl = fs.readFileSync(path.join(repoRoot, 'three-live/src/three-live-element.ts'), 'utf8');
   assert.ok(webEl.includes('camera-lens-shift'));

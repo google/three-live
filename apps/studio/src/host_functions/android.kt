@@ -250,7 +250,6 @@ object AppHostFunctions {
     prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     registerHostPrimitives()
     registerBootHandlers()
-    registerSceneHandlers()
     registerCameraHandlers()
     registerPhotoHandlers()
     registerCreateHandlers()

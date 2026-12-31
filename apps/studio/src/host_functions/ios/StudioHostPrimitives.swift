@@ -655,6 +655,18 @@ extension StudioHostRuntime {
       case "decodeLegacyB64":
         let payload = { jsonString(parseCallArgsRaw(rawArgsJson, fallbackArgs)["payload"]) }()
         return HostFunctionReply(resultJson: decodeLegacyB64Json(payload))
+      case "arPreflight":
+        return HostFunctionReply(resultJson: "{\"ok\":true}")
+      case "exportModel":
+        let fmt = {
+          jsonString(parseCallArgsRaw(rawArgsJson, fallbackArgs)["format"])
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }()
+        if fmt == "js" {
+          let entry = readStr(rawStore, "entryFile", "")
+          Task { await self.exportCurrentScript(box, entry: entry) }
+        }
+        return HostFunctionReply(resultJson: "{\"ok\":true}")
       case "shareMeta":
         let replyJson = await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
           postState(box) { [self] s in

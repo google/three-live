@@ -64,13 +64,6 @@ extension StudioHostRuntime {
     return abs(p.phi - 90.0) <= 0.75
   }
 
-  func frameLevelOrbit(_ raw: String) -> String {
-    let p = frameParseOrbit(raw)
-    let theta = p?.theta ?? 0.0
-    let radius = p?.radius ?? "auto"
-    return String(format: "%.2fdeg 90deg %@", locale: posixLocale, theta, radius)
-  }
-
   func frameParseMeters(_ tok: String) -> Double? {
     let s = tok.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     if s.isEmpty || s == "auto" || s.hasSuffix("%") || s.hasSuffix("cm") || s.hasSuffix("mm") { return nil }
@@ -87,26 +80,6 @@ extension StudioHostRuntime {
       let z = frameParseMeters(parts[2])
     else { return nil }
     return (x, y, z)
-  }
-
-  func frameTiltToLensShift(pitchDeg: Double, fovDeg: Double, existingShift: Double = 0.0) -> (shift: Double, absorbedDeltaDeg: Double) {
-    let maxShift = 0.35
-    let s0 = existingShift.isFinite ? max(-maxShift, min(maxShift, existingShift)) : 0.0
-    guard pitchDeg.isFinite else { return (s0 == 0.0 ? 0.0 : s0, 0.0) }
-    let pitch = max(-85.0, min(85.0, pitchDeg))
-    if abs(pitch) <= 0.75 { return (s0 == 0.0 ? 0.0 : s0, 0.0) }
-    let fov = (fovDeg.isFinite && fovDeg > 0.0) ? max(12.0, min(110.0, fovDeg)) : 30.0
-    let denom = 2.0 * tan(fov * Double.pi / 360.0)
-    let basePitchRad = atan(s0 * denom)
-    let totalPitchDeg = max(-85.0, min(85.0, pitch + basePitchRad * 180.0 / Double.pi))
-    let rawShift = tan(totalPitchDeg * Double.pi / 180.0) / denom
-    var shift = max(-maxShift, min(maxShift, rawShift))
-    if abs(shift) <= 1e-4 { shift = 0.0 }
-    shift = (shift * 10000.0).rounded() / 10000.0
-    if shift == 0.0 { shift = 0.0 }
-    let newPitchRad = atan(shift * denom)
-    let absorbedDeltaDeg = (newPitchRad - basePitchRad) * 180.0 / Double.pi
-    return (shift, absorbedDeltaDeg)
   }
 
   func emitCameraAction(_ s: StateStore, _ payload: [String: Any]) {

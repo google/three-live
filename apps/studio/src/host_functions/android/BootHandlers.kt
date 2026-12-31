@@ -14,14 +14,12 @@
 
 package com.google.aetherux.app.host
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import com.google.aetherux.adapter.DeviceHardware
 import com.google.aetherux.adapter.FilePickerOptions
 import com.google.aetherux.render.HostFunctionRegistry
+import java.util.Locale
 import org.json.JSONObject
 
 internal fun AppHostFunctions.registerBootHandlers() {
@@ -228,25 +226,19 @@ internal fun AppHostFunctions.registerBootHandlers() {
       null
     }
 
-    HostFunctionRegistry.register("studio.copyPrompt") { call ->
-      val store = call.stateStore ?: return@register null
-      val text = buildCopyPrompt(store)
-      if (text.isEmpty()) return@register null
-      val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-      if (cm != null) {
-        cm.setPrimaryClip(ClipData.newPlainText("Three-Live Studio Prompt", text))
-        showToast(store, "Copied context prompt")
+    HostFunctionRegistry.registerAsync("studio.host.openUrl") { call, cb ->
+      val url = parseCallArgs(call).optString("url", "").trim()
+      val lower = url.lowercase(Locale.ROOT)
+      if (!lower.startsWith("https://") && !lower.startsWith("http://")) {
+        completeJson(cb, JSONObject().put("ok", false))
+        return@registerAsync
       }
-      null
-    }
-
-    HostFunctionRegistry.register("studio.openUrl") { call ->
-      val url = call.args["url"]?.trim() ?: return@register null
-      if (!url.startsWith("https://") && !url.startsWith("http://")) return@register null
-      runCatching {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        appContext.startActivity(intent)
-      }
-      null
+      val ok =
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            appContext.startActivity(intent)
+          }
+          .isSuccess
+      completeJson(cb, JSONObject().put("ok", ok))
     }
 }

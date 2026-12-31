@@ -36,6 +36,7 @@ import {
 } from './studio_store.mjs';
 import {
   apiUrl,
+  fitsUtf8Bytes,
   isShareableRemoteModelUrl,
   normalizeBaseUrl,
   utf8ByteLength,
@@ -74,11 +75,11 @@ function stripAndValidateB64UrlPadding(raw, maxBytes) {
   }
   if (eq > 2) throw new Error('Invalid base64url link.');
   if (eq > 0 && input.length % 4 !== 0) throw new Error('Invalid base64url link.');
-  const s = eq > 0 ? input.slice(0, input.length - eq) : input;
+  const bodyLen = input.length - eq;
+  if (Math.floor((bodyLen * 3) / 4) > maxBytes) throw new Error('Scene exceeds 128 KB.');
+  const s = eq > 0 ? input.slice(0, bodyLen) : input;
   if (eq > 0 && s.length === 0) throw new Error('Invalid base64url link.');
   if (s.length % 4 === 1) throw new Error('Invalid base64url link.');
-  const estLen = Math.floor((s.length * 3) / 4);
-  if (estLen > maxBytes) throw new Error('Scene exceeds 128 KB.');
   return s;
 }
 
@@ -176,7 +177,7 @@ export function decodeBase64UrlToUtf8(raw, maxBytes = MAX_LINK_SCRIPT_BYTES) {
 
 export async function encodeSceneLinkPayload(code) {
   const src = asStr(code, '');
-  if (src.length > MAX_LINK_SCRIPT_BYTES) {
+  if (!fitsUtf8Bytes(src, MAX_LINK_SCRIPT_BYTES)) {
     throw new Error('Scene exceeds 128 KB.');
   }
   const res = await callHost('threeLive.encodeSceneLink', {code: src});

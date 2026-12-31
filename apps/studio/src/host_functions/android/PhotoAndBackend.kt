@@ -272,28 +272,6 @@ internal fun AppHostFunctions.resolvePhotoOrientation(store: StateStore, overrid
   return if (vh > vw) "portrait" else "landscape"
 }
 
-internal fun AppHostFunctions.openAutoFrameBackendModal(store: StateStore) {
-  val connected = readBool(store, "bridgeConnected", false)
-  val bridgeActive = isBridgeProjectActive(store)
-  val tab = if (connected && bridgeActive) "bridge" else "direct"
-  val notice =
-    when {
-      connected && bridgeActive ->
-        "Auto-frame needs a vision backend. Restart your bridge with --frame-cmd, or switch to Direct API to add a key."
-      connected ->
-        "Auto-frame uses Direct API on local or demo scenes. Add a key below, or reopen your bridge project."
-      else ->
-        "Auto-frame needs a vision backend. Add a Direct API key below, or connect a bridge started with --frame-cmd."
-    }
-  store.setState("photoSettingsOpen", "false")
-  store.setState("bridgeSetupOpen", "false")
-  store.setState("backendModalTab", tab)
-  store.setState("backendModalNotice", notice)
-  store.setState("backendModalContext", "auto-frame")
-  store.setState("backendModalOpen", "true")
-  updateBackendStatus(store)
-}
-
 internal fun AppHostFunctions.performSavePhoto(store: StateStore, useReal: Boolean, bytes: ByteArray) {
   val variantTag = if (useReal) (if (readStr(store, "photoRenderSource", "") == "cycles") "cycles" else "photoreal") else "3d"
   val filename = formatPhotoFilename(readStr(store, "title", "scene"), variantTag)

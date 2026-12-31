@@ -144,7 +144,6 @@ export async function compilePastedScript(args) {
       id: 'studio_create_paste_input',
     }).catch(() => null);
     if (gen !== sctx.hashLoadGen) {
-      write('createPasteBusy', false);
       return;
     }
     if (inp && typeof inp.value === 'string' && inp.value) code = inp.value;
@@ -240,7 +239,6 @@ export async function compilePastedScript(args) {
   try {
     await refreshCurrentLocalNavSnapshot();
     if (gen !== sctx.hashLoadGen) {
-      write('createPasteBusy', false);
       return;
     }
     await callHost('studio.host.snapshot', {
@@ -252,6 +250,10 @@ export async function compilePastedScript(args) {
       pendingUrlUpdate: {clearScene: true, push: true, recordLocalNav: true},
     });
     pendingStarted = true;
+    if (gen !== sctx.hashLoadGen) {
+      await callHost('studio.host.snapshot', {op: 'closePending', kinds: ['paste']}).catch(() => null);
+      return;
+    }
     sctx.lastViewerConfig = DEMO_VIEWER_CONFIG;
     sctx.activeExplicitConfig = null;
     sctx.activeExplicitTitle = true;
@@ -275,9 +277,11 @@ export async function compilePastedScript(args) {
         sreg.syncLifecycleFromRestore(restored);
       }
     }
-    batch(() => {
-      write('createPasteBusy', false);
-      write('createError', (err && err.message) || String(err));
-    });
+    if (gen === sctx.hashLoadGen) {
+      batch(() => {
+        write('createPasteBusy', false);
+        write('createError', (err && err.message) || String(err));
+      });
+    }
   }
 }

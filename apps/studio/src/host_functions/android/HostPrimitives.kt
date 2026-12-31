@@ -30,7 +30,7 @@ private const val MAX_EVENT_BATCH_BYTES = 180_000
 private const val MAX_SINGLE_EVENT_BYTES = 240_000
 private const val MAX_PENDING_HOST_EVENTS = 256
 
-private fun parseCallArgs(call: HostFunctionCall): JSONObject {
+internal fun parseCallArgs(call: HostFunctionCall): JSONObject {
   val raw = call.rawArgsJson.trim()
   if (raw.isNotEmpty()) {
     runCatching { JSONObject(raw) }.getOrNull()?.let { return it }
@@ -40,7 +40,7 @@ private fun parseCallArgs(call: HostFunctionCall): JSONObject {
   return obj
 }
 
-private fun completeJson(cb: HostFunctionCallback, obj: JSONObject) {
+internal fun completeJson(cb: HostFunctionCallback, obj: JSONObject) {
   cb.complete(Result.success(HostFunctionReply(resultJson = obj.toString())))
 }
 
@@ -646,6 +646,14 @@ internal fun AppHostFunctions.registerHostPrimitives() {
     when (args.optString("op", "")) {
       "readInput" -> completeJson(cb, JSONObject().put("value", ""))
       "decodeLegacyB64" -> completeJson(cb, decodeLegacyB64Payload(args.optString("payload", ""), MAX_LINK_SCRIPT_BYTES))
+      "arPreflight" -> completeJson(cb, JSONObject().put("ok", true))
+      "exportModel" -> {
+        val format = args.optString("format", "").trim().lowercase(Locale.ROOT)
+        if (format == "js") {
+          io.execute { exportCurrentScript(store, readStr(store, "entryFile", "")) }
+        }
+        completeJson(cb, JSONObject().put("ok", true))
+      }
       "shareMeta" -> {
         postState(store) { s ->
           val src = readStr(s, "inlineCode", "")

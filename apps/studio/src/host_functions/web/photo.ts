@@ -35,7 +35,7 @@ import {
   write,
 } from './state.ts';
 import {blobToMaxEdgeBase64, ensurePngBlob, loadBlobAsImage, triggerBlobDownload} from './utils.ts';
-import {activeNamedMood, clearSelection, viewportElement} from './viewport.ts';
+import {activeNamedMood, viewportElement} from './viewport.ts';
 
 export function resolvePhotoCaptureOrientation(override) {
   const raw = override !== undefined ? override : read('photoOrientation', '');
@@ -51,27 +51,6 @@ export function resolvePhotoCaptureOrientation(override) {
       ? Number(window.innerHeight)
       : 800;
   return vh > vw ? 'portrait' : 'landscape';
-}
-
-export function openAutoFrameBackendModal() {
-  const connected = Boolean(read('bridgeConnected', false));
-  const bridgeActive = isBridgeProjectActive();
-  const tab = connected && bridgeActive ? 'bridge' : 'direct';
-  const notice =
-    connected && bridgeActive
-      ? 'Auto-frame needs a vision backend. Restart your bridge with --frame-cmd, or switch to Direct API to add a key.'
-      : connected
-        ? 'Auto-frame uses Direct API on local or demo scenes. Add a key below, or reopen your bridge project.'
-        : 'Auto-frame needs a vision backend. Add a Direct API key below, or connect a bridge started with --frame-cmd.';
-  batch(() => {
-    write('photoSettingsOpen', false);
-    write('bridgeSetupOpen', false);
-    write('backendModalTab', tab);
-    write('backendModalNotice', notice);
-    write('backendModalContext', 'auto-frame');
-    write('backendModalOpen', true);
-  });
-  updateBackendStatus();
 }
 
 function computePhotoStageLayout(photoWidth, photoHeight, hasExtraRow) {
@@ -279,48 +258,6 @@ export function updateBackendStatus() {
     syncPhotoStageLayout();
   }
   rt.syncCreateMediaCapability();
-}
-
-export function reframePhoto() {
-  ++ctx.photoCaptureGen;
-  ++ctx.photoRenderGen;
-  batch(() => {
-    write('photoRendering', false);
-    write('photoBusy', false);
-    write('photoOpen', false);
-    write('photoError', '');
-  });
-  syncPhotoStageLayout(0, 0);
-}
-
-export function exitPhotoMode() {
-  ++ctx.frameAutoGen;
-  if (ctx.frameAutoAbort) {
-    try {
-      ctx.frameAutoAbort.abort();
-    } catch {
-      // Ignore.
-    }
-    ctx.frameAutoAbort = null;
-  }
-  ++ctx.photoCaptureGen;
-  ++ctx.photoRenderGen;
-  batch(() => {
-    write('photoMode', false);
-    write('photoOpen', false);
-    write('photoBusy', false);
-    write('photoRendering', false);
-    write('photoError', '');
-    write('frameOpen', false);
-    write('frameSaveOpen', false);
-    write('sunOpen', false);
-    write('frameAutoBusy', false);
-    write('frameAutoError', '');
-    write('frameAutoStatus', '');
-  });
-  if (!(read('drawerOpen', false) && String(read('activeTab', 'edit')) === 'edit')) {
-    clearSelection();
-  }
 }
 
 export async function saveCurrentPhoto(variant) {

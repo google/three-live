@@ -43,6 +43,7 @@ import {
   syncDocumentTitle,
   updateStudioUrl,
 } from './navigation.mjs';
+import {exitPhotoMode, openAutoFrameAiSettings, reframePhoto} from './photo_controller.mjs';
 import {applyProject} from './project_lifecycle.mjs';
 import {loadDemoManifest, openFromHash, openFromUrl} from './scene_open.mjs';
 import {
@@ -254,6 +255,12 @@ async function dispatchHostEvents(events) {
         await compilePastedScript(ev.args || ev);
       } else if (ev.type === 'recompileScript') {
         await recompileScript(ev.args || ev);
+      } else if (ev.type === 'reframePhoto') {
+        reframePhoto();
+      } else if (ev.type === 'exitPhotoMode') {
+        exitPhotoMode();
+      } else if (ev.type === 'openAutoFrameAiSettings') {
+        openAutoFrameAiSettings();
       } else if (ev.type === 'syncUserTouched') {
         if (typeof ev.userTouchedMood === 'boolean') sctx.userTouchedMood = ev.userTouchedMood;
         if (typeof ev.userTouchedView === 'boolean') sctx.userTouchedView = ev.userTouchedView;

@@ -41,204 +41,127 @@ import aether_client_core_shared
 
 extension StudioHostRuntime {
   func registerCameraHandlers1(_ reg: HostFunctionRegistry) {
-    reg.register("studio.onCameraChange") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let orbit = call.args["orbit"] ?? ""
-      let target = (call.args["target"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-      let phi = (Double(call.args["phi"] ?? "")).flatMap { $0.isFinite ? $0 : nil }
-      let pitchDeg = (Double(call.args["pitchDeg"] ?? "")).flatMap { $0.isFinite ? $0 : nil }
-      postState(StoreBox(rawStore)) { [self] s in
-        let nav = readStr(s, "navigation", "orbit")
-        if (nav == "walkthrough" || nav == "fly"), let p = pitchDeg {
-          lock.withLock { lastWalkPitchDeg = p }
-          s.setState(key: "frameIsLevel", value: abs(p) <= 0.75 ? "true" : "false")
-          return
-        }
-        if frameParseTargetMeters(target) != nil {
-          lock.withLock { lastCameraTarget = target }
-        }
-        if !orbit.isEmpty { s.setState(key: "lastCameraOrbit", value: orbit) }
-        let leveled = phi.map { abs($0 - 90.0) <= 0.75 } ?? (!orbit.isEmpty ? frameIsLevelOrbit(orbit) : readBool(s, "frameIsLevel", false))
-        s.setState(key: "frameIsLevel", value: leveled ? "true" : "false")
-      }
-      return nil
-    }
-
-    reg.register("studio.setNavigation") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let raw = call.args["mode"] ?? "orbit"
-      let mode = (raw == "walkthrough" || raw == "fly") ? raw : "orbit"
-      postState(StoreBox(rawStore)) { [self] s in
+    reg.registerAsync("studio.host.camera") { [self] call in
+      guard let rawStore = call.stateStore else { return HostFunctionReply(resultJson: "{\"ok\":false}") }
+      let box = StoreBox(rawStore)
+      let rawArgsJson = call.rawArgsJson
+      let fallbackArgs = call.args
+      let op = { jsonString(parseCallArgsRaw(rawArgsJson, fallbackArgs)["op"]) }()
+      switch op {
+      case "setNavigation":
         lock.withLock { lastWalkPitchDeg = .nan }
-        s.setState(key: "navigation", value: mode)
-        s.setState(key: "cameraLensShift", value: "0")
-        if mode == "orbit" {
-          s.setState(key: "fieldOfView", value: readStr(s, "defaultFieldOfView", ""))
-        }
-      }
-      return nil
-    }
-
-    reg.register("studio.levelCamera") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      postState(StoreBox(rawStore)) { [self] s in
-        let nav = readStr(s, "navigation", "orbit")
-        s.setState(key: "viewerBookmarkName", value: "")
-        if nav == "walkthrough" || nav == "fly" {
-          let pitch = lock.withLock { lastWalkPitchDeg }
-          if pitch.isFinite {
-            let wf = readDouble(s, "walkFov", 70.0)
-            let fov = (wf >= 12.0 && wf <= 110.0) ? wf : 70.0
-            let existingShift = readDouble(s, "cameraLensShift", 0.0)
-            let res = frameTiltToLensShift(pitchDeg: pitch, fovDeg: fov, existingShift: existingShift)
-            s.setState(key: "cameraLensShift", value: String(res.shift))
-            lock.withLock { lastWalkPitchDeg = 0.0 }
+        return HostFunctionReply(resultJson: "{\"ok\":true}")
+      case "level":
+        let (target, hasShift, actionJson) = { () -> (String, Bool, String?) in
+          let args = parseCallArgsRaw(rawArgsJson, fallbackArgs)
+          let t = jsonString(args["target"])
+          let hs = jsonBool(args["hasShift"])
+          let aj = (args["action"] as? [String: Any]).map { stringifyJson($0) }
+          return (t, hs, aj)
+        }()
+        await postStateAsync(box) { [self] s in
+          lock.withLock {
+            if !target.isEmpty {
+              lastCameraTarget = target
+            } else if hasShift {
+              lastWalkPitchDeg = 0.0
+            }
           }
-          emitCameraAction(s, ["level": true, "jump": true])
-          s.setState(key: "frameIsLevel", value: "true")
-          return
+          if let aj = actionJson, let act = parseJsonObject(aj) { emitCameraAction(s, act) }
         }
-        let cur = readStr(s, "lastCameraOrbit", "")
-        let curOrbit = cur.isEmpty ? readStr(s, "pinnedCameraOrbit", "") : cur
-        let trackedTarget = lock.withLock { lastCameraTarget }
-        let curTarget = trackedTarget.isEmpty ? readStr(s, "pinnedCameraTarget", "") : trackedTarget
-        if let po = frameParseOrbit(curOrbit), abs(po.phi - 90.0) > 0.75 {
-          if let pt = frameParseTargetMeters(curTarget), let radiusM = frameParseMeters(po.radius), radiusM > 0.001 {
-            let fov = frameParseAngleDeg(readStr(s, "fieldOfView", "")).map { max(12.0, min(110.0, $0)) } ?? 30.0
-            let existingShift = readDouble(s, "cameraLensShift", 0.0)
-            let res = frameTiltToLensShift(pitchDeg: po.phi - 90.0, fovDeg: fov, existingShift: existingShift)
-            let dRad = res.absorbedDeltaDeg * Double.pi / 180.0
-            let nextRadius = max(0.01, radiusM * cos(dRad))
-            let nextTargetY = pt.y - radiusM * sin(dRad)
-            let nextOrbit = String(format: "%.2fdeg 90deg %.4fm", locale: posixLocale, po.theta, nextRadius)
-            let nextTarget = String(format: "%.4fm %.4fm %.4fm", locale: posixLocale, pt.x, nextTargetY, pt.z)
-            s.setState(key: "cameraLensShift", value: String(res.shift))
-            s.setState(key: "pinnedCameraOrbit", value: nextOrbit)
-            s.setState(key: "lastCameraOrbit", value: nextOrbit)
-            s.setState(key: "pinnedCameraTarget", value: nextTarget)
-            lock.withLock { lastCameraTarget = nextTarget }
-            s.setState(key: "frameIsLevel", value: "true")
-            emitCameraAction(s, ["level": true, "orbit": nextOrbit, "target": nextTarget, "jump": true])
-            return
+        return HostFunctionReply(resultJson: "{\"ok\":true}")
+      case "setLens":
+        return HostFunctionReply(resultJson: "{\"ok\":true}")
+      case "action":
+        let (target, clearShift, actionJson) = { () -> (String, Bool, String?) in
+          let args = parseCallArgsRaw(rawArgsJson, fallbackArgs)
+          let t = jsonString(args["target"])
+          let cs = jsonBool(args["clearShift"])
+          let aj = (args["action"] as? [String: Any]).map { stringifyJson($0) }
+          return (t, cs, aj)
+        }()
+        await postStateAsync(box) { [self] s in
+          lock.withLock {
+            if !target.isEmpty { lastCameraTarget = target }
+            if clearShift { lastWalkPitchDeg = .nan }
           }
-          let leveled = frameLevelOrbit(curOrbit)
-          s.setState(key: "cameraLensShift", value: "0")
-          s.setState(key: "pinnedCameraOrbit", value: leveled)
-          s.setState(key: "lastCameraOrbit", value: leveled)
-          s.setState(key: "frameIsLevel", value: "true")
-          emitCameraAction(s, ["level": true, "orbit": leveled])
-          return
+          if let aj = actionJson, let act = parseJsonObject(aj) { emitCameraAction(s, act) }
         }
-        let leveled = frameLevelOrbit(curOrbit)
-        s.setState(key: "pinnedCameraOrbit", value: leveled)
-        s.setState(key: "lastCameraOrbit", value: leveled)
-        s.setState(key: "frameIsLevel", value: "true")
-        emitCameraAction(s, ["level": true, "orbit": leveled])
-      }
-      return nil
-    }
-
-    reg.register("studio.setLensMm") { [self] call in
-      guard let rawStore = call.stateStore,
-        let mm = Double(call.args["mm"] ?? ""), mm.isFinite, mm > 0
-      else { return nil }
-      let deg = max(12, min(100, Int((2.0 * atan(12.0 / mm) * 180.0 / Double.pi).rounded())))
-      postState(StoreBox(rawStore)) { [self] s in
-        let nav = readStr(s, "navigation", "orbit")
-        s.setState(key: "viewerBookmarkName", value: "")
-        s.setState(key: "maxFieldOfView", value: "100deg")
-        s.setState(key: "frameLensMm", value: String(Int(mm.rounded())))
-        if nav == "walkthrough" || nav == "fly" {
-          s.setState(key: "walkFov", value: String(deg))
-        } else {
-          s.setState(key: "fieldOfView", value: "\(deg)deg")
-        }
-      }
-      return nil
-    }
-
-    reg.register("studio.setEyeHeight") { [self] call in
-      guard let rawStore = call.stateStore,
-        let raw = Double(call.args["meters"] ?? ""), raw.isFinite
-      else { return nil }
-      let meters = max(0.4, min(4.0, raw))
-      postState(StoreBox(rawStore)) { [self] s in
-        s.setState(key: "viewerBookmarkName", value: "")
-        s.setState(key: "frameEyeHeight", value: String(meters))
-        emitCameraAction(s, ["eyeHeight": meters])
-      }
-      return nil
-    }
-
-    reg.register("studio.centerOnSelection") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      let sels = parseJsonArray(readStr(rawStore, "selections", "[]"))
-      guard let sel = sels.last as? [String: Any] else { return nil }
-      let hx = (sel["hitX"] as? NSNumber)?.doubleValue ?? 0.0
-      let hy = (sel["hitY"] as? NSNumber)?.doubleValue ?? 0.0
-      let hz = (sel["hitZ"] as? NSNumber)?.doubleValue ?? 0.0
-      let target = String(format: "%.4fm %.4fm %.4fm", locale: posixLocale, hx, hy, hz)
-      let rawMesh = (sel["mesh"] as? String) ?? ""
-      let meshName = rawMesh.isEmpty ? "selection" : rawMesh
-      postState(box) { [self] s in
-        let cur = readStr(s, "lastCameraOrbit", "")
-        let curOrbit = cur.isEmpty ? readStr(s, "pinnedCameraOrbit", "") : cur
-        let orbit = readBool(s, "frameIsLevel", false) ? frameLevelOrbit(curOrbit) : curOrbit
-        s.setState(key: "viewerBookmarkName", value: "")
-        s.setState(key: "cameraLensShift", value: "0")
-        s.setState(key: "navigation", value: "orbit")
-        s.setState(key: "pinnedCameraTarget", value: target)
+        return HostFunctionReply(resultJson: "{\"ok\":true}")
+      case "resetCamera":
+        let defTarget = { jsonString(parseCallArgsRaw(rawArgsJson, fallbackArgs)["target"]) }()
         lock.withLock {
-          lastCameraTarget = target
+          lastCameraTarget = defTarget.isEmpty ? sceneDefaultTarget : defTarget
           lastWalkPitchDeg = .nan
         }
-        if !orbit.isEmpty { s.setState(key: "pinnedCameraOrbit", value: orbit) }
-        var act: [String: Any] = ["target": target]
-        if !orbit.isEmpty { act["orbit"] = orbit }
-        emitCameraAction(s, act)
-      }
-      showToast(box, "Centered on \(meshName)")
-      return nil
-    }
-
-    reg.register("studio.squareUpSelection") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      let sels = parseJsonArray(readStr(rawStore, "selections", "[]"))
-      guard let sel = sels.last as? [String: Any] else { return nil }
-      let hx = (sel["hitX"] as? NSNumber)?.doubleValue ?? 0.0
-      let hy = (sel["hitY"] as? NSNumber)?.doubleValue ?? 0.0
-      let hz = (sel["hitZ"] as? NSNumber)?.doubleValue ?? 0.0
-      let nx = (sel["hitNX"] as? NSNumber)?.doubleValue ?? 0.0
-      let nz = (sel["hitNZ"] as? NSNumber)?.doubleValue ?? 0.0
-      let target = String(format: "%.4fm %.4fm %.4fm", locale: posixLocale, hx, hy, hz)
-      let rawMesh = (sel["mesh"] as? String) ?? ""
-      let meshName = rawMesh.isEmpty ? "surface" : rawMesh
-      let cur = readStr(rawStore, "lastCameraOrbit", "")
-      let curOrbit = cur.isEmpty ? readStr(rawStore, "pinnedCameraOrbit", "") : cur
-      let radius = frameParseOrbit(curOrbit)?.radius ?? "auto"
-      let hasNormal = nx.isFinite && nz.isFinite && hypot(nx, nz) >= 0.15
-      let nextOrbit =
-        hasNormal
-        ? String(format: "%.2fdeg 90deg %@", locale: posixLocale, atan2(nx, nz) * 180.0 / Double.pi, radius)
-        : frameLevelOrbit(curOrbit)
-      postState(box) { [self] s in
-        s.setState(key: "viewerBookmarkName", value: "")
-        s.setState(key: "cameraLensShift", value: "0")
-        s.setState(key: "navigation", value: "orbit")
-        s.setState(key: "pinnedCameraTarget", value: target)
-        lock.withLock {
-          lastCameraTarget = target
-          lastWalkPitchDeg = .nan
+        return HostFunctionReply(resultJson: "{\"ok\":true}")
+      case "cancelAutoFrame":
+        let prev = lock.withLock { () -> Task<Void, Never>? in
+          frameAutoGen += 1
+          let t = frameAutoTask
+          frameAutoTask = nil
+          return t
         }
-        s.setState(key: "pinnedCameraOrbit", value: nextOrbit)
-        s.setState(key: "lastCameraOrbit", value: nextOrbit)
-        s.setState(key: "frameIsLevel", value: "true")
-        emitCameraAction(s, ["target": target, "orbit": nextOrbit, "level": true])
+        prev?.cancel()
+        return HostFunctionReply(resultJson: "{\"ok\":true}")
+      case "popUndoFrame":
+        let prevJson = lock.withLock { () -> String? in
+          let j = frameUndoPoseJson
+          frameUndoPoseJson = nil
+          return j
+        }
+        return HostFunctionReply(resultJson: prevJson.map { "{\"pose\":\($0)}" } ?? "{\"pose\":null}")
+      case "applyUndoFrame":
+        let (hasTarget, target, pitch, actionJson, photoOpen) = { () -> (Bool, String, Double?, String?, Bool) in
+          let args = parseCallArgsRaw(rawArgsJson, fallbackArgs)
+          let ht = args["target"] is String
+          let t = jsonString(args["target"])
+          let p = (args["pitchDeg"] as? NSNumber).flatMap { $0.doubleValue.isFinite ? $0.doubleValue : nil }
+          let aj = (args["action"] as? [String: Any]).map { stringifyJson($0) }
+          let po = jsonBool(args["photoOpen"])
+          return (ht, t, p, aj, po)
+        }()
+        await postStateAsync(box) { [self] s in
+          lock.withLock {
+            if hasTarget { lastCameraTarget = target }
+            lastWalkPitchDeg = pitch ?? .nan
+          }
+          if let aj = actionJson, let act = parseJsonObject(aj) { emitCameraAction(s, act) }
+          if photoOpen {
+            syncPhotoStageLayoutOnMain(s, photoWidth: readInt(s, "photoWidth", 0), photoHeight: readInt(s, "photoHeight", 0))
+          }
+        }
+        return HostFunctionReply(resultJson: "{\"ok\":true}")
+      case "syncUserTouched":
+        let (hasMood, mood, hasView, view) = { () -> (Bool, Bool, Bool, Bool) in
+          let args = parseCallArgsRaw(rawArgsJson, fallbackArgs)
+          let hm = args["userTouchedMood"] != nil && !(args["userTouchedMood"] is NSNull)
+          let hv = args["userTouchedView"] != nil && !(args["userTouchedView"] is NSNull)
+          return (hm, jsonBool(args["userTouchedMood"]), hv, jsonBool(args["userTouchedView"]))
+        }()
+        lock.withLock {
+          if hasMood { userTouchedMood = mood }
+          if hasView { userTouchedView = view }
+        }
+        return HostFunctionReply(resultJson: "{\"ok\":true}")
+      case "autoRotate", "setExposureAttr":
+        lock.withLock { userTouchedView = true }
+        return HostFunctionReply(resultJson: "{\"ok\":true}")
+      case "resetView":
+        await postStateAsync(box) { [self] s in
+          let savedViewerExposure = lock.withLock { () -> [String: Any]? in
+            userTouchedView = false
+            return lastViewerExposure
+          }
+          resetViewState(s)
+          if let savedViewerExposure = savedViewerExposure {
+            applyViewerExposure(s, viewer: savedViewerExposure)
+          }
+        }
+        return HostFunctionReply(resultJson: "{\"ok\":true}")
+      default:
+        return HostFunctionReply(resultJson: "{\"ok\":false}")
       }
-      showToast(box, hasNormal ? "Squared up to \(meshName)" : "Surface normal unavailable — centered & leveled")
-      return nil
     }
 
     reg.register("studio.autoFrameShot") { [self] call in
@@ -253,7 +176,7 @@ extension StudioHostRuntime {
           if readBool(s, "photoOpen", false) {
             syncPhotoStageLayoutOnMain(s, photoWidth: readInt(s, "photoWidth", 0), photoHeight: readInt(s, "photoHeight", 0))
           }
-          openAutoFrameBackendModal(s)
+          emitHostEvent(["type": "openAutoFrameAiSettings"])
         }
         return nil
       }
@@ -448,86 +371,6 @@ extension StudioHostRuntime {
         }
       }
       lock.withLock { if frameAutoGen == gen { frameAutoTask = task } }
-      return nil
-    }
-
-    reg.register("studio.cancelAutoFrame") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let prev = lock.withLock { () -> Task<Void, Never>? in
-        frameAutoGen += 1
-        let t = frameAutoTask
-        frameAutoTask = nil
-        return t
-      }
-      prev?.cancel()
-      postState(StoreBox(rawStore)) { s in
-        s.setState(key: "frameAutoBusy", value: "false")
-        s.setState(key: "frameAutoStatus", value: "Auto-frame canceled")
-      }
-      return nil
-    }
-
-    reg.register("studio.undoFrame") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let prevJson = lock.withLock { () -> String? in
-        let j = frameUndoPoseJson
-        frameUndoPoseJson = nil
-        return j
-      }
-      guard let pj = prevJson else { return nil }
-      let box = StoreBox(rawStore)
-      postState(box) { [self] s in
-        guard let prev = parseJsonObject(pj) else { return }
-        s.setState(key: "viewerBookmarkName", value: "")
-        let rawNav = (prev["navigation"] as? String) ?? ""
-        let prevNav = rawNav.isEmpty ? "orbit" : rawNav
-        let orbit = (prev["orbit"] as? String) ?? ""
-        let target = (prev["target"] as? String) ?? ""
-        s.setState(key: "navigation", value: prevNav)
-        s.setState(key: "pinnedCameraOrbit", value: orbit)
-        s.setState(key: "lastCameraOrbit", value: orbit)
-        s.setState(key: "pinnedCameraTarget", value: target)
-        let defFallback = readStr(s, "defaultCameraTarget", "")
-        let prevPitch = (prev["pitchDeg"] as? NSNumber)?.doubleValue
-        lock.withLock {
-          lastCameraTarget = !target.isEmpty ? target : (!defFallback.isEmpty ? defFallback : sceneDefaultTarget)
-          lastWalkPitchDeg = (prevPitch != nil && prevPitch!.isFinite) ? prevPitch! : .nan
-        }
-        s.setState(key: "fieldOfView", value: (prev["fieldOfView"] as? String) ?? "")
-        s.setState(key: "maxFieldOfView", value: (prev["maxFieldOfView"] as? String) ?? "")
-        s.setState(key: "walkFov", value: String((prev["walkFov"] as? NSNumber)?.intValue ?? 70))
-        s.setState(key: "frameEyeHeight", value: String((prev["eyeHeight"] as? NSNumber)?.doubleValue ?? 1.65))
-        s.setState(key: "cameraLensShift", value: String((prev["cameraLensShift"] as? NSNumber)?.doubleValue ?? 0.0))
-        s.setState(key: "frameLensMm", value: String((prev["frameLensMm"] as? NSNumber)?.intValue ?? 0))
-        s.setState(key: "frameIsLevel", value: jsonBool(prev["frameIsLevel"]) ? "true" : "false")
-        s.setState(key: "activeBookmark", value: (prev["activeBookmark"] as? String) ?? "")
-        s.setState(key: "frameHasUndo", value: "false")
-        s.setState(key: "frameAutoStatus", value: "Restored previous view")
-        s.setState(key: "frameAutoError", value: "")
-        let eyeArr = (prev["eyePosition"] as? [Any]).flatMap { $0.count >= 3 ? $0 : nil }
-        let isWalk = prevNav == "walkthrough" || prevNav == "fly"
-        if !orbit.isEmpty || !target.isEmpty || (isWalk && eyeArr != nil) {
-          var act: [String: Any] = ["jump": true]
-          if !orbit.isEmpty { act["orbit"] = orbit }
-          if !target.isEmpty { act["target"] = target }
-          if isWalk {
-            if let ep = eyeArr { act["eyePosition"] = ep }
-            if let yaw = (prev["yawDeg"] as? NSNumber)?.doubleValue, yaw.isFinite { act["yawDeg"] = yaw }
-            if let pitch = (prev["pitchDeg"] as? NSNumber)?.doubleValue, pitch.isFinite { act["pitchDeg"] = pitch }
-            if let eh = (prev["eyeHeight"] as? NSNumber)?.doubleValue, eh.isFinite { act["eyeHeight"] = eh }
-          }
-          emitCameraAction(s, act)
-        }
-        if readBool(s, "photoOpen", false) {
-          syncPhotoStageLayoutOnMain(s, photoWidth: readInt(s, "photoWidth", 0), photoHeight: readInt(s, "photoHeight", 0))
-          Task { [self] in
-            try? await Task.sleep(nanoseconds: 150_000_000)
-            if readBool(box.store, "photoOpen", false) {
-              startPhotoCapture(box, orientationOverride: nil)
-            }
-          }
-        }
-      }
       return nil
     }
   }

@@ -259,28 +259,14 @@ extension StudioHostRuntime {
       return nil
     }
 
-    reg.register("studio.copyPrompt") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      let text = buildCopyPrompt(rawStore)
-      guard !text.isEmpty else { return nil }
-      Task { @MainActor in
-        #if canImport(UIKit)
-          UIPasteboard.general.string = text
-        #elseif canImport(AppKit)
-          NSPasteboard.general.clearContents()
-          NSPasteboard.general.setString(text, forType: .string)
-        #endif
-      }
-      showToast(box, "Copied context prompt")
-      return nil
-    }
-
-    reg.register("studio.openUrl") { call in
-      guard let raw = call.args["url"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-        raw.lowercased().hasPrefix("https://") || raw.lowercased().hasPrefix("http://"),
+    reg.registerAsync("studio.host.openUrl") { [self] call in
+      let raw = {
+        jsonString(parseCallArgs(call)["url"]).trimmingCharacters(in: .whitespacesAndNewlines)
+      }()
+      let lower = raw.lowercased()
+      guard lower.hasPrefix("https://") || lower.hasPrefix("http://"),
         let url = URL(string: raw)
-      else { return nil }
+      else { return HostFunctionReply(resultJson: "{\"ok\":false}") }
       Task { @MainActor in
         #if canImport(UIKit)
           UIApplication.shared.open(url, options: [:], completionHandler: nil)
@@ -288,7 +274,7 @@ extension StudioHostRuntime {
           NSWorkspace.shared.open(url)
         #endif
       }
-      return nil
+      return HostFunctionReply(resultJson: "{\"ok\":true}")
     }
   }
 }

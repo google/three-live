@@ -295,27 +295,6 @@ extension StudioHostRuntime {
     return vh > vw ? "portrait" : "landscape"
   }
 
-  func openAutoFrameBackendModal(_ store: StateStore) {
-    let connected = readBool(store, "bridgeConnected", false)
-    let bridgeActive = isBridgeProjectActive(store)
-    let tab = (connected && bridgeActive) ? "bridge" : "direct"
-    let notice: String
-    if connected && bridgeActive {
-      notice = "Auto-frame needs a vision backend. Restart your bridge with --frame-cmd, or switch to Direct API to add a key."
-    } else if connected {
-      notice = "Auto-frame uses Direct API on local or demo scenes. Add a key below, or reopen your bridge project."
-    } else {
-      notice = "Auto-frame needs a vision backend. Add a Direct API key below, or connect a bridge started with --frame-cmd."
-    }
-    store.setState(key: "photoSettingsOpen", value: "false")
-    store.setState(key: "bridgeSetupOpen", value: "false")
-    store.setState(key: "backendModalTab", value: tab)
-    store.setState(key: "backendModalNotice", value: notice)
-    store.setState(key: "backendModalContext", value: "auto-frame")
-    store.setState(key: "backendModalOpen", value: "true")
-    updateBackendStatus(store)
-  }
-
   func startPhotoCapture(_ box: StoreBox, orientationOverride: String?, openOverlay: Bool = true) {
     postState(box) { [self] s in
       guard readBool(s, "hasModel", false) else {

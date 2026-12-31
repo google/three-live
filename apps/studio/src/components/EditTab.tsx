@@ -17,6 +17,7 @@ export function EditTab({
   editLogsOpen, editSpeedMode, editSteps, historyItems, historyOpen, isEditing, promptText,
   selections, setEditLogsOpen, setHistoryOpen, setPromptText, versions,
   onClearSelection, onRemoveSelection, onSetEditSpeedMode, onRestoreVersion, onUndoVersion,
+  onCopyPrompt,
 }) {
   const historyTriggerLabel = activeVersionLabel
     ? activeVersionLabel
@@ -117,7 +118,7 @@ export function EditTab({
             <HStack className="studio-g-4 studio-items-center">
               <Button
                 className="studio-text-action studio-text-action-md"
-                onClick={() => Aether.host('studio.copyPrompt')}>
+                onClick={() => onCopyPrompt()}>
                 Copy
               </Button>
               <Button

@@ -216,6 +216,41 @@ export const S4B_HOST_PRIMITIVES = [
   'studio.host.files.save',
 ];
 
+export const S4C_MIGRATED_HANDLERS = [
+  'studio.onCameraChange',
+  'studio.setNavigation',
+  'studio.levelCamera',
+  'studio.setLensMm',
+  'studio.setEyeHeight',
+  'studio.centerOnSelection',
+  'studio.squareUpSelection',
+  'studio.resetCamera',
+  'studio.cancelAutoFrame',
+  'studio.undoFrame',
+  'studio.dismissFrameError',
+  'studio.setTimeOfDay',
+  'studio.setViewOption',
+  'studio.resetView',
+  'studio.copyPrompt',
+  'studio.enterPhotoMode',
+  'studio.reframePhoto',
+  'studio.exitPhotoMode',
+  'studio.setPhotoOrientation',
+  'studio.openPhotoAiSettings',
+  'studio.openAutoFrameAiSettings',
+  'studio.dismissPhotoError',
+  'studio.activateAR',
+  'studio.exportModel',
+  'studio.openUrl',
+];
+
+export const S4C_HOST_PRIMITIVES = [
+  ...S4B_HOST_PRIMITIVES,
+  'studio.host.openUrl',
+  'studio.host.camera',
+  'studio.host.photo',
+];
+
 const MAX_LINK_SCRIPT_BYTES = 128 * 1024;
 const MAX_LINK_DECODE_BYTES = 256 * 1024;
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
@@ -276,7 +311,7 @@ export function createMockThreeLiveHosts({getViewport = null} = {}) {
     'threeLive.readCamera': {
       async run() {
         const node = resolveNode();
-        let orbit = '0deg 90deg 3m';
+        let orbit = '';
         const o = node && typeof node.getCameraOrbit === 'function' ? node.getCameraOrbit() : null;
         if (o && Number.isFinite(o.theta) && Number.isFinite(o.phi) && Number.isFinite(o.radius)) {
           const thetaDeg = ((((o.theta * 180) / Math.PI) % 360) + 360) % 360;
@@ -288,7 +323,7 @@ export function createMockThreeLiveHosts({getViewport = null} = {}) {
             fmtOrbitNum(o.radius) +
             'm';
         }
-        let target = '0.0000m 0.0000m 0.0000m';
+        let target = '';
         const t = node && typeof node.getCameraTarget === 'function' ? node.getCameraTarget() : null;
         if (t && Number.isFinite(t.x) && Number.isFinite(t.y) && Number.isFinite(t.z)) {
           target = t.x.toFixed(4) + 'm ' + t.y.toFixed(4) + 'm ' + t.z.toFixed(4) + 'm';
@@ -334,6 +369,60 @@ export function createMockThreeLiveHosts({getViewport = null} = {}) {
           }
         }
         return out;
+      },
+    },
+    'threeLive.getBounds': {
+      async run() {
+        const node = resolveNode();
+        const b = node && node.viewer && node.viewer.bounds;
+        if (b && Array.isArray(b.min) && b.min.length >= 3 && Array.isArray(b.max) && b.max.length >= 3) {
+          const min = [Number(b.min[0]), Number(b.min[1]), Number(b.min[2])];
+          const max = [Number(b.max[0]), Number(b.max[1]), Number(b.max[2])];
+          const size = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+          const center = [(min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5, (min[2] + max[2]) * 0.5];
+          const radius = Math.hypot(size[0], size[1], size[2]) * 0.5;
+          return {min, max, center, size, radius};
+        }
+        const dims = node && typeof node.getDimensions === 'function' ? node.getDimensions() : null;
+        const c = node && typeof node.getBoundingBoxCenter === 'function' ? node.getBoundingBoxCenter() : null;
+        if (dims && c) {
+          const size = [Number(dims.x) || 0, Number(dims.y) || 0, Number(dims.z) || 0];
+          const center = [Number(c.x) || 0, Number(c.y) || 0, Number(c.z) || 0];
+          const min = [center[0] - size[0] * 0.5, center[1] - size[1] * 0.5, center[2] - size[2] * 0.5];
+          const max = [center[0] + size[0] * 0.5, center[1] + size[1] * 0.5, center[2] + size[2] * 0.5];
+          const radius = Math.hypot(size[0], size[1], size[2]) * 0.5;
+          return {min, max, center, size, radius};
+        }
+        throw new Error('No loaded scene bounds available');
+      },
+    },
+    'threeLive.activateAR': {
+      async run() {
+        const node = resolveNode();
+        if (!node || typeof node.activateAR !== 'function') {
+          return {supported: false};
+        }
+        const res = await node.activateAR();
+        return {
+          supported: true,
+          activated: res && res.started === false ? false : true,
+          ...(res && res.reason ? {reason: res.reason} : {}),
+          ...(res && res.error ? {error: res.error} : {}),
+          ...(res && res.status ? {status: res.status} : {}),
+        };
+      },
+    },
+    'threeLive.exportModel': {
+      async run({args} = {}) {
+        const node = resolveNode();
+        if (!node) throw new Error('No loaded 3D scene to export');
+        const fmt = args && args.format === 'usdz' ? 'usdz' : 'glb';
+        return {
+          blobId: 'mock-blob-1',
+          mimeType: fmt === 'usdz' ? 'model/vnd.usdz+zip' : 'model/gltf-binary',
+          byteLength: 0,
+          name: 'scene.' + fmt,
+        };
       },
     },
   };
@@ -552,6 +641,31 @@ export async function attachStudioController({
     'studio.reloadScriptFromDisk': {run: () => runtimeMod.reloadScriptFromDisk()},
     'studio.recompileScript': {run: ({args} = {}) => runtimeMod.recompileScript(args || {})},
     'studio.downloadScript': {run: ({args} = {}) => runtimeMod.downloadScript(args || {})},
+    'studio.onCameraChange': {run: ({args} = {}) => runtimeMod.onCameraChange(args || {})},
+    'studio.setNavigation': {run: ({args} = {}) => runtimeMod.setNavigation(args && args.mode)},
+    'studio.levelCamera': {run: () => runtimeMod.levelCamera()},
+    'studio.setLensMm': {run: ({args} = {}) => runtimeMod.setLensMm(args && args.mm)},
+    'studio.setEyeHeight': {run: ({args} = {}) => runtimeMod.setEyeHeight(args && args.meters)},
+    'studio.centerOnSelection': {run: () => runtimeMod.centerOnSelection()},
+    'studio.squareUpSelection': {run: () => runtimeMod.squareUpSelection()},
+    'studio.resetCamera': {run: () => runtimeMod.resetCamera()},
+    'studio.cancelAutoFrame': {run: () => runtimeMod.cancelAutoFrame()},
+    'studio.undoFrame': {run: () => runtimeMod.undoFrame()},
+    'studio.dismissFrameError': {run: () => runtimeMod.dismissFrameError()},
+    'studio.setTimeOfDay': {run: ({args} = {}) => runtimeMod.setTimeOfDay(args || {})},
+    'studio.setViewOption': {run: ({args} = {}) => runtimeMod.setViewOption(args && args.key, args && args.value)},
+    'studio.resetView': {run: () => runtimeMod.resetView()},
+    'studio.copyPrompt': {run: () => runtimeMod.copyPrompt()},
+    'studio.enterPhotoMode': {run: () => runtimeMod.enterPhotoMode()},
+    'studio.reframePhoto': {run: () => runtimeMod.reframePhoto()},
+    'studio.exitPhotoMode': {run: () => runtimeMod.exitPhotoMode()},
+    'studio.setPhotoOrientation': {run: ({args} = {}) => runtimeMod.setPhotoOrientation(args && args.orientation)},
+    'studio.openPhotoAiSettings': {run: () => runtimeMod.openPhotoAiSettings()},
+    'studio.openAutoFrameAiSettings': {run: () => runtimeMod.openAutoFrameAiSettings()},
+    'studio.dismissPhotoError': {run: () => runtimeMod.dismissPhotoError()},
+    'studio.activateAR': {run: () => runtimeMod.activateAR()},
+    'studio.exportModel': {run: ({args} = {}) => runtimeMod.exportModel(args && args.format)},
+    'studio.openUrl': {run: ({args} = {}) => runtimeMod.openUrl(args || {})},
     ...tlHosts,
   };
   Object.assign(merged, migrated);

@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {captureLiveCamera} from './camera.ts';
 import {read, rt, showToast, write} from './state.ts';
 
 export function reportPatchFailure(prefix, errMsg) {
@@ -37,30 +36,4 @@ export function startBridgeEdit(prompt, selections, mode) {
     selections: Array.isArray(selections) ? selections : [],
     mode: String(mode || 'auto'),
   });
-}
-
-export function buildCopyPromptText() {
-  const prompt = String(read('promptText', '')).trim();
-  const selections = Array.isArray(read('selections', [])) ? read('selections', []) : [];
-  const cam = captureLiveCamera();
-  const orbit = cam.orbit || String(read('lastCameraOrbit', ''));
-  const nav = String(read('navigation', 'orbit'));
-  const bm = String(read('activeBookmark', ''));
-  const lines = [];
-  if (prompt) lines.push(prompt);
-  if (selections.length > 0) {
-    lines.push('');
-    lines.push('Target meshes:');
-    for (const s of selections) {
-      lines.push(
-        '- @' + s.mesh + ' (' + Number(s.hitX).toFixed(3) + ', ' + Number(s.hitY).toFixed(3) + ', ' + Number(s.hitZ).toFixed(3) + ')',
-      );
-    }
-  }
-  const camParts = ['mode=' + nav];
-  if (orbit) camParts.push('orbit=' + orbit);
-  if (bm) camParts.push('bookmark=' + bm);
-  lines.push('');
-  lines.push('Camera: ' + camParts.join(', '));
-  return lines.join('\n').trim();
 }

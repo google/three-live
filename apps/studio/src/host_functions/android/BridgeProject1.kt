@@ -79,27 +79,6 @@ internal fun AppHostFunctions.runBridgeEdit(store: StateStore, prompt: String, s
   )
 }
 
-internal fun AppHostFunctions.buildCopyPrompt(store: StateStore): String {
-  val lines = mutableListOf<String>()
-  val prompt = readStr(store, "promptText", "").trim()
-  if (prompt.isNotEmpty()) lines.add(prompt)
-  val sels = readJsonArray(store, "selections")
-  if (sels.length() > 0) {
-    lines.add("")
-    lines.add("Target meshes:")
-    for (i in 0 until sels.length()) {
-      val s = sels.optJSONObject(i) ?: continue
-      lines.add(String.format(Locale.US, "- @%s (%.3f, %.3f, %.3f)", s.optString("mesh"), s.optDouble("hitX"), s.optDouble("hitY"), s.optDouble("hitZ")))
-    }
-  }
-  val camParts = mutableListOf("mode=${readStr(store, "navigation", "orbit")}")
-  readStr(store, "lastCameraOrbit", "").takeIf { it.isNotEmpty() }?.let { camParts.add("orbit=$it") }
-  readStr(store, "activeBookmark", "").takeIf { it.isNotEmpty() }?.let { camParts.add("bookmark=$it") }
-  lines.add("")
-  lines.add("Camera: ${camParts.joinToString(", ")}")
-  return lines.joinToString("\n").trim()
-}
-
 internal fun AppHostFunctions.applyPatchProjectMetadata(store: StateStore, project: JSONObject, base: String) {
   val files = JSONArray()
   val refFiles = JSONArray()

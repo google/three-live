@@ -30,10 +30,8 @@ import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.TimeZone
-import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -212,15 +210,6 @@ internal fun AppHostFunctions.formatBytes(bytes: Long): String =
     else -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
   }
 
-internal fun AppHostFunctions.formatHour(h: Double): String {
-  val clamped = ((h % 24.0) + 24.0) % 24.0
-  val hh = floor(clamped).toInt()
-  val mm = ((clamped - hh) * 60.0).roundToInt()
-  val fh = if (mm == 60) (hh + 1) % 24 else hh
-  val fm = if (mm == 60) 0 else mm
-  return String.format(Locale.US, "%02d:%02d", fh, fm)
-}
-
 internal fun AppHostFunctions.localTzOffsetHours(): Double =
   TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 3600000.0
 
@@ -333,12 +322,6 @@ internal fun AppHostFunctions.promptToSlug(prompt: String): String {
       .take(4)
   val slug = words.joinToString("_").take(28).trimEnd('_')
   return slug.ifEmpty { "prompt_scene" }
-}
-
-internal fun AppHostFunctions.normalizeSolarMood(raw: String?): String {
-  val s = raw?.trim()?.lowercase(Locale.US) ?: ""
-  if (s.isEmpty() || s == "off" || s == "none" || s == "false" || isNumericMood(s)) return ""
-  return if (Regex("^[a-z][a-z0-9_-]{0,31}$").matches(s)) s else ""
 }
 
 internal fun AppHostFunctions.isNumericMood(raw: String?): Boolean {
@@ -514,7 +497,7 @@ internal fun sanitizeSaveFilename(raw: String, fallback: String = "scene.js"): S
     if (code < 0x20 || code == 0x7f) continue
     sb.append(if (ch == ':') '_' else ch)
   }
-  val cleaned = sb.toString().trim().trimStart('.').trim()
+  val cleaned = sb.toString().trimStart { it == '.' || it.isWhitespace() }.trimEnd()
   if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") return fallback
   if (cleaned.length <= 128) return cleaned
   val dot = cleaned.lastIndexOf('.')

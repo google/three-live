@@ -76,35 +76,6 @@ extension StudioHostRuntime {
     ])
   }
 
-  func buildCopyPrompt(_ store: StateStore) -> String {
-    var lines: [String] = []
-    let prompt = readStr(store, "promptText", "").trimmingCharacters(in: .whitespacesAndNewlines)
-    if !prompt.isEmpty { lines.append(prompt) }
-    let sels = parseJsonArray(readStr(store, "selections", "[]")).compactMap { $0 as? [String: Any] }
-    if !sels.isEmpty {
-      lines.append("")
-      lines.append("Target meshes:")
-      for s in sels {
-        lines.append(
-          String(
-            format: "- @%@ (%.3f, %.3f, %.3f)",
-            locale: posixLocale,
-            jsonString(s["mesh"]),
-            jsonDouble(s["hitX"]),
-            jsonDouble(s["hitY"]),
-            jsonDouble(s["hitZ"])))
-      }
-    }
-    var camParts = ["mode=\(readStr(store, "navigation", "orbit"))"]
-    let orbit = readStr(store, "lastCameraOrbit", "")
-    if !orbit.isEmpty { camParts.append("orbit=\(orbit)") }
-    let bookmark = readStr(store, "activeBookmark", "")
-    if !bookmark.isEmpty { camParts.append("bookmark=\(bookmark)") }
-    lines.append("")
-    lines.append("Camera: \(camParts.joined(separator: ", "))")
-    return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-  }
-
   func buildProjectLists(_ project: [String: Any], base: String) -> (
     filesJson: String, refFilesJson: String, sourceFilesJson: String,
     exportsJson: String, extraExportsJson: String, primaryGlbUrl: String, primaryGlbSize: String,

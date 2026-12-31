@@ -34,7 +34,8 @@ export function Drawer({
   viewExposure, viewExposureAuto, viewExposureLabel, viewToneMapping, xrDepth, xrDevice,
   xrEnterLabel, xrHands, onClearMeasure, onClearSelection, onRemoveSelection,
   onSetEditSpeedMode, onCloseProject, onRestoreVersion, onUndoVersion, onOpenCreateDialog,
-  onOpenScriptModal, onShareLink,
+  onOpenScriptModal, onShareLink, onCopyPrompt, onSetViewOption, onResetView, onActivateAR,
+  onExportModel, onOpenUrl,
 }) {
   return (
     <VStack className="studio-drawer-shell">
@@ -109,7 +110,7 @@ export function Drawer({
           setHistoryOpen={setHistoryOpen} setPromptText={setPromptText} versions={versions}
           onClearSelection={onClearSelection} onRemoveSelection={onRemoveSelection}
           onSetEditSpeedMode={onSetEditSpeedMode} onRestoreVersion={onRestoreVersion}
-          onUndoVersion={onUndoVersion}
+          onUndoVersion={onUndoVersion} onCopyPrompt={onCopyPrompt}
         />
       )}
       {activeTab === 'inspect' && (
@@ -121,6 +122,7 @@ export function Drawer({
           viewBloomLabel={viewBloomLabel} viewExposure={viewExposure}
           viewExposureAuto={viewExposureAuto} viewExposureLabel={viewExposureLabel}
           viewToneMapping={viewToneMapping} onClearMeasure={onClearMeasure}
+          onSetViewOption={onSetViewOption} onResetView={onResetView}
         />
       )}
       {activeTab === 'xr' && (
@@ -130,7 +132,7 @@ export function Drawer({
           phoneQrNote={phoneQrNote} phoneQrOpen={phoneQrOpen} roomBusy={roomBusy}
           roomPreview={roomPreview} setHeadsetOptionsOpen={setHeadsetOptionsOpen}
           setXrDepth={setXrDepth} setXrHands={setXrHands} xrDepth={xrDepth} xrDevice={xrDevice}
-          xrEnterLabel={xrEnterLabel} xrHands={xrHands}
+          xrEnterLabel={xrEnterLabel} xrHands={xrHands} onActivateAR={onActivateAR}
         />
       )}
       {activeTab === 'project' && (
@@ -144,7 +146,7 @@ export function Drawer({
           setChecksExpanded={setChecksExpanded} sourceFiles={sourceFiles} title={title}
           triCount={triCount} onCloseProject={onCloseProject}
           onOpenCreateDialog={onOpenCreateDialog} onOpenScriptModal={onOpenScriptModal}
-          onShareLink={onShareLink}
+          onShareLink={onShareLink} onExportModel={onExportModel} onOpenUrl={onOpenUrl}
         />
       )}
     </VStack>

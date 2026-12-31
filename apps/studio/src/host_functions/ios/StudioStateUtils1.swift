@@ -417,15 +417,6 @@ extension StudioHostRuntime {
     return String(format: "%.2f MB", locale: posixLocale, Double(bytes) / (1024.0 * 1024.0))
   }
 
-  func formatHour(_ h: Double) -> String {
-    let clamped = (h.truncatingRemainder(dividingBy: 24.0) + 24.0).truncatingRemainder(dividingBy: 24.0)
-    let hh = Int(floor(clamped))
-    let mm = Int(((clamped - Double(hh)) * 60.0).rounded())
-    let fh = (mm == 60) ? (hh + 1) % 24 : hh
-    let fm = (mm == 60) ? 0 : mm
-    return String(format: "%02d:%02d", locale: posixLocale, fh, fm)
-  }
-
   func localTzOffsetHours() -> Double {
     Double(TimeZone.current.secondsFromGMT()) / 3600.0
   }

@@ -41,7 +41,7 @@ import {
   humanizeSceneCue,
   resolvePhotorealCapability,
 } from '../src/lib/photoreal_prompt.mjs';
-import {readHostSource} from './_test_host_loader.mjs';
+import {readHostSource, readSharedLibSource} from './_test_host_loader.mjs';
 
 test('buildPhotorealScenePrompt includes geometry lock, lens, solar cue, bookmark, and deduped materials', () => {
   const prompt = buildPhotorealScenePrompt({
@@ -455,11 +455,11 @@ test('Photo Preview UX omits prompt-copy/context clutter and maintains Web, Andr
   assert.match(photoOverlaySrc, /studio_photo_error_retry_btn/);
   assert.match(photoOverlaySrc, /studio_photo_error_settings_btn/);
   assert.match(photoOverlaySrc, /studio_photo_error_dismiss_btn/);
-  assert.match(photoOverlaySrc, /studio\.dismissPhotoError/);
+  assert.match(photoOverlaySrc, /onDismissPhotoError/);
   assert.match(indexSrc, /Save Photoreal/);
   assert.match(indexSrc, /Save 3D/);
   assert.match(photoOverlaySrc, /studio-photo-panel/);
-  assert.match(photoOverlaySrc, /studio\.openPhotoAiSettings/);
+  assert.match(photoOverlaySrc, /onOpenPhotoAiSettings/);
   // Split-compare <Image>s must keep objectFit inside style={{}} (not a top-level JSX prop)
   // so AetherUX lowers image_aspect_scale across Web, Android, and iOS; Web overrides the
   // base `img { max-width: 100% }` reset in global.web.css (`.studio-photo-split img`) without
@@ -485,12 +485,16 @@ test('Photo Preview UX omits prompt-copy/context clutter and maintains Web, Andr
   assert.match(indexSrc, /id="studio_photo_orientation_toggle"/);
   assert.match(indexSrc, /id="studio_photo_orient_landscape"/);
   assert.match(indexSrc, /id="studio_photo_orient_portrait"/);
-  assert.match(indexSrc, /studio\.setPhotoOrientation/);
-  assert.match(indexSrc, /studio\.enterPhotoMode/);
-  assert.match(indexSrc, /studio\.exitPhotoMode/);
-  assert.match(indexSrc, /studio\.reframePhoto/);
+  assert.match(indexSrc, /onSetPhotoOrientation/);
+  assert.match(indexSrc, /onEnterPhotoMode/);
+  assert.match(indexSrc, /onExitPhotoMode/);
+  assert.match(indexSrc, /onReframePhoto/);
   assert.match(indexSrc, /studio\.shootPhoto/);
 
+  const sharedLibSrc = readSharedLibSource(studioRoot);
+  for (const fn of ['openPhotoAiSettings', 'setPhotoOrientation', 'enterPhotoMode', 'exitPhotoMode', 'reframePhoto', 'dismissPhotoError']) {
+    assert.ok(sharedLibSrc.includes(fn), `shared src/lib/ must implement ${fn}`);
+  }
   for (const [name, src] of [
     ['web.ts', webSrc],
     ['android.kt', androidSrc],
@@ -498,13 +502,8 @@ test('Photo Preview UX omits prompt-copy/context clutter and maintains Web, Andr
   ]) {
     assert.match(src, /studio\.savePhotoAiSettings/, `${name} must register studio.savePhotoAiSettings`);
     assert.match(src, /studio\.selectPhotoProvider/, `${name} must register studio.selectPhotoProvider`);
-    assert.match(src, /studio\.openPhotoAiSettings/, `${name} must register studio.openPhotoAiSettings`);
-    assert.match(src, /studio\.setPhotoOrientation/, `${name} must register studio.setPhotoOrientation`);
-    assert.match(src, /studio\.enterPhotoMode/, `${name} must register studio.enterPhotoMode`);
-    assert.match(src, /studio\.exitPhotoMode/, `${name} must register studio.exitPhotoMode`);
-    assert.match(src, /studio\.reframePhoto/, `${name} must register studio.reframePhoto`);
+    assert.match(src, /studio\.host\.photo/, `${name} must register studio.host.photo`);
     assert.match(src, /studio\.shootPhoto/, `${name} must register studio.shootPhoto`);
-    assert.match(src, /studio\.dismissPhotoError/, `${name} must register studio.dismissPhotoError`);
     assert.match(src, /formatPhotorealError/, `${name} must implement formatPhotorealError`);
     assert.match(src, /photoError/, `${name} must populate and clear photoError`);
     assert.doesNotMatch(src, /studio\.togglePhotoSetup/, `${name} must not expose removed studio.togglePhotoSetup`);

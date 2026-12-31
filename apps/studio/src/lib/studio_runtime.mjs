@@ -27,6 +27,19 @@ import {
   setEditSpeedMode,
 } from './bridge_client.mjs';
 import {
+  cancelAutoFrame,
+  centerOnSelection,
+  dismissFrameError,
+  levelCamera,
+  onCameraChange,
+  resetCamera,
+  setEyeHeight,
+  setLensMm,
+  setNavigation,
+  squareUpSelection,
+  undoFrame,
+} from './camera_controller.mjs';
+import {
   closeCreateDialog,
   compilePastedScript,
   loadStarterScript,
@@ -36,6 +49,15 @@ import {
 } from './create_controller.mjs';
 import {restoreVersion, undoVersion} from './history.mjs';
 import {
+  dismissPhotoError,
+  enterPhotoMode,
+  exitPhotoMode,
+  openAutoFrameAiSettings,
+  openPhotoAiSettings,
+  reframePhoto,
+  setPhotoOrientation,
+} from './photo_controller.mjs';
+import {
   applyProject,
   closeProject,
   closeProjectToHome,
@@ -44,6 +66,7 @@ import {
   reopenBridgeProject,
   syncLifecycleFromRestore,
 } from './project_lifecycle.mjs';
+import {activateAR, exportModel, openUrl} from './scene_actions.mjs';
 import {
   loadDemoById,
   openFromHash,
@@ -66,6 +89,7 @@ import {
 import {shareLink} from './share_link.mjs';
 import {bootStudio, drainHostEvents} from './studio_boot.mjs';
 import {sreg} from './studio_store.mjs';
+import {copyPrompt, resetView, setTimeOfDay, setViewOption} from './view_controller.mjs';
 
 let runtimeWired = false;
 
@@ -231,30 +255,73 @@ function wiredDownloadScript(args) {
   return downloadScript(args);
 }
 
+function wiredOnCameraChange(args) { ensureStudioRuntimeWired(); return onCameraChange(args); }
+function wiredSetNavigation(mode) { ensureStudioRuntimeWired(); return setNavigation(mode); }
+function wiredLevelCamera() { ensureStudioRuntimeWired(); return levelCamera(); }
+function wiredSetLensMm(mm) { ensureStudioRuntimeWired(); return setLensMm(mm); }
+function wiredSetEyeHeight(meters) { ensureStudioRuntimeWired(); return setEyeHeight(meters); }
+function wiredCenterOnSelection() { ensureStudioRuntimeWired(); return centerOnSelection(); }
+function wiredSquareUpSelection() { ensureStudioRuntimeWired(); return squareUpSelection(); }
+function wiredResetCamera() { ensureStudioRuntimeWired(); return resetCamera(); }
+function wiredCancelAutoFrame() { ensureStudioRuntimeWired(); return cancelAutoFrame(); }
+function wiredUndoFrame() { ensureStudioRuntimeWired(); return undoFrame(); }
+function wiredDismissFrameError() { ensureStudioRuntimeWired(); return dismissFrameError(); }
+function wiredSetTimeOfDay(args) { ensureStudioRuntimeWired(); return setTimeOfDay(args); }
+function wiredSetViewOption(key, value) { ensureStudioRuntimeWired(); return setViewOption(key, value); }
+function wiredResetView() { ensureStudioRuntimeWired(); return resetView(); }
+function wiredCopyPrompt() { ensureStudioRuntimeWired(); return copyPrompt(); }
+function wiredEnterPhotoMode() { ensureStudioRuntimeWired(); return enterPhotoMode(); }
+function wiredReframePhoto() { ensureStudioRuntimeWired(); return reframePhoto(); }
+function wiredExitPhotoMode() { ensureStudioRuntimeWired(); return exitPhotoMode(); }
+function wiredSetPhotoOrientation(o) { ensureStudioRuntimeWired(); return setPhotoOrientation(o); }
+function wiredOpenPhotoAiSettings() { ensureStudioRuntimeWired(); return openPhotoAiSettings(); }
+function wiredOpenAutoFrameAiSettings() { ensureStudioRuntimeWired(); return openAutoFrameAiSettings(); }
+function wiredDismissPhotoError() { ensureStudioRuntimeWired(); return dismissPhotoError(); }
+function wiredActivateAR() { ensureStudioRuntimeWired(); return activateAR(); }
+function wiredExportModel(format) { ensureStudioRuntimeWired(); return exportModel(format); }
+function wiredOpenUrl(args) { ensureStudioRuntimeWired(); return openUrl(args); }
+
 export {
+  wiredActivateAR as activateAR,
   wiredBootStudio as bootStudio,
+  wiredCancelAutoFrame as cancelAutoFrame,
+  wiredCenterOnSelection as centerOnSelection,
   wiredClearSelection as clearSelection,
   wiredCloseCreateDialog as closeCreateDialog,
   wiredCloseProject as closeProject,
   wiredCloseScriptModal as closeScriptModal,
   wiredCompilePastedScript as compilePastedScript,
   wiredConnectBridge as connectBridge,
+  wiredCopyPrompt as copyPrompt,
+  wiredDismissFrameError as dismissFrameError,
+  wiredDismissPhotoError as dismissPhotoError,
   wiredDownloadScript as downloadScript,
   wiredDrainHostEvents as drainHostEvents,
+  wiredEnterPhotoMode as enterPhotoMode,
+  wiredExitPhotoMode as exitPhotoMode,
+  wiredExportModel as exportModel,
   wiredHideSelectedMeshes as hideSelectedMeshes,
+  wiredLevelCamera as levelCamera,
   wiredLoadDemoById as loadDemoById,
   wiredLoadStarterScript as loadStarterScript,
   wiredOnBookmarkChange as onBookmarkChange,
+  wiredOnCameraChange as onCameraChange,
   wiredOnMeshClick as onMeshClick,
   onSceneError,
   wiredOnSceneLoaded as onSceneLoaded,
+  wiredOpenAutoFrameAiSettings as openAutoFrameAiSettings,
   wiredOpenCreateDialog as openCreateDialog,
   wiredOpenFromUrl as openFromUrl,
+  wiredOpenPhotoAiSettings as openPhotoAiSettings,
   wiredOpenScriptModal as openScriptModal,
+  wiredOpenUrl as openUrl,
   wiredRecompileScript as recompileScript,
+  wiredReframePhoto as reframePhoto,
   wiredReloadScriptFromDisk as reloadScriptFromDisk,
   wiredRemoveSelection as removeSelection,
   wiredReopenBridgeProject as reopenBridgeProject,
+  wiredResetCamera as resetCamera,
+  wiredResetView as resetView,
   wiredRestoreVersion as restoreVersion,
   wiredSaveBookmarkView as saveBookmarkView,
   wiredSelectBookmark as selectBookmark,
@@ -264,6 +331,14 @@ export {
   wiredSetCreateMediaWorkflow as setCreateMediaWorkflow,
   wiredSetCreatePromptWorkflow as setCreatePromptWorkflow,
   setEditSpeedMode,
+  wiredSetEyeHeight as setEyeHeight,
+  wiredSetLensMm as setLensMm,
+  wiredSetNavigation as setNavigation,
+  wiredSetPhotoOrientation as setPhotoOrientation,
+  wiredSetTimeOfDay as setTimeOfDay,
+  wiredSetViewOption as setViewOption,
   wiredShareLink as shareLink,
+  wiredSquareUpSelection as squareUpSelection,
+  wiredUndoFrame as undoFrame,
   wiredUndoVersion as undoVersion,
 };

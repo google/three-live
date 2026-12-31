@@ -18,7 +18,8 @@ export function PhotoOverlay({
   photoErrorSource, photoHeight, photoMode, photoOrientation, photoPendingSource,
   photoRealDataUrl, photoRenderSource, photoRendering, photoScenePrompt, photoSplitPct,
   photoStageH, photoStageW, photoTweak, photoViewMode, photoWidth, setPhotoSplitPct,
-  setPhotoTweak, setPhotoViewMode,
+  setPhotoTweak, setPhotoViewMode, onReframePhoto, onExitPhotoMode, onOpenPhotoAiSettings,
+  onDismissPhotoError,
 }) {
   const photoHasReal = Boolean(photoRealDataUrl);
   const photoActiveVariant = photoHasReal && photoViewMode !== '3d' ? 'photoreal' : '3d';
@@ -36,7 +37,7 @@ export function PhotoOverlay({
       <Box
         className="studio-photo-scrim"
         onClick={() =>
-          photoMode ? Aether.host('studio.reframePhoto') : Aether.host('studio.exitPhotoMode')
+          photoMode ? onReframePhoto() : onExitPhotoMode()
         }
       />
       <VStack className="studio-photo-panel studio-scroll">
@@ -48,7 +49,7 @@ export function PhotoOverlay({
                 id="studio_photo_reframe_btn"
                 className="studio-btn studio-chip-btn"
                 disabled={photoBusy}
-                onClick={() => Aether.host('studio.reframePhoto')}>
+                onClick={() => onReframePhoto()}>
                 ← Reframe
               </Button>
             )}
@@ -234,7 +235,7 @@ export function PhotoOverlay({
                   id="studio_photo_error_settings_btn"
                   type="button"
                   className="studio-btn studio-chip-btn"
-                  onClick={() => Aether.host('studio.openPhotoAiSettings')}>
+                  onClick={() => onOpenPhotoAiSettings()}>
                   AI Settings
                 </Button>
               )}
@@ -243,7 +244,7 @@ export function PhotoOverlay({
                 type="button"
                 className="studio-btn studio-chip-btn"
                 aria-label="Dismiss photoreal error"
-                onClick={() => Aether.host('studio.dismissPhotoError')}>
+                onClick={() => onDismissPhotoError()}>
                 ✕
               </Button>
             </HStack>
@@ -310,7 +311,7 @@ export function PhotoOverlay({
                       prompt: photoScenePrompt,
                     });
                   } else {
-                    Aether.host('studio.openPhotoAiSettings');
+                    onOpenPhotoAiSettings();
                   }
                 }}>
                 {photoRendering && photoPendingSource !== 'cycles' ? 'Rendering...' : 'Make Photoreal ✦'}

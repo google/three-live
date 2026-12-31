@@ -23,28 +23,45 @@ import {
 } from './lib/layers.mjs';
 import {computeSolarDateState} from './lib/solar.mjs';
 import {
+  activateAR as runActivateAR,
   bootStudio,
+  cancelAutoFrame as runCancelAutoFrame,
+  centerOnSelection as runCenterOnSelection,
   clearSelection,
   closeCreateDialog as runCloseCreateDialog,
   closeProject,
   closeScriptModal as runCloseScriptModal,
   compilePastedScript as runCompilePastedScript,
   connectBridge,
+  copyPrompt as runCopyPrompt,
+  dismissFrameError as runDismissFrameError,
+  dismissPhotoError as runDismissPhotoError,
   downloadScript as runDownloadScript,
+  enterPhotoMode as runEnterPhotoMode,
+  exitPhotoMode as runExitPhotoMode,
+  exportModel as runExportModel,
   hideSelectedMeshes,
+  levelCamera as runLevelCamera,
   loadDemoById,
   loadStarterScript as runLoadStarterScript,
   onBookmarkChange as runBookmarkChange,
+  onCameraChange as runCameraChange,
   onMeshClick,
   onSceneError,
   onSceneLoaded,
+  openAutoFrameAiSettings as runOpenAutoFrameAiSettings,
   openCreateDialog as runOpenCreateDialog,
   openFromUrl,
+  openPhotoAiSettings as runOpenPhotoAiSettings,
   openScriptModal as runOpenScriptModal,
+  openUrl as runOpenUrl,
   recompileScript as runRecompileScript,
+  reframePhoto as runReframePhoto,
   reloadScriptFromDisk as runReloadScriptFromDisk,
   removeSelection,
   reopenBridgeProject,
+  resetCamera as runResetCamera,
+  resetView as runResetView,
   restoreVersion as runRestoreVersion,
   saveBookmarkView as runSaveBookmarkView,
   selectBookmark as runSelectBookmark,
@@ -54,7 +71,15 @@ import {
   setCreateMediaWorkflow as applyCreateMediaWorkflow,
   setCreatePromptWorkflow as applyCreatePromptWorkflow,
   setEditSpeedMode as applyEditSpeedMode,
+  setEyeHeight as runSetEyeHeight,
+  setLensMm as runSetLensMm,
+  setNavigation as applyNavigation,
+  setPhotoOrientation as runSetPhotoOrientation,
+  setTimeOfDay as applyTimeOfDay,
+  setViewOption as applyViewOption,
   shareLink as runShareLink,
+  squareUpSelection as runSquareUpSelection,
+  undoFrame as runUndoFrame,
   undoVersion as runUndoVersion,
 } from './lib/studio_runtime.mjs';
 import {
@@ -406,7 +431,7 @@ export default function StudioApp() {
     setBackendModalOpen(false);
   };
   const closePhotoPreview = () => {
-    Aether.host('studio.exitPhotoMode');
+    runExitPhotoMode();
   };
   const selectDrawerTab = (tab) => {
     setActiveTab(tab);
@@ -557,6 +582,30 @@ export default function StudioApp() {
   const handleReloadScriptFromDisk = () => { runReloadScriptFromDisk(); };
   const handleRecompileScript = (args) => { runRecompileScript(args); };
   const handleDownloadScript = (args) => { runDownloadScript(args); };
+  const handleSetNavigation = (mode) => { applyNavigation(mode); };
+  const handleLevelCamera = () => { runLevelCamera(); };
+  const handleSetLensMm = (mm) => { runSetLensMm(mm); };
+  const handleSetEyeHeight = (m) => { runSetEyeHeight(m); };
+  const handleCenterOnSelection = () => { runCenterOnSelection(); };
+  const handleSquareUpSelection = () => { runSquareUpSelection(); };
+  const handleResetCamera = () => { runResetCamera(); };
+  const handleCancelAutoFrame = () => { runCancelAutoFrame(); };
+  const handleUndoFrame = () => { runUndoFrame(); };
+  const handleDismissFrameError = () => { runDismissFrameError(); };
+  const handleSetTimeOfDay = (args) => { applyTimeOfDay(args); };
+  const handleSetViewOption = (k, v) => { applyViewOption(k, v); };
+  const handleResetView = () => { runResetView(); };
+  const handleCopyPrompt = () => { runCopyPrompt(); };
+  const handleEnterPhotoMode = () => { runEnterPhotoMode(); };
+  const handleReframePhoto = () => { runReframePhoto(); };
+  const handleExitPhotoMode = () => { runExitPhotoMode(); };
+  const handleSetPhotoOrientation = (o) => { runSetPhotoOrientation(o); };
+  const handleOpenPhotoAiSettings = () => { runOpenPhotoAiSettings(); };
+  const handleOpenAutoFrameAiSettings = () => { runOpenAutoFrameAiSettings(); };
+  const handleDismissPhotoError = () => { runDismissPhotoError(); };
+  const handleActivateAR = () => { runActivateAR(); };
+  const handleExportModel = (fmt) => { runExportModel(fmt); };
+  const handleOpenUrl = (args) => { runOpenUrl(args); };
   const handleReopenBridgeProject = () => {
     reopenBridgeProject();
   };
@@ -670,7 +719,7 @@ export default function StudioApp() {
           })
         }
         onCameraChange={(e) =>
-          Aether.host('studio.onCameraChange', {
+          runCameraChange({
             orbit: e.orbit,
             phi: e.phi,
             target: e.target,
@@ -738,6 +787,7 @@ export default function StudioApp() {
           visibleLayerCount={visibleLayerCount} onToggleLayer={handleToggleLayer}
           onSoloLayer={handleSoloLayer} onShowAllLayers={handleShowAllLayers}
           onHideAllLayers={handleHideAllLayers} onSetLayerFilter={handleSetLayerFilter}
+          onOpenUrl={handleOpenUrl}
         />
 
         {appReady && !hasModel && (
@@ -756,6 +806,7 @@ export default function StudioApp() {
             frameSaveName={frameSaveName} frameSaveOpen={frameSaveOpen} photoBusy={photoBusy}
             photoOrientation={photoOrientation} setFrameSaveName={setFrameSaveName}
             setFrameSaveOpen={setFrameSaveOpen} onSaveBookmarkView={handleSaveBookmarkView}
+            onSetPhotoOrientation={handleSetPhotoOrientation} onExitPhotoMode={handleExitPhotoMode}
           />
         )}
 
@@ -775,6 +826,11 @@ export default function StudioApp() {
           selections={selections} setFrameOpen={setFrameOpen}
           onToggleCutaway={handleToggleCutaway} onRestoreHiddenMeshes={handleRestoreHiddenMeshes}
           onHideSelectedMeshes={handleHideSelectedMeshes}
+          onOpenAutoFrameAiSettings={handleOpenAutoFrameAiSettings}
+          onDismissFrameError={handleDismissFrameError} onLevelCamera={handleLevelCamera}
+          onSetLensMm={handleSetLensMm} onSetEyeHeight={handleSetEyeHeight}
+          onCenterOnSelection={handleCenterOnSelection}
+          onSquareUpSelection={handleSquareUpSelection}
         />
 
         {!photoOpen && hasSolar && sunOpen && (
@@ -782,7 +838,7 @@ export default function StudioApp() {
             popoverBottom={popoverBottom} solarDate={solarDate} sunriseHour={sunriseHour}
             sunriseLabel={sunriseLabel} sunsetHour={sunsetHour} sunsetLabel={sunsetLabel}
             timeOfDay={timeOfDay} timeOfDayLabel={timeOfDayLabel}
-            onSetSolarDate={handleSetSolarDate}
+            onSetSolarDate={handleSetSolarDate} onSetTimeOfDay={handleSetTimeOfDay}
           />
         )}
 
@@ -793,6 +849,7 @@ export default function StudioApp() {
             photoBusy={photoBusy} photoCanNativeShare={photoCanNativeShare}
             photoPendingSource={photoPendingSource} photoRendering={photoRendering}
             setFrameOpen={setFrameOpen} setSunOpen={setSunOpen} sunOpen={sunOpen}
+            onCancelAutoFrame={handleCancelAutoFrame} onUndoFrame={handleUndoFrame}
           />
         )}
 
@@ -805,13 +862,15 @@ export default function StudioApp() {
             setHistoryOpen={setHistoryOpen} setLayersOpen={setLayersOpen} setSunOpen={setSunOpen}
             setWalkFov={setWalkFov} showWalk={showWalk} sunOpen={sunOpen} walkFov={walkFov}
             onClearSelection={handleClearSelection} onSelectBookmark={handleSelectBookmark}
+            onSetNavigation={handleSetNavigation} onEnterPhotoMode={handleEnterPhotoMode}
+            onResetCamera={handleResetCamera}
           />
         )}
       </Box>
 
       {/* Web only: the native apps draw their own AR button in the viewport */}
       {appReady && hasModel && arPill && arAvailable && !photoMode && !drawerOpen && (
-        <WebArPill xrDevice={xrDevice} xrEnterLabel={xrEnterLabel} />
+        <WebArPill xrDevice={xrDevice} xrEnterLabel={xrEnterLabel} onActivateAR={handleActivateAR} />
       )}
 
       {/* Collapsible Edit Surface: Right drawer on desktop/tablet, bottom sheet on phone */}
@@ -851,7 +910,10 @@ export default function StudioApp() {
             onSetEditSpeedMode={handleSetEditSpeedMode} onCloseProject={handleCloseProject}
             onRestoreVersion={handleRestoreVersion} onUndoVersion={handleUndoVersion}
             onOpenCreateDialog={handleOpenCreateDialog} onOpenScriptModal={handleOpenScriptModal}
-            onShareLink={handleShareLink}
+            onShareLink={handleShareLink} onCopyPrompt={handleCopyPrompt}
+            onSetViewOption={handleSetViewOption} onResetView={handleResetView}
+            onActivateAR={handleActivateAR} onExportModel={handleExportModel}
+            onOpenUrl={handleOpenUrl}
           />
         </Box>
       )}
@@ -896,7 +958,10 @@ export default function StudioApp() {
             onSetEditSpeedMode={handleSetEditSpeedMode} onCloseProject={handleCloseProject}
             onRestoreVersion={handleRestoreVersion} onUndoVersion={handleUndoVersion}
             onOpenCreateDialog={handleOpenCreateDialog} onOpenScriptModal={handleOpenScriptModal}
-            onShareLink={handleShareLink}
+            onShareLink={handleShareLink} onCopyPrompt={handleCopyPrompt}
+            onSetViewOption={handleSetViewOption} onResetView={handleResetView}
+            onActivateAR={handleActivateAR} onExportModel={handleExportModel}
+            onOpenUrl={handleOpenUrl}
           />
         </Box>
       )}
@@ -926,7 +991,9 @@ export default function StudioApp() {
           photoSplitPct={photoSplitPct} photoStageH={photoStageH} photoStageW={photoStageW}
           photoTweak={photoTweak} photoViewMode={photoViewMode} photoWidth={photoWidth}
           setPhotoSplitPct={setPhotoSplitPct} setPhotoTweak={setPhotoTweak}
-          setPhotoViewMode={setPhotoViewMode}
+          setPhotoViewMode={setPhotoViewMode} onReframePhoto={handleReframePhoto}
+          onExitPhotoMode={handleExitPhotoMode} onOpenPhotoAiSettings={handleOpenPhotoAiSettings}
+          onDismissPhotoError={handleDismissPhotoError}
         />
       )}
 

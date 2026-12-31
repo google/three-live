@@ -23,11 +23,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.atan
-import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
-import kotlin.math.tan
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -51,13 +48,6 @@ internal fun AppHostFunctions.frameIsLevelOrbit(raw: String): Boolean {
   return abs(p.second - 90.0) <= 0.75
 }
 
-internal fun AppHostFunctions.frameLevelOrbit(raw: String): String {
-  val p = frameParseOrbit(raw)
-  val theta = p?.first ?: 0.0
-  val radius = p?.third ?: "auto"
-  return String.format(Locale.US, "%.2fdeg 90deg %s", theta, radius)
-}
-
 internal fun AppHostFunctions.frameParseMeters(tok: String): Double? {
   val s = tok.trim().lowercase(Locale.US)
   if (s.isEmpty() || s == "auto" || s.endsWith("%") || s.endsWith("cm") || s.endsWith("mm")) return null
@@ -72,26 +62,6 @@ internal fun AppHostFunctions.frameParseTargetMeters(raw: String): Triple<Double
   val y = frameParseMeters(parts[1]) ?: return null
   val z = frameParseMeters(parts[2]) ?: return null
   return Triple(x, y, z)
-}
-
-internal fun AppHostFunctions.frameTiltToLensShift(pitchDeg: Double, fovDeg: Double, existingShift: Double = 0.0): Pair<Double, Double> {
-  val maxShift = 0.35
-  val s0 = if (existingShift.isFinite()) existingShift.coerceIn(-maxShift, maxShift) else 0.0
-  if (!pitchDeg.isFinite()) return Pair(if (s0 == 0.0) 0.0 else s0, 0.0)
-  val pitch = pitchDeg.coerceIn(-85.0, 85.0)
-  if (abs(pitch) <= 0.75) return Pair(if (s0 == 0.0) 0.0 else s0, 0.0)
-  val fov = if (fovDeg.isFinite() && fovDeg > 0.0) fovDeg.coerceIn(12.0, 110.0) else 30.0
-  val denom = 2.0 * tan(fov * PI / 360.0)
-  val basePitchRad = atan(s0 * denom)
-  val totalPitchDeg = (pitch + basePitchRad * 180.0 / PI).coerceIn(-85.0, 85.0)
-  val rawShift = tan(totalPitchDeg * PI / 180.0) / denom
-  var shift = rawShift.coerceIn(-maxShift, maxShift)
-  if (abs(shift) <= 1e-4) shift = 0.0
-  shift = (shift * 10000.0).roundToInt() / 10000.0
-  if (shift == 0.0) shift = 0.0
-  val newPitchRad = atan(shift * denom)
-  val absorbedDeltaDeg = (newPitchRad - basePitchRad) * 180.0 / PI
-  return Pair(shift, absorbedDeltaDeg)
 }
 
 internal fun AppHostFunctions.emitCameraAction(store: StateStore, payload: JSONObject) {

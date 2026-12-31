@@ -14,9 +14,6 @@
 
 import {
   applyCapturedPhotoBlob,
-  exitPhotoMode,
-  openAutoFrameBackendModal,
-  reframePhoto,
   resolvePhotoCapability,
   resolvePhotoCaptureOrientation,
   saveCurrentPhoto,
@@ -30,45 +27,67 @@ import {batch, ctx, isBridgeProjectActive, read, showToast, write} from './state
 import {clearSelection} from './viewport.ts';
 
 export const photoHandlers = {
-  'studio.enterPhotoMode': {
-    run: () => {
-      if (!read('hasModel', false)) {
-        showToast('Open a model before opening Photo mode');
-        return;
-      }
-      const orient = resolvePhotoCaptureOrientation(undefined);
-      let canShare = false;
-      try {
-        if (typeof navigator !== 'undefined' && typeof navigator.canShare === 'function' && typeof File === 'function') {
-          canShare = Boolean(navigator.canShare({files: [new File([new Uint8Array(1)], 'photo.png', {type: 'image/png'})]}));
+  'studio.host.photo': {
+    run: async ({args}) => {
+      const a = args || {};
+      const op = String(a.op || '');
+      if (op === 'enter') {
+        const orient = resolvePhotoCaptureOrientation(undefined);
+        let canShare = false;
+        try {
+          if (typeof navigator !== 'undefined' && typeof navigator.canShare === 'function' && typeof File === 'function') {
+            canShare = Boolean(navigator.canShare({files: [new File([new Uint8Array(1)], 'photo.png', {type: 'image/png'})]}));
+          }
+        } catch {
+          canShare = false;
         }
-      } catch {
-        canShare = false;
+        batch(() => {
+          write('photoOrientation', orient);
+          write('photoCanNativeShare', canShare);
+        });
+        updateBackendStatus();
+        syncPhotoStageLayout(0, 0);
+        return {ok: true};
       }
-      batch(() => {
-        write('photoMode', true);
-        write('photoOpen', false);
-        write('photoOrientation', orient);
-        write('photoCanNativeShare', canShare);
-        write('layersOpen', false);
-        write('sunOpen', false);
-        write('frameOpen', false);
-        write('frameSaveOpen', false);
-        write('frameAutoError', '');
-        write('photoError', '');
-      });
-      updateBackendStatus();
-      syncPhotoStageLayout(0, 0);
-    },
-  },
-  'studio.reframePhoto': {
-    run: () => {
-      reframePhoto();
-    },
-  },
-  'studio.exitPhotoMode': {
-    run: () => {
-      exitPhotoMode();
+      if (op === 'reframe') {
+        ctx.photoCaptureGen += 1;
+        ctx.photoRenderGen += 1;
+        syncPhotoStageLayout(0, 0);
+        return {ok: true};
+      }
+      if (op === 'exit') {
+        ctx.frameAutoGen += 1;
+        if (ctx.frameAutoAbort) {
+          try { ctx.frameAutoAbort.abort(); } catch { /* ignore */ }
+          ctx.frameAutoAbort = null;
+        }
+        ctx.photoCaptureGen += 1;
+        ctx.photoRenderGen += 1;
+        return {ok: true};
+      }
+      if (op === 'setOrientation') {
+        const raw = typeof a.orientation === 'string' && a.orientation ? a.orientation : undefined;
+        const next = resolvePhotoCaptureOrientation(raw);
+        if (String(read('photoOrientation', '')) === next && read('photoOpen', false) && !read('photoBusy', false)) {
+          return {ok: true};
+        }
+        if (a.recapture) {
+          await startPhotoCapture(next, true);
+        } else {
+          write('photoOrientation', next);
+          syncPhotoStageLayout(0, 0);
+        }
+        return {ok: true};
+      }
+      if (op === 'syncStage') {
+        syncPhotoStageLayout();
+        return {ok: true};
+      }
+      if (op === 'startCapture') {
+        void startPhotoCapture(undefined);
+        return {ok: true};
+      }
+      return {ok: false};
     },
   },
   'studio.shootPhoto': {
@@ -133,25 +152,6 @@ export const photoHandlers = {
       }
     },
   },
-  'studio.setPhotoOrientation': {
-    run: async ({args}) => {
-      const raw = args && args.orientation !== undefined ? String(args.orientation) : '';
-      const next = resolvePhotoCaptureOrientation(raw);
-      if (
-        String(read('photoOrientation', '')) === next &&
-        read('photoOpen', false) &&
-        !read('photoBusy', false)
-      ) {
-        return;
-      }
-      if (read('photoOpen', false) && read('hasModel', false)) {
-        await startPhotoCapture(next, true);
-      } else {
-        write('photoOrientation', next);
-        syncPhotoStageLayout(0, 0);
-      }
-    },
-  },
   'studio.onPhotoCaptured': {
     run: async ({args}) => {
       const ev = args || {};
@@ -206,36 +206,6 @@ export const photoHandlers = {
   'studio.sharePhoto': {
     run: async ({args}) => {
       await shareCurrentPhoto(args && args.variant);
-    },
-  },
-  'studio.openPhotoAiSettings': {
-    run: () => {
-      // Reuse the single AI Backend dialog on top of Photo Preview without
-      // closing the captured photo or changing the Edit pane's `backendMode`.
-      batch(() => {
-        write('backendModalTab', '');
-        write('backendModalNotice', '');
-        write('backendModalContext', '');
-        write('photoSettingsOpen', true);
-        write('backendModalOpen', true);
-      });
-      updateBackendStatus();
-    },
-  },
-  'studio.openAutoFrameAiSettings': {
-    run: () => {
-      // Open the single AI Backend dialog without changing live or persisted
-      // `backendMode` (so dismissing preserves Bridge/Offline).
-      openAutoFrameBackendModal();
-    },
-  },
-  'studio.dismissPhotoError': {
-    run: () => {
-      batch(() => {
-        write('photoError', '');
-        write('photoErrorSource', '');
-      });
-      if (read('photoOpen', false)) syncPhotoStageLayout();
     },
   },
 };

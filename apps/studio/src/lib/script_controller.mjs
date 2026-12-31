@@ -217,7 +217,7 @@ export async function recompileScript(args) {
       id: 'studio_script_modal_input',
     }).catch(() => null);
     if (reqGen !== sctx.scriptModalReqGen || !readBool('scriptModalOpen', false)) {
-      write('scriptModalBusy', false);
+      if (reqGen === sctx.scriptModalReqGen) write('scriptModalBusy', false);
       return;
     }
     if (inp && typeof inp.value === 'string' && inp.value) code = inp.value;
@@ -255,11 +255,14 @@ export async function recompileScript(args) {
           summary: 'Edited ' + baseName,
         }),
       });
+      if (reqGen !== sctx.scriptModalReqGen) return;
       const data = await res.json().catch(() => ({}));
       if (!res || !res.ok) throw new Error((data && data.error) || 'HTTP ' + (res ? res.status : 'error'));
+      if (reqGen !== sctx.scriptModalReqGen) return;
       if (data && data.project && typeof sreg.applyProject === 'function') {
         await sreg.applyProject(data.project, base, true);
       }
+      if (reqGen !== sctx.scriptModalReqGen) return;
       batch(() => {
         write('scriptModalOriginal', code);
         write('scriptModalDiskChanged', false);
@@ -268,10 +271,12 @@ export async function recompileScript(args) {
       });
       showToast('Saved & recompiled ' + baseName);
     } catch (err) {
-      batch(() => {
-        write('scriptModalBusy', false);
-        write('scriptModalError', (err && err.message) || String(err));
-      });
+      if (reqGen === sctx.scriptModalReqGen) {
+        batch(() => {
+          write('scriptModalBusy', false);
+          write('scriptModalError', (err && err.message) || String(err));
+        });
+      }
     }
     return;
   }
@@ -304,6 +309,10 @@ export async function recompileScript(args) {
   try {
     await callHost('studio.host.snapshot', beginPayload);
     pendingStarted = true;
+    if (reqGen !== sctx.scriptModalReqGen) {
+      await callHost('studio.host.snapshot', {op: 'closePending', kinds: ['script']}).catch(() => null);
+      return;
+    }
     sctx.scriptCompileStartedAt = nowMs();
     await callHost('studio.host.openScene', execPayload);
   } catch (err) {
@@ -316,10 +325,12 @@ export async function recompileScript(args) {
         sreg.syncLifecycleFromRestore(restored);
       }
     }
-    batch(() => {
-      write('scriptModalBusy', false);
-      write('scriptModalError', (err && err.message) || String(err));
-    });
+    if (reqGen === sctx.scriptModalReqGen) {
+      batch(() => {
+        write('scriptModalBusy', false);
+        write('scriptModalError', (err && err.message) || String(err));
+      });
+    }
   }
 }
 

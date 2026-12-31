@@ -258,6 +258,10 @@ export const sctx = {
   drainLoopGen: 0,
   drainRetryTimer: null,
   scriptCompileStartedAt: 0,
+  lastCameraTarget: '',
+  sceneDefaultTarget: '',
+  lastWalkPitchDeg: NaN,
+  lastSceneBounds: null,
 };
 
 /** Late-bound cross-module callbacks (prevents circular ES module imports). */
@@ -328,4 +332,8 @@ export function resetStudioControllerState() {
   sctx.drainLoopGen += 1;
   sctx.drainRetryTimer = null;
   sctx.scriptCompileStartedAt = 0;
+  sctx.lastCameraTarget = '';
+  sctx.sceneDefaultTarget = '';
+  sctx.lastWalkPitchDeg = NaN;
+  sctx.lastSceneBounds = null;
 }

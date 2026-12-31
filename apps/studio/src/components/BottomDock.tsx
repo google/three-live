@@ -16,6 +16,7 @@ export function BottomDock({
   activeBookmark, activeTab, bookmarkNames, drawerOpen, hasSolar, isWalking, isWide, photoMode,
   photoOpen, selectDrawerTab, setDrawerOpen, setFrameOpen, setHistoryOpen, setLayersOpen,
   setSunOpen, setWalkFov, showWalk, sunOpen, walkFov, onClearSelection, onSelectBookmark,
+  onSetNavigation, onEnterPhotoMode, onResetCamera,
 }) {
   return (
     <HStack
@@ -29,13 +30,13 @@ export function BottomDock({
           className="studio-dock-track">
           <Button
             className={!isWalking ? 'studio-btn studio-dock-seg-active' : 'studio-btn studio-dock-seg'}
-            onClick={() => Aether.host('studio.setNavigation', {mode: 'orbit'})}>
+            onClick={() => onSetNavigation('orbit')}>
             Orbit
           </Button>
           <Button
             className={isWalking ? 'studio-btn studio-dock-seg-active' : 'studio-btn studio-dock-seg'}
             onClick={() => {
-              Aether.host('studio.setNavigation', {mode: 'walkthrough'});
+              onSetNavigation('walkthrough');
               if (!activeBookmark && bookmarkNames.length > 0) {
                 onSelectBookmark(bookmarkNames[0]);
               }
@@ -46,7 +47,7 @@ export function BottomDock({
       ) : (
         <Button
           className="studio-btn studio-pill-btn-active"
-          onClick={() => Aether.host('studio.setNavigation', {mode: 'orbit'})}>
+          onClick={() => onSetNavigation('orbit')}>
           Orbit
         </Button>
       )}
@@ -82,12 +83,12 @@ export function BottomDock({
       <Button
         id="studio_photo_btn"
         className={photoMode || photoOpen ? 'studio-btn studio-pill-btn-active' : 'studio-btn studio-pill-btn'}
-        onClick={() => Aether.host('studio.enterPhotoMode')}>
+        onClick={() => onEnterPhotoMode()}>
         Photo
       </Button>
       <Button
         className="studio-btn studio-pill-btn"
-        onClick={() => Aether.host('studio.resetCamera')}>
+        onClick={() => onResetCamera()}>
         Reset
       </Button>
       <Box className="studio-divider-v-soft" />
@@ -121,12 +122,12 @@ export function BottomDock({
   );
 }
 
-export function WebArPill({xrDevice, xrEnterLabel}) {
+export function WebArPill({xrDevice, xrEnterLabel, onActivateAR}) {
   return (
     <Button
       id="studio_ar_pill"
       className="studio-pill studio-interactive studio-btn studio-ar-pill"
-      onClick={() => Aether.host('studio.activateAR')}>
+      onClick={() => onActivateAR()}>
       {xrDevice === 'headset' ? xrEnterLabel : 'View in AR'}
     </Button>
   );

@@ -867,11 +867,14 @@ test('Studio TSX, Web, Android, and iOS maintain solar mood binding parity', () 
   assert.ok(tsxSrc.includes('mood={viewMood}'), 'index.tsx must bind mood={viewMood}');
   assert.ok(tsxSrc.includes("timeOfDay={hasSolar ? (timeOfDayExpr || String(timeOfDay)) : ''}"), 'index.tsx must bind symbolic timeOfDayExpr');
   assert.ok(tsxSrc.includes("{hour: 20.5, mood: 'dusk'}"), 'Dusk chip must pass mood: dusk');
+  const sharedLibSrc = readSharedLibSource(STUDIO_ROOT);
+  assert.ok(sharedLibSrc.includes('normalizeSolarMood'), 'shared src/lib/ must implement normalizeSolarMood');
+  assert.ok(sharedLibSrc.includes('timeOfDayExpr'), 'shared src/lib/ must implement timeOfDayExpr');
   const sidecarLibSrc = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'lib', 'sidecar_config.mjs'), 'utf8');
   for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
     const rawHost = readHostSource(hostPath === WEB_HOST_PATH ? 'web' : hostPath === ANDROID_HOST_PATH ? 'android' : 'ios', STUDIO_ROOT);
     const src = hostPath === WEB_HOST_PATH ? rawHost + '\n' + sidecarLibSrc : rawHost;
-    for (const token of ['normalizeSolarMood', 'isNumericMood', 'timeOfDayExpr', 'viewMood']) {
+    for (const token of ['isNumericMood', 'viewMood']) {
       assert.ok(src.includes(token), `${path.basename(hostPath)} must implement ${token}`);
     }
   }
@@ -965,12 +968,14 @@ test('sidecar and Studio hosts support exposure="auto" and adaptive exposure bou
   }
 
   const tsxSrc = readStudioJsx(STUDIO_ROOT);
-  for (const token of ['exposure={viewExposureAttr}', 'exposureMin={viewExposureMin}', 'exposureMax={viewExposureMax}', 'exposureSpeed={viewExposureSpeed}', "key: 'exposureAuto'"]) {
+  for (const token of ['exposure={viewExposureAttr}', 'exposureMin={viewExposureMin}', 'exposureMax={viewExposureMax}', 'exposureSpeed={viewExposureSpeed}', "onSetViewOption('exposureAuto'"]) {
     assert.ok(tsxSrc.includes(token), `index.tsx must include ${token}`);
   }
+  const sharedLibSrc = readSharedLibSource(STUDIO_ROOT);
+  assert.ok(sharedLibSrc.includes("'exposureAuto'"), 'shared src/lib/ must handle exposureAuto');
   for (const hostPath of [ANDROID_HOST_PATH, IOS_HOST_PATH]) {
     const src = readHostSource(hostPath === ANDROID_HOST_PATH ? 'android' : 'ios', STUDIO_ROOT);
-    for (const token of ['"exposureAuto"', '"viewExposureAuto"', '"viewExposureAttr"', '"viewExposureMin"', '"viewExposureMax"', '"viewExposureSpeed"', 'applyViewerExposure', 'lastViewerExposure']) {
+    for (const token of ['"viewExposureAuto"', '"viewExposureAttr"', '"viewExposureMin"', '"viewExposureMax"', '"viewExposureSpeed"', 'applyViewerExposure', 'lastViewerExposure']) {
       assert.ok(src.includes(token), `${path.basename(hostPath)} must include ${token}`);
     }
   }

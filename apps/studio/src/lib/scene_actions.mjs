@@ -1,0 +1,139 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * Shared AR launch, model export dispatch, and validated URL opening across
+ * Web, Android, and iOS. Offline native GLB/USDZ export via `threeLive.exportModel`
+ * + `Aether.blobs` (`A5`) finishes in `S5`.
+ */
+
+import {
+  asStr,
+  callHost,
+  isBridgeProjectActive,
+  readArray,
+  readBool,
+  readStr,
+  sctx,
+  showToast,
+} from './studio_store.mjs';
+import {parseHttpUrl} from './url_utils.mjs';
+
+export function slugifyFilename(raw, fallback = 'scene') {
+  const s = asStr(raw, '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return s || fallback;
+}
+
+export function openUrl(args) {
+  const a = args || {};
+  const raw = asStr(a.url, '').trim();
+  if (!raw) return false;
+  const parsed = parseHttpUrl(raw);
+  if (!parsed) return false;
+  void callHost('studio.host.openUrl', {
+    url: parsed.href,
+    download: Boolean(a.download),
+    filename: asStr(a.filename, ''),
+  }).catch(() => {});
+  return true;
+}
+
+export async function exportModel(rawFormat) {
+  const format = asStr(rawFormat, 'glb').trim().toLowerCase() || 'glb';
+  if (!readBool('hasModel', false)) {
+    showToast('Open a model before exporting');
+    return;
+  }
+  const slug = slugifyFilename(
+    readStr('title', '') || readStr('modelFile', '') || readStr('entryFile', ''),
+    'scene',
+  );
+  if (format === 'js') {
+    await callHost('studio.host.openScene', {op: 'exportModel', format: 'js', slug}).catch((err) => {
+      showToast('Export failed: ' + ((err && err.message) || String(err)));
+    });
+    return;
+  }
+  if (sctx.platform === 'web') {
+    const primaryUrl = readStr('primaryGlbExportUrl', '').trim();
+    if (format === 'glb' && primaryUrl) {
+      const fn = readStr('modelFile', '').trim() || slug + '.glb';
+      if (openUrl({url: primaryUrl, download: true, filename: fn})) {
+        showToast('Downloading ' + fn);
+      }
+      return;
+    }
+    await callHost('studio.host.openScene', {op: 'exportModel', format, slug}).catch((err) => {
+      showToast('Export failed: ' + ((err && err.message) || String(err)));
+    });
+    return;
+  }
+
+  if (isBridgeProjectActive()) {
+    const exportsList = readArray('exportsList');
+    let matchUrl = '';
+    for (let i = 0; i < exportsList.length; i++) {
+      const ex = exportsList[i];
+      const fn = asStr(ex && ex.filename, '').toLowerCase();
+      if (fn.endsWith('.' + format)) {
+        matchUrl = asStr(ex && ex.url, '');
+        break;
+      }
+    }
+    if (!matchUrl && format === 'glb') {
+      matchUrl = readStr('modelUrl', '');
+    }
+    if (matchUrl && openUrl({url: matchUrl})) return;
+  }
+  const plat = sctx.platform === 'ios' ? 'iOS' : 'Android';
+  showToast('Connect a bridge to export .' + format + ' on ' + plat);
+}
+
+export async function activateAR() {
+  if (sctx.platform === 'web') {
+    const pre = await callHost('studio.host.openScene', {op: 'arPreflight'}).catch(() => null);
+    if (pre && pre.blockedMessage) {
+      showToast(asStr(pre.blockedMessage, 'AR is unavailable on this device'), Number(pre.durationMs) || 9000);
+      return;
+    }
+  }
+  try {
+    const res = await callHost('threeLive.activateAR', {});
+    if (res && res.supported === false) {
+      if (sctx.platform === 'android') {
+        showToast('Use the AR button in the viewport to launch Scene Viewer');
+      } else if (sctx.platform === 'ios') {
+        showToast('Use the AR button in the viewport to launch Quick Look');
+      } else {
+        showToast('AR is unavailable on this device');
+      }
+      return;
+    }
+    if (res && res.activated === false) {
+      showToast(asStr(res.reason || res.error || res.status, 'AR session did not start'));
+    }
+  } catch (err) {
+    if (sctx.platform === 'android') {
+      showToast('Use the AR button in the viewport to launch Scene Viewer');
+    } else if (sctx.platform === 'ios') {
+      showToast('Use the AR button in the viewport to launch Quick Look');
+    } else {
+      showToast('AR unavailable: ' + ((err && err.message) || String(err)));
+    }
+  }
+}

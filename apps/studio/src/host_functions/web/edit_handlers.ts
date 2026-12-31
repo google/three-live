@@ -13,7 +13,6 @@
 // limitations under the License.
 
 import {
-  buildCopyPromptText,
   reportPatchFailure,
   startBridgeEdit,
 } from './bridge.ts';
@@ -37,7 +36,6 @@ import {
   showToast,
   write,
 } from './state.ts';
-import {writeClipboardText} from './utils.ts';
 
 export const editHandlers = {
   'studio.selectDirectProvider': {
@@ -216,22 +214,10 @@ export const editHandlers = {
       await startBridgeEdit(prompt, selections, speedMode === 'fast' ? 'patch' : speedMode);
     },
   },
-  'studio.copyPrompt': {
-    run: async () => {
-      const text = buildCopyPromptText();
-      if (!text) return;
-      try {
-        await writeClipboardText(text);
-        showToast('Copied context prompt');
-      } catch {
-        showToast('Could not write to clipboard');
-      }
-    },
-  },
-  'studio.openUrl': {
+  'studio.host.openUrl': {
     run: ({args}) => {
-      const url = String((args && args.url) || '');
-      if (!url) return;
+      const url = String((args && args.url) || '').trim();
+      if (!url || !/^https?:\/\//i.test(url)) return {ok: false};
       if (args && args.download) {
         const link = document.createElement('a');
         link.href = url;
@@ -242,6 +228,7 @@ export const editHandlers = {
       } else {
         window.open(url, '_blank', 'noopener,noreferrer');
       }
+      return {ok: true};
     },
   },
 };

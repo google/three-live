@@ -241,12 +241,15 @@ export function sanitizeSaveFilename(raw, fallback = 'scene.js') {
     .replace(/\\/g, '/')
     .split('/')
     .pop() || '';
-  const cleaned = leaf
+  let cleaned = leaf
     .replace(/[\x00-\x1f\x7f]/g, '')
     .replace(/:/g, '_')
-    .trim()
-    .replace(/^\.+/, '')
     .trim();
+  let start = 0;
+  while (start < cleaned.length && (cleaned[start] === '.' || /\s/.test(cleaned[start]))) {
+    start += 1;
+  }
+  cleaned = cleaned.slice(start).trim();
   if (!cleaned || cleaned === '.' || cleaned === '..') return fallback;
   if (cleaned.length <= 128) return cleaned;
   const dot = cleaned.lastIndexOf('.');

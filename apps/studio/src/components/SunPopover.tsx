@@ -14,7 +14,7 @@
 
 export function SunPopover({
   popoverBottom, solarDate, sunriseHour, sunriseLabel, sunsetHour, sunsetLabel, timeOfDay,
-  timeOfDayLabel, onSetSolarDate,
+  timeOfDayLabel, onSetSolarDate, onSetTimeOfDay,
 }) {
   return (
     <VStack
@@ -44,7 +44,7 @@ export function SunPopover({
           step={0.25}
           value={timeOfDay}
           aria-label="Time of day"
-          onChange={(e) => Aether.host('studio.setTimeOfDay', {hour: Number(e.target.value)})}
+          onChange={(e) => onSetTimeOfDay({hour: Number(e.target.value)})}
         />
         <HStack className="studio-justify-between studio-w-full">
           <Text className="studio-micro">00:00</Text>
@@ -56,12 +56,12 @@ export function SunPopover({
       </VStack>
 
       <HStack className="studio-g-4 studio-wrap studio-items-center">
-        <Button className="studio-btn studio-chip-btn" onClick={() => Aether.host('studio.setTimeOfDay', {hour: 5.5, mood: 'dawn'})}>Dawn</Button>
-        <Button className="studio-btn studio-chip-btn" onClick={() => Aether.host('studio.setTimeOfDay', {hour: sunriseHour, mood: 'sunrise'})}>Sunrise</Button>
-        <Button className="studio-btn studio-chip-btn" onClick={() => Aether.host('studio.setTimeOfDay', {hour: 12.5, mood: 'noon'})}>Noon</Button>
-        <Button className="studio-btn studio-chip-btn" onClick={() => Aether.host('studio.setTimeOfDay', {hour: sunsetHour, mood: 'sunset'})}>Sunset</Button>
-        <Button className="studio-btn studio-chip-btn" onClick={() => Aether.host('studio.setTimeOfDay', {hour: 20.5, mood: 'dusk'})}>Dusk</Button>
-        <Button className="studio-btn studio-chip-btn" onClick={() => Aether.host('studio.setTimeOfDay', {hour: 23.0, mood: 'night'})}>Night</Button>
+        <Button className="studio-btn studio-chip-btn" onClick={() => onSetTimeOfDay({hour: 5.5, mood: 'dawn'})}>Dawn</Button>
+        <Button className="studio-btn studio-chip-btn" onClick={() => onSetTimeOfDay({hour: sunriseHour, mood: 'sunrise'})}>Sunrise</Button>
+        <Button className="studio-btn studio-chip-btn" onClick={() => onSetTimeOfDay({hour: 12.5, mood: 'noon'})}>Noon</Button>
+        <Button className="studio-btn studio-chip-btn" onClick={() => onSetTimeOfDay({hour: sunsetHour, mood: 'sunset'})}>Sunset</Button>
+        <Button className="studio-btn studio-chip-btn" onClick={() => onSetTimeOfDay({hour: 20.5, mood: 'dusk'})}>Dusk</Button>
+        <Button className="studio-btn studio-chip-btn" onClick={() => onSetTimeOfDay({hour: 23.0, mood: 'night'})}>Night</Button>
       </HStack>
 
       <HStack className="studio-row-between studio-g-4 studio-wrap studio-w-full">

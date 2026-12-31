@@ -50,7 +50,7 @@ export function ViewfinderMatte({vfFrameH, vfFrameW, vfPadX, vfPadY}) {
 
 export function ViewfinderTopBar({
   activeBookmark, frameAutoBusy, frameSaveName, frameSaveOpen, photoBusy, photoOrientation,
-  setFrameSaveName, setFrameSaveOpen, onSaveBookmarkView,
+  setFrameSaveName, setFrameSaveOpen, onSaveBookmarkView, onSetPhotoOrientation, onExitPhotoMode,
 }) {
   const effectivePhotoOrientation = photoOrientation === 'portrait' ? 'portrait' : 'landscape';
   return (
@@ -66,7 +66,7 @@ export function ViewfinderTopBar({
           className={effectivePhotoOrientation === 'landscape' ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
           disabled={photoBusy || frameAutoBusy}
           aria-label="Landscape 4:3"
-          onClick={() => Aether.host('studio.setPhotoOrientation', {orientation: 'landscape'})}>
+          onClick={() => onSetPhotoOrientation('landscape')}>
           4:3
         </Button>
         <Button
@@ -74,7 +74,7 @@ export function ViewfinderTopBar({
           className={effectivePhotoOrientation === 'portrait' ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
           disabled={photoBusy || frameAutoBusy}
           aria-label="Portrait 3:4"
-          onClick={() => Aether.host('studio.setPhotoOrientation', {orientation: 'portrait'})}>
+          onClick={() => onSetPhotoOrientation('portrait')}>
           3:4
         </Button>
       </HStack>
@@ -132,7 +132,7 @@ export function ViewfinderTopBar({
         id="studio_viewfinder_exit_btn"
         className="studio-btn studio-pill-btn"
         aria-label="Exit photo mode"
-        onClick={() => Aether.host('studio.exitPhotoMode')}>
+        onClick={() => onExitPhotoMode()}>
         Exit
       </Button>
     </HStack>
@@ -143,7 +143,8 @@ export function ViewfinderFrameControls({
   cutawayMode, frameAutoBusy, frameAutoError, frameAutoStatus, frameEyeHeight, frameIsLevel,
   frameLensMm, frameOpen, hasModel, hiddenMeshList, isWalking, photoMode, photoOpen,
   popoverBottom, selections, setFrameOpen, onToggleCutaway, onRestoreHiddenMeshes,
-  onHideSelectedMeshes,
+  onHideSelectedMeshes, onOpenAutoFrameAiSettings, onDismissFrameError, onLevelCamera,
+  onSetLensMm, onSetEyeHeight, onCenterOnSelection, onSquareUpSelection,
 }) {
   const frameHasSelection = selections.length > 0;
   const frameTargetLabel = selections.length > 0 ? selections[selections.length - 1].mesh : '';
@@ -176,7 +177,7 @@ export function ViewfinderFrameControls({
               id="studio_frame_error_settings_btn"
               type="button"
               className="studio-btn studio-chip-btn"
-              onClick={() => Aether.host('studio.openAutoFrameAiSettings')}>
+              onClick={() => onOpenAutoFrameAiSettings()}>
               AI Settings
             </Button>
             <Button
@@ -184,7 +185,7 @@ export function ViewfinderFrameControls({
               type="button"
               className="studio-btn studio-chip-btn"
               aria-label="Dismiss auto-frame error"
-              onClick={() => Aether.host('studio.dismissFrameError')}>
+              onClick={() => onDismissFrameError()}>
               ✕
             </Button>
           </HStack>
@@ -219,32 +220,32 @@ export function ViewfinderFrameControls({
             <Button
               id="studio_frame_level_btn"
               className={frameIsLevel ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
-              onClick={() => Aether.host('studio.levelCamera')}>
+              onClick={() => onLevelCamera()}>
               Level 90°
             </Button>
             <Box className="studio-divider-v-sm" />
             <Button
               id="studio_frame_lens_18"
               className={frameLensMm === 18 ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
-              onClick={() => Aether.host('studio.setLensMm', {mm: 18})}>
+              onClick={() => onSetLensMm(18)}>
               18mm
             </Button>
             <Button
               id="studio_frame_lens_24"
               className={frameLensMm === 24 ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
-              onClick={() => Aether.host('studio.setLensMm', {mm: 24})}>
+              onClick={() => onSetLensMm(24)}>
               24mm
             </Button>
             <Button
               id="studio_frame_lens_35"
               className={frameLensMm === 35 ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
-              onClick={() => Aether.host('studio.setLensMm', {mm: 35})}>
+              onClick={() => onSetLensMm(35)}>
               35mm
             </Button>
             <Button
               id="studio_frame_lens_50"
               className={frameLensMm === 50 ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
-              onClick={() => Aether.host('studio.setLensMm', {mm: 50})}>
+              onClick={() => onSetLensMm(50)}>
               50mm
             </Button>
           </HStack>
@@ -255,13 +256,13 @@ export function ViewfinderFrameControls({
               <Button
                 id="studio_frame_height_interior"
                 className={Math.abs(frameEyeHeight - 1.25) < 0.05 ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
-                onClick={() => Aether.host('studio.setEyeHeight', {meters: 1.25})}>
+                onClick={() => onSetEyeHeight(1.25)}>
                 Interior 1.25m
               </Button>
               <Button
                 id="studio_frame_height_eye"
                 className={Math.abs(frameEyeHeight - 1.65) < 0.05 ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
-                onClick={() => Aether.host('studio.setEyeHeight', {meters: 1.65})}>
+                onClick={() => onSetEyeHeight(1.65)}>
                 Eye 1.65m
               </Button>
             </HStack>
@@ -283,13 +284,13 @@ export function ViewfinderFrameControls({
                 <Button
                   id="studio_frame_center_btn"
                   className="studio-btn studio-chip-btn"
-                  onClick={() => Aether.host('studio.centerOnSelection')}>
+                  onClick={() => onCenterOnSelection()}>
                   Center
                 </Button>
                 <Button
                   id="studio_frame_square_btn"
                   className="studio-btn studio-chip-btn"
-                  onClick={() => Aether.host('studio.squareUpSelection')}>
+                  onClick={() => onSquareUpSelection()}>
                   Square up
                 </Button>
               </HStack>
@@ -329,6 +330,7 @@ export function ViewfinderFrameControls({
 export function ViewfinderBottomBar({
   canRenderCycles, frameAutoBusy, frameHasUndo, frameOpen, hasSolar, photoBusy,
   photoCanNativeShare, photoPendingSource, photoRendering, setFrameOpen, setSunOpen, sunOpen,
+  onCancelAutoFrame, onUndoFrame,
 }) {
   return (
     <HStack
@@ -346,7 +348,7 @@ export function ViewfinderBottomBar({
         <Button
           id="studio_frame_auto_cancel_btn"
           className="studio-btn studio-pill-btn"
-          onClick={() => Aether.host('studio.cancelAutoFrame')}>
+          onClick={() => onCancelAutoFrame()}>
           Cancel
         </Button>
       )}
@@ -355,7 +357,7 @@ export function ViewfinderBottomBar({
           id="studio_frame_undo_btn"
           className="studio-btn studio-pill-btn"
           disabled={photoBusy}
-          onClick={() => Aether.host('studio.undoFrame')}>
+          onClick={() => onUndoFrame()}>
           Undo
         </Button>
       )}
