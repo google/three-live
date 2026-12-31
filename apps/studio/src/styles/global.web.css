@@ -239,9 +239,6 @@ progress.ae-spinner.studio-loading-spinner {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .studio-loading-curtain {
-    transition-duration: 1ms;
-  }
   .studio-loading-pill {
     opacity: 1;
     animation: none;

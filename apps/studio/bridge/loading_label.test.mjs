@@ -41,7 +41,10 @@ test('Studio loading UX removes GPU jargon and stays consistent across Web, Andr
   assert.doesNotMatch(openSceneTs, /Hydrating textures/i);
   assert.doesNotMatch(indexTsx, /Hydrating textures/i);
   assert.match(indexTsx, /<ActivityIndicator\s+size="small"\s+className="studio-loading-spinner"/);
-  assert.match(indexTsx, /studio-loading-curtain-hidden/);
+  // Curtain must unmount when loaded (pointer-events: none is Web-only in AetherUX,
+  // so keeping a full-screen background node mounted blocks iOS 3D viewport touches).
+  assert.match(indexTsx, /\{\(\s*!appReady\s*\|\|\s*isLoadingModel\)\s*&&\s*\(\s*<Box\s+id="studio_loading_curtain"/);
+  assert.doesNotMatch(indexTsx, /studio-loading-curtain-hidden/);
   assert.match(androidKt, /"Preparing \$name…"/);
   assert.match(androidKt, /"Loading \$displayTitle…"/);
   assert.match(iosSwift, /"Preparing \\\(name\)…"/);

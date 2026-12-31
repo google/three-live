@@ -59,14 +59,7 @@
   align-items: center;
   justify-content: center;
   z-index: 8;
-  opacity: 1;
-  transition: opacity 180ms ease;
   pointer-events: auto;
-}
-
-.studio-loading-curtain-hidden {
-  opacity: 0;
-  pointer-events: none;
 }
 
 .studio-overlay-layer {

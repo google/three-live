@@ -845,19 +845,19 @@ export default function StudioApp() {
         <Box className="studio-zero-backdrop" />
       )}
 
-      {/* Boot / loading curtain hiding initial zero-state layout shift; stays mounted to cross-fade out */}
-      <Box
-        id="studio_loading_curtain"
-        className={!appReady || isLoadingModel ? 'studio-loading-curtain' : 'studio-loading-curtain studio-loading-curtain-hidden'}>
-        {isLoadingModel && (
-          <HStack className="studio-pill studio-loading-pill">
-            <ActivityIndicator size="small" className="studio-loading-spinner" />
-            <Text className="studio-body-md-bright">
-              {loadingLabel}
-            </Text>
-          </HStack>
-        )}
-      </Box>
+      {/* Boot / loading curtain hiding initial zero-state layout shift; unmounts when loaded so native hit-testing reaches ThreeLive */}
+      {(!appReady || isLoadingModel) && (
+        <Box id="studio_loading_curtain" className="studio-loading-curtain">
+          {isLoadingModel && (
+            <HStack className="studio-pill studio-loading-pill">
+              <ActivityIndicator size="small" className="studio-loading-spinner" />
+              <Text className="studio-body-md-bright">
+                {loadingLabel}
+              </Text>
+            </HStack>
+          )}
+        </Box>
+      )}
 
       {photoMode && !photoOpen && (
         <ViewfinderMatte
