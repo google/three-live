@@ -218,9 +218,14 @@ Filament** rendering, **60 Hz physics**, and **Jetpack XR SceneCore** spatial
 entities:
 
 ```kotlin
+import androidx.xr.scenecore.Entity
+import androidx.xr.scenecore.MovableComponent
 import com.google.threelive.FilamentHelper
+import com.google.threelive.SceneCoreComponentApplier
+import com.google.threelive.XRLiveNodeTraits
 import com.google.threelive.XRLiveRuntimeSession
 import com.google.threelive.XRLiveSceneCoreHelper
+import com.google.threelive.XRPose
 
 val threeJsCode = """
   const core = new THREE.Mesh(
@@ -237,11 +242,19 @@ val holder = FilamentHelper.loadModelZeroCopy(threeJsCode) { buffer ->
 }
 
 // Step live KHR_interactivity graphs, 60 Hz rigid-body physics, and spatial traits per frame
-val runtime = XRLiveRuntimeSession.fromGlb(holder.byteBuffer)
-runtime.step(dtSeconds = 1.0 / 60.0)
+val runtime = XRLiveRuntimeSession.fromGlb(holder.buffer.byteBuffer)
+runtime.step(dtSeconds = 1.0 / 60.0, headPose = XRPose())
 
-// Or attach interactive spatial traits (grab, scale, billboard, anchor) in Android XR SceneCore
-XRLiveSceneCoreHelper.attachTraitsFromGlb(xrSession, entity, holder.byteBuffer)
+// Or map the parsed traits to Android XR SceneCore components; override the hooks you need
+XRLiveSceneCoreHelper.applyTraitsFromGlb(
+    holder.buffer.byteBuffer,
+    entity,
+    object : SceneCoreComponentApplier<Entity> {
+        override fun onAttachMovable(entity: Entity, node: XRLiveNodeTraits) {
+            entity.addComponent(MovableComponent.createSystemMovable(xrSession))
+        }
+    },
+)
 ```
 
 #### iOS, macOS, and visionOS (Apple RealityKit & `.usdz`)

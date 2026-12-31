@@ -282,19 +282,34 @@ and step all spatial traits natively without a WebView:
 ### Android (Kotlin + Google Filament + Jetpack XR SceneCore)
 
 ```kotlin
-import com.google.threelive.ThreeLiveRuntimeSession
+import androidx.xr.scenecore.Entity
+import androidx.xr.scenecore.MovableComponent
+import com.google.threelive.SceneCoreComponentApplier
+import com.google.threelive.ThreeCompiler
+import com.google.threelive.XRLiveNodeTraits
+import com.google.threelive.XRLiveRuntimeSession
 import com.google.threelive.XRLiveSceneCoreHelper
+import com.google.threelive.XRPose
 import com.google.threelive.filament.ThreeLiveFilament
 
 // Register the Filament renderer once in Application.onCreate()
 ThreeLiveFilament.install()
 
 // Compile procedural Three.js and step XR traits at 60-90 Hz
-val session = ThreeLiveRuntimeSession.fromScript(scriptString)
-session.stepFrame(dtSeconds = 1f / 60f)
+val glb = ThreeCompiler.compile(scriptString) // suspend; call glb.close() when done
+val session = XRLiveRuntimeSession.fromGlb(glb.byteBuffer)
+session.step(dtSeconds = 1.0 / 60.0, headPose = XRPose())
 
-// Or attach traits directly to an Android XR SceneCore entity from GLB bytes
-XRLiveSceneCoreHelper.attachTraitsFromGlb(xrSession, rootEntity, glbByteBuffer)
+// Or map the parsed traits to Android XR SceneCore components; override the hooks you need
+XRLiveSceneCoreHelper.applyTraitsFromGlb(
+    glb.byteBuffer,
+    rootEntity,
+    object : SceneCoreComponentApplier<Entity> {
+        override fun onAttachMovable(entity: Entity, node: XRLiveNodeTraits) {
+            entity.addComponent(MovableComponent.createSystemMovable(xrSession))
+        }
+    },
+)
 ```
 
 ### iOS & visionOS (Swift + Apple RealityKit)
