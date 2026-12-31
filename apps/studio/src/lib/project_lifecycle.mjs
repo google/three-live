@@ -22,6 +22,7 @@ import {connectBridge, reportPatchFailure} from './bridge_client.mjs';
 import {dispatchSceneEdit, notifySceneCompileResult} from './edit_dispatch.mjs';
 import {parseTargetMeters as frameParseTargetMeters} from './camera_framing.mjs';
 import {
+  captureLocalSnapshotBeforeClose,
   parseStudioUrl,
   pushLocalNavEntry,
   refreshCurrentLocalNavSnapshot,
@@ -693,6 +694,7 @@ export async function closeProjectToHome(opts) {
     write('modelBytesLabel', '0 B');
     write('compileMsLabel', '');
     write('createModalOpen', false);
+    write('leaveConfirmOpen', false);
     write('scriptModalOpen', false);
     write('scriptModalError', '');
     write('scriptModalDiskChanged', false);
@@ -764,7 +766,7 @@ export async function closeProjectToHome(opts) {
 }
 
 export function closeProject() {
-  return refreshCurrentLocalNavSnapshot().then(() => closeProjectToHome({pushHistory: true}));
+  return captureLocalSnapshotBeforeClose().then(() => closeProjectToHome({pushHistory: true}));
 }
 
 export function reopenBridgeProject() {

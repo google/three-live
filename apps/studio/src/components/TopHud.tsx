@@ -13,14 +13,16 @@
 // limitations under the License.
 
 export function TopHud({
-  activeTab, appReady, drawerOpen, hasModel, hiddenLayerCount, isWide, layerFilter, layerNames,
-  layerRows, layersOpen, photoMode, selectDrawerTab, setDrawerOpen, setFrameOpen, setLayersOpen,
-  setSunOpen, showLayers, soloLayer, title, visibleLayerCount,
+  activeTab, appReady, createMediaBusy, drawerOpen, frameAutoBusy, hasModel, hiddenLayerCount,
+  isEditing, isWide, layerFilter, layerNames, layerRows, layersOpen, leaveConfirmOpen, photoMode,
+  selectDrawerTab, setDrawerOpen, setFrameOpen, setLayersOpen, setLeaveConfirmOpen, setSunOpen,
+  showLayers, soloLayer, title, visibleLayerCount, onConfirmLeaveHome, onRequestHome,
   onToggleLayer, onSoloLayer, onShowAllLayers, onHideAllLayers, onSetLayerFilter, onOpenUrl,
 }) {
   const allLayersVisible = hiddenLayerCount === 0;
   const allLayersHidden = layerNames.length > 0 && visibleLayerCount === 0;
   const showLayerFilter = layerNames.length >= 8;
+  const leaveBusy = Boolean(isEditing || frameAutoBusy || createMediaBusy);
   const layersCountLabel =
     hiddenLayerCount > 0
       ? visibleLayerCount + '/' + layerNames.length
@@ -34,8 +36,14 @@ export function TopHud({
           <Button
             id="studio_brand_link"
             className="studio-pill studio-interactive studio-btn studio-brand-btn studio-brand-circle"
-            aria-label="Three-Live homepage (opens in new tab)"
-            onClick={() => onOpenUrl({url: 'https://google.github.io/three-live/'})}>
+            aria-label={hasModel ? 'Back to Studio Home' : 'Three-Live homepage (opens in new tab)'}
+            onClick={() => {
+              if (hasModel) {
+                onRequestHome();
+              } else {
+                onOpenUrl({url: 'https://google.github.io/three-live/'});
+              }
+            }}>
             <svg width={20} height={20} viewBox="0 0 64 64" fill="none">
               <path
                 d="M32 10L52 21V43L32 54L12 43V21L32 10Z"
@@ -221,6 +229,46 @@ export function TopHud({
           )}
         </HStack>
       )}
+
+      <Dialog open={leaveConfirmOpen} onClose={() => setLeaveConfirmOpen(false)}>
+        <VStack className="studio-glass studio-leave-panel">
+          <HStack className="studio-modal-header studio-p-16-18-12">
+            <Text className="studio-modal-title-inherit">
+              Leave this scene?
+            </Text>
+            <Button
+              id="studio_leave_modal_x"
+              className="studio-btn studio-chip-btn"
+              aria-label="Stay in scene"
+              onClick={() => setLeaveConfirmOpen(false)}>
+              ×
+            </Button>
+          </HStack>
+          <VStack className="studio-modal-body studio-p-14-18 studio-g-8">
+            <Text className="studio-body-muted studio-lh-145 studio-wrap-text">
+              {leaveBusy
+                ? 'An AI operation is still running in this scene. Returning to Studio Home will cancel it.'
+                : 'You have unsaved edits in ' +
+                  (title || 'this scene') +
+                  '. Returning to Studio Home keeps a temporary session snapshot so you can resume, or stay to export first.'}
+            </Text>
+          </VStack>
+          <HStack className="studio-modal-footer studio-justify-end studio-g-8 studio-p-12-16">
+            <Button
+              id="studio_leave_stay_btn"
+              className="studio-btn studio-chip-btn"
+              onClick={() => setLeaveConfirmOpen(false)}>
+              Stay
+            </Button>
+            <Button
+              id="studio_leave_confirm_btn"
+              className="studio-btn studio-btn-primary"
+              onClick={() => onConfirmLeaveHome()}>
+              Leave to Home
+            </Button>
+          </HStack>
+        </VStack>
+      </Dialog>
     </>
   );
 }

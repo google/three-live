@@ -1517,6 +1517,12 @@
   align-items: flex-start;
 }
 
+.studio-zero-footer {
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  align-items: center;
+}
+
 .studio-tile-card {
   width: 176px;
   min-width: 176px;
@@ -1890,6 +1896,15 @@
   width: 440px;
   max-width: 92vw;
   max-height: 88vh;
+  border-radius: 16px;
+  color: #f1f5f9;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.studio-leave-panel {
+  width: 380px;
+  max-width: 92vw;
   border-radius: 16px;
   color: #f1f5f9;
   box-sizing: border-box;

@@ -239,11 +239,20 @@ async function createWebHostHarness(opts = {}) {
   const llmReplies = opts.llmReplies ? opts.llmReplies.slice() : [];
   const nextEditCodes = opts.editCodes ? opts.editCodes.slice() : [];
 
+  const winListeners = new Map();
   const win = {
     Aether: aetherApi,
     location: {origin: 'http://127.0.0.1:4310', href: 'http://127.0.0.1:4310/', search: '', hash: ''},
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = winListeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
     open() {},
     ThreeLiveBundle: {
       createAIChatProvider() {
@@ -393,6 +402,10 @@ async function createWebHostHarness(opts = {}) {
   return {
     hosts,
     rawHosts: mod.default,
+    runtime: ctrl.runtime,
+    store: ctrl.store,
+    nav: ctrl.nav,
+    winListeners,
     state,
     editLog,
     executedScripts,
@@ -3242,4 +3255,116 @@ test('phone sheet: nothing that changes shares an id with the desktop drawer', (
   assert.deepEqual(ids.filter((id) => !fixed.includes(id)), []);
   const web = readHostByPath(WEB_HOST_PATH);
   assert.match(web, /setAttribute\?\.\('touch-action', 'none'\)/, 'vertical drags orbit instead of scrolling');
+});
+
+test('Studio Home navigation: context-aware logo, leave confirm, Resume snapshot, beforeunload & landing links', async () => {
+  // 1. UI & parity structure checks
+  const topHudSrc = readStudioFile('components/TopHud.tsx', STUDIO_ROOT);
+  const emptySrc = readStudioFile('components/EmptyGallery.tsx', STUDIO_ROOT);
+  const projectTabSrc = readStudioFile('components/ProjectTab.tsx', STUDIO_ROOT);
+  assert.match(
+    topHudSrc,
+    /id="studio_brand_link"[\s\S]*?if \(hasModel\) \{\s*onRequestHome\(\);\s*\} else \{\s*onOpenUrl\(\{url: 'https:\/\/google\.github\.io\/three-live\/'\}\);\s*\}/,
+    'TopHud brand logo must navigate to Studio Home when a model is open and open landing page on Home',
+  );
+  assert.ok(
+    topHudSrc.includes('<Dialog open={leaveConfirmOpen}') &&
+      topHudSrc.includes('id="studio_leave_stay_btn"') &&
+      topHudSrc.includes('id="studio_leave_confirm_btn"'),
+    'TopHud must render cross-platform leave confirmation Dialog',
+  );
+  assert.ok(
+    emptySrc.includes('id="studio_resume_local_btn"') &&
+      emptySrc.includes('id="studio_home_website_link"') &&
+      emptySrc.includes("https://google.github.io/three-live/") &&
+      emptySrc.includes("https://google.github.io/three-live/kits/") &&
+      emptySrc.includes("https://github.com/google/three-live"),
+    'EmptyGallery must render Resume chip and explicit Three-Live external links',
+  );
+  assert.ok(
+    projectTabSrc.includes('Three-Live Home ↗') && projectTabSrc.includes("https://google.github.io/three-live/"),
+    'ProjectTab must include a quiet link back to Three-Live Home',
+  );
+
+  // 2. Runtime behavior & Web beforeunload guard
+  const h = await createWebHostHarness();
+  try {
+    await h.hosts['studio.init'].run({args: {}});
+    const fireBeforeUnload = () => {
+      let prevented = false;
+      const ev = {
+        returnValue: undefined,
+        preventDefault() { prevented = true; },
+      };
+      for (const fn of h.winListeners.get('beforeunload') || []) fn(ev);
+      return prevented;
+    };
+
+    // 2a. Clean unmodified demo -> no beforeunload prompt, requestGoHome closes immediately
+    h.state.set('hasModel', true);
+    h.state.set('title', 'Espresso');
+    h.state.set('activeDemoId', 'espresso');
+    h.state.set('inlineCode', 'const a = 1;');
+    h.state.set('canUndo', false);
+    h.state.set('bridgeConnected', false);
+    assert.equal(fireBeforeUnload(), false, 'clean demo must not trigger beforeunload');
+    assert.equal(h.runtime.requestGoHome(), true, 'clean demo returns straight to Home');
+    await waitFor(() => h.state.get('hasModel') === false);
+    assert.equal(Boolean(h.state.get('leaveConfirmOpen')), false);
+    assert.equal(h.state.get('resumeLocalTitle') || '', '', 'unmodified demo should not create stale resume chip');
+
+    // 2b. Locally edited demo -> beforeunload guards, requestGoHome opens confirm modal,
+    // confirmLeaveHome captures snapshot and populates Resume chip, resumeLocalScene restores it
+    h.state.set('hasModel', true);
+    h.state.set('title', 'Espresso');
+    h.state.set('activeDemoId', 'espresso');
+    h.state.set('inlineCode', 'const edited = 2;');
+    h.state.set('canUndo', true);
+    assert.equal(fireBeforeUnload(), true, 'locally edited demo must trigger beforeunload');
+    assert.equal(h.runtime.requestGoHome(), false, 'edited demo must request leave confirmation');
+    assert.equal(h.state.get('leaveConfirmOpen'), true);
+    assert.equal(h.state.get('hasModel'), true, 'staying keeps model open until confirmed');
+
+    await h.runtime.confirmLeaveHome();
+    assert.equal(h.state.get('leaveConfirmOpen'), false);
+    assert.equal(h.state.get('hasModel'), false);
+    assert.equal(h.state.get('resumeLocalTitle'), 'Espresso');
+
+    const resumed = await h.runtime.resumeLocalScene();
+    assert.equal(resumed, true, 'Resume chip must restore the snapshotted local scene');
+    assert.equal(h.state.get('hasModel'), true);
+    assert.equal(h.state.get('title'), 'Espresso');
+    assert.equal(h.state.get('inlineCode'), 'const edited = 2;');
+
+    // 2c. Unsaved pasted/generated script (no demoId) -> beforeunload & confirm modal trigger even when canUndo is false
+    h.state.set('activeDemoId', '');
+    h.state.set('inlineCode', 'const custom = 3;');
+    h.state.set('canUndo', false);
+    h.store.sctx.localPatchUndoDepth = 0;
+    assert.equal(fireBeforeUnload(), true, 'unsaved local script must trigger beforeunload');
+    assert.equal(h.runtime.requestGoHome(), false, 'unsaved local script must prompt before leaving');
+    assert.equal(h.state.get('leaveConfirmOpen'), true);
+    h.state.set('leaveConfirmOpen', false);
+
+    // 2d. Saved Bridge project -> clean return without confirm unless an AI op is running
+    h.state.set('bridgeConnected', true);
+    h.state.set('activeDemoId', '');
+    h.state.set('canUndo', true);
+    h.state.set('isEditing', false);
+    h.store.sctx.localOverrideSession = false;
+    assert.equal(fireBeforeUnload(), false, 'saved Bridge project without active AI op must not block unload');
+    assert.equal(h.runtime.requestGoHome(), true, 'saved Bridge project returns to Home without confirm');
+    await waitFor(() => h.state.get('hasModel') === false);
+
+    // 2e. Active AI edit on Bridge project -> blocks unload & prompts before leaving
+    h.state.set('hasModel', true);
+    h.state.set('bridgeConnected', true);
+    h.state.set('isEditing', true);
+    h.store.sctx.localOverrideSession = false;
+    assert.equal(fireBeforeUnload(), true, 'in-flight AI edit must guard beforeunload');
+    assert.equal(h.runtime.requestGoHome(), false, 'in-flight AI edit must prompt before leaving');
+    assert.equal(h.state.get('leaveConfirmOpen'), true);
+  } finally {
+    h.cleanup();
+  }
 });

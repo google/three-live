@@ -83,6 +83,7 @@ import {
   shootPhoto,
 } from './photo_controller.mjs';
 import {photorealRender, renderCycles} from './photo_render.mjs';
+import {confirmLeaveHome, requestGoHome, resumeLocalScene} from './navigation.mjs';
 import {
   applyProject,
   closeProject,
@@ -130,6 +131,7 @@ export function ensureStudioRuntimeWired() {
   sreg.cancelDirectMediaBuild = cancelDirectMediaBuild;
   sreg.clearCreateMediaEntries = clearCreateMediaEntries;
   sreg.clearCreateOpenEntries = clearCreateOpenEntries;
+  sreg.closeProject = closeProject;
   sreg.closeProjectToHome = closeProjectToHome;
   sreg.connectBridge = connectBridge;
   sreg.notifyScriptModalDiskChange = notifyScriptModalDiskChange;
@@ -154,6 +156,7 @@ export {
   closeProject,
   closeScriptModal,
   compilePastedScript,
+  confirmLeaveHome,
   connectBridge,
   copyPrompt,
   dismissFrameError,
@@ -191,9 +194,11 @@ export {
   removeSelection,
   renderCycles,
   reopenBridgeProject,
+  requestGoHome,
   resetCamera,
   resetView,
   restoreVersion,
+  resumeLocalScene,
   saveBookmarkView,
   saveDirectSettings,
   savePhoto,

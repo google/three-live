@@ -34,6 +34,7 @@ import {
   closeProject,
   closeScriptModal as runCloseScriptModal,
   compilePastedScript as runCompilePastedScript,
+  confirmLeaveHome as runConfirmLeaveHome,
   connectBridge,
   copyPrompt as runCopyPrompt,
   dismissFrameError as runDismissFrameError,
@@ -65,9 +66,11 @@ import {
   removeSelection,
   renderCycles as runRenderCycles,
   reopenBridgeProject,
+  requestGoHome as runRequestGoHome,
   resetCamera as runResetCamera,
   resetView as runResetView,
   restoreVersion as runRestoreVersion,
+  resumeLocalScene as runResumeLocalScene,
   saveBookmarkView as runSaveBookmarkView,
   saveDirectSettings as runSaveDirectSettings,
   savePhoto as runSavePhoto,
@@ -154,6 +157,8 @@ export default function StudioApp() {
   const [inlineCode, setInlineCode] = useState('');
   const [hasModel, setHasModel] = useState(false);
   const [appReady, setAppReady] = useState(false);
+  const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
+  const [resumeLocalTitle, setResumeLocalTitle] = useState('');
   const [demoScenes, setDemoScenes] = useState([]);
   const [activeDemoId, setActiveDemoId] = useState('');
   const [entryFile, setEntryFile] = useState('');
@@ -599,6 +604,15 @@ export default function StudioApp() {
   const handleCloseProject = () => {
     closeProject();
   };
+  const handleRequestHome = () => {
+    runRequestGoHome();
+  };
+  const handleConfirmLeaveHome = () => {
+    runConfirmLeaveHome();
+  };
+  const handleResumeLocalScene = () => {
+    runResumeLocalScene();
+  };
   const handleRestoreVersion = (versionId) => { runRestoreVersion(versionId); };
   const handleUndoVersion = () => { runUndoVersion(); };
   const handleSelectBookmark = (name) => { runSelectBookmark(name); };
@@ -841,13 +855,17 @@ export default function StudioApp() {
       {/* Floating HUD Overlay */}
       <Box className="studio-overlay-layer">
         <TopHud
-          activeTab={activeTab} appReady={appReady} drawerOpen={drawerOpen} hasModel={hasModel}
-          hiddenLayerCount={hiddenLayerCount} isWide={isWide} layerFilter={layerFilter}
-          layerNames={layerNames} layerRows={layerRows} layersOpen={layersOpen}
-          photoMode={photoMode} selectDrawerTab={selectDrawerTab} setDrawerOpen={setDrawerOpen}
-          setFrameOpen={setFrameOpen} setLayersOpen={setLayersOpen} setSunOpen={setSunOpen}
+          activeTab={activeTab} appReady={appReady} createMediaBusy={createMediaBusy}
+          drawerOpen={drawerOpen} frameAutoBusy={frameAutoBusy} hasModel={hasModel}
+          hiddenLayerCount={hiddenLayerCount} isEditing={isEditing} isWide={isWide}
+          layerFilter={layerFilter} layerNames={layerNames} layerRows={layerRows}
+          layersOpen={layersOpen} leaveConfirmOpen={leaveConfirmOpen} photoMode={photoMode}
+          selectDrawerTab={selectDrawerTab} setDrawerOpen={setDrawerOpen}
+          setFrameOpen={setFrameOpen} setLayersOpen={setLayersOpen}
+          setLeaveConfirmOpen={setLeaveConfirmOpen} setSunOpen={setSunOpen}
           showLayers={showLayers} soloLayer={soloLayer} title={title}
-          visibleLayerCount={visibleLayerCount} onToggleLayer={handleToggleLayer}
+          visibleLayerCount={visibleLayerCount} onConfirmLeaveHome={handleConfirmLeaveHome}
+          onRequestHome={handleRequestHome} onToggleLayer={handleToggleLayer}
           onSoloLayer={handleSoloLayer} onShowAllLayers={handleShowAllLayers}
           onHideAllLayers={handleHideAllLayers} onSetLayerFilter={handleSetLayerFilter}
           onOpenUrl={handleOpenUrl}
@@ -858,8 +876,10 @@ export default function StudioApp() {
             backendDotColor={backendDotColor} backendStatusLabel={backendStatusLabel}
             bridgeConnected={bridgeConnected} demoScenes={demoScenes}
             openBackendModal={openBackendModal} reopenBridgeTitle={reopenBridgeTitle}
-            onLoadDemo={handleLoadDemo} onReopenBridgeProject={handleReopenBridgeProject}
-            onOpenCreateDialog={handleOpenCreateDialog}
+            resumeLocalTitle={resumeLocalTitle} onLoadDemo={handleLoadDemo}
+            onOpenCreateDialog={handleOpenCreateDialog} onOpenUrl={handleOpenUrl}
+            onReopenBridgeProject={handleReopenBridgeProject}
+            onResumeLocalScene={handleResumeLocalScene}
           />
         )}
 

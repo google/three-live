@@ -327,6 +327,7 @@ export const sctx = {
   hashLoadGen: 0,
   navNextId: 1,
   activeLocalNavId: 0,
+  resumeLocalNavId: 0,
   activeNavKey: '',
   navSessionIds: [],
   navUnsub: null,
@@ -452,6 +453,7 @@ export function resetStudioControllerState() {
   sctx.hashLoadGen = 0;
   sctx.navNextId = 1;
   sctx.activeLocalNavId = 0;
+  sctx.resumeLocalNavId = 0;
   sctx.activeNavKey = '';
   sctx.navSessionIds = [];
   sctx.navUnsub = null;
