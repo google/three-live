@@ -18,9 +18,13 @@ import {
   buildRepairPrompts,
   extractJsCode,
   formatMarkdownReport,
+  HARNESS_OUTPUT_CONTRACT,
   loadFixturePrompts,
+  loadPromptContext,
   makePngChunk,
   parseCliArgs,
+  PROMPT_CONTEXT_PRESETS,
+  resolveContextPreset,
   ROOT_DIR,
 } from '../src/index.ts';
 import type {PromptEntry, ScriptEvalResult} from '../src/types.ts';
@@ -212,10 +216,42 @@ function runEvalsHarnessTests(): void {
     expectedFeatures: ['CylinderGeometry', 'MeshStandardMaterial'],
   };
   const codegenPrompts = buildCodegenPrompts(samplePrompt, 'guided');
+  const guidedCtx = loadPromptContext('guided', ROOT_DIR);
+  const llmsCtx = loadPromptContext('llms-txt', ROOT_DIR);
+  const skillCtx = loadPromptContext('skill', ROOT_DIR);
+  const guideCtx = loadPromptContext('llm-guide', ROOT_DIR);
+  const readmeCtx = loadPromptContext('readme', ROOT_DIR);
+  const vanillaCtx = loadPromptContext('vanilla', ROOT_DIR);
+  const explicitCtxOpts = parseCliArgs(['--arm=exp_1', '--context=llm-guide']);
+  const explicitCtxSpOpts = parseCliArgs(['--arm=exp_2', '--context', 'skill']);
+  let unknownCtxThrew = false;
+  try {
+    parseCliArgs(['--context=bogus']);
+  } catch {
+    unknownCtxThrew = true;
+  }
   assert(
-    codegenPrompts.systemPrompt.includes('CRITICAL `three-live` COMPILER RULES') &&
-      codegenPrompts.userPrompt.includes('cad_06'),
-    'buildCodegenPrompts selects GUIDED_SYSTEM_PROMPT for arm=guided',
+    codegenPrompts.systemPrompt.startsWith(HARNESS_OUTPUT_CONTRACT) &&
+      codegenPrompts.systemPrompt.includes('BEGIN PUBLIC DOC: llms.txt') &&
+      codegenPrompts.systemPrompt.includes('BEGIN PUBLIC DOC: skills/three-live-authoring/SKILL.md') &&
+      !codegenPrompts.systemPrompt.includes('CRITICAL `three-live` COMPILER RULES') &&
+      codegenPrompts.userPrompt.includes('cad_06') &&
+      guidedCtx.metadata.sources.length === 2 &&
+      guidedCtx.metadata.sources.every((s) => /^[0-9a-f]{64}$/.test(s.sha256) && s.bytes > 0) &&
+      llmsCtx.metadata.sources.length === 1 &&
+      skillCtx.metadata.sources.length === 1 &&
+      guideCtx.systemPrompt.includes('three-live') &&
+      guideCtx.metadata.sources[0].section === 'copy-paste-system-prompt' &&
+      readmeCtx.metadata.sources[0].section === 'overview-quickstarts-install' &&
+      !readmeCtx.systemPrompt.includes('## Why Three-Live') &&
+      vanillaCtx.metadata.sources.length === 0 &&
+      PROMPT_CONTEXT_PRESETS.length === 6 &&
+      resolveContextPreset('llms-txt_repaired') === 'llms-txt' &&
+      resolveContextPreset('custom_arm', 'readme') === 'readme' &&
+      explicitCtxOpts.context === 'llm-guide' &&
+      explicitCtxSpOpts.context === 'skill' &&
+      unknownCtxThrew,
+    'buildCodegenPrompts and loadPromptContext load real public docs with SHA-256 hashes (no hardcoded cheat sheet)',
   );
 
   const repairPrompts = buildRepairPrompts(
@@ -248,9 +284,13 @@ function runEvalsHarnessTests(): void {
   );
   assert(
     repairPrompts.userPrompt.includes('[TL303]') &&
+      repairPrompts.userPrompt.includes('Hint: Pull camera back') &&
       repairPrompts.userPrompt.includes('[SIM] TEMPORAL/INTERACTIVE INACTIVE') &&
-      repairPrompts.userPrompt.includes('[VISUAL JUDGE] 4-Up Contact Sheet Score 3.5/5.0'),
-    'buildRepairPrompts embeds compiler diagnostics, sim inactivity hint, and visual judge critique',
+      repairPrompts.userPrompt.includes('[VISUAL JUDGE] 4-Up Contact Sheet Score 3.5/5.0') &&
+      !repairPrompts.userPrompt.includes('For [TL102]') &&
+      !repairPrompts.userPrompt.includes('For [TL205]') &&
+      !repairPrompts.userPrompt.includes('For [TL501]'),
+    'buildRepairPrompts embeds compiler diagnostics without hardcoded TL* repair cheat sheets',
   );
 
   // 5. 4-Up PNG Compression & Raster Analysis
@@ -356,14 +396,18 @@ function runEvalsHarnessTests(): void {
     diagnostics: [],
   };
 
-  const summary = aggregateResults('guided', [mockItem]);
+  const summary = aggregateResults('guided', [mockItem], null, {
+    promptContext: guidedCtx.metadata,
+  });
   const md = formatMarkdownReport(summary);
   assert(
     summary.compileSuccessRate === 1 &&
       summary.visualSummary.visualPassRate === 1 &&
       summary.visualSummary.meanOverallScore === 5.0 &&
+      summary.promptContext?.preset === 'guided' &&
+      md.includes('- **Prompt Context:** `guided`') &&
       md.includes('4-Up Contact Sheet Visual Judge Pass Rate'),
-    'aggregateResults and formatMarkdownReport compute strongly-typed visual and compiler metrics',
+    'aggregateResults and formatMarkdownReport compute strongly-typed visual, prompt context, and compiler metrics',
   );
 
   // 7. Phase G8 Unified 9-Fixture Suite CLI & Loader

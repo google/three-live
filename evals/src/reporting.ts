@@ -15,14 +15,20 @@ import {
 import type {
   CategoryStats,
   EvalSummary,
+  PromptContextMetadata,
   RepairComparison,
   ScriptEvalResult,
 } from './types.ts';
+
+export interface AggregateMetadata {
+  promptContext?: PromptContextMetadata | null;
+}
 
 export function aggregateResults(
   arm: string,
   itemResults: ScriptEvalResult[],
   repairComparison: RepairComparison | null = null,
+  metadata: AggregateMetadata = {},
 ): EvalSummary {
   const total = itemResults.length;
   const compileSuccessCount = itemResults.filter((r) => r.compileSucceeded).length;
@@ -213,6 +219,7 @@ export function aggregateResults(
     degradedAliasHistogram,
     unsupportedConstantHistogram,
     repairComparison,
+    ...(metadata.promptContext ? {promptContext: metadata.promptContext} : {}),
     items: itemResults,
   };
 }
@@ -242,6 +249,20 @@ export function formatMarkdownReport(summary: EvalSummary): string {
     `# \`three-live\` Three.js Codegen & Compiler Eval Report — Arm: \`${summary.arm}\``,
     '',
     `- **Generated:** ${summary.timestamp}`,
+    ...(summary.promptContext
+      ? [
+          `- **Prompt Context:** \`${summary.promptContext.preset}\`${
+            summary.promptContext.sources.length > 0
+              ? ` (${summary.promptContext.sources
+                  .map(
+                    (s) =>
+                      `\`${s.path}${s.section ? `#${s.section}` : ''}\`@${s.sha256.slice(0, 12)}`,
+                  )
+                  .join(', ')})`
+              : ' (no three-live docs)'
+          }`,
+        ]
+      : []),
     `- **Scripts Evaluated:** ${summary.totalScripts}`,
     `- **Compile Success Rate (\`valid && meshCount > 0\`):** **${pct(summary.compileSuccessCount, summary.totalScripts)}**`,
     `- **Clean Compile Rate (0 silent drops / 0 fallbacks / 0 errors):** **${pct(summary.cleanNoDropsCount, summary.totalScripts)}**`,

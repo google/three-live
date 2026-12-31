@@ -8,6 +8,26 @@
  * Shared TypeScript interfaces for the `three-live` Codegen & Compiler Evaluation Suite.
  */
 
+export type PromptContextPreset =
+  | 'vanilla'
+  | 'llms-txt'
+  | 'skill'
+  | 'llm-guide'
+  | 'readme'
+  | 'guided';
+
+export interface PromptContextSource {
+  path: string;
+  section?: string;
+  sha256: string;
+  bytes: number;
+}
+
+export interface PromptContextMetadata {
+  preset: PromptContextPreset;
+  sources: PromptContextSource[];
+}
+
 export interface PromptEntry {
   id: string;
   category: string;
@@ -279,12 +299,14 @@ export interface EvalSummary {
   degradedAliasHistogram: Record<string, number>;
   unsupportedConstantHistogram: Record<string, number>;
   repairComparison: RepairComparison | null;
+  promptContext?: PromptContextMetadata | null;
   items: ScriptEvalResult[];
 }
 
 export interface CliOptions {
   arm: string;
   armExplicit: boolean;
+  context: PromptContextPreset | null;
   suite: 'prompts' | 'fixtures';
   measureAssets: boolean;
   outDir: string | null;

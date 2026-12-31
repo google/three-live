@@ -11,7 +11,7 @@ A standalone, zero-dependency TypeScript evaluation suite (`evals/src/*.ts`) for
 | `evals/run_evals.ts` | CLI & library entrypoint (`node evals/run_evals.ts` or `npm run evals`) |
 | `evals/src/types.ts` | Strongly-typed interfaces (`PromptEntry`, `ScriptEvalResult`, `SimEvaluation`, `VisualEvaluation`, `EvalSummary`, `CliOptions`) |
 | `evals/src/symbols.ts` | `THREE.*` symbol taxonomy (`NATIVE_SUPPORTED_SYMBOLS`, `DEGRADED_ALIAS_SYMBOLS`, `UNSUPPORTED_CONSTANTS`) and `analyzeThreeSymbols()` |
-| `evals/src/prompts.ts` | `VANILLA_SYSTEM_PROMPT`, `GUIDED_SYSTEM_PROMPT`, `buildCodegenPrompts()`, and `buildRepairPrompts()` |
+| `evals/src/prompts.ts` | Public-doc context loader (`loadPromptContext`, `PROMPT_CONTEXT_PRESETS`), `VANILLA_SYSTEM_PROMPT`, `buildCodegenPrompts()`, and `buildRepairPrompts()` |
 | `evals/src/llm_client.ts` | Pluggable LLM adapter (`gemini`, `openai`, `anthropic`, `ollama`, `cmd`) and `extractJsCode()` |
 | `evals/src/compiler_runner.ts` | `runCompilerValidate()`, `runCompilerSim()`, and `evaluateSingleScript()` |
 | `evals/src/visual_judge.ts` | `analyzeAndCompressQuadPng()`, `runCompilerRender()`, `callMultimodalVlmJudge()`, and `evaluateVisualQuality()` |
@@ -75,16 +75,18 @@ node evals/run_evals.ts --generate --arm=vanilla --cmd="llm -m gemini-2.5-pro"
 
 ---
 
-## Two Prompting Arms + 1-Turn Closed-Loop Repair + 4-Up Visual Judge
+## Public-Doc Prompting Arms + 1-Turn Closed-Loop Repair + 4-Up Visual Judge
 
-1. **`--arm=vanilla` (Stock Three.js Muscle Memory):**
-   Prompts the LLM to write a standard Three.js script without mentioning `three-live` restrictions. Measures how well `three-live` compiles "in-the-wild" Three.js code and reveals which standard Three.js classes get dropped or degraded.
-2. **`--arm=guided` (`three-live` Authoring Skill):**
-   Includes the `three-live` authoring rules (`THREE.Shape`, `ExtrudeGeometry`, `CSG`, `TextGeometry`, `LatheGeometry`, `TubeGeometry`, `InstancedMesh`, `IKSolver`, `userData.xr`, `userData.interactivity`, Y-up meter grounding, and frustum framing).
-3. **`--repair` (1-Turn Compiler Diagnostic Actionability):**
-   Feeds the structured JSON diagnostics (`TL100–TL402` codes, line numbers, and `Hint:` strings), simulation activity status, and visual judge critiques back to the LLM for a single repair turn (`evals/scripts/<arm>_repaired/`).
-4. **`--render` & `--judge` (4-Up Contact Sheet & Visual Judge):**
-   Renders `640×640` 4-up contact sheets (`CAMERA`, `FRONT +Z`, `TOP +Y`, `ISO 45 DEG`) via `three-live-cli render --view=quad --grid --annotations`, compresses them with `zlib.deflateSync`, and scores each scene on 4 visual axes (`semanticMatch`, `spatialCoherence`, `cameraFraming`, `materialAndLighting`).
+Instead of maintaining an eval-only cheat sheet, `evals/src/prompts.ts` loads context directly from the repository's real public documentation (and records each doc's SHA-256 hash in `summary_<arm>.json` and `report_<arm>.md`). Select a preset with `--context=<preset>` or by matching `--arm=<preset>`:
+
+1. **`vanilla` (Stock Three.js Muscle Memory):** No `three-live` docs. Measures how well `three-live` compiles "in-the-wild" Three.js code.
+2. **`llms-txt`:** Loads `llms.txt`.
+3. **`skill`:** Loads `skills/three-live-authoring/SKILL.md`.
+4. **`llm-guide`:** Extracts the "Copy-Paste System Prompt Snippet for LLMs" block from `docs/llm-guide.md`.
+5. **`readme`:** Loads the overview, quickstarts, and install sections of `README.md`.
+6. **`guided` (alias):** Loads `llms.txt` + `skills/three-live-authoring/SKILL.md`.
+7. **`--repair` (1-Turn Compiler Diagnostic Actionability):** Feeds only the compiler's actual structured JSON diagnostics (`TL100–TL402` codes, line numbers, and `Hint:` strings), simulation activity status, and visual judge critiques back to the LLM for a single repair turn (`evals/scripts/<arm>_repaired/`)—with no hardcoded `TL*` repair cheat sheets.
+8. **`--render` & `--judge` (4-Up Contact Sheet & Visual Judge):** Renders `640×640` 4-up contact sheets (`CAMERA`, `FRONT +Z`, `TOP +Y`, `ISO 45 DEG`) via `three-live-cli render --view=quad --grid --annotations`, compresses them with `zlib.deflateSync`, and scores each scene on 4 visual axes (`semanticMatch`, `spatialCoherence`, `cameraFraming`, `materialAndLighting`).
 
 ```bash
 # Evaluate guided scripts with 4-up contact sheets, visual judge, 1-turn repair, and side-by-side comparison:

@@ -16,7 +16,14 @@ import {
   SCRIPTS_DIR,
 } from './compiler_runner.ts';
 import {callLlm, resolveLlmConfig} from './llm_client.ts';
-import {buildCodegenPrompts, buildRepairPrompts} from './prompts.ts';
+import {
+  buildCodegenPrompts,
+  buildRepairPrompts,
+  loadPromptContext,
+  parseContextPreset,
+  PROMPT_CONTEXT_PRESETS,
+  resolveContextPreset,
+} from './prompts.ts';
 import {
   aggregateResults,
   formatMarkdownReport,
@@ -55,6 +62,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
   const opts: CliOptions = {
     arm: 'smoke',
     armExplicit: false,
+    context: null,
     suite: 'prompts',
     measureAssets: false,
     outDir: null,
@@ -128,6 +136,10 @@ export function parseCliArgs(argv: string[]): CliOptions {
     } else if (arg.startsWith('--arm=')) {
       opts.arm = arg.slice('--arm='.length);
       opts.armExplicit = true;
+    } else if (arg.startsWith('--context=')) {
+      opts.context = parseContextPreset(arg.slice('--context='.length));
+    } else if (arg === '--context' && i + 1 < argv.length) {
+      opts.context = parseContextPreset(argv[++i]);
     } else if (arg.startsWith('--provider=')) {
       opts.provider = arg.slice('--provider='.length);
     } else if (arg.startsWith('--model=')) {
@@ -203,6 +215,7 @@ Options:
   --measure-assets      Also measure compiled GLB and USDZ sizes via three-live-cli convert (auto-enabled for --suite=fixtures)
   --out-dir=<path>      Output directory for summary JSON & markdown report (default: evals/results)
   --arm=<name>          Prompt/script arm directory under evals/scripts/<arm> (default: smoke, fixtures for --suite=fixtures, or vanilla with --generate)
+  --context=<preset>    Public doc context preset for --generate/--repair: ${PROMPT_CONTEXT_PRESETS.join(' | ')} (default: inferred from --arm, else vanilla)
   --generate            Generate Three.js scripts from evals/prompts/prompts_100.json using an LLM
   --evaluate            Compile and evaluate scripts in evals/scripts/<arm> (default: true)
   --repair              Run 1-turn closed-loop self-repair using three-live compiler diagnostics
@@ -293,6 +306,11 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     fs.mkdirSync(armDir, {recursive: true});
   }
 
+  const promptContext =
+    opts.generate || opts.repair
+      ? loadPromptContext(resolveContextPreset(opts.arm, opts.context), ROOT_DIR).metadata
+      : null;
+
   const scriptsToEval: Array<{id: string; scriptPath: string; promptEntry: PromptEntry | null}> =
     [];
   if (opts.generate) {
@@ -308,7 +326,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         console.log(`  [${idx + 1}/${selectedPrompts.length}] ${promptEntry.id} (cached)`);
         return script;
       }
-      const prompts = buildCodegenPrompts(promptEntry, opts.arm);
+      const prompts = buildCodegenPrompts(promptEntry, opts.arm, opts.context, ROOT_DIR);
       try {
         const jsCode = await callLlm(prompts, llmConfig);
         fs.writeFileSync(outPath, jsCode, 'utf8');
@@ -440,6 +458,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
           diagnostics: item.diagnostics,
         },
         opts.arm,
+        opts.context,
+        ROOT_DIR,
       );
       try {
         const fixedCode = await callLlm(repairPrompts, llmConfig);
@@ -461,7 +481,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
           currentArm: repairedArm,
         }),
     );
-    const repairedSummary = aggregateResults(repairedArm, repairedResults);
+    const repairedSummary = aggregateResults(repairedArm, repairedResults, null, {promptContext});
     fs.writeFileSync(
       path.join(outDir, `summary_${repairedArm}.json`),
       JSON.stringify(repairedSummary, null, 2) + '\n',
@@ -528,7 +548,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     };
   }
 
-  const summary = aggregateResults(opts.arm, itemResults, repairComparison);
+  const summary = aggregateResults(opts.arm, itemResults, repairComparison, {promptContext});
   const summaryJsonPath = path.join(outDir, `summary_${opts.arm}.json`);
   const reportMdPath = path.join(outDir, `report_${opts.arm}.md`);
   fs.writeFileSync(summaryJsonPath, JSON.stringify(summary, null, 2) + '\n', 'utf8');
