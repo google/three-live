@@ -14,12 +14,7 @@
 
 import AetherUXSdk
 import Foundation
-import Security
 import aether_client_core_shared
-
-#if canImport(Compression)
-  import Compression
-#endif
 
 #if canImport(UIKit)
   import UIKit
@@ -29,14 +24,6 @@ import aether_client_core_shared
 
 #if canImport(Photos)
   import Photos
-#endif
-
-#if canImport(CoreGraphics)
-  import CoreGraphics
-#endif
-
-#if canImport(PDFKit)
-  import PDFKit
 #endif
 
 extension StudioHostRuntime {
@@ -113,13 +100,6 @@ extension StudioHostRuntime {
     store.setState(key: "vfPadY", value: "\(vfY)px")
     store.setState(key: "vfFrameW", value: "\(vfWi)px")
     store.setState(key: "vfFrameH", value: "\(vfHi)px")
-  }
-
-  // TEMPORARY(S5a->S5b): Notify shared `settings_controller.mjs` when remaining
-  // host-side callers mutate backend inputs.
-  func updateBackendStatus(_ store: StateStore) {
-    syncCreateMediaCapability(store)
-    emitHostEvent(["type": "updateBackend"])
   }
 
   func normalizePhotoOrientation(_ raw: String, viewportWidth: Double, viewportHeight: Double) -> String {
@@ -200,51 +180,6 @@ extension StudioHostRuntime {
     #endif
   }
 
-  func processCapturedImage(
-    _ data: Data,
-    previewMaxEdge: Double = 1024,
-    uploadMaxEdge: Double = 1600
-  ) throws -> (width: Int, height: Int, previewPng: Data, uploadPng: Data) {
-    #if canImport(UIKit)
-      guard let image = UIImage(data: data) else {
-        throw StudioError("Could not decode PNG image")
-      }
-      let pxW = Int((image.size.width * image.scale).rounded())
-      let pxH = Int((image.size.height * image.scale).rounded())
-      let previewPng = renderScaledPng(image: image, maxEdge: CGFloat(previewMaxEdge)) ?? data
-      let uploadPng = renderScaledPng(image: image, maxEdge: CGFloat(uploadMaxEdge)) ?? data
-      return (max(1, pxW), max(1, pxH), previewPng, uploadPng)
-    #elseif canImport(AppKit)
-      guard let image = NSImage(data: data),
-        let tiff = image.tiffRepresentation,
-        let rep = NSBitmapImageRep(data: tiff)
-      else {
-        throw StudioError("Could not decode PNG image")
-      }
-      let png = rep.representation(using: .png, properties: [:]) ?? data
-      return (max(1, rep.pixelsWide), max(1, rep.pixelsHigh), png, png)
-    #else
-      return (1, 1, data, data)
-    #endif
-  }
-
-  #if canImport(UIKit)
-    func renderScaledPng(image: UIImage, maxEdge: CGFloat) -> Data? {
-      let srcW = max(1, image.size.width * image.scale)
-      let srcH = max(1, image.size.height * image.scale)
-      let largest = max(srcW, srcH)
-      let factor = largest > maxEdge ? (maxEdge / largest) : 1.0
-      let dstSize = CGSize(width: max(1, (srcW * factor).rounded()), height: max(1, (srcH * factor).rounded()))
-      let format = UIGraphicsImageRendererFormat()
-      format.scale = 1.0
-      format.opaque = false
-      let renderer = UIGraphicsImageRenderer(size: dstSize, format: format)
-      return renderer.pngData { _ in
-        image.draw(in: CGRect(origin: .zero, size: dstSize))
-      }
-    }
-  #endif
-
   func savePhotoToLibraryOrFiles(_ box: StoreBox, filename: String, pngBytes: Data) async {
     #if os(iOS) && canImport(Photos)
       let hasUsageDesc = Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryAddUsageDescription") != nil
@@ -278,4 +213,55 @@ extension StudioHostRuntime {
       showToast(box, "Save failed: \(error.localizedDescription)")
     }
   }
+
+  @MainActor
+  func presentFileShareSheet(_ box: StoreBox, filename: String, data: Data, isText: Bool) {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+      isText ? "studio_scripts" : "studio_photos", isDirectory: true)
+    do {
+      try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+      let fileUrl = dir.appendingPathComponent(filename)
+      try data.write(to: fileUrl, options: .atomic)
+      #if canImport(UIKit)
+        let activity = UIActivityViewController(activityItems: [fileUrl], applicationActivities: nil)
+        guard let root = topViewController() else {
+          showToast(box, isText ? "Saved temporary script: \(filename)" : "Saved temporary photo: \(filename)")
+          return
+        }
+        if let pop = activity.popoverPresentationController {
+          pop.sourceView = root.view
+          pop.sourceRect = CGRect(x: root.view.bounds.midX, y: root.view.bounds.midY, width: 1, height: 1)
+          pop.permittedArrowDirections = []
+        }
+        root.present(activity, animated: true)
+      #elseif canImport(AppKit)
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        if isText {
+          pb.setString(String(decoding: data, as: UTF8.self), forType: .string)
+          showToast(box, "Copied \(filename) to clipboard")
+        } else {
+          pb.setData(data, forType: .png)
+          showToast(box, "Copied PNG to clipboard")
+        }
+      #endif
+    } catch {
+      showToast(box, "Share failed: \(error.localizedDescription)")
+    }
+  }
+
+  #if canImport(UIKit)
+    @MainActor
+    func topViewController() -> UIViewController? {
+      let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+      let window =
+        scenes.flatMap(\.windows).first(where: \.isKeyWindow)
+        ?? scenes.flatMap(\.windows).first
+      var top = window?.rootViewController
+      while let presented = top?.presentedViewController {
+        top = presented
+      }
+      return top
+    }
+  #endif
 }

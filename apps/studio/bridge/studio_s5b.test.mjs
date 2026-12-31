@@ -1,0 +1,739 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import {pathToFileURL} from 'node:url';
+
+import {
+  DEFAULT_STUDIO_ROOT,
+  S5B_HOST_PRIMITIVES,
+  S5B_MIGRATED_HANDLERS,
+  createMockBlobs,
+  createMockSecureStorage,
+  dispatchFetchWithAetherOptions,
+  readHostSource,
+  stageWebHostModule,
+} from './_test_host_loader.mjs';
+import {
+  loadSampleAduDrawings,
+  pickCreateFiles,
+  pickFiles,
+  removeCreateFile,
+  submitCreateFiles,
+  submitCreateFromMedia,
+  submitCreateFromPrompt,
+} from '../src/lib/create_files.mjs';
+import {
+  cancelDirectMediaBuild,
+  clearPendingImage,
+  resolveCurrentSource,
+  runDirectEdit,
+  sendEdit,
+} from '../src/lib/direct_edit.mjs';
+import {
+  beginSceneCompileWait,
+  cancelSceneCompileWait,
+  dispatchSceneEdit,
+  notifySceneCompileResult,
+  onEditResult,
+  setEditStep,
+  updateRunningStep,
+} from '../src/lib/edit_dispatch.mjs';
+import {normalizeAllowedHost} from '../src/lib/llm_providers.mjs';
+import {clearNavSessionCache} from '../src/lib/navigation.mjs';
+import {photorealRender} from '../src/lib/photo_render.mjs';
+import {exportModel, setRoomPreview} from '../src/lib/scene_actions.mjs';
+import {saveDirectSettings} from '../src/lib/settings_controller.mjs';
+import {openOnPhone} from '../src/lib/share_link.mjs';
+import {resetStudioControllerState, sctx, setStudioRuntimeAdapter, sreg} from '../src/lib/studio_store.mjs';
+import {isAllowedDirectEndpoint} from '../src/lib/url_utils.mjs';
+
+const TINY_PNG_BYTES = new Uint8Array(
+  Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64',
+  ),
+);
+
+const RETIRED_S5B_HOST_PRIMITIVES = [
+  'studio.host.dispatchSceneEdit',
+  'studio.host.setBridgeMeta',
+  'studio.host.getBridgeContextMeta',
+  'studio.host.handleBridgeEvent',
+  'studio.host.consumePointerMods',
+  'studio.host.applySelectionDom',
+  'studio.host.syncTitle',
+  'studio.host.camera',
+  'studio.host.photo',
+];
+
+function makeEnv({platform = 'web', initial = {}, hostHandlers = {}, fetchHandler = null, picker = null} = {}) {
+  const state = new Map(Object.entries(initial));
+  const hostCalls = [];
+  const toasts = [];
+  const blobs = createMockBlobs({platform});
+  const secureStorage = createMockSecureStorage({getOrigin: () => 'http://127.0.0.1:4310'});
+
+  resetStudioControllerState();
+  clearNavSessionCache();
+  sctx.platform = platform;
+  sctx.initialized = true;
+  sctx.booted = true;
+  sctx.origin = 'http://127.0.0.1:4310';
+  sctx.href = 'http://127.0.0.1:4310/';
+  sctx.baseHref = 'http://127.0.0.1:4310/';
+  sctx.defaultBridgeUrl = 'http://127.0.0.1:4310';
+
+  const aether = {
+    read: (k) => state.get(k),
+    write: (k, v) => {
+      state.set(k, v);
+      if (k === 'toastMessage' && v) toasts.push(String(v));
+    },
+    batch: (fn) => fn(),
+    blobs,
+    secureStorage,
+    device: {
+      showFilePicker: async (opts) => (picker ? picker(opts) : []),
+    },
+  };
+
+  const baseFetch =
+    fetchHandler ||
+    (async () =>
+      new Response(JSON.stringify({error: 'unmocked'}), {
+        status: 404,
+        headers: {'Content-Type': 'application/json'},
+      }));
+
+  setStudioRuntimeAdapter({
+    aether,
+    read: aether.read,
+    write: aether.write,
+    batch: aether.batch,
+    blobs,
+    secureStorage,
+    device: aether.device,
+    host: async (name, args) => {
+      const a = args || {};
+      hostCalls.push({name, args: a});
+      if (hostHandlers[name]) return hostHandlers[name](a);
+      if (name === 'studio.host.text.extractJsBlock' && a.op === 'extractLlmText') {
+        const b = await blobs.read(a.blobId);
+        const raw = b ? JSON.parse(await b.text()) : {};
+        if (a.provider === 'gemini') {
+          const text = ((raw.candidates?.[0]?.content?.parts) || []).map((p) => p.text || '').join('');
+          return {text, blobId: '', byteLength: Buffer.byteLength(text, 'utf8')};
+        }
+        if (a.provider === 'anthropic') {
+          const text = (raw.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('');
+          return {text, blobId: '', byteLength: Buffer.byteLength(text, 'utf8')};
+        }
+        const text = raw.choices?.[0]?.message?.content || '';
+        return {text, blobId: '', byteLength: Buffer.byteLength(text, 'utf8')};
+      }
+      if (name === 'studio.host.text.readBlob') {
+        const b = await blobs.read(a.blobId);
+        if (!b) return {error: 'Blob not found'};
+        const buf = Buffer.from(await b.arrayBuffer());
+        const offset = Math.max(0, Math.min(buf.length, Math.floor(Number(a.offset) || 0)));
+        const maxBytes = Math.max(1, Math.min(240 * 1024, Math.floor(Number(a.maxBytes) || 240 * 1024)));
+        const end = Math.min(buf.length, offset + maxBytes);
+        return {
+          text: buf.subarray(offset, end).toString('utf8'),
+          offset,
+          byteLength: end - offset,
+          totalBytes: buf.length,
+          done: end >= buf.length,
+        };
+      }
+      return {ok: true};
+    },
+    fetch: (url, init) => dispatchFetchWithAetherOptions(baseFetch, url, init, {secureStorage, blobs}),
+    subscribe: () => () => {},
+  });
+
+  return {
+    state,
+    hostCalls,
+    toasts,
+    blobs,
+    secureStorage,
+    cleanup() {
+      setStudioRuntimeAdapter(null);
+      resetStudioControllerState();
+      clearNavSessionCache();
+    },
+  };
+}
+
+function withLocalStorage(t) {
+  const prevLs = globalThis.localStorage;
+  const lsMap = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (lsMap.has(k) ? lsMap.get(k) : null),
+    setItem: (k, v) => lsMap.set(k, String(v)),
+    removeItem: (k) => lsMap.delete(k),
+  };
+  t.after(() => {
+    if (prevLs === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevLs;
+  });
+  return lsMap;
+}
+
+function listFilesRecursive(dir, out = []) {
+  for (const ent of fs.readdirSync(dir, {withFileTypes: true})) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) listFilesRecursive(full, out);
+    else out.push(full);
+  }
+  return out;
+}
+
+test('edit_dispatch: dispatchSceneEdit/onEditResult, supersede, undoDepth, editSteps ids, compile waiter', async (t) => {
+  const env = makeEnv({initial: {versions: []}});
+  t.after(() => env.cleanup());
+
+  setEditStep('Step A', 'running');
+  updateRunningStep('Step A updated');
+  setEditStep('Step B', 'running');
+  const steps = env.state.get('editSteps');
+  assert.equal(steps.length, 2);
+  assert.equal(steps[0].status, 'done');
+  assert.equal(steps[0].message, 'Step A updated');
+  assert.ok(steps[0].id && steps[1].id && steps[0].id !== steps[1].id, 'steps carry distinct ids');
+
+  const p1 = dispatchSceneEdit({op: 'color', target: 'Box', color: '#ff0000'});
+  assert.equal(env.state.get('editRevision'), 1);
+  const p2 = dispatchSceneEdit({op: 'color', target: 'Box', color: '#00ff00'});
+  assert.equal(env.state.get('editRevision'), 2);
+  await assert.rejects(p1, /Superseded/);
+
+  onEditResult({applied: true, op: 'color', undoDepth: 2});
+  const receipt = await p2;
+  assert.deepEqual(receipt, {applied: true, op: 'color', error: '', undoDepth: 2});
+  assert.equal(sctx.localPatchUndoDepth, 2);
+  assert.equal(env.state.get('canUndo'), true);
+
+  const w1 = beginSceneCompileWait(5000);
+  notifySceneCompileResult(true);
+  assert.deepEqual(await w1, {ok: true, error: ''});
+
+  const w2 = beginSceneCompileWait(5000);
+  cancelSceneCompileWait('Stopped');
+  assert.deepEqual(await w2, {ok: false, error: 'Stopped', cancelled: true});
+});
+
+test('direct_edit: clearPendingImage, cancelDirectMediaBuild preserves bridge isEditing, Tier 1 & Tier 2 chunked blob', async (t) => {
+  withLocalStorage(t);
+  let llmMode = 'tier1';
+  const patchPosts = [];
+  const filePosts = [];
+  const executed = [];
+  let hugeBlobId = '';
+  const hugeScript = '// ' + 'x'.repeat(210_000) + '\nscene.add(new THREE.Mesh());\n';
+
+  const env = makeEnv({
+    platform: 'web',
+    initial: {
+      hasModel: true,
+      backendMode: 'direct',
+      directProvider: 'openai',
+      directApiKey: 'sk-oa-test',
+      entryFile: 'scene.js',
+      editSpeedMode: 'fast',
+      promptText: 'paint box red',
+    },
+    hostHandlers: {
+      'studio.host.openScene': (a) => {
+        if (a.op === 'resolveSource') {
+          if (llmMode === 'tier2-huge') return {code: '', blobId: hugeBlobId, owned: true};
+          return {code: 'scene.add(new THREE.Mesh());', blobId: '', owned: false};
+        }
+        if (a.op === 'executeScript') {
+          executed.push(a);
+          queueMicrotask(() => notifySceneCompileResult(true));
+          return {ok: true};
+        }
+        return {ok: true};
+      },
+      'studio.host.snapshot': (a) => (a.op === 'pushLocalVersion' ? {ok: true} : {ok: true}),
+      'threeLive.readCamera': async () => ({orbit: '0deg 75deg 4m', target: '0m 0m 0m', fovDeg: 38}),
+    },
+    fetchHandler: async (url, init) => {
+      const u = String(url);
+      if (u.endsWith('/project/patches')) {
+        patchPosts.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({ok: true, project: {versions: []}}), {status: 200});
+      }
+      if (u.includes('/project/files?rebuild=1')) {
+        filePosts.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({ok: true, project: {title: 'Updated'}}), {status: 200});
+      }
+      const body = JSON.parse(String(init.body));
+      if (llmMode === 'tier1') {
+        return new Response(
+          JSON.stringify({choices: [{message: {content: JSON.stringify({op: 'remove', target: 'Box', summary: 'Remove box'})}}]}),
+          {status: 200},
+        );
+      }
+      assert.ok(body.messages[1].content.includes('x'.repeat(1000)), 'Tier 2 receives chunk-read huge source');
+      return new Response(
+        JSON.stringify({choices: [{message: {content: '```js\nscene.add(new THREE.Group());\n```'}}]}),
+        {status: 200},
+      );
+    },
+  });
+  t.after(() => env.cleanup());
+
+  await saveDirectSettings();
+
+  // clearPendingImage releases BlobHandle.
+  const img = await env.blobs.register(TINY_PNG_BYTES, {mimeType: 'image/png', name: 'ref.png'});
+  sctx.pendingImageBlobId = img.blobId;
+  sctx.pendingImageName = 'ref.png';
+  env.state.set('directPendingImage', 'ref.png');
+  clearPendingImage();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(env.state.get('directPendingImage'), '');
+  assert.ok(env.blobs.released.has(img.blobId));
+
+  // cancelDirectMediaBuild must NOT clobber isEditing during an active bridge edit.
+  env.state.set('isEditing', true);
+  cancelDirectMediaBuild(true);
+  assert.equal(env.state.get('isEditing'), true);
+
+  // Offline/unconfigured sendEdit opens backendModalOpen.
+  env.state.set('isEditing', false);
+  sctx.directHasKey = false;
+  sctx.directHasKeys = {openai: false};
+  await sendEdit();
+  assert.equal(env.state.get('backendModalOpen'), true);
+
+  // Restore key and run Tier 1 local fast patch.
+  env.state.set('directApiKey', 'sk-oa-test');
+  env.state.set('backendModalOpen', false);
+  await saveDirectSettings();
+  const tier1Run = runDirectEdit('paint box red', [{mesh: 'Box', hitX: 0, hitY: 0, hitZ: 0}], 'fast');
+  for (let i = 0; i < 40 && !sctx.pendingEditPromise; i++) await new Promise((r) => setTimeout(r, 5));
+  onEditResult({applied: true, op: 'remove', undoDepth: 1});
+  await tier1Run;
+  assert.equal(env.state.get('isEditing'), false);
+  assert.equal(env.state.get('canUndo'), true);
+  assert.ok(env.hostCalls.some((c) => c.name === 'studio.host.snapshot' && c.args.op === 'pushLocalVersion'));
+
+  // Tier 2 with > 200 KB owned blobId reads chunked text, compiles, persists to bridge, and releases blob.
+  llmMode = 'tier2-huge';
+  const hb = await env.blobs.register(hugeScript, {mimeType: 'text/javascript', name: 'scene.js'});
+  hugeBlobId = hb.blobId;
+  const resolved = await resolveCurrentSource();
+  assert.equal(resolved.blobId, hugeBlobId);
+  assert.equal(resolved.owned, true);
+
+  env.state.set('backendMode', 'bridge');
+  env.state.set('bridgeConnected', true);
+  env.state.set('bridgeStatus', 'connected');
+  env.state.set('bridgeUrl', 'http://127.0.0.1:4310');
+  sctx.localOverrideSession = false;
+  const prevApply = sreg.applyProject;
+  sreg.applyProject = async () => {};
+  try {
+    await runDirectEdit('replace with group', [], 'full');
+  } finally {
+    sreg.applyProject = prevApply;
+  }
+  assert.equal(executed.length, 1);
+  assert.equal(filePosts.length, 1);
+  assert.ok(filePosts[0].files[0].content.includes('THREE.Group'));
+  assert.ok(env.blobs.released.has(hugeBlobId), 'owned source blobId released in finally');
+});
+
+test('create_files & direct_media: pick/remove/submit, sample ADU, prompt & native PDF renderPages + blob cleanup', async (t) => {
+  withLocalStorage(t);
+  let nextPicked = [];
+  const opened = [];
+  const renderedPdfs = [];
+  let llmTurn = 0;
+
+  const env = makeEnv({
+    platform: 'android',
+    initial: {
+      backendMode: 'direct',
+      directProvider: 'openai',
+      directApiKey: 'sk-oa-2',
+    },
+    picker: async () => nextPicked,
+    hostHandlers: {
+      'studio.host.openScene': async (a) => {
+        if (a.op === 'openBlob' || a.op === 'openGltfBundle') {
+          opened.push(a);
+          return {ok: true};
+        }
+        if (a.op === 'executeScript') {
+          queueMicrotask(() => notifySceneCompileResult(true));
+          return {ok: true};
+        }
+        if (a.op === 'readAsset') {
+          if (a.path === 'samples/pacific-adu/manifest.json') {
+            return {text: JSON.stringify({sheets: [{file: 'plan.png', mimeType: 'image/png'}]})};
+          }
+          if (a.path === 'samples/pacific-adu/plan.png') {
+            const h = await env.blobs.register(TINY_PNG_BYTES, {mimeType: 'image/png', name: 'plan.png'});
+            return {...h, name: 'plan.png'};
+          }
+          return {text: '---\ntitle: Arch\n---\nAlways use meters.'};
+        }
+        return {ok: true};
+      },
+      'studio.host.pdf.renderPages': async (a) => {
+        renderedPdfs.push(a);
+        const p = await env.blobs.register(TINY_PNG_BYTES, {mimeType: 'image/png', name: 'page-1.png'});
+        return {pages: [{...p, width: 600, height: 800, mimeType: 'image/png'}]};
+      },
+      'studio.host.image.prepare': async () => {
+        const h = await env.blobs.register(TINY_PNG_BYTES, {mimeType: 'image/png', name: 'resized.png'});
+        return {...h, width: 512, height: 512};
+      },
+      'threeLive.capturePhoto': async () => {
+        const h = await env.blobs.register(TINY_PNG_BYTES, {mimeType: 'image/png', name: 'vp.png'});
+        return {...h, width: 512, height: 512};
+      },
+      'studio.host.snapshot': () => ({ok: true}),
+    },
+    fetchHandler: async () => {
+      llmTurn += 1;
+      const content = llmTurn % 2 === 1 ? '```js\nscene.add(new THREE.Mesh());\n```' : 'NO_CHANGES';
+      return new Response(JSON.stringify({choices: [{message: {content}}]}), {status: 200});
+    },
+  });
+  t.after(() => env.cleanup());
+  await saveDirectSettings();
+
+  // pickCreateFiles + removeCreateFile releases BlobHandle.
+  const imgH = await env.blobs.register(TINY_PNG_BYTES, {mimeType: 'image/png', name: 'sketch.png'});
+  nextPicked = [imgH];
+  await pickCreateFiles({kind: 'media'});
+  assert.equal(env.state.get('createMediaFiles').length, 1);
+  const entryId = env.state.get('createMediaFiles')[0].id;
+  removeCreateFile({kind: 'media', id: entryId});
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(env.state.get('createMediaFiles').length, 0);
+  assert.ok(env.blobs.released.has(imgH.blobId));
+
+  // pickFiles (model) + submitCreateFiles opens multi-file .gltf bundle.
+  const gltfH = await env.blobs.register('{"asset":{"version":"2.0"}}', {mimeType: 'model/gltf+json', name: 'a.gltf'});
+  const binH = await env.blobs.register(new Uint8Array([1, 2, 3, 4]), {mimeType: 'application/octet-stream', name: 'a.bin'});
+  nextPicked = [gltfH, binH];
+  await pickCreateFiles({kind: 'open'});
+  assert.equal(env.state.get('createQueuedFiles').length, 2);
+  await submitCreateFiles();
+  assert.ok(opened.some((o) => o.op === 'openGltfBundle' || o.op === 'openBlob'));
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(env.blobs.entries.size, 0, 'open bundle blobs cleaned up');
+
+  // Direct pickFiles (single .glb).
+  const glbH = await env.blobs.register(new Uint8Array([0x67, 0x6c, 0x54, 0x46]), {mimeType: 'model/gltf-binary', name: 'm.glb'});
+  nextPicked = [glbH];
+  await pickFiles({mode: 'model'});
+  assert.ok(opened.some((o) => o.op === 'openBlob'));
+
+  // loadSampleAduDrawings loads manifest + blob.
+  await loadSampleAduDrawings();
+  assert.equal(env.state.get('createMediaFiles').length, 1);
+  assert.equal(env.state.get('createMediaWorkflow'), 'architecture');
+  removeCreateFile({kind: 'media', id: env.state.get('createMediaFiles')[0].id});
+  await new Promise((r) => setTimeout(r, 5));
+
+  // submitCreateFromPrompt builds a scene and leaves zero leaked blobs.
+  llmTurn = 0;
+  await submitCreateFromPrompt({prompt: 'Simple wooden chair'});
+  assert.equal(env.state.get('createPromptBusy'), false);
+  assert.equal(env.blobs.entries.size, 0);
+
+  // submitCreateFromMedia with PDF on Android (OpenAI provider) calls pdf.renderPages and cleans all blobs.
+  const pdfH = await env.blobs.register(new Uint8Array([0x25, 0x50, 0x44, 0x46]), {mimeType: 'application/pdf', name: 'sheet.pdf'});
+  nextPicked = [pdfH];
+  await pickCreateFiles({kind: 'media'});
+  llmTurn = 0;
+  await submitCreateFromMedia({prompt: 'Build house'});
+  assert.equal(renderedPdfs.length, 1);
+  assert.equal(env.state.get('createMediaBusy'), false);
+  assert.equal(env.blobs.entries.size, 0, 'all PDF/page/resize/viewport blobs released');
+
+  // 0-byte rejection releases nothing prematurely and surfaces error.
+  const emptyH = await env.blobs.register(new Uint8Array(0), {mimeType: 'image/png', name: 'zero.png'});
+  nextPicked = [emptyH];
+  await pickCreateFiles({kind: 'media'});
+  await submitCreateFromMedia({prompt: 'fail'});
+  assert.match(String(env.state.get('createError')), /empty/i);
+  assert.equal(env.state.get('createMediaBusy'), false);
+});
+
+test('openOnPhone, setRoomPreview, and exportModel(js) owned blobId cleanup', async (t) => {
+  const saved = [];
+  let ownedId = '';
+  const env = makeEnv({
+    platform: 'web',
+    initial: {hasModel: true, title: 'My Cabin', entryFile: 'cabin.js', activeDemoId: 'house', phoneQrOpen: false},
+    hostHandlers: {
+      'studio.host.qr.encode': () => ({dataUrl: 'data:image/png;base64,QR'}),
+      'studio.host.roomPreview.set': () => ({ok: true}),
+      'studio.host.openScene': (a) => {
+        if (a.op === 'shareMeta') return {loadedDemoId: 'house', isUnmodifiedDemo: true};
+        if (a.op === 'resolveSource') return {code: '', blobId: ownedId, owned: true};
+        return {ok: true};
+      },
+      'studio.host.files.save': (a) => {
+        saved.push(a);
+        return {ok: true};
+      },
+    },
+  });
+  t.after(() => env.cleanup());
+
+  await openOnPhone();
+  assert.equal(env.state.get('phoneQrOpen'), true);
+  assert.equal(env.state.get('phoneQr'), 'data:image/png;base64,QR');
+  await openOnPhone();
+  assert.equal(env.state.get('phoneQrOpen'), false);
+
+  setRoomPreview({on: true});
+  await new Promise((r) => setTimeout(r, 5));
+  assert.ok(env.hostCalls.some((c) => c.name === 'studio.host.roomPreview.set' && c.args.on === true));
+
+  const b = await env.blobs.register('console.log(1);', {mimeType: 'text/javascript', name: 'cabin.js'});
+  ownedId = b.blobId;
+  await exportModel('js');
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].blobId, ownedId);
+  assert.equal(saved[0].filename, 'cabin.js');
+  assert.ok(env.blobs.released.has(ownedId));
+});
+
+test('web text_primitives: extractJsBlock, extractLlmText, readBlob UTF-8 boundary, writeBlob append/cap, pdf/qr/room', async (t) => {
+  const staged = stageWebHostModule({studioRoot: DEFAULT_STUDIO_ROOT});
+  const blobs = createMockBlobs({platform: 'web'});
+  const prevWin = globalThis.window;
+  globalThis.window = {
+    location: {origin: 'http://127.0.0.1:4310', href: 'http://127.0.0.1:4310/'},
+    Aether: {read: () => undefined, write() {}, batch: (f) => f(), blobs},
+  };
+  t.after(() => {
+    staged.cleanup();
+    if (prevWin === undefined) delete globalThis.window;
+    else globalThis.window = prevWin;
+  });
+
+  const {textAndPdfPrimitiveHandlers: h} = await import(
+    pathToFileURL(path.join(staged.hostDir, 'web', 'text_primitives.mjs')).href
+  );
+
+  // pdf.renderPages unsupported on Web.
+  assert.deepEqual(h['studio.host.pdf.renderPages'].run({args: {}}), {unsupported: true, pages: []});
+
+  // extractJsBlock fenced + stripFrontmatter.
+  const ext = await h['studio.host.text.extractJsBlock'].run({
+    args: {text: 'Intro\n```js\nconst a = 1;\n```\nOutro'},
+  });
+  assert.equal(ext.found, true);
+  assert.equal(ext.text, 'const a = 1;');
+
+  const fm = await h['studio.host.text.extractJsBlock'].run({
+    args: {text: '---\nkey: val\n---\nBody text', stripFrontmatter: true},
+  });
+  assert.equal(fm.text, 'Body text');
+
+  // extractLlmText for Gemini (thought filtered + SAFETY block), Anthropic, OpenAI.
+  const gemOk = await blobs.register(
+    JSON.stringify({candidates: [{content: {parts: [{thought: true, text: 'skip'}, {text: 'ok'}]}}]}),
+    {mimeType: 'application/json'},
+  );
+  assert.equal((await h['studio.host.text.extractJsBlock'].run({args: {op: 'extractLlmText', provider: 'gemini', blobId: gemOk.blobId}})).text, 'ok');
+
+  const gemSafe = await blobs.register(
+    JSON.stringify({candidates: [{finishReason: 'SAFETY', content: {parts: []}}]}),
+    {mimeType: 'application/json'},
+  );
+  assert.match((await h['studio.host.text.extractJsBlock'].run({args: {op: 'extractLlmText', provider: 'gemini', blobId: gemSafe.blobId}})).error, /SAFETY/);
+
+  const anth = await blobs.register(
+    JSON.stringify({content: [{type: 'text', text: 'hi '}, {type: 'tool_use'}, {type: 'text', text: 'there'}]}),
+    {mimeType: 'application/json'},
+  );
+  assert.equal((await h['studio.host.text.extractJsBlock'].run({args: {op: 'extractLlmText', provider: 'anthropic', blobId: anth.blobId}})).text, 'hi there');
+
+  const oa = await blobs.register(
+    JSON.stringify({choices: [{message: {content: 'hello'}}]}),
+    {mimeType: 'application/json'},
+  );
+  assert.equal((await h['studio.host.text.extractJsBlock'].run({args: {op: 'extractLlmText', provider: 'openai', blobId: oa.blobId}})).text, 'hello');
+
+  // readBlob UTF-8 boundary alignment: 'ab' (2B) + 'é' (2B) + 'c' (1B) = 5B; maxBytes=3 backs up to 2B ('ab').
+  const utf = await blobs.register('abéc', {mimeType: 'text/plain'});
+  const c1 = await h['studio.host.text.readBlob'].run({args: {blobId: utf.blobId, offset: 0, maxBytes: 3}});
+  assert.equal(c1.text, 'ab');
+  assert.equal(c1.byteLength, 2);
+  assert.equal(c1.done, false);
+  const c2 = await h['studio.host.text.readBlob'].run({args: {blobId: utf.blobId, offset: 2, maxBytes: 10}});
+  assert.equal(c2.text, 'éc');
+  assert.equal(c2.done, true);
+
+  // writeBlob append + 240 KiB cap.
+  const w1 = await h['studio.host.text.writeBlob'].run({args: {text: 'hello ', mimeType: 'text/plain'}});
+  const w2 = await h['studio.host.text.writeBlob'].run({args: {text: 'world', appendToBlobId: w1.blobId}});
+  assert.equal(w2.byteLength, 11);
+  const tooBig = await h['studio.host.text.writeBlob'].run({args: {text: 'a'.repeat(250 * 1024)}});
+  assert.match(tooBig.error, /240 KB/i);
+});
+
+test('folded S5a nits: trailing empty port, control chars before trim, Kelvin sign, maxEdge < 1, stale photoRenderGen toast', async (t) => {
+  // 1. url_utils isAllowedDirectEndpoint & llm_providers normalizeAllowedHost.
+  assert.equal(isAllowedDirectEndpoint('https://example.com:'), false);
+  assert.equal(isAllowedDirectEndpoint('http://[::1]:'), false);
+  assert.equal(isAllowedDirectEndpoint('\nhttps://api.openai.com/v1'), false);
+  assert.equal(isAllowedDirectEndpoint('https://api.openai.com/v1\t'), false);
+  assert.equal(normalizeAllowedHost('\u212a.com'), '');
+  assert.equal(normalizeAllowedHost('EXAMPLE.COM'), 'example.com');
+
+  // 2. web media_primitives rebind & resize maxEdge < 1.
+  const staged = stageWebHostModule({studioRoot: DEFAULT_STUDIO_ROOT});
+  const blobs = createMockBlobs({platform: 'web'});
+  const prevWin = globalThis.window;
+  const lsMap = withLocalStorage(t);
+  globalThis.window = {
+    location: {origin: 'http://127.0.0.1:4310', href: 'http://127.0.0.1:4310/'},
+    Aether: {read: () => undefined, write() {}, batch: (f) => f(), blobs},
+  };
+  t.after(() => {
+    staged.cleanup();
+    if (prevWin === undefined) delete globalThis.window;
+    else globalThis.window = prevWin;
+  });
+
+  const {mediaPrimitiveHandlers} = await import(
+    pathToFileURL(path.join(staged.hostDir, 'web', 'media_primitives.mjs')).href
+  );
+  lsMap.set('__aether_sec__::http://127.0.0.1:4310::studio.direct.openai', JSON.stringify({value: 'sk-1', allowedHosts: ['api.openai.com']}));
+  for (const bad of ['https://example.com:', 'http://[::1]:', '\x07https://api.openai.com', 'https://\u212a.com']) {
+    const r = await mediaPrimitiveHandlers['studio.host.keys.migrateLegacy'].run({
+      args: {op: 'rebind', secretKey: 'studio.direct.openai', endpoint: bad},
+    });
+    assert.equal(r.ok, false, 'rebind must reject ' + JSON.stringify(bad));
+  }
+  const png = await blobs.register(TINY_PNG_BYTES, {mimeType: 'image/png', name: 'p.png'});
+  const badResize = await mediaPrimitiveHandlers['studio.host.image.prepare'].run({
+    args: {op: 'resize', blobId: png.blobId, maxEdge: 0.4},
+  });
+  assert.equal(Boolean(badResize.ok), false, 'resize must reject maxEdge < 1');
+
+  // 3. photo_render stale photoRenderGen suppresses toast after releaseBlobSafe.
+  const env = makeEnv({
+    platform: 'web',
+    initial: {
+      photoOpen: true,
+      backendMode: 'direct',
+      photoProvider: 'openai',
+      photoApiKey: 'sk-img-1',
+    },
+    hostHandlers: {
+      'studio.host.image.prepare': async (a) => {
+        if (a.op === 'extractJsonBase64') {
+          const h = await env.blobs.register(TINY_PNG_BYTES, {mimeType: 'image/png', name: 'out.png'});
+          return {...h};
+        }
+        return {ok: true};
+      },
+    },
+    fetchHandler: async () =>
+      new Response(JSON.stringify({data: [{b64_json: Buffer.from(TINY_PNG_BYTES).toString('base64')}]}), {
+        status: 200,
+        headers: {'Content-Type': 'application/json'},
+      }),
+  });
+  t.after(() => env.cleanup());
+  const srcB = await env.blobs.register(TINY_PNG_BYTES, {mimeType: 'image/png', name: 'src.png'});
+  const prevReal = await env.blobs.register(TINY_PNG_BYTES, {mimeType: 'image/png', name: 'old.png'});
+  sctx.photo3dBlobId = srcB.blobId;
+  sctx.photoRealBlobId = prevReal.blobId;
+  sctx.photoHasKey = true;
+  sctx.photoHasKeys = {openai: true};
+  await env.secureStorage.set('studio.photo.openai', 'sk-img-1', {allowedHosts: ['api.openai.com']});
+  const origRelease = env.blobs.release.bind(env.blobs);
+  env.blobs.release = async (id) => {
+    if (id === prevReal.blobId) sctx.photoRenderGen += 1;
+    return origRelease(id);
+  };
+  await photorealRender({});
+  assert.equal(env.toasts.length, 0, 'stale photoRenderGen must suppress toast');
+});
+
+test('S5b final lockstep parity: 0/0/0 studio.*, 18/18/18 studio.host.*, 0 Aether.host in TSX, <= 800L per file', () => {
+  const srcDir = path.join(DEFAULT_STUDIO_ROOT, 'src');
+  const expectedHost = new Set(S5B_HOST_PRIMITIVES);
+  const hostFiles = {
+    web: readHostSource('web'),
+    android: readHostSource('android'),
+    ios: readHostSource('ios'),
+  };
+
+  for (const [plat, text] of Object.entries(hostFiles)) {
+    const studioRegRe =
+      plat === 'web'
+        ? /['"](studio\.(?!host\.)[A-Za-z0-9_.]+)['"]\s*:\s*\{/g
+        : /register(?:Async|Sync)?\(\s*"(studio\.(?!host\.)[A-Za-z0-9_.]+)"/g;
+    const studioMatches = new Set();
+    let sm;
+    while ((sm = studioRegRe.exec(text)) !== null) studioMatches.add(sm[1]);
+    assert.equal(studioMatches.size, 0, plat + ' has unexpected studio.* handlers: ' + [...studioMatches].join(', '));
+
+    const hostRegRe =
+      plat === 'web'
+        ? /['"](studio\.host\.[A-Za-z0-9_.]+)['"]\s*:\s*\{/g
+        : /register(?:Async|Sync)?\(\s*"(studio\.host\.[A-Za-z0-9_.]+)"/g;
+    const found = new Set();
+    let m;
+    while ((m = hostRegRe.exec(text)) !== null) found.add(m[1]);
+    assert.deepEqual([...found].sort(), [...expectedHost].sort(), plat + ' studio.host.* mismatch');
+
+    for (const h of S5B_MIGRATED_HANDLERS) {
+      assert.equal(text.includes(h), false, plat + ' still contains migrated ' + h);
+    }
+    for (const r of RETIRED_S5B_HOST_PRIMITIVES) {
+      assert.equal(text.includes(r), false, plat + ' still contains retired ' + r);
+    }
+    assert.equal(text.includes('readHostSecureKey'), false, plat + ' still contains readHostSecureKey');
+    assert.equal(text.includes('readHostDirectApiKey'), false, plat + ' still contains readHostDirectApiKey');
+  }
+
+  // Zero Aether.host( calls in TSX.
+  const tsxFiles = [path.join(srcDir, 'index.tsx'), ...listFilesRecursive(path.join(srcDir, 'components'))].filter((f) =>
+    f.endsWith('.tsx'),
+  );
+  for (const f of tsxFiles) {
+    const content = fs.readFileSync(f, 'utf8');
+    assert.equal(/Aether\.host\s*\(/.test(content), false, path.basename(f) + ' calls Aether.host(');
+  }
+
+  // Every file in src/host_functions/ and src/lib/ strictly <= 800 lines.
+  for (const sub of ['host_functions', 'lib']) {
+    for (const f of listFilesRecursive(path.join(srcDir, sub))) {
+      const lines = fs.readFileSync(f, 'utf8').split('\n').length - 1;
+      assert.ok(lines <= 800, path.relative(srcDir, f) + ' is ' + lines + ' lines (> 800)');
+    }
+  }
+});

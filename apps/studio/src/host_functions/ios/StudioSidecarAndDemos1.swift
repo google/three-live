@@ -14,30 +14,7 @@
 
 import AetherUXSdk
 import Foundation
-import Security
 import aether_client_core_shared
-
-#if canImport(Compression)
-  import Compression
-#endif
-
-#if canImport(UIKit)
-  import UIKit
-#elseif canImport(AppKit)
-  import AppKit
-#endif
-
-#if canImport(Photos)
-  import Photos
-#endif
-
-#if canImport(CoreGraphics)
-  import CoreGraphics
-#endif
-
-#if canImport(PDFKit)
-  import PDFKit
-#endif
 
 extension StudioHostRuntime {
   func loadDemoManifest() -> [DemoScene] {
@@ -119,22 +96,14 @@ extension StudioHostRuntime {
       return String(decoding: data, as: UTF8.self)
     }
     let urlStr = publicScenesBaseUrl + encodePathSegment(preset.file)
-    if let (status, body) = try? await httpRequest(method: "GET", urlStr: urlStr),
-      (200..<300).contains(status)
+    if let url = URL(string: urlStr),
+      let (data, response) = try? await httpSession.data(from: url),
+      let http = response as? HTTPURLResponse,
+      (200..<300).contains(http.statusCode)
     {
-      return body
+      return String(decoding: data, as: UTF8.self)
     }
     return nil
-  }
-
-  func pickPrimaryJsName(_ store: StateStore, names: [String]) -> String? {
-    guard !names.isEmpty else { return nil }
-    let cur = (readStr(store, "entryFile", "") as NSString).lastPathComponent.lowercased()
-    if !cur.isEmpty, let hit = names.first(where: { $0.lowercased() == cur }) { return hit }
-    for pref in ["scene.js", "index.js", "main.js", "scene.mjs", "index.mjs"] {
-      if let hit = names.first(where: { $0.lowercased() == pref }) { return hit }
-    }
-    return names[0]
   }
 
   func sidecarFiniteNumber(_ any: Any?) -> Double? {
@@ -355,6 +324,7 @@ extension StudioHostRuntime {
     lock.withLock {
       loadedDemoId = demoId
       loadedDemoSource = demoId.isEmpty ? "" : text
+      activeDirectSource = text
       activeModelConfigUrl = ""
       lastViewerMood = ""
       lastViewerConfigJson = effectiveViewerJson
@@ -430,7 +400,7 @@ extension StudioHostRuntime {
           key: "loadingLabel",
           value: demoId.isEmpty ? "Compiling \(name)..." : "Loading \(title)...")
       }
-      updateBackendStatus(s)
+      emitHostEvent(["type": "updateBackend"])
       onDone?()
     }
     if same {
@@ -451,7 +421,7 @@ extension StudioHostRuntime {
   ) {
     let trimmedCfg = configUrl.trimmingCharacters(in: .whitespacesAndNewlines)
     let rawGlbJson: String? =
-      (!fromController && uriStr.lowercased().hasPrefix("file://"))
+      uriStr.lowercased().hasPrefix("file://")
       ? readGlbThreeLiveFromFileUri(uriStr).map { stringifyJson($0) }
       : nil
     let storedExplicit = fromController ? explicitSidecar : sidecar
@@ -461,6 +431,7 @@ extension StudioHostRuntime {
     lock.withLock {
       loadedDemoId = ""
       loadedDemoSource = ""
+      activeDirectSource = ""
       activeModelConfigUrl = isShareableRemoteModelUrl(trimmedCfg) ? trimmedCfg : ""
       lastViewerMood = ""
       lastViewerConfigJson = sidecarViewerJson
@@ -525,7 +496,7 @@ extension StudioHostRuntime {
         s.setState(key: "isLoadingModel", value: "true")
         s.setState(key: "loadingLabel", value: "Loading \(name)...")
       }
-      updateBackendStatus(s)
+      emitHostEvent(["type": "updateBackend"])
       onDone?()
     }
   }

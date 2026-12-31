@@ -437,13 +437,21 @@ test('S4a lockstep handler registration parity and zero external deps in _test_h
     assert.equal(a.has(h), false, `android must not register ${h}`);
     assert.equal(i.has(h), false, `ios must not register ${h}`);
   }
-  for (const p of S4A_HOST_PRIMITIVES) {
+  const retainedS4a = [
+    'studio.host.init',
+    'studio.host.drainEvents',
+    'studio.host.savePref',
+    'studio.host.prepareLoad',
+    'studio.host.sceneLoaded',
+    'studio.host.snapshot',
+    'studio.host.openScene',
+  ];
+  for (const p of retainedS4a) {
     assert.equal(w.has(p), true, `web must register ${p}`);
     assert.equal(a.has(p), true, `android must register ${p}`);
     assert.equal(i.has(p), true, `ios must register ${p}`);
   }
-  const wDiffA = [...w].filter((x) => !a.has(x)).sort();
-  assert.deepEqual(wDiffA, ['studio.openOnPhone', 'studio.setRoomPreview']);
+  assert.deepEqual([...w].sort(), [...a].sort());
   assert.deepEqual([...a].sort(), [...i].sort());
 });
 
@@ -462,14 +470,12 @@ test('web host drainEvents preserves FIFO, coalesces consecutive syncBridgeConte
   try {
     const mod = await import(pathToFileURL(staged.entryPath).href);
     const {emitHostEvent} = await import(pathToFileURL(path.join(staged.hostDir, 'web', 'host_primitives.mjs')).href);
-    const {applyProject: hostApplyProject} = await import(pathToFileURL(path.join(staged.hostDir, 'web', 'project.mjs')).href);
     const hosts = mod.default;
 
     emitHostEvent({type: 'syncBridgeContext'});
     emitHostEvent({type: 'syncBridgeContext'});
     emitHostEvent({type: 'syncTitle'});
-    // Oversized project (> 180 KB) must emit reloadBridgeProject instead of inline payload.
-    hostApplyProject({title: 'Huge', blob: 'x'.repeat(200_000)}, 'http://127.0.0.1:4310', true);
+    emitHostEvent({type: 'reloadBridgeProject', base: 'http://127.0.0.1:4310', preserveView: true});
 
     const drained = await hosts['studio.host.drainEvents'].run({args: {wait: false}});
     assert.deepEqual(

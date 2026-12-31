@@ -44,6 +44,7 @@ import {
   readStr,
   sctx,
   showToast,
+  sreg,
   write,
 } from './studio_store.mjs';
 import {
@@ -450,7 +451,7 @@ export async function openFromUrl(rawArg) {
   if (readBool('createUrlBusy', false) || readBool('createPasteBusy', false)) return;
   let raw = asStr(rawArg, '').trim();
   if (!raw) {
-    const inp = await callHost('studio.host.openScene', {
+    const inp = await callHost('studio.host.viewport', {
       op: 'readInput',
       id: 'studio_create_url_input',
     }).catch(() => null);
@@ -461,7 +462,7 @@ export async function openFromUrl(rawArg) {
     return;
   }
   const gen = ++sctx.hashLoadGen;
-  await callHost('studio.host.prepareLoad', {mode: 'cancelDirectMedia'}).catch(() => {});
+  if (typeof sreg.cancelDirectMediaBuild === 'function') sreg.cancelDirectMediaBuild(true);
   batch(() => {
     write('createUrl', raw);
     write('createUrlBusy', true);

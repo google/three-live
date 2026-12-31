@@ -263,8 +263,8 @@ test('photo_controller & photo_render: shootPhoto, photorealRender, renderCycles
       photoOrientation: 'landscape',
     },
     hostHandlers: {
-      'studio.host.photo': (args) => {
-        if (args.op === 'viewport') return {width: 390, height: 844, canNativeShare: true};
+      'studio.host.viewport': (args) => {
+        if (args.op === 'photoViewport') return {width: 390, height: 844, canNativeShare: true};
         if (args.op === 'silentCapture') return {consumed: true};
         return {ok: true};
       },
@@ -341,7 +341,7 @@ test('photo_controller & photo_render: shootPhoto, photorealRender, renderCycles
 
   // Mobile onPhotoCaptured forwards silent capture to host.
   await onPhotoCaptured({revision: 7, filePath: '/tmp/x.png'});
-  assert.ok(env.hostCalls.some((c) => c.name === 'studio.host.photo' && c.args.op === 'silentCapture' && c.args.revision === 7));
+  assert.ok(env.hostCalls.some((c) => c.name === 'studio.host.viewport' && c.args.op === 'silentCapture' && c.args.revision === 7));
 
   // exitPhotoMode releases all remaining photo blobs.
   exitPhotoMode();
@@ -369,7 +369,7 @@ test('auto_frame: multi-step loop, undoFrame, cancelAutoFrame, and blob cleanup'
       navigation: 'orbit',
     },
     hostHandlers: {
-      'studio.host.photo': (args) => (args.op === 'viewport' ? {width: 1280, height: 800, canNativeShare: false} : {ok: true}),
+      'studio.host.viewport': (args) => (args.op === 'photoViewport' ? {width: 1280, height: 800, canNativeShare: false} : {ok: true}),
       'threeLive.readCamera': async () => ({orbit: '20deg 80deg 6m', target: '0m 1m 0m', fovDeg: 35}),
       'threeLive.capturePhoto': async () => {
         const h = await env.blobs.register(new Uint8Array([1, 2]), {mimeType: 'image/png', name: 'af.png'});
@@ -405,17 +405,25 @@ test('auto_frame: multi-step loop, undoFrame, cancelAutoFrame, and blob cleanup'
     else globalThis.localStorage = prevLs;
   });
 
-  await saveDirectSettings();
-  await autoFrameShot();
+  let relayedCam = null;
+  const prevRelay = sctx && (await import('../src/lib/studio_store.mjs')).sreg.applyCameraRelay;
+  const {sreg: s5aReg} = await import('../src/lib/studio_store.mjs');
+  s5aReg.applyCameraRelay = (cam) => { relayedCam = cam; };
+  try {
+    await saveDirectSettings();
+    await autoFrameShot();
+  } finally {
+    s5aReg.applyCameraRelay = prevRelay;
+  }
   assert.equal(llmStep, 1);
   assert.equal(env.state.get('frameHasUndo'), true);
   assert.equal(env.state.get('frameAutoBusy'), false);
   assert.equal(env.blobs.entries.size, 0, 'all temporary auto-frame blobs released');
-  assert.ok(env.hostCalls.some((c) => c.name === 'studio.host.handleBridgeEvent' && c.args.type === 'camera'));
+  assert.ok(relayedCam && relayedCam.orbit === '30.00deg 90.00deg 5.000m');
 
   undoFrame();
   assert.equal(env.state.get('frameHasUndo'), false);
-  assert.ok(env.hostCalls.some((c) => c.name === 'studio.host.camera' && c.args.op === 'applyUndoFrame'));
+  assert.ok(env.hostCalls.some((c) => c.name === 'studio.host.viewport' && c.args.op === 'applyUndoFrame'));
 
   // Cancel aborts in-flight fetch and releases blobs.
   const pending = autoFrameShot();
@@ -682,7 +690,7 @@ test('S5a audit: consumed silentCapture releases blob, empty revision ignored, b
     platform: 'android',
     initial: {hasModel: true, photoOpen: true, photoCanPhotoreal: true, backendMode: 'bridge', bridgeConnected: true},
     hostHandlers: {
-      'studio.host.photo': (args) => {
+      'studio.host.viewport': (args) => {
         if (args.op === 'silentCapture') {
           silentCalls++;
           return {consumed: true};
@@ -801,7 +809,7 @@ test('S5a lockstep handler parity: 11 removed handlers absent, studio.* 12/10/10
     assert.ok(!jsx.includes(`'${h}'`) && !jsx.includes(`"${h}"`), `jsx still references ${h}`);
   }
 
-  for (const p of S5A_HOST_PRIMITIVES) {
+  for (const p of ['studio.host.keys.migrateLegacy', 'studio.host.image.prepare']) {
     assert.ok(web.includes(`'${p}'`), `web missing ${p}`);
     assert.ok(android.includes(`"${p}"`), `android missing ${p}`);
     assert.ok(ios.includes(`"${p}"`), `ios missing ${p}`);
@@ -819,19 +827,19 @@ test('S5a lockstep handler parity: 11 removed handlers absent, studio.* 12/10/10
   const wStudio = extract(web, /'(studio\.(?!host\.)[A-Za-z0-9_.]+)'\s*:\s*\{/g);
   const aStudio = extract(android, /register(?:Async)?\("(studio\.(?!host\.)[A-Za-z0-9_.]+)"\)/g);
   const iStudio = extract(ios, /register(?:Async)?\("(studio\.(?!host\.)[A-Za-z0-9_.]+)"\)/g);
-  assert.equal(wStudio.size, 12);
-  assert.equal(aStudio.size, 10);
-  assert.equal(iStudio.size, 10);
-  assert.deepEqual([...wStudio].filter((x) => !aStudio.has(x)).sort(), ['studio.openOnPhone', 'studio.setRoomPreview']);
+  assert.equal(wStudio.size, 0);
+  assert.equal(aStudio.size, 0);
+  assert.equal(iStudio.size, 0);
+  assert.deepEqual([...wStudio], []);
   assert.deepEqual([...aStudio].filter((x) => !iStudio.has(x)), []);
   assert.deepEqual([...iStudio].filter((x) => !aStudio.has(x)), []);
 
   const wHost = extract(web, /'(studio\.host\.[A-Za-z0-9_.]+)'\s*:\s*\{/g);
   const aHost = extract(android, /register(?:Async)?\("(studio\.host\.[A-Za-z0-9_.]+)"\)/g);
   const iHost = extract(ios, /register(?:Async)?\("(studio\.host\.[A-Za-z0-9_.]+)"\)/g);
-  assert.equal(wHost.size, 20);
-  assert.equal(aHost.size, 20);
-  assert.equal(iHost.size, 20);
+  assert.equal(wHost.size, 18);
+  assert.equal(aHost.size, 18);
+  assert.equal(iHost.size, 18);
   assert.deepEqual([...wHost].sort(), [...aHost].sort());
   assert.deepEqual([...wHost].sort(), [...iHost].sort());
 });

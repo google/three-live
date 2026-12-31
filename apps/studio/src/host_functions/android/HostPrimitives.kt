@@ -14,6 +14,7 @@
 
 package com.google.aetherux.app.host
 
+import com.google.aetherux.render.AetherBlobRegistry
 import com.google.aetherux.render.HostFunctionCall
 import com.google.aetherux.render.HostFunctionCallback
 import com.google.aetherux.render.HostFunctionRegistry
@@ -154,7 +155,6 @@ internal fun AppHostFunctions.registerHostPrimitives() {
         s.setState("photoApiKey", "")
         s.setState("demoScenes", serializedFeatured)
         syncPhotoStageLayout(s, 0, 0)
-        syncCreateMediaCapability(s)
         completeJson(
           cb,
           JSONObject()
@@ -238,155 +238,16 @@ internal fun AppHostFunctions.registerHostPrimitives() {
     null
   }
 
-  HostFunctionRegistry.register("studio.host.setBridgeMeta") { call ->
-    val store = call.stateStore ?: return@register null
-    val args = parseCallArgs(call)
-    val capsArr = args.optJSONArray("capabilities")
-    bridgeCapabilities = buildSet {
-      if (capsArr != null) {
-        for (i in 0 until capsArr.length()) {
-          val c = capsArr.optString(i, "").trim()
-          if (c.isNotEmpty()) add(c)
-        }
-      }
-    }
-    bridgePhotorealLabel = args.optString("photorealLabel", "")
-    bridgeCyclesLabel = args.optString("cyclesLabel", "")
-    postState(store) { syncCreateMediaCapability(it) }
-    null
-  }
-
-  HostFunctionRegistry.registerAsync("studio.host.getBridgeContextMeta") { call, cb ->
-    val store = call.stateStore
-    if (store == null) {
-      completeJson(cb, JSONObject())
-      return@registerAsync
-    }
-    postState(store) { s ->
-      completeJson(
-        cb,
-        JSONObject()
-          .put("orbit", readStr(s, "lastCameraOrbit", ""))
-          .put("target", "")
-          .put("isRestoringVersion", isRestoringVersion.get())
-          .put("hasPendingCompile", pendingCompile.get() != null),
-      )
-    }
-  }
-
-  HostFunctionRegistry.register("studio.host.handleBridgeEvent") { call ->
-    val store = call.stateStore ?: return@register null
-    val args = parseCallArgs(call)
-    when (args.optString("type", "")) {
-      "camera" -> {
-        args.optJSONObject("camera")?.let { applyCameraRelay(store, it) }
-      }
-      "capture_request" -> {
-        val reqId = args.optString("requestId", "")
-        if (reqId.isNotEmpty()) {
-          val base = args.optString("base", "")
-          val maxDim = args.optInt("maxDimension", 768).coerceIn(128, 2048)
-          io.execute { handleBridgeCaptureRequest(store, base, reqId, maxDim) }
-        }
-      }
-      "bookmarks" -> {
-        synchronized(savedBookmarksLock) {
-          args.optJSONArray("sceneBookmarkNames")?.let { arr ->
-            sceneBookmarkNames = (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { n -> n.isNotEmpty() } }
-          }
-          args.optJSONArray("savedBookmarks")?.let { arr ->
-            savedBookmarks = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
-          }
-        }
-      }
-      "update_backend" -> {
-        postState(store) { updateBackendStatus(it) }
-      }
-      "sync_lens_shift" -> Unit
-      "bookmark_camera" -> {
-        if (args.optBoolean("embedded", false)) {
-          lastWalkPitchDeg = Double.NaN
-        } else {
-          val target = args.optString("target", "")
-          if (target.isNotEmpty()) lastCameraTarget = target
-          lastWalkPitchDeg =
-            if (args.has("pitchDeg") && !args.isNull("pitchDeg")) args.optDouble("pitchDeg", Double.NaN)
-            else Double.NaN
-          val act = args.optJSONObject("action")
-          if (act != null) postState(store) { emitCameraAction(it, act) }
-        }
-      }
-      "open_create" -> {
-        sampleAduReqGen.incrementAndGet()
-        synchronized(createLock) {
-          createOpenEntries.clear()
-          createMediaEntries.clear()
-        }
-        postState(store) { syncCreateMediaCapability(it) }
-      }
-      "clear_create_media" -> {
-        sampleAduReqGen.incrementAndGet()
-        synchronized(createLock) { createMediaEntries.clear() }
-      }
-      "sync_create_cap" -> {
-        postState(store) { syncCreateMediaCapability(it) }
-      }
-    }
-    null
-  }
-
-  HostFunctionRegistry.registerAsync("studio.host.dispatchSceneEdit") { call, cb ->
-    val store = call.stateStore
-    val args = parseCallArgs(call)
-    val patch = args.optJSONObject("patch")
-    if (store == null || patch == null) {
-      completeJson(cb, JSONObject().put("applied", false).put("error", "Missing patch"))
-      return@registerAsync
-    }
-    io.execute {
-      val res = runCatching { dispatchSceneEdit(store, patch) }
-      val r = res.getOrNull()
-      val depth = r?.get("undoDepth")?.toIntOrNull()
-        ?: r?.get("undoDepth")?.toDoubleOrNull()?.toInt()
-        ?: localPatchUndoDepth.get()
-      completeJson(
-        cb,
-        JSONObject()
-          .put("applied", r != null && r["applied"] == "true")
-          .put("error", r?.get("error")?.takeIf { it.isNotEmpty() } ?: res.exceptionOrNull()?.message ?: "")
-          .put("undoDepth", depth),
-      )
-    }
-  }
-
-  HostFunctionRegistry.registerAsync("studio.host.consumePointerMods") { _, cb ->
-    completeJson(cb, JSONObject().put("isMulti", false))
-  }
-
-  HostFunctionRegistry.register("studio.host.applySelectionDom") { null }
-
-  HostFunctionRegistry.register("studio.host.syncTitle") { null }
-
   HostFunctionRegistry.registerAsync("studio.host.prepareLoad") { call, cb ->
-    val store = call.stateStore
-    if (store == null) {
+    if (call.stateStore == null) {
       completeJson(cb, JSONObject())
       return@registerAsync
     }
     val args = parseCallArgs(call)
     when (args.optString("mode", "")) {
-      "cancelDirectMedia" -> {
-        cancelActiveDirectMediaBuild(store, resetEditing = true)
-        completeJson(cb, JSONObject())
-      }
+      "cancelDirectMedia" -> completeJson(cb, JSONObject())
       "close" -> {
-        cancelActiveDirectMediaBuild(store, resetEditing = true)
-        pendingDirectImageName = ""
-        pendingDirectImageBytes = null
         localOverrideSession.set(false)
-        frameAutoGen.incrementAndGet()
-        frameUndoPose.set(null)
-        lastWalkPose.set(null)
         synchronized(savedBookmarksLock) {
           sceneBookmarkNames = emptyList()
           savedBookmarks = emptyList()
@@ -402,6 +263,7 @@ internal fun AppHostFunctions.registerHostPrimitives() {
         loadedDemoId = ""
         loadedDemoSource = ""
         activeModelConfigUrl = ""
+        activeDirectSource = ""
         activeExplicitSidecar = null
         activeSceneThreeLiveApplied = false
         pendingRawGlbThreeLive.set(null)
@@ -446,6 +308,7 @@ internal fun AppHostFunctions.registerHostPrimitives() {
         val isSwitching = args.optBoolean("isSwitchingModel", false)
         if (isSwitching) {
           localPatchUndoDepth.set(0)
+          activeDirectSource = ""
           synchronized(queuedReplayPatches) {
             queuedReplayPatches.clear()
             args.optJSONArray("queuedReplayPatches")?.let { arr ->
@@ -497,20 +360,21 @@ internal fun AppHostFunctions.registerHostPrimitives() {
           if (bridgeActive) synchronized(savedBookmarksLock) { savedBookmarks.toList() }
           else loadLocalSavedBookmarks(s)
         val hostOpened = hostOpenedScene
-        val out = JSONObject()
-          .put("threeLive", threeLive ?: JSONObject.NULL)
-          .put("hasViewportModel", true)
-          .put("boundsReadout", "")
-          .put("liveCameraTarget", "")
-          .put("compileStartedAt", scriptCompileStartedAt.get())
-          .put("pendingCompileKind", pendingCompile.get()?.kind ?: "")
-          .put("sceneBookmarkNames", JSONArray(sceneBms))
-          .put("savedBookmarks", JSONArray(savedBms))
-          .put("hostOpenedScene", hostOpened)
-          .put("hostExplicitLayersFromBridge", explicitLayersFromBridge)
-          .put("hostUserTouchedMood", userTouchedMood)
-          .put("hostUserTouchedView", userTouchedView)
-          .put("hostSceneThreeLiveApplied", activeSceneThreeLiveApplied)
+        val out =
+          JSONObject()
+            .put("threeLive", threeLive ?: JSONObject.NULL)
+            .put("hasViewportModel", true)
+            .put("boundsReadout", "")
+            .put("liveCameraTarget", "")
+            .put("compileStartedAt", scriptCompileStartedAt.get())
+            .put("pendingCompileKind", pendingCompile.get()?.kind ?: "")
+            .put("sceneBookmarkNames", JSONArray(sceneBms))
+            .put("savedBookmarks", JSONArray(savedBms))
+            .put("hostOpenedScene", hostOpened)
+            .put("hostExplicitLayersFromBridge", explicitLayersFromBridge)
+            .put("hostUserTouchedMood", userTouchedMood)
+            .put("hostUserTouchedView", userTouchedView)
+            .put("hostSceneThreeLiveApplied", activeSceneThreeLiveApplied)
         if (hostOpened) {
           val exp = activeExplicitSidecar
           val v = lastViewerConfigJson?.let { runCatching { JSONObject(it) }.getOrNull() }
@@ -528,7 +392,7 @@ internal fun AppHostFunctions.registerHostPrimitives() {
         activeSceneThreeLiveApplied = args.optBoolean("sceneThreeLiveApplied", false)
         scriptCompileStartedAt.set(0L)
         val resolvedTarget = args.optString("resolvedSceneTarget", "").trim()
-        if (resolvedTarget.isNotEmpty() && frameParseTargetMeters(resolvedTarget) != null) {
+        if (resolvedTarget.isNotEmpty() && isValidTargetMeters(resolvedTarget)) {
           sceneDefaultTarget = resolvedTarget
           lastCameraTarget = resolvedTarget
         }
@@ -609,9 +473,7 @@ internal fun AppHostFunctions.registerHostPrimitives() {
           }
         }
       }
-      "localRestorePlan" -> {
-        completeJson(cb, buildLocalRestorePlan(args.optString("versionId", "")))
-      }
+      "localRestorePlan" -> completeJson(cb, buildLocalRestorePlan(args.optString("versionId", "")))
       "applyLocalRestore" -> {
         val vid = args.optString("versionId", "")
         val reloadBase = args.optBoolean("reloadBase", false)
@@ -646,6 +508,82 @@ internal fun AppHostFunctions.registerHostPrimitives() {
         handleSceneCompileError(store, args.optString("message", "Scene error"))
         completeJson(cb, JSONObject().put("ok", true))
       }
+      "status" -> {
+        completeJson(
+          cb,
+          JSONObject()
+            .put("isRestoringVersion", isRestoringVersion.get())
+            .put("hasPendingCompile", pendingCompile.get() != null),
+        )
+      }
+      "syncBookmarks" -> {
+        synchronized(savedBookmarksLock) {
+          args.optJSONArray("sceneBookmarkNames")?.let { arr ->
+            sceneBookmarkNames = (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { n -> n.isNotEmpty() } }
+          }
+          args.optJSONArray("savedBookmarks")?.let { arr ->
+            savedBookmarks = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+          }
+        }
+        completeJson(cb, JSONObject().put("ok", true))
+      }
+      "captureTemp" -> {
+        postState(store) { s ->
+          val snapId = "t_${tempSnapSeq.incrementAndGet()}"
+          val snap = captureSceneSnapshot(s)
+          synchronized(hostEventsLock) {
+            if (tempSnapshots.size >= 16) tempSnapshots.remove(tempSnapshots.keys.first())
+            tempSnapshots[snapId] = snap
+          }
+          completeJson(cb, JSONObject().put("snapId", snapId))
+        }
+      }
+      "restoreTemp" -> {
+        val snapId = args.optString("snapId", "")
+        val snap = synchronized(hostEventsLock) { tempSnapshots.remove(snapId) }
+        if (snap == null) {
+          completeJson(cb, JSONObject().put("restored", false))
+          return@registerAsync
+        }
+        postState(store) { s ->
+          restoreSceneSnapshot(s, snap)
+          completeJson(cb, buildRestoreReply())
+        }
+      }
+      "releaseTemp" -> {
+        synchronized(hostEventsLock) { tempSnapshots.remove(args.optString("snapId", "")) }
+        completeJson(cb, JSONObject().put("ok", true))
+      }
+      "pushLocalVersion" -> {
+        val kind = args.optString("kind", "code")
+        val summary = args.optString("summary", "")
+        val blobId = args.optString("blobId", "").trim()
+        val inlineCode = args.optString("code", "")
+        val patchJson = if (args.has("patchJson") && !args.isNull("patchJson")) args.optString("patchJson", "") else ""
+        val initialSource = args.optString("initialSource", "")
+        io.execute {
+          if (kind == "patch") {
+            pushLocalVersion(store, "patch", null, summary, patchJson.ifEmpty { null })
+          } else {
+            val code = if (blobId.isNotEmpty()) readBlobUtf8(store, blobId) ?: "" else inlineCode
+            val isEmpty = synchronized(localVersions) { localVersions.isEmpty() }
+            if (isEmpty) {
+              val seed = initialSource.ifEmpty { activeDirectSource.ifEmpty { readStr(store, "inlineCode", "") } }
+              if (seed.isNotEmpty()) resetLocalVersions(store, "code", seed, "Initial script")
+            }
+            pushLocalVersion(store, "code", code, summary)
+          }
+          completeJson(cb, JSONObject().put("ok", true))
+        }
+      }
+      "setActiveDirectSource" -> {
+        val blobId = args.optString("blobId", "").trim()
+        val codeArg = args.optString("code", "")
+        io.execute {
+          activeDirectSource = if (blobId.isNotEmpty()) readBlobUtf8(store, blobId) ?: "" else codeArg
+          completeJson(cb, JSONObject().put("ok", true))
+        }
+      }
       else -> completeJson(cb, JSONObject().put("ok", false))
     }
   }
@@ -658,19 +596,91 @@ internal fun AppHostFunctions.registerHostPrimitives() {
     }
     val args = parseCallArgs(call)
     when (args.optString("op", "")) {
-      "readInput" -> completeJson(cb, JSONObject().put("value", ""))
       "decodeLegacyB64" -> completeJson(cb, decodeLegacyB64Payload(args.optString("payload", ""), MAX_LINK_SCRIPT_BYTES))
-      "arPreflight" -> completeJson(cb, JSONObject().put("ok", true))
-      "exportModel" -> {
-        val format = args.optString("format", "").trim().lowercase(Locale.ROOT)
-        if (format == "js") {
-          io.execute { exportCurrentScript(store, readStr(store, "entryFile", "")) }
+      "resolveSource" -> {
+        postState(store) { s ->
+          val src = activeDirectSource.ifEmpty { readStr(s, "inlineCode", "") }
+          if (src.isEmpty()) {
+            completeJson(cb, JSONObject().put("code", "").put("blobId", "").put("owned", false))
+            return@postState
+          }
+          val bytes = src.toByteArray(StandardCharsets.UTF_8)
+          if (bytes.size <= 200_000) {
+            completeJson(cb, JSONObject().put("code", src).put("blobId", "").put("owned", false))
+            return@postState
+          }
+          io.execute {
+            val handle = AetherBlobRegistry.register(store, bytes, "text/javascript", "scene.js", appContext, TRUSTED_OWNER)
+            completeJson(cb, JSONObject().put("code", "").put("blobId", handle.blobId).put("owned", true))
+          }
         }
-        completeJson(cb, JSONObject().put("ok", true))
+      }
+      "readAsset" -> {
+        val relPath = args.optString("path", "")
+        val asBlob = args.optBoolean("asBlob", false)
+        val mime = args.optString("mimeType", "")
+        io.execute { completeJson(cb, readBundledAssetAndroid(store, relPath, asBlob, mime)) }
+      }
+      "prepareDirectMedia" -> {
+        prepareDirectMediaAndroid(store, args.optString("label", "scene"), args.optString("scriptName", "")) {
+          completeJson(cb, JSONObject().put("ok", true))
+        }
+      }
+      "finalizeDirectMedia" -> {
+        val blobId = args.optString("blobId", "").trim()
+        val codeArg = args.optString("code", "")
+        val label = args.optString("label", "scene")
+        val summary = args.optString("summary", "")
+        io.execute {
+          val code = if (blobId.isNotEmpty()) readBlobUtf8(store, blobId) ?: "" else codeArg
+          activeDirectSource = code
+          resetLocalVersions(store, "code", code, summary.ifEmpty { "From $label" })
+          completeJson(cb, JSONObject().put("ok", true))
+        }
+      }
+      "executeScript" -> {
+        val blobId = args.optString("blobId", "").trim()
+        val codeArg = args.optString("code", "")
+        val name = args.optString("name", "scene.js")
+        io.execute {
+          val code = if (blobId.isNotEmpty()) readBlobUtf8(store, blobId) ?: "" else codeArg
+          if (code.isEmpty()) {
+            completeJson(cb, JSONObject().put("ok", false).put("error", "Empty script"))
+            return@execute
+          }
+          scriptCompileStartedAt.set(System.currentTimeMillis())
+          postState(store) { s ->
+            val same = readStr(s, "inlineCode", "") == code
+            s.setState("modelUrl", "")
+            s.setState("inlineCode", if (same) "" else code)
+            s.setState("entryFile", name)
+            s.setState("modelFile", "")
+            s.setState("hasModel", "true")
+            s.setState("canShareLink", "true")
+            if (same) {
+              mainHandler.postDelayed({ postState(store) { it.setState("inlineCode", code) } }, 16L)
+            }
+            completeJson(cb, JSONObject().put("ok", true))
+          }
+        }
+      }
+      "openBlob" -> {
+        val blobId = args.optString("blobId", "").trim()
+        val kind = args.optString("kind", "model")
+        val name = args.optString("name", if (kind == "script") "scene.js" else "model.glb")
+        val sizeLabel = args.optString("sizeLabel", "")
+        val summary = args.optString("summary", "Initial script")
+        io.execute { openBlobAndroid(store, blobId, kind, name, sizeLabel, summary) { completeJson(cb, it) } }
+      }
+      "openGltfBundle" -> {
+        val gltfBlobId = args.optString("gltfBlobId", "").trim()
+        val gltfName = args.optString("gltfName", "scene.gltf")
+        val entries = args.optJSONArray("entries")
+        io.execute { openGltfBundleAndroid(store, gltfBlobId, gltfName, entries) { completeJson(cb, it) } }
       }
       "shareMeta" -> {
         postState(store) { s ->
-          val src = readStr(s, "inlineCode", "")
+          val src = activeDirectSource.ifEmpty { readStr(s, "inlineCode", "") }
           val bytes = src.toByteArray(StandardCharsets.UTF_8).size
           completeJson(
             cb,
@@ -678,7 +688,7 @@ internal fun AppHostFunctions.registerHostPrimitives() {
               .put("undoDepth", localPatchUndoDepth.get())
               .put("loadedDemoId", loadedDemoId)
               .put("isUnmodifiedDemo", loadedDemoId.isNotEmpty() && src == loadedDemoSource)
-              .put("activeDirectSource", "")
+              .put("activeDirectSource", if (bytes <= 200_000) src else "")
               .put("sourceTooLarge", bytes > MAX_LINK_SCRIPT_BYTES)
               .put("activeModelConfigUrl", activeModelConfigUrl),
           )
@@ -687,6 +697,7 @@ internal fun AppHostFunctions.registerHostPrimitives() {
       "executeInline" -> {
         val code = args.optString("code", "")
         val target = args.optString("target", "scene.js")
+        activeDirectSource = code
         scriptCompileStartedAt.set(System.currentTimeMillis())
         postState(store) { s ->
           val same = readStr(s, "inlineCode", "") == code

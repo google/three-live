@@ -14,62 +14,33 @@
 
 import type {HostFunctions} from 'aether/host';
 
-import {resolveGeminiModelEndpoint} from '../lib/llm_providers.mjs';
-import {scheduleBridgeContextSync} from './web/bridge.ts';
-import {syncWebLensShiftAttr} from './web/camera.ts';
-import {cameraHandlers} from './web/camera_handlers.ts';
-import {
-  pickPrimaryJsEntry,
-  queueCreateMediaEntries,
-  syncCreateMediaCapability,
-} from './web/create.ts';
-import {createHandlers} from './web/create_handlers.ts';
-import {editHandlers} from './web/edit_handlers.ts';
 import {captureSceneSnapshot, clearPendingCompile, restoreSceneSnapshot} from './web/history.ts';
 import {
-  captureAndEmitLocalNav,
   collectPinnedNavBlobUrls,
   emitHostEvent,
   hostPrimitiveHandlers,
-  refreshCurrentLocalNavSnapshotSync,
   syncDocumentTitleDom,
 } from './web/host_primitives.ts';
-import {cancelDirectMediaBuild, dispatchSceneEdit} from './web/llm_client.ts';
 import {mediaPrimitiveHandlers} from './web/media_primitives.ts';
-import {harvestVisibleSceneCues, updateBackendStatus} from './web/photo.ts';
-import {photoHandlers} from './web/photo_handlers.ts';
-import {sceneHandlers} from './web/scene_handlers.ts';
 import {rt} from './web/state.ts';
+import {textAndPdfPrimitiveHandlers} from './web/text_primitives.ts';
 import {viewportElement} from './web/viewport.ts';
+import {syncWebLensShiftAttr, viewportHandlers} from './web/viewport_handler.ts';
 
 Object.assign(rt, {
-  cancelDirectMediaBuild,
-  captureAndEmitLocalNav,
-  refreshLocalNav: refreshCurrentLocalNavSnapshotSync,
   captureSceneSnapshot,
   clearPendingCompile,
   collectPinnedNavBlobUrls,
-  dispatchSceneEdit,
   emitHostEvent,
-  harvestVisibleSceneCues,
-  pickPrimaryJsEntry,
-  queueCreateMediaEntries,
-  resolveGeminiModelEndpoint,
   restoreSceneSnapshot,
-  scheduleBridgeContextSync,
-  syncCreateMediaCapability,
   syncDocumentTitle: syncDocumentTitleDom,
   syncWebLensShiftAttr,
-  updateBackendStatus,
   viewportElement,
 });
 
 export default {
   ...hostPrimitiveHandlers,
+  ...viewportHandlers,
   ...mediaPrimitiveHandlers,
-  ...editHandlers,
-  ...sceneHandlers,
-  ...cameraHandlers,
-  ...photoHandlers,
-  ...createHandlers,
+  ...textAndPdfPrimitiveHandlers,
 } satisfies HostFunctions;

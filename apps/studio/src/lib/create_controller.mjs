@@ -65,12 +65,14 @@ export function openCreateDialog(args) {
     write('sunOpen', false);
     write('createModalOpen', true);
   });
-  void callHost('studio.host.handleBridgeEvent', {type: 'open_create'}).catch(() => {});
+  if (typeof sreg.clearCreateOpenEntries === 'function') sreg.clearCreateOpenEntries();
+  if (typeof sreg.clearCreateMediaEntries === 'function') sreg.clearCreateMediaEntries();
+  if (typeof sreg.syncCreateMediaCapability === 'function') sreg.syncCreateMediaCapability();
 }
 
 export async function closeCreateDialog() {
   sctx.hashLoadGen += 1;
-  void callHost('studio.host.handleBridgeEvent', {type: 'clear_create_media'}).catch(() => {});
+  if (typeof sreg.clearCreateMediaEntries === 'function') sreg.clearCreateMediaEntries();
   const restored = await callHost('studio.host.snapshot', {
     op: 'closePending',
     kinds: ['paste', 'url'],
@@ -99,14 +101,14 @@ export function setCreateMediaWorkflow(workflow) {
   if (readBool('createMediaBusy', false)) return;
   const raw = asStr(workflow, 'general').trim().toLowerCase();
   write('createMediaWorkflow', raw === 'architecture' ? 'architecture' : 'general');
-  void callHost('studio.host.handleBridgeEvent', {type: 'sync_create_cap'}).catch(() => {});
+  if (typeof sreg.syncCreateMediaCapability === 'function') sreg.syncCreateMediaCapability();
 }
 
 export function setCreatePromptWorkflow(workflow) {
   if (readBool('createPromptBusy', false)) return;
   const raw = asStr(workflow, 'general').trim().toLowerCase();
   write('createPromptWorkflow', raw === 'architecture' ? 'architecture' : 'general');
-  void callHost('studio.host.handleBridgeEvent', {type: 'sync_create_cap'}).catch(() => {});
+  if (typeof sreg.syncCreateMediaCapability === 'function') sreg.syncCreateMediaCapability();
 }
 
 export async function loadStarterScript() {
@@ -139,7 +141,7 @@ export async function compilePastedScript(args) {
   const a = args || {};
   let code = typeof a.code === 'string' && a.code ? a.code : '';
   if (!code && sctx.platform === 'web') {
-    const inp = await callHost('studio.host.openScene', {
+    const inp = await callHost('studio.host.viewport', {
       op: 'readInput',
       id: 'studio_create_paste_input',
     }).catch(() => null);
@@ -156,7 +158,7 @@ export async function compilePastedScript(args) {
     });
     return;
   }
-  await callHost('studio.host.prepareLoad', {mode: 'cancelDirectMedia'}).catch(() => {});
+  if (typeof sreg.cancelDirectMediaBuild === 'function') sreg.cancelDirectMediaBuild(true);
   if (gen !== sctx.hashLoadGen) {
     return;
   }

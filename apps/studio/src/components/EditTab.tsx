@@ -18,6 +18,8 @@ export function EditTab({
   selections, setEditLogsOpen, setHistoryOpen, setPromptText, versions,
   onClearSelection, onRemoveSelection, onSetEditSpeedMode, onRestoreVersion, onUndoVersion,
   onCopyPrompt,
+  onClearPendingImage,
+  onSendEdit,
 }) {
   const historyTriggerLabel = activeVersionLabel
     ? activeVersionLabel
@@ -79,7 +81,7 @@ export function EditTab({
             <Button
               className="studio-btn studio-btn-tag-remove-accent"
               aria-label="Remove attached image"
-              onClick={() => Aether.host('studio.clearPendingImage')}>
+              onClick={() => onClearPendingImage()}>
               ×
             </Button>
           </HStack>
@@ -124,7 +126,7 @@ export function EditTab({
               <Button
                 className={isEditing ? 'studio-btn studio-btn-send studio-btn-send-busy' : 'studio-btn studio-btn-send'}
                 disabled={isEditing}
-                onClick={() => Aether.host('studio.sendEdit')}>
+                onClick={() => onSendEdit()}>
                 {isEditing ? 'Running...' : 'Send ✦'}
               </Button>
             </HStack>

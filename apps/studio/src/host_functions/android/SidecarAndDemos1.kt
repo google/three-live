@@ -16,13 +16,14 @@ package com.google.aetherux.app.host
 
 import android.net.Uri
 import android.util.Base64
-import com.google.aetherux.adapter.PickedFile
+import com.google.aetherux.render.AetherBlobRegistry
 import com.google.aetherux.render.StateStore
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -104,20 +105,19 @@ internal fun AppHostFunctions.readDemoSource(preset: DemoScene): String? =
     }
     .getOrNull()
     ?: runCatching {
-      val (status, body) = httpRequest("GET", PUBLIC_SCENES_BASE_URL + URLEncoder.encode(preset.file, "UTF-8"))
-      if (status in 200..299) body else null
+      val conn = (URL(PUBLIC_SCENES_BASE_URL + URLEncoder.encode(preset.file, "UTF-8")).openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = 15_000
+        readTimeout = 30_000
+      }
+      try {
+        if (conn.responseCode in 200..299) conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+        else null
+      } finally {
+        conn.disconnect()
+      }
     }
     .getOrNull()
-
-internal fun AppHostFunctions.pickPrimaryJsName(store: StateStore, items: List<PickedFile>): PickedFile? {
-  if (items.isEmpty()) return null
-  val cur = readStr(store, "entryFile", "").substringAfterLast('/').lowercase(Locale.US)
-  if (cur.isNotEmpty()) items.firstOrNull { it.name.lowercase(Locale.US) == cur }?.let { return it }
-  for (pref in listOf("scene.js", "index.js", "main.js", "scene.mjs", "index.mjs")) {
-    items.firstOrNull { it.name.lowercase(Locale.US) == pref }?.let { return it }
-  }
-  return items.first()
-}
 
 internal fun AppHostFunctions.resolveDefaultFovBounds(cam: JSONObject?, viewer: JSONObject?): Pair<String, String> {
   fun pick(key: String): String {
@@ -316,6 +316,7 @@ internal fun AppHostFunctions.openLocalScriptFile(
 ) {
   loadedDemoId = demoId
   loadedDemoSource = if (demoId.isNotEmpty()) text else ""
+  activeDirectSource = text
   activeModelConfigUrl = ""
   lastViewerMood = ""
   activeExplicitSidecar = sidecar
@@ -394,7 +395,7 @@ internal fun AppHostFunctions.openLocalScriptFile(
       s.setState("isLoadingModel", "true")
       s.setState("loadingLabel", if (demoId.isNotEmpty()) "Loading $finalTitle..." else "Compiling $name...")
     }
-    updateBackendStatus(s)
+    emitHostEvent(JSONObject().put("type", "updateBackend"))
     onDone?.invoke()
   }
   if (same) {
@@ -417,6 +418,7 @@ internal fun AppHostFunctions.openLocalModelFile(
   scriptCompileStartedAt.set(0L)
   loadedDemoId = ""
   loadedDemoSource = ""
+  activeDirectSource = ""
   activeModelConfigUrl = if (isShareableRemoteModelUrl(configUrl)) configUrl.trim() else ""
   lastViewerMood = ""
   hostOpenedScene = !fromController
@@ -424,7 +426,7 @@ internal fun AppHostFunctions.openLocalModelFile(
   userTouchedView = false
   resetLocalVersions(store, "patch", null, "Initial model")
   applySelection(store, JSONArray())
-  if (!fromController && (uriStr.startsWith("file://", ignoreCase = true) || uriStr.startsWith("content://", ignoreCase = true))) {
+  if (uriStr.startsWith("file://", ignoreCase = true) || uriStr.startsWith("content://", ignoreCase = true)) {
     pendingRawGlbThreeLive.set(readGlbThreeLiveFromFileUri(uriStr))
   } else {
     pendingRawGlbThreeLive.set(null)
@@ -481,7 +483,7 @@ internal fun AppHostFunctions.openLocalModelFile(
       s.setState("isLoadingModel", "true")
       s.setState("loadingLabel", "Loading $name...")
     }
-    updateBackendStatus(s)
+    emitHostEvent(JSONObject().put("type", "updateBackend"))
     onDone?.invoke()
   }
 }
@@ -512,6 +514,203 @@ internal fun AppHostFunctions.syncViewerCache(viewer: JSONObject?) {
     }
   }
   lastViewerExposure = if (snap.length() > 0) snap else null
+}
+
+internal fun AppHostFunctions.prepareDirectMediaAndroid(
+  store: StateStore,
+  label: String,
+  scriptNameOverride: String,
+  onDone: () -> Unit,
+) {
+  localOverrideSession.set(true)
+  loadedDemoId = ""
+  loadedDemoSource = ""
+  activeModelConfigUrl = ""
+  activeDirectSource = ""
+  lastViewerMood = ""
+  lastViewerConfigJson = null
+  activeExplicitSidecar = null
+  activeSceneThreeLiveApplied = false
+  userTouchedMood = false
+  userTouchedView = false
+  synchronized(queuedReplayPatches) { queuedReplayPatches.clear() }
+  synchronized(activeBridgePendingPatches) { activeBridgePendingPatches.clear() }
+  synchronized(savedBookmarksLock) {
+    sceneBookmarkNames = emptyList()
+    savedBookmarks = emptyList()
+  }
+  applySelection(store, JSONArray())
+  val stem = label.replace(Regex("\\.[^.]+$"), "").ifEmpty { "scene" }
+  val scriptName = scriptNameOverride.ifEmpty { "$stem.js" }
+  postState(store) { s ->
+    resetViewState(s)
+    clearCameraState(s)
+    s.setState("viewMood", "")
+    s.setState("timeOfDayExpr", "")
+    s.setState("modelUrl", "")
+    s.setState("inlineCode", "")
+    s.setState("title", stem)
+    s.setState("subtitle", "")
+    s.setState("activeDemoId", "")
+    s.setState("entryFile", scriptName)
+    s.setState("modelFile", "")
+    s.setState("modelBytesLabel", "")
+    s.setState("compileMsLabel", "")
+    s.setState("primaryGlbSizeLabel", "")
+    s.setState("canShareLink", "true")
+    s.setState("hasModel", "true")
+    explicitLayersFromBridge = false
+    applyLayerState(s, emptyList(), emptyList(), "", "")
+    s.setState("hasChecks", "false")
+    s.setState("hasSolar", "false")
+    s.setState("hasWalkable", "false")
+    s.setState("hasBookmarks", "false")
+    s.setState("bookmarkNames", "[]")
+    s.setState("navigation", "orbit")
+    s.setState("activeBookmark", "")
+    s.setState("viewerBookmarkName", "")
+    s.setState("cameraLensShift", "0")
+    emitHostEvent(JSONObject().put("type", "updateBackend"))
+    onDone()
+  }
+}
+
+private const val MAX_LOCAL_BLOB_BYTES = 128L * 1024L * 1024L
+
+internal fun AppHostFunctions.openBlobAndroid(
+  store: StateStore,
+  blobId: String,
+  kind: String,
+  name: String,
+  sizeLabel: String,
+  summary: String,
+  reply: (JSONObject) -> Unit,
+) {
+  if (blobId.isEmpty()) {
+    reply(JSONObject().put("error", "Missing blobId"))
+    return
+  }
+  val stat = AetherBlobRegistry.stat(store, blobId, TRUSTED_OWNER)
+  if (stat == null) {
+    reply(JSONObject().put("error", "Blob not found"))
+    return
+  }
+  if (stat.byteLength > MAX_LOCAL_BLOB_BYTES) {
+    reply(JSONObject().put("error", "File exceeds 128 MB limit"))
+    return
+  }
+  val bytes = AetherBlobRegistry.read(store, blobId, TRUSTED_OWNER)
+  if (bytes == null) {
+    reply(JSONObject().put("error", "Blob not found"))
+    return
+  }
+  val safeName = sanitizeSaveFilename(name, if (kind == "script") "scene.js" else "model.glb")
+  if (kind == "script") {
+    localOverrideSession.set(true)
+    openLocalScriptFile(
+      store = store,
+      name = safeName,
+      text = String(bytes, StandardCharsets.UTF_8),
+      summary = summary,
+      silentLoading = false,
+      fromController = true,
+      onDone = { reply(JSONObject().put("ok", true)) },
+    )
+    return
+  }
+  val dir = File(appContext.cacheDir, "studio_local_models").apply { mkdirs() }
+  val rootCanon = dir.canonicalPath + File.separator
+  val outFile = File(dir, "${System.currentTimeMillis()}_$safeName")
+  if (!outFile.canonicalPath.startsWith(rootCanon)) {
+    reply(JSONObject().put("error", "Invalid file path"))
+    return
+  }
+  runCatching { outFile.writeBytes(bytes) }.onFailure { e ->
+    reply(JSONObject().put("error", e.message ?: "Could not write temp model"))
+    return
+  }
+  localOverrideSession.set(true)
+  openLocalModelFile(
+    store = store,
+    uriStr = Uri.fromFile(outFile).toString(),
+    name = safeName,
+    sizeLabel = sizeLabel,
+    silentLoading = false,
+    fromController = true,
+    onDone = { reply(JSONObject().put("ok", true)) },
+  )
+}
+
+internal fun AppHostFunctions.openGltfBundleAndroid(
+  store: StateStore,
+  gltfBlobId: String,
+  gltfName: String,
+  entries: JSONArray?,
+  reply: (JSONObject) -> Unit,
+) {
+  val gltfBytes = AetherBlobRegistry.read(store, gltfBlobId, TRUSTED_OWNER)
+  if (gltfBytes == null) {
+    reply(JSONObject().put("error", "glTF blob not found"))
+    return
+  }
+  val bundleDir = File(appContext.cacheDir, "studio_gltf_${System.currentTimeMillis()}").apply { mkdirs() }
+  val rootCanon = bundleDir.canonicalPath + File.separator
+  var totalBytes = gltfBytes.size.toLong()
+  val safeByName = mutableMapOf<String, String>()
+  if (entries != null) {
+    for (i in 0 until entries.length()) {
+      val e = entries.optJSONObject(i) ?: continue
+      val eid = e.optString("blobId", "").trim()
+      if (eid.isEmpty() || eid == gltfBlobId) continue
+      val b = AetherBlobRegistry.read(store, eid, TRUSTED_OWNER) ?: continue
+      totalBytes += b.size.toLong()
+      val rawName = e.optString("name", "asset_$i")
+      val leaf = sanitizeSaveFilename(rawName, "asset_$i")
+      val target = File(bundleDir, leaf)
+      if (!target.canonicalPath.startsWith(rootCanon)) continue
+      target.writeBytes(b)
+      safeByName[rawName.lowercase(Locale.ROOT)] = leaf
+      safeByName[rawName.replace('\\', '/').substringAfterLast('/').lowercase(Locale.ROOT)] = leaf
+    }
+  }
+  val finalBytes =
+    runCatching {
+        val json = JSONObject(String(gltfBytes, StandardCharsets.UTF_8))
+        fun rewrite(arr: JSONArray?) {
+          if (arr == null) return
+          for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val u = item.optString("uri", "").trim()
+            if (u.isEmpty() || u.startsWith("data:", true) || u.startsWith("http://", true) || u.startsWith("https://", true)) continue
+            val decoded = runCatching { URLDecoder.decode(u, "UTF-8") }.getOrDefault(u)
+            val stripped = decoded.substringBefore('?').substringBefore('#').replace('\\', '/').removePrefix("./")
+            val mapped = safeByName[stripped.lowercase(Locale.ROOT)]
+              ?: safeByName[stripped.substringAfterLast('/').lowercase(Locale.ROOT)]
+            if (mapped != null) item.put("uri", mapped)
+          }
+        }
+        rewrite(json.optJSONArray("buffers"))
+        rewrite(json.optJSONArray("images"))
+        json.toString().toByteArray(StandardCharsets.UTF_8)
+      }
+      .getOrDefault(gltfBytes)
+  val safeGltf = sanitizeSaveFilename(gltfName, "scene.gltf")
+  val outFile = File(bundleDir, safeGltf)
+  if (!outFile.canonicalPath.startsWith(rootCanon)) {
+    reply(JSONObject().put("error", "Invalid glTF path"))
+    return
+  }
+  outFile.writeBytes(finalBytes)
+  localOverrideSession.set(true)
+  openLocalModelFile(
+    store = store,
+    uriStr = Uri.fromFile(outFile).toString(),
+    name = safeGltf,
+    sizeLabel = if (totalBytes > 0L) formatBytes(totalBytes) else "",
+    silentLoading = false,
+    fromController = true,
+    onDone = { reply(JSONObject().put("ok", true)) },
+  )
 }
 
 internal fun serializeDemosMeta(demos: List<DemoScene>): JSONArray {

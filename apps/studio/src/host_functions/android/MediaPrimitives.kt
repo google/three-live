@@ -58,7 +58,7 @@ private val DIRECT_REBIND_DEFAULTS =
     "studio.direct.openai" to "api.openai.com",
     "studio.direct.anthropic" to "api.anthropic.com",
   )
-private val TRUSTED_OWNER = BlobOwner(isTrusted = true, isMcpGuest = false, sessionOrigin = null)
+internal val TRUSTED_OWNER = BlobOwner(isTrusted = true, isMcpGuest = false, sessionOrigin = null)
 
 private val secureBackendLock = Any()
 private var cachedSecureBackend: AndroidKeystoreSecureStorageBackend? = null
@@ -76,16 +76,14 @@ internal fun AppHostFunctions.studioSecureNamespace(): String {
   return "${pkg.toByteArray(StandardCharsets.UTF_8).size}:$pkg:h:"
 }
 
-internal fun AppHostFunctions.readHostDirectApiKey(store: StateStore): String {
-  val provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
-  return runCatching {
-    resolveStudioSecureBackend().get(studioSecureNamespace(), "studio.direct.$provider")?.value?.trim().orEmpty()
-  }.getOrDefault("")
-}
-
 private fun normalizeAllowedHost(raw: String): String? {
-  val s = raw.trim().lowercase(Locale.ROOT)
-  if (s.isEmpty() || s.toByteArray(StandardCharsets.UTF_8).size > 253) return null
+  val trimmed = raw.trim()
+  if (trimmed.isEmpty()) return null
+  for (ch in trimmed) {
+    if (ch.code < 0x20 || ch.code >= 0x7f) return null
+  }
+  val s = trimmed.lowercase(Locale.ROOT)
+  if (s.toByteArray(StandardCharsets.UTF_8).size > 253) return null
   if (s == "[::1]" || s == "::1") return "::1"
   if (s.startsWith('[') || s.endsWith(']') || s.contains(':')) return null
   if (s.startsWith('.') || s.endsWith('.') || s.contains("..")) return null
@@ -109,11 +107,14 @@ private fun sanitizeHostList(arr: JSONArray?): List<String> {
 
 private fun deriveRebindAllowedHost(secretKey: String, rawEndpoint: String): String? {
   val defaultHost = DIRECT_REBIND_DEFAULTS[secretKey] ?: return null
+  for (ch in rawEndpoint) {
+    if (ch.code < 0x20 || ch.code == 0x7f || ch == '\\') return null
+  }
   val ep = rawEndpoint.trim()
   if (ep.isEmpty()) return defaultHost
   if (ep.length > 4096) return null
   for (ch in ep) {
-    if (ch.code <= 0x20 || ch.code == 0x7f || ch == '\\') return null
+    if (ch.code <= 0x20) return null
   }
   val lower = ep.lowercase(Locale.ROOT)
   val (scheme, rest) =
@@ -126,29 +127,37 @@ private fun deriveRebindAllowedHost(secretKey: String, rawEndpoint: String): Str
   val authority = if (cut >= 0) rest.substring(0, cut) else rest
   if (authority.isEmpty() || authority.contains('@')) return null
   val hostPart: String
+  val hasPort: Boolean
   val portPart: String
   if (authority.startsWith('[')) {
     val end = authority.indexOf(']')
     if (end <= 1) return null
     hostPart = authority.substring(0, end + 1)
     val tail = authority.substring(end + 1)
-    portPart =
-      if (tail.isEmpty()) ""
-      else if (tail.startsWith(':')) tail.substring(1)
-      else return null
+    if (tail.isEmpty()) {
+      hasPort = false
+      portPart = ""
+    } else if (tail.startsWith(':')) {
+      hasPort = true
+      portPart = tail.substring(1)
+    } else {
+      return null
+    }
   } else {
     val firstColon = authority.indexOf(':')
     if (firstColon >= 0) {
       if (authority.indexOf(':', firstColon + 1) >= 0) return null
       hostPart = authority.substring(0, firstColon)
+      hasPort = true
       portPart = authority.substring(firstColon + 1)
     } else {
       hostPart = authority
+      hasPort = false
       portPart = ""
     }
   }
-  if (portPart.isNotEmpty()) {
-    if (!PORT_RE.matches(portPart)) return null
+  if (hasPort) {
+    if (portPart.isEmpty() || !PORT_RE.matches(portPart)) return null
     val p = portPart.toIntOrNull() ?: return null
     if (p !in 1..65535) return null
   }
@@ -472,7 +481,7 @@ internal fun AppHostFunctions.registerMediaPrimitives() {
                 else if (rawEdge is Number) rawEdge.toDouble()
                 else if (rawEdge is String) rawEdge.trim().toDoubleOrNull() ?: Double.NaN
                 else Double.NaN
-              if (!parsedEdge.isFinite() || parsedEdge <= 0.0 || parsedEdge > MAX_RESIZE_EDGE.toDouble()) {
+              if (!parsedEdge.isFinite() || parsedEdge < 1.0 || parsedEdge > MAX_RESIZE_EDGE.toDouble()) {
                 completeJson(cb, JSONObject().put("ok", false).put("error", "maxEdge must be between 1 and 8192"))
                 return@execute
               }

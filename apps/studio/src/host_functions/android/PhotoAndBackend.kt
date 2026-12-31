@@ -87,13 +87,6 @@ internal fun AppHostFunctions.syncPhotoStageLayout(store: StateStore, photoWidth
   store.setState("vfFrameH", "${vfHi}px")
 }
 
-// TEMPORARY(S5a->S5b): Notify shared `settings_controller.mjs` when remaining
-// host-side callers mutate backend inputs.
-internal fun AppHostFunctions.updateBackendStatus(store: StateStore) {
-  syncCreateMediaCapability(store)
-  emitHostEvent(JSONObject().put("type", "updateBackend"))
-}
-
 internal fun AppHostFunctions.cropBitmapToAspect(src: Bitmap, rawBytes: ByteArray, targetAspect: Double): Pair<Bitmap, ByteArray> {
   val sw = max(1, src.width)
   val sh = max(1, src.height)

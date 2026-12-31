@@ -12,17 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {isShareableRemoteModelUrl} from '../../lib/url_utils.mjs';
-import {MAX_LINK_PAYLOAD_CHARS, PUBLIC_STUDIO_URL} from './constants.ts';
-import {
-  aether,
-  apiUrl,
-  ctx,
-  isBridgeProjectActive,
-  normalizeBaseUrl,
-  read,
-} from './state.ts';
-
 /** Longest link that still scans easily from a laptop screen. */
 const MAX_QR_URL_LENGTH = 1150;
 
@@ -235,55 +224,12 @@ export function qrDataUrl(text) {
   rows.forEach((row, y) => row.forEach((on, x) => {
     if (on) ctx.fillRect((x + 4) * cell, (y + 4) * cell, cell, cell);
   }));
-  return canvas.toDataURL('image/png');
-}
-
-/** A Studio link to `base` that opens the current scene, or `null` when it only exists here. */
-export async function buildShareUrl(base) {
-  if (
-    ctx.loadedDemoId &&
-    String(read('activeDemoId', '')) === ctx.loadedDemoId &&
-    ctx.activeDirectSource === ctx.loadedDemoSource &&
-    ctx.localPatchUndoDepth === 0
-  ) {
-    return {url: base + '#p=' + encodeURIComponent(ctx.loadedDemoId), isDemo: true};
+  try {
+    return canvas.toDataURL('image/png');
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
   }
-  let code = ctx.activeDirectSource || String(read('inlineCode', ''));
-  if (!code.trim() && isBridgeProjectActive()) {
-    const entryFile = String(read('entryFile', '')).trim();
-    const sources = Array.isArray(read('sourceFiles', [])) ? read('sourceFiles', []) : [];
-    const nonPatchSources = sources.filter(
-      (f) => String((f && f.path) || '').replace(/\\/g, '/') !== 'src/patches.js',
-    );
-    if (entryFile && /\.m?js$/i.test(entryFile) && nonPatchSources.length <= 1) {
-      const bridge = normalizeBaseUrl(read('bridgeUrl', ''));
-      const relPath = entryFile.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
-      try {
-        const res = await fetch(apiUrl(bridge, '/files/' + relPath), {cache: 'no-store'});
-        if (res.ok) code = await res.text();
-      } catch {
-        // No link without the source.
-      }
-    }
-  }
-  if (!code.trim()) {
-    const modelUrl = String(read('modelUrl', '')).trim();
-    if (!isShareableRemoteModelUrl(modelUrl)) return null;
-    let url = base + '?model=' + encodeURIComponent(modelUrl);
-    if (isShareableRemoteModelUrl(ctx.activeModelConfigUrl)) {
-      url += '&config=' + encodeURIComponent(ctx.activeModelConfigUrl);
-    }
-    return {url, isDemo: false};
-  }
-  const ae = aether();
-  if (!ae || typeof ae.host !== 'function') throw new Error('Scene link encoder unavailable.');
-  const enc = await ae.host('threeLive.encodeSceneLink', {code});
-  const payload = enc && typeof enc.payload === 'string' ? enc.payload : '';
-  if (!payload) throw new Error('Could not encode scene link.');
-  if (payload.length > MAX_LINK_PAYLOAD_CHARS) {
-    throw new Error('Compressed scene is too large for a URL link.');
-  }
-  return {url: base + '#s=' + payload, isDemo: false};
 }
 
 /** Whether this browser can start a live AR session, which runs scripts and physics. */
@@ -293,9 +239,4 @@ export async function browserHasLiveAr() {
   } catch {
     return false;
   }
-}
-
-export function shareBaseUrl() {
-  const origin = window.location && window.location.origin;
-  return origin && origin !== 'null' ? origin + window.location.pathname : PUBLIC_STUDIO_URL;
 }

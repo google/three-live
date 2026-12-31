@@ -96,7 +96,7 @@ export function computeDocumentTitle() {
 
 export function syncDocumentTitle() {
   const title = computeDocumentTitle();
-  void callHost('studio.host.syncTitle', {title}).catch(() => {});
+  void callHost('studio.host.viewport', {op: 'syncTitle', title}).catch(() => {});
   return title;
 }
 

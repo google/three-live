@@ -92,6 +92,18 @@ import {
   squareUpSelection as runSquareUpSelection,
   undoFrame as runUndoFrame,
   undoVersion as runUndoVersion,
+  clearPendingImage as runClearPendingImage,
+  onEditResult as runOnEditResult,
+  pickFiles as runPickFiles,
+  sendEdit as runSendEdit,
+  pickCreateFiles as runPickCreateFiles,
+  removeCreateFile as runRemoveCreateFile,
+  submitCreateFiles as runSubmitCreateFiles,
+  loadSampleAduDrawings as runLoadSampleAduDrawings,
+  submitCreateFromPrompt as runSubmitCreateFromPrompt,
+  submitCreateFromMedia as runSubmitCreateFromMedia,
+  openOnPhone as runOpenOnPhone,
+  setRoomPreview as runSetRoomPreview,
 } from './lib/studio_runtime.mjs';
 import {
   computeBridgeCommandCopy,
@@ -631,6 +643,17 @@ export default function StudioApp() {
   const handleSavePhoto = (args) => { runSavePhoto(args); };
   const handleSharePhoto = (args) => { runSharePhoto(args); };
   const handleAutoFrameShot = () => { runAutoFrameShot(); };
+  const handleClearPendingImage = () => { runClearPendingImage(); };
+  const handlePickFiles = (args) => { runPickFiles(args); };
+  const handleSendEdit = () => { runSendEdit(); };
+  const handlePickCreateFiles = (args) => { runPickCreateFiles(args); };
+  const handleRemoveCreateFile = (args) => { runRemoveCreateFile(args); };
+  const handleSubmitCreateFiles = () => { runSubmitCreateFiles(); };
+  const handleLoadSampleAduDrawings = () => { runLoadSampleAduDrawings(); };
+  const handleSubmitCreateFromPrompt = (args) => { runSubmitCreateFromPrompt(args); };
+  const handleSubmitCreateFromMedia = (args) => { runSubmitCreateFromMedia(args); };
+  const handleOpenOnPhone = () => { runOpenOnPhone(); };
+  const handleSetRoomPreview = (args) => { runSetRoomPreview(args); };
   const handleReopenBridgeProject = () => {
     reopenBridgeProject();
   };
@@ -754,7 +777,7 @@ export default function StudioApp() {
         onNavigationChange={(e) => setNavigation(e.mode)}
         onBookmarkChange={(e) => runBookmarkChange({name: e.name, lensShift: e.lensShift})}
         onEditResult={(e) =>
-          Aether.host('studio.onEditResult', {
+          runOnEditResult({
             revision: e.revision,
             op: e.op,
             status: e.status,
@@ -938,6 +961,8 @@ export default function StudioApp() {
             onRestoreVersion={handleRestoreVersion} onUndoVersion={handleUndoVersion}
             onOpenCreateDialog={handleOpenCreateDialog} onOpenScriptModal={handleOpenScriptModal}
             onShareLink={handleShareLink} onCopyPrompt={handleCopyPrompt}
+            onClearPendingImage={handleClearPendingImage} onSendEdit={handleSendEdit}
+            onPickFiles={handlePickFiles} onOpenOnPhone={handleOpenOnPhone} onSetRoomPreview={handleSetRoomPreview}
             onSetViewOption={handleSetViewOption} onResetView={handleResetView}
             onActivateAR={handleActivateAR} onExportModel={handleExportModel}
             onOpenUrl={handleOpenUrl}
@@ -986,6 +1011,8 @@ export default function StudioApp() {
             onRestoreVersion={handleRestoreVersion} onUndoVersion={handleUndoVersion}
             onOpenCreateDialog={handleOpenCreateDialog} onOpenScriptModal={handleOpenScriptModal}
             onShareLink={handleShareLink} onCopyPrompt={handleCopyPrompt}
+            onClearPendingImage={handleClearPendingImage} onSendEdit={handleSendEdit}
+            onPickFiles={handlePickFiles} onOpenOnPhone={handleOpenOnPhone} onSetRoomPreview={handleSetRoomPreview}
             onSetViewOption={handleSetViewOption} onResetView={handleResetView}
             onActivateAR={handleActivateAR} onExportModel={handleExportModel}
             onOpenUrl={handleOpenUrl}
@@ -1059,6 +1086,9 @@ export default function StudioApp() {
           onSetCreatePromptWorkflow={handleSetCreatePromptWorkflow}
           onLoadStarterScript={handleLoadStarterScript}
           onCompilePastedScript={handleCompilePastedScript}
+          onPickCreateFiles={handlePickCreateFiles} onRemoveCreateFile={handleRemoveCreateFile}
+          onSubmitCreateFiles={handleSubmitCreateFiles} onLoadSampleAduDrawings={handleLoadSampleAduDrawings}
+          onSubmitCreateFromPrompt={handleSubmitCreateFromPrompt} onSubmitCreateFromMedia={handleSubmitCreateFromMedia}
         />
       )}
 

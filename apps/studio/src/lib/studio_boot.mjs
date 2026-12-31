@@ -44,6 +44,9 @@ import {
   updateStudioUrl,
 } from './navigation.mjs';
 import {exitPhotoMode, openAutoFrameAiSettings, reframePhoto} from './photo_controller.mjs';
+import {handleDroppedFiles} from './create_queue.mjs';
+import {sendEdit} from './direct_edit.mjs';
+import {submitCreateFromPrompt} from './create_files.mjs';
 import {photorealRender} from './photo_render.mjs';
 import {applyProject} from './project_lifecycle.mjs';
 import {loadDemoManifest, openFromHash, openFromUrl} from './scene_open.mjs';
@@ -276,6 +279,12 @@ async function dispatchHostEvents(events) {
         openAutoFrameAiSettings();
       } else if (ev.type === 'photorealRender') {
         await photorealRender(ev.args || ev);
+      } else if (ev.type === 'sendEdit') {
+        await sendEdit();
+      } else if (ev.type === 'submitCreateFromPrompt') {
+        await submitCreateFromPrompt(ev.args || ev);
+      } else if (ev.type === 'droppedFiles' && Array.isArray(ev.handles)) {
+        await handleDroppedFiles(ev.handles);
       } else if (ev.type === 'updateBackend') {
         updateBackendStatus();
       } else if (ev.type === 'syncCamera') {

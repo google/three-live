@@ -324,8 +324,10 @@ export function isLoopbackUrl(raw) {
 }
 
 export function isAllowedDirectEndpoint(raw) {
-  const s = String(raw == null ? '' : raw).trim();
-  if (!s || /[\x00-\x1f\x7f\\]/.test(s)) return false;
+  const rawStr = String(raw == null ? '' : raw);
+  if (/[\x00-\x1f\x7f\\]/.test(rawStr)) return false;
+  const s = rawStr.trim();
+  if (!s) return false;
   const u = parseHttpUrl(s);
   if (!u) return false;
   if (u.protocol === 'https:') return true;

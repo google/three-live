@@ -22,6 +22,8 @@ import {
   normalizeSetupRunner,
   refreshBridgeSetupUi,
 } from './bridge_setup.mjs';
+import {dispatchSceneEdit} from './edit_dispatch.mjs';
+import {makeUniqueBlobPlaceholder} from './llm_providers.mjs';
 import {updateBackendStatus} from './settings_controller.mjs';
 import {
   asStr,
@@ -33,6 +35,7 @@ import {
   readArray,
   readBool,
   readStr,
+  releaseBlobSafe,
   savePref,
   sctx,
   showToast,
@@ -73,16 +76,14 @@ export function reportPatchFailure(prefix, errMsg) {
 async function applyGlbOnlyLiveUpdate(ev) {
   try {
     if (ev.reason === 'patch' && !ev.rebuilt && ev.patch && typeof ev.patch === 'object') {
-      const r = await callHost('studio.host.dispatchSceneEdit', {
-        patch: {...ev.patch, autoAccept: true},
-      });
+      const r = await dispatchSceneEdit({...ev.patch, autoAccept: true});
       if (!r || !r.applied) {
         reportPatchFailure('Patch error', r && r.error);
       }
       if (r && typeof r.undoDepth === 'number') sctx.localPatchUndoDepth = r.undoDepth;
     } else if (ev.reason === 'restore') {
       while (sctx.localPatchUndoDepth > 0) {
-        const r = await callHost('studio.host.dispatchSceneEdit', {patch: {op: 'undo'}});
+        const r = await dispatchSceneEdit({op: 'undo'});
         if (r && typeof r.undoDepth === 'number') sctx.localPatchUndoDepth = r.undoDepth;
         else sctx.localPatchUndoDepth = Math.max(0, sctx.localPatchUndoDepth - 1);
         if (!r || !r.applied) break;
@@ -92,9 +93,7 @@ async function applyGlbOnlyLiveUpdate(ev) {
       for (let i = 0; i < pending.length; i++) {
         const p = pending[i];
         if (!p || typeof p !== 'object') continue;
-        const r = await callHost('studio.host.dispatchSceneEdit', {
-          patch: {...p, autoAccept: true},
-        });
+        const r = await dispatchSceneEdit({...p, autoAccept: true});
         if (r && typeof r.undoDepth === 'number') sctx.localPatchUndoDepth = r.undoDepth;
         if (!r || !r.applied) {
           reportPatchFailure('Patch replay failed', r && r.error);
@@ -107,14 +106,63 @@ async function applyGlbOnlyLiveUpdate(ev) {
   }
 }
 
+async function handleBridgeCaptureRequest(base, requestId, maxDimension) {
+  const fetchFn = getFetch();
+  if (!fetchFn) return;
+  const url = apiUrl(base, '/context/capture-result/' + encodeURIComponent(requestId));
+  let rawId = '';
+  let outId = '';
+  try {
+    const capEdge = Math.max(64, Math.min(4096, Number(maxDimension) || 768));
+    const cap = await callHost('threeLive.capturePhoto', {
+      options: {mimeType: 'image/png', scale: 1, maxDimension: capEdge},
+    });
+    rawId = asStr(cap && cap.blobId, '').trim();
+    if (!rawId) throw new Error('Viewer returned empty frame');
+    const resized = await callHost('studio.host.image.prepare', {
+      op: 'resize',
+      blobId: rawId,
+      maxEdge: capEdge,
+      mimeType: 'image/png',
+      name: 'capture.png',
+    }).catch(() => null);
+    outId = asStr(resized && resized.blobId, '') || rawId;
+    const placeholder = makeUniqueBlobPlaceholder(requestId);
+    const body = JSON.stringify({
+      imageBase64: placeholder,
+      mimeType: asStr(resized && resized.mimeType, 'image/png'),
+      width: Number(resized && resized.width) || Number(cap && cap.width) || 0,
+      height: Number(resized && resized.height) || Number(cap && cap.height) || 0,
+      fovDeg: Number(cap && cap.fovDeg) || 30,
+    });
+    await fetchFn(url, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body,
+      bodyBlobSubstitutions: {[placeholder]: {blobId: outId, encoding: 'base64'}},
+    });
+  } catch (err) {
+    try {
+      await fetchFn(url, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({error: asStr(err && err.message, String(err))}),
+      });
+    } catch { /* ignore */ }
+  } finally {
+    if (outId && outId !== rawId) await releaseBlobSafe(outId);
+    if (rawId) await releaseBlobSafe(rawId);
+  }
+}
+
 async function handleProjectEvent(ev, base) {
   if (!ev || typeof ev !== 'object') return;
   if (ev.type === 'project_updated' && ev.project) {
     if (readBool('isEditing', false)) return;
     if (!readBool('hasModel', false) || !isBridgeProjectActive()) return;
     if (sctx.isRestoringVersion) return;
-    const meta = await callHost('studio.host.getBridgeContextMeta', {}).catch(() => null);
-    if (meta && (meta.isRestoringVersion || meta.hasPendingCompile)) return;
+    const st = await callHost('studio.host.snapshot', {op: 'status'}).catch(() => null);
+    if (st && (st.isRestoringVersion || st.hasPendingCompile)) return;
     const nextVer = asStr(ev.versionId !== undefined ? ev.versionId : ev.project.activeVersionId, '');
     const curVer = readStr('activeVersionId', '');
     const nextUrl = ev.project.glbUrl ? apiUrl(base, ev.project.glbUrl) : '';
@@ -133,22 +181,17 @@ async function handleProjectEvent(ev, base) {
     showToast('Live reload · ' + label);
   } else if (ev.type === 'camera' && ev.camera && typeof ev.camera === 'object') {
     if (!isBridgeProjectActive() || !readBool('hasModel', false)) return;
-    void callHost('studio.host.handleBridgeEvent', {type: 'camera', camera: ev.camera}).catch(() => {});
+    if (typeof sreg.applyCameraRelay === 'function') void sreg.applyCameraRelay(ev.camera);
   } else if (ev.type === 'capture_request' && typeof ev.requestId === 'string' && ev.requestId) {
     if (!isBridgeProjectActive() || !readBool('hasModel', false)) return;
-    void callHost('studio.host.handleBridgeEvent', {
-      type: 'capture_request',
-      base,
-      requestId: ev.requestId,
-      maxDimension: Number(ev.maxDimension) || 768,
-    }).catch(() => {});
+    void handleBridgeCaptureRequest(base, ev.requestId, Number(ev.maxDimension) || 768);
   } else if (ev.type === 'bookmarks' && Array.isArray(ev.savedBookmarks)) {
     if (!isBridgeProjectActive()) return;
     batch(() => {
       syncBookmarkState(sctx.sceneBookmarkNames, ev.savedBookmarks);
     });
-    void callHost('studio.host.handleBridgeEvent', {
-      type: 'bookmarks',
+    void callHost('studio.host.snapshot', {
+      op: 'syncBookmarks',
       sceneBookmarkNames: sctx.sceneBookmarkNames,
       savedBookmarks: ev.savedBookmarks,
     }).catch(() => {});
@@ -221,9 +264,8 @@ async function flushBridgeContextSync() {
     Number.isFinite(lastSel.hitZ)
       ? [lastSel.hitX, lastSel.hitY, lastSel.hitZ]
       : null;
-  const meta = await callHost('studio.host.getBridgeContextMeta', {}).catch(() => null);
-  const orbit = meta && meta.orbit ? String(meta.orbit) : readStr('lastCameraOrbit', '');
-  const target = meta && meta.target ? String(meta.target) : '';
+  const orbit = readStr('lastCameraOrbit', '') || readStr('pinnedCameraOrbit', '');
+  const target = sctx.lastCameraTarget || readStr('pinnedCameraTarget', '');
   const nav = readStr('navigation', 'orbit');
   const bm = readStr('activeBookmark', '');
   const camera =
@@ -298,11 +340,6 @@ export async function connectBridge(rawUrl, silent, skipProject, navOpts) {
       }
     });
     if (!preserveDirect) savePref('backendMode', 'bridge');
-    void callHost('studio.host.setBridgeMeta', {
-      capabilities: capsList,
-      photorealLabel: sctx.bridgePhotorealLabel,
-      cyclesLabel: sctx.bridgeCyclesLabel,
-    }).catch(() => {});
     updateBackendStatus();
     openProjectEvents(base);
     scheduleBridgeContextSync();
@@ -339,11 +376,6 @@ export async function connectBridge(rawUrl, silent, skipProject, navOpts) {
         write('bridgeError', msg);
       }
     });
-    void callHost('studio.host.setBridgeMeta', {
-      capabilities: [],
-      photorealLabel: '',
-      cyclesLabel: '',
-    }).catch(() => {});
     updateBackendStatus();
     return false;
   }
@@ -408,7 +440,7 @@ export function handleSseEvent(ev, base) {
       parsedObj = null;
     }
     if (parsedObj) {
-      sctx.activeBridgePatchWait = callHost('studio.host.dispatchSceneEdit', {patch: parsedObj}).then(
+      sctx.activeBridgePatchWait = dispatchSceneEdit(parsedObj).then(
         (receipt) => ({receipt}),
         (err) => ({err}),
       );
@@ -505,7 +537,6 @@ export async function startBridgeEdit(prompt, selections, mode) {
   const base = normalizeBaseUrl(readStr('bridgeUrl', sctx.defaultBridgeUrl));
   const sels = Array.isArray(selections) ? selections : [];
   const first = sels[0] || null;
-  const meta = await callHost('studio.host.getBridgeContextMeta', {}).catch(() => null);
   const payload = {
     prompt,
     selection: sels.map((s) => ({
@@ -517,8 +548,8 @@ export async function startBridgeEdit(prompt, selections, mode) {
     })),
     hitPoint: first ? {x: first.hitX, y: first.hitY, z: first.hitZ} : null,
     camera: {
-      orbit: (meta && meta.orbit) || readStr('lastCameraOrbit', ''),
-      target: (meta && meta.target) || '',
+      orbit: readStr('lastCameraOrbit', '') || readStr('pinnedCameraOrbit', ''),
+      target: sctx.lastCameraTarget || readStr('pinnedCameraTarget', ''),
       navigation: readStr('navigation', 'orbit'),
       bookmark: readStr('activeBookmark', ''),
     },

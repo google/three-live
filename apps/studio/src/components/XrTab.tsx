@@ -15,7 +15,7 @@
 export function XrTab({
   arAvailable, arIsStill, hasModel, headsetOptionsOpen, modelSize, phoneQr, phoneQrNote,
   phoneQrOpen, roomBusy, roomPreview, setHeadsetOptionsOpen, setXrDepth, setXrHands, xrDepth,
-  xrDevice, xrEnterLabel, xrHands, onActivateAR,
+  xrDevice, xrEnterLabel, xrHands, onActivateAR, onOpenOnPhone, onSetRoomPreview,
 }) {
   return (
     <ScrollView
@@ -45,7 +45,7 @@ export function XrTab({
             <Button
               className="studio-btn studio-xr-primary-btn"
               aria-expanded={phoneQrOpen}
-              onClick={() => Aether.host('studio.openOnPhone')}>
+              onClick={() => onOpenOnPhone()}>
               {phoneQrOpen ? 'Hide code' : 'Open on your phone'}
             </Button>
             {phoneQrOpen && (
@@ -70,7 +70,7 @@ export function XrTab({
               <Switch
                 checked={roomPreview}
                 aria-label="Show in a room at real size"
-                onChange={(e) => Aether.host('studio.setRoomPreview', {on: Boolean(e.target.checked)})}
+                onChange={(e) => onSetRoomPreview({on: Boolean(e.target.checked)})}
               />
             </HStack>
             <Text className="studio-tabular studio-caption">

@@ -46,6 +46,7 @@ import {
   savePref,
   sctx,
   showToast,
+  sreg,
   write,
 } from './studio_store.mjs';
 import {isAllowedDirectEndpoint, isLoopbackUrl, normalizeBaseUrl} from './url_utils.mjs';
@@ -245,14 +246,14 @@ export function updateBackendStatus() {
     write('photoBackendLabel', photoCap.backendLabel);
   });
   if (readBool('photoOpen', false)) {
-    void callHost('studio.host.photo', {
-      op: 'syncStage',
+    void callHost('studio.host.viewport', {
+      op: 'syncPhotoStage',
       photoWidth: readNum('photoWidth', 0),
       photoHeight: readNum('photoHeight', 0),
     }).catch(() => {});
   }
   // TEMPORARY(S5a->S5b): Keep host-owned Create modal capability pills in sync.
-  void callHost('studio.host.handleBridgeEvent', {type: 'sync_create_cap'}).catch(() => {});
+  if (typeof sreg.syncCreateMediaCapability === 'function') sreg.syncCreateMediaCapability();
 }
 
 export function selectDirectProvider(rawProvider) {
@@ -370,8 +371,8 @@ export async function saveDirectSettings(opts) {
     write('frameAutoError', '');
   }
   if (readBool('photoOpen', false)) {
-    void callHost('studio.host.photo', {
-      op: 'syncStage',
+    void callHost('studio.host.viewport', {
+      op: 'syncPhotoStage',
       photoWidth: readNum('photoWidth', 0),
       photoHeight: readNum('photoHeight', 0),
     }).catch(() => {});
@@ -462,8 +463,8 @@ export async function savePhotoAiSettings(opts) {
     });
   }
   if (readBool('photoOpen', false)) {
-    void callHost('studio.host.photo', {
-      op: 'syncStage',
+    void callHost('studio.host.viewport', {
+      op: 'syncPhotoStage',
       photoWidth: readNum('photoWidth', 0),
       photoHeight: readNum('photoHeight', 0),
     }).catch(() => {});

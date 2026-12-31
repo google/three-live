@@ -286,9 +286,55 @@ async function createWebHostHarness(opts = {}) {
       return {click() {}, remove() {}};
     },
   };
-  const harnessFetch = (url, init) => {
+  const harnessFetch = async (url, init) => {
     if (disposed) return new Promise(() => {});
-    return opts.fetchWrapper ? opts.fetchWrapper(url, init, realFetch) : realFetch(url, init);
+    const u = String(url);
+    if (
+      (opts.llmReplies || opts.editCodes) &&
+      (u.includes('api.openai.com') || u.includes('generativelanguage.googleapis.com') || u.includes('api.anthropic.com'))
+    ) {
+      const bodyStr = String((init && init.body) || '');
+      const isTier2 = bodyStr.includes('Current script:') || bodyStr.includes('complete updated');
+      let content;
+      if (isTier2 && nextEditCodes.length > 0) {
+        content = '```js\n' + nextEditCodes.shift() + '\n```';
+      } else if (llmReplies.length > 0) {
+        content = llmReplies.shift();
+      } else if (nextEditCodes.length > 0) {
+        content = '```js\n' + nextEditCodes.shift() + '\n```';
+      } else if (isTier2) {
+        content = '```js\n// edited\nconst edited = 1;\n```';
+      } else {
+        throw new Error('No mocked LLM reply queued');
+      }
+      if (u.includes('generativelanguage.googleapis.com') && u.includes(':generateContent')) {
+        return new Response(JSON.stringify({candidates: [{content: {parts: [{text: content}]}}]}), {
+          status: 200,
+          headers: {'Content-Type': 'application/json'},
+        });
+      }
+      if (u.includes('api.anthropic.com')) {
+        return new Response(JSON.stringify({content: [{type: 'text', text: content}]}), {
+          status: 200,
+          headers: {'Content-Type': 'application/json'},
+        });
+      }
+      return new Response(JSON.stringify({choices: [{message: {content}}]}), {
+        status: 200,
+        headers: {'Content-Type': 'application/json'},
+      });
+    }
+    if (opts.fetchWrapper) {
+      const res = await opts.fetchWrapper(url, init, realFetch);
+      if (res) {
+        if (typeof res.text !== 'function' && typeof res.json === 'function') {
+          const origJson = res.json.bind(res);
+          res.text = async () => JSON.stringify(await origJson());
+        }
+        return res;
+      }
+    }
+    return realFetch(url, init);
   };
 
   globalThis.window = win;
@@ -302,9 +348,8 @@ async function createWebHostHarness(opts = {}) {
   globalThis.EventSource = class {
     close() {}
   };
-  if (opts.fetchWrapper) {
-    globalThis.fetch = harnessFetch;
-  }
+  // Note: web.ts must also update `globalThis.fetch` so host-side helpers like readBundledAssetWeb see the wrapper.
+  globalThis.fetch = harnessFetch;
 
   // Bind per-harness browser globals lexically so any unawaited async work
   // settling after cleanup() cannot mutate a later test's globalThis.window
@@ -806,12 +851,12 @@ test('Web, Android, and iOS host implementations maintain History + Undo + Tier 
     ['ios.swift', iosSrc],
   ]) {
     assert.match(src, /resolveUndoTargetId/, `${label} must implement parent-aware resolveUndoTargetId`);
-    assert.match(src, /\/project\/files\?rebuild=1/, `${label} must persist Tier 2 edits via /project/files?rebuild=1`);
     assert.match(src, /activeLocalBaseCode/, `${label} must track activeLocalBaseCode for offline restores`);
     assert.match(src, /parentId/, `${label} must preserve parentId on version entries`);
-    assert.match(src, /reportPatchFailure/, `${label} must surface live Tier 1 patch errors via reportPatchFailure`);
   }
   const sharedLibSrc = readSharedLibSource(STUDIO_ROOT);
+  assert.match(sharedLibSrc, /\/project\/files\?rebuild=1/, 'shared src/lib/ must persist Tier 2 edits via /project/files?rebuild=1');
+  assert.match(sharedLibSrc, /reportPatchFailure/, 'shared src/lib/ must surface live Tier 1 patch errors via reportPatchFailure');
   assert.match(sharedLibSrc, /expectsLivePatch/, 'shared src/lib/ must await viewer receipt on bridge fast-patch ready events');
   assert.match(sharedLibSrc, /Patch replay failed/, 'shared src/lib/ must surface Patch replay failed errors');
 
@@ -1014,7 +1059,7 @@ test('Web, Android, and iOS host implementations maintain Photo Preview + shared
     ['android.kt', androidSrc],
     ['ios.swift', iosSrc],
   ]) {
-    assert.match(src, /studio\.host\.photo/, `${label} must implement studio.host.photo`);
+    assert.match(src, /studio\.host\.viewport/, `${label} must implement studio.host.viewport`);
     assert.match(src, /studio\.host\.image\.prepare/, `${label} must implement studio.host.image.prepare`);
     assert.doesNotMatch(src, /photoSetupOpen|studio\.togglePhotoSetup|studio\.saveAndRenderPhoto/, `${label} must not keep removed inline photo setup`);
     assert.match(src, /photoStageW/, `${label} must compute photoStageW/photoStageH`);
@@ -1540,6 +1585,7 @@ test('Studio Project tab & Zero-State UX: closeProject, deduplicated exports, de
   for (const token of ['export function closeProject', 'export function reopenBridgeProject', 'thumbUrl', 'reopenBridgeTitle']) {
     assert.ok(sharedLibSrc.includes(token), `shared src/lib/ must implement ${token}`);
   }
+  assert.ok(sharedLibSrc.includes('/files/'), 'shared src/lib/ must implement /files/');
   for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
     const src = readHostByPath(hostPath);
     for (const token of [
@@ -1547,7 +1593,6 @@ test('Studio Project tab & Zero-State UX: closeProject, deduplicated exports, de
       'primaryGlbExportUrl',
       'primaryGlbSizeLabel',
       'canShareLink',
-      '/files/',
       '.gltf',
     ]) {
       assert.ok(src.includes(token), `${path.basename(hostPath)} must implement ${token}`);
@@ -2045,6 +2090,7 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
     const img2 = new File([new Uint8Array([0x89, 0x50])], 'b.png', {type: 'image/png'});
     const pdf1 = new File([new Uint8Array([0x25, 0x50])], 'plan.pdf', {type: 'application/pdf'});
     dropHandler({preventDefault() {}, dataTransfer: {files: [img1]}});
+    await waitFor(() => h.state.get('createModalOpen') === true);
     assert.equal(h.state.get('createModalOpen'), true, 'dropping image on zero state opens Create modal');
     assert.equal(h.state.get('createTab'), 'media');
     assert.equal(h.state.get('createMediaCanSubmit'), false, 'offline cannot submit media');
@@ -2057,20 +2103,23 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
     assert.equal(h.state.get('createMediaCanSubmit'), true, 'Direct API allows 1 image');
 
     dropHandler({preventDefault() {}, dataTransfer: {files: [img2]}});
+    await waitFor(() => (h.state.get('createMediaFiles') || []).length === 2);
     assert.equal(h.state.get('createMediaMode'), 'direct-ok');
     assert.equal(h.state.get('createMediaCanSubmit'), true, 'Direct API allows multiple images');
 
     const extraImgs = Array.from({length: 7}, (_, i) => new File([new Uint8Array([0x89, 0x50])], `extra_${i}.png`, {type: 'image/png'}));
     dropHandler({preventDefault() {}, dataTransfer: {files: extraImgs}});
+    await waitFor(() => (h.state.get('createMediaFiles') || []).length === 9);
     assert.equal(h.state.get('createMediaFiles').length, 9);
     assert.equal(h.state.get('createMediaMode'), 'direct-limit');
     assert.equal(h.state.get('createMediaCanSubmit'), false, 'Direct API blocks >8 files');
 
-    h.hosts['studio.removeCreateFile'].run({args: {kind: 'media', all: 'true'}});
+    await h.hosts['studio.removeCreateFile'].run({args: {kind: 'media', all: 'true'}});
     assert.equal(h.state.get('createMediaFiles').length, 0, 'removeCreateFile all clears media queue');
     assert.equal(h.state.get('createMediaCanSubmit'), false);
 
     dropHandler({preventDefault() {}, dataTransfer: {files: [pdf1]}});
+    await waitFor(() => (h.state.get('createMediaFiles') || []).length === 1);
     assert.equal(h.state.get('createMediaMode'), 'direct-ok');
     assert.equal(h.state.get('createMediaCanSubmit'), true, 'Direct API allows native PDF on Gemini');
 
@@ -2086,8 +2135,9 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
     assert.equal(h.state.get('createMediaMode'), 'direct-pdf-unsupported');
     assert.equal(h.state.get('createMediaCanSubmit'), false, 'Web Direct API blocks PDF on OpenAI');
 
-    h.hosts['studio.removeCreateFile'].run({args: {kind: 'media', all: 'true'}});
+    await h.hosts['studio.removeCreateFile'].run({args: {kind: 'media', all: 'true'}});
     dropHandler({preventDefault() {}, dataTransfer: {files: [img1, img2]}});
+    await waitFor(() => (h.state.get('createMediaFiles') || []).length === 2);
     assert.equal(h.state.get('createMediaMode'), 'direct-ok');
     assert.equal(h.state.get('createMediaCanSubmit'), true, 'Web Direct API allows multi-PNG on OpenAI');
 
@@ -2097,14 +2147,22 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
     assert.equal(h.state.get('createMediaWorkflow'), 'general');
 
     // 4. 3-platform host-function parity
+    const sharedLibSrc = readSharedLibSource(STUDIO_ROOT);
+    for (const fn of ['pickCreateFiles', 'removeCreateFile', 'loadSampleAduDrawings', 'submitCreateFiles', 'submitCreateFromMedia']) {
+      assert.ok(sharedLibSrc.includes(fn), `shared src/lib/ missing ${fn}`);
+    }
     const requiredHosts = [
-      'studio.pickCreateFiles',
-      'studio.removeCreateFile',
-      'studio.loadSampleAduDrawings',
-      'studio.submitCreateFiles',
-      'studio.submitCreateFromMedia',
-      ...S4A_HOST_PRIMITIVES,
-      ...S4B_HOST_PRIMITIVES,
+      'studio.host.init',
+      'studio.host.drainEvents',
+      'studio.host.savePref',
+      'studio.host.prepareLoad',
+      'studio.host.sceneLoaded',
+      'studio.host.snapshot',
+      'studio.host.openScene',
+      'studio.host.viewport',
+      'studio.host.files.save',
+      'studio.host.pdf.renderPages',
+      'studio.host.text.extractJsBlock',
     ];
     const removedHosts = [
       'studio.copyBridgeCommand',
@@ -2132,7 +2190,7 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
     assert.ok(readSharedLibSource(STUDIO_ROOT).includes('featured'), 'shared src/lib/ must filter featured demos');
     const ktSrc = readHostByPath(ANDROID_HOST_PATH);
     const swiftSrc = readHostByPath(IOS_HOST_PATH);
-    assert.ok(ktSrc.includes('if (files == null)'), 'android.kt must guard nullable showFilePicker files');
+    assert.ok(sharedLibSrc.includes('showFilePicker') && sharedLibSrc.includes('Array.isArray'), 'shared src/lib/ must guard showFilePicker results');
     const ktShareMatch = ktSrc.match(/internal fun AppHostFunctions\.shareTextScript\([\s\S]*?\n\}/);
     assert.ok(ktShareMatch, 'android host must define shareTextScript');
     assert.ok(!ktShareMatch[0].includes('resolveShareablePhotoUri'), 'android.kt shareTextScript must not save .js via photo gallery fallback');
@@ -2275,28 +2333,13 @@ test('PR 3: sample ADU loader, Architecture skill injection (>2000 chars), visua
       'visual pass sends 5 reference sheets + 1 rendered viewport PNG',
     );
 
-    // 3. Single-image general mode passes visualTurns: 2 and surfaces three-live-image-progress
-    let singleOpts = null;
-    const listeners = new Map();
-    viewer.addEventListener = (ev, fn) => {
-      const s = listeners.get(ev) || new Set();
-      s.add(fn);
-      listeners.set(ev, s);
-    };
-    viewer.removeEventListener = (ev, fn) => {
-      const s = listeners.get(ev);
-      if (s) s.delete(fn);
-    };
-    globalThis.window.ThreeLiveBundle.compileFromImage = async (_tl, _du, opts) => {
-      singleOpts = opts;
-      for (const fn of listeners.get('three-live-image-progress') || []) {
-        fn({detail: {phase: 'compile', turn: 0, totalVisualTurns: opts.visualTurns}});
-        fn({detail: {phase: 'visual', turn: 1, totalVisualTurns: opts.visualTurns}});
-      }
-      return {applied: true, code: 'scene.add(new THREE.Mesh());'};
-    };
+    // 3. Single-image general mode runs unified multi-pass direct_media.mjs with visual refinement
+    geminiCalls.length = 0;
+    geminiReplies.push(
+      '```js\nscene.add(new THREE.Mesh());\n```',
+      'NO_CHANGES',
+    );
     h.hosts['studio.openCreateDialog'].run({args: {intent: 'create', tab: 'media'}});
-    // Queue 1 PNG directly via mock picker
     const origPicker = globalThis.window.Aether.device.showFilePicker;
     globalThis.window.Aether.device.showFilePicker = async () => ({
       status: 'picked',
@@ -2308,11 +2351,10 @@ test('PR 3: sample ADU loader, Architecture skill injection (>2000 chars), visua
       globalThis.window.Aether.device.showFilePicker = origPicker;
     }
     await h.hosts['studio.submitCreateFromMedia'].run({args: {prompt: 'Modern oak chair'}});
-    assert.equal(singleOpts && singleOpts.visualTurns, 2, 'single-image general mode enables visualTurns: 2');
-    assert.equal((listeners.get('three-live-image-progress') || new Set()).size, 0, 'progress listener cleaned up');
+    assert.equal(geminiCalls.length, 2, 'single-image general mode runs generate + visual refinement pass');
     assert.ok(
-      (h.state.get('editLogs') || []).some((l) => String(l).includes('visual refinement pass 1/2')),
-      'three-live-image-progress surfaced into editLogs',
+      geminiCalls[0].body.contents[0].parts.some((p) => p.inlineData && p.inlineData.mimeType === 'image/png'),
+      'single-image build sends PNG inlineData via bodyBlobSubstitutions',
     );
   } finally {
     if (prevFileReader === undefined) delete globalThis.FileReader;
@@ -2403,13 +2445,15 @@ test('PR 3 audit regressions: blob picker, scene replacement, providers, cancell
   try {
     await setProvider('gemini', 'gemini-2.5-pro');
 
-    // 1. Real Aether Web showFilePicker {name, uri: 'blob:...'} + duplicate revocation + data: URL before revoke
+    // 1. BlobHandle duplicate replacement releases prior blob + scene reset & layer/bookmark preservation
+    const mockBlobs = globalThis.window.Aether.blobs;
     blobStore.set('blob:http://127.0.0.1:4310/v1', new Blob([pngBuf], {type: 'image/png'}));
     blobStore.set('blob:http://127.0.0.1:4310/v2', new Blob([pngBuf], {type: 'image/png'}));
     h.hosts['studio.openCreateDialog'].run({args: {intent: 'create', tab: 'media'}});
     await pickFiles([{name: 'lamp.png', uri: 'blob:http://127.0.0.1:4310/v1'}]);
+    const releasedBeforeDup = mockBlobs.released.size;
     await pickFiles([{name: 'lamp.png', uri: 'blob:http://127.0.0.1:4310/v2'}]);
-    assert.ok(revokedUrls.includes('blob:http://127.0.0.1:4310/v1'), 'replaced duplicate blob: URL revoked');
+    assert.ok(mockBlobs.released.size > releasedBeforeDup, 'replaced duplicate BlobHandle released');
 
     // Pre-populate an existing scene to verify scenesrc/code clear before compile & layer/bookmark preservation
     viewer.setAttribute('scenesrc', 'blob:http://127.0.0.1:4310/old-scene');
@@ -2421,42 +2465,59 @@ test('PR 3 audit regressions: blob picker, scene replacement, providers, cancell
     h.state.set('layerNames', ['OldLayer']);
     h.state.set('bookmarkNames', ['OldView']);
 
-    let receivedDataUrl = '';
+    let receivedInlineB64 = '';
     let attrsDuringCompile = null;
-    globalThis.window.ThreeLiveBundle.compileFromImage = async (_tl, du) => {
-      receivedDataUrl = du;
+    let lampTurn = 0;
+    const origLampExec = viewer.executeScript.bind(viewer);
+    viewer.executeScript = async (code) => {
       attrsDuringCompile = {
         hasSceneSrc: viewer.hasAttribute('scenesrc'),
         hasCode: viewer.hasAttribute('code'),
         modelUrl: h.state.get('modelUrl'),
         inlineCode: h.state.get('inlineCode'),
       };
+      await origLampExec(code);
       await h.hosts['studio.onSceneLoaded'].run({
         args: {
           layerNamesJson: JSON.stringify(['Shade', 'Base']),
           bookmarkNamesJson: JSON.stringify(['Front', 'Detail']),
         },
       });
-      return {applied: true, code: 'scene.add(new THREE.Mesh());'};
     };
-    await h.hosts['studio.submitCreateFromMedia'].run({args: {prompt: 'Desk lamp'}});
-    assert.ok(receivedDataUrl.startsWith('data:image/png;base64,'), 'compileFromImage receives materialized data: URL');
-    assert.ok(receivedDataUrl.includes(pngB64.slice(0, 16)), 'data: URL carries real PNG bytes');
-    assert.ok(revokedUrls.includes('blob:http://127.0.0.1:4310/v2'), 'submitted blob: URL revoked after materialization');
+    nextLlmHandler = async (_u, init) => {
+      lampTurn += 1;
+      const body = JSON.parse(String(init.body || '{}'));
+      if (lampTurn === 1) {
+        const part = body.contents[0].parts.find((p) => p.inlineData);
+        receivedInlineB64 = (part && part.inlineData && part.inlineData.data) || '';
+        return {ok: true, status: 200, text: async () => JSON.stringify({candidates: [{content: {parts: [{text: '```js\nscene.add(new THREE.Mesh());\n```'}]}}]})};
+      }
+      return {ok: true, status: 200, text: async () => JSON.stringify({candidates: [{content: {parts: [{text: 'NO_CHANGES'}]}}]})};
+    };
+    const releasedBeforeSubmit = mockBlobs.released.size;
+    try {
+      await h.hosts['studio.submitCreateFromMedia'].run({args: {prompt: 'Desk lamp'}});
+    } finally {
+      viewer.executeScript = origLampExec;
+      nextLlmHandler = null;
+    }
+    assert.ok(receivedInlineB64.includes(pngB64.slice(0, 16)), 'inlineData carries real PNG bytes');
+    assert.ok(mockBlobs.released.size > releasedBeforeSubmit, 'submitted BlobHandle released after build');
     assert.deepEqual(attrsDuringCompile, {hasSceneSrc: false, hasCode: false, modelUrl: '', inlineCode: ''});
     assert.equal(h.state.get('modelUrl'), '', 'modelUrl stays cleared after finalize');
     assert.equal(h.state.get('inlineCode'), '', 'inlineCode stays cleared after finalize');
     assert.deepEqual(h.state.get('layerNames'), ['Shade', 'Base'], 'onSceneLoaded layers preserved');
     assert.deepEqual(h.state.get('bookmarkNames'), ['Front', 'Detail'], 'onSceneLoaded bookmarks preserved');
 
-    // 2. closeCreateDialog revokes queued blob: URLs and resets media workflow/prompt/canSubmit
+    // 2. closeCreateDialog releases queued BlobHandles and resets media workflow/prompt/canSubmit
     blobStore.set('blob:http://127.0.0.1:4310/temp', new Blob([pngBuf], {type: 'image/png'}));
     h.hosts['studio.openCreateDialog'].run({args: {intent: 'create', tab: 'media'}});
     await pickFiles([{name: 'temp.png', uri: 'blob:http://127.0.0.1:4310/temp'}]);
+    const releasedBeforeClose = mockBlobs.released.size;
     h.hosts['studio.setCreateMediaWorkflow'].run({args: {workflow: 'architecture'}});
     h.state.set('createMediaPrompt', 'Temporary prompt');
     await h.hosts['studio.closeCreateDialog'].run({});
-    assert.ok(revokedUrls.includes('blob:http://127.0.0.1:4310/temp'), 'closeCreateDialog revokes blob: URL');
+    assert.ok(mockBlobs.released.size > releasedBeforeClose, 'closeCreateDialog releases BlobHandle');
     assert.deepEqual(h.state.get('createMediaFiles'), []);
     assert.equal(h.state.get('createMediaWorkflow'), 'general');
     assert.equal(h.state.get('createMediaPrompt'), '');
@@ -2690,21 +2751,27 @@ test('PR 3 audit regressions: blob picker, scene replacement, providers, cancell
     assert.equal(h.state.get('hasModel'), false, 'cancelled build must NOT resurrect prevSnap after closeProject');
     assert.equal(h.state.get('isEditing'), false);
 
-    // 10. Cross-platform parity & build.sh iOS staging-order static guardrails
+    // 10. Cross-platform parity & build.sh iOS staging-order static guardrails (shared in src/lib/ since S5b)
     const androidSrc = readHostByPath(ANDROID_HOST_PATH);
     const iosSrc = readHostByPath(IOS_HOST_PATH);
+    const libDir = path.join(STUDIO_ROOT, 'src', 'lib');
+    const libBundle = ['direct_edit.mjs', 'llm_prompts.mjs', 'edit_dispatch.mjs', 'create_files.mjs', 'llm_providers.mjs']
+      .map((f) => fs.readFileSync(path.join(libDir, f), 'utf8'))
+      .join('\n');
     const buildSh = fs.readFileSync(path.join(STUDIO_ROOT, 'build.sh'), 'utf8');
+    assert.match(libBundle, /cancelDirectMediaBuild/, 'shared lib defines/calls cancelDirectMediaBuild');
+    assert.match(libBundle, /resolveAnthropicMaxTokens/, 'shared lib enforces Anthropic max_tokens tiers');
+    assert.match(libBundle, /beginSceneCompileWait/, 'shared lib manages scene compile waiters');
+    assert.match(libBundle, /loadSampleAduDrawings/, 'shared lib implements loadSampleAduDrawings');
+    assert.match(libBundle, /resolveGeminiModelEndpoint/, 'shared lib resolves Gemini model endpoints safely');
     for (const [label, src] of [
       ['android.kt', androidSrc],
       ['ios.swift', iosSrc],
     ]) {
-      assert.match(src, /cancelActiveDirectMediaBuild/, `${label} defines/calls cancelActiveDirectMediaBuild`);
-      assert.match(src, /resolveAnthropicMaxTokens/, `${label} enforces Anthropic max_tokens tiers`);
-      assert.match(src, /directMediaWaiter/, `${label} stores directMediaWaiter on PendingCompile`);
-      assert.match(src, /studio\.loadSampleAduDrawings/, `${label} registers studio.loadSampleAduDrawings`);
+      assert.match(src, /"readAsset"/, `${label} serves bundled readAsset samples/skills`);
+      assert.match(src, /"executeScript"/, `${label} implements executeScript openScene op`);
+      assert.doesNotMatch(src, /studio\.loadSampleAduDrawings/, `${label} no longer duplicates studio.loadSampleAduDrawings`);
     }
-    assert.match(androidSrc, /Regex\.escapeReplacement/, 'android.kt escapes Gemini model replacement');
-    assert.match(iosSrc, /escapedTemplate\(for:/, 'ios.swift escapes Gemini model replacement');
     const iosSampleIdx = buildSh.indexOf('Resources/samples/pacific-adu');
     const iosSkillIdx = buildSh.indexOf('Resources/skills');
     const scaffolderIdx = buildSh.indexOf('python3 "$AETHERUX_DIR/tools/scaffolder.py"');
@@ -2732,7 +2799,7 @@ test('Studio Create Prompt tab: text-to-3D from zero state (Direct API, Architec
     'studio_create_prompt_connect_ai_btn',
     'studio_create_prompt_submit_btn',
     'applyCreatePromptWorkflow',
-    'studio.submitCreateFromPrompt',
+    'onSubmitCreateFromPrompt',
   ]) {
     assert.ok(indexSrc.includes(token), `index.tsx missing ${token}`);
   }
@@ -2930,22 +2997,21 @@ test('Studio Create Prompt tab: text-to-3D from zero state (Direct API, Architec
     assert.equal(h.state.get('createModalOpen'), false);
     assert.equal(h.state.get('drawerOpen'), true);
 
-    // 3. Cross-platform parity across Web, Android, and iOS
+    // 3. Shared controller parity (retired from host files in S5b)
+    const promptSharedLib = readSharedLibSource(STUDIO_ROOT);
+    for (const token of [
+      'export async function submitCreateFromPrompt',
+      'isPromptOnly',
+      'createPromptMode',
+      'createPromptCanSubmit',
+      'create-prompt',
+    ]) {
+      assert.ok(promptSharedLib.includes(token), `shared src/lib/ must implement ${token}`);
+    }
     for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
       const src = readHostByPath(hostPath);
-      for (const token of [
-        'studio.submitCreateFromPrompt',
-        'isPromptOnly',
-        'createPromptMode',
-        'createPromptCanSubmit',
-      ]) {
-        assert.ok(src.includes(token), `${path.basename(hostPath)} must implement ${token}`);
-      }
+      assert.ok(!src.includes('studio.submitCreateFromPrompt'), `${path.basename(hostPath)} must not register retired studio.submitCreateFromPrompt`);
     }
-    assert.ok(
-      readSharedLibSource(STUDIO_ROOT).includes('create-prompt'),
-      'shared src/lib/ must implement create-prompt',
-    );
   } finally {
     h.cleanup();
   }

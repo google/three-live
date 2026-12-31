@@ -64,7 +64,7 @@ export function onBookmarkChange(args) {
     if (sh !== null) write('cameraLensShift', sh);
   });
   if (sh !== null) {
-    void callHost('studio.host.handleBridgeEvent', {type: 'sync_lens_shift', shift: sh}).catch(() => {});
+    void callHost('studio.host.viewport', {op: 'setLensShift', shift: sh}).catch(() => {});
   }
 }
 
@@ -80,7 +80,7 @@ export function selectBookmark(rawName) {
       write('viewerBookmarkName', name);
       write('cameraLensShift', 0);
     });
-    void callHost('studio.host.handleBridgeEvent', {type: 'bookmark_camera', embedded: true}).catch(() => {});
+    void callHost('studio.host.viewport', {op: 'bookmarkCamera', embedded: true}).catch(() => {});
     return;
   }
   const rawNav = asStr(match.navigation, '').trim() || 'orbit';
@@ -129,8 +129,8 @@ export function selectBookmark(rawName) {
   if (pitchDeg !== null) action.pitchDeg = pitchDeg;
   if (eyeHeight !== null) action.eyeHeight = eyeHeight;
 
-  void callHost('studio.host.handleBridgeEvent', {
-    type: 'bookmark_camera',
+  void callHost('studio.host.viewport', {
+    op: 'bookmarkCamera',
     embedded: false,
     nav,
     target,
@@ -216,8 +216,8 @@ export async function saveBookmarkView(rawName) {
         write('frameSaveOpen', false);
         write('frameSaveName', '');
       });
-      void callHost('studio.host.handleBridgeEvent', {
-        type: 'bookmarks',
+      void callHost('studio.host.snapshot', {
+        op: 'syncBookmarks',
         sceneBookmarkNames: sctx.sceneBookmarkNames,
         savedBookmarks: sctx.savedBookmarks,
       }).catch(() => {});
@@ -238,8 +238,8 @@ export async function saveBookmarkView(rawName) {
     write('frameSaveOpen', false);
     write('frameSaveName', '');
   });
-  void callHost('studio.host.handleBridgeEvent', {
-    type: 'bookmarks',
+  void callHost('studio.host.snapshot', {
+    op: 'syncBookmarks',
     sceneBookmarkNames: sctx.sceneBookmarkNames,
     savedBookmarks: sctx.savedBookmarks,
   }).catch(() => {});

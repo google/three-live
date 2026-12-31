@@ -216,9 +216,9 @@ test('camera_controller: levelCamera applies tilt-shift in orbit and walk, guard
   assert.notEqual(env.state.get('cameraLensShift'), 0);
   assert.equal(sctx.lastWalkPitchDeg, 0);
   assert.equal(env.state.get('frameIsLevel'), true);
-  const walkLvl = env.hostCalls.filter((c) => c.name === 'studio.host.camera' && c.args.op === 'level').at(-1);
+  const walkLvl = env.hostCalls.filter((c) => c.name === 'studio.host.viewport' && c.args.op === 'level').at(-1);
   assert.equal(walkLvl.args.isWalk, true);
-  const orbitLvl = env.hostCalls.find((c) => c.name === 'studio.host.camera' && c.args.op === 'level');
+  const orbitLvl = env.hostCalls.find((c) => c.name === 'studio.host.viewport' && c.args.op === 'level');
   assert.equal(orbitLvl.args.isWalk, undefined);
 });
 
@@ -297,11 +297,11 @@ test('camera_controller: undoFrame omits orbit/target on Android walk+eyePositio
 
   dismissFrameError();
   assert.equal(env.state.get('frameAutoError'), '');
-  assert.ok(env.hostCalls.some((c) => c.name === 'studio.host.photo' && c.args.op === 'syncStage'));
+  assert.ok(env.hostCalls.some((c) => c.name === 'studio.host.viewport' && c.args.op === 'syncPhotoStage'));
 
   sctx.frameUndoPose = pose;
   undoFrame();
-  const apply = env.hostCalls.find((c) => c.name === 'studio.host.camera' && c.args.op === 'applyUndoFrame');
+  const apply = env.hostCalls.find((c) => c.name === 'studio.host.viewport' && c.args.op === 'applyUndoFrame');
   assert.ok(apply);
   assert.equal(apply.args.action.orbit, undefined);
   assert.equal(apply.args.action.target, undefined);
@@ -312,7 +312,7 @@ test('camera_controller: undoFrame omits orbit/target on Android walk+eyePositio
   sctx.platform = 'ios';
   sctx.frameUndoPose = pose;
   undoFrame();
-  const applyIos = env.hostCalls.filter((c) => c.name === 'studio.host.camera' && c.args.op === 'applyUndoFrame').at(-1);
+  const applyIos = env.hostCalls.filter((c) => c.name === 'studio.host.viewport' && c.args.op === 'applyUndoFrame').at(-1);
   assert.equal(applyIos.args.action.orbit, '10deg 70deg 4m');
   assert.equal(applyIos.args.action.target, '0m 1m 0m');
 });
@@ -401,7 +401,7 @@ test('view_controller: setTimeOfDay, setViewOption, section/bounds, resetView, c
   assert.equal(env.state.get('autoRotate'), false);
   assert.equal(env.state.get('sectionAxis'), 'none');
   assert.equal(env.state.get('fieldOfView'), '38deg');
-  assert.ok(env.hostCalls.some((c) => c.name === 'studio.host.camera' && c.args.op === 'resetView'));
+  assert.ok(env.hostCalls.some((c) => c.name === 'studio.host.viewport' && c.args.op === 'resetView'));
 });
 
 test('photo_controller: enter, reframe, exit, setPhotoOrientation, AI settings notices, dismissPhotoError', async (t) => {
@@ -442,7 +442,7 @@ test('photo_controller: enter, reframe, exit, setPhotoOrientation, AI settings n
   env.state.set('photoError', 'bad');
   dismissPhotoError();
   assert.equal(env.state.get('photoError'), '');
-  assert.ok(env.hostCalls.some((c) => c.name === 'studio.host.photo' && c.args.op === 'syncStage'));
+  assert.ok(env.hostCalls.some((c) => c.name === 'studio.host.viewport' && c.args.op === 'syncPhotoStage'));
 
   openPhotoAiSettings();
   assert.equal(env.state.get('photoSettingsOpen'), true);
@@ -482,7 +482,7 @@ test('scene_actions: activateAR, exportModel, openUrl scheme/userinfo/control-ch
     platform: 'web',
     initial: {hasModel: false, title: 'My Cabin!'},
     hostHandlers: {
-      'studio.host.openScene': (args) =>
+      'studio.host.viewport': (args) =>
         args.op === 'arPreflight' ? {blockedMessage: 'Install Google Play Services for AR', durationMs: 9000} : {ok: true},
     },
   });
@@ -633,8 +633,8 @@ test('S4c audit: openUrl relative/same-origin resolution, host defense-in-depth,
   // Blocker 2: Web studio.host.openUrl rel, filename sanitization, and defense-in-depth.
   const staged = stageWebHostModule({studioRoot: DEFAULT_STUDIO_ROOT});
   t.after(() => staged.cleanup());
-  const editMod = await import(pathToFileURL(path.join(staged.hostDir, 'web', 'edit_handlers.mjs')).href);
-  const hostOpen = editMod.default ? editMod.default['studio.host.openUrl'] : editMod.editHandlers['studio.host.openUrl'];
+  const vpMod = await import(pathToFileURL(path.join(staged.hostDir, 'web', 'viewport_handler.mjs')).href);
+  const hostOpen = vpMod.default ? vpMod.default['studio.host.openUrl'] : vpMod.viewportHandlers['studio.host.openUrl'];
   const createdLinks = [];
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
@@ -671,14 +671,14 @@ test('S4c audit: openUrl relative/same-origin resolution, host defense-in-depth,
   env.hostCalls.length = 0;
   onCameraChange({orbit: '10deg 90deg 4m', target: '1.0000m 2.0000m 3.0000m'});
   onCameraChange({orbit: '12deg 90deg 4m', target: '1.0000m 2.0000m 3.0000m'});
-  const targetSyncs = env.hostCalls.filter((c) => c.name === 'studio.host.camera' && c.args.op === 'syncCamera');
+  const targetSyncs = env.hostCalls.filter((c) => c.name === 'studio.host.viewport' && c.args.op === 'syncCamera');
   assert.equal(targetSyncs.length, 1);
   assert.equal(targetSyncs[0].args.target, '1.0000m 2.0000m 3.0000m');
 
   env.state.set('navigation', 'walkthrough');
   onCameraChange({pitchDeg: -7.5});
   onCameraChange({pitchDeg: -7.5});
-  const pitchSyncs = env.hostCalls.filter((c) => c.name === 'studio.host.camera' && c.args.op === 'syncCamera' && c.args.hasPitch);
+  const pitchSyncs = env.hostCalls.filter((c) => c.name === 'studio.host.viewport' && c.args.op === 'syncCamera' && c.args.hasPitch);
   assert.equal(pitchSyncs.length, 1);
   assert.equal(pitchSyncs[0].args.pitchDeg, -7.5);
 
@@ -693,7 +693,7 @@ test('S4c audit: openUrl relative/same-origin resolution, host defense-in-depth,
   await drainHostEvents();
   assert.equal(sctx.lastCameraTarget, '4.0000m 5.0000m 6.0000m');
   assert.equal(sctx.lastWalkPitchDeg, 3.25);
-  assert.equal(envDrain.hostCalls.filter((c) => c.name === 'studio.host.camera').length, 0);
+  assert.equal(envDrain.hostCalls.filter((c) => c.name === 'studio.host.viewport').length, 0);
 
   // setLensMm widens synchronously before batch() writes fieldOfView.
   const order = [];
@@ -719,7 +719,7 @@ test('S4c audit: openUrl relative/same-origin resolution, host defense-in-depth,
     subscribe: () => () => {},
   });
   setLensMm(24);
-  assert.equal(order[0], 'host:studio.host.camera:setLens');
+  assert.equal(order[0], 'host:studio.host.viewport:setLens');
   assert.equal(order[1], 'batch:start');
 
   // Booleans rejected in numeric camera/view setters.
@@ -793,7 +793,7 @@ test('S4c lockstep handler parity: 25 removed handlers absent, studio.* 23/21/21
     assert.ok(!jsx.includes(`'${h}'`) && !jsx.includes(`"${h}"`), `jsx still references ${h}`);
   }
 
-  for (const p of S4C_HOST_PRIMITIVES) {
+  for (const p of ['studio.host.openUrl', 'studio.host.viewport']) {
     assert.ok(web.includes(`'${p}'`), `web missing ${p}`);
     assert.ok(android.includes(`"${p}"`), `android missing ${p}`);
     assert.ok(ios.includes(`"${p}"`), `ios missing ${p}`);
@@ -803,7 +803,7 @@ test('S4c lockstep handler parity: 25 removed handlers absent, studio.* 23/21/21
   const wStudio = extract(web, /'(studio\.(?!host\.)[A-Za-z0-9_.]+)'\s*:\s*\{/g);
   const aStudio = extract(android, /register(?:Async)?\("(studio\.(?!host\.)[A-Za-z0-9_.]+)"\)/g);
   const iStudio = extract(ios, /register(?:Async)?\("(studio\.(?!host\.)[A-Za-z0-9_.]+)"\)/g);
-  assert.deepEqual([...wStudio].filter((x) => !aStudio.has(x)).sort(), ['studio.openOnPhone', 'studio.setRoomPreview']);
+  assert.deepEqual([...wStudio], []);
   assert.deepEqual([...aStudio].filter((x) => !iStudio.has(x)), []);
   assert.deepEqual([...iStudio].filter((x) => !aStudio.has(x)), []);
 

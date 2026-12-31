@@ -35,6 +35,7 @@ export function Drawer({
   xrEnterLabel, xrHands, onClearMeasure, onClearSelection, onRemoveSelection,
   onSetEditSpeedMode, onCloseProject, onRestoreVersion, onUndoVersion, onOpenCreateDialog,
   onOpenScriptModal, onShareLink, onCopyPrompt, onSetViewOption, onResetView, onActivateAR,
+  onClearPendingImage, onSendEdit, onPickFiles, onOpenOnPhone, onSetRoomPreview,
   onExportModel, onOpenUrl,
 }) {
   return (
@@ -111,6 +112,7 @@ export function Drawer({
           onClearSelection={onClearSelection} onRemoveSelection={onRemoveSelection}
           onSetEditSpeedMode={onSetEditSpeedMode} onRestoreVersion={onRestoreVersion}
           onUndoVersion={onUndoVersion} onCopyPrompt={onCopyPrompt}
+          onClearPendingImage={onClearPendingImage} onSendEdit={onSendEdit}
         />
       )}
       {activeTab === 'inspect' && (
@@ -133,6 +135,7 @@ export function Drawer({
           roomPreview={roomPreview} setHeadsetOptionsOpen={setHeadsetOptionsOpen}
           setXrDepth={setXrDepth} setXrHands={setXrHands} xrDepth={xrDepth} xrDevice={xrDevice}
           xrEnterLabel={xrEnterLabel} xrHands={xrHands} onActivateAR={onActivateAR}
+          onOpenOnPhone={onOpenOnPhone} onSetRoomPreview={onSetRoomPreview}
         />
       )}
       {activeTab === 'project' && (
@@ -146,7 +149,7 @@ export function Drawer({
           setChecksExpanded={setChecksExpanded} sourceFiles={sourceFiles} title={title}
           triCount={triCount} onCloseProject={onCloseProject}
           onOpenCreateDialog={onOpenCreateDialog} onOpenScriptModal={onOpenScriptModal}
-          onShareLink={onShareLink} onExportModel={onExportModel} onOpenUrl={onOpenUrl}
+          onShareLink={onShareLink} onExportModel={onExportModel} onOpenUrl={onOpenUrl} onPickFiles={onPickFiles}
         />
       )}
     </VStack>

@@ -12,44 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import AetherUXSdk
 import Foundation
-import Security
 import aether_client_core_shared
-
-#if canImport(Compression)
-  import Compression
-#endif
-
-#if canImport(UIKit)
-  import UIKit
-#elseif canImport(AppKit)
-  import AppKit
-#endif
-
-#if canImport(Photos)
-  import Photos
-#endif
-
-#if canImport(CoreGraphics)
-  import CoreGraphics
-#endif
-
-#if canImport(PDFKit)
-  import PDFKit
-#endif
 
 struct StudioError: LocalizedError {
   let message: String
   init(_ message: String) { self.message = message }
   var errorDescription: String? { message }
-}
-
-struct ProviderDefault: Sendable {
-  let label: String
-  let endpoint: String
-  let model: String
-  let requiresKey: Bool
 }
 
 struct LocalVersion: Sendable {
@@ -87,45 +56,11 @@ struct DemoScene: Sendable {
   }
 }
 
-struct QueuedCreateEntry: Sendable {
-  let id: String
-  let name: String
-  let uri: String
-  let isPdf: Bool
-  var isEntry: Bool = false
-  var sizeBytes: Int64 = 0
-  var isSampleAdu: Bool = false
-}
-
-struct DirectMediaPart: Sendable {
-  let mimeType: String
-  let base64: String
-  var label: String = ""
-}
-
-struct DirectMediaTurn: Sendable {
-  let role: String
-  let text: String
-  var parts: [DirectMediaPart] = []
-}
-
-struct DirectMediaItem: Sendable {
-  let name: String
-  let data: Data
-  let isPdf: Bool
-}
-
-struct DirectMediaJob: Sendable {
-  let items: [DirectMediaItem]
-  let workflow: String
-  var isSampleAdu: Bool = false
-  var isPromptOnly: Bool = false
-}
-
 struct SceneSnapshot: Sendable {
   let hasModel: Bool
   let modelUrl: String
   let inlineCode: String
+  let activeDirectSource: String
   let entryFile: String
   let modelFile: String
   let modelBytesLabel: String
@@ -161,7 +96,6 @@ struct PendingCompile {
   let pendingUrlUpdateJson: String?
   let timeoutTask: Task<Void, Never>?
   let token: Int
-  let directMediaWaiter: CheckedContinuation<String?, Never>?
 }
 
 /// Transfers `StateStore` (backed by Rust `RwLock`/`Mutex`) across concurrency boundaries cleanly
@@ -169,15 +103,4 @@ struct PendingCompile {
 final class StoreBox: @unchecked Sendable {
   let store: StateStore
   init(_ store: StateStore) { self.store = store }
-}
-
-final class PendingEdit: @unchecked Sendable {
-  let revision: Int
-  let continuation: CheckedContinuation<[String: String], Error>
-  var timeoutTask: Task<Void, Never>?
-
-  init(revision: Int, continuation: CheckedContinuation<[String: String], Error>) {
-    self.revision = revision
-    self.continuation = continuation
-  }
 }

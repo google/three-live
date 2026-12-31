@@ -45,14 +45,15 @@ import {
   releaseBlobSafe,
   sctx,
   showToast,
+  sreg,
   write,
 } from './studio_store.mjs';
 import {apiUrl, normalizeBaseUrl} from './url_utils.mjs';
 
 function syncStageIfOpen() {
   if (!readBool('photoOpen', false)) return;
-  void callHost('studio.host.photo', {
-    op: 'syncStage',
+  void callHost('studio.host.viewport', {
+    op: 'syncPhotoStage',
     photoWidth: readNum('photoWidth', 0),
     photoHeight: readNum('photoHeight', 0),
   }).catch(() => {});
@@ -170,7 +171,7 @@ export function undoFrame() {
     }
   }
   const photoOpen = readBool('photoOpen', false);
-  void callHost('studio.host.camera', {
+  void callHost('studio.host.viewport', {
     op: 'applyUndoFrame',
     nav: prevNav,
     fieldOfView: fov,
@@ -212,7 +213,7 @@ export async function autoFrameShot() {
     openAutoFrameAiSettings();
     return;
   }
-  const vp = await callHost('studio.host.photo', {op: 'viewport'}).catch(() => null);
+  const vp = await callHost('studio.host.viewport', {op: 'photoViewport'}).catch(() => null);
   const orient = resolveEffectiveOrientation(undefined, vp);
   const aspectRatio = orient === 'portrait' ? '3:4' : '4:3';
   const targetAspect = orient === 'portrait' ? 3 / 4 : 4 / 3;
@@ -366,10 +367,9 @@ export async function autoFrameShot() {
         }
         if (gen !== sctx.frameAutoGen || (signal && signal.aborted)) return;
         if (proposal.orbit || proposal.target || proposal.eyePosition || proposal.fovDeg !== undefined) {
-          await callHost('studio.host.handleBridgeEvent', {
-            type: 'camera',
-            camera: {...proposal, jump: true},
-          });
+          if (typeof sreg.applyCameraRelay === 'function') {
+            await sreg.applyCameraRelay({...proposal, jump: true});
+          }
           appliedAny = true;
           appliedOnLastStep = true;
         } else {

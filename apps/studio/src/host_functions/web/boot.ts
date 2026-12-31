@@ -12,13 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {scheduleBridgeContextSync} from './bridge.ts';
-import {
-  handleCreateOpenPicked,
-  queueCreateMediaEntries,
-} from './create.ts';
 import {syncPhotoStageLayout} from './photo.ts';
-import {uploadOrOpenEntries} from './project_open.ts';
 import {aether, batch, ctx, read, rt, showToast, write} from './state.ts';
 import {
   applyCameraAttrs,
@@ -74,27 +68,28 @@ export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
         write('isDraggingFile', false);
         const list = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
         if (list.length > 0 && !read('createMediaBusy', false)) {
-          const mapped = list.map((file) => ({name: file.name, file}));
-          const onlyMedia = mapped.every((it) => /\.(png|jpe?g|webp|gif|pdf)$/i.test(it.name));
-          if (read('createModalOpen', false)) {
-            const tab = String(read('createTab', 'open'));
-            if (tab === 'media' || onlyMedia) {
-              queueCreateMediaEntries(mapped.filter((it) => /\.(png|jpe?g|webp|gif|pdf)$/i.test(it.name)));
-              write('createTab', 'media');
-            } else {
-              void handleCreateOpenPicked(mapped);
+          const blobs = aether() && aether().blobs;
+          if (!blobs || typeof blobs.register !== 'function') return;
+          void (async () => {
+            const handles = [];
+            for (const file of list) {
+              try {
+                const h = await blobs.register(file, {
+                  mimeType: file.type || 'application/octet-stream',
+                  name: file.name || 'file',
+                });
+                if (h && h.blobId) {
+                  handles.push({
+                    blobId: h.blobId,
+                    name: file.name || h.name || 'file',
+                    mimeType: file.type || h.mimeType || '',
+                    byteLength: Number(h.byteLength || file.size) || 0,
+                  });
+                }
+              } catch { /* ignore individual drop failure */ }
             }
-          } else if (!read('hasModel', false) && onlyMedia) {
-            queueCreateMediaEntries(mapped);
-            batch(() => {
-              write('createModalIntent', 'create');
-              write('createTab', 'media');
-              write('createError', '');
-              write('createModalOpen', true);
-            });
-          } else {
-            void uploadOrOpenEntries(mapped);
-          }
+            if (handles.length > 0) rt.emitHostEvent({type: 'droppedFiles', handles});
+          })();
         }
       });
 
@@ -196,8 +191,7 @@ export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
         ) {
           e.preventDefault();
           if (typeof targetEl.value === 'string') write('promptText', targetEl.value);
-          const fn = aether() && aether().host;
-          if (typeof fn === 'function') fn('studio.sendEdit', {});
+          rt.emitHostEvent({type: 'sendEdit'});
           return;
         }
         if (
@@ -225,10 +219,7 @@ export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
           e.preventDefault();
           const val = String(targetEl.value !== undefined ? targetEl.value : read('createPromptText', ''));
           write('createPromptText', val);
-          const fn = aether() && aether().host;
-          if (typeof fn === 'function') {
-            fn('studio.submitCreateFromPrompt', {prompt: val});
-          }
+          rt.emitHostEvent({type: 'submitCreateFromPrompt', prompt: val});
           return;
         }
         if (
@@ -465,7 +456,7 @@ export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
           write('measureReadout', '');
         });
         tl.addEventListener('camera-change', () => {
-          scheduleBridgeContextSync();
+          rt.emitHostEvent({type: 'syncBridgeContext'});
         });
       };
       const existingTl = document.querySelector('three-live');

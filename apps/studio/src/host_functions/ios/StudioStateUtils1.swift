@@ -17,28 +17,6 @@ import Foundation
 import Security
 import aether_client_core_shared
 
-#if canImport(Compression)
-  import Compression
-#endif
-
-#if canImport(UIKit)
-  import UIKit
-#elseif canImport(AppKit)
-  import AppKit
-#endif
-
-#if canImport(Photos)
-  import Photos
-#endif
-
-#if canImport(CoreGraphics)
-  import CoreGraphics
-#endif
-
-#if canImport(PDFKit)
-  import PDFKit
-#endif
-
 extension StudioHostRuntime {
   func prefString(_ key: String, _ fallback: String) -> String {
     defaults.string(forKey: key) ?? fallback
@@ -124,9 +102,7 @@ extension StudioHostRuntime {
     }
   }
 
-  func postStateAsync(_ box: StoreBox, _ block: @escaping @Sendable (StateStore) -> Void)
-    async
-  {
+  func postStateAsync(_ box: StoreBox, _ block: @escaping @Sendable (StateStore) -> Void) async {
     await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
       DispatchQueue.main.async {
         block(box.store)
@@ -152,66 +128,33 @@ extension StudioHostRuntime {
     parseArgInt(store.getState(key: key)) ?? fallback
   }
 
-  func readDouble(_ store: StateStore, _ key: String, _ fallback: Double) -> Double {
-    guard let s = store.getState(key: key), let v = Double(s), v.isFinite else { return fallback }
-    return v
-  }
-
   func parseArgBool(_ raw: String?) -> Bool {
-    guard let r = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
-      return false
-    }
+    guard let r = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
     return r == "true" || r == "1"
   }
 
   func parseArgInt(_ raw: String?) -> Int? {
-    guard let r = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty else {
-      return nil
-    }
+    guard let r = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty else { return nil }
     if let i = Int(r) { return i }
     if let d = Double(r), d.isFinite { return Int(d) }
     return nil
   }
 
-  func sanitizeFinite(_ v: Double) -> Double { v.isFinite ? v : 0.0 }
-
   func jsonBool(_ any: Any?) -> Bool {
-    if let num = any as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() {
-      return num.boolValue
-    }
+    if let num = any as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() { return num.boolValue }
     if let b = any as? Bool { return b }
     if let s = any as? String { return parseArgBool(s) }
     return false
   }
 
   func jsonInt(_ any: Any?, _ fallback: Int = 0) -> Int {
-    if let num = any as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
-      return num.intValue
-    }
+    if let num = any as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() { return num.intValue }
     if let s = any as? String, let i = parseArgInt(s) { return i }
     return fallback
   }
 
-  func jsonInt64(_ any: Any?, _ fallback: Int64 = 0) -> Int64 {
-    if let num = any as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
-      return num.int64Value
-    }
-    if let s = any as? String, let i = Int64(s) { return i }
-    return fallback
-  }
-
-  func jsonDouble(_ any: Any?, _ fallback: Double = 0.0) -> Double {
-    if let num = any as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
-      let v = num.doubleValue
-      return v.isFinite ? v : fallback
-    }
-    if let s = any as? String, let v = Double(s), v.isFinite { return v }
-    return fallback
-  }
-
   func jsonString(_ any: Any?, _ fallback: String = "") -> String {
-    if let s = any as? String { return s }
-    return fallback
+    (any as? String) ?? fallback
   }
 
   func parseJsonObject(_ raw: String) -> [String: Any]? {
@@ -226,11 +169,6 @@ extension StudioHostRuntime {
       let arr = try? JSONSerialization.jsonObject(with: data, options: []) as? [Any]
     else { return [] }
     return arr
-  }
-
-  func parseStringArray(_ raw: String?) -> [String] {
-    guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
-    return parseJsonArray(raw).compactMap { ($0 as? String).flatMap { $0.isEmpty ? nil : $0 } }
   }
 
   func stringifyJson(_ obj: Any) -> String {
@@ -266,54 +204,17 @@ extension StudioHostRuntime {
     }
   }
 
-  func normalizeBaseUrl(_ raw: String) -> String {
-    var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    while s.hasSuffix("/") { s.removeLast() }
-    return s
-  }
-
-  func apiUrl(_ base: String, _ endpoint: String) -> String {
-    let lower = endpoint.lowercased()
-    if lower.hasPrefix("http://") || lower.hasPrefix("https://") { return endpoint }
-    let b = normalizeBaseUrl(base)
-    let p = endpoint.hasPrefix("/") ? endpoint : "/\(endpoint)"
-    return b.isEmpty ? p : "\(b)\(p)"
-  }
-
   func encodePathSegment(_ seg: String) -> String {
     var allowed = CharacterSet.urlPathAllowed
     allowed.remove(charactersIn: "/")
     return seg.addingPercentEncoding(withAllowedCharacters: allowed) ?? seg
   }
 
-  func normalizeProvider(_ raw: String) -> String {
-    switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-    case "gemini": return "gemini"
-    case "openai": return "openai"
-    case "anthropic": return "anthropic"
-    case "openai-compatible", "custom": return "openai-compatible"
-    default: return "gemini"
-    }
-  }
-
-  func providerDefault(for provider: String) -> ProviderDefault {
-    providerDefaults[provider] ?? providerDefaults["gemini"]!
-  }
-
   func isLoopbackUrl(_ raw: String) -> Bool {
     guard let comps = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
       let h = comps.host?.lowercased()
     else { return false }
-    return h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "[::1]"
-      || h.hasSuffix(".localhost")
-  }
-
-  func isAllowedDirectEndpoint(_ raw: String) -> Bool {
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let comps = URLComponents(string: trimmed),
-      let scheme = comps.scheme?.lowercased()
-    else { return false }
-    return scheme == "https" || (scheme == "http" && isLoopbackUrl(trimmed))
+    return h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "[::1]" || h.hasSuffix(".localhost")
   }
 
   func isShareableRemoteModelUrl(_ raw: String) -> Bool {
@@ -324,15 +225,10 @@ extension StudioHostRuntime {
     return scheme == "https" && !isLoopbackUrl(trimmed)
   }
 
-  func isDirectReady(_ store: StateStore) -> Bool {
-    let provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
-    let def = providerDefault(for: provider)
-    let configured = readStr(store, "directEndpoint", "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let endpoint = configured.isEmpty ? def.endpoint : configured
-    let key = readHostDirectApiKey(store)
-    if endpoint.isEmpty || !isAllowedDirectEndpoint(endpoint) { return false }
-    if def.requiresKey && key.isEmpty { return false }
-    return true
+  func isBridgeProjectActive(_ store: StateStore) -> Bool {
+    readBool(store, "bridgeConnected", false)
+      && readStr(store, "activeDemoId", "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      && !lock.withLock { localOverrideSession }
   }
 
   func applySelection(_ box: StoreBox, selections: [[String: Any]]) {
@@ -346,9 +242,7 @@ extension StudioHostRuntime {
     let encoded: String
     if names.isEmpty {
       encoded = ""
-    } else if names.count == 1
-      && !names[0].trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("[")
-    {
+    } else if names.count == 1 && !names[0].trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("[") {
       encoded = names[0]
     } else {
       encoded = stringifyJson(names)
@@ -358,32 +252,11 @@ extension StudioHostRuntime {
       s.setState(key: "selections", value: selectionsJson)
       s.setState(key: "selectedMeshes", value: encoded)
     }
-    syncBridgeContext(box, selections: selections)
-  }
-
-  func buildLayerRowsJson(
-    _ layers: [String],
-    hidden: [String],
-    solo: String,
-    filter: String = ""
-  ) -> String {
-    let hiddenSet = Set(hidden)
-    let q = filter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    var rows: [[String: Any]] = []
-    for name in layers {
-      if !q.isEmpty && !name.lowercased().contains(q) { continue }
-      let isHidden = !solo.isEmpty ? (solo != name) : hiddenSet.contains(name)
-      rows.append(["name": name, "hidden": isHidden, "solo": solo == name])
-    }
-    return stringifyJson(rows)
+    emitHostEvent(["type": "syncBridgeContext"])
   }
 
   func applyLayerState(
-    _ s: StateStore,
-    layers: [String],
-    hidden: [String],
-    solo: String,
-    filter: String
+    _ s: StateStore, layers: [String], hidden: [String], solo: String, filter: String
   ) {
     let list = layers.filter { !$0.isEmpty }
     let layerSet = Set(list)
@@ -396,6 +269,14 @@ extension StudioHostRuntime {
     let cleanSolo = layerSet.contains(solo) ? solo : ""
     let visibleCount = !cleanSolo.isEmpty ? 1 : max(0, list.count - cleanHidden.count)
     let hiddenCount = max(0, list.count - visibleCount)
+    let hiddenSet = Set(cleanHidden)
+    let q = filter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    var rows: [[String: Any]] = []
+    for name in list {
+      if !q.isEmpty && !name.lowercased().contains(q) { continue }
+      let isHidden = !cleanSolo.isEmpty ? (cleanSolo != name) : hiddenSet.contains(name)
+      rows.append(["name": name, "hidden": isHidden, "solo": cleanSolo == name])
+    }
     s.setState(key: "layerNames", value: stringifyJson(list))
     s.setState(key: "hiddenLayerList", value: stringifyJson(cleanHidden))
     s.setState(key: "hiddenLayersStr", value: cleanHidden.joined(separator: ","))
@@ -403,10 +284,8 @@ extension StudioHostRuntime {
     s.setState(key: "layerFilter", value: filter)
     s.setState(key: "visibleLayerCount", value: String(visibleCount))
     s.setState(key: "hiddenLayerCount", value: String(hiddenCount))
-    s.setState(key: "layerRows", value: buildLayerRowsJson(list, hidden: cleanHidden, solo: cleanSolo, filter: filter))
-    if list.isEmpty {
-      s.setState(key: "layersOpen", value: "false")
-    }
+    s.setState(key: "layerRows", value: stringifyJson(rows))
+    if list.isEmpty { s.setState(key: "layersOpen", value: "false") }
   }
 
   func formatBytes(_ bytes: Int64) -> String {
@@ -417,113 +296,284 @@ extension StudioHostRuntime {
     return String(format: "%.2f MB", locale: posixLocale, Double(bytes) / (1024.0 * 1024.0))
   }
 
-  func localTzOffsetHours() -> Double {
-    Double(TimeZone.current.secondsFromGMT()) / 3600.0
-  }
-
-  func httpRequest(
-    method: String,
-    urlStr: String,
-    headers: [String: String] = [:],
-    body: Data? = nil,
-    timeoutInterval: TimeInterval = 120
-  ) async throws -> (Int, String) {
-    guard let url = URL(string: urlStr) else {
-      throw StudioError("Invalid URL: \(urlStr)")
-    }
-    var req = URLRequest(url: url)
-    req.httpMethod = method
-    req.cachePolicy = .reloadIgnoringLocalCacheData
-    req.timeoutInterval = timeoutInterval
-    for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
-    req.httpBody = body
-    let (data, response) = try await httpSession.data(for: req)
-    let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-    let text = String(data: data, encoding: .utf8) ?? ""
-    return (code, text)
-  }
-
-  func canShareBridgeEntry(_ entryFile: String, sourceFiles: [[String: Any]]) -> Bool {
-    let lower = entryFile.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    if lower.isEmpty || (!lower.hasSuffix(".js") && !lower.hasSuffix(".mjs")) { return false }
-    let nonPatchCount = sourceFiles.filter { item in
-      jsonString(item["path"]).replacingOccurrences(of: "\\", with: "/") != "src/patches.js"
-    }.count
-    return nonPatchCount <= 1
-  }
-
   func stripExtension(_ name: String, suffixes: [String]) -> String {
     let lower = name.lowercased()
-    for s in suffixes where lower.hasSuffix(s) {
-      return String(name.dropLast(s.count))
-    }
+    for s in suffixes where lower.hasSuffix(s) { return String(name.dropLast(s.count)) }
     return name
   }
 
-  func regexMatches(_ regex: NSRegularExpression, in text: String) -> Bool {
-    let ns = text as NSString
-    return regex.firstMatch(in: text, options: [], range: NSRange(location: 0, length: ns.length))
-      != nil
+  func applyViewerAmbientOcclusion(_ s: StateStore, viewer: [String: Any]?) {
+    let rawMode = jsonString(viewer?["ambientOcclusion"]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let mode = (rawMode == "gtao" || rawMode == "bake" || rawMode == "auto" || rawMode == "off") ? rawMode : "off"
+    let rawInt = viewer?["ambientOcclusionIntensity"]
+    let intVal: Double? =
+      sidecarFiniteNumber(rawInt)
+      ?? (rawInt as? String).flatMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }.flatMap { $0.isFinite ? $0 : nil }
+    let intensity = intVal.map { String(max(0.0, min(2.0, $0))) } ?? ""
+    let rawRad = viewer?["ambientOcclusionRadius"]
+    let radVal: Double?
+    if let d = sidecarFiniteNumber(rawRad), d > 0 {
+      radVal = d
+    } else if let str = rawRad as? String {
+      let t = str.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      let stripped = t.hasSuffix("m") ? String(t.dropLast()) : t
+      radVal = (!t.isEmpty && t != "auto") ? Double(stripped).flatMap { ($0.isFinite && $0 > 0) ? $0 : nil } : nil
+    } else {
+      radVal = nil
+    }
+    let radius = radVal.map { String(max(0.05, min(10.0, $0))) } ?? ""
+    let rawQ = jsonString(viewer?["ambientOcclusionQuality"]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let quality = (rawQ == "low" || rawQ == "medium" || rawQ == "high") ? rawQ : "auto"
+    s.setState(key: "viewAmbientOcclusion", value: mode)
+    s.setState(key: "viewAmbientOcclusionIntensity", value: intensity)
+    s.setState(key: "viewAmbientOcclusionRadius", value: radius)
+    s.setState(key: "viewAmbientOcclusionQuality", value: quality)
   }
 
-  func firstCapture(_ regex: NSRegularExpression, in text: String) -> String? {
-    let ns = text as NSString
-    guard
-      let match = regex.firstMatch(
-        in: text, options: [], range: NSRange(location: 0, length: ns.length)),
-      match.numberOfRanges > 1
-    else { return nil }
-    let r = match.range(at: 1)
-    guard r.location != NSNotFound else { return nil }
-    return ns.substring(with: r)
+  func parsePositiveDecimalBound(_ raw: Any?) -> Double? {
+    if let bv = sidecarFiniteNumber(raw) { return bv > 0 ? bv : nil }
+    if let bs = raw as? String {
+      let s = bs.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !s.isEmpty, s.range(of: #"^(?:\d+(?:\.\d*)?|\.\d+)$"#, options: .regularExpression) != nil,
+        let bv = Double(s), bv.isFinite, bv > 0
+      else { return nil }
+      return bv
+    }
+    return nil
   }
 
-  func classifyEditTier(prompt: String, selectionCount: Int, mode: String, hasSource: Bool)
-    -> String
-  {
-    let norm = mode.lowercased()
-    if norm == "fast" || norm == "patch" { return "tier1" }
-    if norm == "full" { return "tier2" }
-    if !hasSource { return "tier1" }
-    let hasSel = selectionCount > 0
-    if regexMatches(tier2Cues, in: prompt) { return "tier2" }
-    if hasSel && regexMatches(tier1RemoveCues, in: prompt) { return "tier1" }
-    if hasSel && regexMatches(tier1ReplaceCues, in: prompt) { return "tier1" }
-    if regexMatches(tier1AddCues, in: prompt) && prompt.count <= 200 { return "tier1" }
-    return "tier2"
-  }
-
-  func parsePatchJson(_ raw: String) throws -> [String: Any] {
-    var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    if let fenced = firstCapture(jsonFenceRegex, in: s) {
-      s = fenced.trimmingCharacters(in: .whitespacesAndNewlines)
+  func applyViewerExposure(_ s: StateStore, viewer: [String: Any]?) {
+    guard let viewer else {
+      lock.withLock { lastViewerExposure = nil }
+      return
     }
-    if let first = s.firstIndex(of: "{"), let last = s.lastIndex(of: "}"), first < last {
-      s = String(s[first...last])
-    }
-    guard var obj = parseJsonObject(s) else {
-      throw StudioError("Model did not return a JSON patch object")
-    }
-    let op = jsonString(obj["op"]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    guard op == "remove" || op == "append" || op == "replace" else {
-      throw StudioError("Unsupported patch op: \(op)")
-    }
-    obj["op"] = op
-    return obj
-  }
-
-  func extractJsBlock(_ raw: String) -> String {
-    let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    if let fenced = firstCapture(jsFenceRegex, in: s) {
-      return fenced.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-    if let re = try? NSRegularExpression(pattern: "^```(?:js|javascript|mjs)?\\s*\\r?\\n([\\s\\S]*)$", options: [.caseInsensitive]),
-      let m = re.firstMatch(in: s, range: NSRange(s.startIndex..<s.endIndex, in: s)),
-      m.numberOfRanges > 1,
-      let r = Range(m.range(at: 1), in: s)
+    var snap: [String: Any] = [:]
+    if let expStr = viewer["exposure"] as? String,
+      expStr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "auto"
     {
-      return String(s[r]).trimmingCharacters(in: .whitespacesAndNewlines)
+      snap["exposure"] = "auto"
+      s.setState(key: "viewExposureAuto", value: "true")
+      s.setState(key: "viewExposureAttr", value: "auto")
+      s.setState(key: "viewExposureLabel", value: "Auto")
+    } else if let exp = sidecarFiniteNumber(viewer["exposure"]) {
+      let clamped = max(0.0, exp)
+      snap["exposure"] = clamped
+      s.setState(key: "viewExposureAuto", value: "false")
+      s.setState(key: "viewExposure", value: String(clamped))
+      s.setState(key: "viewExposureAttr", value: String(clamped))
+      s.setState(key: "viewExposureLabel", value: String(format: "%.2f", locale: posixLocale, clamped))
     }
-    return s
+    for (k, stateKey) in [
+      ("exposureMin", "viewExposureMin"),
+      ("exposureMax", "viewExposureMax"),
+      ("exposureSpeed", "viewExposureSpeed"),
+    ] {
+      if let bv = parsePositiveDecimalBound(viewer[k]) {
+        snap[k] = bv
+        s.setState(key: stateKey, value: String(bv))
+      } else {
+        s.setState(key: stateKey, value: "")
+      }
+    }
+    lock.withLock { lastViewerExposure = snap.isEmpty ? nil : snap }
+  }
+
+  func resetViewState(_ s: StateStore) {
+    lock.withLock {
+      lastViewerExposure = nil
+      lastViewerSolar = nil
+    }
+    s.setState(key: "autoRotate", value: "false")
+    s.setState(key: "viewAmbientOcclusion", value: "off")
+    s.setState(key: "viewAmbientOcclusionIntensity", value: "")
+    s.setState(key: "viewAmbientOcclusionRadius", value: "")
+    s.setState(key: "viewAmbientOcclusionQuality", value: "auto")
+    s.setState(key: "viewBloomThreshold", value: "")
+    s.setState(key: "viewBloomRadius", value: "")
+    s.setState(key: "viewDaylightLamps", value: "")
+    s.setState(key: "viewShadowMaps", value: "")
+    s.setState(key: "viewShadowMapSize", value: "")
+    s.setState(key: "viewMaxActiveLocalLights", value: "")
+    s.setState(key: "viewMaxLocalShadowLights", value: "")
+    s.setState(key: "viewExposure", value: "1.0")
+    s.setState(key: "viewExposureAuto", value: "false")
+    s.setState(key: "viewExposureAttr", value: "1.0")
+    s.setState(key: "viewExposureLabel", value: "1.00")
+    s.setState(key: "viewExposureMin", value: "")
+    s.setState(key: "viewExposureMax", value: "")
+    s.setState(key: "viewExposureSpeed", value: "")
+    s.setState(key: "viewToneMapping", value: "neutral")
+    s.setState(key: "viewBloom", value: "0")
+    s.setState(key: "viewBloomLabel", value: "0.00")
+    s.setState(key: "explode", value: "0")
+    s.setState(key: "explodeLabel", value: "0%")
+    s.setState(key: "sectionAxis", value: "none")
+    s.setState(key: "sectionOffset", value: "0.5")
+    s.setState(key: "sectionOffsetLabel", value: "50%")
+    s.setState(key: "sectionFlipped", value: "false")
+    s.setState(key: "sectionCap", value: "solid")
+    s.setState(key: "sectionPlane", value: "none")
+    s.setState(key: "spatialMeasure", value: "none")
+    s.setState(key: "measureReadout", value: "")
+    s.setState(key: "xrDepth", value: "none")
+    s.setState(key: "xrHands", value: "none")
+  }
+
+  func clearCameraState(_ s: StateStore) {
+    lock.withLock {
+      lastCameraTarget = ""
+      sceneDefaultTarget = ""
+      lastWalkPitchDeg = .nan
+    }
+    s.setState(key: "defaultCameraOrbit", value: "")
+    s.setState(key: "defaultCameraTarget", value: "")
+    s.setState(key: "defaultMinFieldOfView", value: "")
+    s.setState(key: "defaultMaxFieldOfView", value: "")
+    s.setState(key: "defaultFieldOfView", value: "")
+    s.setState(key: "pinnedCameraOrbit", value: "")
+    s.setState(key: "pinnedCameraTarget", value: "")
+    s.setState(key: "minFieldOfView", value: "")
+    s.setState(key: "maxFieldOfView", value: "")
+    s.setState(key: "fieldOfView", value: "")
+    s.setState(key: "minCameraOrbit", value: "")
+    s.setState(key: "maxCameraOrbit", value: "")
+  }
+
+  func popEventBatchLocked() -> (String, Int) {
+    let maxEventBatchBytes = 180_000
+    let maxSingleEventBytes = 240_000
+    var parts: [String] = []
+    var totalBytes = 24
+    while !pendingHostEvents.isEmpty {
+      let next = pendingHostEvents[0]
+      let size = next.utf8.count + 2
+      if size > maxSingleEventBytes {
+        pendingHostEvents.removeFirst()
+        continue
+      }
+      if !parts.isEmpty && totalBytes + size > maxEventBatchBytes { break }
+      pendingHostEvents.removeFirst()
+      parts.append(next)
+      totalBytes += size
+    }
+    let more = !pendingHostEvents.isEmpty ? "true" : "false"
+    return ("{\"events\":[\(parts.joined(separator: ","))],\"more\":\(more)}", parts.count)
+  }
+
+  func emitHostEvent(_ ev: [String: Any]) {
+    let maxPendingHostEvents = 256
+    let encoded = stringifyJson(ev)
+    let isSyncCtx = (ev["type"] as? String) == "syncBridgeContext"
+    let wakeup = lock.withLock { () -> (CheckedContinuation<String, Never>, String)? in
+      if isSyncCtx, let last = pendingHostEvents.last,
+        let lastObj = parseJsonObject(last), (lastObj["type"] as? String) == "syncBridgeContext"
+      {
+        return nil
+      }
+      while pendingHostEvents.count >= maxPendingHostEvents { pendingHostEvents.removeFirst() }
+      pendingHostEvents.append(encoded)
+      if let waiter = hostEventWaiter {
+        let (batchJson, count) = popEventBatchLocked()
+        if count > 0 {
+          hostEventWaiter = nil
+          return (waiter.cont, batchJson)
+        }
+      }
+      return nil
+    }
+    if let (cont, batchJson) = wakeup { cont.resume(returning: batchJson) }
+  }
+
+  func parseCallArgsRaw(_ rawArgsJson: String, _ fallbackArgs: [String: String]) -> [String: Any] {
+    let raw = rawArgsJson.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !raw.isEmpty, let obj = parseJsonObject(raw) { return obj }
+    var out: [String: Any] = [:]
+    for (k, v) in fallbackArgs { out[k] = v }
+    return out
+  }
+
+  func parseCallArgs(_ call: HostFunctionCall) -> [String: Any] {
+    parseCallArgsRaw(call.rawArgsJson, call.args)
+  }
+
+  func sanitizeSaveFilename(_ raw: String, fallback: String = "scene.js") -> String {
+    let normalized = raw.replacingOccurrences(of: "\\", with: "/")
+    let leaf = normalized.split(separator: "/", omittingEmptySubsequences: false).last.map(String.init) ?? ""
+    var scalars = String.UnicodeScalarView()
+    for sc in leaf.unicodeScalars {
+      if sc.value < 0x20 || sc.value == 0x7f { continue }
+      scalars.append(sc == ":" ? "_" : sc)
+    }
+    let cleaned = String(
+      String(scalars).drop(while: { $0 == "." || $0.isWhitespace })
+    ).trimmingCharacters(in: .whitespacesAndNewlines)
+    if cleaned.isEmpty || cleaned == "." || cleaned == ".." { return fallback }
+    if cleaned.count <= 128 { return cleaned }
+    if let dot = cleaned.lastIndex(of: "."), dot > cleaned.startIndex {
+      let ext = String(cleaned[dot...])
+      if ext.count <= 16 { return String(cleaned.prefix(128 - ext.count)) + ext }
+    }
+    return String(cleaned.prefix(128))
+  }
+
+  func decodeLegacyB64Json(_ raw: String) -> String {
+    if raw.isEmpty { return "{\"code\":\"\"}" }
+    let count = raw.utf8.count
+    if count % 4 == 1 { return stringifyJson(["error": "Invalid base64url link."]) }
+    for b in raw.utf8 {
+      let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95
+      if !ok { return stringifyJson(["error": "Invalid base64url link."]) }
+    }
+    if (count * 3) / 4 > maxLinkScriptBytes { return stringifyJson(["error": "Scene exceeds 128 KB."]) }
+    let rem = count % 4
+    let pad = rem == 0 ? "" : String(repeating: "=", count: 4 - rem)
+    let std = raw.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/") + pad
+    guard let data = Data(base64Encoded: std), let decoded = String(data: data, encoding: .utf8) else {
+      return stringifyJson(["error": "Invalid UTF-8 in shared link."])
+    }
+    return stringifyJson(["code": decoded])
+  }
+
+  func syncViewerCache(_ viewer: [String: Any]?) {
+    guard let viewer else {
+      lock.withLock {
+        lastViewerMood = ""
+        lastViewerSolar = nil
+        lastViewerExposure = nil
+        lastViewerConfigJson = nil
+      }
+      return
+    }
+    let viewerJson = stringifyJson(viewer)
+    let mood = jsonString(viewer["mood"]).trimmingCharacters(in: .whitespacesAndNewlines)
+    let vSolar = (viewer["solar"] as? [String: Any]).flatMap { $0.isEmpty ? nil : $0 }
+    var snap: [String: Any] = [:]
+    if let expStr = viewer["exposure"] as? String,
+      expStr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "auto"
+    {
+      snap["exposure"] = "auto"
+    } else if let exp = sidecarFiniteNumber(viewer["exposure"]) {
+      snap["exposure"] = max(0.0, exp)
+    }
+    for k in ["exposureMin", "exposureMax", "exposureSpeed"] {
+      if let bv = parsePositiveDecimalBound(viewer[k]) { snap[k] = bv }
+    }
+    let expSnap: [String: Any]? = snap.isEmpty ? nil : snap
+    lock.withLock {
+      lastViewerMood = mood
+      lastViewerSolar = vSolar
+      lastViewerExposure = expSnap
+      lastViewerConfigJson = viewerJson
+    }
+  }
+
+  func serializeDemosMeta(_ demos: [DemoScene]) -> [[String: Any]] {
+    demos.map { d in
+      [
+        "id": d.id, "file": d.file, "thumb": d.thumb, "tag": d.tag,
+        "name": d.name, "description": d.description, "aliases": d.aliases,
+        "featured": d.featured,
+      ]
+    }
   }
 }

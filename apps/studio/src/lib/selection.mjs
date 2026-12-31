@@ -53,7 +53,7 @@ export function applySelection(next) {
     write('selections', list);
     write('selectedMeshes', encoded);
   });
-  void callHost('studio.host.applySelectionDom', {encoded}).catch(() => {});
+  void callHost('studio.host.viewport', {op: 'applySelectionDom', encoded}).catch(() => {});
   if (typeof sreg.scheduleBridgeContextSync === 'function') {
     sreg.scheduleBridgeContextSync();
   }
@@ -75,7 +75,7 @@ export function removeSelection(meshRaw) {
 }
 
 export async function onMeshClick(ev) {
-  const mods = await callHost('studio.host.consumePointerMods', {}).catch(() => null);
+  const mods = await callHost('studio.host.viewport', {op: 'consumePointerMods'}).catch(() => null);
   const isMulti = Boolean(mods && mods.isMulti);
   if (readStr('spatialMeasure', 'none') === 'tape') {
     return;

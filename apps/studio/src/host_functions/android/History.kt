@@ -15,10 +15,6 @@
 package com.google.aetherux.app.host
 
 import com.google.aetherux.render.StateStore
-import java.net.URLEncoder
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -225,43 +221,6 @@ internal fun AppHostFunctions.pushLocalVersion(
   syncLocalVersionsUi(store, id)
 }
 
-internal fun AppHostFunctions.setEditStep(store: StateStore, message: String, status: String) {
-  postState(store) { s ->
-    val steps = readJsonArray(s, "editSteps")
-    for (i in 0 until steps.length()) {
-      val obj = steps.optJSONObject(i) ?: continue
-      if (obj.optString("status") == "running") obj.put("status", "done")
-    }
-    steps.put(JSONObject().put("id", "${steps.length() + 1}-${System.currentTimeMillis()}").put("message", message).put("status", status))
-    s.setState("editSteps", steps.toString())
-  }
-}
-
-internal fun AppHostFunctions.dispatchSceneEdit(store: StateStore, payload: JSONObject): Map<String, String> {
-  val rev = readInt(store, "editRevision", 0) + 1
-  val waiter = PendingEdit(rev)
-  pendingEdit.set(waiter)
-  postState(store) { s ->
-    s.setState("editPayload", payload.toString())
-    s.setState("editRevision", rev.toString())
-  }
-  if (!waiter.latch.await(30, TimeUnit.SECONDS)) {
-    pendingEdit.compareAndSet(waiter, null)
-    error("Timed out waiting for viewer edit receipt")
-  }
-  return waiter.receipt
-}
-
-internal fun AppHostFunctions.appendEditLog(store: StateStore, msg: String) {
-  if (msg.isBlank()) return
-  postState(store) { s ->
-    val arr = readJsonArray(s, "editLogs")
-    arr.put(msg)
-    while (arr.length() > 16) arr.remove(0)
-    s.setState("editLogs", arr.toString())
-  }
-}
-
 internal fun AppHostFunctions.buildRestoreReply(): JSONObject {
   val exp = activeExplicitSidecar
   val v = lastViewerConfigJson?.let { runCatching { JSONObject(it) }.getOrNull() }
@@ -322,6 +281,7 @@ internal fun AppHostFunctions.applyLocalRestore(store: StateStore, versionId: St
     ?: return JSONObject().put("ok", false).put("undoDepth", localPatchUndoDepth.get())
   val targetKeys = rec.patchJsons
   if (reloadBase && rec.baseCode != null) {
+    activeDirectSource = rec.baseCode
     localPatchUndoDepth.set(0)
     synchronized(queuedReplayPatches) {
       queuedReplayPatches.clear()
@@ -375,6 +335,7 @@ internal fun AppHostFunctions.captureSceneSnapshot(store: StateStore): SceneSnap
     hasModel = readBool(store, "hasModel", false),
     modelUrl = readStr(store, "modelUrl", ""),
     inlineCode = readStr(store, "inlineCode", ""),
+    activeDirectSource = activeDirectSource,
     entryFile = readStr(store, "entryFile", ""),
     modelFile = readStr(store, "modelFile", ""),
     modelBytesLabel = readStr(store, "modelBytesLabel", "0 B"),
@@ -406,6 +367,7 @@ internal fun AppHostFunctions.restoreSceneSnapshot(s: StateStore, snap: SceneSna
   loadedDemoId = snap.loadedDemoId
   loadedDemoSource = snap.loadedDemoSource
   activeModelConfigUrl = snap.modelConfigUrl
+  activeDirectSource = snap.activeDirectSource
   localOverrideSession.set(snap.localOverride)
   explicitLayersFromBridge = snap.explicitLayersFromBridge
   lastViewerSolar = snap.lastViewerSolarJson?.let { runCatching { JSONObject(it) }.getOrNull() }
@@ -447,28 +409,23 @@ internal fun AppHostFunctions.restoreSceneSnapshot(s: StateStore, snap: SceneSna
   s.setState("canShareLink", snap.canShareLink.toString())
   s.setState("compileMsLabel", snap.compileMsLabel)
   s.setState("isLoadingModel", "false")
-  updateBackendStatus(s)
+  emitHostEvent(JSONObject().put("type", "updateBackend"))
 }
 
-internal fun AppHostFunctions.finishPendingCompile(pc: PendingCompile, reason: String?) {
+internal fun AppHostFunctions.finishPendingCompile(pc: PendingCompile) {
   pc.timeoutTask?.let { mainHandler.removeCallbacks(it) }
-  pc.directMediaWaiter?.let { (latch, slot) ->
-    slot.set(reason)
-    latch.countDown()
-  }
 }
 
 internal fun AppHostFunctions.clearPendingCompile(
   expectedToken: Long = 0L,
   onlyKind: String? = null,
-  reason: String? = "Cancelled",
 ): PendingCompile? {
   while (true) {
     val cur = pendingCompile.get() ?: return null
     if (expectedToken != 0L && cur.token != expectedToken) return null
     if (onlyKind != null && cur.kind != onlyKind) return null
     if (pendingCompile.compareAndSet(cur, null)) {
-      finishPendingCompile(cur, reason)
+      finishPendingCompile(cur)
       return cur
     }
   }
@@ -481,20 +438,19 @@ internal fun AppHostFunctions.beginPendingCompile(
   name: String,
   pushHistory: Boolean,
   nextCode: String = "",
-  waiter: Pair<CountDownLatch, AtomicReference<String?>>? = null,
   pendingUrlUpdateJson: String? = null,
 ): Long {
   val token = pendingCompileSeq.incrementAndGet()
   val timeout = Runnable { handleSceneCompileError(store, "Timed out while loading $name", expectedToken = token) }
-  val next = PendingCompile(kind, prev, name, pushHistory, nextCode, pendingUrlUpdateJson, timeout, token, waiter)
+  val next = PendingCompile(kind, prev, name, pushHistory, nextCode, pendingUrlUpdateJson, timeout, token)
   val displaced = pendingCompile.getAndSet(next)
-  if (displaced != null) finishPendingCompile(displaced, "Cancelled")
+  if (displaced != null) finishPendingCompile(displaced)
   mainHandler.postDelayed(timeout, 20_000L)
   return token
 }
 
 internal fun AppHostFunctions.completePendingCompileOnMain(s: StateStore, elapsedLabel: String): String? {
-  val pc = clearPendingCompile(reason = null) ?: return null
+  val pc = clearPendingCompile() ?: return null
   if (pc.kind == "paste" || pc.kind == "url") {
     s.setState("createPasteBusy", "false")
     s.setState("createUrlBusy", "false")
@@ -523,7 +479,7 @@ internal fun AppHostFunctions.completePendingCompileOnMain(s: StateStore, elapse
 
 internal fun AppHostFunctions.handleSceneCompileError(store: StateStore, message: String, expectedToken: Long = 0L) {
   val msg = message.ifBlank { "Scene error" }
-  val pc = clearPendingCompile(expectedToken = expectedToken, reason = msg)
+  val pc = clearPendingCompile(expectedToken = expectedToken)
   if (expectedToken != 0L && pc == null) return
   scriptCompileStartedAt.set(0L)
   if (pc?.kind == "direct-media") return

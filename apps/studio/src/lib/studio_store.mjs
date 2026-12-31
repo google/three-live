@@ -62,6 +62,12 @@ export function getBlobs() {
   return a && a.blobs ? a.blobs : null;
 }
 
+export function getDevice() {
+  if (customAdapter && customAdapter.device) return customAdapter.device;
+  const a = getAether();
+  return a && a.device ? a.device : null;
+}
+
 export async function releaseBlobSafe(blobId) {
   const id = asStr(blobId, '').trim();
   if (!id) return;
@@ -331,6 +337,20 @@ export const sctx = {
   lastWalkPose: null,
   lastCapturedFovDeg: NaN,
   blobPlaceholderSeq: 0,
+  pendingEditPromise: null,
+  pendingCompileWaiter: null,
+  pendingImageBlobId: '',
+  pendingImageName: '',
+  pendingImageMime: '',
+  directMediaJobGen: 0,
+  directMediaAbort: null,
+  cachedArchSkillText: null,
+  createOpenEntries: [],
+  createMediaEntries: [],
+  createEntrySeq: 1,
+  sampleAduReqGen: 0,
+  submitCreatePromptInFlight: false,
+  submitCreateMediaInFlight: false,
 };
 
 /** Late-bound cross-module callbacks (prevents circular ES module imports). */
@@ -359,9 +379,25 @@ export function resetStudioControllerState() {
   if (sctx.frameAutoAbort) {
     try { sctx.frameAutoAbort.abort(); } catch { /* ignore */ }
   }
+  if (sctx.directMediaAbort) {
+    try { sctx.directMediaAbort.abort(); } catch { /* ignore */ }
+  }
+  if (sctx.pendingEditPromise) {
+    try { sctx.pendingEditPromise.clear(); } catch { /* ignore */ }
+  }
+  if (sctx.pendingCompileWaiter) {
+    try { sctx.pendingCompileWaiter.clear(); } catch { /* ignore */ }
+  }
   void releaseBlobSafe(sctx.photo3dBlobId);
   void releaseBlobSafe(sctx.photo3dUploadBlobId);
   void releaseBlobSafe(sctx.photoRealBlobId);
+  void releaseBlobSafe(sctx.pendingImageBlobId);
+  for (let i = 0; i < sctx.createOpenEntries.length; i++) {
+    void releaseBlobSafe(sctx.createOpenEntries[i] && sctx.createOpenEntries[i].blobId);
+  }
+  for (let i = 0; i < sctx.createMediaEntries.length; i++) {
+    void releaseBlobSafe(sctx.createMediaEntries[i] && sctx.createMediaEntries[i].blobId);
+  }
   sctx.initialized = false;
   sctx.booted = false;
   sctx.platform = 'web';
@@ -427,4 +463,18 @@ export function resetStudioControllerState() {
   sctx.lastWalkPose = null;
   sctx.lastCapturedFovDeg = NaN;
   sctx.blobPlaceholderSeq = 0;
+  sctx.pendingEditPromise = null;
+  sctx.pendingCompileWaiter = null;
+  sctx.pendingImageBlobId = '';
+  sctx.pendingImageName = '';
+  sctx.pendingImageMime = '';
+  sctx.directMediaJobGen += 1;
+  sctx.directMediaAbort = null;
+  sctx.cachedArchSkillText = null;
+  sctx.createOpenEntries = [];
+  sctx.createMediaEntries = [];
+  sctx.createEntrySeq = 1;
+  sctx.sampleAduReqGen += 1;
+  sctx.submitCreatePromptInFlight = false;
+  sctx.submitCreateMediaInFlight = false;
 }

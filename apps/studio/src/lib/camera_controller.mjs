@@ -27,6 +27,7 @@ import {
   parseMeters,
   parseOrbitString,
   parseTargetMeters,
+  sanitizeCameraRelayPayload,
   squareUpOrbitFromNormal,
   tiltToLensShift,
 } from './camera_framing.mjs';
@@ -104,7 +105,7 @@ export function onCameraChange(args) {
     sctx.lastWalkPitchDeg = pitchDeg;
     write('frameIsLevel', Math.abs(pitchDeg) <= 0.75);
     if (prevPitch !== pitchDeg) {
-      void callHost('studio.host.camera', {op: 'syncCamera', hasPitch: true, pitchDeg}).catch(() => {});
+      void callHost('studio.host.viewport', {op: 'syncCamera', hasPitch: true, pitchDeg}).catch(() => {});
     }
     return;
   }
@@ -120,7 +121,7 @@ export function onCameraChange(args) {
     write('frameIsLevel', leveled);
   });
   if (targetChanged) {
-    void callHost('studio.host.camera', {op: 'syncCamera', hasTarget: true, target}).catch(() => {});
+    void callHost('studio.host.viewport', {op: 'syncCamera', hasTarget: true, target}).catch(() => {});
   }
 }
 
@@ -134,7 +135,7 @@ export function setNavigation(rawMode) {
     write('cameraLensShift', 0);
     if (mode === 'orbit') write('fieldOfView', defFov);
   });
-  void callHost('studio.host.camera', {op: 'setNavigation', mode}).catch(() => {});
+  void callHost('studio.host.viewport', {op: 'setNavigation', mode}).catch(() => {});
 }
 
 export async function levelCamera() {
@@ -161,7 +162,7 @@ export async function levelCamera() {
       if (hasPitch) write('cameraLensShift', nextShift);
       write('frameIsLevel', true);
     });
-    void callHost('studio.host.camera', {
+    void callHost('studio.host.viewport', {
       op: 'level',
       isWalk: true,
       hasShift: hasPitch,
@@ -194,7 +195,7 @@ export async function levelCamera() {
         write('pinnedCameraTarget', nextTarget);
         write('frameIsLevel', true);
       });
-      void callHost('studio.host.camera', {
+      void callHost('studio.host.viewport', {
         op: 'level',
         hasShift: true,
         shift,
@@ -211,7 +212,7 @@ export async function levelCamera() {
       write('lastCameraOrbit', leveled);
       write('frameIsLevel', true);
     });
-    void callHost('studio.host.camera', {
+    void callHost('studio.host.viewport', {
       op: 'level',
       hasShift: true,
       shift: 0,
@@ -227,7 +228,7 @@ export async function levelCamera() {
     write('lastCameraOrbit', leveled);
     write('frameIsLevel', true);
   });
-  void callHost('studio.host.camera', {
+  void callHost('studio.host.viewport', {
     op: 'level',
     hasShift: false,
     shift: existingShift,
@@ -242,7 +243,7 @@ export function setLensMm(rawMm) {
   const deg = focalLengthToVfovDeg(mm);
   const nav = readStr('navigation', 'orbit') || 'orbit';
   // Widen max-field-of-view synchronously on Web before flushing batched fieldOfView state.
-  void callHost('studio.host.camera', {op: 'setLens', deg, nav}).catch(() => {});
+  void callHost('studio.host.viewport', {op: 'setLens', deg, nav}).catch(() => {});
   batch(() => {
     write('viewerBookmarkName', '');
     write('maxFieldOfView', '100deg');
@@ -266,7 +267,7 @@ export function setEyeHeight(rawMeters) {
     write('viewerBookmarkName', '');
     write('frameEyeHeight', meters);
   });
-  void callHost('studio.host.camera', {op: 'action', action: {eyeHeight: meters}}).catch(() => {});
+  void callHost('studio.host.viewport', {op: 'action', action: {eyeHeight: meters}}).catch(() => {});
 }
 
 export async function centerOnSelection() {
@@ -288,7 +289,7 @@ export async function centerOnSelection() {
   });
   const action = {target};
   if (orbit) action.orbit = orbit;
-  void callHost('studio.host.camera', {op: 'action', target, clearShift: true, action}).catch(() => {});
+  void callHost('studio.host.viewport', {op: 'action', target, clearShift: true, action}).catch(() => {});
   showToast('Centered on ' + asStr(sel.mesh, 'selection'));
 }
 
@@ -316,7 +317,7 @@ export async function squareUpSelection() {
     write('lastCameraOrbit', nextOrbit);
     write('frameIsLevel', true);
   });
-  void callHost('studio.host.camera', {
+  void callHost('studio.host.viewport', {
     op: 'action',
     target,
     clearShift: true,
@@ -353,7 +354,7 @@ export function resetCamera() {
     write('frameIsLevel', false);
     write('cameraResetKey', readNum('cameraResetKey', 0) + 1);
   });
-  void callHost('studio.host.camera', {
+  void callHost('studio.host.viewport', {
     op: 'resetCamera',
     orbit: defOrbit,
     target: defTarget,
@@ -366,10 +367,70 @@ export function resetCamera() {
 export function dismissFrameError() {
   write('frameAutoError', '');
   if (readBool('photoOpen', false)) {
-    void callHost('studio.host.photo', {
-      op: 'syncStage',
+    void callHost('studio.host.viewport', {
+      op: 'syncPhotoStage',
       photoWidth: readNum('photoWidth', 0),
       photoHeight: readNum('photoHeight', 0),
+    }).catch(() => {});
+  }
+}
+
+export async function applyCameraRelay(raw) {
+  const cam = sanitizeCameraRelayPayload(raw);
+  if (!cam || Object.keys(cam).length === 0) return;
+  const nav = cam.navigation || readStr('navigation', 'orbit') || 'orbit';
+  const resetsShift = Boolean(
+    cam.orbit || cam.target || cam.eyePosition || cam.pitchDeg !== undefined || cam.navigation,
+  );
+  if (cam.target) sctx.lastCameraTarget = cam.target;
+  if (cam.pitchDeg !== undefined) sctx.lastWalkPitchDeg = cam.pitchDeg;
+  else if (resetsShift) sctx.lastWalkPitchDeg = NaN;
+  if (cam.fovDeg !== undefined) {
+    void callHost('studio.host.viewport', {op: 'setLens', deg: cam.fovDeg, nav}).catch(() => {});
+  }
+  batch(() => {
+    write('viewerBookmarkName', '');
+    if (resetsShift) write('cameraLensShift', 0);
+    if (cam.navigation) write('navigation', cam.navigation);
+    if (cam.orbit) {
+      write('pinnedCameraOrbit', cam.orbit);
+      write('lastCameraOrbit', cam.orbit);
+      write('frameIsLevel', isOrbitLevel(cam.orbit));
+    }
+    if (cam.target) write('pinnedCameraTarget', cam.target);
+    if (cam.fovDeg !== undefined) {
+      write('maxFieldOfView', '100deg');
+      if (nav === 'walkthrough' || nav === 'fly') write('walkFov', Math.round(cam.fovDeg));
+      else write('fieldOfView', cam.fovDeg + 'deg');
+      let bestMm = 0;
+      const presets = [[18, 67], [24, 53], [35, 38], [50, 27]];
+      for (let i = 0; i < presets.length; i++) {
+        if (Math.abs(presets[i][1] - cam.fovDeg) <= 2.0) bestMm = presets[i][0];
+      }
+      write('frameLensMm', bestMm);
+    }
+    if (cam.eyeHeight !== undefined) write('frameEyeHeight', cam.eyeHeight);
+  });
+  if (resetsShift) {
+    void callHost('studio.host.viewport', {op: 'setLensShift', shift: 0}).catch(() => {});
+  }
+  if (cam.navigation) {
+    void callHost('studio.host.viewport', {op: 'setNavigation', mode: cam.navigation}).catch(() => {});
+  }
+  if (cam.orbit || cam.target || cam.eyePosition || cam.eyeHeight !== undefined || cam.jump !== undefined) {
+    await callHost('studio.host.viewport', {
+      op: 'action',
+      target: cam.target || '',
+      clearShift: resetsShift,
+      action: {
+        orbit: cam.orbit,
+        target: cam.target,
+        eyePosition: cam.eyePosition,
+        yawDeg: cam.yawDeg,
+        pitchDeg: cam.pitchDeg,
+        eyeHeight: cam.eyeHeight,
+        jump: cam.jump !== false,
+      },
     }).catch(() => {});
   }
 }

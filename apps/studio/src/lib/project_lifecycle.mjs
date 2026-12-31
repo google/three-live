@@ -19,6 +19,7 @@
  */
 
 import {connectBridge, reportPatchFailure} from './bridge_client.mjs';
+import {dispatchSceneEdit, notifySceneCompileResult} from './edit_dispatch.mjs';
 import {parseTargetMeters as frameParseTargetMeters} from './camera_framing.mjs';
 import {
   parseStudioUrl,
@@ -43,6 +44,7 @@ import {
   readNum,
   readStr,
   sctx,
+  sreg,
   write,
 } from './studio_store.mjs';
 import {apiUrl} from './url_utils.mjs';
@@ -133,6 +135,7 @@ export async function applyProject(project, base, preserveView, navOpts) {
     ? project.pendingPatches.map((p) => JSON.stringify(p))
     : [];
   sctx.activeBridgePendingPatches = nextPendingPatchKeys;
+  if (typeof sreg.cancelDirectMediaBuild === 'function') sreg.cancelDirectMediaBuild(true);
   const prep = await callHost('studio.host.prepareLoad', {
     mode: 'bridge',
     preserveView: Boolean(preserveView),
@@ -161,8 +164,6 @@ export async function applyProject(project, base, preserveView, navOpts) {
   sctx.localOverrideSession = false;
   if (isSwitchingModel) {
     sctx.localPatchUndoDepth = 0;
-  } else if (prep && typeof prep.localPatchUndoDepth === 'number') {
-    sctx.localPatchUndoDepth = prep.localPatchUndoDepth;
   }
 
   applyViewerState(projViewer, alreadyLoaded, {
@@ -286,8 +287,8 @@ export async function applyProject(project, base, preserveView, navOpts) {
     }
   });
 
-  void callHost('studio.host.handleBridgeEvent', {
-    type: 'bookmarks',
+  void callHost('studio.host.snapshot', {
+    op: 'syncBookmarks',
     sceneBookmarkNames: sctx.sceneBookmarkNames,
     savedBookmarks: sctx.savedBookmarks,
   }).catch(() => {});
@@ -582,6 +583,7 @@ export async function onSceneLoaded(rawEv) {
     }
   }
 
+  notifySceneCompileResult(true, '');
   const replayPatches = Array.isArray(commit && commit.queuedReplayPatches)
     ? commit.queuedReplayPatches
     : [];
@@ -591,9 +593,7 @@ export async function onSceneLoaded(rawEv) {
       let replayErr = '';
       try {
         for (let i = 0; i < replayPatches.length; i++) {
-          const r = await callHost('studio.host.dispatchSceneEdit', {
-            patch: {...replayPatches[i], autoAccept: true},
-          });
+          const r = await dispatchSceneEdit({...replayPatches[i], autoAccept: true});
           if (r && typeof r.undoDepth === 'number') sctx.localPatchUndoDepth = r.undoDepth;
           if (!r || !r.applied) {
             replayErr = (r && r.error) || 'Failed to apply saved patch';
@@ -613,6 +613,7 @@ export async function onSceneLoaded(rawEv) {
 export async function onSceneError(ev) {
   const message = asStr(ev && ev.message, '').trim() || 'Scene error';
   sctx.scriptCompileStartedAt = 0;
+  if (notifySceneCompileResult(false, message)) return;
   await callHost('studio.host.snapshot', {op: 'handleError', message}).catch(() => {});
 }
 
@@ -671,6 +672,7 @@ export async function closeProjectToHome(opts) {
   sctx.photoCaptureGen += 1;
   sctx.photoRenderGen += 1;
   void releasePhotoBlobs(true);
+  if (typeof sreg.cancelDirectMediaBuild === 'function') sreg.cancelDirectMediaBuild(true);
 
   await callHost('studio.host.prepareLoad', {mode: 'close'}).catch(() => {});
   clearSelection();

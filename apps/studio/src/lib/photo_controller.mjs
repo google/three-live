@@ -90,7 +90,7 @@ export async function enterPhotoMode() {
     showToast('Open a model before opening Photo mode');
     return;
   }
-  const vp = await callHost('studio.host.photo', {op: 'viewport'}).catch(() => null);
+  const vp = await callHost('studio.host.viewport', {op: 'photoViewport'}).catch(() => null);
   const orient = resolveEffectiveOrientation(undefined, vp);
   const canShare = vp ? Boolean(vp.canNativeShare) : sctx.platform !== 'web';
   batch(() => {
@@ -106,7 +106,7 @@ export async function enterPhotoMode() {
     write('photoCanNativeShare', canShare);
   });
   updateBackendStatus();
-  void callHost('studio.host.photo', {op: 'syncStage', photoWidth: 0, photoHeight: 0}).catch(() => {});
+  void callHost('studio.host.viewport', {op: 'syncPhotoStage', photoWidth: 0, photoHeight: 0}).catch(() => {});
 }
 
 export function reframePhoto() {
@@ -118,7 +118,7 @@ export function reframePhoto() {
     write('photoOpen', false);
     write('photoError', '');
   });
-  void callHost('studio.host.photo', {op: 'syncStage', photoWidth: 0, photoHeight: 0}).catch(() => {});
+  void callHost('studio.host.viewport', {op: 'syncPhotoStage', photoWidth: 0, photoHeight: 0}).catch(() => {});
 }
 
 export function exitPhotoMode() {
@@ -154,7 +154,7 @@ export async function setPhotoOrientation(rawOrientation) {
   const cur = readStr('photoOrientation', '');
   const open = readBool('photoOpen', false);
   const busy = readBool('photoBusy', false);
-  const vp = await callHost('studio.host.photo', {op: 'viewport'}).catch(() => null);
+  const vp = await callHost('studio.host.viewport', {op: 'photoViewport'}).catch(() => null);
   const next =
     raw === 'landscape' || raw === 'portrait'
       ? normalizePhotoOrientation(raw)
@@ -165,7 +165,7 @@ export async function setPhotoOrientation(rawOrientation) {
     return;
   }
   write('photoOrientation', next);
-  void callHost('studio.host.photo', {op: 'syncStage', photoWidth: 0, photoHeight: 0}).catch(() => {});
+  void callHost('studio.host.viewport', {op: 'syncPhotoStage', photoWidth: 0, photoHeight: 0}).catch(() => {});
 }
 
 async function applyCapturedPhoto(cap, orient, targetAspect, gen, canShare) {
@@ -256,7 +256,7 @@ async function applyCapturedPhoto(cap, orient, targetAspect, gen, canShare) {
     });
     if (prev3d && prev3d !== fullBlobId && prev3d !== uploadBlobId) await releaseBlobSafe(prev3d);
     if (prevUp && prevUp !== prev3d && prevUp !== fullBlobId && prevUp !== uploadBlobId) await releaseBlobSafe(prevUp);
-    void callHost('studio.host.photo', {op: 'syncStage', photoWidth: width, photoHeight: height}).catch(() => {});
+    void callHost('studio.host.viewport', {op: 'syncPhotoStage', photoWidth: width, photoHeight: height}).catch(() => {});
     return true;
   } finally {
     if (rawBlobId && rawBlobId !== fullBlobId && rawBlobId !== uploadBlobId) {
@@ -280,7 +280,7 @@ export async function startPhotoCapture(orientationOverride, openOverlay = true)
     return false;
   }
   updateBackendStatus();
-  const vp = await callHost('studio.host.photo', {op: 'viewport'}).catch(() => null);
+  const vp = await callHost('studio.host.viewport', {op: 'photoViewport'}).catch(() => null);
   const orient = resolveEffectiveOrientation(orientationOverride, vp);
   const canShare = vp ? Boolean(vp.canNativeShare) : sctx.platform !== 'web';
   const targetW = orient === 'portrait' ? 1440 : 1920;
@@ -308,7 +308,7 @@ export async function startPhotoCapture(orientationOverride, openOverlay = true)
     write('photoCanNativeShare', canShare);
   });
   if (prevReal) void releaseBlobSafe(prevReal);
-  void callHost('studio.host.photo', {op: 'syncStage', photoWidth: targetW, photoHeight: targetH}).catch(() => {});
+  void callHost('studio.host.viewport', {op: 'syncPhotoStage', photoWidth: targetW, photoHeight: targetH}).catch(() => {});
   try {
     if (sctx.platform === 'web' && typeof requestAnimationFrame === 'function') {
       await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
@@ -393,7 +393,7 @@ export async function onPhotoCaptured(args) {
     ev.revision !== undefined && ev.revision !== null && ev.revision !== '' && typeof ev.revision !== 'boolean';
   const rev = hasRev ? Number(ev.revision) : NaN;
   if (sctx.platform !== 'web' && Number.isFinite(rev) && rev >= 0) {
-    const res = await callHost('studio.host.photo', {
+    const res = await callHost('studio.host.viewport', {
       op: 'silentCapture',
       revision: rev,
       filePath: asStr(ev.filePath, ''),
@@ -497,7 +497,7 @@ export async function sharePhoto(args) {
     }
   }
   if (sctx.platform === 'web') {
-    const copied = await callHost('studio.host.photo', {op: 'copyImage', blobId}).catch(() => null);
+    const copied = await callHost('studio.host.viewport', {op: 'copyImage', blobId}).catch(() => null);
     if (copied && copied.copied) {
       showToast('Copied PNG to clipboard');
       return;
@@ -553,8 +553,8 @@ export function dismissPhotoError() {
     write('photoErrorSource', '');
   });
   if (readBool('photoOpen', false)) {
-    void callHost('studio.host.photo', {
-      op: 'syncStage',
+    void callHost('studio.host.viewport', {
+      op: 'syncPhotoStage',
       photoWidth: readNum('photoWidth', 0),
       photoHeight: readNum('photoHeight', 0),
     }).catch(() => {});

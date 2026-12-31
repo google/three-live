@@ -20,17 +20,7 @@
 
 import {utf8ByteLength} from '../../lib/url_utils.mjs';
 import {attachWebDomListeners} from './boot.ts';
-import {
-  applyCameraRelayPayload,
-  captureLiveCamera,
-  emitCameraAction,
-  exitWalkthroughIfEnteringOrbit,
-  handleBridgeCaptureRequest,
-  loadLocalSavedBookmarks,
-  syncWebLensShiftAttr,
-} from './camera.ts';
 import {MAX_LINK_SCRIPT_BYTES} from './constants.ts';
-import {syncCreateMediaCapability} from './create.ts';
 import {
   applyLocalRestore,
   beginPendingCompile,
@@ -40,16 +30,21 @@ import {
   completePendingCompile,
   getLocalRestorePlan,
   handleSceneCompileError,
+  pushLocalVersion,
+  resetLocalVersions,
   restoreSceneSnapshot,
 } from './history.ts';
-import {cancelDirectMediaBuild, dispatchSceneEdit} from './llm_client.ts';
-import {syncPhotoStageLayout, updateBackendStatus} from './photo.ts';
-import {openLocalScript} from './project.ts';
-import {openStandaloneGlb} from './project_open.ts';
-import {applyRoomPreview} from './room_preview.ts';
-import {arPreflightWeb, exportModelWeb} from './scene_handlers.ts';
-import {readSceneThreeLiveFromViewport} from './sidecar.ts';
 import {
+  finalizeDirectMediaWeb,
+  openGltfBundleWeb,
+  openLocalScript,
+  openStandaloneGlb,
+  prepareDirectMediaWeb,
+} from './open_scene.ts';
+import {syncPhotoStageLayout} from './photo.ts';
+import {applyRoomPreview} from './room_preview.ts';
+import {
+  aether,
   batch,
   ctx,
   isBridgeProjectActive,
@@ -60,11 +55,8 @@ import {
   savePref,
   write,
 } from './state.ts';
-import {
-  decodeLegacyB64Payload,
-  revokeCreateMediaBlobUrls,
-  revokeSceneBlobUrls,
-} from './utils.ts';
+import {readBlobUtf8, readBundledAssetWeb} from './text_primitives.ts';
+import {decodeLegacyB64Payload, revokeSceneBlobUrls} from './utils.ts';
 import {
   applyCameraAttrs,
   applyViewerAttrs,
@@ -75,6 +67,12 @@ import {
   resetViewState,
   viewportElement,
 } from './viewport.ts';
+import {
+  captureLiveCamera,
+  loadLocalSavedBookmarks,
+  readSceneThreeLiveFromViewport,
+  syncWebLensShiftAttr,
+} from './viewport_handler.ts';
 
 const ALLOWED_NON_SECRET_PREFS = new Set([
   'bridgeUrl',
@@ -94,6 +92,8 @@ const MAX_SINGLE_EVENT_BYTES = 240_000;
 const MAX_PENDING_HOST_EVENTS = 256;
 
 export const navSnapshots = new Map();
+const tempSnapshots = new Map();
+let tempSnapSeq = 0;
 
 function popEventBatch() {
   const out = [];
@@ -299,133 +299,10 @@ export const hostPrimitiveHandlers = {
     },
   },
 
-  'studio.host.setBridgeMeta': {
-    run: ({args}) => {
-      const a = args || {};
-      ctx.bridgeCapabilities = new Set(
-        Array.isArray(a.capabilities) ? a.capabilities.map((c) => String(c || '').trim()).filter(Boolean) : [],
-      );
-      ctx.bridgePhotorealLabel = String(a.photorealLabel || '');
-      ctx.bridgeCyclesLabel = String(a.cyclesLabel || '');
-      syncCreateMediaCapability();
-    },
-  },
-
-  'studio.host.getBridgeContextMeta': {
-    run: () => {
-      const cam = captureLiveCamera();
-      return {
-        orbit: cam.orbit || '',
-        target: cam.target || '',
-        isRestoringVersion: Boolean(ctx.isRestoringVersion),
-        hasPendingCompile: Boolean(ctx.pendingCompile),
-      };
-    },
-  },
-
-  'studio.host.handleBridgeEvent': {
-    run: ({args}) => {
-      const a = args || {};
-      if (a.type === 'camera' && a.camera && typeof a.camera === 'object') {
-        applyCameraRelayPayload(a.camera);
-      } else if (a.type === 'capture_request' && typeof a.requestId === 'string' && a.requestId) {
-        void handleBridgeCaptureRequest(String(a.base || ''), a.requestId, Number(a.maxDimension) || 768);
-      } else if (a.type === 'bookmarks') {
-        if (Array.isArray(a.sceneBookmarkNames)) ctx.sceneBookmarkNames = a.sceneBookmarkNames.slice();
-        if (Array.isArray(a.savedBookmarks)) ctx.savedBookmarks = a.savedBookmarks.slice();
-      } else if (a.type === 'update_backend') {
-        updateBackendStatus();
-      } else if (a.type === 'sync_lens_shift') {
-        syncWebLensShiftAttr(viewportElement(), a.shift);
-      } else if (a.type === 'bookmark_camera') {
-        const tl = viewportElement();
-        if (a.embedded) {
-          ctx.lastWalkPitchDeg = NaN;
-          if (tl) tl.removeAttribute('camera-lens-shift');
-        } else {
-          if (tl) {
-            tl.removeAttribute('data-bookmark-name');
-            exitWalkthroughIfEnteringOrbit(tl, String(a.nav || 'orbit'));
-            if (a.fovDeg) tl.setAttribute('max-field-of-view', '100deg');
-            syncWebLensShiftAttr(tl, a.lensShift);
-          }
-          if (a.target) ctx.lastCameraTarget = String(a.target);
-          ctx.lastWalkPitchDeg =
-            typeof a.pitchDeg === 'number' && Number.isFinite(a.pitchDeg) ? a.pitchDeg : NaN;
-          if (a.action && typeof a.action === 'object') emitCameraAction(a.action);
-        }
-      } else if (a.type === 'open_create') {
-        ctx.sampleAduReqGen += 1;
-        revokeCreateMediaBlobUrls();
-        ctx.createOpenEntries = [];
-        ctx.createMediaEntries = [];
-        syncCreateMediaCapability();
-      } else if (a.type === 'clear_create_media') {
-        ctx.sampleAduReqGen += 1;
-        revokeCreateMediaBlobUrls();
-        ctx.createMediaEntries = [];
-      } else if (a.type === 'sync_create_cap') {
-        syncCreateMediaCapability();
-      }
-    },
-  },
-
-  'studio.host.dispatchSceneEdit': {
-    run: async ({args}) => {
-      const patch = args && args.patch && typeof args.patch === 'object' ? args.patch : null;
-      if (!patch) return {applied: false, error: 'Missing patch'};
-      const r = await dispatchSceneEdit(patch);
-      return {
-        applied: Boolean(r && r.applied),
-        error: r && r.error ? String(r.error) : '',
-        undoDepth: r && typeof r.undoDepth === 'number' ? r.undoDepth : ctx.localPatchUndoDepth,
-      };
-    },
-  },
-
-  'studio.host.consumePointerMods': {
-    run: () => {
-      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      ctx.lastMeshClickAt = now;
-      const isMulti =
-        (ctx.lastPointerMods.shift || ctx.lastPointerMods.ctrl || ctx.lastPointerMods.meta) &&
-        now - ctx.lastPointerMods.at < 500;
-      return {isMulti: Boolean(isMulti)};
-    },
-  },
-
-  'studio.host.applySelectionDom': {
-    run: ({args}) => {
-      const encoded = String((args && args.encoded) || '');
-      const tl = typeof document !== 'undefined' ? document.querySelector('three-live') : null;
-      if (!tl) return;
-      if (!encoded) {
-        tl.removeAttribute('selected-meshes');
-        if (typeof tl.setSelectedMeshes === 'function') {
-          try { tl.setSelectedMeshes([]); } catch { /* ignore */ }
-        }
-      } else if (tl.getAttribute('selected-meshes') !== encoded) {
-        tl.setAttribute('selected-meshes', encoded);
-      }
-    },
-  },
-
-  'studio.host.syncTitle': {
-    run: ({args}) => {
-      syncDocumentTitleDom(args && typeof args.title === 'string' ? args.title : undefined);
-    },
-  },
-
   'studio.host.prepareLoad': {
     run: ({args}) => {
       const a = args || {};
-      if (a.mode === 'cancelDirectMedia') {
-        cancelDirectMediaBuild(true);
-        return {};
-      }
       if (a.mode === 'close') {
-        cancelDirectMediaBuild(true);
-        ctx.pendingImage = null;
         cancelSafetyReveal();
         ctx.lastViewerConfig = null;
         ctx.activeExplicitConfig = null;
@@ -441,12 +318,6 @@ export const hostPrimitiveHandlers = {
         ctx.loadedDemoId = '';
         ctx.loadedDemoSource = '';
         ctx.activeModelConfigUrl = '';
-        ctx.frameAutoGen += 1;
-        if (ctx.frameAutoAbort) {
-          try { ctx.frameAutoAbort.abort(); } catch { /* ignore */ }
-          ctx.frameAutoAbort = null;
-        }
-        ctx.frameUndoPose = null;
         ctx.sceneBookmarkNames = [];
         ctx.savedBookmarks = [];
         ctx.userTouchedMood = false;
@@ -688,6 +559,53 @@ export const hostPrimitiveHandlers = {
         handleSceneCompileError(String(a.message || 'Scene error'));
         return {ok: true};
       }
+      if (a.op === 'status') {
+        return {
+          isRestoringVersion: Boolean(ctx.isRestoringVersion),
+          hasPendingCompile: Boolean(ctx.pendingCompile),
+        };
+      }
+      if (a.op === 'syncBookmarks') {
+        if (Array.isArray(a.sceneBookmarkNames)) ctx.sceneBookmarkNames = a.sceneBookmarkNames.slice();
+        if (Array.isArray(a.savedBookmarks)) ctx.savedBookmarks = a.savedBookmarks.slice();
+        return {ok: true};
+      }
+      if (a.op === 'captureTemp') {
+        const snapId = 't_' + ++tempSnapSeq;
+        tempSnapshots.set(snapId, captureSceneSnapshot());
+        return {snapId};
+      }
+      if (a.op === 'restoreTemp') {
+        const snapId = String(a.snapId || '');
+        const snap = tempSnapshots.get(snapId);
+        tempSnapshots.delete(snapId);
+        if (!snap) return {restored: false};
+        restoreSceneSnapshot(snap);
+        return buildRestoreReply();
+      }
+      if (a.op === 'releaseTemp') {
+        tempSnapshots.delete(String(a.snapId || ''));
+        return {ok: true};
+      }
+      if (a.op === 'pushLocalVersion') {
+        const kind = String(a.kind || 'code');
+        if (kind === 'patch') {
+          let patchObj = null;
+          try { patchObj = JSON.parse(String(a.patchJson || 'null')); } catch { patchObj = null; }
+          pushLocalVersion('patch', null, String(a.summary || ''), patchObj);
+        } else {
+          const code = a.blobId ? (await readBlobUtf8(a.blobId)) || '' : String(a.code || '');
+          if (ctx.localVersions.length === 0 && typeof a.initialSource === 'string' && a.initialSource) {
+            resetLocalVersions('code', a.initialSource, 'Initial script');
+          }
+          pushLocalVersion('code', code, String(a.summary || ''));
+        }
+        return {ok: true};
+      }
+      if (a.op === 'setActiveDirectSource') {
+        ctx.activeDirectSource = a.blobId ? (await readBlobUtf8(a.blobId)) || '' : String(a.code || '');
+        return {ok: true};
+      }
       return {ok: false};
     },
   },
@@ -695,20 +613,72 @@ export const hostPrimitiveHandlers = {
   'studio.host.openScene': {
     run: async ({args}) => {
       const a = args || {};
-      if (a.op === 'readInput') {
-        const id = String(a.id || '');
-        const el = id && typeof document !== 'undefined' ? document.getElementById(id) : null;
-        return {value: el && typeof el.value === 'string' ? el.value : ''};
-      }
       if (a.op === 'decodeLegacyB64') {
         return decodeLegacyB64Payload(a.payload, MAX_LINK_SCRIPT_BYTES);
       }
-      if (a.op === 'arPreflight') {
-        return await arPreflightWeb();
+      if (a.op === 'resolveSource') {
+        const src = ctx.activeDirectSource || String(read('inlineCode', ''));
+        if (!src) return {code: '', blobId: '', owned: false};
+        const bytes = utf8ByteLength(src);
+        if (bytes <= 200_000) return {code: src, blobId: '', owned: false};
+        const blobs = aether() && aether().blobs;
+        if (blobs && typeof blobs.register === 'function') {
+          const h = await blobs.register(new Blob([src], {type: 'text/javascript'}), {mimeType: 'text/javascript', name: 'scene.js'});
+          return {code: '', blobId: h.blobId, owned: true};
+        }
+        return {code: src, blobId: '', owned: false};
       }
-      if (a.op === 'exportModel') {
-        await exportModelWeb(a.format, a.slug);
+      if (a.op === 'readAsset') {
+        return await readBundledAssetWeb(a.path, Boolean(a.asBlob), a.mimeType);
+      }
+      if (a.op === 'prepareDirectMedia') {
+        await prepareDirectMediaWeb(a.label, a.scriptName);
         return {ok: true};
+      }
+      if (a.op === 'finalizeDirectMedia') {
+        const code = a.blobId ? (await readBlobUtf8(a.blobId)) || '' : String(a.code || '');
+        finalizeDirectMediaWeb(code, a.label, a.summary);
+        return {ok: true};
+      }
+      if (a.op === 'executeScript') {
+        const tl = viewportElement();
+        if (!tl || typeof tl.executeScript !== 'function') return {ok: false, error: 'Viewer executeScript unavailable'};
+        const code = a.blobId ? (await readBlobUtf8(a.blobId)) || '' : String(a.code || '');
+        if (typeof tl.setAttribute === 'function') tl.setAttribute('allow-client-scripts', '');
+        ctx.suppressDirectMediaCompileToast = true;
+        try {
+          await tl.executeScript(code);
+          return {ok: true};
+        } catch (err) {
+          return {ok: false, error: err && err.message ? err.message : String(err)};
+        } finally {
+          ctx.suppressDirectMediaCompileToast = false;
+        }
+      }
+      if (a.op === 'openBlob') {
+        const blobs = aether() && aether().blobs;
+        if (!blobs || typeof blobs.read !== 'function') return {error: 'Aether.blobs unavailable'};
+        const blob = await blobs.read(String(a.blobId || '').trim());
+        if (!blob) return {error: 'Blob not found'};
+        if (a.kind === 'script') {
+          ctx.localOverrideSession = true;
+          openLocalScript(String(a.name || 'scene.js'), await blob.text(), {
+            summary: String(a.summary || 'Initial script'),
+            fromController: true,
+          });
+          return {ok: true};
+        }
+        const uri = URL.createObjectURL(blob);
+        revokeSceneBlobUrls();
+        ctx.activeSceneBlobUrls.push(uri);
+        openStandaloneGlb(uri, String(a.name || 'model.glb'), String(a.sizeLabel || ''), {
+          keepBlobUrls: true,
+          fromController: true,
+        });
+        return {ok: true};
+      }
+      if (a.op === 'openGltfBundle') {
+        return await openGltfBundleWeb(String(a.gltfBlobId || ''), String(a.gltfName || 'scene.gltf'), a.entries);
       }
       if (a.op === 'shareMeta') {
         const src = ctx.activeDirectSource || String(read('inlineCode', ''));

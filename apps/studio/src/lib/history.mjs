@@ -18,6 +18,7 @@
  * host memory until `S5` moves `direct_edit` onto `BlobHandle`s.
  */
 
+import {dispatchSceneEdit} from './edit_dispatch.mjs';
 import {reportPatchFailure} from './bridge_client.mjs';
 import {
   asStr,
@@ -99,7 +100,7 @@ export async function reconcilePatchSequence(targetPatches, targetKeys, prevKeys
   let error = '';
 
   const dispatchUndo = async () => {
-    const r = await callHost('studio.host.dispatchSceneEdit', {patch: {op: 'undo'}});
+    const r = await dispatchSceneEdit({op: 'undo'});
     if (r && typeof r.undoDepth === 'number') {
       undoDepth = r.undoDepth;
       sctx.localPatchUndoDepth = undoDepth;
@@ -111,9 +112,7 @@ export async function reconcilePatchSequence(targetPatches, targetKeys, prevKeys
   };
 
   const dispatchPatch = async (patchObj) => {
-    const r = await callHost('studio.host.dispatchSceneEdit', {
-      patch: {...patchObj, autoAccept: true},
-    });
+    const r = await dispatchSceneEdit({...patchObj, autoAccept: true});
     if (r && typeof r.undoDepth === 'number') {
       undoDepth = r.undoDepth;
       sctx.localPatchUndoDepth = undoDepth;
@@ -168,7 +167,7 @@ async function restoreLocalVersion(versionId) {
     ? plan.prevPatchKeys.map((k) => canonicalPatchKey(asStr(k, '')))
     : [];
   const sameBase = Boolean(plan.sameBase);
-  const undoDepth = Number(plan.undoDepth) || 0;
+  const undoDepth = sctx.localPatchUndoDepth;
   const hasBaseCode = Boolean(plan.hasBaseCode);
 
   const canReconcileInPlace =
@@ -189,16 +188,19 @@ async function restoreLocalVersion(versionId) {
     versionId,
     reloadBase,
   }).catch(() => null);
-  if (applied && typeof applied.undoDepth === 'number') {
-    sctx.localPatchUndoDepth = applied.undoDepth;
-  } else if (reloadBase) {
+  if (reloadBase) {
     sctx.localPatchUndoDepth = 0;
+  }
+  const replayPatches = Array.isArray(applied && applied.replayPatches) ? applied.replayPatches : [];
+  for (let i = 0; i < replayPatches.length; i++) {
+    const r = await dispatchSceneEdit({...replayPatches[i], autoAccept: true});
+    if (!r || !r.applied) break;
   }
   showToast('Restored ' + versionId);
 }
 
 export async function restoreVersion(rawVersionId) {
-  await callHost('studio.host.prepareLoad', {mode: 'cancelDirectMedia'}).catch(() => {});
+  if (typeof sreg.cancelDirectMediaBuild === 'function') sreg.cancelDirectMediaBuild(true);
   const versionId = asStr(rawVersionId, '');
   write('historyOpen', false);
   if (!versionId) return;
@@ -228,16 +230,12 @@ export async function restoreVersion(rawVersionId) {
       if (nextUrl === prevUrl) {
         const targetPending = Array.isArray(data.project.pendingPatches) ? data.project.pendingPatches : [];
         const depthRes = await callHost('studio.host.snapshot', {op: 'localRestorePlan', versionId: ''}).catch(() => null);
-        const curDepth =
-          depthRes && typeof depthRes.undoDepth === 'number'
-            ? depthRes.undoDepth
-            : sctx.localPatchUndoDepth;
-        const rawPrev =
-          depthRes && Array.isArray(depthRes.activeBridgePendingPatches)
+        const curDepth = sctx.localPatchUndoDepth;
+        const rawPrev = Array.isArray(sctx.activeBridgePendingPatches) && sctx.activeBridgePendingPatches.length > 0
+          ? sctx.activeBridgePendingPatches
+          : depthRes && Array.isArray(depthRes.activeBridgePendingPatches)
             ? depthRes.activeBridgePendingPatches
-            : Array.isArray(sctx.activeBridgePendingPatches)
-              ? sctx.activeBridgePendingPatches
-              : [];
+            : [];
         const targetKeys = targetPending.map((p) => canonicalPatchKey(p));
         const prevKeys = rawPrev.map((k) => canonicalPatchKey(k && typeof k === 'object' ? k : asStr(k, '')));
         const reconciled = await reconcilePatchSequence(targetPending, targetKeys, prevKeys, curDepth);
@@ -278,7 +276,7 @@ export async function undoVersion() {
   }
   if (depth > 0) {
     try {
-      const r = await callHost('studio.host.dispatchSceneEdit', {patch: {op: 'undo'}});
+      const r = await dispatchSceneEdit({op: 'undo'});
       if (r && typeof r.undoDepth === 'number') sctx.localPatchUndoDepth = r.undoDepth;
       else sctx.localPatchUndoDepth = Math.max(0, depth - 1);
       showToast('Undid last patch');

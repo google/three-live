@@ -16,7 +16,7 @@ export function ProjectTab({
   canShareLink, checksExpanded, checksItems, checksOk, checksSummary, compileMsLabel, entryFile,
   extraExportsList, hasChecks, hasModel, inlineCode, meshCount, modelBytesLabel, modelFile,
   primaryGlbSizeLabel, refFiles, setChecksExpanded, sourceFiles, title, triCount, onCloseProject,
-  onOpenCreateDialog, onOpenScriptModal, onShareLink, onExportModel, onOpenUrl,
+  onOpenCreateDialog, onOpenScriptModal, onShareLink, onExportModel, onOpenUrl, onPickFiles,
 }) {
   const hasScriptSource = Boolean(entryFile || inlineCode);
   const isBridgeScript = Boolean(entryFile && modelFile);
@@ -250,7 +250,7 @@ export function ProjectTab({
             </Text>
             <Button
               className="studio-text-action studio-text-action-link"
-              onClick={() => Aether.host('studio.pickFiles', {mode: 'reference'})}>
+              onClick={() => onPickFiles({mode: 'reference'})}>
               + Add Files
             </Button>
           </HStack>

@@ -46,6 +46,7 @@ import {
   restoreVersion,
   undoVersion,
 } from '../src/lib/history.mjs';
+import {onEditResult} from '../src/lib/edit_dispatch.mjs';
 import {clearNavSessionCache, pushLocalNavEntry} from '../src/lib/navigation.mjs';
 import {loadDemoById, openFromUrl, openModelFromUrl} from '../src/lib/scene_open.mjs';
 import {
@@ -116,6 +117,18 @@ function makeAdapter({
     write: (k, v) => {
       state.set(k, v);
       if (k === 'toastMessage' && v) toasts.push(String(v));
+      if (k === 'editRevision' && hostHandlers['studio.host.dispatchSceneEdit']) {
+        const raw = state.get('editPayload');
+        if (typeof raw === 'string' && raw) {
+          queueMicrotask(async () => {
+            try {
+              const patch = JSON.parse(raw);
+              const r = await hostHandlers['studio.host.dispatchSceneEdit']({patch});
+              onEditResult(r || {});
+            } catch { /* ignore */ }
+          });
+        }
+      }
     },
     batch: (fn) => fn(),
     router,
@@ -370,7 +383,7 @@ test('bookmarks.mjs handles onBookmarkChange clamping, Android walk-omit, and sa
     // Select saved walk bookmark on Android omits orbit/target when eyePosition is present
     env.hostCalls.length = 0;
     selectBookmark('foyer');
-    const camEv = env.hostCalls.find((c) => c.name === 'studio.host.handleBridgeEvent' && c.args.type === 'bookmark_camera');
+    const camEv = env.hostCalls.find((c) => c.name === 'studio.host.viewport' && c.args.op === 'bookmarkCamera');
     assert.ok(camEv);
     assert.equal(camEv.args.embedded, false);
     assert.equal(camEv.args.action.orbit, undefined);
@@ -445,12 +458,14 @@ test('share_link.mjs encodes z:, decodes legacy b: strict UTF-8 without atob/Tex
 
     // Inline script with pending fast patches warns in toast
     sctx.platform = 'web';
+    sctx.localPatchUndoDepth = 2;
     shareMeta = {undoDepth: 2, loadedDemoId: '', isUnmodifiedDemo: false, activeDirectSource: 'const x = 2;', sourceTooLarge: false, activeModelConfigUrl: ''};
     await shareLink();
     assert.ok(env.copied.at(-1).startsWith('https://example.github.io/three-live/studio/#s=z:'));
     assert.match(env.toasts.at(-1), /fast patches are not included/);
 
     // Remote https:// model + config URL
+    sctx.localPatchUndoDepth = 0;
     shareMeta = {undoDepth: 0, loadedDemoId: '', isUnmodifiedDemo: false, activeDirectSource: '', sourceTooLarge: false, activeModelConfigUrl: 'https://cdn.example.com/a.studio.json'};
     env.state.set('modelUrl', 'https://cdn.example.com/a.glb');
     await shareLink();
@@ -726,12 +741,10 @@ test('S4b lockstep handler parity: 17 removed handlers absent across src/ and st
     assert.equal(i.has(h), false, `ios must not register ${h}`);
     assert.equal(jsx.includes(h), false, `JSX must not call removed ${h}`);
   }
-  for (const p of S4B_HOST_PRIMITIVES) {
-    assert.equal(w.has(p), true, `web must register ${p}`);
-    assert.equal(a.has(p), true, `android must register ${p}`);
-    assert.equal(i.has(p), true, `ios must register ${p}`);
-  }
-  assert.deepEqual([...w].filter((x) => !a.has(x)).sort(), ['studio.openOnPhone', 'studio.setRoomPreview']);
+  assert.equal(w.has('studio.host.files.save'), true, 'web must register studio.host.files.save');
+  assert.equal(a.has('studio.host.files.save'), true, 'android must register studio.host.files.save');
+  assert.equal(i.has('studio.host.files.save'), true, 'ios must register studio.host.files.save');
+  assert.deepEqual([...w].sort(), [...a].sort());
   assert.deepEqual([...a].sort(), [...i].sort());
 });
 

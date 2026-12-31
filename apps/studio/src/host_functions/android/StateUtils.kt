@@ -17,23 +17,23 @@ package com.google.aetherux.app.host
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Looper
 import android.util.Base64
 import com.google.aetherux.render.StateStore
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.util.Locale
-import java.util.TimeZone
 import kotlin.math.max
 import kotlin.math.min
 import org.json.JSONArray
 import org.json.JSONObject
+
+@Volatile internal var lastViewerExposure: JSONObject? = null
 
 internal fun AppHostFunctions.postState(store: StateStore, block: (StateStore) -> Unit) {
   if (Looper.myLooper() == Looper.getMainLooper()) block(store)
@@ -44,7 +44,7 @@ internal fun AppHostFunctions.readStr(store: StateStore, key: String, fallback: 
   store.getState(key) ?: fallback
 
 internal fun AppHostFunctions.readBool(store: StateStore, key: String, fallback: Boolean): Boolean =
-  when (store.getState(key)?.lowercase(Locale.US)) {
+  when (store.getState(key)?.lowercase(Locale.ROOT)) {
     "true", "1" -> true
     "false", "0" -> false
     else -> fallback
@@ -52,12 +52,6 @@ internal fun AppHostFunctions.readBool(store: StateStore, key: String, fallback:
 
 internal fun AppHostFunctions.readInt(store: StateStore, key: String, fallback: Int): Int =
   store.getState(key)?.toIntOrNull() ?: fallback
-
-internal fun AppHostFunctions.readDouble(store: StateStore, key: String, fallback: Double): Double =
-  store.getState(key)?.toDoubleOrNull() ?: fallback
-
-internal fun AppHostFunctions.readJsonArray(store: StateStore, key: String): JSONArray =
-  runCatching { JSONArray(store.getState(key) ?: "[]") }.getOrElse { JSONArray() }
 
 internal fun AppHostFunctions.parseStringArray(raw: String?): List<String> {
   if (raw.isNullOrBlank()) return emptyList()
@@ -86,33 +80,10 @@ internal fun AppHostFunctions.showToast(store: StateStore, msg: String) {
   }
 }
 
-internal fun AppHostFunctions.normalizeBaseUrl(raw: String): String = raw.trim().trimEnd('/')
-
-internal fun AppHostFunctions.apiUrl(base: String, endpoint: String): String {
-  if (endpoint.startsWith("http://") || endpoint.startsWith("https://")) return endpoint
-  val b = normalizeBaseUrl(base)
-  val p = if (endpoint.startsWith("/")) endpoint else "/$endpoint"
-  return if (b.isNotEmpty()) "$b$p" else p
-}
-
-internal fun AppHostFunctions.normalizeProvider(raw: String): String =
-  when (raw.trim().lowercase(Locale.US)) {
-    "gemini", "openai", "anthropic", "openai-compatible" -> raw.trim().lowercase(Locale.US)
-    "custom" -> "openai-compatible"
-    else -> "gemini"
-  }
-
 internal fun AppHostFunctions.isLoopbackUrl(raw: String): Boolean =
   runCatching {
-      val h = URL(raw).host.lowercase(Locale.US)
+      val h = URL(raw).host.lowercase(Locale.ROOT)
       h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "[::1]" || h.endsWith(".localhost")
-    }
-    .getOrDefault(false)
-
-internal fun AppHostFunctions.isAllowedDirectEndpoint(raw: String): Boolean =
-  runCatching {
-      val u = URL(raw.trim())
-      u.protocol == "https" || (u.protocol == "http" && isLoopbackUrl(u.toString()))
     }
     .getOrDefault(false)
 
@@ -123,18 +94,10 @@ internal fun AppHostFunctions.isShareableRemoteModelUrl(raw: String): Boolean =
     }
     .getOrDefault(false)
 
-internal fun AppHostFunctions.isDirectReady(store: StateStore): Boolean {
-  val provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
-  val def = providerDefaults[provider] ?: providerDefaults.getValue("gemini")
-  val endpoint = readStr(store, "directEndpoint", "").trim().ifEmpty { def.endpoint }
-  val key = readHostDirectApiKey(store)
-  if (endpoint.isEmpty() || !isAllowedDirectEndpoint(endpoint)) return false
-  if (def.requiresKey && key.isEmpty()) return false
-  return true
-}
-
-internal fun AppHostFunctions.optNullableString(obj: JSONObject, key: String, fallback: String = ""): String =
-  if (obj.isNull(key)) fallback else obj.optString(key, fallback)
+internal fun AppHostFunctions.isBridgeProjectActive(store: StateStore): Boolean =
+  readBool(store, "bridgeConnected", false) &&
+    readStr(store, "activeDemoId", "").isBlank() &&
+    !localOverrideSession.get()
 
 internal fun AppHostFunctions.applySelection(store: StateStore, selections: JSONArray) {
   val names = mutableListOf<String>()
@@ -153,24 +116,7 @@ internal fun AppHostFunctions.applySelection(store: StateStore, selections: JSON
     it.setState("selections", selections.toString())
     it.setState("selectedMeshes", encoded)
   }
-  syncBridgeContext(store, selections)
-}
-
-internal fun AppHostFunctions.buildLayerRowsJson(
-  layers: List<String>,
-  hidden: List<String>,
-  solo: String,
-  filter: String = "",
-): String {
-  val hiddenSet = hidden.toSet()
-  val q = filter.trim().lowercase(Locale.US)
-  val arr = JSONArray()
-  for (name in layers) {
-    if (q.isNotEmpty() && !name.lowercase(Locale.US).contains(q)) continue
-    val isHidden = if (solo.isNotEmpty()) solo != name else name in hiddenSet
-    arr.put(JSONObject().put("name", name).put("hidden", isHidden).put("solo", solo == name))
-  }
-  return arr.toString()
+  emitHostEvent(JSONObject().put("type", "syncBridgeContext"))
 }
 
 internal fun AppHostFunctions.applyLayerState(
@@ -183,13 +129,19 @@ internal fun AppHostFunctions.applyLayerState(
   val list = layers.filter { it.isNotEmpty() }
   val layerSet = list.toSet()
   val cleanHidden = LinkedHashSet<String>()
-  for (h in hidden) {
-    if (h in layerSet) cleanHidden.add(h)
-  }
+  for (h in hidden) if (h in layerSet) cleanHidden.add(h)
   val hiddenList = cleanHidden.toList()
   val cleanSolo = if (solo in layerSet) solo else ""
   val visibleCount = if (cleanSolo.isNotEmpty()) 1 else max(0, list.size - hiddenList.size)
   val hiddenCount = max(0, list.size - visibleCount)
+  val hiddenSet = hiddenList.toSet()
+  val q = filter.trim().lowercase(Locale.ROOT)
+  val rows = JSONArray()
+  for (name in list) {
+    if (q.isNotEmpty() && !name.lowercase(Locale.ROOT).contains(q)) continue
+    val isHidden = if (cleanSolo.isNotEmpty()) cleanSolo != name else name in hiddenSet
+    rows.put(JSONObject().put("name", name).put("hidden", isHidden).put("solo", cleanSolo == name))
+  }
   s.setState("layerNames", JSONArray(list).toString())
   s.setState("hiddenLayerList", JSONArray(hiddenList).toString())
   s.setState("hiddenLayersStr", hiddenList.joinToString(","))
@@ -197,146 +149,21 @@ internal fun AppHostFunctions.applyLayerState(
   s.setState("layerFilter", filter)
   s.setState("visibleLayerCount", visibleCount.toString())
   s.setState("hiddenLayerCount", hiddenCount.toString())
-  s.setState("layerRows", buildLayerRowsJson(list, hiddenList, cleanSolo, filter))
-  if (list.isEmpty()) {
-    s.setState("layersOpen", "false")
-  }
+  s.setState("layerRows", rows.toString())
+  if (list.isEmpty()) s.setState("layersOpen", "false")
 }
 
 internal fun AppHostFunctions.formatBytes(bytes: Long): String =
   when {
     bytes < 1024L -> "$bytes B"
-    bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
-    else -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
+    bytes < 1024L * 1024L -> String.format(Locale.ROOT, "%.1f KB", bytes / 1024.0)
+    else -> String.format(Locale.ROOT, "%.2f MB", bytes / (1024.0 * 1024.0))
   }
-
-internal fun AppHostFunctions.localTzOffsetHours(): Double =
-  TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 3600000.0
-
-internal fun AppHostFunctions.httpRequest(
-  method: String,
-  urlStr: String,
-  headers: Map<String, String> = emptyMap(),
-  body: ByteArray? = null,
-  readTimeoutMs: Int = HTTP_TIMEOUT_MS,
-): Pair<Int, String> {
-  val conn = URL(urlStr).openConnection() as HttpURLConnection
-  conn.requestMethod = method
-  conn.connectTimeout = 15_000
-  conn.readTimeout = readTimeoutMs
-  for ((k, v) in headers) conn.setRequestProperty(k, v)
-  if (body != null) {
-    conn.doOutput = true
-    conn.outputStream.use { it.write(body) }
-  }
-  return try {
-    val code = conn.responseCode
-    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-    val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() } ?: ""
-    Pair(code, text)
-  } finally {
-    conn.disconnect()
-  }
-}
-
-internal fun AppHostFunctions.canShareBridgeEntry(entryFile: String, sourceFiles: JSONArray): Boolean {
-  val trimmed = entryFile.trim().lowercase(Locale.US)
-  if (trimmed.isEmpty() || (!trimmed.endsWith(".js") && !trimmed.endsWith(".mjs"))) return false
-  var nonPatchCount = 0
-  for (i in 0 until sourceFiles.length()) {
-    val pathStr = sourceFiles.optJSONObject(i)?.optString("path", "")?.replace("\\", "/") ?: ""
-    if (pathStr != "src/patches.js") nonPatchCount++
-  }
-  return nonPatchCount <= 1
-}
-
-internal fun AppHostFunctions.isAllowedSampleFile(file: File): Boolean {
-  val allowedDir = File(appContext.cacheDir, "samples/pacific-adu").canonicalPath + File.separator
-  return file.canonicalPath.startsWith(allowedDir)
-}
-
-internal fun AppHostFunctions.classifyEditTier(prompt: String, selections: JSONArray, mode: String, hasSource: Boolean): String {
-  val norm = mode.lowercase(Locale.US)
-  if (norm == "fast" || norm == "patch") return "tier1"
-  if (norm == "full") return "tier2"
-  if (!hasSource) return "tier1"
-  val hasSel = selections.length() > 0
-  if (tier2Cues.containsMatchIn(prompt)) return "tier2"
-  if (hasSel && tier1RemoveCues.containsMatchIn(prompt)) return "tier1"
-  if (hasSel && tier1ReplaceCues.containsMatchIn(prompt)) return "tier1"
-  if (tier1AddCues.containsMatchIn(prompt) && prompt.length <= 200) return "tier1"
-  return "tier2"
-}
-
-internal fun AppHostFunctions.parsePatchJson(raw: String): JSONObject {
-  var s = raw.trim()
-  Regex("```(?:json)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE).find(s)?.let { s = it.groupValues[1].trim() }
-  val first = s.indexOf('{')
-  val last = s.lastIndexOf('}')
-  if (first >= 0 && last > first) s = s.substring(first, last + 1)
-  val obj = JSONObject(s)
-  val op = obj.optString("op").trim().lowercase(Locale.US)
-  if (op != "remove" && op != "append" && op != "replace") error("Unsupported patch op: $op")
-  obj.put("op", op)
-  return obj
-}
-
-internal fun AppHostFunctions.extractJsBlock(raw: String): String {
-  val s = raw.trim()
-  val match = Regex("```(?:js|javascript|mjs)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE).find(s)
-  if (match != null) return match.groupValues[1].trim()
-  val open = Regex("^```(?:js|javascript|mjs)?\\s*\\r?\\n([\\s\\S]*)$", RegexOption.IGNORE_CASE).find(s)
-  return open?.groupValues?.get(1)?.trim() ?: s
-}
-
-internal fun AppHostFunctions.resolveAnthropicMaxTokens(model: String): Int {
-  val m = model.lowercase(Locale.US)
-  if (Regex("^claude-3-(?:opus|sonnet|haiku)(?:[-@]|$)").containsMatchIn(m)) return 4096
-  if (Regex("^claude-3[.-]5").containsMatchIn(m)) return 8192
-  return 12000
-}
-
-internal fun AppHostFunctions.stripYamlFrontmatter(raw: String): String =
-  raw.replaceFirst(Regex("^---\\r?\\n[\\s\\S]*?\\r?\\n---\\r?\\n*"), "").trim()
-
-internal fun AppHostFunctions.guessMediaMime(name: String): String {
-  val low = name.lowercase(Locale.US)
-  return when {
-    low.endsWith(".pdf") -> "application/pdf"
-    low.endsWith(".jpg") || low.endsWith(".jpeg") -> "image/jpeg"
-    low.endsWith(".webp") -> "image/webp"
-    low.endsWith(".gif") -> "image/gif"
-    else -> "image/png"
-  }
-}
-
-internal fun AppHostFunctions.promptToSlug(prompt: String): String {
-  val stop = setOf("a", "an", "the", "of", "with", "in", "on", "and", "to", "for")
-  val words =
-    prompt
-      .lowercase(Locale.US)
-      .replace(Regex("[^a-z0-9\\s]+"), " ")
-      .trim()
-      .split(Regex("\\s+"))
-      .filter { it.isNotEmpty() && it !in stop }
-      .take(4)
-  val slug = words.joinToString("_").take(28).trimEnd('_')
-  return slug.ifEmpty { "prompt_scene" }
-}
-
-internal fun AppHostFunctions.isNumericMood(raw: String?): Boolean {
-  val s = raw?.trim() ?: ""
-  return s.isNotEmpty() && Regex("^-?\\d+(\\.\\d+)?$").matches(s)
-}
 
 internal fun AppHostFunctions.applyViewerAmbientOcclusion(s: StateStore, viewer: JSONObject?) {
-  val rawMode = viewer?.optString("ambientOcclusion", "")?.trim()?.lowercase(Locale.US) ?: ""
+  val rawMode = viewer?.optString("ambientOcclusion", "")?.trim()?.lowercase(Locale.ROOT) ?: ""
   val mode =
-    if (rawMode == "gtao" || rawMode == "bake" || rawMode == "auto" || rawMode == "off") {
-      rawMode
-    } else {
-      "off"
-    }
+    if (rawMode == "gtao" || rawMode == "bake" || rawMode == "auto" || rawMode == "off") rawMode else "off"
   val rawInt = viewer?.opt("ambientOcclusionIntensity")
   val intVal =
     when (rawInt) {
@@ -350,13 +177,13 @@ internal fun AppHostFunctions.applyViewerAmbientOcclusion(s: StateStore, viewer:
     when (rawRad) {
       is Number -> rawRad.toDouble()
       is String -> {
-        val t = rawRad.trim().lowercase(Locale.US)
+        val t = rawRad.trim().lowercase(Locale.ROOT)
         if (t.isEmpty() || t == "auto") null else t.removeSuffix("m").toDoubleOrNull()
       }
       else -> null
     }?.takeIf { it.isFinite() && it > 0.0 }
   val radius = radVal?.let { max(0.05, min(10.0, it)).toString() } ?: ""
-  val rawQ = viewer?.optString("ambientOcclusionQuality", "")?.trim()?.lowercase(Locale.US) ?: ""
+  val rawQ = viewer?.optString("ambientOcclusionQuality", "")?.trim()?.lowercase(Locale.ROOT) ?: ""
   val quality = if (rawQ == "low" || rawQ == "medium" || rawQ == "high") rawQ else "auto"
   s.setState("viewAmbientOcclusion", mode)
   s.setState("viewAmbientOcclusionIntensity", intensity)
@@ -364,10 +191,8 @@ internal fun AppHostFunctions.applyViewerAmbientOcclusion(s: StateStore, viewer:
   s.setState("viewAmbientOcclusionQuality", quality)
 }
 
-@Volatile internal var lastViewerExposure: JSONObject? = null
-
-internal fun AppHostFunctions.parsePositiveDecimalBound(raw: Any?): Double? {
-  return when (raw) {
+internal fun AppHostFunctions.parsePositiveDecimalBound(raw: Any?): Double? =
+  when (raw) {
     is Number -> raw.toDouble().takeIf { it.isFinite() && it > 0.0 }
     is String -> {
       val s = raw.trim()
@@ -376,7 +201,6 @@ internal fun AppHostFunctions.parsePositiveDecimalBound(raw: Any?): Double? {
     }
     else -> null
   }
-}
 
 internal fun AppHostFunctions.applyViewerExposure(s: StateStore, viewer: JSONObject?) {
   if (viewer == null) {
@@ -398,7 +222,7 @@ internal fun AppHostFunctions.applyViewerExposure(s: StateStore, viewer: JSONObj
         s.setState("viewExposureAuto", "false")
         s.setState("viewExposure", clamped.toString())
         s.setState("viewExposureAttr", clamped.toString())
-        s.setState("viewExposureLabel", String.format(Locale.US, "%.2f", clamped))
+        s.setState("viewExposureLabel", String.format(Locale.ROOT, "%.2f", clamped))
       }
     }
   }
@@ -457,18 +281,6 @@ internal fun AppHostFunctions.resetViewState(s: StateStore) {
   s.setState("xrHands", "none")
 }
 
-internal fun AppHostFunctions.copyToClipboard(store: StateStore, text: String, toast: String) {
-  mainHandler.post {
-    val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-    if (cm != null) {
-      cm.setPrimaryClip(ClipData.newPlainText("Three-Live Studio", text))
-      showToast(store, toast)
-    } else {
-      showToast(store, "Clipboard unavailable")
-    }
-  }
-}
-
 internal fun AppHostFunctions.clearCameraState(s: StateStore) {
   lastCameraTarget = ""
   sceneDefaultTarget = ""
@@ -485,6 +297,59 @@ internal fun AppHostFunctions.clearCameraState(s: StateStore) {
   s.setState("fieldOfView", "")
   s.setState("minCameraOrbit", "")
   s.setState("maxCameraOrbit", "")
+}
+
+internal fun AppHostFunctions.shareTextScript(
+  store: StateStore,
+  code: String,
+  filename: String,
+  mimeType: String = "text/javascript",
+) {
+  runCatching {
+      val shareDir = File(appContext.cacheDir, "studio_scripts").apply { mkdirs() }
+      val shareFile = File(shareDir, filename)
+      shareFile.writeBytes(code.toByteArray(StandardCharsets.UTF_8))
+      val shareUri =
+        runCatching {
+            val fpClass = Class.forName("androidx.core.content.FileProvider")
+            val getUri =
+              fpClass.getMethod("getUriForFile", Context::class.java, String::class.java, File::class.java)
+            getUri.invoke(null, appContext, "${appContext.packageName}.fileprovider", shareFile) as? Uri
+          }
+          .getOrNull()
+      mainHandler.post {
+        val send =
+          if (shareUri != null) {
+            Intent(Intent.ACTION_SEND).apply {
+              type = mimeType.ifBlank { "text/javascript" }
+              putExtra(Intent.EXTRA_STREAM, shareUri)
+              putExtra(Intent.EXTRA_SUBJECT, filename)
+              addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+          } else {
+            Intent(Intent.ACTION_SEND).apply {
+              type = "text/plain"
+              putExtra(Intent.EXTRA_SUBJECT, filename)
+              putExtra(Intent.EXTRA_TEXT, code)
+            }
+          }
+        val chooser = Intent.createChooser(send, "Export $filename").apply {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        appContext.startActivity(chooser)
+      }
+    }
+    .onFailure {
+      mainHandler.post {
+        val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        if (cm != null) {
+          cm.setPrimaryClip(ClipData.newPlainText("Three-Live Studio", code))
+          showToast(store, "Copied $filename to clipboard")
+        } else {
+          showToast(store, "Clipboard unavailable")
+        }
+      }
+    }
 }
 
 private val SIMPLE_MIME_RE = Regex("^[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*$")

@@ -18,6 +18,7 @@
  * Web, Android, and iOS.
  */
 
+import {resolveCurrentSource} from './direct_edit.mjs';
 import {
   asStr,
   callHost,
@@ -71,9 +72,26 @@ export async function exportModel(rawFormat) {
     'scene',
   );
   if (format === 'js') {
-    await callHost('studio.host.openScene', {op: 'exportModel', format: 'js', slug}).catch((err) => {
-      showToast('Export failed: ' + ((err && err.message) || String(err)));
-    });
+    let srcInfo = null;
+    try {
+      srcInfo = await resolveCurrentSource();
+      const code = asStr(srcInfo && srcInfo.code, '');
+      const srcBlobId = asStr(srcInfo && srcInfo.blobId, '');
+      if (!code.trim() && !srcBlobId) {
+        showToast('No scene script available to download');
+        return;
+      }
+      const rawEntry = readStr('entryFile', '').trim();
+      const fn = (rawEntry ? rawEntry.split('/').pop() : '') || slug + '.js';
+      const payload = srcBlobId && !code
+        ? {blobId: srcBlobId, filename: fn, mimeType: 'text/javascript;charset=utf-8'}
+        : {text: code, filename: fn, mimeType: 'text/javascript;charset=utf-8'};
+      await callHost('studio.host.files.save', payload);
+    } catch (err) {
+      showToast('Export failed: ' + asStr(err && err.message, String(err)));
+    } finally {
+      if (srcInfo && srcInfo.owned && srcInfo.blobId) await releaseBlobSafe(srcInfo.blobId);
+    }
     return;
   }
   if (format !== 'glb' && format !== 'usdz') {
@@ -132,7 +150,7 @@ export async function exportModel(rawFormat) {
 
 export async function activateAR() {
   if (sctx.platform === 'web') {
-    const pre = await callHost('studio.host.openScene', {op: 'arPreflight'}).catch(() => null);
+    const pre = await callHost('studio.host.viewport', {op: 'arPreflight'}).catch(() => null);
     if (pre && pre.blockedMessage) {
       showToast(asStr(pre.blockedMessage, 'AR is unavailable on this device'), Number(pre.durationMs) || 9000);
       return;
@@ -162,4 +180,9 @@ export async function activateAR() {
       showToast('AR unavailable: ' + ((err && err.message) || String(err)));
     }
   }
+}
+
+export async function setRoomPreview(args) {
+  const on = Boolean(args && args.on);
+  await callHost('studio.host.roomPreview.set', {on}).catch(() => {});
 }

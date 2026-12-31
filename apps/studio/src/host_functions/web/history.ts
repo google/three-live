@@ -127,31 +127,6 @@ export function pushLocalVersion(kind, code, summary, patchObj) {
   return rec;
 }
 
-export function setEditStep(message, status) {
-  const steps = Array.isArray(read('editSteps', [])) ? read('editSteps', []).slice() : [];
-  for (let i = 0; i < steps.length; i++) {
-    if (steps[i].status === 'running') steps[i] = {...steps[i], status: 'done'};
-  }
-  steps.push({id: String(steps.length + 1) + '-' + Date.now(), message, status});
-  write('editSteps', steps);
-}
-
-export function updateRunningStep(message) {
-  const steps = Array.isArray(read('editSteps', [])) ? read('editSteps', []).slice() : [];
-  if (steps.length > 0 && steps[steps.length - 1].status === 'running') {
-    steps[steps.length - 1] = {...steps[steps.length - 1], message};
-    write('editSteps', steps);
-  }
-}
-
-export function appendEditLog(msg) {
-  if (!msg) return;
-  const logs = Array.isArray(read('editLogs', [])) ? read('editLogs', []).slice() : [];
-  logs.push(String(msg));
-  if (logs.length > 16) logs.splice(0, logs.length - 16);
-  write('editLogs', logs);
-}
-
 export function captureSceneSnapshot() {
   const cloneArr = (v) => (Array.isArray(v) ? v.slice() : []);
   return {
@@ -409,7 +384,7 @@ export function restoreSceneSnapshot(snap, opts) {
       clearCameraAttrs();
     }
   }
-  rt.updateBackendStatus();
+  rt.emitHostEvent({type: 'updateBackend'});
   rt.syncDocumentTitle();
   if (tl && !snap.hasModel && typeof tl.clearScene === 'function') {
     try { tl.clearScene(); } catch { /* ignore */ }
@@ -579,6 +554,7 @@ export async function applyLocalRestore(versionId, reloadBase, captureLiveCamera
   const rec = ctx.localVersions.find((v) => v.id === String(versionId || ''));
   if (!rec) return {ok: false, undoDepth: ctx.localPatchUndoDepth};
   const targetPatches = Array.isArray(rec.patches) ? rec.patches : [];
+  let replayPatches = [];
   if (reloadBase && typeof rec.baseCode === 'string') {
     cancelSafetyReveal();
     const cam = typeof captureLiveCameraFn === 'function' ? captureLiveCameraFn() : {orbit: '', target: ''};
@@ -588,10 +564,7 @@ export async function applyLocalRestore(versionId, reloadBase, captureLiveCamera
       if (typeof tl.setAttribute === 'function') tl.setAttribute('allow-client-scripts', '');
       await tl.executeScript(rec.baseCode);
       ctx.localPatchUndoDepth = 0;
-      for (const p of targetPatches) {
-        const r = await rt.dispatchSceneEdit({...p, autoAccept: true});
-        if (!r || !r.applied) break;
-      }
+      replayPatches = targetPatches.slice();
     } else {
       ctx.localPatchUndoDepth = 0;
       ctx.queuedReplayPatches = targetPatches.slice();
@@ -605,5 +578,5 @@ export async function applyLocalRestore(versionId, reloadBase, captureLiveCamera
   ctx.activeLocalBaseCode = rec.baseCode;
   ctx.activeLocalPatches = targetPatches.map((p) => JSON.stringify(p));
   syncLocalVersionsUi(rec.id);
-  return {ok: true, undoDepth: ctx.localPatchUndoDepth};
+  return {ok: true, undoDepth: ctx.localPatchUndoDepth, replayPatches};
 }

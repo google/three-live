@@ -12,9 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {DEFAULT_IMAGE_MODELS} from '../../lib/photoreal_prompt.mjs';
-import {utf8ByteLength} from '../../lib/url_utils.mjs';
-import {DIRECT_PROVIDER_DEFAULTS, STORAGE_PREFIX} from './constants.ts';
+import {isLoopbackUrl, utf8ByteLength} from '../../lib/url_utils.mjs';
+import {STORAGE_PREFIX} from './constants.ts';
 
 export const ctx = {
   initialized: false,
@@ -30,37 +29,23 @@ export const ctx = {
   defaultRendererAttr: null,
   userTouchedView: false,
   userTouchedMood: false,
-  demoCatalog: [],
   loadedDemoId: '',
   loadedDemoSource: '',
   activeModelConfigUrl: '',
-  hashLoadGen: 0,
   navNextId: 100000,
   activeLocalNavId: 0,
   safetyTimer: null,
+  safetyRevealGen: 0,
   cameraActionRev: 0,
   lastCameraTarget: '',
   sceneDefaultTarget: '',
   lastWalkPitchDeg: NaN,
   savedBookmarks: [],
   sceneBookmarkNames: [],
-  frameAutoGen: 0,
-  frameAutoAbort: null,
-  frameUndoPose: null,
-  safetyRevealGen: 0,
   lastPointerMods: {shift: false, ctrl: false, meta: false, at: 0},
   lastPointerDown: null,
   lastMeshClickAt: 0,
-  pendingEditPromise: null,
-  pendingImage: null,
-  pendingMediaJob: null,
-  sampleAduReqGen: 0,
-  directMediaJobGen: 0,
-  directMediaAbort: null,
-  submitCreateMediaInFlight: false,
-  submitCreatePromptInFlight: false,
   suppressDirectMediaCompileToast: false,
-  cachedArchSkillText: null,
   localVersions: [],
   localNextVersionId: 1,
   localPatchUndoDepth: 0,
@@ -69,24 +54,12 @@ export const ctx = {
   activeDirectSource: '',
   queuedReplayPatches: [],
   activeBridgePendingPatches: [],
-  photo3dBlob: null,
-  photo3dUploadBase64: '',
-  photoRealBlob: null,
-  photoCaptureGen: 0,
-  photoRenderGen: 0,
-  bridgePhotorealLabel: '',
-  bridgeCyclesLabel: '',
-  createOpenEntries: [],
-  createMediaEntries: [],
-  createEntrySeq: 1,
   activeSceneBlobUrls: [],
   scriptCompileStartedAt: 0,
   pendingCompile: null,
   pendingCompileTimer: null,
-  scriptModalReqGen: 0,
   roomGlbPromise: null,
   roomPreviewSeq: 0,
-  bridgeCapabilities: new Set(),
   isRestoringVersion: false,
   localOverrideSession: false,
   pendingHostEvents: [],
@@ -101,9 +74,7 @@ export function aether() {
 
 export function write(key, value) {
   const a = aether();
-  if (a && typeof a.write === 'function') {
-    a.write(key, value);
-  }
+  if (a && typeof a.write === 'function') a.write(key, value);
 }
 
 export function read(key, fallback) {
@@ -115,11 +86,8 @@ export function read(key, fallback) {
 
 export function batch(fn) {
   const a = aether();
-  if (a && typeof a.batch === 'function') {
-    a.batch(fn);
-  } else {
-    fn();
-  }
+  if (a && typeof a.batch === 'function') a.batch(fn);
+  else fn();
 }
 
 export function showToast(msg, durationMs = 3600) {
@@ -129,20 +97,14 @@ export function showToast(msg, durationMs = 3600) {
   ctx.toastTimer = null;
   if (text) {
     ctx.toastTimer = setTimeout(() => {
-      if (String(read('toastMessage', '') ?? '') === text) {
-        write('toastMessage', '');
-      }
+      if (String(read('toastMessage', '') ?? '') === text) write('toastMessage', '');
       ctx.toastTimer = null;
     }, durationMs);
   }
 }
 
 export function savePref(key, value) {
-  try {
-    localStorage.setItem(STORAGE_PREFIX + key, String(value ?? ''));
-  } catch {
-    // Ignore storage quota/privacy restrictions.
-  }
+  try { localStorage.setItem(STORAGE_PREFIX + key, String(value ?? '')); } catch { /* ignore */ }
 }
 
 export function loadPref(key, fallback) {
@@ -152,47 +114,6 @@ export function loadPref(key, fallback) {
   } catch {
     return fallback;
   }
-}
-
-export function normalizeBaseUrl(raw) {
-  const s = String(raw || '').trim();
-  if (!s) return '';
-  return s.replace(/\/+$/, '');
-}
-
-export function apiUrl(base, endpoint) {
-  if (!endpoint) return '';
-  if (/^https?:\/\//i.test(endpoint)) return endpoint;
-  const b = normalizeBaseUrl(base);
-  const p = endpoint.startsWith('/') ? endpoint : '/' + endpoint;
-  return b ? b + p : p;
-}
-
-export function isLoopbackUrl(raw) {
-  try {
-    const u = new URL(String(raw || ''));
-    const h = u.hostname.toLowerCase();
-    return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]' || h.endsWith('.localhost');
-  } catch {
-    return false;
-  }
-}
-
-export function isAllowedDirectEndpoint(raw) {
-  try {
-    const u = new URL(String(raw || '').trim());
-    if (u.protocol === 'https:') return true;
-    return u.protocol === 'http:' && isLoopbackUrl(u.href);
-  } catch {
-    return false;
-  }
-}
-
-export function normalizeDirectProvider(raw) {
-  const s = String(raw || 'gemini').trim().toLowerCase();
-  if (s === 'gemini' || s === 'openai' || s === 'anthropic' || s === 'openai-compatible') return s;
-  if (s === 'custom') return 'openai-compatible';
-  return 'gemini';
 }
 
 function secureStorageSlot(key) {
@@ -205,6 +126,7 @@ function secureStorageSlot(key) {
   }
 }
 
+// Used solely by `studio.host.keys.migrateLegacy` (one-time migration & host-derived rebind).
 export function readHostSecureEntry(key) {
   const slot = secureStorageSlot(key);
   if (!slot) return null;
@@ -230,28 +152,6 @@ export function writeHostSecureEntry(key, value, allowedHosts) {
   }
 }
 
-export function readHostSecureKey(key) {
-  const entry = readHostSecureEntry(key);
-  return entry ? entry.value.trim() : '';
-}
-
-export function getDirectConfig() {
-  const provider = normalizeDirectProvider(read('directProvider', 'gemini'));
-  const def = DIRECT_PROVIDER_DEFAULTS[provider] || DIRECT_PROVIDER_DEFAULTS.gemini;
-  const endpoint = String(read('directEndpoint', '')).trim() || def.endpoint;
-  const model = String(read('directModel', '')).trim() || def.model;
-  const imageModel = String(read('directImageModel', '')).trim() || DEFAULT_IMAGE_MODELS[provider] || '';
-  const apiKey = readHostSecureKey('studio.direct.' + provider);
-  return {provider, label: def.label, endpoint, model, imageModel, apiKey, requiresKey: def.requiresKey};
-}
-
-export function isDirectConfigured(cfg) {
-  const c = cfg || getDirectConfig();
-  if (!c.endpoint || !isAllowedDirectEndpoint(c.endpoint)) return false;
-  if (c.requiresKey && !c.apiKey) return false;
-  return true;
-}
-
 export function isHostedCrossOrigin() {
   try {
     const loc = window.location;
@@ -268,6 +168,5 @@ export function isBridgeProjectActive() {
 
 export function normalizePhotoProvider(raw) {
   const s = String(raw || '').trim().toLowerCase();
-  if (s === 'gemini' || s === 'openai') return s;
-  return '';
+  return s === 'gemini' || s === 'openai' ? s : '';
 }

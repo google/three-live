@@ -459,7 +459,7 @@ export function applySelection(next) {
       tl.setAttribute('selected-meshes', encoded);
     }
   }
-  rt.scheduleBridgeContextSync();
+  rt.emitHostEvent({type: 'syncBridgeContext'});
 }
 
 export function clearSelection() {

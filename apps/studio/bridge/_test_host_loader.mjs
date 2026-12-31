@@ -271,6 +271,42 @@ export const S5A_HOST_PRIMITIVES = [
   'studio.host.image.prepare',
 ];
 
+export const S5B_MIGRATED_HANDLERS = [
+  'studio.clearPendingImage',
+  'studio.onEditResult',
+  'studio.pickFiles',
+  'studio.pickCreateFiles',
+  'studio.removeCreateFile',
+  'studio.submitCreateFiles',
+  'studio.loadSampleAduDrawings',
+  'studio.sendEdit',
+  'studio.submitCreateFromPrompt',
+  'studio.submitCreateFromMedia',
+  'studio.openOnPhone',
+  'studio.setRoomPreview',
+];
+
+export const S5B_HOST_PRIMITIVES = [
+  'studio.host.init',
+  'studio.host.drainEvents',
+  'studio.host.savePref',
+  'studio.host.openUrl',
+  'studio.host.prepareLoad',
+  'studio.host.sceneLoaded',
+  'studio.host.openScene',
+  'studio.host.snapshot',
+  'studio.host.viewport',
+  'studio.host.files.save',
+  'studio.host.image.prepare',
+  'studio.host.keys.migrateLegacy',
+  'studio.host.pdf.renderPages',
+  'studio.host.text.extractJsBlock',
+  'studio.host.text.readBlob',
+  'studio.host.text.writeBlob',
+  'studio.host.qr.encode',
+  'studio.host.roomPreview.set',
+];
+
 export function createMockSecureStorage({getOrigin = null} = {}) {
   const fallbackMap = new Map();
   const resolveOrigin = () => {
@@ -388,6 +424,12 @@ export async function dispatchFetchWithAetherOptions(baseFetch, url, init, {secu
     }
     delete opts.secretHeaders;
   }
+  if (opts.bodyBlobId && typeof opts.bodyBlobId === 'string') {
+    const blob = blobs ? await blobs.read(opts.bodyBlobId) : null;
+    if (!blob) throw new Error(`fetch: blob '${opts.bodyBlobId}' was not found`);
+    opts.body = blob;
+    delete opts.bodyBlobId;
+  }
   if (opts.bodyBlobSubstitutions && typeof opts.body === 'string') {
     let body = opts.body;
     for (const [placeholder, spec] of Object.entries(opts.bodyBlobSubstitutions)) {
@@ -421,8 +463,17 @@ export async function dispatchFetchWithAetherOptions(baseFetch, url, init, {secu
   const res = await baseFetch(url, opts);
   if (!wantsBlob) return res;
   const ct = (res.headers && typeof res.headers.get === 'function' && res.headers.get('content-type')) || 'application/octet-stream';
-  const ab = await res.arrayBuffer();
-  const handle = blobs ? await blobs.register(new Uint8Array(ab), {mimeType: ct.split(';')[0].trim()}) : null;
+  let bytes;
+  if (typeof res.arrayBuffer === 'function') {
+    bytes = new Uint8Array(await res.arrayBuffer());
+  } else if (typeof res.text === 'function') {
+    bytes = new Uint8Array(Buffer.from(await res.text(), 'utf8'));
+  } else if (typeof res.json === 'function') {
+    bytes = new Uint8Array(Buffer.from(JSON.stringify(await res.json()), 'utf8'));
+  } else {
+    bytes = new Uint8Array(0);
+  }
+  const handle = blobs ? await blobs.register(bytes, {mimeType: ct.split(';')[0].trim()}) : null;
   return {ok: Boolean(res.ok), status: Number(res.status), headers: res.headers, blob: handle};
 }
 
@@ -601,6 +652,15 @@ export function createMockThreeLiveHosts({getViewport = null, blobs = null} = {}
             maxDimension: opts.maxDimension || 4096,
           });
         }
+        if (!blob && typeof node.toDataURL === 'function') {
+          const du = node.toDataURL(opts.mimeType || 'image/png');
+          if (typeof du === 'string' && du.startsWith('data:')) {
+            const comma = du.indexOf(',');
+            const m = du.slice(5, comma).split(';')[0] || 'image/png';
+            const buf = Buffer.from(du.slice(comma + 1), 'base64');
+            blob = new Blob([buf], {type: m});
+          }
+        }
         if (!blob) throw new Error('Viewer returned empty photo');
         if (!blobs) throw new Error('Aether.blobs unavailable');
         const handle = await blobs.register(blob, {mimeType: blob.type || 'image/png', name: 'photo.png'});
@@ -751,11 +811,81 @@ export async function attachStudioController({
   if (!aetherApi.blobs) aetherApi.blobs = blobs;
   const tlHosts = threeLiveHosts || createMockThreeLiveHosts({getViewport, blobs});
   if (router && !aetherApi.router) aetherApi.router = router;
+  const wrappedDevice = {
+    async showFilePicker(opts = {}) {
+      const dev =
+        aetherApi.device ||
+        (globalThis.window && globalThis.window.Aether && globalThis.window.Aether.device) ||
+        null;
+      if (!dev || typeof dev.showFilePicker !== 'function') {
+        throw new Error('File picker unavailable');
+      }
+      const res = await dev.showFilePicker(opts);
+      if (Array.isArray(res)) return res;
+      if (res && res.status === 'cancelled') return [];
+      if (res && res.status === 'unavailable') throw new Error('File picker unavailable');
+      if (res && Array.isArray(res.files)) {
+        const handles = [];
+        for (const f of res.files) {
+          if (!f) continue;
+          if (f.blobId) {
+            handles.push(f);
+            continue;
+          }
+          const src = f.file || f;
+          let mime = String(src.type || f.type || f.mimeType || 'application/octet-stream');
+          const name = String(f.name || src.name || 'file');
+          let data;
+          if (src instanceof Blob) {
+            data = src;
+          } else if (src.bytes || f.bytes) {
+            data = src.bytes || f.bytes;
+          } else if (typeof src.arrayBuffer === 'function') {
+            data = new Uint8Array(await src.arrayBuffer());
+          } else if (typeof src.text === 'function') {
+            data = await src.text();
+          } else if (typeof f.uri === 'string' && f.uri.startsWith('blob:') && typeof globalThis.fetch === 'function') {
+            const r = await globalThis.fetch(f.uri);
+            if (r && r.ok && typeof r.blob === 'function') {
+              data = await r.blob();
+              if (data && data.type) mime = data.type;
+            } else {
+              data = '';
+            }
+          } else {
+            data = '';
+          }
+          const handle = await blobs.register(data, {mimeType: mime, name});
+          const entry = blobs.entries.get(handle.blobId);
+          const actualSize =
+            typeof src.size === 'number'
+              ? src.size
+              : data && typeof data.size === 'number'
+                ? data.size
+                : handle.byteLength;
+          if (entry) entry.handle.byteLength = actualSize;
+          if (typeof src.size === 'number') {
+            handle.byteLength = src.size;
+            handles.push({...handle});
+          } else if (typeof f.uri === 'string' && f.uri.startsWith('blob:')) {
+            // Preserve unknown-size picker handle; `blobs.stat` reveals `actualSize` at submit time.
+            handles.push({...handle, byteLength: 0});
+          } else {
+            handle.byteLength = actualSize;
+            handles.push({...handle});
+          }
+        }
+        return handles;
+      }
+      return [];
+    },
+  };
   storeMod.setStudioRuntimeAdapter({
     aether: aetherApi,
     router: router || aetherApi.router || null,
     secureStorage,
     blobs,
+    device: wrappedDevice,
     share: typeof aetherApi.share === 'function' ? (o) => aetherApi.share(o) : undefined,
     read: (k) => aetherApi.read(k),
     write: (k, v) => aetherApi.write(k, v),
@@ -902,6 +1032,18 @@ export async function attachStudioController({
     'studio.savePhoto': {run: ({args} = {}) => runtimeMod.savePhoto(args || {})},
     'studio.sharePhoto': {run: ({args} = {}) => runtimeMod.sharePhoto(args || {})},
     'studio.autoFrameShot': {run: () => runtimeMod.autoFrameShot()},
+    'studio.clearPendingImage': {run: () => runtimeMod.clearPendingImage()},
+    'studio.onEditResult': {run: ({args} = {}) => runtimeMod.onEditResult(args || {})},
+    'studio.pickFiles': {run: ({args} = {}) => runtimeMod.pickFiles(args || {})},
+    'studio.pickCreateFiles': {run: ({args} = {}) => runtimeMod.pickCreateFiles(args || {})},
+    'studio.removeCreateFile': {run: ({args} = {}) => runtimeMod.removeCreateFile(args || {})},
+    'studio.submitCreateFiles': {run: ({args} = {}) => runtimeMod.submitCreateFiles(args || {})},
+    'studio.loadSampleAduDrawings': {run: () => runtimeMod.loadSampleAduDrawings()},
+    'studio.sendEdit': {run: () => runtimeMod.sendEdit()},
+    'studio.submitCreateFromPrompt': {run: ({args} = {}) => runtimeMod.submitCreateFromPrompt(args || {})},
+    'studio.submitCreateFromMedia': {run: ({args} = {}) => runtimeMod.submitCreateFromMedia(args || {})},
+    'studio.openOnPhone': {run: () => runtimeMod.openOnPhone()},
+    'studio.setRoomPreview': {run: ({args} = {}) => runtimeMod.setRoomPreview(args || {})},
     ...tlHosts,
   };
   Object.assign(merged, migrated);

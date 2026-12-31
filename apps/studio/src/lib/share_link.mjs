@@ -25,14 +25,17 @@
 import {currentUrlEnv} from './navigation.mjs';
 import {
   asStr,
+  batch,
   callHost,
   copyText,
   getFetch,
   isBridgeProjectActive,
   readArray,
+  readBool,
   readStr,
   sctx,
   showToast,
+  write,
 } from './studio_store.mjs';
 import {
   apiUrl,
@@ -248,8 +251,7 @@ export function shareBaseUrl() {
 
 export async function buildShareUrl(base) {
   const meta = await callHost('studio.host.openScene', {op: 'shareMeta'}).catch(() => null);
-  const undoDepth =
-    meta && typeof meta.undoDepth === 'number' ? meta.undoDepth : sctx.localPatchUndoDepth;
+  const undoDepth = sctx.localPatchUndoDepth;
   const demoId = asStr(meta && meta.loadedDemoId, sctx.loadedDemoId);
   const activeDemo = readStr('activeDemoId', '');
   if (demoId && activeDemo === demoId && meta && meta.isUnmodifiedDemo && undoDepth === 0) {
@@ -310,4 +312,43 @@ export async function shareLink() {
       ? 'Copied share link (fast patches are not included)'
       : 'Copied share link';
   copyText(link.url, okToast, 'Could not write link to clipboard');
+}
+
+export async function openOnPhone() {
+  if (readBool('phoneQrOpen', false)) {
+    write('phoneQrOpen', false);
+    return;
+  }
+  const env = currentUrlEnv();
+  const host = asStr(env && env.hostname, '');
+  const base = /^(localhost|127\.|\[::1\]|::1|0\.0\.0\.0)/.test(host) ? PUBLIC_STUDIO_URL : shareBaseUrl();
+  let qr = '';
+  let note = '';
+  try {
+    const link = await buildShareUrl(base);
+    if (!link) {
+      note =
+        'This model is a file on your computer, so a phone cannot open it from a link. Open the file in Studio on your phone instead.';
+    } else {
+      const enc = await callHost('studio.host.qr.encode', {text: link.url}).catch(() => null);
+      if (enc && enc.unsupported) {
+        note = 'Copy the link from the Project tab to open this scene on another device.';
+      } else {
+        qr = asStr(enc && enc.dataUrl, '');
+        note = qr
+          ? 'Point your phone camera at the code, then tap View in AR.'
+          : 'This scene is too long for a QR code. Copy the link from the Project tab and send it to your phone.';
+        if (qr && (link.undoDepth > 0 || sctx.localPatchUndoDepth > 0)) {
+          note += ' Fast patches are not included.';
+        }
+      }
+    }
+  } catch (err) {
+    note = 'Could not make a link: ' + asStr(err && err.message, String(err));
+  }
+  batch(() => {
+    write('phoneQr', qr);
+    write('phoneQrNote', note);
+    write('phoneQrOpen', true);
+  });
 }

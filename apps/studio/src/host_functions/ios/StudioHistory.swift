@@ -14,30 +14,7 @@
 
 import AetherUXSdk
 import Foundation
-import Security
 import aether_client_core_shared
-
-#if canImport(Compression)
-  import Compression
-#endif
-
-#if canImport(UIKit)
-  import UIKit
-#elseif canImport(AppKit)
-  import AppKit
-#endif
-
-#if canImport(Photos)
-  import Photos
-#endif
-
-#if canImport(CoreGraphics)
-  import CoreGraphics
-#endif
-
-#if canImport(PDFKit)
-  import PDFKit
-#endif
 
 extension StudioHostRuntime {
   func activeVersionIndex(_ versions: [Any]) -> Int {
@@ -242,65 +219,6 @@ extension StudioHostRuntime {
     syncLocalVersionsUi(box, activeId: id)
   }
 
-  func setEditStep(_ box: StoreBox, _ message: String, status: String) {
-    postState(box) { [self] s in
-      var steps = parseJsonArray(readStr(s, "editSteps", "[]")).compactMap { $0 as? [String: Any] }
-      for i in steps.indices {
-        if (steps[i]["status"] as? String) == "running" { steps[i]["status"] = "done" }
-      }
-      let stamp = Int64(Date().timeIntervalSince1970 * 1000.0)
-      steps.append(["id": "\(steps.count + 1)-\(stamp)", "message": message, "status": status])
-      s.setState(key: "editSteps", value: stringifyJson(steps))
-    }
-  }
-
-  func dispatchSceneEdit(_ box: StoreBox, payloadJson: String) async throws -> [String:
-    String]
-  {
-    let rev = readInt(box.store, "editRevision", 0) + 1
-    return try await withCheckedThrowingContinuation {
-      (cont: CheckedContinuation<[String: String], Error>) in
-      let waiter = PendingEdit(revision: rev, continuation: cont)
-      waiter.timeoutTask = Task { [weak self, weak waiter] in
-        try? await Task.sleep(nanoseconds: 30_000_000_000)
-        guard let self, let waiter else { return }
-        let expired = self.lock.withLock { () -> Bool in
-          guard self.pendingEdit === waiter else { return false }
-          self.pendingEdit = nil
-          return true
-        }
-        if expired {
-          waiter.continuation.resume(
-            throwing: StudioError("Timed out waiting for viewer edit receipt"))
-        }
-      }
-      let displaced = lock.withLock { () -> PendingEdit? in
-        let prev = pendingEdit
-        pendingEdit = waiter
-        return prev
-      }
-      if let displaced {
-        displaced.timeoutTask?.cancel()
-        displaced.continuation.resume(throwing: StudioError("Superseded by newer edit"))
-      }
-      postState(box) { s in
-        s.setState(key: "editPayload", value: payloadJson)
-        s.setState(key: "editRevision", value: String(rev))
-      }
-    }
-  }
-
-  func appendEditLog(_ box: StoreBox, _ msg: String) {
-    let trimmed = msg.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return }
-    postState(box) { [self] s in
-      var arr = parseJsonArray(readStr(s, "editLogs", "[]")).compactMap { $0 as? String }
-      arr.append(trimmed)
-      if arr.count > 16 { arr.removeFirst(arr.count - 16) }
-      s.setState(key: "editLogs", value: stringifyJson(arr))
-    }
-  }
-
   func buildRestoreReplyJson() -> String {
     let state = lock.withLock {
       (
@@ -360,6 +278,7 @@ extension StudioHostRuntime {
     let targetKeys = rec.patchJsons
     if reloadBase, let targetCode = rec.baseCode {
       lock.withLock {
+        activeDirectSource = targetCode
         localPatchUndoDepth = 0
         queuedReplayPatchJsons = targetKeys
       }
@@ -405,7 +324,8 @@ extension StudioHostRuntime {
         localVersions, localNextVersion, localPatchUndoDepth,
         activeLocalBaseCode, activeLocalPatchJsons, queuedReplayPatchJsons,
         activeBridgePendingPatchJsons, activeModelConfigUrl, explicitLayersFromBridge,
-        lastViewerSolar.map { stringifyJson($0) }, lastViewerMood, lastViewerConfigJson
+        lastViewerSolar.map { stringifyJson($0) }, lastViewerMood, lastViewerConfigJson,
+        activeDirectSource
       )
     }
     var savedState: [String: String] = [:]
@@ -417,6 +337,7 @@ extension StudioHostRuntime {
       hasModel: readBool(store, "hasModel", false),
       modelUrl: readStr(store, "modelUrl", ""),
       inlineCode: readStr(store, "inlineCode", ""),
+      activeDirectSource: locked.15,
       entryFile: readStr(store, "entryFile", ""),
       modelFile: readStr(store, "modelFile", ""),
       modelBytesLabel: readStr(store, "modelBytesLabel", "0 B"),
@@ -449,6 +370,7 @@ extension StudioHostRuntime {
       loadedDemoId = snap.loadedDemoId
       loadedDemoSource = snap.loadedDemoSource
       activeModelConfigUrl = snap.modelConfigUrl
+      activeDirectSource = snap.activeDirectSource
       localOverrideSession = snap.localOverride
       explicitLayersFromBridge = snap.explicitLayersFromBridge
       lastViewerSolar = snap.lastViewerSolarJson.flatMap { parseJsonObject($0) }
@@ -481,13 +403,12 @@ extension StudioHostRuntime {
     s.setState(key: "canShareLink", value: snap.canShareLink ? "true" : "false")
     s.setState(key: "compileMsLabel", value: snap.compileMsLabel)
     s.setState(key: "isLoadingModel", value: "false")
-    updateBackendStatus(s)
+    emitHostEvent(["type": "updateBackend"])
   }
 
   func clearPendingCompile(
     expectedToken: Int = 0,
-    onlyKind: String? = nil,
-    reason: String? = "Cancelled"
+    onlyKind: String? = nil
   ) -> PendingCompile? {
     let prev = lock.withLock { () -> PendingCompile? in
       guard let cur = pendingCompile else { return nil }
@@ -496,10 +417,7 @@ extension StudioHostRuntime {
       pendingCompile = nil
       return cur
     }
-    if let prev {
-      prev.timeoutTask?.cancel()
-      prev.directMediaWaiter?.resume(returning: reason)
-    }
+    prev?.timeoutTask?.cancel()
     return prev
   }
 
@@ -511,7 +429,6 @@ extension StudioHostRuntime {
     name: String,
     pushHistory: Bool,
     nextCode: String = "",
-    waiter: CheckedContinuation<String?, Never>? = nil,
     pendingUrlUpdateJson: String? = nil
   ) -> Int {
     let (token, displaced) = lock.withLock { () -> (Int, PendingCompile?) in
@@ -526,20 +443,17 @@ extension StudioHostRuntime {
       pendingCompile = PendingCompile(
         kind: kind, prev: prev, name: name, pushHistory: pushHistory, nextCode: nextCode,
         pendingUrlUpdateJson: pendingUrlUpdateJson,
-        timeoutTask: timeout, token: tok, directMediaWaiter: waiter
+        timeoutTask: timeout, token: tok
       )
       return (tok, old)
     }
-    if let displaced {
-      displaced.timeoutTask?.cancel()
-      displaced.directMediaWaiter?.resume(returning: "Cancelled")
-    }
+    displaced?.timeoutTask?.cancel()
     return token
   }
 
   @discardableResult
   func completePendingCompileOnMain(_ box: StoreBox, store s: StateStore, elapsedLabel: String) -> String? {
-    guard let pc = clearPendingCompile(reason: nil) else { return nil }
+    guard let pc = clearPendingCompile() else { return nil }
     if pc.kind == "paste" || pc.kind == "url" {
       s.setState(key: "createPasteBusy", value: "false")
       s.setState(key: "createUrlBusy", value: "false")
@@ -568,7 +482,7 @@ extension StudioHostRuntime {
 
   func handleSceneCompileError(_ box: StoreBox, message: String, expectedToken: Int = 0) {
     let msg = message.isEmpty ? "Scene error" : message
-    let pc = clearPendingCompile(expectedToken: expectedToken, reason: msg)
+    let pc = clearPendingCompile(expectedToken: expectedToken)
     if expectedToken != 0 && pc == nil { return }
     lock.withLock { scriptCompileStartedAt = 0 }
     if pc?.kind == "direct-media" { return }

@@ -53,8 +53,8 @@ import {apiUrl, normalizeBaseUrl} from './url_utils.mjs';
 
 function syncStageIfOpen() {
   if (!readBool('photoOpen', false)) return;
-  void callHost('studio.host.photo', {
-    op: 'syncStage',
+  void callHost('studio.host.viewport', {
+    op: 'syncPhotoStage',
     photoWidth: readNum('photoWidth', 0),
     photoHeight: readNum('photoHeight', 0),
   }).catch(() => {});
@@ -102,12 +102,12 @@ async function commitPhotoResultBlob(blobId, source, gen, toastText) {
   if (prevReal && prevReal !== blobId) {
     await releaseBlobSafe(prevReal);
   }
-  void callHost('studio.host.photo', {
-    op: 'syncStage',
+  void callHost('studio.host.viewport', {
+    op: 'syncPhotoStage',
     photoWidth: readNum('photoWidth', 0),
     photoHeight: readNum('photoHeight', 0),
   }).catch(() => {});
-  showToast(toastText);
+  if (gen === sctx.photoRenderGen) showToast(toastText);
   return true;
 }
 
@@ -249,7 +249,7 @@ export async function renderCycles(args) {
     showToast('Network fetch unavailable');
     return;
   }
-  const vp = await callHost('studio.host.photo', {op: 'viewport'}).catch(() => null);
+  const vp = await callHost('studio.host.viewport', {op: 'photoViewport'}).catch(() => null);
   const rawOrient = readStr('photoOrientation', '').trim().toLowerCase();
   const orient =
     rawOrient === 'portrait' || rawOrient === '3:4'

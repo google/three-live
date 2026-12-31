@@ -18,7 +18,6 @@
  * `studio.host.files.save` (text and `blobId`).
  */
 
-import {cropBlobToAspect} from './camera.ts';
 import {STORAGE_PREFIX} from './constants.ts';
 import {
   aether,
@@ -29,6 +28,7 @@ import {
 } from './state.ts';
 import {
   base64ToBlob,
+  cropBlobToAspect,
   downloadTextScript,
   ensurePngBlob,
   loadBlobAsImage,
@@ -62,8 +62,9 @@ function removeLegacyPref(key) {
 
 function normalizeAllowedHost(raw) {
   if (typeof raw !== 'string') return null;
-  const s = raw.trim().toLowerCase();
-  if (!s || s.length > 253) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 253 || /[^\x21-\x7e]/.test(trimmed)) return null;
+  const s = trimmed.toLowerCase();
   if (s === '[::1]' || s === '::1') return '::1';
   if (s.startsWith('[') || s.endsWith(']') || s.includes(':')) return null;
   if (s.startsWith('.') || s.endsWith('.') || s.includes('..')) return null;
@@ -87,9 +88,11 @@ function sanitizeHostList(raw) {
 function deriveRebindAllowedHost(secretKey, rawEndpoint) {
   const defaultHost = DIRECT_REBIND_DEFAULTS[secretKey];
   if (!defaultHost) return null;
-  const ep = String(rawEndpoint == null ? '' : rawEndpoint).trim();
+  const rawStr = String(rawEndpoint == null ? '' : rawEndpoint);
+  if (/[\x00-\x1f\x7f\\]/.test(rawStr)) return null;
+  const ep = rawStr.trim();
   if (!ep) return defaultHost;
-  if (ep.length > 4096 || /[\x00-\x1f\x7f\s\\]/.test(ep)) return null;
+  if (ep.length > 4096 || /\s/.test(ep)) return null;
   const lower = ep.toLowerCase();
   let scheme = '';
   let rest = '';
@@ -107,6 +110,7 @@ function deriveRebindAllowedHost(secretKey, rawEndpoint) {
   if (!authority || authority.includes('@')) return null;
   let hostPart = '';
   let portPart = '';
+  let hasPort = false;
   if (authority.startsWith('[')) {
     const end = authority.indexOf(']');
     if (end <= 1) return null;
@@ -114,6 +118,7 @@ function deriveRebindAllowedHost(secretKey, rawEndpoint) {
     const tail = authority.slice(end + 1);
     if (tail) {
       if (!tail.startsWith(':')) return null;
+      hasPort = true;
       portPart = tail.slice(1);
     }
   } else {
@@ -121,12 +126,13 @@ function deriveRebindAllowedHost(secretKey, rawEndpoint) {
     if (firstColon >= 0) {
       if (authority.indexOf(':', firstColon + 1) >= 0) return null;
       hostPart = authority.slice(0, firstColon);
+      hasPort = true;
       portPart = authority.slice(firstColon + 1);
     } else {
       hostPart = authority;
     }
   }
-  if (portPart !== '') {
+  if (hasPort) {
     if (!PORT_RE.test(portPart)) return null;
     const p = Number(portPart);
     if (!(p >= 1 && p <= 65535)) return null;
@@ -318,7 +324,7 @@ export const mediaPrimitiveHandlers = {
             return {ok: false, error: 'maxEdge must be between 1 and 8192'};
           }
           const parsedEdge = Number(a.maxEdge);
-          if (!Number.isFinite(parsedEdge) || parsedEdge <= 0 || parsedEdge > MAX_RESIZE_EDGE) {
+          if (!Number.isFinite(parsedEdge) || parsedEdge < 1 || parsedEdge > MAX_RESIZE_EDGE) {
             return {ok: false, error: 'maxEdge must be between 1 and 8192'};
           }
           maxEdge = Math.round(parsedEdge);

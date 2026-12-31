@@ -514,7 +514,7 @@ test('Photo Preview UX omits prompt-copy/context clutter and maintains Web, Andr
     ['android.kt', androidSrc],
     ['ios.swift', iosSrc],
   ]) {
-    assert.match(src, /studio\.host\.photo/, `${name} must register studio.host.photo`);
+    assert.match(src, /studio\.host\.viewport/, `${name} must register studio.host.viewport`);
     assert.match(src, /studio\.host\.image\.prepare/, `${name} must register studio.host.image.prepare`);
     assert.doesNotMatch(src, /studio\.togglePhotoSetup/, `${name} must not expose removed studio.togglePhotoSetup`);
     assert.doesNotMatch(src, /studio\.saveAndRenderPhoto/, `${name} must not expose removed studio.saveAndRenderPhoto`);

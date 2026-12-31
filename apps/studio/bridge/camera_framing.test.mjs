@@ -151,11 +151,11 @@ test('Studio Phase A Frame controls maintain Web, Android, and iOS parity', () =
     ['ios', 'src/host_functions/ios.swift'],
   ]) {
     const src = readHostSource(platform, studioDir);
-    assert.ok(src.includes('studio.host.camera'), `${rel} missing studio.host.camera`);
+    assert.ok(src.includes('studio.host.viewport'), `${rel} missing studio.host.camera`);
     assert.ok(src.includes('maxFieldOfView'), `${rel} missing maxFieldOfView`);
     assert.ok(src.includes('cameraAction'), `${rel} missing cameraAction`);
     assert.ok(src.includes('viewerBookmarkName'), `${rel} missing viewerBookmarkName`);
-    assert.ok(src.includes('bookmark_camera'), `${rel} missing bookmark_camera host event handler`);
+    assert.ok(src.includes('bookmarkCamera'), `${rel} missing bookmarkCamera host viewport op`);
   }
 });
 
@@ -244,7 +244,7 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
   ]) {
     const src = readHostSource(platform, studioDir);
     assert.ok(!src.includes('studio.selectBookmark'), `${rel} should not register removed studio.selectBookmark`);
-    assert.ok(src.includes('bookmark_camera'), `${rel} missing bookmark_camera handler`);
+    assert.ok(src.includes('bookmarkCamera'), `${rel} missing bookmarkCamera handler`);
   }
 
   // Runtime test on web.ts: select embedded Kitchen -> update in place -> select Living -> re-select Kitchen.
@@ -832,22 +832,18 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
   ]) {
     const src = readHostSource(platform, studioDir);
     for (const h of [
-      'studio.host.camera',
-      'studio.host.photo',
+      'studio.host.viewport',
       'studio.host.image.prepare',
       'studio.host.keys.migrateLegacy',
       'photoOrientation',
       'aspectRatio',
-      'capture_request',
-      'eyePosition',
     ]) {
       assert.ok(src.includes(h), `${rel} missing ${h}`);
     }
-    if (rel !== 'src/host_functions/web.ts') {
-      assert.ok(src.includes('walkPoseJson'), `${rel} missing walkPoseJson`);
-    }
   }
   const sharedLibSrc = readSharedLibSource(studioDir);
+  assert.ok(sharedLibSrc.includes('capture_request'), 'shared src/lib/ missing capture_request');
+  assert.ok(sharedLibSrc.includes('eyePosition'), 'shared src/lib/ missing eyePosition');
   assert.ok(sharedLibSrc.includes("'appReady'"), 'shared src/lib/ must manage appReady');
   assert.ok(sharedLibSrc.includes("'bridgeSetupOpen'"), 'shared src/lib/ must manage bridgeSetupOpen');
   const webSrc = readHostSource('web', studioDir);
@@ -856,7 +852,6 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
     /function callDirectVisionAutoFrame[\s\S]{0,1600}anthropic-dangerous-direct-browser-access/,
   );
   assert.ok(webSrc.includes('exitWalkthroughIfEnteringOrbit'));
-  assert.ok(webSrc.includes('captureWalkthroughPose'));
 
   // MCP declares studio_set_camera & studio_capture_viewport.
   const toolNames = MCP_TOOLS.map((t) => t.name);
@@ -1031,7 +1026,7 @@ test('Phase C lens shift, cutaway, hiddenMeshes & bookmark fovDeg/lensShift pari
     const src = readHostSource(platform, studioDir);
     assert.ok(!src.includes('studio.setLensShift'), `${rel} should not register studio.setLensShift`);
     for (const h of [
-      'studio.host.camera',
+      'studio.host.viewport',
       'lastCameraTarget',
       'sceneDefaultTarget',
       'lastWalkPitchDeg',
@@ -1081,12 +1076,7 @@ test('Phase C lens shift, cutaway, hiddenMeshes & bookmark fovDeg/lensShift pari
   assert.match(camLib, /export async function levelCamera[\s\S]{0,1800}tiltToLensShift/);
   assert.match(camLib, /export async function centerOnSelection[\s\S]{0,800}write\('cameraLensShift', 0\)/);
   assert.match(camLib, /export async function squareUpSelection[\s\S]{0,1200}write\('cameraLensShift', 0\)/);
-  const webHost = readHostSource('web', studioDir);
-  assert.match(webHost, /function applyCameraRelayPayload[\s\S]{0,900}write\('cameraLensShift', 0\)/);
-  const ktHost = readHostSource('android', studioDir);
-  assert.match(ktHost, /fun (?:AppHostFunctions\.)?applyCameraRelay[\s\S]{0,600}s\.setState\("cameraLensShift", "0"\)/);
-  const swHost = readHostSource('ios', studioDir);
-  assert.match(swHost, /func applyCameraRelay[\s\S]{0,600}setState\(key: "cameraLensShift", value: "0"\)/);
+  assert.match(camLib, /function applyCameraRelay[\s\S]{0,1200}write\('cameraLensShift', 0\)/);
   const webEl = fs.readFileSync(path.join(repoRoot, 'three-live/src/three-live-element.ts'), 'utf8');
   assert.ok(webEl.includes('camera-lens-shift'));
   const filament = fs.readFileSync(

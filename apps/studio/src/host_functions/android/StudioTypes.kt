@@ -14,9 +14,6 @@
 
 package com.google.aetherux.app.host
 
-import com.google.aetherux.adapter.PickedFile
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
 
 internal data class DemoScene(
@@ -30,13 +27,6 @@ internal data class DemoScene(
   val featured: Boolean = true,
 )
 
-internal data class ProviderDefault(
-  val label: String,
-  val endpoint: String,
-  val model: String,
-  val requiresKey: Boolean,
-)
-
 internal data class LocalVersion(
   val id: String,
   val label: String,
@@ -48,39 +38,11 @@ internal data class LocalVersion(
   val patchJsons: List<String> = emptyList(),
 )
 
-internal class PendingEdit(val revision: Int) {
-  val latch = CountDownLatch(1)
-  @Volatile var receipt: Map<String, String> = emptyMap()
-}
-
-internal data class QueuedCreateEntry(
-  val id: String,
-  val name: String,
-  val uri: String,
-  val picked: PickedFile,
-  val isPdf: Boolean = false,
-  var isEntry: Boolean = false,
-  val sizeBytes: Long = 0L,
-  val isSampleAdu: Boolean = false,
-)
-
-internal data class DirectMediaPart(val mimeType: String, val base64: String, val label: String = "")
-
-internal data class DirectMediaTurn(val role: String, val text: String, val parts: List<DirectMediaPart> = emptyList())
-
-internal data class DirectMediaItem(val name: String, val bytes: ByteArray, val isPdf: Boolean)
-
-internal data class DirectMediaJob(
-  val items: List<DirectMediaItem>,
-  val workflow: String,
-  val isSampleAdu: Boolean = false,
-  val isPromptOnly: Boolean = false,
-)
-
 internal data class SceneSnapshot(
   val hasModel: Boolean,
   val modelUrl: String,
   val inlineCode: String,
+  val activeDirectSource: String = "",
   val entryFile: String,
   val modelFile: String,
   val modelBytesLabel: String,
@@ -116,5 +78,4 @@ internal data class PendingCompile(
   val pendingUrlUpdateJson: String? = null,
   val timeoutTask: Runnable? = null,
   val token: Long = 0L,
-  val directMediaWaiter: Pair<CountDownLatch, AtomicReference<String?>>? = null,
 )

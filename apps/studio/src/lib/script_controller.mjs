@@ -212,7 +212,7 @@ export async function recompileScript(args) {
   const a = args || {};
   let code = typeof a.code === 'string' && a.code ? a.code : '';
   if (!code && sctx.platform === 'web') {
-    const inp = await callHost('studio.host.openScene', {
+    const inp = await callHost('studio.host.viewport', {
       op: 'readInput',
       id: 'studio_script_modal_input',
     }).catch(() => null);

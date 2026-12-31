@@ -80,6 +80,7 @@
       "/project/scene-summary",
       "/files",
       "/context",
+      "/context/capture-result",
       "/events",
       "/edit",
       "/versions"

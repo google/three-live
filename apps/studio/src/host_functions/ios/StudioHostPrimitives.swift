@@ -44,18 +44,14 @@ extension StudioHostRuntime {
             "defaultBridgeUrl": defaultBridgeUrl,
           ]))
       }
-      guard let rawStore = call.stateStore else {
-        return alreadyReply()
-      }
+      guard let rawStore = call.stateStore else { return alreadyReply() }
       let box = StoreBox(rawStore)
       let shouldInit = lock.withLock { () -> Bool in
         if initialized { return false }
         initialized = true
         return true
       }
-      guard shouldInit else {
-        return alreadyReply()
-      }
+      guard shouldInit else { return alreadyReply() }
 
       let savedUrl = prefString("bridgeUrl", defaultBridgeUrl)
       let savedMode = prefString("backendMode", "bridge")
@@ -115,7 +111,6 @@ extension StudioHostRuntime {
         s.setState(key: "photoApiKey", value: "")
         s.setState(key: "demoScenes", value: featuredJson)
         syncPhotoStageLayoutOnMain(s, photoWidth: 0, photoHeight: 0)
-        syncCreateMediaCapability(s)
       }
       return HostFunctionReply(resultJson: replyJson)
     }
@@ -143,14 +138,10 @@ extension StudioHostRuntime {
         await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
           let (immediate, displaced) = self.lock.withLock {
             () -> (String?, CheckedContinuation<String, Never>?) in
-            if Task.isCancelled {
-              return (closedJson, nil)
-            }
+            if Task.isCancelled { return (closedJson, nil) }
             if !self.pendingHostEvents.isEmpty || !wait {
               let (json, count) = self.popEventBatchLocked()
-              if count > 0 || !wait {
-                return (json, nil)
-              }
+              if count > 0 || !wait { return (json, nil) }
             }
             let prev = self.hostEventWaiter?.cont
             self.hostEventWaiter = (id: waiterId, cont: cont)
@@ -189,172 +180,16 @@ extension StudioHostRuntime {
       return nil
     }
 
-    reg.register("studio.host.setBridgeMeta") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      let args = parseCallArgs(call)
-      let capsList = ((args["capabilities"] as? [Any]) ?? []).compactMap {
-        ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-      }.filter { !$0.isEmpty }
-      let caps = Set(capsList)
-      let pLabel = jsonString(args["photorealLabel"])
-      let cLabel = jsonString(args["cyclesLabel"])
-      lock.withLock {
-        bridgeCapabilities = caps
-        bridgePhotorealLabel = pLabel
-        bridgeCyclesLabel = cLabel
-      }
-      postState(box) { [self] s in syncCreateMediaCapability(s) }
-      return nil
-    }
-
-    reg.registerAsync("studio.host.getBridgeContextMeta") { [self] call in
-      guard let rawStore = call.stateStore else { return HostFunctionReply(resultJson: "{}") }
-      let box = StoreBox(rawStore)
-      let replyJson = await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
-        postState(box) { [self] s in
-          let (restoring, hasPending) = lock.withLock { (isRestoringVersion, pendingCompile != nil) }
-          let payload: [String: Any] = [
-            "orbit": readStr(s, "lastCameraOrbit", ""),
-            "target": "",
-            "isRestoringVersion": restoring,
-            "hasPendingCompile": hasPending,
-          ]
-          cont.resume(returning: stringifyJson(payload))
-        }
-      }
-      return HostFunctionReply(resultJson: replyJson)
-    }
-
-    reg.register("studio.host.handleBridgeEvent") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      let args = parseCallArgs(call)
-      switch jsonString(args["type"]) {
-      case "camera":
-        if let cam = args["camera"] as? [String: Any] {
-          applyCameraRelay(box, rawJson: stringifyJson(cam))
-        }
-      case "capture_request":
-        let reqId = jsonString(args["requestId"])
-        if !reqId.isEmpty {
-          let base = jsonString(args["base"])
-          let maxDim = min(2048, max(128, jsonInt(args["maxDimension"], 768)))
-          Task { await self.handleBridgeCaptureRequest(box, base: base, reqId: reqId, maxDim: maxDim) }
-        }
-      case "bookmarks":
-        let sc = (args["sceneBookmarkNames"] as? [Any])?.compactMap {
-          ($0 as? String).flatMap { $0.isEmpty ? nil : $0 }
-        }
-        let sv = (args["savedBookmarks"] as? [Any])?.compactMap { $0 as? [String: Any] }
-        lock.withLock {
-          if let sc { sceneBookmarkNames = sc }
-          if let sv { savedBookmarks = sv }
-        }
-      case "update_backend":
-        postState(box) { [self] s in updateBackendStatus(s) }
-      case "sync_lens_shift":
-        break
-      case "bookmark_camera":
-        if jsonBool(args["embedded"]) {
-          lock.withLock { lastWalkPitchDeg = .nan }
-        } else {
-          let target = jsonString(args["target"])
-          let pitch = sidecarFiniteNumber(args["pitchDeg"])
-          lock.withLock {
-            if !target.isEmpty { lastCameraTarget = target }
-            lastWalkPitchDeg = pitch ?? .nan
-          }
-          if let act = args["action"] as? [String: Any] {
-            let actJson = stringifyJson(act)
-            postState(box) { [self] s in
-              if let parsed = parseJsonObject(actJson) {
-                emitCameraAction(s, parsed)
-              }
-            }
-          }
-        }
-      case "open_create":
-        lock.withLock {
-          sampleAduReqGen += 1
-          createOpenEntries.removeAll()
-          createMediaEntries.removeAll()
-        }
-        postState(box) { [self] s in syncCreateMediaCapability(s) }
-      case "clear_create_media":
-        lock.withLock {
-          sampleAduReqGen += 1
-          createMediaEntries.removeAll()
-        }
-      case "sync_create_cap":
-        postState(box) { [self] s in syncCreateMediaCapability(s) }
-      default:
-        break
-      }
-      return nil
-    }
-
-    reg.registerAsync("studio.host.dispatchSceneEdit") { [self] call in
-      guard let rawStore = call.stateStore else {
-        return HostFunctionReply(resultJson: "{\"applied\":false,\"error\":\"Missing store\"}")
-      }
-      let box = StoreBox(rawStore)
-      let patchJson: String? = {
-        let args = parseCallArgs(call)
-        guard let patch = args["patch"] as? [String: Any] else { return nil }
-        return stringifyJson(patch)
-      }()
-      guard let patchJson else {
-        return HostFunctionReply(resultJson: "{\"applied\":false,\"error\":\"Missing patch\"}")
-      }
-      do {
-        let receipt = try await dispatchSceneEdit(box, payloadJson: patchJson)
-        let depth = parseArgInt(receipt["undoDepth"]) ?? lock.withLock { localPatchUndoDepth }
-        return HostFunctionReply(
-          resultJson: stringifyJson([
-            "applied": parseArgBool(receipt["applied"]),
-            "error": receipt["error"] ?? "",
-            "undoDepth": depth,
-          ]))
-      } catch {
-        let depth = lock.withLock { localPatchUndoDepth }
-        return HostFunctionReply(
-          resultJson: stringifyJson([
-            "applied": false,
-            "error": error.localizedDescription,
-            "undoDepth": depth,
-          ]))
-      }
-    }
-
-    reg.registerAsync("studio.host.consumePointerMods") { _ in
-      HostFunctionReply(resultJson: "{\"isMulti\":false}")
-    }
-
-    reg.register("studio.host.applySelectionDom") { _ in nil }
-
-    reg.register("studio.host.syncTitle") { _ in nil }
-
     reg.registerAsync("studio.host.prepareLoad") { [self] call in
-      guard let rawStore = call.stateStore else { return HostFunctionReply(resultJson: "{}") }
-      let box = StoreBox(rawStore)
+      guard call.stateStore != nil else { return HostFunctionReply(resultJson: "{}") }
       let replyJson: String = {
         let args = parseCallArgs(call)
         switch jsonString(args["mode"]) {
         case "cancelDirectMedia":
-          cancelActiveDirectMediaBuild(box, resetEditing: true)
           return "{}"
         case "close":
-          cancelActiveDirectMediaBuild(box, resetEditing: true)
-          let cancelledFrame = lock.withLock { () -> Task<Void, Never>? in
-            pendingDirectImageName = ""
-            pendingDirectImageData = nil
+          lock.withLock {
             localOverrideSession = false
-            frameAutoGen += 1
-            frameUndoPoseJson = nil
-            lastWalkPoseJson = nil
-            let ft = frameAutoTask
-            frameAutoTask = nil
             sceneBookmarkNames.removeAll()
             savedBookmarks.removeAll()
             queuedReplayPatchJsons.removeAll()
@@ -368,6 +203,7 @@ extension StudioHostRuntime {
             loadedDemoId = ""
             loadedDemoSource = ""
             activeModelConfigUrl = ""
+            activeDirectSource = ""
             activeExplicitSidecar = nil
             activeSceneThreeLiveApplied = false
             pendingRawGlbThreeLiveJson = nil
@@ -379,19 +215,13 @@ extension StudioHostRuntime {
             sceneDefaultTarget = ""
             lastWalkPitchDeg = .nan
             scriptCompileStartedAt = 0
-            return ft
           }
-          cancelledFrame?.cancel()
           _ = clearPendingCompile()
           return "{}"
         default:
           let preserveView = jsonBool(args["preserveView"])
           let viewer = args["viewer"] as? [String: Any]
-          if !preserveView {
-            syncViewerCache(viewer)
-          } else if viewer != nil {
-            syncViewerCache(viewer)
-          }
+          if !preserveView || viewer != nil { syncViewerCache(viewer) }
           let exp = (args["explicitConfig"] as? [String: Any]).flatMap { $0.isEmpty ? nil : $0 }
           let sceneThreeLiveApplied = jsonBool(args["sceneThreeLiveApplied"])
           let touchedMood = jsonBool(args["userTouchedMood"])
@@ -400,8 +230,7 @@ extension StudioHostRuntime {
           let explicitLayers = jsonBool(args["explicitLayersFromBridge"])
           let isSwitching = jsonBool(args["isSwitchingModel"])
           let queued: [String] = ((args["queuedReplayPatches"] as? [Any]) ?? []).compactMap {
-            guard let obj = $0 as? [String: Any] else { return nil }
-            return stringifyJson(obj)
+            ($0 as? [String: Any]).map { stringifyJson($0) }
           }
           let hasPendingArr = args["activeBridgePendingPatches"] is [Any]
           let pendingArr: [String] = ((args["activeBridgePendingPatches"] as? [Any]) ?? []).compactMap {
@@ -429,11 +258,10 @@ extension StudioHostRuntime {
             scriptCompileStartedAt = 0
             if isSwitching {
               localPatchUndoDepth = 0
+              activeDirectSource = ""
               queuedReplayPatchJsons = queued
             }
-            if hasPendingArr {
-              activeBridgePendingPatchJsons = pendingArr
-            }
+            if hasPendingArr { activeBridgePendingPatchJsons = pendingArr }
             return localPatchUndoDepth
           }
           let prevModelUrl = jsonString(args["prevModelUrl"])
@@ -464,29 +292,17 @@ extension StudioHostRuntime {
               let pending = pendingRawGlbThreeLiveJson
               pendingRawGlbThreeLiveJson = nil
               return (
-                pending,
-                scriptCompileStartedAt,
-                pendingCompile?.kind ?? "",
-                sceneBookmarkNames,
-                savedBookmarks,
-                hostOpenedScene,
-                explicitLayersFromBridge,
-                userTouchedMood,
-                userTouchedView,
-                activeSceneThreeLiveApplied,
-                activeExplicitSidecar,
-                lastViewerConfigJson
+                pending, scriptCompileStartedAt, pendingCompile?.kind ?? "",
+                sceneBookmarkNames, savedBookmarks, hostOpenedScene,
+                explicitLayersFromBridge, userTouchedMood, userTouchedView,
+                activeSceneThreeLiveApplied, activeExplicitSidecar, lastViewerConfigJson
               )
             }
             let rawTlJson = jsonString(args["threeLiveJson"]).trimmingCharacters(in: .whitespacesAndNewlines)
-            var threeLiveObj: [String: Any]? = nil
-            if let pending = snap.0 {
-              threeLiveObj = parseJsonObject(pending)
-            } else if !rawTlJson.isEmpty && rawTlJson != "{}" {
-              threeLiveObj = parseJsonObject(rawTlJson)
-            }
-            let bridgeActive = isBridgeProjectActive(s)
-            let savedBms = bridgeActive ? snap.4 : loadLocalSavedBookmarks(s)
+            let threeLiveObj: [String: Any]? =
+              snap.0.flatMap { parseJsonObject($0) }
+              ?? ((!rawTlJson.isEmpty && rawTlJson != "{}") ? parseJsonObject(rawTlJson) : nil)
+            let savedBms = isBridgeProjectActive(s) ? snap.4 : loadLocalSavedBookmarks(s)
             let compileStartMs: Int64 = snap.1 > 0 ? Int64((snap.1 * 1000.0).rounded()) : 0
             var out: [String: Any] = [
               "threeLive": threeLiveObj ?? NSNull(),
@@ -508,21 +324,16 @@ extension StudioHostRuntime {
               let viewerObj = snap.11.flatMap { parseJsonObject($0) } ?? (exp?["viewer"] as? [String: Any])
               out["hostLastViewerConfig"] = viewerObj ?? NSNull()
               out["hostActiveExplicitConfig"] = exp ?? NSNull()
-              let hasTitle = !(jsonString(exp?["title"]).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-              let hasSub = !(jsonString(exp?["subtitle"]).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-              out["hostActiveExplicitTitle"] = hasTitle
-              out["hostActiveExplicitSubtitle"] = hasSub
+              out["hostActiveExplicitTitle"] = !(jsonString(exp?["title"]).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+              out["hostActiveExplicitSubtitle"] = !(jsonString(exp?["subtitle"]).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             cont.resume(returning: stringifyJson(out))
           } else {
-            let viewer = args["viewer"] as? [String: Any]
-            syncViewerCache(viewer)
+            syncViewerCache(args["viewer"] as? [String: Any])
             let applied = jsonBool(args["sceneThreeLiveApplied"])
             let resolvedTarget = jsonString(args["resolvedSceneTarget"]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let validTarget = !resolvedTarget.isEmpty && frameParseTargetMeters(resolvedTarget) != nil
-            let sc = (args["sceneBookmarkNames"] as? [Any])?.compactMap {
-              ($0 as? String).flatMap { $0.isEmpty ? nil : $0 }
-            }
+            let validTarget = !resolvedTarget.isEmpty && isValidTargetMeters(resolvedTarget)
+            let sc = (args["sceneBookmarkNames"] as? [Any])?.compactMap { ($0 as? String).flatMap { $0.isEmpty ? nil : $0 } }
             let sv = (args["savedBookmarks"] as? [Any])?.compactMap { $0 as? [String: Any] }
             let queuedJsons = lock.withLock { () -> [String] in
               hostOpenedScene = false
@@ -539,15 +350,10 @@ extension StudioHostRuntime {
               queuedReplayPatchJsons.removeAll()
               return copy
             }
-            let pendingUrlJson = completePendingCompileOnMain(
-              box, store: s, elapsedLabel: jsonString(args["elapsedLabel"]))
+            let pendingUrlJson = completePendingCompileOnMain(box, store: s, elapsedLabel: jsonString(args["elapsedLabel"]))
             let queuedObjs: [[String: Any]] = queuedJsons.compactMap { parseJsonObject($0) }
             let pendingUrlObj: Any = pendingUrlJson.flatMap { parseJsonObject($0) } ?? NSNull()
-            cont.resume(
-              returning: stringifyJson([
-                "pendingUrlUpdate": pendingUrlObj,
-                "queuedReplayPatches": queuedObjs,
-              ]))
+            cont.resume(returning: stringifyJson(["pendingUrlUpdate": pendingUrlObj, "queuedReplayPatches": queuedObjs]))
           }
         }
       }
@@ -571,8 +377,7 @@ extension StudioHostRuntime {
         return HostFunctionReply(resultJson: "{\"ok\":true}")
       case "restore":
         let navId = { jsonInt(parseCallArgs(call)["navId"], 0) }()
-        let snap = lock.withLock { navSnapshots[navId] }
-        guard let snap else {
+        guard let snap = lock.withLock({ navSnapshots[navId] }) else {
           return HostFunctionReply(resultJson: "{\"restored\":false}")
         }
         let replyJson = await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
@@ -583,17 +388,11 @@ extension StudioHostRuntime {
         }
         return HostFunctionReply(resultJson: replyJson)
       case "closePending":
-        let kinds: Set<String> = {
-          let args = parseCallArgs(call)
-          return Set(((args["kinds"] as? [Any]) ?? []).compactMap { $0 as? String })
-        }()
+        let kinds: Set<String> = { Set(((parseCallArgs(call)["kinds"] as? [Any]) ?? []).compactMap { $0 as? String }) }()
         let pending = lock.withLock { pendingCompile.map { ($0.kind, $0.token) } }
-        let restore =
-          (pending != nil && kinds.contains(pending!.0))
-          ? clearPendingCompile(expectedToken: pending!.1)?.prev : nil
-        guard let restore else {
-          return HostFunctionReply(resultJson: "{\"restored\":false}")
-        }
+        guard let pending, kinds.contains(pending.0),
+          let restore = clearPendingCompile(expectedToken: pending.1)?.prev
+        else { return HostFunctionReply(resultJson: "{\"restored\":false}") }
         let replyJson = await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
           postState(box) { [self] s in
             restoreSceneSnapshot(s, snap: restore)
@@ -609,35 +408,27 @@ extension StudioHostRuntime {
           let args = parseCallArgs(call)
           return (jsonString(args["versionId"]), jsonBool(args["reloadBase"]))
         }()
-        let json = await applyLocalRestore(box, versionId: vid, reloadBase: reloadBase)
-        return HostFunctionReply(resultJson: json)
+        return HostFunctionReply(resultJson: await applyLocalRestore(box, versionId: vid, reloadBase: reloadBase))
       case "release":
-        let ids: [Int] = {
-          let args = parseCallArgs(call)
-          return ((args["ids"] as? [Any]) ?? []).map { jsonInt($0, 0) }
-        }()
-        lock.withLock {
-          for id in ids { navSnapshots.removeValue(forKey: id) }
-        }
+        let ids: [Int] = { ((parseCallArgs(call)["ids"] as? [Any]) ?? []).map { jsonInt($0, 0) } }()
+        lock.withLock { for id in ids { navSnapshots.removeValue(forKey: id) } }
         return HostFunctionReply(resultJson: "{\"ok\":true}")
       case "beginPending":
         let (kind, name, pushHistory, nextCode, pendingUrlJson) = {
           () -> (String, String, Bool, String, String?) in
           let args = parseJsonObject(rawArgsJson) ?? parseCallArgs(call)
-          let pUrl = (args["pendingUrlUpdate"] as? [String: Any]).map { stringifyJson($0) }
           return (
             jsonString(args["kind"], "url"),
             jsonString(args["name"]),
             jsonBool(args["pushHistory"]),
             jsonString(args["nextCode"]),
-            pUrl
+            (args["pendingUrlUpdate"] as? [String: Any]).map { stringifyJson($0) }
           )
         }()
         await postStateAsync(box) { [self] s in
-          let prev = captureSceneSnapshot(s)
           beginPendingCompile(
-            box, kind: kind, prev: prev, name: name, pushHistory: pushHistory,
-            nextCode: nextCode, pendingUrlUpdateJson: pendingUrlJson)
+            box, kind: kind, prev: captureSceneSnapshot(s), name: name,
+            pushHistory: pushHistory, nextCode: nextCode, pendingUrlUpdateJson: pendingUrlJson)
         }
         return HostFunctionReply(resultJson: "{\"ok\":true}")
       case "clearPending":
@@ -646,6 +437,100 @@ extension StudioHostRuntime {
       case "handleError":
         let msg = { jsonString(parseCallArgs(call)["message"], "Scene error") }()
         handleSceneCompileError(box, message: msg)
+        return HostFunctionReply(resultJson: "{\"ok\":true}")
+      case "status":
+        let (restoring, hasPending) = lock.withLock { (isRestoringVersion, pendingCompile != nil) }
+        return HostFunctionReply(resultJson: stringifyJson(["isRestoringVersion": restoring, "hasPendingCompile": hasPending]))
+      case "syncBookmarks":
+        let (scJson, svJson) = { () -> (String?, String?) in
+          let args = parseCallArgs(call)
+          return (
+            (args["sceneBookmarkNames"] as? [Any]).map { stringifyJson($0) },
+            (args["savedBookmarks"] as? [Any]).map { stringifyJson($0) }
+          )
+        }()
+        lock.withLock {
+          if let scJson {
+            sceneBookmarkNames = parseJsonArray(scJson).compactMap { ($0 as? String).flatMap { $0.isEmpty ? nil : $0 } }
+          }
+          if let svJson {
+            savedBookmarks = parseJsonArray(svJson).compactMap { $0 as? [String: Any] }
+          }
+        }
+        return HostFunctionReply(resultJson: "{\"ok\":true}")
+      case "captureTemp":
+        let snapId = await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
+          postState(box) { [self] s in
+            let snap = captureSceneSnapshot(s)
+            let id = lock.withLock { () -> String in
+              tempSnapSeq += 1
+              let key = "t_\(tempSnapSeq)"
+              if tempSnapOrder.count >= 16 {
+                let oldest = tempSnapOrder.removeFirst()
+                tempSnapshots.removeValue(forKey: oldest)
+              }
+              tempSnapOrder.append(key)
+              tempSnapshots[key] = snap
+              return key
+            }
+            cont.resume(returning: id)
+          }
+        }
+        return HostFunctionReply(resultJson: stringifyJson(["snapId": snapId]))
+      case "restoreTemp":
+        let snapId = { jsonString(parseCallArgs(call)["snapId"]) }()
+        let snap = lock.withLock { () -> SceneSnapshot? in
+          tempSnapOrder.removeAll { $0 == snapId }
+          return tempSnapshots.removeValue(forKey: snapId)
+        }
+        guard let snap else { return HostFunctionReply(resultJson: "{\"restored\":false}") }
+        let replyJson = await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
+          postState(box) { [self] s in
+            restoreSceneSnapshot(s, snap: snap)
+            cont.resume(returning: buildRestoreReplyJson())
+          }
+        }
+        return HostFunctionReply(resultJson: replyJson)
+      case "releaseTemp":
+        let snapId = { jsonString(parseCallArgs(call)["snapId"]) }()
+        lock.withLock {
+          tempSnapOrder.removeAll { $0 == snapId }
+          tempSnapshots.removeValue(forKey: snapId)
+        }
+        return HostFunctionReply(resultJson: "{\"ok\":true}")
+      case "pushLocalVersion":
+        let (kind, summary, blobId, inlineCode, patchJson, initialSource) = {
+          () -> (String, String, String, String, String, String) in
+          let args = parseCallArgs(call)
+          return (
+            jsonString(args["kind"], "code"),
+            jsonString(args["summary"]),
+            jsonString(args["blobId"]).trimmingCharacters(in: .whitespacesAndNewlines),
+            jsonString(args["code"]),
+            (args["patchJson"] as? String) ?? "",
+            jsonString(args["initialSource"])
+          )
+        }()
+        if kind == "patch" {
+          pushLocalVersion(box, kind: "patch", code: nil, summary: summary, patchJson: patchJson.isEmpty ? nil : patchJson)
+        } else {
+          let code = !blobId.isEmpty ? (readBlobUtf8(box.store, blobId: blobId) ?? "") : inlineCode
+          let isEmpty = lock.withLock { localVersions.isEmpty }
+          if isEmpty {
+            let active = lock.withLock { activeDirectSource }
+            let seed = !initialSource.isEmpty ? initialSource : (!active.isEmpty ? active : readStr(box.store, "inlineCode", ""))
+            if !seed.isEmpty { resetLocalVersions(box, kind: "code", code: seed, summary: "Initial script") }
+          }
+          pushLocalVersion(box, kind: "code", code: code, summary: summary)
+        }
+        return HostFunctionReply(resultJson: "{\"ok\":true}")
+      case "setActiveDirectSource":
+        let (blobId, codeArg) = { () -> (String, String) in
+          let args = parseCallArgs(call)
+          return (jsonString(args["blobId"]).trimmingCharacters(in: .whitespacesAndNewlines), jsonString(args["code"]))
+        }()
+        let next = !blobId.isEmpty ? (readBlobUtf8(box.store, blobId: blobId) ?? "") : codeArg
+        lock.withLock { activeDirectSource = next }
         return HostFunctionReply(resultJson: "{\"ok\":true}")
       default:
         return HostFunctionReply(resultJson: "{\"ok\":false}")
@@ -659,37 +544,124 @@ extension StudioHostRuntime {
       let fallbackArgs = call.args
       let op = { jsonString(parseCallArgs(call)["op"]) }()
       switch op {
-      case "readInput":
-        return HostFunctionReply(resultJson: "{\"value\":\"\"}")
       case "decodeLegacyB64":
         let payload = { jsonString(parseCallArgsRaw(rawArgsJson, fallbackArgs)["payload"]) }()
         return HostFunctionReply(resultJson: decodeLegacyB64Json(payload))
-      case "arPreflight":
-        return HostFunctionReply(resultJson: "{\"ok\":true}")
-      case "exportModel":
-        let fmt = {
-          jsonString(parseCallArgsRaw(rawArgsJson, fallbackArgs)["format"])
-            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      case "resolveSource":
+        let src = await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
+          postState(box) { [self] s in
+            let active = lock.withLock { activeDirectSource }
+            cont.resume(returning: !active.isEmpty ? active : readStr(s, "inlineCode", ""))
+          }
+        }
+        if src.isEmpty { return HostFunctionReply(resultJson: "{\"code\":\"\",\"blobId\":\"\",\"owned\":false}") }
+        let data = Data(src.utf8)
+        if data.count <= 200_000 {
+          return HostFunctionReply(resultJson: stringifyJson(["code": src, "blobId": "", "owned": false]))
+        }
+        do {
+          let handle = try AetherBlobRegistry.shared.register(
+            store: box.store, data: data, mimeType: "text/javascript", name: "scene.js", owner: studioTrustedBlobOwner
+          )
+          return HostFunctionReply(resultJson: stringifyJson(["code": "", "blobId": handle.blobId, "owned": true]))
+        } catch {
+          return HostFunctionReply(resultJson: stringifyJson(["error": error.localizedDescription]))
+        }
+      case "readAsset":
+        let (relPath, asBlob, mime) = { () -> (String, Bool, String) in
+          let args = parseCallArgsRaw(rawArgsJson, fallbackArgs)
+          return (jsonString(args["path"]), jsonBool(args["asBlob"]), jsonString(args["mimeType"]))
         }()
-        if fmt == "js" {
-          let entry = readStr(rawStore, "entryFile", "")
-          Task { await self.exportCurrentScript(box, entry: entry) }
+        return HostFunctionReply(resultJson: readBundledAssetIosJson(box.store, relPath: relPath, asBlob: asBlob, mimeType: mime))
+      case "prepareDirectMedia":
+        let (label, scriptName) = { () -> (String, String) in
+          let args = parseCallArgsRaw(rawArgsJson, fallbackArgs)
+          return (jsonString(args["label"], "scene"), jsonString(args["scriptName"]))
+        }()
+        await prepareDirectMediaIos(box, label: label, scriptNameOverride: scriptName)
+        return HostFunctionReply(resultJson: "{\"ok\":true}")
+      case "finalizeDirectMedia":
+        let (blobId, codeArg, label, summary) = { () -> (String, String, String, String) in
+          let args = parseCallArgsRaw(rawArgsJson, fallbackArgs)
+          return (
+            jsonString(args["blobId"]).trimmingCharacters(in: .whitespacesAndNewlines),
+            jsonString(args["code"]),
+            jsonString(args["label"], "scene"),
+            jsonString(args["summary"])
+          )
+        }()
+        let code = !blobId.isEmpty ? (readBlobUtf8(box.store, blobId: blobId) ?? "") : codeArg
+        lock.withLock { activeDirectSource = code }
+        resetLocalVersions(box, kind: "code", code: code, summary: summary.isEmpty ? "From \(label)" : summary)
+        return HostFunctionReply(resultJson: "{\"ok\":true}")
+      case "executeScript":
+        let (blobId, codeArg, name) = { () -> (String, String, String) in
+          let args = parseCallArgsRaw(rawArgsJson, fallbackArgs)
+          return (
+            jsonString(args["blobId"]).trimmingCharacters(in: .whitespacesAndNewlines),
+            jsonString(args["code"]),
+            jsonString(args["name"], "scene.js")
+          )
+        }()
+        let code = !blobId.isEmpty ? (readBlobUtf8(box.store, blobId: blobId) ?? "") : codeArg
+        guard !code.isEmpty else {
+          return HostFunctionReply(resultJson: "{\"ok\":false,\"error\":\"Empty script\"}")
+        }
+        lock.withLock { scriptCompileStartedAt = Date().timeIntervalSince1970 }
+        let same = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+          postState(box) { [self] s in
+            let isSame = readStr(s, "inlineCode", "") == code
+            s.setState(key: "modelUrl", value: "")
+            s.setState(key: "inlineCode", value: isSame ? "" : code)
+            s.setState(key: "entryFile", value: name)
+            s.setState(key: "modelFile", value: "")
+            s.setState(key: "hasModel", value: "true")
+            s.setState(key: "canShareLink", value: "true")
+            cont.resume(returning: isSame)
+          }
+        }
+        if same {
+          try? await Task.sleep(nanoseconds: 16_000_000)
+          await postStateAsync(box) { s in s.setState(key: "inlineCode", value: code) }
         }
         return HostFunctionReply(resultJson: "{\"ok\":true}")
+      case "openBlob":
+        let (blobId, kind, name, sizeLabel, summary) = { () -> (String, String, String, String, String) in
+          let args = parseCallArgsRaw(rawArgsJson, fallbackArgs)
+          let k = jsonString(args["kind"], "model")
+          return (
+            jsonString(args["blobId"]).trimmingCharacters(in: .whitespacesAndNewlines),
+            k,
+            jsonString(args["name"], k == "script" ? "scene.js" : "model.glb"),
+            jsonString(args["sizeLabel"]),
+            jsonString(args["summary"], "Initial script")
+          )
+        }()
+        return HostFunctionReply(resultJson: await openBlobIos(box, blobId: blobId, kind: kind, name: name, sizeLabel: sizeLabel, summary: summary))
+      case "openGltfBundle":
+        let (gltfBlobId, gltfName, entriesJson) = { () -> (String, String, String) in
+          let args = parseCallArgsRaw(rawArgsJson, fallbackArgs)
+          return (
+            jsonString(args["gltfBlobId"]).trimmingCharacters(in: .whitespacesAndNewlines),
+            jsonString(args["gltfName"], "scene.gltf"),
+            (args["entries"] as? [Any]).map { stringifyJson($0) } ?? "[]"
+          )
+        }()
+        return HostFunctionReply(resultJson: await openGltfBundleIos(box, gltfBlobId: gltfBlobId, gltfName: gltfName, entriesJson: entriesJson))
       case "shareMeta":
         let replyJson = await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
           postState(box) { [self] s in
-            let src = readStr(s, "inlineCode", "")
-            let bytes = src.utf8.count
             let meta = lock.withLock {
-              (localPatchUndoDepth, loadedDemoId, loadedDemoSource, activeModelConfigUrl)
+              (localPatchUndoDepth, loadedDemoId, loadedDemoSource, activeModelConfigUrl, activeDirectSource)
             }
+            let src = !meta.4.isEmpty ? meta.4 : readStr(s, "inlineCode", "")
+            let bytes = src.utf8.count
             cont.resume(
               returning: stringifyJson([
                 "undoDepth": meta.0,
                 "loadedDemoId": meta.1,
                 "isUnmodifiedDemo": !meta.1.isEmpty && src == meta.2,
-                "activeDirectSource": "",
+                "activeDirectSource": bytes <= 200_000 ? src : "",
                 "sourceTooLarge": bytes > maxLinkScriptBytes,
                 "activeModelConfigUrl": meta.3,
               ]))
@@ -701,7 +673,10 @@ extension StudioHostRuntime {
           let args = parseCallArgsRaw(rawArgsJson, fallbackArgs)
           return (jsonString(args["code"]), jsonString(args["target"], "scene.js"))
         }()
-        lock.withLock { scriptCompileStartedAt = Date().timeIntervalSince1970 }
+        lock.withLock {
+          activeDirectSource = code
+          scriptCompileStartedAt = Date().timeIntervalSince1970
+        }
         let same = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
           postState(box) { [self] s in
             let isSame = readStr(s, "inlineCode", "") == code
@@ -740,8 +715,7 @@ extension StudioHostRuntime {
       case "readGlbHeader":
         let url = { jsonString(parseCallArgs(call)["url"]) }()
         let tlJson = url.isEmpty ? nil : await readGlbThreeLiveJsonFromUrl(url)
-        let tlObj: Any = tlJson.flatMap { parseJsonObject($0) } ?? NSNull()
-        return HostFunctionReply(resultJson: stringifyJson(["threeLive": tlObj]))
+        return HostFunctionReply(resultJson: stringifyJson(["threeLive": tlJson.flatMap { parseJsonObject($0) } ?? NSNull()]))
       case "openScript":
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
           let args = parseCallArgsRaw(rawArgsJson, fallbackArgs)

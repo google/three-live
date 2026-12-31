@@ -22,6 +22,8 @@ export function CreateModal({
   setCreatePasteCode, setCreatePasteFilename, setCreatePromptText, setCreateTab, setCreateUrl,
   onOpenCreateAiSettings, onOpenFromUrl, onCloseCreateDialog, onSetCreateMediaWorkflow,
   onSetCreatePromptWorkflow, onLoadStarterScript, onCompilePastedScript,
+  onPickCreateFiles, onRemoveCreateFile, onSubmitCreateFiles,
+  onLoadSampleAduDrawings, onSubmitCreateFromPrompt, onSubmitCreateFromMedia,
 }) {
   return (
     <Box id="studio_create_overlay" className="studio-modal-overlay">
@@ -215,7 +217,7 @@ export function CreateModal({
                   className={createPromptBusy || !createPromptCanSubmit || !createPromptText ? 'studio-btn studio-btn-primary-md studio-btn-primary-md-disabled' : 'studio-btn studio-btn-primary-md'}
                   disabled={createPromptBusy || !createPromptCanSubmit || !createPromptText}
                   onClick={() =>
-                    Aether.host('studio.submitCreateFromPrompt', {prompt: createPromptText})
+                    onSubmitCreateFromPrompt({prompt: createPromptText})
                   }>
                   {createPromptBusy ? 'Starting…' : createPromptBtnLabel}
                 </Button>
@@ -229,7 +231,7 @@ export function CreateModal({
               <Button
                 id="studio_create_pick_open_btn"
                 className="studio-dropzone"
-                onClick={() => Aether.host('studio.pickCreateFiles', {kind: 'open'})}>
+                onClick={() => onPickCreateFiles({kind: 'open'})}>
                 <VStack className="studio-g-4 studio-items-center studio-w-full">
                   <Text className="studio-subheading-accent">
                     Choose files…
@@ -253,7 +255,7 @@ export function CreateModal({
                         <Button
                           className="studio-btn studio-btn-tag-remove"
                           aria-label={'Remove ' + f.name}
-                          onClick={() => Aether.host('studio.removeCreateFile', {kind: 'open', id: f.id})}>
+                          onClick={() => onRemoveCreateFile({kind: 'open', id: f.id})}>
                           ×
                         </Button>
                       </HStack>
@@ -263,7 +265,7 @@ export function CreateModal({
                     <Button
                       id="studio_create_submit_files_btn"
                       className="studio-btn studio-btn-primary-sm"
-                      onClick={() => Aether.host('studio.submitCreateFiles')}>
+                      onClick={() => onSubmitCreateFiles()}>
                       {createQueuedFiles.length === 1
                         ? 'Open (1 file)'
                         : 'Open (' + createQueuedFiles.length + ' files)'}
@@ -423,7 +425,7 @@ export function CreateModal({
                 id="studio_create_pick_media_btn"
                 className="studio-dropzone"
                 disabled={createMediaBusy || createMediaSampleBusy}
-                onClick={() => Aether.host('studio.pickCreateFiles', {kind: 'media'})}>
+                onClick={() => onPickCreateFiles({kind: 'media'})}>
                 <VStack className="studio-g-4 studio-items-center studio-w-full">
                   <Text className="studio-subheading-accent">
                     Choose images or PDFs…
@@ -439,7 +441,7 @@ export function CreateModal({
                   id="studio_create_sample_adu_btn"
                   className="studio-btn studio-chip-btn studio-wrap-text"
                   disabled={createMediaBusy || createMediaSampleBusy}
-                  onClick={() => Aether.host('studio.loadSampleAduDrawings', {})}>
+                  onClick={() => onLoadSampleAduDrawings()}>
                   {createMediaSampleBusy ? 'Loading sample…' : 'Try sample ADU drawings (5 sheets)'}
                 </Button>
                 {createMediaFiles.length > 1 && (
@@ -447,7 +449,7 @@ export function CreateModal({
                     id="studio_create_clear_media_btn"
                     className="studio-btn studio-btn-ghost-xs"
                     disabled={createMediaBusy || createMediaSampleBusy}
-                    onClick={() => Aether.host('studio.removeCreateFile', {kind: 'media', all: 'true'})}>
+                    onClick={() => onRemoveCreateFile({kind: 'media', all: 'true'})}>
                     Clear all ({createMediaFiles.length})
                   </Button>
                 )}
@@ -466,7 +468,7 @@ export function CreateModal({
                         className="studio-btn studio-btn-tag-remove studio-shrink-0"
                         disabled={createMediaBusy || createMediaSampleBusy}
                         aria-label={'Remove ' + f.name}
-                        onClick={() => Aether.host('studio.removeCreateFile', {kind: 'media', id: f.id})}>
+                        onClick={() => onRemoveCreateFile({kind: 'media', id: f.id})}>
                         ×
                       </Button>
                     </HStack>
@@ -523,7 +525,7 @@ export function CreateModal({
                   className={createMediaBusy || createMediaSampleBusy || !createMediaCanSubmit ? 'studio-btn studio-btn-primary-md studio-btn-primary-md-disabled' : 'studio-btn studio-btn-primary-md'}
                   disabled={createMediaBusy || createMediaSampleBusy || !createMediaCanSubmit}
                   onClick={() =>
-                    Aether.host('studio.submitCreateFromMedia', {prompt: createMediaPrompt})
+                    onSubmitCreateFromMedia({prompt: createMediaPrompt})
                   }>
                   {createMediaBusy ? 'Starting…' : createMediaBtnLabel}
                 </Button>

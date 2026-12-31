@@ -870,13 +870,10 @@ test('Studio TSX, Web, Android, and iOS maintain solar mood binding parity', () 
   const sharedLibSrc = readSharedLibSource(STUDIO_ROOT);
   assert.ok(sharedLibSrc.includes('normalizeSolarMood'), 'shared src/lib/ must implement normalizeSolarMood');
   assert.ok(sharedLibSrc.includes('timeOfDayExpr'), 'shared src/lib/ must implement timeOfDayExpr');
-  const sidecarLibSrc = fs.readFileSync(path.join(STUDIO_ROOT, 'src', 'lib', 'sidecar_config.mjs'), 'utf8');
+  assert.ok(sharedLibSrc.includes('isNumericMood'), 'shared src/lib/ must implement isNumericMood');
   for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
-    const rawHost = readHostSource(hostPath === WEB_HOST_PATH ? 'web' : hostPath === ANDROID_HOST_PATH ? 'android' : 'ios', STUDIO_ROOT);
-    const src = hostPath === WEB_HOST_PATH ? rawHost + '\n' + sidecarLibSrc : rawHost;
-    for (const token of ['isNumericMood', 'viewMood']) {
-      assert.ok(src.includes(token), `${path.basename(hostPath)} must implement ${token}`);
-    }
+    const src = readHostSource(hostPath === WEB_HOST_PATH ? 'web' : hostPath === ANDROID_HOST_PATH ? 'android' : 'ios', STUDIO_ROOT);
+    assert.ok(src.includes('viewMood'), `${path.basename(hostPath)} must implement viewMood`);
   }
   const androidSrc = readHostSource('android', STUDIO_ROOT);
   const openModelIdx = androidSrc.indexOf('internal fun AppHostFunctions.openLocalModelFile');

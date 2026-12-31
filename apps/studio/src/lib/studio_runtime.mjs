@@ -21,6 +21,7 @@ import {autoFrameShot, cancelAutoFrame, undoFrame} from './auto_frame.mjs';
 import {onBookmarkChange, saveBookmarkView, selectBookmark} from './bookmarks.mjs';
 import {
   connectBridge,
+  reportPatchFailure,
   scheduleBridgeContextSync,
   selectBridgeRunner,
   setBackendMode,
@@ -28,6 +29,7 @@ import {
   setEditSpeedMode,
 } from './bridge_client.mjs';
 import {
+  applyCameraRelay,
   centerOnSelection,
   dismissFrameError,
   levelCamera,
@@ -38,6 +40,26 @@ import {
   setNavigation,
   squareUpSelection,
 } from './camera_controller.mjs';
+import {
+  loadSampleAduDrawings,
+  pickCreateFiles,
+  pickFiles,
+  removeCreateFile,
+  submitCreateFiles,
+  submitCreateFromMedia,
+  submitCreateFromPrompt,
+} from './create_files.mjs';
+import {
+  clearCreateMediaEntries,
+  clearCreateOpenEntries,
+  syncCreateMediaCapability,
+} from './create_queue.mjs';
+import {
+  cancelDirectMediaBuild,
+  clearPendingImage,
+  sendEdit,
+} from './direct_edit.mjs';
+import {onEditResult} from './edit_dispatch.mjs';
 import {
   closeCreateDialog,
   compilePastedScript,
@@ -70,7 +92,7 @@ import {
   reopenBridgeProject,
   syncLifecycleFromRestore,
 } from './project_lifecycle.mjs';
-import {activateAR, exportModel, openUrl} from './scene_actions.mjs';
+import {activateAR, exportModel, openUrl, setRoomPreview} from './scene_actions.mjs';
 import {
   loadDemoById,
   openFromHash,
@@ -96,7 +118,7 @@ import {
   selectDirectProvider,
   selectPhotoProvider,
 } from './settings_controller.mjs';
-import {shareLink} from './share_link.mjs';
+import {openOnPhone, shareLink} from './share_link.mjs';
 import {bootStudio, drainHostEvents} from './studio_boot.mjs';
 import {sreg} from './studio_store.mjs';
 import {copyPrompt, resetView, setTimeOfDay, setViewOption} from './view_controller.mjs';
@@ -106,12 +128,18 @@ let runtimeWired = false;
 export function ensureStudioRuntimeWired() {
   if (runtimeWired && sreg.applyProject === applyProject) return;
   runtimeWired = true;
+  sreg.applyCameraRelay = applyCameraRelay;
   sreg.applyProject = applyProject;
+  sreg.cancelDirectMediaBuild = cancelDirectMediaBuild;
+  sreg.clearCreateMediaEntries = clearCreateMediaEntries;
+  sreg.clearCreateOpenEntries = clearCreateOpenEntries;
   sreg.closeProjectToHome = closeProjectToHome;
   sreg.connectBridge = connectBridge;
   sreg.notifyScriptModalDiskChange = notifyScriptModalDiskChange;
   sreg.openFromHash = openFromHash;
+  sreg.reportPatchFailure = reportPatchFailure;
   sreg.scheduleBridgeContextSync = scheduleBridgeContextSync;
+  sreg.syncCreateMediaCapability = syncCreateMediaCapability;
   sreg.syncLifecycleFromRestore = syncLifecycleFromRestore;
 }
 
@@ -301,6 +329,18 @@ function wiredRenderCycles(args) { ensureStudioRuntimeWired(); return renderCycl
 function wiredSavePhoto(args) { ensureStudioRuntimeWired(); return savePhoto(args); }
 function wiredSharePhoto(args) { ensureStudioRuntimeWired(); return sharePhoto(args); }
 function wiredAutoFrameShot() { ensureStudioRuntimeWired(); return autoFrameShot(); }
+function wiredClearPendingImage() { ensureStudioRuntimeWired(); return clearPendingImage(); }
+function wiredOnEditResult(args) { ensureStudioRuntimeWired(); return onEditResult(args); }
+function wiredPickFiles(args) { ensureStudioRuntimeWired(); return pickFiles(args); }
+function wiredSendEdit() { ensureStudioRuntimeWired(); return sendEdit(); }
+function wiredPickCreateFiles(args) { ensureStudioRuntimeWired(); return pickCreateFiles(args); }
+function wiredRemoveCreateFile(args) { ensureStudioRuntimeWired(); return removeCreateFile(args); }
+function wiredSubmitCreateFiles() { ensureStudioRuntimeWired(); return submitCreateFiles(); }
+function wiredLoadSampleAduDrawings() { ensureStudioRuntimeWired(); return loadSampleAduDrawings(); }
+function wiredSubmitCreateFromPrompt(args) { ensureStudioRuntimeWired(); return submitCreateFromPrompt(args); }
+function wiredSubmitCreateFromMedia(args) { ensureStudioRuntimeWired(); return submitCreateFromMedia(args); }
+function wiredOpenOnPhone() { ensureStudioRuntimeWired(); return openOnPhone(); }
+function wiredSetRoomPreview(args) { ensureStudioRuntimeWired(); return setRoomPreview(args); }
 
 export {
   wiredActivateAR as activateAR,
@@ -308,6 +348,7 @@ export {
   wiredBootStudio as bootStudio,
   wiredCancelAutoFrame as cancelAutoFrame,
   wiredCenterOnSelection as centerOnSelection,
+  wiredClearPendingImage as clearPendingImage,
   wiredClearSelection as clearSelection,
   wiredCloseCreateDialog as closeCreateDialog,
   wiredCloseProject as closeProject,
@@ -325,9 +366,11 @@ export {
   wiredHideSelectedMeshes as hideSelectedMeshes,
   wiredLevelCamera as levelCamera,
   wiredLoadDemoById as loadDemoById,
+  wiredLoadSampleAduDrawings as loadSampleAduDrawings,
   wiredLoadStarterScript as loadStarterScript,
   wiredOnBookmarkChange as onBookmarkChange,
   wiredOnCameraChange as onCameraChange,
+  wiredOnEditResult as onEditResult,
   wiredOnMeshClick as onMeshClick,
   wiredOnPhotoCaptured as onPhotoCaptured,
   onSceneError,
@@ -335,13 +378,17 @@ export {
   wiredOpenAutoFrameAiSettings as openAutoFrameAiSettings,
   wiredOpenCreateDialog as openCreateDialog,
   wiredOpenFromUrl as openFromUrl,
+  wiredOpenOnPhone as openOnPhone,
   wiredOpenPhotoAiSettings as openPhotoAiSettings,
   wiredOpenScriptModal as openScriptModal,
   wiredOpenUrl as openUrl,
   wiredPhotorealRender as photorealRender,
+  wiredPickCreateFiles as pickCreateFiles,
+  wiredPickFiles as pickFiles,
   wiredRecompileScript as recompileScript,
   wiredReframePhoto as reframePhoto,
   wiredReloadScriptFromDisk as reloadScriptFromDisk,
+  wiredRemoveCreateFile as removeCreateFile,
   wiredRemoveSelection as removeSelection,
   wiredRenderCycles as renderCycles,
   wiredReopenBridgeProject as reopenBridgeProject,
@@ -356,6 +403,7 @@ export {
   selectBridgeRunner,
   wiredSelectDirectProvider as selectDirectProvider,
   wiredSelectPhotoProvider as selectPhotoProvider,
+  wiredSendEdit as sendEdit,
   wiredSetBackendMode as setBackendMode,
   setBridgeUrl,
   wiredSetCreateMediaWorkflow as setCreateMediaWorkflow,
@@ -365,12 +413,16 @@ export {
   wiredSetLensMm as setLensMm,
   wiredSetNavigation as setNavigation,
   wiredSetPhotoOrientation as setPhotoOrientation,
+  wiredSetRoomPreview as setRoomPreview,
   wiredSetTimeOfDay as setTimeOfDay,
   wiredSetViewOption as setViewOption,
   wiredShareLink as shareLink,
   wiredSharePhoto as sharePhoto,
   wiredShootPhoto as shootPhoto,
   wiredSquareUpSelection as squareUpSelection,
+  wiredSubmitCreateFiles as submitCreateFiles,
+  wiredSubmitCreateFromMedia as submitCreateFromMedia,
+  wiredSubmitCreateFromPrompt as submitCreateFromPrompt,
   wiredUndoFrame as undoFrame,
   wiredUndoVersion as undoVersion,
 };

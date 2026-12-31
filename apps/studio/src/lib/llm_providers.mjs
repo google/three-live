@@ -83,8 +83,9 @@ export function normalizePhotoProvider(raw) {
 }
 
 export function normalizeAllowedHost(raw) {
-  const s = asStr(raw, '').trim().toLowerCase();
-  if (!s || s.length > 253) return '';
+  const rawStr = asStr(raw, '').trim();
+  if (!rawStr || rawStr.length > 253 || /[^\x21-\x7e]/.test(rawStr)) return '';
+  const s = rawStr.toLowerCase();
   if (s === '[::1]' || s === '::1') return '::1';
   if (s.startsWith('[') || s.endsWith(']') || s.includes(':')) return '';
   if (s.startsWith('.') || s.endsWith('.') || s.includes('..')) return '';

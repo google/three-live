@@ -129,7 +129,7 @@ export function setTimeOfDay(args) {
       if (prevMood) write('viewMood', hourStr);
     }
   });
-  void callHost('studio.host.camera', {op: 'syncUserTouched', userTouchedMood: true}).catch(() => {});
+  void callHost('studio.host.viewport', {op: 'syncUserTouched', userTouchedMood: true}).catch(() => {});
 }
 
 export async function setViewOption(keyRaw, raw) {
@@ -143,7 +143,7 @@ export async function setViewOption(keyRaw, raw) {
       }
       write('autoRotate', next);
     });
-    void callHost('studio.host.camera', {
+    void callHost('studio.host.viewport', {
       op: 'autoRotate',
       enabled: next,
     }).catch(() => {});
@@ -158,7 +158,7 @@ export async function setViewOption(keyRaw, raw) {
       write('viewExposureAttr', String(clamped));
       write('viewExposureLabel', clamped.toFixed(2));
     });
-    void callHost('studio.host.camera', {op: 'setExposureAttr', value: String(clamped)}).catch(() => {});
+    void callHost('studio.host.viewport', {op: 'setExposureAttr', value: String(clamped)}).catch(() => {});
   } else if (key === 'exposureAuto') {
     const next = parseBoolArg(raw);
     const curRaw = readNum('viewExposure', DEFAULT_VIEW_EXPOSURE);
@@ -170,13 +170,13 @@ export async function setViewOption(keyRaw, raw) {
       write('viewExposureAttr', nextAttr);
       write('viewExposureLabel', next ? 'Auto' : cur.toFixed(2));
     });
-    void callHost('studio.host.camera', {op: 'setExposureAttr', value: nextAttr}).catch(() => {});
+    void callHost('studio.host.viewport', {op: 'setExposureAttr', value: nextAttr}).catch(() => {});
   } else if (key === 'toneMapping') {
     const s = asStr(raw, '').trim().toLowerCase();
     if (s !== 'neutral' && s !== 'aces' && s !== 'agx' && s !== 'reinhard') return;
     sctx.userTouchedView = true;
     write('viewToneMapping', s);
-    void callHost('studio.host.camera', {op: 'syncUserTouched', userTouchedView: true}).catch(() => {});
+    void callHost('studio.host.viewport', {op: 'syncUserTouched', userTouchedView: true}).catch(() => {});
   } else if (key === 'bloom') {
     const n = parseFiniteNum(raw);
     if (!Number.isFinite(n)) return;
@@ -186,7 +186,7 @@ export async function setViewOption(keyRaw, raw) {
       write('viewBloom', clamped);
       write('viewBloomLabel', clamped.toFixed(2));
     });
-    void callHost('studio.host.camera', {op: 'syncUserTouched', userTouchedView: true}).catch(() => {});
+    void callHost('studio.host.viewport', {op: 'syncUserTouched', userTouchedView: true}).catch(() => {});
   } else if (key === 'explode') {
     const n = parseFiniteNum(raw);
     if (!Number.isFinite(n)) return;
@@ -302,7 +302,7 @@ export function resetView() {
   }
   const loadGen = sctx.hashLoadGen;
   resetViewStateKeys();
-  const p = callHost('studio.host.camera', {op: 'resetView'}).catch(() => {});
+  const p = callHost('studio.host.viewport', {op: 'resetView'}).catch(() => {});
   if (sctx.platform !== 'web' && sctx.lastViewerConfig) {
     void p.then(() => {
       if (loadGen === sctx.hashLoadGen && sctx.lastViewerConfig && !sctx.userTouchedView) {
