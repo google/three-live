@@ -69,14 +69,53 @@ generated.dispose();
 `compileToThree` returns:
 
 - `scene`: a `THREE.Group`.
-- `nodes` / `nodesByName`: one `Object3D` per glTF node. Each one has
-  `userData.gltfNodeIndex` and `userData.semanticId` (the node name), plus the
-  script's `userData` (for example `userData.xr`).
+- `nodes`: `readonly THREE.Object3D[]`, indexed 1:1 with `glbData.gltf.nodes`.
+  Each one has `userData.gltfNodeIndex` and `userData.semanticId` (the node
+  name), plus the script's `userData` (for example `userData.xr`).
+- `nodesByName`: `ReadonlyMap<string, THREE.Object3D>` (a `Map`, not a plain
+  object—use `.get('MyNode')` or `[...nodesByName.keys()]` rather than
+  `Object.keys()` or bracket indexing; if multiple nodes share a name, the first
+  wins).
 - `materials`, `lights`, `cameras`, `animations` (`THREE.AnimationClip`).
 - `interactivity`: a `ThreeInteractivityRuntime`, or `null` if the scene has no
   behavior graph.
 - `glbData`: the validated data, for export or further edits.
 - `stats` and `dispose()`.
+
+### Passing slider or UI parameters
+
+`compile` and `compileToThree` do not accept a separate `params` option. For
+parametric configurators and sliders, serialize validated plain values with
+`JSON.stringify` into a frozen prelude before the script, and pass an
+`AbortController` `signal` so fast drags cancel in-flight compiles:
+
+```ts
+let controller: AbortController | null = null;
+let current: Awaited<ReturnType<typeof sandbox.compileToThree>> | null = null;
+
+async function recompute(count: number, scale: number, userCode: string) {
+  controller?.abort();
+  controller = new AbortController();
+
+  const prelude = `const params = Object.freeze(${JSON.stringify({
+    count: Math.max(1, Math.min(100, Math.round(count))),
+    scale: Number.isFinite(scale) ? scale : 1,
+  })});\n`;
+
+  const next = await sandbox.compileToThree(prelude + userCode, THREE, {
+    signal: controller.signal,
+  });
+  if (current) {
+    scene.remove(current.scene);
+    current.dispose();
+  }
+  current = next;
+  scene.add(next.scene);
+}
+```
+
+If you want to preserve the previous scene when a script fails or is aborted,
+catch errors around `compileToThree` (and ignore `AbortError`).
 
 ## React Three Fiber
 
