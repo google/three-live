@@ -860,6 +860,14 @@ tool in a loop can use it.
     delay in seconds from the start of the step) and advances `ticks` 60 Hz
     ticks (default 30, max 600). `moveCharacter` lasts the whole step unless you
     pass `duration`.
+-   Rigid bodies, joints, characters, and trigger zones run on the same code as
+    the Android and iOS apps, so they move the way they do on a phone.
+    `moveCharacter` speeds up and slows down smoothly, and `direction` is in
+    scene space with a length of at most 1. Scenes with `agent`, `integrity`,
+    `spawner`, or `objective` traits, zones of kind `damage`, `heal`, or
+    `finish`, or a plain `physics: 'dynamic'` use a simpler approximation.
+-   Zones report `zoneEnter:<zone>` and `zoneExit:<zone>` for the character, and
+    `zoneEnter:<zone>:<node>` and `zoneExit:<zone>:<node>` for other bodies.
 -   Every observation lists `bodies` (position, rotation, scale, visible,
     grounded, health, destroyed; at most 64, use `watch` to choose), `score`,
     `reward` (score gained this step), and the `events`, `audioCues`, and
