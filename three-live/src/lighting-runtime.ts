@@ -1386,7 +1386,9 @@ const MAX_CACHED_PROBE_TARGETS = 12;
 const isCamMoving = (v: any): boolean => !v?.inCapture && Boolean(v?.getLightingBridge?.()?.cm?.());
 // tslint:disable-next-line:no-any
 const isMeterPaused = (v: any, st: LightingViewerState, m = isCamMoving(v)): boolean =>
-  Boolean(v?.getAdaptiveQualityState?.()?.pauseExposureMeter) || (st.hasMetered && m);
+  v?.getQualityPreset?.() === 'low' ||
+  Boolean(v?.getAdaptiveQualityState?.()?.pauseExposureMeter) ||
+  (st.hasMetered && m);
 
 function clrPrTmr(st: LightingViewerState): void {
   if (st.prTmr !== null) {

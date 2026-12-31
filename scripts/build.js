@@ -3207,7 +3207,8 @@ function reportSizes() {
     // +0.3 KB gz for WebXR rendering into the session's own framebuffer and the WebGL swap during sessions.
     // +1.4 KB gz for self-contained scenes[0].extras.threeLive defaults, strict allowlist sanitizer, and FOV reset parity.
     {name: 'three-live-full.min.js', budgetKb: '661', noMangleBudgetKb: '664', noTerserBudgetKb: '683'},
-    {name: 'three-live-full-webgpu.min.js', budgetKb: '778', noMangleBudgetKb: '783', noTerserBudgetKb: '803'},
+    // +0.1 KB gz for antialias opt-out on low quality/fallback & pausing adaptive exposure on low quality (778.0 KB gz).
+    {name: 'three-live-full-webgpu.min.js', budgetKb: '779', noMangleBudgetKb: '784', noTerserBudgetKb: '804'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '407'},
     {name: 'three-live-xr.min.js', budgetKb: '47', noTerserBudgetKb: '48'},
     // +0.7 KB gz: XRHeightfieldPhysics extends XRPhysics, which now collides with scene meshes and tosses on tap.

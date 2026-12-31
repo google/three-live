@@ -456,7 +456,9 @@ export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
           write('measureReadout', '');
         });
         tl.addEventListener('camera-change', () => {
-          rt.emitHostEvent({type: 'syncBridgeContext'});
+          if (read('bridgeConnected', false)) {
+            rt.emitHostEvent({type: 'syncBridgeContext'});
+          }
         });
         const clearContextLostTimer = () => {
           if (ctx.contextLostTimer) {

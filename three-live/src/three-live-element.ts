@@ -5866,6 +5866,7 @@ export class ThreeLiveElement extends BaseElement {
           this.handleWebGPUDeviceLost(info);
         }
       },
+      ...(this.webgpuFallbackToWebGL ? {antialias: false} : {}),
     };
     const customFactory = this.resolveRendererFactory();
     if (!customFactory) {

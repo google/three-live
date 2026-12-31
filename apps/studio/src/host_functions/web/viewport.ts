@@ -164,8 +164,11 @@ export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
       ctx.safeMode &&
       (key === 'quality' || key === 'maxActiveLocalLights' || key === 'maxLocalShadowLights')
     ) {
-      if (key === 'quality') setAttrIfChanged(target, attr, 'low');
-      else removeAttrIfPresent(target, attr);
+      // Keep `quality="auto"` so the adaptive DPR ladder (1.0 -> 0.75 -> 0.5)
+      // stays enabled during drag while capping DPR and local lights to low-tier values.
+      if (key === 'quality') setAttrIfChanged(target, attr, 'auto');
+      else if (key === 'maxActiveLocalLights') setAttrIfChanged(target, attr, '8');
+      else setAttrIfChanged(target, attr, '1');
       continue;
     }
     if (!cfg || (!heavy && DEFERRED_QUALITY_KEYS.has(key))) {
@@ -181,6 +184,11 @@ export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
     } else {
       setAttrIfChanged(target, attr, val);
     }
+  }
+  if (ctx.safeMode) {
+    target.viewer?.setMaxDpr?.(1);
+    setAttrIfChanged(target, 'ambient-occlusion', 'off');
+    setAttrIfChanged(target, 'shadow-maps', 'off');
   }
   if (heavy) {
     // Match Android/iOS (`shadowMapsMode = "auto"`) and DEMO_VIEWER_CONFIG:
@@ -229,11 +237,11 @@ export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
   const nextExpMin = fmtOptBound(cfg && cfg.exposureMin);
   const nextExpMax = fmtOptBound(cfg && cfg.exposureMax);
   const nextExpSpeed = fmtOptBound(cfg && cfg.exposureSpeed);
-  const nextAo = normalizeViewerAmbientOcclusion(cfg, includeHeavy);
+  const nextAo = normalizeViewerAmbientOcclusion(cfg, heavy);
   const fmtInt = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? String(Math.round(v)) : '');
   const fmtNum = (v) => (typeof v === 'number' && Number.isFinite(v) ? String(v) : '');
   const dlRaw = cfg && typeof cfg.daylightLamps === 'string' ? cfg.daylightLamps.trim().toLowerCase() : '';
-  const smRaw = includeHeavy && cfg && typeof cfg.shadowMaps === 'string' ? cfg.shadowMaps.trim().toLowerCase() : '';
+  const smRaw = heavy && cfg && typeof cfg.shadowMaps === 'string' ? cfg.shadowMaps.trim().toLowerCase() : '';
   batch(() => {
     write('viewAmbientOcclusion', nextAo.mode);
     write('viewAmbientOcclusionIntensity', nextAo.intensity);
@@ -243,12 +251,12 @@ export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
     write('viewExposureMax', nextExpMax);
     write('viewExposureSpeed', nextExpSpeed);
     write('viewDaylightLamps', dlRaw === 'auto' || dlRaw === 'all-punctual' || dlRaw === 'on' || dlRaw === 'off' ? dlRaw : '');
-    write('viewMaxActiveLocalLights', cfg ? fmtInt(cfg.maxActiveLocalLights) : '');
-    write('viewMaxLocalShadowLights', cfg ? fmtInt(cfg.maxLocalShadowLights) : '');
-    write('viewShadowMaps', smRaw === 'auto' || smRaw === 'pcf' || smRaw === 'off' ? smRaw : '');
-    write('viewShadowMapSize', includeHeavy && cfg ? fmtInt(cfg.shadowMapSize) : '');
-    write('viewBloomThreshold', includeHeavy && cfg ? fmtNum(cfg.bloomThreshold) : '');
-    write('viewBloomRadius', includeHeavy && cfg ? fmtNum(cfg.bloomRadius) : '');
+    write('viewMaxActiveLocalLights', ctx.safeMode ? '8' : (cfg ? fmtInt(cfg.maxActiveLocalLights) : ''));
+    write('viewMaxLocalShadowLights', ctx.safeMode ? '1' : (cfg ? fmtInt(cfg.maxLocalShadowLights) : ''));
+    write('viewShadowMaps', ctx.safeMode ? 'off' : (smRaw === 'auto' || smRaw === 'pcf' || smRaw === 'off' ? smRaw : ''));
+    write('viewShadowMapSize', heavy && cfg ? fmtInt(cfg.shadowMapSize) : '');
+    write('viewBloomThreshold', heavy && cfg ? fmtNum(cfg.bloomThreshold) : '');
+    write('viewBloomRadius', heavy && cfg ? fmtNum(cfg.bloomRadius) : '');
   });
   if (nextExpMin) setAttrIfChanged(target, 'exposure-min', nextExpMin);
   else removeAttrIfPresent(target, 'exposure-min');
@@ -258,7 +266,7 @@ export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
   else removeAttrIfPresent(target, 'exposure-speed');
   if (!ctx.userTouchedView) {
     const isAutoExp =
-      cfg && typeof cfg.exposure === 'string' && cfg.exposure.trim().toLowerCase() === 'auto';
+      !ctx.safeMode && cfg && typeof cfg.exposure === 'string' && cfg.exposure.trim().toLowerCase() === 'auto';
     const nextExp =
       !isAutoExp && cfg && typeof cfg.exposure === 'number' && Number.isFinite(cfg.exposure)
         ? Math.max(0, cfg.exposure)
@@ -269,7 +277,7 @@ export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
         ? cfg.toneMapping.trim()
         : DEFAULT_VIEW_TONE_MAPPING;
     const nextBloom =
-      includeHeavy && cfg && typeof cfg.bloom === 'number' && Number.isFinite(cfg.bloom) && cfg.bloom > 0
+      heavy && cfg && typeof cfg.bloom === 'number' && Number.isFinite(cfg.bloom) && cfg.bloom > 0
         ? cfg.bloom
         : 0;
     batch(() => {

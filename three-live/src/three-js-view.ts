@@ -1786,6 +1786,11 @@ export class ThreeJsView implements WebSceneRenderer {
       (opts as ViewOptions & {backendFactory?: ThreeRendererBackendFactory})
         .backendFactory ?? createThreeRendererBackend;
     const backendOpts: ThreeRendererBackendOptions = {};
+    if (opts.antialias === false || (opts.antialias === undefined && this.qualityPreset === 'low')) {
+      backendOpts.antialias = false;
+    } else if (opts.antialias === true) {
+      backendOpts.antialias = true;
+    }
     if (opts.preserveDrawingBuffer !== undefined) {
       backendOpts.preserveDrawingBuffer = opts.preserveDrawingBuffer;
     }
@@ -1793,6 +1798,7 @@ export class ThreeJsView implements WebSceneRenderer {
       backendOpts.checkShaderErrors = opts.checkShaderErrors;
     }
     const backendHandle =
+      backendOpts.antialias !== undefined ||
       opts.preserveDrawingBuffer !== undefined ||
       opts.checkShaderErrors !== undefined
         ? bf(canvas, true, backendOpts)

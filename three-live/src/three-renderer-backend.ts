@@ -54,6 +54,8 @@ export interface ThreeRendererBackendHandle {
 }
 
 export interface ThreeRendererBackendOptions {
+  /** Enable default-framebuffer MSAA (defaults to `true`). */
+  antialias?: boolean;
   preserveDrawingBuffer?: boolean;
   /**
    * Enable Three.js per-shader compile/link `getShaderParameter` error checks.
@@ -188,7 +190,7 @@ export function createThreeRendererBackend(
   try {
     const renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: true,
+      antialias: opts?.antialias !== false,
       alpha: true,
       preserveDrawingBuffer: opts?.preserveDrawingBuffer === true,
       powerPreference: 'high-performance',

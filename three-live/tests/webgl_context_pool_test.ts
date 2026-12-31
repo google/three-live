@@ -373,6 +373,7 @@ async function run(): Promise<void> {
         let lastWebgpuOpts: {onDeviceLost?: (info: {reason?: string; message?: string}) => void} | null = null;
         let webgpuBuilds = 0;
         let webgl2Builds = 0;
+        let lastWebgl2Opts: {antialias?: boolean} | null = null;
         try {
           registerWebRendererFactory('webgpu', (container, canvas, opts) => {
             webgpuBuilds++;
@@ -390,6 +391,7 @@ async function run(): Promise<void> {
           });
           registerWebRendererFactory('webgl2', (container, canvas, opts) => {
             webgl2Builds++;
+            lastWebgl2Opts = opts;
             return new (ThreeJsView as any)(container, canvas, {
               ...opts,
               backendFactory: (c: HTMLCanvasElement) => ({
@@ -412,6 +414,7 @@ async function run(): Promise<void> {
           lastWebgpuOpts?.onDeviceLost?.({reason: 'destroyed', message: 'GPU jetsam'});
           await wgEl.whenReady(2000);
           assert(webgl2Builds === 1 && webgpuBuilds === 1, 'WebGPU device loss switches to webgl2 factory');
+          assert(lastWebgl2Opts?.antialias === false, 'WebGPU fallback disables MSAA (antialias=false)');
           assert(wgEl.viewer !== firstViewer && wgEl.viewer !== null, 'WebGPU device loss creates a fresh viewer');
           assert(wgEl.querySelector('canvas') !== firstCanvas, 'WebGPU device loss replaces the dead canvas');
           assert(wgEl.events.includes('three-context-lost'), 'WebGPU device loss fires three-context-lost');

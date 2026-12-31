@@ -376,6 +376,21 @@ async function main(): Promise<void> {
     try { f.view.render(); } catch { fThrew = true; }
     assert(!fThrew && f.view.isContextLost() === true && f.lostEvents.length === 1, 'sync createBuffer error triggers onDeviceLost');
     f.view.dispose();
+
+    // 5g. quality="low" passes antialias=false to backendFactory.
+    let lowOpts: {antialias?: boolean} | undefined;
+    const gCanvas = {width: 300, height: 150, style: {}, getContext: () => null, addEventListener() {}, removeEventListener() {}} as unknown as HTMLCanvasElement;
+    const gContainer = {clientWidth: 300, clientHeight: 150, addEventListener() {}, removeEventListener() {}} as unknown as HTMLElement;
+    const gView = new ThreeJsView(gContainer, gCanvas, {
+      autoStart: false,
+      quality: 'low',
+      backendFactory: (c: HTMLCanvasElement, _p?: boolean, bo?: {antialias?: boolean}) => {
+        lowOpts = bo;
+        return {renderer: f.fakeRenderer as unknown as import('three').WebGLRenderer, backendType: 'webgl2', isAsync: false, isWebGPURenderer: false, ready: Promise.resolve()};
+      },
+    } as unknown as import('../src/glb-utils').ViewOptions);
+    assert(lowOpts?.antialias === false, 'quality="low" forwards antialias=false to backendFactory');
+    gView.dispose();
   }
 
   console.log(`\nResults: ${passed} passed, ${failed} failed`);

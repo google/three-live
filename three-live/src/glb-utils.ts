@@ -216,6 +216,8 @@ export interface ViewOptions {
   maxDpr?: number;
   /** Maximum anisotropic texture filtering cap (1..16, default 8; clamped to device max). */
   textureAnisotropy?: number;
+  /** Enable default-framebuffer MSAA (defaults to `true`; `false` on `quality="low"`). */
+  antialias?: boolean;
   /** Retain the WebGL2 drawing buffer after presentation (default `false`). */
   preserveDrawingBuffer?: boolean;
   exposure?: number | 'auto';

@@ -73,7 +73,7 @@ export function createWebGPURendererBackend(
   const makeRenderer = (forceWebGL: boolean): any => {
     const r = new WebGPURenderer({
       canvas,
-      antialias: true,
+      antialias: opts?.antialias !== false,
       alpha: true,
       preserveDrawingBuffer: opts?.preserveDrawingBuffer === true,
       forceWebGL,
