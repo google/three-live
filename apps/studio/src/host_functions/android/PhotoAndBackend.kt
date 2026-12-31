@@ -15,8 +15,6 @@
 package com.google.aetherux.app.host
 
 import android.content.ContentValues
-import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
@@ -24,53 +22,26 @@ import android.os.Environment
 import android.provider.MediaStore
 import com.google.aetherux.render.StateStore
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.util.Locale
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-
-internal data class PhotoCapability(
-  val canPhotoreal: Boolean,
-  val state: String,
-  val reason: String,
-  val provider: String,
-  val model: String,
-  val backendLabel: String,
-)
+import org.json.JSONObject
 
 internal fun AppHostFunctions.normalizePhotoProvider(raw: String): String {
-  val s = raw.trim().lowercase(Locale.US)
+  val s = raw.trim().lowercase(Locale.ROOT)
   return if (s == "gemini" || s == "openai") s else ""
 }
 
-internal data class PhotoDirectCredentials(
-  val apiKey: String,
-  val imageModel: String,
-  val allowDirectEndpoint: Boolean,
-)
-
-internal fun AppHostFunctions.resolvePhotoDirectCredentials(store: StateStore, provider: String): PhotoDirectCredentials {
-  val dProv = normalizeProvider(readStr(store, "directProvider", "gemini"))
-  val dKey = readStr(store, "directApiKey", "").trim()
-  val dImgModel = readStr(store, "directImageModel", "").trim()
-  val pProv = normalizePhotoProvider(readStr(store, "photoProvider", ""))
-  val pKey = readStr(store, "photoApiKey", "").trim()
-  val pImgModel = readStr(store, "photoImageModel", "").trim()
-  val usingDedicatedKey = pKey.isNotEmpty() && (pProv.isEmpty() || pProv == provider)
-  val effKey = if (usingDedicatedKey) pKey else if (dProv == provider) dKey else ""
-  val defaultModel = if (provider == "openai") DEFAULT_OPENAI_IMAGE_MODEL else DEFAULT_GEMINI_IMAGE_MODEL
-  val applyDedicatedModel = pProv.isEmpty() || pProv == provider
-  val effModel =
-    (if (applyDedicatedModel) pImgModel else "").ifEmpty {
-      if (dProv == provider && dImgModel.isNotEmpty()) dImgModel else defaultModel
-    }
-  return PhotoDirectCredentials(
-    apiKey = effKey,
-    imageModel = effModel,
-    allowDirectEndpoint = !usingDedicatedKey && dProv == provider,
-  )
+internal fun AppHostFunctions.resolvePhotoOrientation(store: StateStore, override: String?): String {
+  val raw = (override ?: readStr(store, "photoOrientation", "")).trim().lowercase(Locale.ROOT)
+  if (raw == "portrait" || raw == "3:4") return "portrait"
+  if (raw == "landscape" || raw == "4:3") return "landscape"
+  val dm = appContext.resources.displayMetrics
+  val vw = if (dm.widthPixels > 0) dm.widthPixels else 390
+  val vh = if (dm.heightPixels > 0) dm.heightPixels else 844
+  return if (vh > vw) "portrait" else "landscape"
 }
 
 internal fun AppHostFunctions.syncPhotoStageLayout(store: StateStore, photoWidth: Int, photoHeight: Int) {
@@ -116,239 +87,11 @@ internal fun AppHostFunctions.syncPhotoStageLayout(store: StateStore, photoWidth
   store.setState("vfFrameH", "${vfHi}px")
 }
 
-internal fun AppHostFunctions.resolvePhotoCapability(store: StateStore): PhotoCapability {
-  val mode = readStr(store, "backendMode", "bridge").trim().lowercase(Locale.US)
-  val connected = readBool(store, "bridgeConnected", false)
-  val editAgent = readStr(store, "bridgeAgent", "").trim()
-  val dProv = normalizeProvider(readStr(store, "directProvider", "gemini"))
-  val dDef = providerDefaults[dProv] ?: providerDefaults.getValue("gemini")
-  val endpoint = readStr(store, "directEndpoint", "").trim().ifEmpty { dDef.endpoint }
-  val dKey = readStr(store, "directApiKey", "").trim()
-  val dImgModel = readStr(store, "directImageModel", "").trim()
-  val pProv = normalizePhotoProvider(readStr(store, "photoProvider", ""))
-  val pKey = readStr(store, "photoApiKey", "").trim()
-  val pImgModel = readStr(store, "photoImageModel", "").trim()
-
-  if (mode == "bridge" && connected && "photoreal" in bridgeCapabilities) {
-    val bLabel = bridgePhotorealLabel
-    return PhotoCapability(
-      canPhotoreal = true,
-      state = "ready",
-      reason = "",
-      provider = "bridge",
-      model = bLabel,
-      backendLabel = if (bLabel.isNotEmpty()) "Bridge · $bLabel" else "Bridge Photoreal",
-    )
-  }
-
-  if (mode != "offline") {
-    if (pKey.isNotEmpty()) {
-      val effProv =
-        pProv.ifEmpty { if (dProv == "gemini" || dProv == "openai") dProv else "gemini" }
-      val defaultModel = if (effProv == "openai") DEFAULT_OPENAI_IMAGE_MODEL else DEFAULT_GEMINI_IMAGE_MODEL
-      val model =
-        pImgModel.ifEmpty {
-          if (effProv == dProv && dImgModel.isNotEmpty()) dImgModel else defaultModel
-        }
-      val provName = if (effProv == "openai") "OpenAI" else "Gemini"
-      return PhotoCapability(
-        canPhotoreal = true,
-        state = "ready",
-        reason = "",
-        provider = effProv,
-        model = model,
-        backendLabel = "$provName · $model",
-      )
-    }
-    if ((dProv == "gemini" || dProv == "openai") && dKey.isNotEmpty()) {
-      val defaultModel = if (dProv == "openai") DEFAULT_OPENAI_IMAGE_MODEL else DEFAULT_GEMINI_IMAGE_MODEL
-      val model =
-        (if (pProv.isEmpty() || pProv == dProv) pImgModel else "").ifEmpty {
-          dImgModel.ifEmpty { defaultModel }
-        }
-      val provName = if (dProv == "openai") "OpenAI" else "Gemini"
-      return PhotoCapability(
-        canPhotoreal = true,
-        state = "ready",
-        reason = "",
-        provider = dProv,
-        model = model,
-        backendLabel = "$provName · $model",
-      )
-    }
-  }
-
-  if (mode == "bridge" && connected) {
-    val agentName = editAgent.ifEmpty { "Studio Bridge" }
-    return PhotoCapability(
-      canPhotoreal = false,
-      state = "text-only",
-      reason =
-        "Edit pane uses $agentName (3D code edits, not image generation) — Copy Scene Prompt for any image tool, or configure Image AI in Settings.",
-      provider = "bridge",
-      model = "",
-      backendLabel = "",
-    )
-  }
-
-  if (mode == "direct") {
-    if ((dProv == "anthropic" && dKey.isNotEmpty()) || (dProv == "openai-compatible" && endpoint.isNotEmpty())) {
-      val label = if (dProv == "anthropic") "Anthropic" else "Custom"
-      return PhotoCapability(
-        canPhotoreal = false,
-        state = "text-only",
-        reason =
-          "Edit provider ($label) is text-only — Copy Scene Prompt for any image tool, or configure Image AI in Settings.",
-        provider = dProv,
-        model = "",
-        backendLabel = "",
-      )
-    }
-    return PhotoCapability(false, "offline", "", dProv, "", "")
-  }
-
-  return PhotoCapability(false, "offline", "", "", "", "")
-}
-
+// TEMPORARY(S5a->S5b): Notify shared `settings_controller.mjs` when remaining
+// host-side callers mutate backend inputs.
 internal fun AppHostFunctions.updateBackendStatus(store: StateStore) {
-  val mode = readStr(store, "backendMode", "bridge")
-  val connected = readBool(store, "bridgeConnected", false)
-  val agent = readStr(store, "bridgeAgent", "")
-  val liveWatch = readBool(store, "bridgeLiveWatch", false)
-  val url = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
-  when {
-    mode == "direct" -> {
-      val provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
-      val label = providerDefaults[provider]?.label ?: "Custom"
-      val ready = isDirectReady(store)
-      store.setState("backendDotColor", if (ready) "#38bdf8" else "#94a3b8")
-      store.setState("backendStatusLabel", if (ready) "Direct · $label" else "Direct API (setup)")
-    }
-    mode == "offline" -> {
-      store.setState("backendDotColor", "#94a3b8")
-      store.setState("backendStatusLabel", "Offline")
-    }
-    connected -> {
-      val remote = url.isNotEmpty() && !isLoopbackUrl(url)
-      val activeLabel = agent.ifEmpty { if (liveWatch) "Live Watch" else "" }
-      store.setState("backendDotColor", if (activeLabel.isNotEmpty()) "#22c55e" else "#f59e0b")
-      store.setState(
-        "backendStatusLabel",
-        if (activeLabel.isNotEmpty()) (if (remote) "Remote · $activeLabel" else "Local · $activeLabel")
-        else "Bridge (no agent)",
-      )
-    }
-    else -> {
-      store.setState("backendDotColor", "#94a3b8")
-      store.setState("backendStatusLabel", "Offline")
-    }
-  }
-  val cap = resolvePhotoCapability(store)
-  val hasAgent = connected && (bridgeCapabilities.contains("coding-agent") || agent.isNotEmpty() || liveWatch)
-  val hasPhotoreal = connected && bridgeCapabilities.contains("photoreal")
-  val hasAutoFrame = connected && bridgeCapabilities.contains("auto-frame")
-  val hasCycles = connected && bridgeCapabilities.contains("cycles")
-  store.setState("bridgeHasAgent", if (hasAgent) "true" else "false")
-  store.setState("bridgeHasPhotoreal", if (hasPhotoreal) "true" else "false")
-  store.setState("bridgeHasAutoFrame", if (hasAutoFrame) "true" else "false")
-  store.setState("bridgeHasCycles", if (hasCycles) "true" else "false")
-  store.setState("canRenderCycles", if (hasCycles && isBridgeProjectActive(store)) "true" else "false")
-  store.setState("bridgeCyclesLabel", if (hasCycles) bridgeCyclesLabel.ifEmpty { "Blender Cycles" } else "Blender Cycles")
-  store.setState("photoCanPhotoreal", if (cap.canPhotoreal) "true" else "false")
-  store.setState("photoBackendLabel", cap.backendLabel)
-  if (readBool(store, "photoOpen", false)) {
-    syncPhotoStageLayout(store, readInt(store, "photoWidth", 0), readInt(store, "photoHeight", 0))
-  }
   syncCreateMediaCapability(store)
-}
-
-internal fun AppHostFunctions.resolvePhotoOrientation(store: StateStore, override: String?): String {
-  val raw = (override ?: readStr(store, "photoOrientation", "")).trim().lowercase(Locale.US)
-  if (raw == "portrait" || raw == "3:4") return "portrait"
-  if (raw == "landscape" || raw == "4:3") return "landscape"
-  val dm = appContext.resources.displayMetrics
-  val vw = if (dm.widthPixels > 0) dm.widthPixels else 390
-  val vh = if (dm.heightPixels > 0) dm.heightPixels else 844
-  return if (vh > vw) "portrait" else "landscape"
-}
-
-internal fun AppHostFunctions.performSavePhoto(store: StateStore, useReal: Boolean, bytes: ByteArray) {
-  val variantTag = if (useReal) (if (readStr(store, "photoRenderSource", "") == "cycles") "cycles" else "photoreal") else "3d"
-  val filename = formatPhotoFilename(readStr(store, "title", "scene"), variantTag)
-  io.execute {
-    runCatching {
-        val savedUri = savePngToGallery(filename, bytes)
-        if (savedUri == null) error("Could not save to Pictures")
-        showToast(store, "Saved $filename to Photos")
-      }
-      .onFailure { e -> showToast(store, "Save failed: ${e.message ?: e}") }
-  }
-}
-
-internal fun AppHostFunctions.performSharePhoto(store: StateStore, useReal: Boolean, bytes: ByteArray) {
-  val variantTag = if (useReal) (if (readStr(store, "photoRenderSource", "") == "cycles") "cycles" else "photoreal") else "3d"
-  val filename = formatPhotoFilename(readStr(store, "title", "scene"), variantTag)
-  val title = readStr(store, "title", "Three-Live Studio")
-  io.execute {
-    runCatching {
-        val shareUri = resolveShareablePhotoUri(filename, bytes) ?: error("Could not prepare share URI")
-        mainHandler.post {
-          runCatching {
-              val send =
-                Intent(Intent.ACTION_SEND).apply {
-                  type = "image/png"
-                  putExtra(Intent.EXTRA_STREAM, shareUri)
-                  putExtra(Intent.EXTRA_SUBJECT, title)
-                  addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-              val chooser =
-                Intent.createChooser(send, "Share Photo").apply {
-                  addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-              appContext.startActivity(chooser)
-            }
-            .onFailure { e -> showToast(store, "Share failed: ${e.message ?: e}") }
-        }
-      }
-      .onFailure { e -> showToast(store, "Share failed: ${e.message ?: e}") }
-  }
-}
-
-internal fun AppHostFunctions.startPhotoCapture(store: StateStore, orientationOverride: String?, openOverlay: Boolean = true) {
-  if (!readBool(store, "hasModel", false)) {
-    showToast(store, "Open a model before capturing a photo")
-    return
-  }
-  val orient = resolvePhotoOrientation(store, orientationOverride)
-  val targetW = if (orient == "portrait") 1440 else 1920
-  val targetH = if (orient == "portrait") 1920 else 1440
-  photoCaptureGen.incrementAndGet()
-  photoRenderGen.incrementAndGet()
-  pendingPhotoOrientation.set(orient)
-  photoRealBytes.set(null)
-  val nextRev = nextPhotoCaptureRev(store)
-  postState(store) { s ->
-    updateBackendStatus(s)
-    syncPhotoStageLayout(s, targetW, targetH)
-    if (openOverlay) s.setState("photoOpen", "true")
-    s.setState("photoBusy", "true")
-    s.setState("photoRendering", "false")
-    s.setState("photoError", "")
-    s.setState("photoTweak", "")
-    s.setState("photoViewMode", "3d")
-    s.setState("photoSplitPct", "50")
-    lastCapturedFovDeg = Double.NaN
-    s.setState("photoRealDataUrl", "")
-    s.setState("photoRenderSource", "")
-    s.setState("photoPendingSource", "")
-    s.setState("photoErrorSource", "")
-    s.setState("photoOrientation", orient)
-    s.setState("photoWidth", targetW.toString())
-    s.setState("photoHeight", targetH.toString())
-    s.setState("photoCanNativeShare", "true")
-    s.setState("photoCaptureOptions", "{\"scale\":2,\"maxDimension\":2048}")
-    s.setState("photoCaptureRevision", nextRev.toString())
-  }
+  emitHostEvent(JSONObject().put("type", "updateBackend"))
 }
 
 internal fun AppHostFunctions.cropBitmapToAspect(src: Bitmap, rawBytes: ByteArray, targetAspect: Double): Pair<Bitmap, ByteArray> {
@@ -414,20 +157,4 @@ internal fun AppHostFunctions.savePngToGallery(filename: String, pngBytes: ByteA
     runCatching { resolver.delete(uri, null, null) }
     throw e
   }
-}
-
-internal fun AppHostFunctions.resolveShareablePhotoUri(filename: String, pngBytes: ByteArray): Uri? {
-  val shareDir = File(appContext.cacheDir, "studio_photos").apply { mkdirs() }
-  val shareFile = File(shareDir, filename)
-  shareFile.writeBytes(pngBytes)
-  val providerUri =
-    runCatching {
-        val fpClass = Class.forName("androidx.core.content.FileProvider")
-        val getUri =
-          fpClass.getMethod("getUriForFile", Context::class.java, String::class.java, File::class.java)
-        getUri.invoke(null, appContext, "${appContext.packageName}.fileprovider", shareFile) as? Uri
-      }
-      .getOrNull()
-  if (providerUri != null) return providerUri
-  return savePngToGallery(filename, pngBytes)
 }

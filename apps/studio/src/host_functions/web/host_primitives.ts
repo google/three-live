@@ -62,11 +62,8 @@ import {
 } from './state.ts';
 import {
   decodeLegacyB64Payload,
-  downloadTextScript,
   revokeCreateMediaBlobUrls,
   revokeSceneBlobUrls,
-  sanitizeSaveFilename,
-  sanitizeSaveMimeType,
 } from './utils.ts';
 import {
   applyCameraAttrs,
@@ -84,6 +81,12 @@ const ALLOWED_NON_SECRET_PREFS = new Set([
   'backendMode',
   'bridgeSetupRunner',
   'editSpeedMode',
+  'directProvider',
+  'directEndpoint',
+  'directModel',
+  'directImageModel',
+  'photoProvider',
+  'photoImageModel',
 ]);
 
 const MAX_EVENT_BATCH_BYTES = 180_000;
@@ -211,17 +214,23 @@ export const hostPrimitiveHandlers = {
       const isMobileUa = /Android|iPhone|iPad|iPod/i.test(ua);
       const isHeadsetUa = /OculusBrowser|Quest|Pico|VisionOS|Android XR/i.test(ua);
 
+      const savedDirectProvider = loadPref('directProvider', 'gemini');
+      const savedDirectEndpoint = loadPref('directEndpoint', '');
+      const savedDirectModel = loadPref('directModel', 'gemini-2.5-flash');
+      const savedDirectImageModel = loadPref('directImageModel', '');
+      const savedPhotoProvider = normalizePhotoProvider(loadPref('photoProvider', ''));
+      const savedPhotoImageModel = loadPref('photoImageModel', '');
+
       batch(() => {
-        write('directProvider', loadPref('directProvider', 'gemini'));
-        write('directEndpoint', loadPref('directEndpoint', ''));
-        write('directModel', loadPref('directModel', 'gemini-2.5-flash'));
-        write('directImageModel', loadPref('directImageModel', ''));
-        write('directApiKey', loadPref('directApiKey', ''));
-        write('photoProvider', normalizePhotoProvider(loadPref('photoProvider', '')));
-        write('photoImageModel', loadPref('photoImageModel', ''));
-        write('photoApiKey', loadPref('photoApiKey', ''));
+        write('directProvider', savedDirectProvider);
+        write('directEndpoint', savedDirectEndpoint);
+        write('directModel', savedDirectModel);
+        write('directImageModel', savedDirectImageModel);
+        write('directApiKey', '');
+        write('photoProvider', savedPhotoProvider);
+        write('photoImageModel', savedPhotoImageModel);
+        write('photoApiKey', '');
       });
-      updateBackendStatus();
       syncPhotoStageLayout(0, 0);
       attachWebDomListeners(isMobileUa, isHeadsetUa);
 
@@ -238,6 +247,12 @@ export const hostPrimitiveHandlers = {
           backendMode: savedMode,
           bridgeSetupRunner: savedSetupRunner,
           editSpeedMode: savedSpeed,
+          directProvider: savedDirectProvider,
+          directEndpoint: savedDirectEndpoint,
+          directModel: savedDirectModel,
+          directImageModel: savedDirectImageModel,
+          photoProvider: savedPhotoProvider,
+          photoImageModel: savedPhotoImageModel,
         },
         arAvailable: isMobileUa,
         xrDevice: isHeadsetUa ? 'headset' : isMobileUa ? 'phone' : 'desktop',
@@ -292,7 +307,7 @@ export const hostPrimitiveHandlers = {
       );
       ctx.bridgePhotorealLabel = String(a.photorealLabel || '');
       ctx.bridgeCyclesLabel = String(a.cyclesLabel || '');
-      updateBackendStatus();
+      syncCreateMediaCapability();
     },
   },
 
@@ -762,16 +777,6 @@ export const hostPrimitiveHandlers = {
         return {ok: true};
       }
       return {ok: false};
-    },
-  },
-
-  'studio.host.files.save': {
-    run: ({args}) => {
-      const a = args || {};
-      const safeName = sanitizeSaveFilename(a.filename, 'scene.js');
-      const mime = sanitizeSaveMimeType(a.mimeType, 'text/javascript;charset=utf-8');
-      downloadTextScript(String(a.text || ''), safeName, mime);
-      return {ok: true, filename: safeName};
     },
   },
 };

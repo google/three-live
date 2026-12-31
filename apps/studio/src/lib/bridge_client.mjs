@@ -22,6 +22,7 @@ import {
   normalizeSetupRunner,
   refreshBridgeSetupUi,
 } from './bridge_setup.mjs';
+import {updateBackendStatus} from './settings_controller.mjs';
 import {
   asStr,
   batch,
@@ -302,6 +303,7 @@ export async function connectBridge(rawUrl, silent, skipProject, navOpts) {
       photorealLabel: sctx.bridgePhotorealLabel,
       cyclesLabel: sctx.bridgeCyclesLabel,
     }).catch(() => {});
+    updateBackendStatus();
     openProjectEvents(base);
     scheduleBridgeContextSync();
     if (!skipProject && !readBool('createModalOpen', false)) {
@@ -342,6 +344,7 @@ export async function connectBridge(rawUrl, silent, skipProject, navOpts) {
       photorealLabel: '',
       cyclesLabel: '',
     }).catch(() => {});
+    updateBackendStatus();
     return false;
   }
 }
@@ -369,7 +372,7 @@ export function setBackendMode(rawMode) {
     const base = normalizeBaseUrl(readStr('bridgeUrl', sctx.defaultBridgeUrl));
     if (base || sctx.platform === 'web') openProjectEvents(base);
   }
-  void callHost('studio.host.handleBridgeEvent', {type: 'update_backend'}).catch(() => {});
+  updateBackendStatus();
 }
 
 export function setEditSpeedMode(rawMode) {

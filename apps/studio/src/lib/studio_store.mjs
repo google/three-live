@@ -50,6 +50,59 @@ export function getSubscribe() {
   return a && typeof a.subscribe === 'function' ? a.subscribe.bind(a) : null;
 }
 
+export function getSecureStorage() {
+  if (customAdapter && customAdapter.secureStorage) return customAdapter.secureStorage;
+  const a = getAether();
+  return a && a.secureStorage ? a.secureStorage : null;
+}
+
+export function getBlobs() {
+  if (customAdapter && customAdapter.blobs) return customAdapter.blobs;
+  const a = getAether();
+  return a && a.blobs ? a.blobs : null;
+}
+
+export async function releaseBlobSafe(blobId) {
+  const id = asStr(blobId, '').trim();
+  if (!id) return;
+  const api = getBlobs();
+  if (!api || typeof api.release !== 'function') return;
+  try {
+    await api.release(id);
+  } catch {
+    // Ignore already-released or unknown blob ids.
+  }
+}
+
+export async function blobUrlSafe(blobId) {
+  const id = asStr(blobId, '').trim();
+  if (!id) return '';
+  const api = getBlobs();
+  if (!api || typeof api.url !== 'function') return '';
+  try {
+    const u = await api.url(id);
+    return typeof u === 'string' ? u : '';
+  } catch {
+    return '';
+  }
+}
+
+export function shareNative(options) {
+  const opts = options && typeof options === 'object' ? options : {};
+  if (customAdapter && typeof customAdapter.share === 'function') {
+    return Promise.resolve(customAdapter.share(opts));
+  }
+  const a = getAether();
+  if (!a || typeof a.share !== 'function') {
+    return Promise.reject(new Error('Share unavailable'));
+  }
+  try {
+    return Promise.resolve(a.share(opts));
+  } catch (err) {
+    return Promise.reject(err);
+  }
+}
+
 export function read(key, fallback) {
   if (customAdapter && typeof customAdapter.read === 'function') {
     const v = customAdapter.read(key);
@@ -263,6 +316,21 @@ export const sctx = {
   lastWalkPitchDeg: NaN,
   lastSceneBounds: null,
   viewBoundsGen: 0,
+  directHasKeys: {},
+  photoHasKeys: {},
+  directHasKey: false,
+  photoHasKey: false,
+  photo3dBlobId: '',
+  photo3dUploadBlobId: '',
+  photoRealBlobId: '',
+  photoCaptureGen: 0,
+  photoRenderGen: 0,
+  frameAutoGen: 0,
+  frameAutoAbort: null,
+  frameUndoPose: null,
+  lastWalkPose: null,
+  lastCapturedFovDeg: NaN,
+  blobPlaceholderSeq: 0,
 };
 
 /** Late-bound cross-module callbacks (prevents circular ES module imports). */
@@ -288,6 +356,12 @@ export function resetStudioControllerState() {
   if (sctx.drainRetryTimer !== null && typeof clearTimeout === 'function') {
     clearTimeout(sctx.drainRetryTimer);
   }
+  if (sctx.frameAutoAbort) {
+    try { sctx.frameAutoAbort.abort(); } catch { /* ignore */ }
+  }
+  void releaseBlobSafe(sctx.photo3dBlobId);
+  void releaseBlobSafe(sctx.photo3dUploadBlobId);
+  void releaseBlobSafe(sctx.photoRealBlobId);
   sctx.initialized = false;
   sctx.booted = false;
   sctx.platform = 'web';
@@ -338,4 +412,19 @@ export function resetStudioControllerState() {
   sctx.lastWalkPitchDeg = NaN;
   sctx.lastSceneBounds = null;
   sctx.viewBoundsGen += 1;
+  sctx.directHasKeys = {};
+  sctx.photoHasKeys = {};
+  sctx.directHasKey = false;
+  sctx.photoHasKey = false;
+  sctx.photo3dBlobId = '';
+  sctx.photo3dUploadBlobId = '';
+  sctx.photoRealBlobId = '';
+  sctx.photoCaptureGen += 1;
+  sctx.photoRenderGen += 1;
+  sctx.frameAutoGen += 1;
+  sctx.frameAutoAbort = null;
+  sctx.frameUndoPose = null;
+  sctx.lastWalkPose = null;
+  sctx.lastCapturedFovDeg = NaN;
+  sctx.blobPlaceholderSeq = 0;
 }

@@ -13,9 +13,9 @@
 // limitations under the License.
 
 /**
- * Shared AR launch, model export dispatch, and validated URL opening across
- * Web, Android, and iOS. Offline native GLB/USDZ export via `threeLive.exportModel`
- * + `Aether.blobs` (`A5`) finishes in `S5`.
+ * Shared AR launch, model export dispatch (`threeLive.exportModel` +
+ * `studio.host.files.save` via `A5`/`A7`), and validated URL opening across
+ * Web, Android, and iOS.
  */
 
 import {
@@ -25,6 +25,7 @@ import {
   readArray,
   readBool,
   readStr,
+  releaseBlobSafe,
   sctx,
   showToast,
 } from './studio_store.mjs';
@@ -75,6 +76,10 @@ export async function exportModel(rawFormat) {
     });
     return;
   }
+  if (format !== 'glb' && format !== 'usdz') {
+    showToast('Unsupported export format: ' + format);
+    return;
+  }
   if (sctx.platform === 'web') {
     const primaryUrl = readStr('primaryGlbExportUrl', '').trim();
     if (format === 'glb' && primaryUrl) {
@@ -84,13 +89,7 @@ export async function exportModel(rawFormat) {
       }
       return;
     }
-    await callHost('studio.host.openScene', {op: 'exportModel', format, slug}).catch((err) => {
-      showToast('Export failed: ' + ((err && err.message) || String(err)));
-    });
-    return;
-  }
-
-  if (isBridgeProjectActive()) {
+  } else if (isBridgeProjectActive()) {
     const exportsList = readArray('exportsList');
     let matchUrl = '';
     for (let i = 0; i < exportsList.length; i++) {
@@ -106,8 +105,29 @@ export async function exportModel(rawFormat) {
     }
     if (matchUrl && openUrl({url: matchUrl})) return;
   }
-  const plat = sctx.platform === 'ios' ? 'iOS' : 'Android';
-  showToast('Connect a bridge to export .' + format + ' on ' + plat);
+
+  const filename = slug + '.' + format;
+  const fallbackMime = format === 'usdz' ? 'model/vnd.usdz+zip' : 'model/gltf-binary';
+  showToast('Exporting ' + filename + '...');
+  let blobId = '';
+  try {
+    const exported = await callHost('threeLive.exportModel', {format});
+    blobId = asStr(exported && exported.blobId, '').trim();
+    if (!blobId) throw new Error('Export returned no file data');
+    const saved = await callHost('studio.host.files.save', {
+      blobId,
+      filename,
+      mimeType: asStr(exported && exported.mimeType, fallbackMime) || fallbackMime,
+      toastPrefix: 'Exported ',
+    });
+    if (saved && saved.error) {
+      throw new Error(asStr(saved.error, 'Save failed'));
+    }
+  } catch (err) {
+    showToast('Export failed: ' + ((err && err.message) || String(err)));
+  } finally {
+    if (blobId) await releaseBlobSafe(blobId);
+  }
 }
 
 export async function activateAR() {

@@ -27,7 +27,9 @@ import {
   syncDocumentTitle,
   updateStudioUrl,
 } from './navigation.mjs';
+import {releasePhotoBlobs} from './photo_controller.mjs';
 import {clearSelection} from './selection.mjs';
+import {updateBackendStatus} from './settings_controller.mjs';
 import {sanitizeSceneThreeLiveToSidecar} from './sidecar_config.mjs';
 import {
   asStr,
@@ -104,7 +106,11 @@ export async function applyProject(project, base, preserveView, navOpts) {
     sctx.activeSceneThreeLiveApplied = false;
     sctx.userTouchedMood = false;
     sctx.lastSceneBounds = null;
+    sctx.viewBoundsGen += 1;
     sctx.lastWalkPitchDeg = NaN;
+    if (sctx.photo3dBlobId || sctx.photo3dUploadBlobId || sctx.photoRealBlobId) {
+      void releasePhotoBlobs(true);
+    }
     const projTarget = projCam && typeof projCam.target === 'string' ? projCam.target.trim() : '';
     sctx.sceneDefaultTarget = projTarget;
     sctx.lastCameraTarget = projTarget;
@@ -285,7 +291,7 @@ export async function applyProject(project, base, preserveView, navOpts) {
     sceneBookmarkNames: sctx.sceneBookmarkNames,
     savedBookmarks: sctx.savedBookmarks,
   }).catch(() => {});
-  void callHost('studio.host.handleBridgeEvent', {type: 'update_backend'}).catch(() => {});
+  updateBackendStatus();
 
   const nOpts = navOpts && typeof navOpts === 'object' ? navOpts : {};
   if (resolvedGlb) {
@@ -465,6 +471,16 @@ export async function onSceneLoaded(rawEv) {
   }
   sctx.lastWalkPitchDeg = NaN;
   sctx.lastSceneBounds = null;
+  sctx.viewBoundsGen += 1;
+  sctx.frameAutoGen += 1;
+  if (sctx.frameAutoAbort) {
+    try { sctx.frameAutoAbort.abort(); } catch { /* ignore */ }
+    sctx.frameAutoAbort = null;
+  }
+  sctx.frameUndoPose = null;
+  sctx.photoCaptureGen += 1;
+  sctx.photoRenderGen += 1;
+  void releasePhotoBlobs(true);
 
   const compileStart = sctx.scriptCompileStartedAt || (meta && Number(meta.compileStartedAt)) || 0;
   const pendingKind = asStr(meta && meta.pendingCompileKind, '');
@@ -616,6 +632,7 @@ export function syncLifecycleFromRestore(res) {
   sctx.savedBookmarks = Array.isArray(res.savedBookmarks) ? res.savedBookmarks : [];
   sctx.userTouchedMood = false;
   sctx.lastSceneBounds = null;
+  sctx.viewBoundsGen += 1;
   sctx.lastWalkPitchDeg = NaN;
 }
 
@@ -644,6 +661,16 @@ export async function closeProjectToHome(opts) {
   sctx.sceneDefaultTarget = '';
   sctx.lastWalkPitchDeg = NaN;
   sctx.lastSceneBounds = null;
+  sctx.viewBoundsGen += 1;
+  sctx.frameAutoGen += 1;
+  if (sctx.frameAutoAbort) {
+    try { sctx.frameAutoAbort.abort(); } catch { /* ignore */ }
+    sctx.frameAutoAbort = null;
+  }
+  sctx.frameUndoPose = null;
+  sctx.photoCaptureGen += 1;
+  sctx.photoRenderGen += 1;
+  void releasePhotoBlobs(true);
 
   await callHost('studio.host.prepareLoad', {mode: 'close'}).catch(() => {});
   clearSelection();
@@ -724,7 +751,7 @@ export async function closeProjectToHome(opts) {
     clearSolarState();
   });
 
-  void callHost('studio.host.handleBridgeEvent', {type: 'update_backend'}).catch(() => {});
+  updateBackendStatus();
   if (o.pushHistory && wasOpen) {
     updateStudioUrl({clearScene: true, push: true, navState: {studioNav: 'home'}});
   } else if (o.replaceHistory) {

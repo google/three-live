@@ -50,7 +50,7 @@ extension StudioHostRuntime {
     let endpoint = rawEndpoint.isEmpty ? def.endpoint : rawEndpoint
     let rawModel = readStr(store, "directModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
     let model = rawModel.isEmpty ? def.model : rawModel
-    let key = readStr(store, "directApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let key = readHostDirectApiKey(store)
     guard isAllowedDirectEndpoint(endpoint) else {
       throw StudioError("Endpoint must be https:// or http://localhost")
     }

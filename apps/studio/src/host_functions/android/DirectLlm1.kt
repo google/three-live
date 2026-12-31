@@ -43,7 +43,7 @@ internal fun AppHostFunctions.callDirectLlm(store: StateStore, systemPrompt: Str
   val def = providerDefaults[provider] ?: providerDefaults.getValue("gemini")
   val endpoint = readStr(store, "directEndpoint", "").trim().ifEmpty { def.endpoint }
   val model = readStr(store, "directModel", "").trim().ifEmpty { def.model }
-  val key = readStr(store, "directApiKey", "").trim()
+  val key = readHostDirectApiKey(store)
   if (!isAllowedDirectEndpoint(endpoint)) error("Endpoint must be https:// or http://localhost")
   if (provider == "anthropic") {
     val headers = mutableMapOf("Content-Type" to "application/json", "anthropic-version" to "2023-06-01")

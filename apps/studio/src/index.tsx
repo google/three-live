@@ -24,6 +24,7 @@ import {
 import {computeSolarDateState} from './lib/solar.mjs';
 import {
   activateAR as runActivateAR,
+  autoFrameShot as runAutoFrameShot,
   bootStudio,
   cancelAutoFrame as runCancelAutoFrame,
   centerOnSelection as runCenterOnSelection,
@@ -47,6 +48,7 @@ import {
   onBookmarkChange as runBookmarkChange,
   onCameraChange as runCameraChange,
   onMeshClick,
+  onPhotoCaptured as runOnPhotoCaptured,
   onSceneError,
   onSceneLoaded,
   openAutoFrameAiSettings as runOpenAutoFrameAiSettings,
@@ -55,17 +57,24 @@ import {
   openPhotoAiSettings as runOpenPhotoAiSettings,
   openScriptModal as runOpenScriptModal,
   openUrl as runOpenUrl,
+  photorealRender as runPhotorealRender,
   recompileScript as runRecompileScript,
   reframePhoto as runReframePhoto,
   reloadScriptFromDisk as runReloadScriptFromDisk,
   removeSelection,
+  renderCycles as runRenderCycles,
   reopenBridgeProject,
   resetCamera as runResetCamera,
   resetView as runResetView,
   restoreVersion as runRestoreVersion,
   saveBookmarkView as runSaveBookmarkView,
+  saveDirectSettings as runSaveDirectSettings,
+  savePhoto as runSavePhoto,
+  savePhotoAiSettings as runSavePhotoAiSettings,
   selectBookmark as runSelectBookmark,
   selectBridgeRunner,
+  selectDirectProvider as runSelectDirectProvider,
+  selectPhotoProvider as runSelectPhotoProvider,
   setBackendMode as applyBackendMode,
   setBridgeUrl as applyBridgeUrl,
   setCreateMediaWorkflow as applyCreateMediaWorkflow,
@@ -78,6 +87,8 @@ import {
   setTimeOfDay as applyTimeOfDay,
   setViewOption as applyViewOption,
   shareLink as runShareLink,
+  sharePhoto as runSharePhoto,
+  shootPhoto as runShootPhoto,
   squareUpSelection as runSquareUpSelection,
   undoFrame as runUndoFrame,
   undoVersion as runUndoVersion,
@@ -296,9 +307,11 @@ export default function StudioApp() {
   const [directModel, setDirectModel] = useState('gemini-2.5-flash');
   const [directImageModel, setDirectImageModel] = useState('');
   const [directApiKey, setDirectApiKey] = useState('');
+  const [directHasKey, setDirectHasKey] = useState(false);
   const [photoProvider, setPhotoProvider] = useState('');
   const [photoImageModel, setPhotoImageModel] = useState('');
   const [photoApiKey, setPhotoApiKey] = useState('');
+  const [photoHasKey, setPhotoHasKey] = useState(false);
   const [photoSettingsOpen, setPhotoSettingsOpen] = useState(false);
 
   // Photo Preview Overlay & Live Viewfinder state
@@ -424,6 +437,8 @@ export default function StudioApp() {
     setBackendModalOpen(true);
   };
   const closeBackendModal = () => {
+    setDirectApiKey('');
+    setPhotoApiKey('');
     setBackendModalTab('');
     setBackendModalNotice('');
     setBackendModalContext('');
@@ -606,6 +621,16 @@ export default function StudioApp() {
   const handleActivateAR = () => { runActivateAR(); };
   const handleExportModel = (fmt) => { runExportModel(fmt); };
   const handleOpenUrl = (args) => { runOpenUrl(args); };
+  const handleSelectDirectProvider = (p) => { runSelectDirectProvider(p); };
+  const handleSaveDirectSettings = (opts) => { runSaveDirectSettings(opts); };
+  const handleSelectPhotoProvider = (p) => { runSelectPhotoProvider(p); };
+  const handleSavePhotoAiSettings = (opts) => { runSavePhotoAiSettings(opts); };
+  const handleShootPhoto = (args) => { runShootPhoto(args); };
+  const handlePhotorealRender = (args) => { runPhotorealRender(args); };
+  const handleRenderCycles = (args) => { runRenderCycles(args); };
+  const handleSavePhoto = (args) => { runSavePhoto(args); };
+  const handleSharePhoto = (args) => { runSharePhoto(args); };
+  const handleAutoFrameShot = () => { runAutoFrameShot(); };
   const handleReopenBridgeProject = () => {
     reopenBridgeProject();
   };
@@ -741,8 +766,9 @@ export default function StudioApp() {
           })
         }
         onPhotoCaptured={(e) =>
-          Aether.host('studio.onPhotoCaptured', {
+          runOnPhotoCaptured({
             revision: e.revision,
+            blobId: e.blobId,
             filePath: e.filePath,
             width: e.width,
             height: e.height,
@@ -849,7 +875,8 @@ export default function StudioApp() {
             photoBusy={photoBusy} photoCanNativeShare={photoCanNativeShare}
             photoPendingSource={photoPendingSource} photoRendering={photoRendering}
             setFrameOpen={setFrameOpen} setSunOpen={setSunOpen} sunOpen={sunOpen}
-            onCancelAutoFrame={handleCancelAutoFrame} onUndoFrame={handleUndoFrame}
+            onAutoFrameShot={handleAutoFrameShot} onCancelAutoFrame={handleCancelAutoFrame}
+            onShootPhoto={handleShootPhoto} onUndoFrame={handleUndoFrame}
           />
         )}
 
@@ -993,7 +1020,9 @@ export default function StudioApp() {
           setPhotoSplitPct={setPhotoSplitPct} setPhotoTweak={setPhotoTweak}
           setPhotoViewMode={setPhotoViewMode} onReframePhoto={handleReframePhoto}
           onExitPhotoMode={handleExitPhotoMode} onOpenPhotoAiSettings={handleOpenPhotoAiSettings}
-          onDismissPhotoError={handleDismissPhotoError}
+          onDismissPhotoError={handleDismissPhotoError} onPhotorealRender={handlePhotorealRender}
+          onRenderCycles={handleRenderCycles} onSavePhoto={handleSavePhoto}
+          onSharePhoto={handleSharePhoto}
         />
       )}
 
@@ -1061,17 +1090,22 @@ export default function StudioApp() {
           bridgeOriginHint={bridgeOriginHint} bridgeSetupCmd={bridgeSetupCmd}
           bridgeSetupOpen={bridgeSetupOpen} bridgeSetupRunner={bridgeSetupRunner}
           bridgeUrl={bridgeUrl} closeBackendModal={closeBackendModal} directApiKey={directApiKey}
-          directEndpoint={directEndpoint} directImageModel={directImageModel}
-          directModel={directModel} directProvider={directProvider} photoApiKey={photoApiKey}
+          directEndpoint={directEndpoint} directHasKey={directHasKey}
+          directImageModel={directImageModel} directModel={directModel}
+          directProvider={directProvider} photoApiKey={photoApiKey}
           photoBackendLabel={photoBackendLabel} photoCanPhotoreal={photoCanPhotoreal}
-          photoImageModel={photoImageModel} photoProvider={photoProvider}
+          photoHasKey={photoHasKey} photoImageModel={photoImageModel} photoProvider={photoProvider}
           photoSettingsOpen={photoSettingsOpen} setBridgeSetupOpen={setBridgeSetupOpen}
           setDirectApiKey={setDirectApiKey} setDirectEndpoint={setDirectEndpoint}
           setDirectImageModel={setDirectImageModel} setDirectModel={setDirectModel}
           setPhotoApiKey={setPhotoApiKey} setPhotoImageModel={setPhotoImageModel}
           setPhotoSettingsOpen={setPhotoSettingsOpen}
           onCopyBridgeCommand={handleCopyBridgeCommand}
-          onConnectBridge={handleConnectBridge} onSelectBridgeRunner={handleSelectBridgeRunner}
+          onConnectBridge={handleConnectBridge} onSaveDirectSettings={handleSaveDirectSettings}
+          onSavePhotoAiSettings={handleSavePhotoAiSettings}
+          onSelectBridgeRunner={handleSelectBridgeRunner}
+          onSelectDirectProvider={handleSelectDirectProvider}
+          onSelectPhotoProvider={handleSelectPhotoProvider}
           onSetBackendMode={handleSetBackendMode} onSetBridgeUrl={handleSetBridgeUrl}
         />
       )}

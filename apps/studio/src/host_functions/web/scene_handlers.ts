@@ -17,7 +17,7 @@ import {resolveCurrentSource} from './llm_client.ts';
 import {browserHasLiveAr, buildShareUrl, qrDataUrl, shareBaseUrl} from './qr.ts';
 import {applyRoomPreview, clearRoomPreview} from './room_preview.ts';
 import {batch, ctx, read, showToast, write} from './state.ts';
-import {downloadTextScript, triggerBlobDownload} from './utils.ts';
+import {downloadTextScript} from './utils.ts';
 import {viewportElement} from './viewport.ts';
 
 export async function exportModelWeb(format, slug) {
@@ -34,41 +34,7 @@ export async function exportModelWeb(format, slug) {
     downloadTextScript(code, fn);
     return;
   }
-  const tl = document.querySelector('three-live');
-  if (!tl) {
-    showToast('3D viewer is still initializing');
-    return;
-  }
-  if (fmt === 'glb') {
-    if (typeof tl.exportScene !== 'function') {
-      showToast('GLB export unavailable');
-      return;
-    }
-    showToast('Exporting ' + baseSlug + '.glb...');
-    const blob = await tl.exportScene({binary: true});
-    triggerBlobDownload(URL.createObjectURL(blob), baseSlug + '.glb', true);
-    showToast('Exported ' + baseSlug + '.glb');
-  } else if (fmt === 'usdz') {
-    showToast('Exporting ' + baseSlug + '.usdz...');
-    let url = '';
-    if (typeof tl.prepareUSDZ === 'function') {
-      url = await tl.prepareUSDZ();
-    }
-    if (!url) {
-      const createUsdz = window.ThreeLiveBundle && window.ThreeLiveBundle.createUSDZBlob;
-      if (typeof createUsdz !== 'function' || typeof tl.exportScene !== 'function') {
-        showToast('USDZ export unavailable');
-        return;
-      }
-      const raw = typeof tl.getLoadedModel === 'function' ? tl.getLoadedModel() : null;
-      const src = raw || (await (await tl.exportScene({binary: true})).arrayBuffer());
-      url = URL.createObjectURL(createUsdz(src));
-    }
-    triggerBlobDownload(url, baseSlug + '.usdz', true);
-    showToast('Exported ' + baseSlug + '.usdz');
-  } else {
-    showToast('Unsupported export format: ' + fmt);
-  }
+  showToast('Unsupported export format: ' + fmt);
 }
 
 export async function arPreflightWeb() {

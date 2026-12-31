@@ -24,7 +24,18 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private val ALLOWED_NON_SECRET_PREFS =
-  setOf("bridgeUrl", "backendMode", "bridgeSetupRunner", "editSpeedMode")
+  setOf(
+    "bridgeUrl",
+    "backendMode",
+    "bridgeSetupRunner",
+    "editSpeedMode",
+    "directProvider",
+    "directEndpoint",
+    "directModel",
+    "directImageModel",
+    "photoProvider",
+    "photoImageModel",
+  )
 
 private const val MAX_EVENT_BATCH_BYTES = 180_000
 private const val MAX_SINGLE_EVENT_BYTES = 240_000
@@ -125,10 +136,8 @@ internal fun AppHostFunctions.registerHostPrimitives() {
     val directEndpoint = prefs.getString("directEndpoint", "") ?: ""
     val directModel = prefs.getString("directModel", "gemini-2.5-flash") ?: "gemini-2.5-flash"
     val directImageModel = prefs.getString("directImageModel", "") ?: ""
-    val directApiKey = prefs.getString("directApiKey", "") ?: ""
     val photoProvider = normalizePhotoProvider(prefs.getString("photoProvider", "") ?: "")
     val photoImageModel = prefs.getString("photoImageModel", "") ?: ""
-    val photoApiKey = prefs.getString("photoApiKey", "") ?: ""
 
     io.execute {
       val demos = loadDemoManifest()
@@ -139,12 +148,11 @@ internal fun AppHostFunctions.registerHostPrimitives() {
         s.setState("directEndpoint", directEndpoint)
         s.setState("directModel", directModel)
         s.setState("directImageModel", directImageModel)
-        s.setState("directApiKey", directApiKey)
+        s.setState("directApiKey", "")
         s.setState("photoProvider", photoProvider)
         s.setState("photoImageModel", photoImageModel)
-        s.setState("photoApiKey", photoApiKey)
+        s.setState("photoApiKey", "")
         s.setState("demoScenes", serializedFeatured)
-        updateBackendStatus(s)
         syncPhotoStageLayout(s, 0, 0)
         syncCreateMediaCapability(s)
         completeJson(
@@ -163,7 +171,13 @@ internal fun AppHostFunctions.registerHostPrimitives() {
                 .put("bridgeUrl", savedUrl)
                 .put("backendMode", savedMode)
                 .put("bridgeSetupRunner", savedSetupRunner)
-                .put("editSpeedMode", savedSpeed),
+                .put("editSpeedMode", savedSpeed)
+                .put("directProvider", directProvider)
+                .put("directEndpoint", directEndpoint)
+                .put("directModel", directModel)
+                .put("directImageModel", directImageModel)
+                .put("photoProvider", photoProvider)
+                .put("photoImageModel", photoImageModel),
             )
             .put("arAvailable", true)
             .put("xrDevice", "phone")
@@ -238,7 +252,7 @@ internal fun AppHostFunctions.registerHostPrimitives() {
     }
     bridgePhotorealLabel = args.optString("photorealLabel", "")
     bridgeCyclesLabel = args.optString("cyclesLabel", "")
-    postState(store) { updateBackendStatus(it) }
+    postState(store) { syncCreateMediaCapability(it) }
     null
   }
 
@@ -746,19 +760,5 @@ internal fun AppHostFunctions.registerHostPrimitives() {
       }
       else -> completeJson(cb, JSONObject().put("ok", false))
     }
-  }
-
-  HostFunctionRegistry.registerAsync("studio.host.files.save") { call, cb ->
-    val store = call.stateStore
-    if (store == null) {
-      completeJson(cb, JSONObject().put("ok", false))
-      return@registerAsync
-    }
-    val args = parseCallArgs(call)
-    val safeName = sanitizeSaveFilename(args.optString("filename", "scene.js"))
-    val mimeType = sanitizeSaveMimeType(args.optString("mimeType", "text/javascript"))
-    val text = args.optString("text", "")
-    io.execute { shareTextScript(store, text, safeName, mimeType) }
-    completeJson(cb, JSONObject().put("ok", true))
   }
 }

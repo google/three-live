@@ -461,14 +461,14 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
     state.set('directApiKey', 'test-key');
     state.set('directModel', 'gemini-2.5-flash');
     state.set('frameAutoError', 'old error');
-    hosts['studio.saveDirectSettings'].run({args: {}});
+    await hosts['studio.saveDirectSettings'].run({args: {}});
     assert.equal(state.get('backendModalNotice'), '');
     assert.equal(state.get('backendModalContext'), '');
     assert.equal(state.get('frameAutoError'), '');
     assert.equal(state.get('backendModalOpen'), false);
 
-    // 10. Photo capture defaults to 4:3 on landscape viewports and switching to 3:4
-    //     clears prior Photoreal state and re-captures at 1440x1920.
+    // 10. Photo capture defaults to 4:3 on landscape viewports (via threeLive.capturePhoto +
+    //     image.prepare resize) and switching to 3:4 clears prior Photoreal state and re-captures.
     globalThis.window.innerWidth = 1280;
     globalThis.window.innerHeight = 800;
     state.set('hasModel', true);
@@ -477,10 +477,10 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
     await hosts['studio.shootPhoto'].run({args: {action: 'photoreal'}});
     assert.equal(state.get('photoOrientation'), 'landscape');
     assert.equal(toBlobCalls.length, 1);
-    assert.equal(toBlobCalls[0].width, 1920);
-    assert.equal(toBlobCalls[0].height, 1440);
+    assert.equal(toBlobCalls[0].scale, 2);
+    assert.equal(toBlobCalls[0].maxDimension, 4096);
 
-    state.set('photoRealDataUrl', 'data:image/png;base64,AAA');
+    state.set('photoRealDataUrl', 'blob:mock/prev-real');
     state.set('photoError', 'stale error');
     state.set('photoTweak', 'warmer light');
     state.set('photoViewMode', 'split');
@@ -491,11 +491,12 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
     assert.equal(state.get('photoTweak'), '');
     assert.equal(state.get('photoViewMode'), '3d');
     assert.equal(toBlobCalls.length, 2);
-    assert.equal(toBlobCalls[1].width, 1440);
-    assert.equal(toBlobCalls[1].height, 1920);
+    assert.equal(toBlobCalls[1].scale, 2);
+    assert.equal(toBlobCalls[1].maxDimension, 4096);
 
-    // 11. Auto-frame captures at the active photo aspect (576x768 for 3:4, 768x576 for 4:3)
-    //     and saving a Direct Anthropic key from Auto-frame context closes the modal even while photoOpen.
+    // 11. Auto-frame captures via threeLive.capturePhoto (scale: 1, maxDimension: 2048; cropped to
+    //     768 maxEdge in image.prepare) and saving a Direct Anthropic key from Auto-frame context
+    //     closes the modal even while photoOpen.
     state.set('photoOpen', true);
     state.set('photoOrientation', 'portrait');
     state.set('directProvider', 'anthropic');
@@ -504,7 +505,7 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
     state.set('backendModalOpen', true);
     state.set('backendModalContext', 'auto-frame');
     state.set('frameAutoError', 'missing key');
-    hosts['studio.saveDirectSettings'].run({args: {}});
+    await hosts['studio.saveDirectSettings'].run({args: {}});
     assert.equal(state.get('backendModalOpen'), false);
     assert.equal(state.get('frameAutoError'), '');
     assert.equal(state.get('photoOpen'), true);
@@ -512,8 +513,8 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
     toBlobCalls.length = 0;
     await hosts['studio.autoFrameShot'].run({args: {}});
     assert.equal(toBlobCalls.length, 1);
-    assert.equal(toBlobCalls[0].width, 576);
-    assert.equal(toBlobCalls[0].height, 768);
+    assert.equal(toBlobCalls[0].scale, 1);
+    assert.equal(toBlobCalls[0].maxDimension, 2048);
     // Step failed (mock toBlob returns null) without moving camera -> frameHasUndo cleared.
     assert.equal(state.get('frameHasUndo'), false);
     assert.equal(state.get('frameAutoBusy'), false);
@@ -522,8 +523,8 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
     toBlobCalls.length = 0;
     await hosts['studio.autoFrameShot'].run({args: {}});
     assert.equal(toBlobCalls.length, 1);
-    assert.equal(toBlobCalls[0].width, 768);
-    assert.equal(toBlobCalls[0].height, 576);
+    assert.equal(toBlobCalls[0].scale, 1);
+    assert.equal(toBlobCalls[0].maxDimension, 2048);
 
     // 12. Live Viewfinder Photo mode: enters without opening static overlay, computes matte,
     //     toggles orientation without capturing, allows mesh selection, and exits cleanly.
@@ -535,7 +536,7 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
     state.set('activeTab', 'inspect');
     state.set('layersOpen', true);
     state.set('sunOpen', true);
-    hosts['studio.enterPhotoMode'].run({args: {}});
+    await hosts['studio.enterPhotoMode'].run({args: {}});
     assert.equal(state.get('photoMode'), true);
     assert.equal(state.get('photoOpen'), false);
     assert.equal(state.get('drawerOpen'), true); // preserved so Exit restores it
@@ -561,18 +562,11 @@ test('Updating an embedded bookmark in place clears viewerBookmarkName so re-sel
     assert.equal(state.get('photoOpen'), false);
     assert.equal(state.get('selectedMeshes'), '');
 
-    // 13. Prefer synchronous toDataURL over async toBlob when available (prevents canvas resize flicker).
-    const toDataUrlCalls = [];
-    mockViewer.toDataURL = (opts) => {
-      toDataUrlCalls.push(opts);
-      return '';
-    };
+    // 13. shootPhoto save routes through threeLive.capturePhoto -> node.toBlob.
     toBlobCalls.length = 0;
     await hosts['studio.shootPhoto'].run({args: {action: 'save'}});
-    assert.equal(toDataUrlCalls.length, 1);
-    assert.equal(toDataUrlCalls[0].width, 1440);
-    assert.equal(toDataUrlCalls[0].height, 1920);
-    delete mockViewer.toDataURL;
+    assert.equal(toBlobCalls.length, 1);
+    assert.equal(toBlobCalls[0].scale, 2);
 
     // 14. Auto tilt-to-shift inside studio.levelCamera (orbit & walkthrough) and shift resets.
     let mockOrbit = {theta: 0, phi: (98.5308 * Math.PI) / 180, radius: Math.hypot(10, 1.5)};
@@ -816,7 +810,7 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
   assert.doesNotMatch(framePopoverSrc, /studio_frame_auto_btn|studio\.autoFrameShot/);
   assert.doesNotMatch(dockSrc, /studio_frame_btn|studio_frame_auto_btn|studio\.autoFrameShot/);
   assert.match(dockSrc, /id="studio_photo_btn"[\s\S]{0,200}onEnterPhotoMode/);
-  assert.match(vfBarSrc, /id="studio_frame_auto_btn"[\s\S]{0,400}studio\.autoFrameShot/);
+  assert.match(vfBarSrc, /id="studio_frame_auto_btn"[\s\S]{0,400}onAutoFrameShot/);
   assert.match(vfBarSrc, /id="studio_frame_btn"[\s\S]{0,400}Adjust ▾/);
   assert.match(indexSrc, /const showBookmarkStrip = !photoMode && bookmarkNames\.length > 0/);
   assert.match(indexSrc, /const \[appReady, setAppReady\] = useState\(false\)/);
@@ -838,20 +832,12 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
   ]) {
     const src = readHostSource(platform, studioDir);
     for (const h of [
-      'studio.autoFrameShot',
       'studio.host.camera',
       'studio.host.photo',
-      'bridgeHasAgent',
-      'bridgeHasPhotoreal',
-      'bridgeHasAutoFrame',
-      'backendModalNotice',
-      'backendModalContext',
+      'studio.host.image.prepare',
+      'studio.host.keys.migrateLegacy',
       'photoOrientation',
-      'photoMode',
       'aspectRatio',
-      'studio.shootPhoto',
-      '/project/frame',
-      '/project/scene-summary',
       'capture_request',
       'eyePosition',
     ]) {
@@ -866,8 +852,8 @@ test('Phase B bridge camera relay, scene-summary, /project/frame, MCP tools & UI
   assert.ok(sharedLibSrc.includes("'bridgeSetupOpen'"), 'shared src/lib/ must manage bridgeSetupOpen');
   const webSrc = readHostSource('web', studioDir);
   assert.match(
-    webSrc,
-    /function callDirectVisionAutoFrame[\s\S]{0,600}anthropic-dangerous-direct-browser-access/,
+    sharedLibSrc,
+    /function callDirectVisionAutoFrame[\s\S]{0,1600}anthropic-dangerous-direct-browser-access/,
   );
   assert.ok(webSrc.includes('exitWalkthroughIfEnteringOrbit'));
   assert.ok(webSrc.includes('captureWalkthroughPose'));

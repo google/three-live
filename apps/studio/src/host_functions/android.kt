@@ -249,6 +249,7 @@ object AppHostFunctions {
     appContext = app.applicationContext
     prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     registerHostPrimitives()
+    registerMediaPrimitives()
     registerBootHandlers()
     registerCameraHandlers()
     registerPhotoHandlers()

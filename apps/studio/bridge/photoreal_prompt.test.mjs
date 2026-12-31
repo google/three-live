@@ -489,10 +489,24 @@ test('Photo Preview UX omits prompt-copy/context clutter and maintains Web, Andr
   assert.match(indexSrc, /onEnterPhotoMode/);
   assert.match(indexSrc, /onExitPhotoMode/);
   assert.match(indexSrc, /onReframePhoto/);
-  assert.match(indexSrc, /studio\.shootPhoto/);
+  assert.match(indexSrc, /onShootPhoto/);
 
   const sharedLibSrc = readSharedLibSource(studioRoot);
-  for (const fn of ['openPhotoAiSettings', 'setPhotoOrientation', 'enterPhotoMode', 'exitPhotoMode', 'reframePhoto', 'dismissPhotoError']) {
+  for (const fn of [
+    'openPhotoAiSettings',
+    'setPhotoOrientation',
+    'enterPhotoMode',
+    'exitPhotoMode',
+    'reframePhoto',
+    'dismissPhotoError',
+    'shootPhoto',
+    'savePhotoAiSettings',
+    'selectPhotoProvider',
+    'photorealRender',
+    'renderCycles',
+    'formatPhotorealError',
+    'allowDirectEndpoint',
+  ]) {
     assert.ok(sharedLibSrc.includes(fn), `shared src/lib/ must implement ${fn}`);
   }
   for (const [name, src] of [
@@ -500,18 +514,13 @@ test('Photo Preview UX omits prompt-copy/context clutter and maintains Web, Andr
     ['android.kt', androidSrc],
     ['ios.swift', iosSrc],
   ]) {
-    assert.match(src, /studio\.savePhotoAiSettings/, `${name} must register studio.savePhotoAiSettings`);
-    assert.match(src, /studio\.selectPhotoProvider/, `${name} must register studio.selectPhotoProvider`);
     assert.match(src, /studio\.host\.photo/, `${name} must register studio.host.photo`);
-    assert.match(src, /studio\.shootPhoto/, `${name} must register studio.shootPhoto`);
-    assert.match(src, /formatPhotorealError/, `${name} must implement formatPhotorealError`);
-    assert.match(src, /photoError/, `${name} must populate and clear photoError`);
+    assert.match(src, /studio\.host\.image\.prepare/, `${name} must register studio.host.image.prepare`);
     assert.doesNotMatch(src, /studio\.togglePhotoSetup/, `${name} must not expose removed studio.togglePhotoSetup`);
     assert.doesNotMatch(src, /studio\.saveAndRenderPhoto/, `${name} must not expose removed studio.saveAndRenderPhoto`);
     assert.doesNotMatch(src, /photoSetupOpen/, `${name} must not reference removed photoSetupOpen`);
     assert.match(src, /photoStageW/, `${name} must compute photoStageW`);
     assert.doesNotMatch(src, /studio\.copyPhotoPrompt/, `${name} must not expose removed studio.copyPhotoPrompt`);
-    assert.match(src, /allowDirectEndpoint/, `${name} must gate directEndpoint behind allowDirectEndpoint`);
     assert.doesNotMatch(
       src,
       /loadPref\('photoProvider',\s*'gemini'\)|getString\("photoProvider",\s*"gemini"\)|prefString\("photoProvider",\s*"gemini"\)/,
@@ -523,13 +532,7 @@ test('Photo Preview UX omits prompt-copy/context clutter and maintains Web, Andr
       `${name} must not clamp compact availH to 200px (clips landscape phones)`,
     );
   }
-  assert.doesNotMatch(
-    webSrc,
-    /write\('photo3dDataUrl',\s*nextUrl\)/,
-    'web.ts must write data:image/png;base64,... (not blob: URL) to photo3dDataUrl',
-  );
-  assert.match(webSrc, /'data:image\/png;base64,'\s*\+\s*uploadB64/);
-  assert.match(webSrc, /width:\s*targetW,\s*\n\s*height:\s*targetH/);
+  assert.match(sharedLibSrc, /blobUrlSafe/, 'shared src/lib/ must bind Aether.blobs.url() for Photo Preview');
   assert.match(androidSrc, /cropBitmapToAspect/);
   assert.match(iosSrc, /cropPngToAspect/);
 });

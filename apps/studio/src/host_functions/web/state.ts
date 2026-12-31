@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import {DEFAULT_IMAGE_MODELS} from '../../lib/photoreal_prompt.mjs';
+import {utf8ByteLength} from '../../lib/url_utils.mjs';
 import {DIRECT_PROVIDER_DEFAULTS, STORAGE_PREFIX} from './constants.ts';
 
 export const ctx = {
@@ -194,13 +195,53 @@ export function normalizeDirectProvider(raw) {
   return 'gemini';
 }
 
+function secureStorageSlot(key) {
+  try {
+    const origin = window && window.location && window.location.origin ? String(window.location.origin) : '';
+    if (!origin || origin === 'null') return '';
+    return '__aether_sec__:' + utf8ByteLength(origin) + ':' + origin + ':' + key;
+  } catch {
+    return '';
+  }
+}
+
+export function readHostSecureEntry(key) {
+  const slot = secureStorageSlot(key);
+  if (!slot) return null;
+  try {
+    const raw = localStorage.getItem(slot);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed.v !== 'string' || !Array.isArray(parsed.h)) return null;
+    return {value: parsed.v, allowedHosts: parsed.h.filter((h) => typeof h === 'string')};
+  } catch {
+    return null;
+  }
+}
+
+export function writeHostSecureEntry(key, value, allowedHosts) {
+  const slot = secureStorageSlot(key);
+  if (!slot) return false;
+  try {
+    localStorage.setItem(slot, JSON.stringify({v: String(value), h: allowedHosts}));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function readHostSecureKey(key) {
+  const entry = readHostSecureEntry(key);
+  return entry ? entry.value.trim() : '';
+}
+
 export function getDirectConfig() {
   const provider = normalizeDirectProvider(read('directProvider', 'gemini'));
   const def = DIRECT_PROVIDER_DEFAULTS[provider] || DIRECT_PROVIDER_DEFAULTS.gemini;
   const endpoint = String(read('directEndpoint', '')).trim() || def.endpoint;
   const model = String(read('directModel', '')).trim() || def.model;
   const imageModel = String(read('directImageModel', '')).trim() || DEFAULT_IMAGE_MODELS[provider] || '';
-  const apiKey = String(read('directApiKey', '')).trim();
+  const apiKey = readHostSecureKey('studio.direct.' + provider);
   return {provider, label: def.label, endpoint, model, imageModel, apiKey, requiresKey: def.requiresKey};
 }
 
@@ -229,29 +270,4 @@ export function normalizePhotoProvider(raw) {
   const s = String(raw || '').trim().toLowerCase();
   if (s === 'gemini' || s === 'openai') return s;
   return '';
-}
-
-export function getPhotoDirectConfig(providerOverride) {
-  const direct = getDirectConfig();
-  const savedPhotoProv = normalizePhotoProvider(read('photoProvider', ''));
-  const dedicatedKey = String(read('photoApiKey', '')).trim();
-  const provider =
-    normalizePhotoProvider(providerOverride) ||
-    (dedicatedKey
-      ? savedPhotoProv ||
-        (direct.provider === 'gemini' || direct.provider === 'openai' ? direct.provider : 'gemini')
-      : direct.provider === 'gemini' || direct.provider === 'openai'
-        ? direct.provider
-        : savedPhotoProv || 'gemini');
-  const usingDedicatedKey = dedicatedKey.length > 0 && (!savedPhotoProv || savedPhotoProv === provider);
-  const apiKey = usingDedicatedKey ? dedicatedKey : direct.provider === provider ? direct.apiKey : '';
-  const dedicatedModel = String(read('photoImageModel', '')).trim();
-  const applyDedicatedModel = !savedPhotoProv || savedPhotoProv === provider;
-  const imageModel =
-    (applyDedicatedModel ? dedicatedModel : '') ||
-    (direct.provider === provider ? direct.imageModel : '') ||
-    DEFAULT_IMAGE_MODELS[provider] ||
-    '';
-  const allowDirectEndpoint = !usingDedicatedKey && direct.provider === provider;
-  return {provider, apiKey, imageModel, usingDedicatedKey, allowDirectEndpoint};
 }

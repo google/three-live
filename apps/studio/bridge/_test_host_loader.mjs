@@ -251,6 +251,181 @@ export const S4C_HOST_PRIMITIVES = [
   'studio.host.photo',
 ];
 
+export const S5A_MIGRATED_HANDLERS = [
+  'studio.selectDirectProvider',
+  'studio.saveDirectSettings',
+  'studio.selectPhotoProvider',
+  'studio.savePhotoAiSettings',
+  'studio.shootPhoto',
+  'studio.onPhotoCaptured',
+  'studio.photorealRender',
+  'studio.renderCycles',
+  'studio.savePhoto',
+  'studio.sharePhoto',
+  'studio.autoFrameShot',
+];
+
+export const S5A_HOST_PRIMITIVES = [
+  ...S4C_HOST_PRIMITIVES,
+  'studio.host.keys.migrateLegacy',
+  'studio.host.image.prepare',
+];
+
+export function createMockSecureStorage({getOrigin = null} = {}) {
+  const fallbackMap = new Map();
+  const resolveOrigin = () => {
+    if (typeof getOrigin === 'function') return String(getOrigin() || '');
+    const loc = globalThis.window && globalThis.window.location;
+    return loc && loc.origin && loc.origin !== 'null' ? String(loc.origin) : 'http://127.0.0.1:4310';
+  };
+  const slot = (key) => {
+    const origin = resolveOrigin();
+    return '__aether_sec__:' + Buffer.byteLength(origin, 'utf8') + ':' + origin + ':' + key;
+  };
+  const getRaw = (key) => {
+    const s = slot(key);
+    if (globalThis.localStorage && typeof globalThis.localStorage.getItem === 'function') {
+      return globalThis.localStorage.getItem(s);
+    }
+    return fallbackMap.has(s) ? fallbackMap.get(s) : null;
+  };
+  const setRaw = (key, val) => {
+    const s = slot(key);
+    if (globalThis.localStorage && typeof globalThis.localStorage.setItem === 'function') {
+      globalThis.localStorage.setItem(s, val);
+    } else {
+      fallbackMap.set(s, val);
+    }
+  };
+  const delRaw = (key) => {
+    const s = slot(key);
+    if (globalThis.localStorage && typeof globalThis.localStorage.removeItem === 'function') {
+      globalThis.localStorage.removeItem(s);
+    } else {
+      fallbackMap.delete(s);
+    }
+  };
+  return {
+    async set(key, value, options) {
+      if (typeof key !== 'string' || !/^[A-Za-z0-9._-]{1,64}$/.test(key)) throw new TypeError('Invalid secret key');
+      if (typeof value !== 'string' || !/^[\x20-\x7e]{1,16384}$/.test(value)) throw new TypeError('Invalid secret value');
+      if (!options || !Array.isArray(options.allowedHosts) || options.allowedHosts.length === 0) {
+        throw new TypeError('allowedHosts required');
+      }
+      setRaw(key, JSON.stringify({v: value, h: options.allowedHosts.slice()}));
+    },
+    async has(key) {
+      return getRaw(key) !== null;
+    },
+    async remove(key) {
+      delRaw(key);
+    },
+    _readEntry(key) {
+      const raw = getRaw(key);
+      if (!raw) return null;
+      try {
+        const p = JSON.parse(raw);
+        return p && typeof p.v === 'string' && Array.isArray(p.h) ? {value: p.v, allowedHosts: p.h} : null;
+      } catch {
+        return null;
+      }
+    },
+  };
+}
+
+export function createMockBlobs({platform = 'web'} = {}) {
+  const entries = new Map();
+  const released = new Set();
+  let seq = 0;
+  return {
+    entries,
+    released,
+    async register(data, options = {}) {
+      seq += 1;
+      const blobId = 'blob_00000000-0000-4000-8000-' + String(seq).padStart(12, '0');
+      const mimeType = String((options && options.mimeType) || (data && data.type) || 'application/octet-stream');
+      const name = String((options && options.name) || '');
+      const blob = data instanceof Blob ? data : new Blob([data], {type: mimeType});
+      const handle = {blobId, mimeType, byteLength: blob.size, name};
+      entries.set(blobId, {blob, handle});
+      return handle;
+    },
+    async read(blobId) {
+      const e = entries.get(String(blobId || ''));
+      return e ? e.blob : null;
+    },
+    async stat(blobId) {
+      const e = entries.get(String(blobId || ''));
+      return e ? {...e.handle} : null;
+    },
+    async release(blobId) {
+      const id = String(blobId || '');
+      if (entries.delete(id)) released.add(id);
+    },
+    async url(blobId) {
+      const e = entries.get(String(blobId || ''));
+      if (!e) return null;
+      return platform === 'web' ? 'blob:mock/' + e.handle.blobId : 'aether-blob://' + e.handle.blobId;
+    },
+  };
+}
+
+export async function dispatchFetchWithAetherOptions(baseFetch, url, init, {secureStorage, blobs}) {
+  const opts = init && typeof init === 'object' ? {...init} : {};
+  const headers = opts.headers && typeof opts.headers === 'object' ? {...opts.headers} : {};
+  if (Array.isArray(opts.secretHeaders)) {
+    const parsedUrl = new URL(String(url));
+    const host = parsedUrl.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    for (const ref of opts.secretHeaders) {
+      const entry = secureStorage && secureStorage._readEntry ? secureStorage._readEntry(ref.secretKey) : null;
+      if (!entry) throw new Error(`Missing secret '${ref.secretKey}'`);
+      if (!entry.allowedHosts.includes(host)) {
+        const err = new Error(`SecurityError: secret '${ref.secretKey}' not allowed for host '${host}'`);
+        err.name = 'SecurityError';
+        throw err;
+      }
+      headers[ref.headerName] = (ref.prefix || '') + entry.value;
+    }
+    delete opts.secretHeaders;
+  }
+  if (opts.bodyBlobSubstitutions && typeof opts.body === 'string') {
+    let body = opts.body;
+    for (const [placeholder, spec] of Object.entries(opts.bodyBlobSubstitutions)) {
+      const blob = blobs ? await blobs.read(spec.blobId) : null;
+      if (!blob) throw new Error(`fetch: blob '${spec.blobId}' was not found`);
+      const buf = Buffer.from(await blob.arrayBuffer());
+      const rep = spec.encoding === 'base64' ? buf.toString('base64') : buf.toString('utf8');
+      body = body.split(placeholder).join(rep);
+    }
+    opts.body = body;
+    delete opts.bodyBlobSubstitutions;
+  }
+  if (Array.isArray(opts.bodyMultipart)) {
+    const form = new FormData();
+    for (const part of opts.bodyMultipart) {
+      if (part.blobId) {
+        const blob = blobs ? await blobs.read(part.blobId) : null;
+        if (!blob) throw new Error(`fetch: blob '${part.blobId}' was not found`);
+        form.append(part.name, new File([blob], part.filename || 'file', {type: blob.type || 'application/octet-stream'}));
+      } else {
+        form.append(part.name, String(part.value ?? ''));
+      }
+    }
+    opts.body = form;
+    delete opts.bodyMultipart;
+  }
+  const wantsBlob = opts.responseType === 'blob';
+  if ('responseType' in opts) delete opts.responseType;
+  if ('maxBytes' in opts) delete opts.maxBytes;
+  if (Object.keys(headers).length > 0) opts.headers = headers;
+  const res = await baseFetch(url, opts);
+  if (!wantsBlob) return res;
+  const ct = (res.headers && typeof res.headers.get === 'function' && res.headers.get('content-type')) || 'application/octet-stream';
+  const ab = await res.arrayBuffer();
+  const handle = blobs ? await blobs.register(new Uint8Array(ab), {mimeType: ct.split(';')[0].trim()}) : null;
+  return {ok: Boolean(res.ok), status: Number(res.status), headers: res.headers, blob: handle};
+}
+
 const MAX_LINK_SCRIPT_BYTES = 128 * 1024;
 const MAX_LINK_DECODE_BYTES = 256 * 1024;
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
@@ -264,7 +439,7 @@ function fmtOrbitNum(n) {
  * In-memory stand-ins for `@aether/three-live`'s `A7` host functions used by
  * Node test harnesses that stage `web.ts` without the browser custom element.
  */
-export function createMockThreeLiveHosts({getViewport = null} = {}) {
+export function createMockThreeLiveHosts({getViewport = null, blobs = null} = {}) {
   const resolveNode = () => {
     if (typeof getViewport === 'function') return getViewport();
     const doc = globalThis.document;
@@ -412,17 +587,53 @@ export function createMockThreeLiveHosts({getViewport = null} = {}) {
         };
       },
     },
+    'threeLive.capturePhoto': {
+      async run({args} = {}) {
+        const node = resolveNode();
+        if (!node) throw new Error('3D viewer is still initializing');
+        const opts = (args && args.options && typeof args.options === 'object') ? args.options : {};
+        let blob = null;
+        if (typeof node.toBlob === 'function') {
+          blob = await node.toBlob({
+            mimeType: opts.mimeType || 'image/png',
+            scale: opts.scale || 2,
+            supersample: opts.scale || 2,
+            maxDimension: opts.maxDimension || 4096,
+          });
+        }
+        if (!blob) throw new Error('Viewer returned empty photo');
+        if (!blobs) throw new Error('Aether.blobs unavailable');
+        const handle = await blobs.register(blob, {mimeType: blob.type || 'image/png', name: 'photo.png'});
+        const fov = node.viewer && node.viewer.camera && Number.isFinite(node.viewer.camera.fov)
+          ? Number(node.viewer.camera.fov)
+          : (typeof node.getFieldOfView === 'function' ? Number(node.getFieldOfView()) : 30);
+        return {
+          blobId: handle.blobId,
+          mimeType: handle.mimeType,
+          byteLength: handle.byteLength,
+          width: Number(opts.width) || 1920,
+          height: Number(opts.height) || 1440,
+          fovDeg: Number.isFinite(fov) && fov > 0 ? fov : 30,
+          visibleNames: [],
+          walkPose: null,
+        };
+      },
+    },
     'threeLive.exportModel': {
       async run({args} = {}) {
         const node = resolveNode();
         if (!node) throw new Error('No loaded 3D scene to export');
         const fmt = args && args.format === 'usdz' ? 'usdz' : 'glb';
-        return {
-          blobId: 'mock-blob-1',
-          mimeType: fmt === 'usdz' ? 'model/vnd.usdz+zip' : 'model/gltf-binary',
-          byteLength: 0,
-          name: 'scene.' + fmt,
-        };
+        const mimeType = fmt === 'usdz' ? 'model/vnd.usdz+zip' : 'model/gltf-binary';
+        let data = new Uint8Array([0x67, 0x6c, 0x54, 0x46]);
+        if (fmt === 'glb' && typeof node.exportScene === 'function') {
+          const b = await node.exportScene({binary: true});
+          if (b) data = b;
+        }
+        if (blobs) {
+          return await blobs.register(data, {mimeType, name: 'scene.' + fmt});
+        }
+        return {blobId: 'blob_00000000-0000-4000-8000-000000000001', mimeType, byteLength: data.byteLength || 0, name: 'scene.' + fmt};
       },
     },
   };
@@ -534,11 +745,18 @@ export async function attachStudioController({
   storeMod.resetStudioControllerState();
   navMod.clearNavSessionCache();
 
-  const tlHosts = threeLiveHosts || createMockThreeLiveHosts({getViewport});
+  const secureStorage = aetherApi.secureStorage || createMockSecureStorage();
+  const blobs = aetherApi.blobs || createMockBlobs({platform: 'web'});
+  if (!aetherApi.secureStorage) aetherApi.secureStorage = secureStorage;
+  if (!aetherApi.blobs) aetherApi.blobs = blobs;
+  const tlHosts = threeLiveHosts || createMockThreeLiveHosts({getViewport, blobs});
   if (router && !aetherApi.router) aetherApi.router = router;
   storeMod.setStudioRuntimeAdapter({
     aether: aetherApi,
     router: router || aetherApi.router || null,
+    secureStorage,
+    blobs,
+    share: typeof aetherApi.share === 'function' ? (o) => aetherApi.share(o) : undefined,
     read: (k) => aetherApi.read(k),
     write: (k, v) => aetherApi.write(k, v),
     batch: (fn) => (typeof aetherApi.batch === 'function' ? aetherApi.batch(fn) : fn()),
@@ -547,7 +765,10 @@ export async function attachStudioController({
       if (!fn) throw new Error(`Unknown host function: ${name}`);
       return fn.run({args: args || {}});
     },
-    fetch: (url, init) => (getFetch ? getFetch()(url, init) : globalThis.fetch(url, init)),
+    fetch: (url, init) => {
+      const baseFetch = getFetch ? getFetch() : globalThis.fetch;
+      return dispatchFetchWithAetherOptions(baseFetch, url, init, {secureStorage, blobs});
+    },
     subscribe: (a, b) => {
       if (typeof subscribe === 'function') return subscribe(a, b);
       if (typeof aetherApi.subscribe === 'function') return aetherApi.subscribe(a, b);
@@ -666,6 +887,21 @@ export async function attachStudioController({
     'studio.activateAR': {run: () => runtimeMod.activateAR()},
     'studio.exportModel': {run: ({args} = {}) => runtimeMod.exportModel(args && args.format)},
     'studio.openUrl': {run: ({args} = {}) => runtimeMod.openUrl(args || {})},
+    'studio.selectDirectProvider': {
+      run: ({args} = {}) => runtimeMod.selectDirectProvider(args && args.provider !== undefined ? args.provider : 'gemini'),
+    },
+    'studio.saveDirectSettings': {run: ({args} = {}) => runtimeMod.saveDirectSettings(args || {})},
+    'studio.selectPhotoProvider': {
+      run: ({args} = {}) => runtimeMod.selectPhotoProvider(args && args.provider !== undefined ? args.provider : 'gemini'),
+    },
+    'studio.savePhotoAiSettings': {run: ({args} = {}) => runtimeMod.savePhotoAiSettings(args || {})},
+    'studio.shootPhoto': {run: ({args} = {}) => runtimeMod.shootPhoto(args || {})},
+    'studio.onPhotoCaptured': {run: ({args} = {}) => runtimeMod.onPhotoCaptured(args || {})},
+    'studio.photorealRender': {run: ({args} = {}) => runtimeMod.photorealRender(args || {})},
+    'studio.renderCycles': {run: ({args} = {}) => runtimeMod.renderCycles(args || {})},
+    'studio.savePhoto': {run: ({args} = {}) => runtimeMod.savePhoto(args || {})},
+    'studio.sharePhoto': {run: ({args} = {}) => runtimeMod.sharePhoto(args || {})},
+    'studio.autoFrameShot': {run: () => runtimeMod.autoFrameShot()},
     ...tlHosts,
   };
   Object.assign(merged, migrated);

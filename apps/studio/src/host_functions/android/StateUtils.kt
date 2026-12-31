@@ -127,7 +127,7 @@ internal fun AppHostFunctions.isDirectReady(store: StateStore): Boolean {
   val provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
   val def = providerDefaults[provider] ?: providerDefaults.getValue("gemini")
   val endpoint = readStr(store, "directEndpoint", "").trim().ifEmpty { def.endpoint }
-  val key = readStr(store, "directApiKey", "").trim()
+  val key = readHostDirectApiKey(store)
   if (endpoint.isEmpty() || !isAllowedDirectEndpoint(endpoint)) return false
   if (def.requiresKey && key.isEmpty()) return false
   return true

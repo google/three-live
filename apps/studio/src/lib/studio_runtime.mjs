@@ -17,6 +17,7 @@
  * by `src/index.tsx`.
  */
 
+import {autoFrameShot, cancelAutoFrame, undoFrame} from './auto_frame.mjs';
 import {onBookmarkChange, saveBookmarkView, selectBookmark} from './bookmarks.mjs';
 import {
   connectBridge,
@@ -27,7 +28,6 @@ import {
   setEditSpeedMode,
 } from './bridge_client.mjs';
 import {
-  cancelAutoFrame,
   centerOnSelection,
   dismissFrameError,
   levelCamera,
@@ -37,7 +37,6 @@ import {
   setLensMm,
   setNavigation,
   squareUpSelection,
-  undoFrame,
 } from './camera_controller.mjs';
 import {
   closeCreateDialog,
@@ -52,11 +51,16 @@ import {
   dismissPhotoError,
   enterPhotoMode,
   exitPhotoMode,
+  onPhotoCaptured,
   openAutoFrameAiSettings,
   openPhotoAiSettings,
   reframePhoto,
+  savePhoto,
   setPhotoOrientation,
+  sharePhoto,
+  shootPhoto,
 } from './photo_controller.mjs';
+import {photorealRender, renderCycles} from './photo_render.mjs';
 import {
   applyProject,
   closeProject,
@@ -86,6 +90,12 @@ import {
   onMeshClick,
   removeSelection,
 } from './selection.mjs';
+import {
+  saveDirectSettings,
+  savePhotoAiSettings,
+  selectDirectProvider,
+  selectPhotoProvider,
+} from './settings_controller.mjs';
 import {shareLink} from './share_link.mjs';
 import {bootStudio, drainHostEvents} from './studio_boot.mjs';
 import {sreg} from './studio_store.mjs';
@@ -280,9 +290,21 @@ function wiredDismissPhotoError() { ensureStudioRuntimeWired(); return dismissPh
 function wiredActivateAR() { ensureStudioRuntimeWired(); return activateAR(); }
 function wiredExportModel(format) { ensureStudioRuntimeWired(); return exportModel(format); }
 function wiredOpenUrl(args) { ensureStudioRuntimeWired(); return openUrl(args); }
+function wiredSelectDirectProvider(provider) { ensureStudioRuntimeWired(); return selectDirectProvider(provider); }
+function wiredSaveDirectSettings(opts) { ensureStudioRuntimeWired(); return saveDirectSettings(opts); }
+function wiredSelectPhotoProvider(provider) { ensureStudioRuntimeWired(); return selectPhotoProvider(provider); }
+function wiredSavePhotoAiSettings(opts) { ensureStudioRuntimeWired(); return savePhotoAiSettings(opts); }
+function wiredShootPhoto(args) { ensureStudioRuntimeWired(); return shootPhoto(args); }
+function wiredOnPhotoCaptured(args) { ensureStudioRuntimeWired(); return onPhotoCaptured(args); }
+function wiredPhotorealRender(args) { ensureStudioRuntimeWired(); return photorealRender(args); }
+function wiredRenderCycles(args) { ensureStudioRuntimeWired(); return renderCycles(args); }
+function wiredSavePhoto(args) { ensureStudioRuntimeWired(); return savePhoto(args); }
+function wiredSharePhoto(args) { ensureStudioRuntimeWired(); return sharePhoto(args); }
+function wiredAutoFrameShot() { ensureStudioRuntimeWired(); return autoFrameShot(); }
 
 export {
   wiredActivateAR as activateAR,
+  wiredAutoFrameShot as autoFrameShot,
   wiredBootStudio as bootStudio,
   wiredCancelAutoFrame as cancelAutoFrame,
   wiredCenterOnSelection as centerOnSelection,
@@ -307,6 +329,7 @@ export {
   wiredOnBookmarkChange as onBookmarkChange,
   wiredOnCameraChange as onCameraChange,
   wiredOnMeshClick as onMeshClick,
+  wiredOnPhotoCaptured as onPhotoCaptured,
   onSceneError,
   wiredOnSceneLoaded as onSceneLoaded,
   wiredOpenAutoFrameAiSettings as openAutoFrameAiSettings,
@@ -315,17 +338,24 @@ export {
   wiredOpenPhotoAiSettings as openPhotoAiSettings,
   wiredOpenScriptModal as openScriptModal,
   wiredOpenUrl as openUrl,
+  wiredPhotorealRender as photorealRender,
   wiredRecompileScript as recompileScript,
   wiredReframePhoto as reframePhoto,
   wiredReloadScriptFromDisk as reloadScriptFromDisk,
   wiredRemoveSelection as removeSelection,
+  wiredRenderCycles as renderCycles,
   wiredReopenBridgeProject as reopenBridgeProject,
   wiredResetCamera as resetCamera,
   wiredResetView as resetView,
   wiredRestoreVersion as restoreVersion,
   wiredSaveBookmarkView as saveBookmarkView,
+  wiredSaveDirectSettings as saveDirectSettings,
+  wiredSavePhoto as savePhoto,
+  wiredSavePhotoAiSettings as savePhotoAiSettings,
   wiredSelectBookmark as selectBookmark,
   selectBridgeRunner,
+  wiredSelectDirectProvider as selectDirectProvider,
+  wiredSelectPhotoProvider as selectPhotoProvider,
   wiredSetBackendMode as setBackendMode,
   setBridgeUrl,
   wiredSetCreateMediaWorkflow as setCreateMediaWorkflow,
@@ -338,6 +368,8 @@ export {
   wiredSetTimeOfDay as setTimeOfDay,
   wiredSetViewOption as setViewOption,
   wiredShareLink as shareLink,
+  wiredSharePhoto as sharePhoto,
+  wiredShootPhoto as shootPhoto,
   wiredSquareUpSelection as squareUpSelection,
   wiredUndoFrame as undoFrame,
   wiredUndoVersion as undoVersion,

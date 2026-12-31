@@ -44,6 +44,7 @@ import {
   updateStudioUrl,
 } from './navigation.mjs';
 import {exitPhotoMode, openAutoFrameAiSettings, reframePhoto} from './photo_controller.mjs';
+import {photorealRender} from './photo_render.mjs';
 import {applyProject} from './project_lifecycle.mjs';
 import {loadDemoManifest, openFromHash, openFromUrl} from './scene_open.mjs';
 import {
@@ -51,6 +52,7 @@ import {
   notifyScriptModalDiskChange,
   recompileScript,
 } from './script_controller.mjs';
+import {migrateLegacyKeys, refreshStoredKeyFlags, updateBackendStatus} from './settings_controller.mjs';
 import {formatHour, localTzOffsetHours} from './solar.mjs';
 import {
   asStr,
@@ -85,6 +87,7 @@ export async function bootStudio() {
       sctx.booted = true;
       subscribeNavigation();
       startHostEventLoop();
+      void refreshStoredKeyFlags().then(() => updateBackendStatus());
     }
     write('appReady', true);
     return;
@@ -117,6 +120,14 @@ export async function bootStudio() {
     write('backendMode', savedMode);
     write('bridgeSetupRunner', savedSetupRunner);
     write('editSpeedMode', normalizeEditSpeedMode(prefs.editSpeedMode || 'auto'));
+    if (prefs.directProvider !== undefined) write('directProvider', asStr(prefs.directProvider, 'gemini') || 'gemini');
+    if (prefs.directEndpoint !== undefined) write('directEndpoint', asStr(prefs.directEndpoint, ''));
+    if (prefs.directModel !== undefined) write('directModel', asStr(prefs.directModel, 'gemini-2.5-flash'));
+    if (prefs.directImageModel !== undefined) write('directImageModel', asStr(prefs.directImageModel, ''));
+    if (prefs.photoProvider !== undefined) write('photoProvider', asStr(prefs.photoProvider, ''));
+    if (prefs.photoImageModel !== undefined) write('photoImageModel', asStr(prefs.photoImageModel, ''));
+    write('directApiKey', '');
+    write('photoApiKey', '');
     write('solarDate', localIsoDate());
     write('solarTz', localTzOffsetHours());
     write('timeOfDayLabel', formatHour(initialTod));
@@ -130,6 +141,8 @@ export async function bootStudio() {
       write('photoCanNativeShare', Boolean(info.photoCanNativeShare));
     }
   });
+  await migrateLegacyKeys();
+  updateBackendStatus();
   refreshBridgeSetupUi(savedSetupRunner, initialBridgeUrl);
   subscribeNavigation();
   startHostEventLoop();
@@ -261,12 +274,16 @@ async function dispatchHostEvents(events) {
         exitPhotoMode();
       } else if (ev.type === 'openAutoFrameAiSettings') {
         openAutoFrameAiSettings();
+      } else if (ev.type === 'photorealRender') {
+        await photorealRender(ev.args || ev);
+      } else if (ev.type === 'updateBackend') {
+        updateBackendStatus();
       } else if (ev.type === 'syncCamera') {
         if (ev.hasTarget && typeof ev.target === 'string') sctx.lastCameraTarget = ev.target;
         if (ev.hasPitch) {
           const p = ev.pitchDeg;
           sctx.lastWalkPitchDeg =
-            p !== null && p !== undefined && typeof p !== 'boolean' && Number.isFinite(Number(p))
+            p !== null && p !== undefined && p !== '' && typeof p !== 'boolean' && Number.isFinite(Number(p))
               ? Number(p)
               : NaN;
         }

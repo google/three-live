@@ -19,7 +19,7 @@ export function PhotoOverlay({
   photoRealDataUrl, photoRenderSource, photoRendering, photoScenePrompt, photoSplitPct,
   photoStageH, photoStageW, photoTweak, photoViewMode, photoWidth, setPhotoSplitPct,
   setPhotoTweak, setPhotoViewMode, onReframePhoto, onExitPhotoMode, onOpenPhotoAiSettings,
-  onDismissPhotoError,
+  onDismissPhotoError, onPhotorealRender, onRenderCycles, onSavePhoto, onSharePhoto,
 }) {
   const photoHasReal = Boolean(photoRealDataUrl);
   const photoActiveVariant = photoHasReal && photoViewMode !== '3d' ? 'photoreal' : '3d';
@@ -220,9 +220,9 @@ export function PhotoOverlay({
                 disabled={photoRendering || photoBusy || !photo3dDataUrl}
                 onClick={() => {
                   if (photoErrorSource === 'cycles') {
-                    Aether.host('studio.renderCycles');
+                    onRenderCycles();
                   } else {
-                    Aether.host('studio.photorealRender', {
+                    onPhotorealRender({
                       tweak: photoTweak,
                       prompt: photoScenePrompt,
                     });
@@ -257,7 +257,7 @@ export function PhotoOverlay({
             className="studio-w-full"
             onSubmit={(e) => {
               e.preventDefault();
-              Aether.host('studio.photorealRender', {
+              onPhotorealRender({
                 tweak: photoTweak,
                 prompt: photoScenePrompt,
               });
@@ -272,7 +272,7 @@ export function PhotoOverlay({
                   value={photoTweak}
                   onChange={(e) => setPhotoTweak(e.target.value)}
                   onSubmit={() =>
-                    Aether.host('studio.photorealRender', {
+                    onPhotorealRender({
                       tweak: photoTweak,
                       prompt: photoScenePrompt,
                     })
@@ -284,7 +284,7 @@ export function PhotoOverlay({
                 className={photoRendering ? 'studio-btn studio-btn-primary studio-nowrap studio-p-8-14 studio-btn-primary-busy' : 'studio-btn studio-btn-primary studio-nowrap studio-p-8-14'}
                 disabled={photoRendering || photoBusy || frameAutoBusy || !photo3dDataUrl}
                 onClick={() =>
-                  Aether.host('studio.photorealRender', {
+                  onPhotorealRender({
                     tweak: photoTweak,
                     prompt: photoScenePrompt,
                   })
@@ -306,7 +306,7 @@ export function PhotoOverlay({
                 disabled={photoRendering || photoBusy || !photo3dDataUrl}
                 onClick={() => {
                   if (photoCanPhotoreal) {
-                    Aether.host('studio.photorealRender', {
+                    onPhotorealRender({
                       tweak: '',
                       prompt: photoScenePrompt,
                     });
@@ -335,7 +335,7 @@ export function PhotoOverlay({
                 id="studio_photo_render_cycles"
                 className="studio-btn studio-chip-btn"
                 disabled={photoRendering || photoBusy || !photo3dDataUrl}
-                onClick={() => Aether.host('studio.renderCycles')}>
+                onClick={() => onRenderCycles()}>
                 {photoRendering && photoPendingSource === 'cycles' ? 'Rendering...' : 'Render Cycles'}
               </Button>
             )}
@@ -344,14 +344,14 @@ export function PhotoOverlay({
             <Button
               className="studio-btn studio-chip-btn"
               disabled={photoBusy || frameAutoBusy || !photo3dDataUrl}
-              onClick={() => Aether.host('studio.sharePhoto', {variant: photoActiveVariant})}>
+              onClick={() => onSharePhoto({variant: photoActiveVariant})}>
               {photoCanNativeShare ? 'Share' : 'Copy'}
             </Button>
             <Button
               id="studio_photo_save_btn"
               className="studio-btn studio-btn-secondary"
               disabled={photoBusy || frameAutoBusy || !photo3dDataUrl}
-              onClick={() => Aether.host('studio.savePhoto', {variant: photoActiveVariant})}>
+              onClick={() => onSavePhoto({variant: photoActiveVariant})}>
               {photoSaveLabel}
             </Button>
           </HStack>

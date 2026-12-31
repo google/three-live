@@ -21,6 +21,12 @@ private let allowedNonSecretPrefs: Set<String> = [
   "backendMode",
   "bridgeSetupRunner",
   "editSpeedMode",
+  "directProvider",
+  "directEndpoint",
+  "directModel",
+  "directImageModel",
+  "photoProvider",
+  "photoImageModel",
 ]
 
 extension StudioHostRuntime {
@@ -59,10 +65,8 @@ extension StudioHostRuntime {
       let savedEndpoint = prefString("directEndpoint", "")
       let savedModel = prefString("directModel", "gemini-2.5-flash")
       let savedImageModel = prefString("directImageModel", "")
-      let savedKey = readApiKey()
       let savedPhotoProvider = normalizePhotoProvider(prefString("photoProvider", ""))
       let savedPhotoImageModel = prefString("photoImageModel", "")
-      let savedPhotoApiKey = readPhotoApiKey()
       #if os(iOS)
         let arAvailable = true
       #else
@@ -85,6 +89,12 @@ extension StudioHostRuntime {
           "backendMode": savedMode,
           "bridgeSetupRunner": savedSetupRunner,
           "editSpeedMode": savedSpeed,
+          "directProvider": savedProvider,
+          "directEndpoint": savedEndpoint,
+          "directModel": savedModel,
+          "directImageModel": savedImageModel,
+          "photoProvider": savedPhotoProvider,
+          "photoImageModel": savedPhotoImageModel,
         ],
         "arAvailable": arAvailable,
         "xrDevice": "phone",
@@ -99,12 +109,11 @@ extension StudioHostRuntime {
         s.setState(key: "directEndpoint", value: savedEndpoint)
         s.setState(key: "directModel", value: savedModel)
         s.setState(key: "directImageModel", value: savedImageModel)
-        s.setState(key: "directApiKey", value: savedKey)
+        s.setState(key: "directApiKey", value: "")
         s.setState(key: "photoProvider", value: savedPhotoProvider)
         s.setState(key: "photoImageModel", value: savedPhotoImageModel)
-        s.setState(key: "photoApiKey", value: savedPhotoApiKey)
+        s.setState(key: "photoApiKey", value: "")
         s.setState(key: "demoScenes", value: featuredJson)
-        updateBackendStatus(s)
         syncPhotoStageLayoutOnMain(s, photoWidth: 0, photoHeight: 0)
         syncCreateMediaCapability(s)
       }
@@ -195,7 +204,7 @@ extension StudioHostRuntime {
         bridgePhotorealLabel = pLabel
         bridgeCyclesLabel = cLabel
       }
-      postState(box) { [self] s in updateBackendStatus(s) }
+      postState(box) { [self] s in syncCreateMediaCapability(s) }
       return nil
     }
 
@@ -777,18 +786,6 @@ extension StudioHostRuntime {
       default:
         return HostFunctionReply(resultJson: "{\"ok\":false}")
       }
-    }
-
-    reg.registerAsync("studio.host.files.save") { [self] call in
-      guard let rawStore = call.stateStore else { return HostFunctionReply(resultJson: "{\"ok\":false}") }
-      let box = StoreBox(rawStore)
-      let (safeName, text) = { () -> (String, String) in
-        let args = parseCallArgs(call)
-        return (sanitizeSaveFilename(jsonString(args["filename"], "scene.js")), jsonString(args["text"]))
-      }()
-      let data = Data(text.utf8)
-      Task { @MainActor in self.presentFileShareSheet(box, filename: safeName, data: data, isText: true) }
-      return HostFunctionReply(resultJson: "{\"ok\":true}")
     }
   }
 }

@@ -330,7 +330,7 @@ export function ViewfinderFrameControls({
 export function ViewfinderBottomBar({
   canRenderCycles, frameAutoBusy, frameHasUndo, frameOpen, hasSolar, photoBusy,
   photoCanNativeShare, photoPendingSource, photoRendering, setFrameOpen, setSunOpen, sunOpen,
-  onCancelAutoFrame, onUndoFrame,
+  onAutoFrameShot, onCancelAutoFrame, onShootPhoto, onUndoFrame,
 }) {
   return (
     <HStack
@@ -341,7 +341,7 @@ export function ViewfinderBottomBar({
         id="studio_frame_auto_btn"
         className={frameAutoBusy ? 'studio-btn studio-pill-btn-active' : 'studio-btn studio-pill-btn'}
         disabled={photoBusy || frameAutoBusy}
-        onClick={() => Aether.host('studio.autoFrameShot')}>
+        onClick={() => onAutoFrameShot()}>
         {frameAutoBusy ? 'Framing…' : 'Auto-frame ✦'}
       </Button>
       {frameAutoBusy && (
@@ -387,7 +387,7 @@ export function ViewfinderBottomBar({
         id="studio_vf_make_photoreal"
         className={photoBusy || photoRendering ? 'studio-btn studio-btn-vf-primary studio-btn-primary-busy' : 'studio-btn studio-btn-vf-primary'}
         disabled={photoBusy || photoRendering || frameAutoBusy}
-        onClick={() => Aether.host('studio.shootPhoto', {action: 'photoreal'})}>
+        onClick={() => onShootPhoto({action: 'photoreal'})}>
         {photoRendering && photoPendingSource !== 'cycles' ? 'Rendering...' : 'Make Photoreal ✦'}
       </Button>
       {canRenderCycles && (
@@ -395,21 +395,21 @@ export function ViewfinderBottomBar({
           id="studio_vf_render_cycles"
           className="studio-btn studio-pill-btn"
           disabled={photoBusy || photoRendering || frameAutoBusy}
-          onClick={() => Aether.host('studio.shootPhoto', {action: 'cycles'})}>
+          onClick={() => onShootPhoto({action: 'cycles'})}>
           {photoRendering && photoPendingSource === 'cycles' ? 'Rendering...' : 'Render Cycles'}
         </Button>
       )}
       <Button
         className="studio-btn studio-pill-btn"
         disabled={photoBusy || frameAutoBusy}
-        onClick={() => Aether.host('studio.shootPhoto', {action: 'share'})}>
+        onClick={() => onShootPhoto({action: 'share'})}>
         {photoCanNativeShare ? 'Share' : 'Copy'}
       </Button>
       <Button
         id="studio_vf_save_btn"
         className="studio-btn studio-pill-btn"
         disabled={photoBusy || frameAutoBusy}
-        onClick={() => Aether.host('studio.shootPhoto', {action: 'save'})}>
+        onClick={() => onShootPhoto({action: 'save'})}>
         {photoBusy ? 'Saving…' : 'Save 3D'}
       </Button>
     </HStack>

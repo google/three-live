@@ -14,6 +14,7 @@
 
 import type {HostFunctions} from 'aether/host';
 
+import {resolveGeminiModelEndpoint} from '../lib/llm_providers.mjs';
 import {scheduleBridgeContextSync} from './web/bridge.ts';
 import {syncWebLensShiftAttr} from './web/camera.ts';
 import {cameraHandlers} from './web/camera_handlers.ts';
@@ -34,9 +35,9 @@ import {
   syncDocumentTitleDom,
 } from './web/host_primitives.ts';
 import {cancelDirectMediaBuild, dispatchSceneEdit} from './web/llm_client.ts';
+import {mediaPrimitiveHandlers} from './web/media_primitives.ts';
 import {harvestVisibleSceneCues, updateBackendStatus} from './web/photo.ts';
 import {photoHandlers} from './web/photo_handlers.ts';
-import {resolveGeminiModelEndpoint} from './web/photoreal.ts';
 import {sceneHandlers} from './web/scene_handlers.ts';
 import {rt} from './web/state.ts';
 import {viewportElement} from './web/viewport.ts';
@@ -65,6 +66,7 @@ Object.assign(rt, {
 
 export default {
   ...hostPrimitiveHandlers,
+  ...mediaPrimitiveHandlers,
   ...editHandlers,
   ...sceneHandlers,
   ...cameraHandlers,

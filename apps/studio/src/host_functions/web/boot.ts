@@ -175,13 +175,13 @@ export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
         ) {
           e.preventDefault();
           if (!read('photoRendering', false) && !read('photoBusy', false)) {
-            const fn = aether() && aether().host;
-            if (typeof fn === 'function') {
-              fn('studio.photorealRender', {
+            rt.emitHostEvent({
+              type: 'photorealRender',
+              args: {
                 tweak: String(targetEl.value !== undefined ? targetEl.value : read('photoTweak', '')),
                 prompt: String(read('photoScenePrompt', '')),
-              });
-            }
+              },
+            });
           }
           return;
         }

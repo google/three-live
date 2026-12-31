@@ -24,7 +24,7 @@ internal fun AppHostFunctions.callDirectMultimodalLlm(store: StateStore, systemP
   val def = providerDefaults[provider] ?: providerDefaults.getValue("gemini")
   val endpoint = readStr(store, "directEndpoint", "").trim().ifEmpty { def.endpoint }
   val model = readStr(store, "directModel", "").trim().ifEmpty { def.model }
-  val key = readStr(store, "directApiKey", "").trim()
+  val key = readHostDirectApiKey(store)
   if (provider == "gemini") {
     if (key.isEmpty()) error("Gemini API key required")
     val url = resolveGeminiModelEndpoint(store, model, allowDirectEndpoint = true)

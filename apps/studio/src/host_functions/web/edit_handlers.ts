@@ -16,125 +16,20 @@ import {
   reportPatchFailure,
   startBridgeEdit,
 } from './bridge.ts';
-import {DIRECT_PROVIDER_DEFAULTS} from './constants.ts';
 import {runDirectEdit} from './direct_edit.ts';
 import {resolveUndoTargetId} from './history.ts';
-import {syncPhotoStageLayout, updateBackendStatus} from './photo.ts';
 import {uploadOrOpenEntries} from './project_open.ts';
 import {
   aether,
-  batch,
   ctx,
-  getDirectConfig,
-  isAllowedDirectEndpoint,
   isBridgeProjectActive,
-  isDirectConfigured,
-  normalizeDirectProvider,
-  normalizePhotoProvider,
   read,
-  savePref,
   showToast,
   write,
 } from './state.ts';
 import {sanitizeSaveFilename} from './utils.ts';
 
 export const editHandlers = {
-  'studio.selectDirectProvider': {
-    run: ({args}) => {
-      const provider = normalizeDirectProvider(args && args.provider);
-      const def = DIRECT_PROVIDER_DEFAULTS[provider] || DIRECT_PROVIDER_DEFAULTS.gemini;
-      batch(() => {
-        write('directProvider', provider);
-        write('directModel', def.model);
-        write('directImageModel', '');
-        if (provider !== 'openai-compatible') write('directEndpoint', '');
-      });
-      updateBackendStatus();
-    },
-  },
-  'studio.saveDirectSettings': {
-    run: () => {
-      const provider = normalizeDirectProvider(read('directProvider', 'gemini'));
-      const endpoint = String(read('directEndpoint', '')).trim();
-      if (endpoint && !isAllowedDirectEndpoint(endpoint)) {
-        showToast('Endpoint must be https:// or http://localhost');
-        return;
-      }
-      savePref('directProvider', provider);
-      savePref('directEndpoint', endpoint);
-      savePref('directModel', read('directModel', DIRECT_PROVIDER_DEFAULTS[provider].model));
-      savePref('directImageModel', String(read('directImageModel', '')).trim());
-      savePref('directApiKey', read('directApiKey', ''));
-      write('backendMode', 'direct');
-      savePref('backendMode', 'direct');
-      const wasAutoFrame = read('backendModalContext', '') === 'auto-frame';
-      const wasCreateAi =
-        read('backendModalContext', '') === 'create-media' ||
-        read('backendModalContext', '') === 'create-prompt';
-      const directReady = isDirectConfigured(getDirectConfig());
-      batch(() => {
-        write('backendModalTab', '');
-        write('backendModalNotice', '');
-        write('backendModalContext', '');
-        write('photoError', '');
-      });
-      updateBackendStatus();
-      if (
-        ((read('photoOpen', false) || read('photoMode', false)) && read('photoCanPhotoreal', false)) ||
-        (wasAutoFrame && directReady) ||
-        (wasCreateAi && directReady)
-      ) {
-        write('backendModalOpen', false);
-      }
-      if (wasAutoFrame && directReady) {
-        write('frameAutoError', '');
-      }
-      if (read('photoOpen', false)) syncPhotoStageLayout();
-      showToast(
-        wasAutoFrame && directReady
-          ? 'Saved Direct API settings — ready for Auto-frame'
-          : 'Saved Direct API settings locally',
-      );
-    },
-  },
-  'studio.selectPhotoProvider': {
-    run: ({args}) => {
-      const provider = normalizePhotoProvider(args && args.provider) || 'gemini';
-      batch(() => {
-        write('photoProvider', provider);
-        write('photoImageModel', '');
-      });
-      savePref('photoProvider', provider);
-      updateBackendStatus();
-    },
-  },
-  'studio.savePhotoAiSettings': {
-    run: () => {
-      const key = String(read('photoApiKey', '')).trim();
-      const model = String(read('photoImageModel', '')).trim();
-      const directProv = normalizeDirectProvider(read('directProvider', 'gemini'));
-      const rawProv = normalizePhotoProvider(read('photoProvider', ''));
-      const provider = key ? rawProv || (directProv === 'openai' ? 'openai' : 'gemini') : '';
-      write('photoProvider', provider);
-      savePref('photoProvider', provider);
-      savePref('photoImageModel', model);
-      savePref('photoApiKey', key);
-      // Intentionally preserve `backendMode` so saving Image AI settings never
-      // disconnects or alters the Edit pane's active backend (e.g. Local Bridge).
-      updateBackendStatus();
-      write('photoError', '');
-      if ((read('photoOpen', false) || read('photoMode', false)) && read('photoCanPhotoreal', false)) {
-        batch(() => {
-          write('backendModalTab', '');
-          write('backendModalNotice', '');
-          write('backendModalContext', '');
-          write('backendModalOpen', false);
-        });
-      }
-      if (read('photoOpen', false)) syncPhotoStageLayout();
-      showToast(key ? 'Saved Photo Image AI settings locally' : 'Cleared dedicated Photo Image AI key');
-    },
-  },
   'studio.clearPendingImage': {
     run: () => {
       ctx.pendingImage = null;

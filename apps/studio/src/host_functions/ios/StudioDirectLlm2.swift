@@ -332,6 +332,54 @@ extension StudioHostRuntime {
     )
   }
 
+  func resolveGeminiImageEndpoint(
+    _ store: StateStore,
+    modelOverride: String = "",
+    allowDirectEndpoint: Bool = false
+  ) -> String {
+    let rawImgModel = readStr(store, "directImageModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let fallbackModel = rawImgModel.isEmpty ? defaultGeminiImageModel : rawImgModel
+    let rawModel = modelOverride.isEmpty ? fallbackModel : modelOverride
+    let model = rawModel.lowercased().hasPrefix("models/") ? String(rawModel.dropFirst(7)) : rawModel
+    let encModel = encodePathSegment(model)
+    let custom = allowDirectEndpoint ? readStr(store, "directEndpoint", "").trimmingCharacters(in: .whitespacesAndNewlines) : ""
+    if let re = try? NSRegularExpression(pattern: ":generateContent(?:\\?|$)", options: [.caseInsensitive]),
+      re.firstMatch(in: custom, range: NSRange(custom.startIndex..<custom.endIndex, in: custom)) != nil
+    {
+      if !modelOverride.isEmpty,
+        let mRe = try? NSRegularExpression(pattern: "/models/[^/?:]+:generateContent", options: [.caseInsensitive])
+      {
+        return mRe.stringByReplacingMatches(
+          in: custom,
+          range: NSRange(custom.startIndex..<custom.endIndex, in: custom),
+          withTemplate: NSRegularExpression.escapedTemplate(for: "/models/\(encModel):generateContent")
+        )
+      }
+      return custom
+    }
+    if !custom.isEmpty, let u = URL(string: custom), let scheme = u.scheme, let host = u.host {
+      let port = u.port.map { ":\($0)" } ?? ""
+      var prefix = u.path
+      while prefix.hasSuffix("/") { prefix.removeLast() }
+      let pRange = NSRange(prefix.startIndex..<prefix.endIndex, in: prefix)
+      if let v1Re = try? NSRegularExpression(pattern: "/v1beta(?:/|$)", options: [.caseInsensitive]),
+        let m = v1Re.firstMatch(in: prefix, range: pRange),
+        let r = Range(m.range, in: prefix)
+      {
+        prefix = String(prefix[..<r.lowerBound])
+      } else if let oaRe = try? NSRegularExpression(pattern: "/openai(?:/|$)", options: [.caseInsensitive]),
+        let m = oaRe.firstMatch(in: prefix, range: pRange),
+        let r = Range(m.range, in: prefix)
+      {
+        prefix = String(prefix[..<r.lowerBound])
+      } else if prefix.lowercased().hasSuffix("/chat/completions") {
+        prefix = String(prefix.dropLast("/chat/completions".count))
+      }
+      return "\(scheme)://\(host)\(port)\(prefix)/v1beta/models/\(encModel):generateContent"
+    }
+    return "https://generativelanguage.googleapis.com/v1beta/models/\(encModel):generateContent"
+  }
+
   func callDirectMultimodalLlm(
     _ box: StoreBox, systemPrompt: String, turns: [DirectMediaTurn]
   ) async throws -> String {
@@ -342,7 +390,7 @@ extension StudioHostRuntime {
     let endpoint = rawEndpoint.isEmpty ? def.endpoint : rawEndpoint
     let rawModel = readStr(store, "directModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
     let model = rawModel.isEmpty ? def.model : rawModel
-    let key = readStr(store, "directApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let key = readHostDirectApiKey(store)
     if provider == "gemini" {
       guard !key.isEmpty else { throw StudioError("Gemini API key required") }
       let url = resolveGeminiImageEndpoint(store, modelOverride: model, allowDirectEndpoint: true)

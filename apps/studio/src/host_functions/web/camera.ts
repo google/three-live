@@ -15,18 +15,13 @@
 import {
   isOrbitLevel as frameIsLevelOrbit,
   parseAngleDeg as frameParseAngleDeg,
-  parseAutoFrameResponse as parseAutoFrameJson,
   sanitizeCameraRelayPayload as sanitizeCameraRelay,
 } from '../../lib/camera_framing.mjs';
-import {AUTO_FRAME_SYSTEM_PROMPT} from './constants.ts';
 import {
   apiUrl,
   batch,
   ctx,
-  isAllowedDirectEndpoint,
-  isBridgeProjectActive,
   loadPref,
-  normalizeBaseUrl,
   read,
   rt,
   write,
@@ -316,97 +311,6 @@ export async function handleBridgeCaptureRequest(base, requestId, maxDimension) 
       // Ignore postback failure.
     }
   }
-}
-
-export async function fetchAutoFrameSceneSummary() {
-  if (isBridgeProjectActive()) {
-    try {
-      const base = normalizeBaseUrl(read('bridgeUrl', ''));
-      const res = await fetch(apiUrl(base, '/project/scene-summary'));
-      if (res.ok) {
-        const data = await res.json();
-        if (data && data.ok) return {bounds: data.bounds || null, items: data.items || []};
-      }
-    } catch {
-      // Fall back to lightweight client summary below.
-    }
-  }
-  const tl = viewportElement();
-  const names = tl ? rt.harvestVisibleSceneCues(tl).names : [];
-  const layers = Array.isArray(read('layerNames', [])) ? read('layerNames', []) : [];
-  return {bounds: null, items: (names.length ? names : layers).slice(0, 64).map((name) => ({name}))};
-}
-
-export async function callDirectVisionAutoFrame(cfg, imageBase64, mimeType, userText, signal) {
-  if (!isAllowedDirectEndpoint(cfg.endpoint)) {
-    throw new Error('Endpoint must be https:// or http://localhost');
-  }
-  if (cfg.provider === 'anthropic') {
-    const headers = {
-      'Content-Type': 'application/json',
-      'anthropic-version': '2023-06-01',
-      'anthropic-dangerous-direct-browser-access': 'true',
-    };
-    if (cfg.apiKey) headers['x-api-key'] = cfg.apiKey;
-    const res = await fetch(cfg.endpoint, {
-      method: 'POST',
-      headers,
-      signal,
-      body: JSON.stringify({
-        model: cfg.model || 'claude-sonnet-4-20250514',
-        max_tokens: 512,
-        system: AUTO_FRAME_SYSTEM_PROMPT,
-        messages: [
-          {
-            role: 'user',
-            content: [
-              {type: 'image', source: {type: 'base64', media_type: mimeType, data: imageBase64}},
-              {type: 'text', text: userText},
-            ],
-          },
-        ],
-      }),
-    });
-    const text = await res.text();
-    if (!res.ok) throw new Error('Anthropic HTTP ' + res.status + ': ' + text.slice(0, 200));
-    const parsed = JSON.parse(text);
-    const out = (Array.isArray(parsed.content) ? parsed.content : [])
-      .filter((b) => b && b.type === 'text')
-      .map((b) => b.text)
-      .join('');
-    return parseAutoFrameJson(out);
-  }
-  const headers = {'Content-Type': 'application/json'};
-  if (cfg.apiKey) headers.Authorization = 'Bearer ' + cfg.apiKey;
-  const body = {
-    temperature: 0.2,
-    stream: false,
-    messages: [
-      {role: 'system', content: AUTO_FRAME_SYSTEM_PROMPT},
-      {
-        role: 'user',
-        content: [
-          {type: 'text', text: userText},
-          {type: 'image_url', image_url: {url: 'data:' + mimeType + ';base64,' + imageBase64}},
-        ],
-      },
-    ],
-  };
-  if (cfg.model) body.model = cfg.model;
-  const res = await fetch(cfg.endpoint, {
-    method: 'POST',
-    headers,
-    signal,
-    body: JSON.stringify(body),
-  });
-  const text = await res.text();
-  if (!res.ok) throw new Error(cfg.label + ' HTTP ' + res.status + ': ' + text.slice(0, 200));
-  const parsed = JSON.parse(text);
-  const content =
-    parsed && parsed.choices && parsed.choices[0] && parsed.choices[0].message
-      ? parsed.choices[0].message.content
-      : '';
-  return parseAutoFrameJson(String(content || ''));
 }
 
 export function captureLiveCamera() {

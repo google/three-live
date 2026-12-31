@@ -329,7 +329,7 @@ extension StudioHostRuntime {
     let def = providerDefault(for: provider)
     let configured = readStr(store, "directEndpoint", "").trimmingCharacters(in: .whitespacesAndNewlines)
     let endpoint = configured.isEmpty ? def.endpoint : configured
-    let key = readStr(store, "directApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let key = readHostDirectApiKey(store)
     if endpoint.isEmpty || !isAllowedDirectEndpoint(endpoint) { return false }
     if def.requiresKey && key.isEmpty { return false }
     return true

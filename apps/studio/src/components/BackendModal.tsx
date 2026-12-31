@@ -17,11 +17,12 @@ export function BackendModal({
   bridgeConnected, bridgeError, bridgeHasAgent, bridgeHasAutoFrame, bridgeHasCycles,
   bridgeHasPhotoreal, bridgeLiveWatch, bridgeMcpCmd, bridgeOriginHint, bridgeSetupCmd,
   bridgeSetupOpen, bridgeSetupRunner, bridgeUrl, closeBackendModal, directApiKey,
-  directEndpoint, directImageModel, directModel, directProvider, photoApiKey, photoBackendLabel,
-  photoCanPhotoreal, photoImageModel, photoProvider, photoSettingsOpen, setBridgeSetupOpen,
-  setDirectApiKey, setDirectEndpoint, setDirectImageModel, setDirectModel, setPhotoApiKey,
-  setPhotoImageModel, setPhotoSettingsOpen, onCopyBridgeCommand,
-  onConnectBridge, onSelectBridgeRunner, onSetBackendMode, onSetBridgeUrl,
+  directEndpoint, directHasKey, directImageModel, directModel, directProvider, photoApiKey,
+  photoBackendLabel, photoCanPhotoreal, photoHasKey, photoImageModel, photoProvider,
+  photoSettingsOpen, setBridgeSetupOpen, setDirectApiKey, setDirectEndpoint, setDirectImageModel,
+  setDirectModel, setPhotoApiKey, setPhotoImageModel, setPhotoSettingsOpen, onCopyBridgeCommand,
+  onConnectBridge, onSaveDirectSettings, onSavePhotoAiSettings, onSelectBridgeRunner,
+  onSelectDirectProvider, onSelectPhotoProvider, onSetBackendMode, onSetBridgeUrl,
 }) {
   const activeBackendTab = backendModalTab || backendMode;
   const effectivePhotoProviderUi = photoProvider || (directProvider === 'openai' ? 'openai' : 'gemini');
@@ -237,22 +238,22 @@ export function BackendModal({
             <HStack className="studio-g-4 studio-wrap">
               <Button
                 className={directProvider === 'gemini' ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
-                onClick={() => Aether.host('studio.selectDirectProvider', {provider: 'gemini'})}>
+                onClick={() => onSelectDirectProvider('gemini')}>
                 Gemini
               </Button>
               <Button
                 className={directProvider === 'openai' ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
-                onClick={() => Aether.host('studio.selectDirectProvider', {provider: 'openai'})}>
+                onClick={() => onSelectDirectProvider('openai')}>
                 OpenAI
               </Button>
               <Button
                 className={directProvider === 'anthropic' ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
-                onClick={() => Aether.host('studio.selectDirectProvider', {provider: 'anthropic'})}>
+                onClick={() => onSelectDirectProvider('anthropic')}>
                 Anthropic
               </Button>
               <Button
                 className={directProvider === 'openai-compatible' ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
-                onClick={() => Aether.host('studio.selectDirectProvider', {provider: 'openai-compatible'})}>
+                onClick={() => onSelectDirectProvider('openai-compatible')}>
                 Custom
               </Button>
             </HStack>
@@ -288,17 +289,26 @@ export function BackendModal({
               className="studio-input"
               type="password"
               placeholder={
-                directProvider === 'openai-compatible'
-                  ? 'API key (optional for local endpoints)'
-                  : 'API key (stored locally)'
+                directHasKey
+                  ? 'API key saved (enter new key to replace)'
+                  : directProvider === 'openai-compatible'
+                    ? 'API key (optional for local endpoints)'
+                    : 'API key (stored locally)'
               }
               value={directApiKey}
               onChange={(e) => setDirectApiKey(e.target.value)}
             />
-            <HStack className="studio-justify-end studio-w-full">
+            <HStack className="studio-justify-end studio-g-6 studio-w-full">
+              {directHasKey && (
+                <Button
+                  className="studio-btn studio-chip-btn"
+                  onClick={() => onSaveDirectSettings({clearKey: true})}>
+                  Clear key
+                </Button>
+              )}
               <Button
                 className="studio-btn studio-btn-primary"
-                onClick={() => Aether.host('studio.saveDirectSettings')}>
+                onClick={() => onSaveDirectSettings()}>
                 Save Locally
               </Button>
             </HStack>
@@ -332,12 +342,12 @@ export function BackendModal({
               <HStack className="studio-g-4 studio-wrap">
                 <Button
                   className={effectivePhotoProviderUi === 'gemini' ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
-                  onClick={() => Aether.host('studio.selectPhotoProvider', {provider: 'gemini'})}>
+                  onClick={() => onSelectPhotoProvider('gemini')}>
                   Gemini
                 </Button>
                 <Button
                   className={effectivePhotoProviderUi === 'openai' ? 'studio-btn studio-chip-btn-active' : 'studio-btn studio-chip-btn'}
-                  onClick={() => Aether.host('studio.selectPhotoProvider', {provider: 'openai'})}>
+                  onClick={() => onSelectPhotoProvider('openai')}>
                   OpenAI
                 </Button>
               </HStack>
@@ -354,14 +364,25 @@ export function BackendModal({
               <Input
                 className="studio-input"
                 type="password"
-                placeholder="Image API key (stored locally; optional if set above)"
+                placeholder={
+                  photoHasKey
+                    ? 'Image API key saved (enter new key to replace)'
+                    : 'Image API key (stored locally; optional if set above)'
+                }
                 value={photoApiKey}
                 onChange={(e) => setPhotoApiKey(e.target.value)}
               />
-              <HStack className="studio-justify-end studio-w-full">
+              <HStack className="studio-justify-end studio-g-6 studio-w-full">
+                {photoHasKey && (
+                  <Button
+                    className="studio-btn studio-chip-btn"
+                    onClick={() => onSavePhotoAiSettings({clearKey: true})}>
+                    Clear key
+                  </Button>
+                )}
                 <Button
                   className="studio-btn studio-btn-primary"
-                  onClick={() => Aether.host('studio.savePhotoAiSettings')}>
+                  onClick={() => onSavePhotoAiSettings()}>
                   Save Image AI
                 </Button>
               </HStack>

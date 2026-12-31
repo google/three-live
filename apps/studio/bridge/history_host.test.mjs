@@ -397,6 +397,7 @@ test('web.ts offline branched history keeps sibling branches, follows parentId o
     h.state.set('backendMode', 'direct');
     h.state.set('directProvider', 'openai');
     h.state.set('directApiKey', 'sk-test');
+    await h.hosts['studio.saveDirectSettings'].run({});
     h.state.set('editSpeedMode', 'auto');
     h.state.set('hasModel', true);
 
@@ -546,6 +547,7 @@ fs.writeFileSync(args[args.indexOf('-o') + 1], Buffer.concat([hdr, jb]));
     h.state.set('backendMode', 'direct');
     h.state.set('directProvider', 'openai');
     h.state.set('directApiKey', 'sk-test');
+    await h.hosts['studio.saveDirectSettings'].run({});
     h.state.set('editSpeedMode', 'full');
     h.state.set('promptText', 'update facade trim');
     await h.hosts['studio.sendEdit'].run({});
@@ -593,6 +595,7 @@ test('web.ts bridge GLB-only branched restore replays sibling pendingPatches for
     h.state.set('backendMode', 'direct');
     h.state.set('directProvider', 'openai');
     h.state.set('directApiKey', 'sk-test');
+    await h.hosts['studio.saveDirectSettings'].run({});
     h.state.set('editSpeedMode', 'fast');
 
     // v1 -> v2 (Lamp_A)
@@ -901,6 +904,7 @@ test('web.ts studio.openPhotoAiSettings reuses the single AI dialog over Photo P
           height: 0,
           getContext: () => ({drawImage() {}}),
           toDataURL: () => 'data:image/png;base64,' + TINY_PNG_B64,
+          toBlob: (cb, mime) => cb(new Blob([Buffer.from(TINY_PNG_B64, 'base64')], {type: mime || 'image/png'})),
         };
       }
       return origCreateElement(tag);
@@ -920,9 +924,13 @@ test('web.ts studio.openPhotoAiSettings reuses the single AI dialog over Photo P
     assert.equal(h.state.get('backendStatusLabel'), 'Local · Custom Agent');
     assert.equal(h.state.get('photoCanPhotoreal'), false);
 
-    // Seed captured 3D photo, open single AI Backend dialog -> stays over Photo overlay & preserves Bridge
+    // Seed captured 3D photo via Aether.blobs, open single AI Backend dialog -> stays over Photo overlay & preserves Bridge
     h.state.set('photoOpen', true);
-    await h.hosts['studio.onPhotoCaptured'].run({args: {filePath: 'mock://bridge-capture.png'}});
+    const seedBlob = await globalThis.window.Aether.blobs.register(
+      new Uint8Array(Buffer.from(TINY_PNG_B64, 'base64')),
+      {mimeType: 'image/png', name: 'bridge-capture.png'},
+    );
+    await h.hosts['studio.onPhotoCaptured'].run({args: {blobId: seedBlob.blobId}});
     h.hosts['studio.openPhotoAiSettings'].run({});
     assert.equal(h.state.get('photoOpen'), true);
     assert.equal(h.state.get('backendModalOpen'), true);
@@ -949,7 +957,7 @@ test('web.ts studio.openPhotoAiSettings reuses the single AI dialog over Photo P
     assert.equal(h.state.get('backendStatusLabel'), 'Local · Custom Agent');
     assert.equal(h.state.get('photoViewMode'), 'split');
     assert.equal(h.state.get('photoError'), '');
-    assert.match(String(h.state.get('photoRealDataUrl')), /^data:image\/png;base64,/);
+    assert.match(String(h.state.get('photoRealDataUrl')), /^blob:mock\/blob_/);
 
     // 503 capacity failure while Photo Preview is open sets actionable photoError (and clears on dismiss)
     h.state.set('toastMessage', '');
@@ -992,22 +1000,25 @@ test('Web, Android, and iOS host implementations maintain Photo Preview + shared
   const iosSrc = readHostByPath(IOS_HOST_PATH);
 
   const sharedLibSrc = readSharedLibSource(STUDIO_ROOT);
-  assert.match(sharedLibSrc, /export function openPhotoAiSettings/, 'shared src/lib/ must implement openPhotoAiSettings');
+  for (const fn of [
+    'export function openPhotoAiSettings',
+    'photoBackendLabel',
+    'savePhotoAiSettings',
+    'selectPhotoProvider',
+    'blobUrlSafe',
+  ]) {
+    assert.ok(sharedLibSrc.includes(fn), `shared src/lib/ must include ${fn}`);
+  }
   for (const [label, src] of [
     ['web.ts', webSrc],
     ['android.kt', androidSrc],
     ['ios.swift', iosSrc],
   ]) {
-    assert.match(src, /photoBackendLabel/, `${label} must populate photoBackendLabel`);
     assert.match(src, /studio\.host\.photo/, `${label} must implement studio.host.photo`);
+    assert.match(src, /studio\.host\.image\.prepare/, `${label} must implement studio.host.image.prepare`);
     assert.doesNotMatch(src, /photoSetupOpen|studio\.togglePhotoSetup|studio\.saveAndRenderPhoto/, `${label} must not keep removed inline photo setup`);
-    assert.match(src, /studio\.savePhotoAiSettings/, `${label} must implement studio.savePhotoAiSettings`);
-    assert.match(src, /studio\.selectPhotoProvider/, `${label} must implement studio.selectPhotoProvider`);
     assert.match(src, /photoStageW/, `${label} must compute photoStageW/photoStageH`);
   }
-
-  // Web must use data:image/png;base64, URLs (not blob: URLs) for Aether <Image> reactive binding
-  assert.match(webSrc, /'data:image\/png;base64,'/, 'web.ts must bind raster data:image/png;base64, URLs for Photo Preview');
 });
 
 test('web.ts Direct OpenAI Photoreal works with default/unkeyed photoProvider, isolates custom directEndpoint, and fits landscape phones', async () => {
@@ -1073,6 +1084,7 @@ test('web.ts Direct OpenAI Photoreal works with default/unkeyed photoProvider, i
           height: 0,
           getContext: () => ({drawImage() {}}),
           toDataURL: () => 'data:image/png;base64,' + TINY_PNG_B64,
+          toBlob: (cb, mime) => cb(new Blob([Buffer.from(TINY_PNG_B64, 'base64')], {type: mime || 'image/png'})),
         };
       }
       return origCreateElement(tag);
@@ -1085,15 +1097,21 @@ test('web.ts Direct OpenAI Photoreal works with default/unkeyed photoProvider, i
     h.state.set('backendMode', 'direct');
     h.state.set('directProvider', 'openai');
     h.state.set('directApiKey', 'sk-direct-openai');
+    await h.hosts['studio.saveDirectSettings'].run({});
+    assert.equal(h.state.get('directApiKey'), '', 'raw API key must be cleared from StateStore after save');
     h.state.set('photoProvider', 'gemini');
     h.state.set('photoApiKey', '');
     h.hosts['studio.setBackendMode'].run({args: {mode: 'direct'}});
     assert.equal(h.state.get('photoCanPhotoreal'), true);
     assert.equal(h.state.get('photoBackendLabel'), 'OpenAI · gpt-image-1');
 
-    // Seed captured 3D photo via studio.onPhotoCaptured
-    await h.hosts['studio.onPhotoCaptured'].run({args: {filePath: 'mock://capture.png'}});
-    assert.match(String(h.state.get('photo3dDataUrl')), /^data:image\/png;base64,/);
+    // Seed captured 3D photo via studio.onPhotoCaptured with Aether.blobs handle
+    const capBlob = await globalThis.window.Aether.blobs.register(
+      new Uint8Array(TINY_PNG_BUF),
+      {mimeType: 'image/png', name: 'capture.png'},
+    );
+    await h.hosts['studio.onPhotoCaptured'].run({args: {blobId: capBlob.blobId}});
+    assert.match(String(h.state.get('photo3dDataUrl')), /^blob:mock\/blob_/);
 
     // Verify landscape phone pre-render stage fits cleanly (390 - 124 = 266)
     const stageHPre = parseInt(String(h.state.get('photoStageH')), 10);
@@ -1116,7 +1134,8 @@ test('web.ts Direct OpenAI Photoreal works with default/unkeyed photoProvider, i
     h.state.set('directApiKey', 'sk-custom-edit');
     h.hosts['studio.selectPhotoProvider'].run({args: {provider: 'gemini'}});
     h.state.set('photoApiKey', 'AIza-photo-secret');
-    h.hosts['studio.savePhotoAiSettings'].run({});
+    await h.hosts['studio.savePhotoAiSettings'].run({});
+    assert.equal(h.state.get('photoApiKey'), '');
     assert.equal(h.state.get('photoCanPhotoreal'), true);
     assert.equal(h.state.get('photoBackendLabel'), 'Gemini · gemini-2.5-flash-image');
 
@@ -1132,7 +1151,7 @@ test('web.ts Direct OpenAI Photoreal works with default/unkeyed photoProvider, i
     seenRequests.length = 0;
     h.hosts['studio.selectPhotoProvider'].run({args: {provider: 'openai'}});
     h.state.set('photoApiKey', 'sk-photo-secret');
-    h.hosts['studio.savePhotoAiSettings'].run({});
+    await h.hosts['studio.savePhotoAiSettings'].run({});
     await h.hosts['studio.photorealRender'].run({args: {prompt: 'test scene'}});
     assert.equal(seenRequests.length, 1);
     assert.equal(seenRequests[0].url, 'https://api.openai.com/v1/images/edits');
@@ -1686,6 +1705,7 @@ test('Closed Bridge + active Demo isolates Edit, Direct Edit, Restore, Undo, Con
     h.state.set('backendMode', 'direct');
     h.state.set('directProvider', 'openai');
     h.state.set('directApiKey', 'sk-test-123');
+    await h.hosts['studio.saveDirectSettings'].run({});
     h.state.set('editSpeedMode', 'fast');
     h.state.set('promptText', 'hide cup');
     await h.hosts['studio.sendEdit'].run({});
@@ -2032,7 +2052,7 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
     h.state.set('backendMode', 'direct');
     h.state.set('directProvider', 'gemini');
     h.state.set('directApiKey', 'test-key');
-    h.hosts['studio.saveDirectSettings'].run({});
+    await h.hosts['studio.saveDirectSettings'].run({});
     assert.equal(h.state.get('createMediaMode'), 'direct-ok');
     assert.equal(h.state.get('createMediaCanSubmit'), true, 'Direct API allows 1 image');
 
@@ -2055,10 +2075,14 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
     assert.equal(h.state.get('createMediaCanSubmit'), true, 'Direct API allows native PDF on Gemini');
 
     h.hosts['studio.selectDirectProvider'].run({args: {provider: 'anthropic'}});
+    h.state.set('directApiKey', 'sk-ant-test');
+    await h.hosts['studio.saveDirectSettings'].run({});
     assert.equal(h.state.get('createMediaMode'), 'direct-ok');
     assert.equal(h.state.get('createMediaCanSubmit'), true, 'Direct API allows native PDF on Anthropic');
 
     h.hosts['studio.selectDirectProvider'].run({args: {provider: 'openai'}});
+    h.state.set('directApiKey', 'sk-openai-test');
+    await h.hosts['studio.saveDirectSettings'].run({});
     assert.equal(h.state.get('createMediaMode'), 'direct-pdf-unsupported');
     assert.equal(h.state.get('createMediaCanSubmit'), false, 'Web Direct API blocks PDF on OpenAI');
 
@@ -2206,7 +2230,7 @@ test('PR 3: sample ADU loader, Architecture skill injection (>2000 chars), visua
     h.state.set('backendMode', 'direct');
     h.state.set('directProvider', 'gemini');
     h.state.set('directApiKey', 'test-gemini-key');
-    h.hosts['studio.saveDirectSettings'].run({});
+    await h.hosts['studio.saveDirectSettings'].run({});
 
     // 1. Sample ADU loader loads 5 PNG sheets, flips to architecture, sets prompt, deduplicates on second click
     h.hosts['studio.openCreateDialog'].run({args: {intent: 'create', tab: 'media'}});
@@ -2367,17 +2391,17 @@ test('PR 3 audit regressions: blob picker, scene replacement, providers, cancell
     }
   };
 
-  const setProvider = (provider, model, endpoint = '') => {
+  const setProvider = async (provider, model, endpoint = '') => {
     h.state.set('backendMode', 'direct');
     h.state.set('directProvider', provider);
     h.state.set('directApiKey', 'test-key');
     h.state.set('directModel', model);
     h.state.set('directEndpoint', endpoint);
-    h.hosts['studio.saveDirectSettings'].run({});
+    await h.hosts['studio.saveDirectSettings'].run({});
   };
 
   try {
-    setProvider('gemini', 'gemini-2.5-pro');
+    await setProvider('gemini', 'gemini-2.5-pro');
 
     // 1. Real Aether Web showFilePicker {name, uri: 'blob:...'} + duplicate revocation + data: URL before revoke
     blobStore.set('blob:http://127.0.0.1:4310/v1', new Blob([pngBuf], {type: 'image/png'}));
@@ -2473,7 +2497,7 @@ test('PR 3 audit regressions: blob picker, scene replacement, providers, cancell
       ['claude-3-5-sonnet-20241022', 8192],
       ['claude-sonnet-4-5', 12000],
     ]) {
-      setProvider('anthropic', model);
+      await setProvider('anthropic', model);
       let callIdx = 0;
       nextLlmHandler = async (_u, init) => {
         const body = JSON.parse(String(init.body || '{}'));
@@ -2497,7 +2521,7 @@ test('PR 3 audit regressions: blob picker, scene replacement, providers, cancell
     }
 
     // 5. Gemini proxy base-path preservation + part.thought skipped + NO_CHANGES followed by code NOT ignored
-    setProvider('gemini', 'models/gemini-2.5-pro', 'https://proxy.example/gemini-gw/v1beta/openai');
+    await setProvider('gemini', 'models/gemini-2.5-pro', 'https://proxy.example/gemini-gw/v1beta/openai');
     const seenUrls = [];
     let gStep = 0;
     const origExec = viewer.executeScript.bind(viewer);
@@ -2804,7 +2828,7 @@ test('Studio Create Prompt tab: text-to-3D from zero state (Direct API, Architec
     // Saving Direct API settings auto-closes AI modal and enables Prompt tab
     h.state.set('directProvider', 'gemini');
     h.state.set('directApiKey', 'test-gemini-key');
-    h.hosts['studio.saveDirectSettings'].run({});
+    await h.hosts['studio.saveDirectSettings'].run({});
     assert.equal(h.state.get('backendModalOpen'), false, 'saving Direct settings auto-closes modal for create-prompt');
     assert.equal(h.state.get('createPromptMode'), 'direct-ok');
     assert.equal(h.state.get('createPromptCanSubmit'), true);
@@ -2914,11 +2938,14 @@ test('Studio Create Prompt tab: text-to-3D from zero state (Direct API, Architec
         'isPromptOnly',
         'createPromptMode',
         'createPromptCanSubmit',
-        'create-prompt',
       ]) {
         assert.ok(src.includes(token), `${path.basename(hostPath)} must implement ${token}`);
       }
     }
+    assert.ok(
+      readSharedLibSource(STUDIO_ROOT).includes('create-prompt'),
+      'shared src/lib/ must implement create-prompt',
+    );
   } finally {
     h.cleanup();
   }

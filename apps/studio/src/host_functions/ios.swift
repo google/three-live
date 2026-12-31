@@ -285,6 +285,7 @@ final class StudioHostRuntime: @unchecked Sendable {
   func registerAll() {
     let reg = HostFunctionRegistry.shared
     registerHostPrimitives(reg)
+    registerMediaPrimitives(reg)
     registerBootHandlers(reg)
     registerCameraHandlers1(reg)
     registerPhotoHandlers(reg)

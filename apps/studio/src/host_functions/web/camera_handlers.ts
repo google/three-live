@@ -13,37 +13,12 @@
 // limitations under the License.
 
 import {
-  parseAutoFrameResponse as parseAutoFrameJson,
-} from '../../lib/camera_framing.mjs';
-import {
-  applyCameraRelayPayload,
-  callDirectVisionAutoFrame,
-  captureLiveCamera,
-  captureSilentViewportSnapshot,
-  captureWalkthroughPose,
   emitCameraAction,
   exitWalkthroughIfEnteringOrbit,
-  fetchAutoFrameSceneSummary,
   syncWebLensShiftAttr,
 } from './camera.ts';
-import {
-  resolvePhotoCaptureOrientation,
-  startPhotoCapture,
-  syncPhotoStageLayout,
-} from './photo.ts';
-import {
-  apiUrl,
-  batch,
-  ctx,
-  getDirectConfig,
-  isBridgeProjectActive,
-  isDirectConfigured,
-  normalizeBaseUrl,
-  read,
-  rt,
-  showToast,
-  write,
-} from './state.ts';
+import {syncPhotoStageLayout} from './photo.ts';
+import {ctx} from './state.ts';
 import {
   applyCameraAttrs,
   ensureCameraOutsideRoomForAutoRotate,
@@ -126,19 +101,6 @@ export const cameraHandlers = {
         }
         return {ok: true};
       }
-      if (op === 'cancelAutoFrame') {
-        ctx.frameAutoGen += 1;
-        if (ctx.frameAutoAbort) {
-          try { ctx.frameAutoAbort.abort(); } catch { /* ignore */ }
-          ctx.frameAutoAbort = null;
-        }
-        return {ok: true};
-      }
-      if (op === 'popUndoFrame') {
-        const pose = ctx.frameUndoPose || null;
-        ctx.frameUndoPose = null;
-        return {pose};
-      }
       if (op === 'applyUndoFrame') {
         const nav = String(a.nav || 'orbit');
         if (tl) {
@@ -179,189 +141,6 @@ export const cameraHandlers = {
         return {ok: true};
       }
       return {ok: false};
-    },
-  },
-  'studio.autoFrameShot': {
-    run: async () => {
-      if (!read('hasModel', false) || read('frameAutoBusy', false)) return;
-      const useBridge = isBridgeProjectActive() && ctx.bridgeCapabilities.has('auto-frame');
-      const directCfg = getDirectConfig();
-      const useDirect = isDirectConfigured(directCfg);
-      if (!useBridge && !useDirect) {
-        write(
-          'frameAutoError',
-          'Connect a Direct API key or bridge --frame-cmd in AI Settings to use Auto-frame.',
-        );
-        if (read('photoOpen', false)) syncPhotoStageLayout();
-        rt.emitHostEvent({type: 'openAutoFrameAiSettings'});
-        return;
-      }
-      const orient = resolvePhotoCaptureOrientation(undefined);
-      const aspectRatio = orient === 'portrait' ? '3:4' : '4:3';
-      const gen = ++ctx.frameAutoGen;
-      if (ctx.frameAutoAbort) {
-        try {
-          ctx.frameAutoAbort.abort();
-        } catch {
-          // Ignore.
-        }
-      }
-      const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-      ctx.frameAutoAbort = ctrl;
-      const live0 = captureLiveCamera();
-      const nav0 = String(read('navigation', 'orbit'));
-      const eh0 = Number(read('frameEyeHeight', 1.65));
-      ctx.frameUndoPose = {
-        navigation: nav0,
-        orbit: live0.orbit || String(read('lastCameraOrbit', '') || read('pinnedCameraOrbit', '')),
-        target: live0.target || String(read('pinnedCameraTarget', '')),
-        fieldOfView: String(read('fieldOfView', '')),
-        maxFieldOfView: String(read('maxFieldOfView', '')),
-        walkFov: Number(read('walkFov', 70)),
-        eyeHeight: eh0,
-        cameraLensShift: Number(read('cameraLensShift', 0)),
-        frameLensMm: Number(read('frameLensMm', 0)),
-        frameIsLevel: Boolean(read('frameIsLevel', false)),
-        activeBookmark: String(read('activeBookmark', '')),
-      };
-      if (nav0 === 'walkthrough' || nav0 === 'fly') {
-        const wtPose = captureWalkthroughPose(viewportElement(), eh0);
-        if (wtPose) Object.assign(ctx.frameUndoPose, wtPose);
-      }
-      batch(() => {
-        write('frameAutoBusy', true);
-        write('frameAutoError', '');
-        write('frameAutoStatus', 'Step 1/4 · Inspecting scene…');
-        write('frameHasUndo', true);
-        if (read('photoMode', false)) {
-          write('frameOpen', false);
-          write('sunOpen', false);
-        }
-      });
-      if (read('photoOpen', false)) syncPhotoStageLayout();
-      const history = [];
-      let sceneSummary = null;
-      let appliedAny = false;
-      let appliedOnLastStep = false;
-      let lastNote = '';
-      let hadError = false;
-      try {
-        for (let step = 1; step <= 4; step++) {
-          if (gen !== ctx.frameAutoGen) return;
-          write('frameAutoStatus', 'Step ' + step + '/4 · Capturing view…');
-          const snap = await captureSilentViewportSnapshot(768, orient);
-          if (gen !== ctx.frameAutoGen) return;
-          if (!sceneSummary) {
-            sceneSummary = await fetchAutoFrameSceneSummary();
-            if (gen !== ctx.frameAutoGen) return;
-          }
-          const live = captureLiveCamera();
-          const nav = String(read('navigation', 'orbit'));
-          const curOrbit = live.orbit || String(read('lastCameraOrbit', '') || read('pinnedCameraOrbit', ''));
-          const curTarget = live.target || String(read('pinnedCameraTarget', ''));
-          const sels = Array.isArray(read('selections', []))
-            ? read('selections', []).map((s) => s && s.mesh).filter(Boolean).slice(0, 8)
-            : [];
-          write('frameAutoStatus', 'Step ' + step + '/4 · Evaluating framing…');
-          let proposal;
-          if (useBridge) {
-            const base = normalizeBaseUrl(read('bridgeUrl', ''));
-            const res = await fetch(apiUrl(base, '/project/frame'), {
-              method: 'POST',
-              headers: {'Content-Type': 'application/json'},
-              signal: ctrl ? ctrl.signal : undefined,
-              body: JSON.stringify({
-                imageBase64: snap.imageBase64,
-                mimeType: snap.mimeType,
-                step,
-                maxSteps: 4,
-                navigation: nav,
-                orbit: curOrbit,
-                target: curTarget,
-                fovDeg: snap.fovDeg,
-                orientation: orient,
-                aspectRatio,
-                activeBookmark: String(read('activeBookmark', '')),
-                selection: sels,
-                history,
-                sceneSummary,
-              }),
-            });
-            const data = await res.json();
-            if (!res.ok || !data.ok) {
-              throw new Error((data && data.error) || 'Auto-frame HTTP ' + res.status);
-            }
-            proposal = parseAutoFrameJson(data.proposal);
-          } else {
-            const userText =
-              'Evaluate the attached viewport screenshot and return the next camera JSON:\n' +
-              JSON.stringify({
-                step,
-                maxSteps: 4,
-                navigation: nav,
-                orbit: curOrbit,
-                target: curTarget,
-                fovDeg: snap.fovDeg,
-                orientation: orient,
-                aspectRatio,
-                activeBookmark: String(read('activeBookmark', '')),
-                selection: sels,
-                previousCritiques: history.slice(-4),
-                sceneSummary,
-              });
-            proposal = await callDirectVisionAutoFrame(
-              directCfg,
-              snap.imageBase64,
-              snap.mimeType,
-              userText,
-              ctrl ? ctrl.signal : undefined,
-            );
-          }
-          if (gen !== ctx.frameAutoGen) return;
-          if (proposal.orbit || proposal.target || proposal.eyePosition || proposal.fovDeg !== undefined) {
-            applyCameraRelayPayload({...proposal, jump: true});
-            appliedAny = true;
-            appliedOnLastStep = true;
-          } else {
-            appliedOnLastStep = false;
-          }
-          const note = proposal.critique || (proposal.done ? 'Framing complete' : 'Adjusted camera');
-          lastNote = note;
-          history.push(note);
-          write('frameAutoStatus', note);
-          if (proposal.done) break;
-          await new Promise((resolve) => setTimeout(resolve, 350));
-          appliedOnLastStep = false;
-        }
-      } catch (err) {
-        if (gen !== ctx.frameAutoGen) return;
-        hadError = true;
-        const msg = err && err.message ? err.message : String(err || 'Auto-frame failed');
-        write('frameAutoError', msg.slice(0, 220));
-        write('frameAutoStatus', '');
-        if (read('photoOpen', false)) syncPhotoStageLayout();
-      } finally {
-        if (gen === ctx.frameAutoGen) {
-          ctx.frameAutoAbort = null;
-          write('frameAutoBusy', false);
-          if (!appliedAny) {
-            ctx.frameUndoPose = null;
-            write('frameHasUndo', false);
-          }
-        }
-      }
-      if (gen === ctx.frameAutoGen && !hadError) {
-        if (appliedAny && read('photoOpen', false)) {
-          if (appliedOnLastStep) {
-            await new Promise((resolve) => setTimeout(resolve, 150));
-          }
-          if (gen === ctx.frameAutoGen && read('photoOpen', false)) {
-            await startPhotoCapture(orient);
-          }
-        } else if (!appliedAny) {
-          showToast(lastNote || 'Framing already looks balanced');
-        }
-      }
     },
   },
 };

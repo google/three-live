@@ -40,34 +40,10 @@ import aether_client_core_shared
 #endif
 
 extension StudioHostRuntime {
-  struct PhotoCapability {
-    let canPhotoreal: Bool
-    let state: String
-    let reason: String
-    let provider: String
-    let model: String
-    let backendLabel: String
-  }
-
   func normalizePhotoProvider(_ raw: String) -> String {
     let s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     if s == "gemini" || s == "openai" { return s }
     return ""
-  }
-
-  func resolvePhotoDirectCredentials(_ store: StateStore, provider: String) -> (apiKey: String, imageModel: String, allowDirectEndpoint: Bool) {
-    let dProv = normalizeProvider(readStr(store, "directProvider", "gemini"))
-    let dKey = readStr(store, "directApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let dImgModel = readStr(store, "directImageModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let pProv = normalizePhotoProvider(readStr(store, "photoProvider", ""))
-    let pKey = readStr(store, "photoApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let pImgModel = readStr(store, "photoImageModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let usingDedicatedKey = !pKey.isEmpty && (pProv.isEmpty || pProv == provider)
-    let effKey = usingDedicatedKey ? pKey : (dProv == provider ? dKey : "")
-    let defaultModel = provider == "openai" ? defaultOpenAiImageModel : defaultGeminiImageModel
-    let applyDedicatedModel = pProv.isEmpty || pProv == provider
-    let effModel = (applyDedicatedModel && !pImgModel.isEmpty) ? pImgModel : (dProv == provider && !dImgModel.isEmpty ? dImgModel : defaultModel)
-    return (effKey, effModel, !usingDedicatedKey && dProv == provider)
   }
 
   func currentViewportPointsOnMain() -> (width: Double, height: Double) {
@@ -139,151 +115,11 @@ extension StudioHostRuntime {
     store.setState(key: "vfFrameH", value: "\(vfHi)px")
   }
 
-  func resolvePhotoCapability(_ store: StateStore) -> PhotoCapability {
-    let mode = readStr(store, "backendMode", "bridge").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    let connected = readBool(store, "bridgeConnected", false)
-    let editAgent = readStr(store, "bridgeAgent", "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let dProv = normalizeProvider(readStr(store, "directProvider", "gemini"))
-    let dDef = providerDefault(for: dProv)
-    let configuredEp = readStr(store, "directEndpoint", "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let endpoint = configuredEp.isEmpty ? dDef.endpoint : configuredEp
-    let dKey = readStr(store, "directApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let dImgModel = readStr(store, "directImageModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let pProv = normalizePhotoProvider(readStr(store, "photoProvider", ""))
-    let pKey = readStr(store, "photoApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let pImgModel = readStr(store, "photoImageModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let (caps, bridgeLabel) = lock.withLock { (bridgeCapabilities, bridgePhotorealLabel) }
-
-    if mode == "bridge" && connected && caps.contains("photoreal") {
-      return PhotoCapability(
-        canPhotoreal: true,
-        state: "ready",
-        reason: "",
-        provider: "bridge",
-        model: bridgeLabel,
-        backendLabel: bridgeLabel.isEmpty ? "Bridge Photoreal" : "Bridge · \(bridgeLabel)"
-      )
-    }
-
-    if mode != "offline" {
-      if !pKey.isEmpty {
-        let effProv = !pProv.isEmpty ? pProv : ((dProv == "gemini" || dProv == "openai") ? dProv : "gemini")
-        let defaultModel = effProv == "openai" ? defaultOpenAiImageModel : defaultGeminiImageModel
-        let model = !pImgModel.isEmpty ? pImgModel : ((effProv == dProv && !dImgModel.isEmpty) ? dImgModel : defaultModel)
-        let provName = effProv == "openai" ? "OpenAI" : "Gemini"
-        return PhotoCapability(
-          canPhotoreal: true,
-          state: "ready",
-          reason: "",
-          provider: effProv,
-          model: model,
-          backendLabel: "\(provName) · \(model)"
-        )
-      }
-      if (dProv == "gemini" || dProv == "openai") && !dKey.isEmpty {
-        let defaultModel = dProv == "openai" ? defaultOpenAiImageModel : defaultGeminiImageModel
-        let applyDedicatedModel = pProv.isEmpty || pProv == dProv
-        let model = (applyDedicatedModel && !pImgModel.isEmpty) ? pImgModel : (!dImgModel.isEmpty ? dImgModel : defaultModel)
-        let provName = dProv == "openai" ? "OpenAI" : "Gemini"
-        return PhotoCapability(
-          canPhotoreal: true,
-          state: "ready",
-          reason: "",
-          provider: dProv,
-          model: model,
-          backendLabel: "\(provName) · \(model)"
-        )
-      }
-    }
-
-    if mode == "bridge" && connected {
-      let agentName = editAgent.isEmpty ? "Studio Bridge" : editAgent
-      return PhotoCapability(
-        canPhotoreal: false,
-        state: "text-only",
-        reason: "Edit pane uses \(agentName) (3D code edits, not image generation) — Copy Scene Prompt for any image tool, or configure Image AI in Settings.",
-        provider: "bridge",
-        model: "",
-        backendLabel: ""
-      )
-    }
-
-    if mode == "direct" {
-      if (dProv == "anthropic" && !dKey.isEmpty) || (dProv == "openai-compatible" && !endpoint.isEmpty) {
-        let label = dProv == "anthropic" ? "Anthropic" : "Custom"
-        return PhotoCapability(
-          canPhotoreal: false,
-          state: "text-only",
-          reason: "Edit provider (\(label)) is text-only — Copy Scene Prompt for any image tool, or configure Image AI in Settings.",
-          provider: dProv,
-          model: "",
-          backendLabel: ""
-        )
-      }
-      return PhotoCapability(canPhotoreal: false, state: "offline", reason: "", provider: dProv, model: "", backendLabel: "")
-    }
-
-    return PhotoCapability(canPhotoreal: false, state: "offline", reason: "", provider: "", model: "", backendLabel: "")
-  }
-
+  // TEMPORARY(S5a->S5b): Notify shared `settings_controller.mjs` when remaining
+  // host-side callers mutate backend inputs.
   func updateBackendStatus(_ store: StateStore) {
-    let mode = readStr(store, "backendMode", "bridge")
-    let connected = readBool(store, "bridgeConnected", false)
-    let agent = readStr(store, "bridgeAgent", "")
-    let liveWatch = readBool(store, "bridgeLiveWatch", false)
-    let url = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
-    if mode == "direct" {
-      let provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
-      let label = providerDefault(for: provider).label
-      let ready = isDirectReady(store)
-      store.setState(key: "backendDotColor", value: ready ? "#38bdf8" : "#94a3b8")
-      store.setState(
-        key: "backendStatusLabel", value: ready ? "Direct · \(label)" : "Direct API (setup)")
-    } else if mode == "offline" {
-      store.setState(key: "backendDotColor", value: "#94a3b8")
-      store.setState(key: "backendStatusLabel", value: "Offline")
-    } else if connected {
-      let remote = !url.isEmpty && !isLoopbackUrl(url)
-      let activeLabel = !agent.isEmpty ? agent : (liveWatch ? "Live Watch" : "")
-      store.setState(key: "backendDotColor", value: activeLabel.isEmpty ? "#f59e0b" : "#22c55e")
-      let label: String
-      if activeLabel.isEmpty {
-        label = "Bridge (no agent)"
-      } else {
-        label = remote ? "Remote · \(activeLabel)" : "Local · \(activeLabel)"
-      }
-      store.setState(key: "backendStatusLabel", value: label)
-    } else {
-      store.setState(key: "backendDotColor", value: "#94a3b8")
-      store.setState(key: "backendStatusLabel", value: "Offline")
-    }
-    let cap = resolvePhotoCapability(store)
-    let (hasAgentCap, hasPhotorealCap, hasAutoFrameCap, hasCyclesCap, cyclesLbl) = lock.withLock {
-      (
-        bridgeCapabilities.contains("coding-agent"),
-        bridgeCapabilities.contains("photoreal"),
-        bridgeCapabilities.contains("auto-frame"),
-        bridgeCapabilities.contains("cycles"),
-        bridgeCyclesLabel
-      )
-    }
-    let hasCycles = connected && hasCyclesCap
-    store.setState(key: "bridgeHasAgent", value: (connected && (hasAgentCap || !agent.isEmpty || liveWatch)) ? "true" : "false")
-    store.setState(key: "bridgeHasPhotoreal", value: (connected && hasPhotorealCap) ? "true" : "false")
-    store.setState(key: "bridgeHasAutoFrame", value: (connected && hasAutoFrameCap) ? "true" : "false")
-    store.setState(key: "bridgeHasCycles", value: hasCycles ? "true" : "false")
-    store.setState(key: "canRenderCycles", value: (hasCycles && isBridgeProjectActive(store)) ? "true" : "false")
-    store.setState(key: "bridgeCyclesLabel", value: (hasCycles && !cyclesLbl.isEmpty) ? cyclesLbl : "Blender Cycles")
-    store.setState(key: "photoCanPhotoreal", value: cap.canPhotoreal ? "true" : "false")
-    store.setState(key: "photoBackendLabel", value: cap.backendLabel)
-    if readBool(store, "photoOpen", false) {
-      syncPhotoStageLayoutOnMain(
-        store,
-        photoWidth: readInt(store, "photoWidth", 0),
-        photoHeight: readInt(store, "photoHeight", 0)
-      )
-    }
     syncCreateMediaCapability(store)
+    emitHostEvent(["type": "updateBackend"])
   }
 
   func normalizePhotoOrientation(_ raw: String, viewportWidth: Double, viewportHeight: Double) -> String {
@@ -293,54 +129,6 @@ extension StudioHostRuntime {
     let vw = viewportWidth > 0 ? viewportWidth : 390.0
     let vh = viewportHeight > 0 ? viewportHeight : 844.0
     return vh > vw ? "portrait" : "landscape"
-  }
-
-  func startPhotoCapture(_ box: StoreBox, orientationOverride: String?, openOverlay: Bool = true) {
-    postState(box) { [self] s in
-      guard readBool(s, "hasModel", false) else {
-        showToast(box, "Open a model before capturing a photo")
-        return
-      }
-      let vp = currentViewportPointsOnMain()
-      let orient = normalizePhotoOrientation(
-        orientationOverride ?? readStr(s, "photoOrientation", ""),
-        viewportWidth: vp.width,
-        viewportHeight: vp.height
-      )
-      startPhotoCaptureOnMain(s, orientation: orient, openOverlay: openOverlay)
-    }
-  }
-
-  func startPhotoCaptureOnMain(_ s: StateStore, orientation orient: String, openOverlay: Bool = true) {
-    let targetW = orient == "portrait" ? 1440 : 1920
-    let targetH = orient == "portrait" ? 1920 : 1440
-    lock.withLock {
-      photoCaptureGen += 1
-      photoRenderGen += 1
-      pendingPhotoOrientation = orient
-      photoRealBytes = nil
-    }
-    let nextRev = nextPhotoCaptureRev(s)
-    updateBackendStatus(s)
-    syncPhotoStageLayoutOnMain(s, photoWidth: targetW, photoHeight: targetH)
-    if openOverlay { s.setState(key: "photoOpen", value: "true") }
-    s.setState(key: "photoBusy", value: "true")
-    s.setState(key: "photoRendering", value: "false")
-    s.setState(key: "photoError", value: "")
-    s.setState(key: "photoTweak", value: "")
-    s.setState(key: "photoViewMode", value: "3d")
-    s.setState(key: "photoSplitPct", value: "50")
-    lock.withLock { lastCapturedFovDeg = .nan }
-    s.setState(key: "photoRealDataUrl", value: "")
-    s.setState(key: "photoRenderSource", value: "")
-    s.setState(key: "photoPendingSource", value: "")
-    s.setState(key: "photoErrorSource", value: "")
-    s.setState(key: "photoOrientation", value: orient)
-    s.setState(key: "photoWidth", value: String(targetW))
-    s.setState(key: "photoHeight", value: String(targetH))
-    s.setState(key: "photoCanNativeShare", value: "true")
-    s.setState(key: "photoCaptureOptions", value: "{\"scale\":2,\"maxDimension\":2048}")
-    s.setState(key: "photoCaptureRevision", value: String(nextRev))
   }
 
   func computeCenterCropRect(srcWidth: Int, srcHeight: Int, targetAspect: Double) -> (x: Int, y: Int, width: Int, height: Int) {

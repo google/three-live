@@ -19,6 +19,7 @@
 
 import {DEFAULT_VIEW_EXPOSURE} from './bridge_setup.mjs';
 import {resetCamera, resolveLiveOrbitAndTarget} from './camera_controller.mjs';
+import {releasePhotoBlobs} from './photo_controller.mjs';
 import {formatHour} from './solar.mjs';
 import {
   asStr,
@@ -296,6 +297,9 @@ export async function setViewOption(keyRaw, raw) {
 
 export function resetView() {
   sctx.viewBoundsGen += 1;
+  if (sctx.photo3dBlobId || sctx.photo3dUploadBlobId || sctx.photoRealBlobId) {
+    void releasePhotoBlobs(true);
+  }
   const loadGen = sctx.hashLoadGen;
   resetViewStateKeys();
   const p = callHost('studio.host.camera', {op: 'resetView'}).catch(() => {});

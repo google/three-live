@@ -175,16 +175,6 @@ extension StudioHostRuntime {
     return out
   }
 
-  func parseAutoFrameText(_ raw: String) throws -> [String: Any] {
-    var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    if let fenced = firstCapture(jsonFenceRegex, in: s) { s = fenced.trimmingCharacters(in: .whitespacesAndNewlines) }
-    if let first = s.firstIndex(of: "{"), let last = s.lastIndex(of: "}"), first < last {
-      s = String(s[first...last])
-    }
-    guard let obj = parseJsonObject(s) else { throw StudioError("Auto-frame model returned invalid JSON") }
-    return try parseAutoFrameJsonObj(obj)
-  }
-
   func applyCameraRelay(_ box: StoreBox, rawJson: String) {
     postState(box) { [self] s in
       guard let raw = parseJsonObject(rawJson) else { return }
@@ -275,76 +265,5 @@ extension StudioHostRuntime {
       bodyStr = stringifyJson(["error": error.localizedDescription])
     }
     _ = try? await httpRequest(method: "POST", urlStr: url, headers: ["Content-Type": "application/json"], body: bodyStr.data(using: .utf8))
-  }
-
-  func fetchAutoFrameSceneSummaryJson(_ box: StoreBox) async -> String {
-    if isBridgeProjectActive(box.store) {
-      let base = normalizeBaseUrl(readStr(box.store, "bridgeUrl", ""))
-      if let (code, text) = try? await httpRequest(method: "GET", urlStr: apiUrl(base, "/project/scene-summary")),
-        (200...299).contains(code),
-        let obj = parseJsonObject(text),
-        jsonBool(obj["ok"])
-      {
-        return stringifyJson(["bounds": obj["bounds"] ?? NSNull(), "items": obj["items"] ?? []])
-      }
-    }
-    let layers = parseStringArray(readStr(box.store, "layerNames", "[]")).prefix(64).map { ["name": $0] }
-    return stringifyJson(["bounds": NSNull(), "items": layers])
-  }
-
-  func callDirectVisionAutoFrame(_ box: StoreBox, imageBase64: String, mimeType: String, userText: String) async throws -> String {
-    let store = box.store
-    let provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
-    let def = providerDefault(for: provider)
-    let rawEndpoint = readStr(store, "directEndpoint", "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let endpoint = rawEndpoint.isEmpty ? def.endpoint : rawEndpoint
-    let rawModel = readStr(store, "directModel", "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let model = rawModel.isEmpty ? def.model : rawModel
-    let key = readStr(store, "directApiKey", "").trimmingCharacters(in: .whitespacesAndNewlines)
-    guard isAllowedDirectEndpoint(endpoint) else { throw StudioError("Endpoint must be https:// or http://localhost") }
-    if provider == "anthropic" {
-      var headers = ["Content-Type": "application/json", "anthropic-version": "2023-06-01"]
-      if !key.isEmpty { headers["x-api-key"] = key }
-      let body: [String: Any] = [
-        "model": model.isEmpty ? "claude-sonnet-4-20250514" : model,
-        "max_tokens": 512,
-        "system": autoFrameSystemPrompt,
-        "messages": [[
-          "role": "user",
-          "content": [
-            ["type": "image", "source": ["type": "base64", "media_type": mimeType, "data": imageBase64]],
-            ["type": "text", "text": userText],
-          ],
-        ]],
-      ]
-      let (code, text) = try await httpRequest(method: "POST", urlStr: endpoint, headers: headers, body: try JSONSerialization.data(withJSONObject: body))
-      guard (200..<300).contains(code) else { throw StudioError("Anthropic HTTP \(code): \(String(text.prefix(200)))") }
-      let blocks = (parseJsonObject(text)?["content"] as? [Any]) ?? []
-      return blocks.compactMap { b -> String? in
-        guard let obj = b as? [String: Any], (obj["type"] as? String) == "text" else { return nil }
-        return obj["text"] as? String
-      }.joined()
-    }
-    var headers = ["Content-Type": "application/json"]
-    if !key.isEmpty { headers["Authorization"] = "Bearer \(key)" }
-    var body: [String: Any] = [
-      "temperature": 0.2,
-      "stream": false,
-      "messages": [
-        ["role": "system", "content": autoFrameSystemPrompt],
-        [
-          "role": "user",
-          "content": [
-            ["type": "text", "text": userText],
-            ["type": "image_url", "image_url": ["url": "data:\(mimeType);base64,\(imageBase64)"]],
-          ],
-        ],
-      ],
-    ]
-    if !model.isEmpty { body["model"] = model }
-    let (code, text) = try await httpRequest(method: "POST", urlStr: endpoint, headers: headers, body: try JSONSerialization.data(withJSONObject: body))
-    guard (200..<300).contains(code) else { throw StudioError("LLM HTTP \(code): \(String(text.prefix(200)))") }
-    let first = ((parseJsonObject(text)?["choices"] as? [Any])?.first) as? [String: Any]
-    return jsonString((first?["message"] as? [String: Any])?["content"])
   }
 }

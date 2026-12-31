@@ -168,15 +168,6 @@ internal fun AppHostFunctions.parseAutoFrameJsonObj(obj: JSONObject): JSONObject
   return out
 }
 
-internal fun AppHostFunctions.parseAutoFrameText(raw: String): JSONObject {
-  var s = raw.trim()
-  Regex("```(?:json)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE).find(s)?.let { s = it.groupValues[1].trim() }
-  val first = s.indexOf('{')
-  val last = s.lastIndexOf('}')
-  if (first >= 0 && last > first) s = s.substring(first, last + 1)
-  return parseAutoFrameJsonObj(JSONObject(s))
-}
-
 internal fun AppHostFunctions.applyCameraRelay(store: StateStore, raw: JSONObject) {
   val cam = sanitizeCameraRelayObj(raw)
   if (cam.length() == 0) return
@@ -263,71 +254,4 @@ internal fun AppHostFunctions.handleBridgeCaptureRequest(store: StateStore, base
   runCatching {
     httpRequest("POST", url, mapOf("Content-Type" to "application/json"), body.toString().toByteArray(StandardCharsets.UTF_8))
   }
-}
-
-internal fun AppHostFunctions.fetchAutoFrameSceneSummary(store: StateStore): JSONObject? {
-  if (isBridgeProjectActive(store)) {
-    val base = normalizeBaseUrl(readStr(store, "bridgeUrl", ""))
-    runCatching {
-      val (code, text) = httpRequest("GET", apiUrl(base, "/project/scene-summary"))
-      if (code in 200..299) {
-        val obj = JSONObject(text)
-        if (obj.optBoolean("ok", false)) return JSONObject().put("bounds", obj.opt("bounds") ?: JSONObject.NULL).put("items", obj.optJSONArray("items") ?: JSONArray())
-      }
-    }
-  }
-  val layers = parseStringArray(readStr(store, "layerNames", "[]"))
-  val items = JSONArray()
-  layers.take(64).forEach { items.put(JSONObject().put("name", it)) }
-  return JSONObject().put("bounds", JSONObject.NULL).put("items", items)
-}
-
-internal fun AppHostFunctions.callDirectVisionAutoFrame(store: StateStore, imageBase64: String, mimeType: String, userText: String): JSONObject {
-  val provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
-  val def = providerDefaults[provider] ?: providerDefaults.getValue("gemini")
-  val endpoint = readStr(store, "directEndpoint", "").trim().ifEmpty { def.endpoint }
-  val model = readStr(store, "directModel", "").trim().ifEmpty { def.model }
-  val key = readStr(store, "directApiKey", "").trim()
-  if (!isAllowedDirectEndpoint(endpoint)) error("Endpoint must be https:// or http://localhost")
-  if (provider == "anthropic") {
-    val headers = mutableMapOf("Content-Type" to "application/json", "anthropic-version" to "2023-06-01")
-    if (key.isNotEmpty()) headers["x-api-key"] = key
-    val content = JSONArray()
-      .put(JSONObject().put("type", "image").put("source", JSONObject().put("type", "base64").put("media_type", mimeType).put("data", imageBase64)))
-      .put(JSONObject().put("type", "text").put("text", userText))
-    val body = JSONObject()
-      .put("model", model.ifEmpty { "claude-sonnet-4-20250514" })
-      .put("max_tokens", 512)
-      .put("system", autoFrameSystemPrompt)
-      .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
-    val (code, text) = httpRequest("POST", endpoint, headers, body.toString().toByteArray(StandardCharsets.UTF_8))
-    if (code !in 200..299) error("Anthropic HTTP $code: ${text.take(200)}")
-    val arr = JSONObject(text).optJSONArray("content") ?: JSONArray()
-    val out = buildString {
-      for (i in 0 until arr.length()) {
-        val b = arr.optJSONObject(i) ?: continue
-        if (b.optString("type") == "text") append(b.optString("text"))
-      }
-    }
-    return parseAutoFrameText(out)
-  }
-  val headers = mutableMapOf("Content-Type" to "application/json")
-  if (key.isNotEmpty()) headers["Authorization"] = "Bearer $key"
-  val userContent = JSONArray()
-    .put(JSONObject().put("type", "text").put("text", userText))
-    .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:$mimeType;base64,$imageBase64")))
-  val body = JSONObject()
-    .put("temperature", 0.2)
-    .put("stream", false)
-    .put(
-      "messages",
-      JSONArray()
-        .put(JSONObject().put("role", "system").put("content", autoFrameSystemPrompt))
-        .put(JSONObject().put("role", "user").put("content", userContent)),
-    )
-  if (model.isNotEmpty()) body.put("model", model)
-  val (code, text) = httpRequest("POST", endpoint, headers, body.toString().toByteArray(StandardCharsets.UTF_8))
-  if (code !in 200..299) error("LLM HTTP $code: ${text.take(200)}")
-  val out = JSONObject(text).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content", "") ?: ""
-  return parseAutoFrameText(out)
 }
