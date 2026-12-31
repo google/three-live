@@ -174,23 +174,6 @@ export const S4A_MIGRATED_HANDLERS = [
   'studio.openFromUrl',
 ];
 
-export const S4A_HOST_PRIMITIVES = [
-  'studio.host.init',
-  'studio.host.drainEvents',
-  'studio.host.savePref',
-  'studio.host.setBridgeMeta',
-  'studio.host.getBridgeContextMeta',
-  'studio.host.handleBridgeEvent',
-  'studio.host.dispatchSceneEdit',
-  'studio.host.consumePointerMods',
-  'studio.host.applySelectionDom',
-  'studio.host.syncTitle',
-  'studio.host.prepareLoad',
-  'studio.host.sceneLoaded',
-  'studio.host.snapshot',
-  'studio.host.openScene',
-];
-
 export const S4B_MIGRATED_HANDLERS = [
   'studio.restoreVersion',
   'studio.undoVersion',
@@ -209,11 +192,6 @@ export const S4B_MIGRATED_HANDLERS = [
   'studio.reloadScriptFromDisk',
   'studio.recompileScript',
   'studio.downloadScript',
-];
-
-export const S4B_HOST_PRIMITIVES = [
-  ...S4A_HOST_PRIMITIVES,
-  'studio.host.files.save',
 ];
 
 export const S4C_MIGRATED_HANDLERS = [
@@ -244,13 +222,6 @@ export const S4C_MIGRATED_HANDLERS = [
   'studio.openUrl',
 ];
 
-export const S4C_HOST_PRIMITIVES = [
-  ...S4B_HOST_PRIMITIVES,
-  'studio.host.openUrl',
-  'studio.host.camera',
-  'studio.host.photo',
-];
-
 export const S5A_MIGRATED_HANDLERS = [
   'studio.selectDirectProvider',
   'studio.saveDirectSettings',
@@ -263,12 +234,6 @@ export const S5A_MIGRATED_HANDLERS = [
   'studio.savePhoto',
   'studio.sharePhoto',
   'studio.autoFrameShot',
-];
-
-export const S5A_HOST_PRIMITIVES = [
-  ...S4C_HOST_PRIMITIVES,
-  'studio.host.keys.migrateLegacy',
-  'studio.host.image.prepare',
 ];
 
 export const S5B_MIGRATED_HANDLERS = [

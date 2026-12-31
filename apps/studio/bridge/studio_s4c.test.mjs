@@ -19,7 +19,6 @@ import {pathToFileURL} from 'node:url';
 
 import {
   DEFAULT_STUDIO_ROOT,
-  S4C_HOST_PRIMITIVES,
   S4C_MIGRATED_HANDLERS,
   readHostSource,
   stageWebHostModule,
@@ -780,7 +779,7 @@ test('S4c audit: openUrl relative/same-origin resolution, host defense-in-depth,
   assert.equal(envReset.state.get('solarLatitude'), '37.8');
 });
 
-test('S4c lockstep handler parity: 25 removed handlers absent, studio.* 23/21/21, studio.host.* 18/18/18', () => {
+test('S4c lockstep handler parity: 25 removed handlers absent, studio.* 0/0/0, studio.host.* 18/18/18', () => {
   const web = readHostSource('web');
   const android = readHostSource('android');
   const ios = readHostSource('ios');

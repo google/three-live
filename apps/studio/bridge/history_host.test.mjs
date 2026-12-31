@@ -20,9 +20,7 @@ import test from 'node:test';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {readStudioFile, readStudioJsx} from './_test_studio_source.mjs';
 import {
-  S4A_HOST_PRIMITIVES,
   S4A_MIGRATED_HANDLERS,
-  S4B_HOST_PRIMITIVES,
   S4B_MIGRATED_HANDLERS,
   attachStudioController,
   createMockAetherRouter,

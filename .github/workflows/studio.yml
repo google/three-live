@@ -41,8 +41,13 @@ jobs:
   bridge-test:
     name: Studio Bridge Tests & Hygiene
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -61,3 +66,82 @@ jobs:
             echo "Found forbidden internal reference in apps/studio"
             exit 1
           fi
+
+  build-studio:
+    name: Studio Web Aether Bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps:
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/.ghcup /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.x'
+
+      - name: Set up Bazel (for Three-Live Studio AetherUX bundler)
+        uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
+        with:
+          bazelisk-cache: true
+          disk-cache: pages-studio
+          cache-save: false
+
+      - name: Install dependencies and build bundles
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+
+      - name: Build and verify Studio web bundle
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          OUT="$RUNNER_TEMP/studio-dist-ci"
+          LOG="$RUNNER_TEMP/studio-build.log"
+          bash apps/studio/build.sh \
+            --fetch-aetherux \
+            --mode production \
+            --base-path "/${REPO_NAME}/studio" \
+            --out "$OUT" 2>&1 | tee "$LOG"
+
+          test -f "$OUT/index.html"
+          if [ -n "$(find "$OUT" -name 'styles.dropped.css' -print)" ]; then
+            echo "::error::Aether compiler emitted styles.dropped.css under parity profile"
+            exit 1
+          fi
+          if grep -E '\bAE[0-9]{4}\b' "$LOG"; then
+            echo "::error::Aether compiler emitted AE diagnostics during Studio build"
+            exit 1
+          fi
+
+          HOST_FILES=("$OUT"/_aether/scripts/host_functions*.js)
+          ROUTE_FILES=("$OUT"/_aether/scripts/routes/index*.js)
+          if [ "${#HOST_FILES[@]}" -eq 0 ]; then
+            echo "::error::No compiled host_functions*.js found in $OUT/_aether/scripts"
+            exit 1
+          fi
+          if [ "${#ROUTE_FILES[@]}" -eq 0 ]; then
+            echo "::error::No compiled routes/index*.js found in $OUT/_aether/scripts/routes"
+            exit 1
+          fi
+          for f in "${HOST_FILES[@]}" "${ROUTE_FILES[@]}"; do
+            node --check "$f"
+          done
+
+          BAD_LINKS="$RUNNER_TEMP/studio-bad-links.txt"
+          if grep -rnoE --include='*.html' '(src|href|content)="/_aether/[^"]*"' "$OUT" > "$BAD_LINKS"; then
+            head -n 20 "$BAD_LINKS"
+            echo "::error::Studio links /_aether/ outside /${REPO_NAME}/studio"
+            exit 1
+          fi
+          grep -q "\"base_path\":\"/${REPO_NAME}/studio\"" "$OUT/index.html"
+
+          STUDIO_DIST_INDEX="$OUT/index.html" node --test apps/studio/bridge/photoreal_prompt.test.mjs

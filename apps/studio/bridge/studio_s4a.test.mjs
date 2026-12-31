@@ -19,7 +19,6 @@ import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 
 import {
-  S4A_HOST_PRIMITIVES,
   S4A_MIGRATED_HANDLERS,
   readHostSource,
 } from './_test_host_loader.mjs';

@@ -19,7 +19,6 @@ import {pathToFileURL} from 'node:url';
 
 import {
   DEFAULT_STUDIO_ROOT,
-  S5A_HOST_PRIMITIVES,
   S5A_MIGRATED_HANDLERS,
   createMockBlobs,
   createMockSecureStorage,
@@ -796,7 +795,7 @@ test('S4c folded nits: syncCamera empty pitchDeg -> NaN, viewBoundsGen bumped on
   assert.ok(sctx.viewBoundsGen > g2);
 });
 
-test('S5a lockstep handler parity: 11 removed handlers absent, studio.* 12/10/10, studio.host.* 20/20/20, no secrets in init', () => {
+test('S5a lockstep handler parity: 11 removed handlers absent, studio.* 0/0/0, studio.host.* 18/18/18, no secrets in init', () => {
   const web = readHostSource('web');
   const android = readHostSource('android');
   const ios = readHostSource('ios');

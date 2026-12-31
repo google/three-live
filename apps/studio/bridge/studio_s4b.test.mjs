@@ -19,7 +19,6 @@ import {fileURLToPath} from 'node:url';
 import {deflateRawSync, inflateRawSync} from 'node:zlib';
 
 import {
-  S4B_HOST_PRIMITIVES,
   S4B_MIGRATED_HANDLERS,
   readHostSource,
   stageWebHostModule,

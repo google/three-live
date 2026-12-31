@@ -755,7 +755,7 @@ test('folded S5a nits: trailing empty port, control chars before trim, Kelvin si
   assert.equal(env.toasts.length, 0, 'stale photoRenderGen must suppress toast');
 });
 
-test('S5b final lockstep parity: 0/0/0 studio.*, 18/18/18 studio.host.*, 0 Aether.host in TSX, <= 800L per file', () => {
+test('S5b final lockstep parity: 0/0/0 studio.*, 18/18/18 studio.host.*, 22/22/22 viewport ops, 0 Aether.host in TSX, <= 800L per file', () => {
   const srcDir = path.join(DEFAULT_STUDIO_ROOT, 'src');
   const expectedHost = new Set(S5B_HOST_PRIMITIVES);
   const hostFiles = {
@@ -792,6 +792,24 @@ test('S5b final lockstep parity: 0/0/0 studio.*, 18/18/18 studio.host.*, 0 Aethe
     assert.equal(text.includes('readHostSecureKey'), false, plat + ' still contains readHostSecureKey');
     assert.equal(text.includes('readHostDirectApiKey'), false, plat + ' still contains readHostDirectApiKey');
   }
+
+  // Exact 22/22/22 studio.host.viewport op parity across Web, Android, and iOS.
+  const webVpSrc = fs.readFileSync(path.join(srcDir, 'host_functions', 'web', 'viewport_handler.ts'), 'utf8');
+  const andVpSrc = fs.readFileSync(path.join(srcDir, 'host_functions', 'android', 'ViewportHandler.kt'), 'utf8');
+  const iosVpSrc = fs.readFileSync(path.join(srcDir, 'host_functions', 'ios', 'StudioViewportHandler.swift'), 'utf8');
+  const collectQuotedList = (src, lineRe) => {
+    const out = new Set();
+    for (const m of src.matchAll(lineRe)) {
+      for (const q of m[1].matchAll(/"([A-Za-z0-9_]+)"/g)) out.add(q[1]);
+    }
+    return out;
+  };
+  const webVpOps = new Set([...webVpSrc.matchAll(/\bop\s*===\s*'([A-Za-z0-9_]+)'/g)].map((m) => m[1]));
+  const andVpOps = collectQuotedList(andVpSrc, /^\s*("(?:[A-Za-z0-9_]+)"(?:\s*,\s*"(?:[A-Za-z0-9_]+)")*)\s*->/gm);
+  const iosVpOps = collectQuotedList(iosVpSrc, /^\s*case\s+("(?:[A-Za-z0-9_]+)"(?:\s*,\s*"(?:[A-Za-z0-9_]+)")*)\s*:/gm);
+  assert.equal(webVpOps.size, 22, 'expected 22 web viewport ops, got ' + [...webVpOps].sort().join(', '));
+  assert.deepEqual([...andVpOps].sort(), [...webVpOps].sort(), 'android studio.host.viewport ops mismatch');
+  assert.deepEqual([...iosVpOps].sort(), [...webVpOps].sort(), 'ios studio.host.viewport ops mismatch');
 
   // Zero Aether.host( calls in TSX.
   const tsxFiles = [path.join(srcDir, 'index.tsx'), ...listFilesRecursive(path.join(srcDir, 'components'))].filter((f) =>

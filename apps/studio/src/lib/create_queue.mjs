@@ -541,4 +541,3 @@ export async function handleDroppedFiles(rawHandles) {
   }
   await uploadOrOpenEntries(incoming);
 }
-
