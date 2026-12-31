@@ -138,7 +138,7 @@ jobs:
                 JS=true; RUST=true
                 ;;
               # Browser-only viewer, plugins, tests, examples, and evals: JS suite only.
-              examples/*|evals/*|Dockerfile|three-live.d.ts|three-live/tests/*|three-live/src/xr.ts|three-live/src/xr-*.ts|three-live/src/xr/*|scripts/test-*-e2e.mjs)
+              examples/*|evals/*|Dockerfile|three-live.d.ts|three-live/tests/*|three-live/src/xr.ts|three-live/src/xr-*.ts|three-live/src/xr/*|scripts/test-*-e2e.mjs|scripts/verify-npm-consumer.mjs)
                 JS=true
                 ;;
               three-live/src/three-live-element.ts|three-live/src/three-js-view.ts|three-live/src/hotspots.ts|three-live/src/webgl-context-pool.ts|three-live/src/three-live-sandbox.html|three-live/src/three-xr.ts|three-live/src/xr-depth-shader.ts)
@@ -240,6 +240,16 @@ jobs:
         run: |
           npx --no-install three-live-cli --help
           npx --no-install three-live-cli --locate-only
+
+      - name: Verify external npm tarball consumer (exports, tsc, esbuild, CLI, MCP)
+        if: matrix.node-version == '22.x'
+        run: |
+          set -euo pipefail
+          PACK_DIR="${RUNNER_TEMP}/npm-pack"
+          rm -rf "${PACK_DIR}"
+          mkdir -p "${PACK_DIR}"
+          TARBALL="$(npm pack --workspace=three-live --pack-destination "${PACK_DIR}" | tail -n 1)"
+          node scripts/verify-npm-consumer.mjs --tarball "${PACK_DIR}/${TARBALL}"
 
       - name: Verify Docker & Debian (bookworm-slim + Glama trixie-slim) CLI compatibility
         if: matrix.node-version == '22.x'

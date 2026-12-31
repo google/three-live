@@ -33,7 +33,8 @@
     "pbr"
   ],
   "files": [
-    "dist"
+    "dist",
+    "!dist/tests"
   ],
   "main": "dist/three-live.cjs",
   "module": "dist/three-live.js",
@@ -126,7 +127,7 @@
       "import": "./dist/three-live-viewer.bundler.mjs"
     },
     "./webgpu": {
-      "types": "./dist/three-live-webgpu.d.ts",
+      "types": "./dist/index.d.ts",
       "import": "./dist/three-live-webgpu.js",
       "require": "./dist/three-live-webgpu.cjs"
     },
