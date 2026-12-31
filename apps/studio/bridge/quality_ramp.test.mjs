@@ -20,6 +20,8 @@ import {
   qualityRampSignature,
   STAGE0_MAX_LOCAL_LIGHTS,
 } from '../src/lib/quality_ramp.mjs';
+import {sctx} from '../src/lib/studio_store.mjs';
+import {applyViewerState} from '../src/lib/viewer_state.mjs';
 
 const HEAVY_CFG = {
   exposure: 'auto',
@@ -374,9 +376,10 @@ test('preserveProgress keeps in-flight ramp on matching signature, preserves pen
   // Start with null (e.g. before extras.threeLive.viewer merges), reveal pending.
   ctrl.start(null, {reveal: true});
   assert.deepEqual(applied, ['base']);
-  // Same signature doesn't re-apply.
+  // Same signature re-syncs current stage without restarting or promoting.
   ctrl.start(null, {preserveProgress: true});
-  assert.deepEqual(applied, ['base']);
+  assert.deepEqual(applied, ['base', 'base']);
+  assert.equal(ctrl.getState().activeIndex, 0);
   // Merged heavy config arrives before reveal fired -> still reveals!
   ctrl.start(HEAVY_CFG, {preserveProgress: true});
   clock.stepRaf(16);
@@ -389,12 +392,77 @@ test('preserveProgress keeps in-flight ramp on matching signature, preserves pen
   clock.stepRaf(70); // fast-track stall -> rollback to base & halt
   assert.equal(ctrl.getState().halted, true);
   assert.equal(ctrl.getState().activeIndex, 0);
-  const countBefore = applied.length;
-  // Subsequent sceneLoaded commit must not re-enable halted stages.
+  // Subsequent sceneLoaded commit re-syncs halted stage without re-enabling later stages.
   ctrl.start({...HEAVY_CFG, bloom: 0.4}, {preserveProgress: true});
   assert.equal(ctrl.getState().halted, true);
-  assert.equal(applied.length, countBefore);
+  assert.equal(ctrl.getState().activeIndex, 0);
+  assert.equal(applied[applied.length - 1], 'base');
   assert.notEqual(qualityRampSignature(null), qualityRampSignature(HEAVY_CFG));
+});
+
+test('applyViewerState(..., false) + preserveProgress keeps Stage 0/halted 16-light cap intact on Web', () => {
+  const prevAether = globalThis.Aether;
+  const prevPlatform = sctx.platform;
+  const prevTouchedView = sctx.userTouchedView;
+  const prevTouchedMood = sctx.userTouchedMood;
+  const state = new Map();
+  globalThis.Aether = {
+    read: (k) => state.get(k),
+    write: (k, v) => state.set(k, v),
+    batch: (fn) => fn(),
+  };
+  try {
+    // 1. On Web, applyViewerState(..., false) caps viewMaxActiveLocalLights at STAGE0_MAX_LOCAL_LIGHTS.
+    sctx.platform = 'web';
+    sctx.userTouchedView = false;
+    sctx.userTouchedMood = false;
+    applyViewerState(HEAVY_CFG, false, {skipSolarCoords: true});
+    assert.equal(state.get('viewMaxActiveLocalLights'), String(STAGE0_MAX_LOCAL_LIGHTS));
+
+    // Non-web platforms still receive the full configured light count.
+    sctx.platform = 'android';
+    applyViewerState(HEAVY_CFG, false, {skipSolarCoords: true});
+    assert.equal(state.get('viewMaxActiveLocalLights'), '44');
+
+    // 2. Even if StateStore drifted to '44', preserveProgress re-syncs the active Stage 0
+    //    and halted stages back to 16 lights without restarting or promoting the ramp.
+    sctx.platform = 'web';
+    const clock = makeFakeClock();
+    const ctrl = createQualityRampController({
+      applyStage: (step) => {
+        const lights = step.viewer && step.viewer.maxActiveLocalLights;
+        state.set('viewMaxActiveLocalLights', lights !== undefined ? String(lights) : '');
+      },
+      raf: clock.raf,
+      caf: clock.caf,
+      setTimeout: clock.setTimeout,
+      clearTimeout: clock.clearTimeout,
+      now: clock.now,
+    });
+
+    ctrl.start(HEAVY_CFG, {reveal: true});
+    assert.equal(state.get('viewMaxActiveLocalLights'), String(STAGE0_MAX_LOCAL_LIGHTS));
+
+    // Simulate StateStore drift before async sceneLoaded commit with matching signature.
+    state.set('viewMaxActiveLocalLights', '44');
+    ctrl.start(HEAVY_CFG, {preserveProgress: true});
+    assert.equal(state.get('viewMaxActiveLocalLights'), String(STAGE0_MAX_LOCAL_LIGHTS));
+    assert.equal(ctrl.getState().activeIndex, 0);
+
+    // Halt at Stage 0 on a slow GPU, then simulate drift + another preserveProgress commit.
+    clock.stepRaf(16); // warmup
+    clock.stepRaf(70); // fast-track halt at Stage 0
+    assert.equal(ctrl.getState().halted, true);
+    state.set('viewMaxActiveLocalLights', '44');
+    ctrl.start({...HEAVY_CFG, bloom: 0.35}, {preserveProgress: true});
+    assert.equal(ctrl.getState().halted, true);
+    assert.equal(state.get('viewMaxActiveLocalLights'), String(STAGE0_MAX_LOCAL_LIGHTS));
+  } finally {
+    globalThis.Aether = prevAether;
+    sctx.platform = prevPlatform;
+    sctx.userTouchedView = prevTouchedView;
+    sctx.userTouchedMood = prevTouchedMood;
+  }
 });
 
 test('non-rAF environment applies final stage synchronously and reveals immediately', () => {

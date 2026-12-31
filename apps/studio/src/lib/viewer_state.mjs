@@ -25,6 +25,7 @@ import {
   localIsoDate,
 } from './bridge_setup.mjs';
 import {computeLayerState} from './layers.mjs';
+import {STAGE0_MAX_LOCAL_LIGHTS} from './quality_ramp.mjs';
 import {computeSunHours, formatHour, localTzOffsetHours} from './solar.mjs';
 import {asStr, batch, readBool, readNum, readStr, sctx, write} from './studio_store.mjs';
 
@@ -221,7 +222,14 @@ export function applyViewerState(viewer, includeHeavy, opts) {
   const dlRaw = cfg && typeof cfg.daylightLamps === 'string' ? cfg.daylightLamps.trim().toLowerCase() : '';
   const daylightLamps =
     dlRaw === 'auto' || dlRaw === 'all-punctual' || dlRaw === 'on' || dlRaw === 'off' ? dlRaw : '';
-  const maxActiveLocalLights = cfg ? fmtOptPosInt(cfg.maxActiveLocalLights) : '';
+  const rawMaxLocalLights = cfg ? fmtOptPosInt(cfg.maxActiveLocalLights) : '';
+  const maxActiveLocalLights =
+    sctx.platform === 'web' &&
+    !includeHeavy &&
+    rawMaxLocalLights &&
+    Number(rawMaxLocalLights) > STAGE0_MAX_LOCAL_LIGHTS
+      ? String(STAGE0_MAX_LOCAL_LIGHTS)
+      : rawMaxLocalLights;
   const maxLocalShadowLights = cfg ? fmtOptPosInt(cfg.maxLocalShadowLights) : '';
   const smRaw = includeHeavy && cfg && typeof cfg.shadowMaps === 'string' ? cfg.shadowMaps.trim().toLowerCase() : '';
   const shadowMaps = smRaw === 'auto' || smRaw === 'pcf' || smRaw === 'off' ? smRaw : '';

@@ -472,6 +472,9 @@ export function createQualityRampController(opts) {
     const nextSig = qualityRampSignature(viewer);
 
     if (preserveProgress && started && nextSig === signature) {
+      if (!shouldCancel() && activeIndex >= 0 && steps[activeIndex]) {
+        applyStage(steps[activeIndex]);
+      }
       if (reveal && !revealed) {
         revealPending = true;
         fireReveal();
@@ -481,7 +484,8 @@ export function createQualityRampController(opts) {
 
     if (preserveProgress && started && halted) {
       // Keep the previously halted cap so an async sceneLoaded commit does not
-      // re-enable a stage that already exceeded the frame-time budget.
+      // re-enable a stage that already exceeded the frame-time budget, while
+      // re-syncing the halted stage to restore any StateStore drift.
       let keepIdx = 0;
       while (
         keepIdx < activeIndex &&
@@ -494,12 +498,14 @@ export function createQualityRampController(opts) {
       steps = nextSteps;
       signature = nextSig;
       activeIndex = keepIdx;
+      if (!shouldCancel() && steps[activeIndex]) {
+        applyStage(steps[activeIndex]);
+      }
       if (reveal && !revealed) fireReveal();
       return;
     }
 
     let startIndex = 0;
-    let skipInitialApply = false;
     if (preserveProgress && started && activeIndex >= 0) {
       let match = 0;
       while (
@@ -511,14 +517,6 @@ export function createQualityRampController(opts) {
         match += 1;
       }
       startIndex = match;
-      if (
-        startIndex === activeIndex &&
-        steps[activeIndex] &&
-        nextSteps[startIndex] &&
-        stepKey(nextSteps[startIndex]) === stepKey(steps[activeIndex])
-      ) {
-        skipInitialApply = true;
-      }
     }
 
     token += 1;
@@ -551,9 +549,7 @@ export function createQualityRampController(opts) {
     }
 
     activeIndex = startIndex;
-    if (!skipInitialApply) {
-      applyStage(steps[startIndex]);
-    }
+    applyStage(steps[startIndex]);
     emit('started', 0, false);
     const needsReveal = Boolean(revealPending && !revealed);
     measureStage(myToken, needsReveal);
