@@ -277,7 +277,7 @@ export async function applyProject(project, base, preserveView, navOpts) {
       if (prep && prep.capturedTarget) write('pinnedCameraTarget', prep.capturedTarget);
       if (prevModelUrl !== resolvedGlb) {
         write('isLoadingModel', true);
-        write('loadingLabel', (preserveView ? 'Updating ' : 'Loading ') + (project.title || 'model') + '...');
+        write('loadingLabel', (preserveView ? 'Updating ' : 'Loading ') + (project.title || 'model') + '…');
       }
       write('inlineCode', '');
       write('modelUrl', resolvedGlb);

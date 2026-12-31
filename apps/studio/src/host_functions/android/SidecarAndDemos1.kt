@@ -393,7 +393,7 @@ internal fun AppHostFunctions.openLocalScriptFile(
     s.setState("hiddenMeshesStr", "")
     if (!silentLoading) {
       s.setState("isLoadingModel", "true")
-      s.setState("loadingLabel", if (demoId.isNotEmpty()) "Loading $finalTitle..." else "Compiling $name...")
+      s.setState("loadingLabel", if (demoId.isNotEmpty()) "Loading $finalTitle…" else "Preparing $name…")
     }
     emitHostEvent(JSONObject().put("type", "updateBackend"), s)
     onDone?.invoke()
@@ -452,7 +452,8 @@ internal fun AppHostFunctions.openLocalModelFile(
     s.setState("modelFile", name)
     s.setState("modelBytesLabel", sizeLabel)
     s.setState("compileMsLabel", "")
-    s.setState("title", sidecar?.optString("title", "")?.takeIf { it.isNotBlank() } ?: name.replace(Regex("\\.gl(b|tf)$", RegexOption.IGNORE_CASE), ""))
+    val displayTitle = sidecar?.optString("title", "")?.takeIf { it.isNotBlank() } ?: name.replace(Regex("\\.gl(b|tf)$", RegexOption.IGNORE_CASE), "")
+    s.setState("title", displayTitle)
     s.setState("subtitle", sidecar?.optString("subtitle", "") ?: "")
     s.setState("activeDemoId", "")
     s.setState("hasModel", "true")
@@ -481,7 +482,7 @@ internal fun AppHostFunctions.openLocalModelFile(
     s.setState("hiddenMeshesStr", "")
     if (!silentLoading) {
       s.setState("isLoadingModel", "true")
-      s.setState("loadingLabel", "Loading $name...")
+      s.setState("loadingLabel", "Loading $displayTitle…")
     }
     emitHostEvent(JSONObject().put("type", "updateBackend"), s)
     onDone?.invoke()

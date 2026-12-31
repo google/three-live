@@ -398,7 +398,7 @@ extension StudioHostRuntime {
         s.setState(key: "isLoadingModel", value: "true")
         s.setState(
           key: "loadingLabel",
-          value: demoId.isEmpty ? "Compiling \(name)..." : "Loading \(title)...")
+          value: demoId.isEmpty ? "Preparing \(name)…" : "Loading \(title)…")
       }
       emitHostEvent(["type": "updateBackend"], store: s)
       onDone?()
@@ -494,7 +494,7 @@ extension StudioHostRuntime {
       s.setState(key: "hiddenMeshesStr", value: "")
       if !silentLoading {
         s.setState(key: "isLoadingModel", value: "true")
-        s.setState(key: "loadingLabel", value: "Loading \(name)...")
+        s.setState(key: "loadingLabel", value: "Loading \(title)…")
       }
       emitHostEvent(["type": "updateBackend"], store: s)
       onDone?()

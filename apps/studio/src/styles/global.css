@@ -59,8 +59,14 @@
   align-items: center;
   justify-content: center;
   z-index: 8;
-  transition: opacity 240ms ease;
+  opacity: 1;
+  transition: opacity 180ms ease;
   pointer-events: auto;
+}
+
+.studio-loading-curtain-hidden {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .studio-overlay-layer {
@@ -1367,7 +1373,17 @@
   border-radius: 8px;
 }
 
-.studio-loading-pill { padding: 10px 18px; }
+.studio-loading-pill {
+  padding: 10px 18px;
+  gap: 10px;
+  align-items: center;
+}
+
+.studio-loading-spinner {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
 .studio-drop-pill { padding: 12px 22px; }
 
 .studio-top-left-hud {

@@ -205,7 +205,7 @@ export default function StudioApp() {
   const [maxCameraOrbit, setMaxCameraOrbit] = useState('');
   const [cameraResetKey, setCameraResetKey] = useState(0);
   const [isLoadingModel, setIsLoadingModel] = useState(false);
-  const [loadingLabel, setLoadingLabel] = useState('Loading model...');
+  const [loadingLabel, setLoadingLabel] = useState('Loading model…');
   const [arAvailable, setArAvailable] = useState(false);
 
   // View, inspect & XR controls (reactive <ThreeLive> props)
@@ -845,18 +845,19 @@ export default function StudioApp() {
         <Box className="studio-zero-backdrop" />
       )}
 
-      {/* Boot / loading curtain hiding initial zero-state layout shift & shader hydration flicker */}
-      {(!appReady || isLoadingModel) && (
-        <Box id="studio_loading_curtain" className="studio-loading-curtain">
-          {isLoadingModel && (
-            <Box className="studio-pill studio-loading-pill">
-              <Text className="studio-body-md-bright">
-                {loadingLabel}
-              </Text>
-            </Box>
-          )}
-        </Box>
-      )}
+      {/* Boot / loading curtain hiding initial zero-state layout shift; stays mounted to cross-fade out */}
+      <Box
+        id="studio_loading_curtain"
+        className={!appReady || isLoadingModel ? 'studio-loading-curtain' : 'studio-loading-curtain studio-loading-curtain-hidden'}>
+        {isLoadingModel && (
+          <HStack className="studio-pill studio-loading-pill">
+            <ActivityIndicator size="small" className="studio-loading-spinner" />
+            <Text className="studio-body-md-bright">
+              {loadingLabel}
+            </Text>
+          </HStack>
+        )}
+      </Box>
 
       {photoMode && !photoOpen && (
         <ViewfinderMatte

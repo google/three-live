@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {formatLoadingLabel} from '../../lib/loading_label.mjs';
 import {syncPhotoStageLayout} from './photo.ts';
 import {aether, batch, ctx, isBridgeProjectActive, read, rt, showToast, write} from './state.ts';
 import {
@@ -449,12 +450,12 @@ export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
           if (!read('isLoadingModel', false)) return;
           const p = ev && ev.detail && typeof ev.detail.totalProgress === 'number' ? ev.detail.totalProgress : -1;
           if (p >= 0.94) {
-            write('loadingLabel', 'Hydrating textures...');
+            write('loadingLabel', formatLoadingLabel(read('title', 'model'), p));
             scheduleSafetyReveal(12000);
           } else if (p >= 0) {
             cancelSafetyReveal();
             if (p > 0) {
-              write('loadingLabel', 'Loading ' + String(read('title', 'model')) + '... ' + Math.round(p * 100) + '%');
+              write('loadingLabel', formatLoadingLabel(read('title', 'model'), p));
             }
           }
         });

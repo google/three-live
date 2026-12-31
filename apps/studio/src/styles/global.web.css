@@ -212,3 +212,38 @@ html, body {
 .studio-viewport {
   --ar-button-display: none;
 }
+
+@keyframes studio-loading-pill-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.studio-loading-pill {
+  opacity: 0;
+  animation: studio-loading-pill-in 180ms ease 150ms forwards;
+}
+
+progress.ae-spinner.studio-loading-spinner {
+  width: 16px;
+  height: 16px;
+  align-self: center;
+  --ae-spinner-stroke: 2px;
+  border-color: rgba(241, 245, 249, 0.22);
+  border-top-color: #38bdf8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .studio-loading-curtain {
+    transition-duration: 1ms;
+  }
+  .studio-loading-pill {
+    opacity: 1;
+    animation: none;
+  }
+}

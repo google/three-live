@@ -127,7 +127,7 @@ export function openLocalScript(name, text, opts) {
     write('canShareLink', true);
     if (!o.silentLoading) {
       write('isLoadingModel', true);
-      write('loadingLabel', 'Loading ' + (title || name) + '...');
+      write('loadingLabel', 'Loading ' + (title || name) + '…');
     }
     writeCommonResetState(scCam, scFovBounds);
     if (!(ctx.lastViewerConfig && ctx.lastViewerConfig.solar)) {
@@ -194,7 +194,8 @@ export function openStandaloneGlb(uri, name, sizeLabel, opts) {
     write('entryFile', '');
     write('modelFile', name);
     write('modelBytesLabel', sizeLabel || '');
-    write('title', (sidecar && sidecar.title) || name.replace(/\.(glb|gltf)$/i, ''));
+    const displayTitle = (sidecar && sidecar.title) || name.replace(/\.(glb|gltf)$/i, '');
+    write('title', displayTitle);
     write('subtitle', (sidecar && sidecar.subtitle) || '');
     write('activeDemoId', '');
     write('hasModel', true);
@@ -203,7 +204,7 @@ export function openStandaloneGlb(uri, name, sizeLabel, opts) {
     write('compileMsLabel', '');
     if (!o.silentLoading) {
       write('isLoadingModel', true);
-      write('loadingLabel', 'Loading ' + ((sidecar && sidecar.title) || name) + '...');
+      write('loadingLabel', 'Loading ' + displayTitle + '…');
     }
     writeCommonResetState(scCam, scFovBounds);
     if (!(ctx.lastViewerConfig && ctx.lastViewerConfig.solar)) {

@@ -174,12 +174,12 @@ export async function bootStudio() {
   if (initialUrl.hasScene) {
     batch(() => {
       write('isLoadingModel', true);
-      write('loadingLabel', 'Loading scene...');
+      write('loadingLabel', 'Loading scene…');
     });
   } else if (explicitBridge) {
     batch(() => {
       write('isLoadingModel', true);
-      write('loadingLabel', 'Connecting to bridge...');
+      write('loadingLabel', 'Connecting to bridge…');
     });
   }
 
