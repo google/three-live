@@ -116,7 +116,7 @@ internal fun AppHostFunctions.applySelection(store: StateStore, selections: JSON
     it.setState("selections", selections.toString())
     it.setState("selectedMeshes", encoded)
   }
-  emitHostEvent(JSONObject().put("type", "syncBridgeContext"))
+  emitHostEvent(JSONObject().put("type", "syncBridgeContext"), store)
 }
 
 internal fun AppHostFunctions.applyLayerState(

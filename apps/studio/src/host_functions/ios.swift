@@ -52,9 +52,7 @@ final class StudioHostRuntime: @unchecked Sendable {
   let lock = NSLock()
   var initialized = false
   var localOverrideSession = false
-  var pendingHostEvents: [String] = []
-  var hostEventWaiter: (id: Int, cont: CheckedContinuation<String, Never>)?
-  var hostEventWaiterSeq = 0
+  weak var activeStateStore: StateStore?
   var navSnapshots: [Int: SceneSnapshot] = [:]
   var tempSnapshots: [String: SceneSnapshot] = [:]
   var tempSnapOrder: [String] = []

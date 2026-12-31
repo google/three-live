@@ -65,7 +65,7 @@ import {
   encodeSceneLinkPayload,
   shareLink,
 } from '../src/lib/share_link.mjs';
-import {startHostEventLoop} from '../src/lib/studio_boot.mjs';
+import {stopHostEventListener, subscribeHostEvents} from '../src/lib/studio_boot.mjs';
 import {resetStudioControllerState, sctx, setStudioRuntimeAdapter, sreg} from '../src/lib/studio_store.mjs';
 import {fitsUtf8Bytes, parseHttpUrl, utf8ByteLength} from '../src/lib/url_utils.mjs';
 
@@ -152,7 +152,7 @@ function makeAdapter({
     copied,
     toasts,
     cleanup() {
-      sctx.drainLoopGen += 1;
+      stopHostEventListener();
       resetStudioControllerState();
       clearNavSessionCache();
       setStudioRuntimeAdapter(null);
@@ -658,26 +658,16 @@ test('script_controller.mjs handles open/close, stale reqGen, disk change, reloa
   }
 });
 
-test('S4a audit nit regressions: empty [] host, drainLoopGen guard, and hashLoadGen after refreshCurrentLocalNavSnapshot', async () => {
+test('S4a audit nit regressions: empty [] host, hostEventListener teardown, and hashLoadGen after refreshCurrentLocalNavSnapshot', async () => {
   // 1. Empty [] brackets rejected by parseAuthority / parseHttpUrl
   assert.equal(parseHttpUrl('http://[]:4310'), null);
   assert.equal(parseHttpUrl('https://[]/model.glb'), null);
   assert.ok(parseHttpUrl('http://[::1]:4310'), 'valid IPv6 loopback still allowed');
 
-  // 2. startHostEventLoop: stale generation stop() must NOT clear drainingEvents for a newer generation
-  let resolveFirst;
-  let callNum = 0;
+  // 2. subscribeHostEvents: stale unsubscribe must not clobber newer subscription
+  const unsubs = [];
   const env = makeAdapter({
     hostHandlers: {
-      'studio.host.drainEvents': () => {
-        callNum += 1;
-        if (callNum === 1) {
-          return new Promise((r) => {
-            resolveFirst = r;
-          });
-        }
-        return new Promise(() => {});
-      },
       'studio.host.snapshot': (a) => {
         if (a.op === 'capture' && env.onCapture) return env.onCapture(a);
         return {ok: true};
@@ -690,18 +680,38 @@ test('S4a audit nit regressions: empty [] host, drainLoopGen guard, and hashLoad
     fetchFn: async () => new Response('scene.add(new THREE.Mesh());', {status: 200}),
   });
   try {
-    startHostEventLoop();
-    assert.equal(sctx.drainingEvents, true);
-    // Simulate a realm restart / second loop starting with bumped generation
-    sctx.drainingEvents = false;
-    startHostEventLoop();
-    const newerGen = sctx.drainLoopGen;
-    assert.equal(sctx.drainingEvents, true);
-    resolveFirst({closed: true, events: []});
-    await Promise.resolve();
-    await Promise.resolve();
-    assert.equal(sctx.drainLoopGen, newerGen);
-    assert.equal(sctx.drainingEvents, true, 'older loop exit must not clobber newer loop drainingEvents');
+    let active = 0;
+    setStudioRuntimeAdapter({
+      ...{
+        read: (k) => env.state.get(k),
+        write: (k, v) => env.state.set(k, v),
+        batch: (fn) => fn(),
+        onHostEvent: () => {
+          active += 1;
+          let removed = false;
+          const u = () => {
+            if (!removed) {
+              removed = true;
+              active -= 1;
+            }
+          };
+          unsubs.push(u);
+          return u;
+        },
+      },
+      host: async (name, args = {}) => {
+        env.hostCalls.push({name, args});
+        if (name === 'studio.host.snapshot' && args.op === 'capture' && env.onCapture) return env.onCapture(args);
+        if (name === 'studio.host.openScene' && env.onOpenScene) return env.onOpenScene(args);
+        return {ok: true};
+      },
+    });
+    subscribeHostEvents();
+    assert.equal(active, 1);
+    subscribeHostEvents();
+    assert.equal(active, 1, 're-subscribing replaces previous listener');
+    stopHostEventListener();
+    assert.equal(active, 0);
 
     // 3. hashLoadGen bump during await refreshCurrentLocalNavSnapshot() aborts openModelFromUrl / loadDemoById / openFromUrl
     env.state.set('hasModel', true);

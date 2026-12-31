@@ -14,11 +14,8 @@
 
 package com.google.aetherux.app.host
 
-import android.content.Intent
-import android.net.Uri
 import com.google.aetherux.render.HostFunctionRegistry
 import com.google.aetherux.render.StateStore
-import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -197,31 +194,5 @@ internal fun AppHostFunctions.registerViewportHandlers() {
       }
       else -> completeJson(cb, JSONObject().put("ok", false))
     }
-  }
-
-  HostFunctionRegistry.registerAsync("studio.host.openUrl") { call, cb ->
-    val raw = parseCallArgs(call).optString("url", "")
-    val hasBadChar = raw.any { it.code <= 0x1F || it.code == 0x7F || it == '\\' }
-    val url = raw.trim()
-    val lower = url.lowercase(Locale.ROOT)
-    val afterScheme =
-      when {
-        lower.startsWith("https://") -> url.substring(8)
-        lower.startsWith("http://") -> url.substring(7)
-        else -> ""
-      }
-    val authEnd = afterScheme.indexOfFirst { it == '/' || it == '?' || it == '#' }
-    val authority = if (authEnd >= 0) afterScheme.substring(0, authEnd) else afterScheme
-    if (hasBadChar || afterScheme.isEmpty() || authority.isEmpty() || authority.contains('@')) {
-      completeJson(cb, JSONObject().put("ok", false))
-      return@registerAsync
-    }
-    val ok =
-      runCatching {
-          val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-          appContext.startActivity(intent)
-        }
-        .isSuccess
-    completeJson(cb, JSONObject().put("ok", ok))
   }
 }

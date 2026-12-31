@@ -54,7 +54,7 @@ import {
   decodeBase64UrlToUtf8,
   encodeSceneLinkPayload,
 } from '../src/lib/share_link.mjs';
-import {drainHostEvents} from '../src/lib/studio_boot.mjs';
+import {dispatchHostEvent} from '../src/lib/studio_boot.mjs';
 import {resetStudioControllerState, sctx, setStudioRuntimeAdapter, sreg} from '../src/lib/studio_store.mjs';
 import {
   buildCopyPromptText,
@@ -75,6 +75,7 @@ function makeAdapter({
 } = {}) {
   const state = new Map(Object.entries(initial));
   const hostCalls = [];
+  const openedUrls = [];
   const copied = [];
   const toasts = [];
 
@@ -101,6 +102,9 @@ function makeAdapter({
         copied.push(txt);
       },
     },
+    openUrl: (url) => {
+      openedUrls.push(String(url));
+    },
   };
 
   setStudioRuntimeAdapter({
@@ -120,6 +124,7 @@ function makeAdapter({
   return {
     state,
     hostCalls,
+    openedUrls,
     copied,
     toasts,
     cleanup() {
@@ -491,12 +496,16 @@ test('scene_actions: activateAR, exportModel, openUrl scheme/userinfo/control-ch
   assert.equal(openUrl({url: 'javascript:alert(1)'}), false);
   assert.equal(openUrl({url: 'data:text/html,hi'}), false);
   assert.equal(openUrl({url: 'file:///etc/passwd'}), false);
+  assert.equal(openUrl({url: 'mailto:test@example.com'}), false);
+  assert.equal(openUrl({url: 'tel:+15551234567'}), false);
   assert.equal(openUrl({url: 'https://user@example.com/a'}), false);
   assert.equal(openUrl({url: 'https://example.com\\@evil.com/'}), false);
   assert.equal(openUrl({url: 'https://example.com/a\nb'}), false);
   assert.equal(openUrl({url: 'https://example.com/model.glb', download: true, filename: 'm.glb'}), true);
-  assert.equal(env.hostCalls.at(-1).name, 'studio.host.openUrl');
-  assert.equal(env.hostCalls.at(-1).args.download, true);
+  assert.equal(env.hostCalls.at(-1).name, 'studio.host.files.save');
+  assert.equal(env.hostCalls.at(-1).args.url, 'https://example.com/model.glb');
+  assert.equal(env.hostCalls.at(-1).args.filename, 'm.glb');
+  assert.equal(env.openedUrls.length, 0);
 
   await activateAR();
   assert.match(env.toasts.at(-1), /Google Play Services for AR/);
@@ -515,7 +524,7 @@ test('scene_actions: activateAR, exportModel, openUrl scheme/userinfo/control-ch
   assert.equal(env2.state.get('arKey'), 2, 'the same button leaves AR');
 
   await exportModel('usdz');
-  assert.ok(env2.hostCalls.some((c) => c.name === 'studio.host.openUrl' && c.args.url === 'http://127.0.0.1:4310/a.usdz'));
+  assert.ok(env2.openedUrls.includes('http://127.0.0.1:4310/a.usdz'));
 
   sctx.localOverrideSession = true;
   await exportModel('glb');
@@ -620,18 +629,19 @@ test('S4c audit: openUrl relative/same-origin resolution, host defense-in-depth,
 
   // Blocker 1: same-origin & relative paths resolve; protocol-relative, backslash, control chars rejected.
   assert.equal(openUrl({url: '/files/model.glb?download=1', download: true, filename: 'model.glb'}), true);
+  assert.equal(env.hostCalls.at(-1).name, 'studio.host.files.save');
   assert.equal(env.hostCalls.at(-1).args.url, 'http://127.0.0.1:4310/files/model.glb?download=1');
   assert.equal(openUrl({url: './exports/house.glb'}), true);
-  assert.equal(env.hostCalls.at(-1).args.url, 'http://127.0.0.1:4310/app/exports/house.glb');
+  assert.equal(env.openedUrls.at(-1), 'http://127.0.0.1:4310/app/exports/house.glb');
   assert.equal(openUrl({url: '//evil.com/x.glb'}), false);
   assert.equal(openUrl({url: 'https://example.com/a\\b'}), false);
   assert.equal(openUrl({url: '\nhttps://example.com/a'}), false);
 
-  // Blocker 2: Web studio.host.openUrl rel, filename sanitization, and defense-in-depth.
+  // Blocker 2: Web studio.host.files.save URL download rel, filename sanitization, and defense-in-depth.
   const staged = stageWebHostModule({studioRoot: DEFAULT_STUDIO_ROOT});
   t.after(() => staged.cleanup());
-  const vpMod = await import(pathToFileURL(path.join(staged.hostDir, 'web', 'viewport_handler.mjs')).href);
-  const hostOpen = vpMod.default ? vpMod.default['studio.host.openUrl'] : vpMod.viewportHandlers['studio.host.openUrl'];
+  const mediaMod = await import(pathToFileURL(path.join(staged.hostDir, 'web', 'media_primitives.mjs')).href);
+  const hostSave = mediaMod.mediaPrimitiveHandlers['studio.host.files.save'];
   const createdLinks = [];
   const prevDoc = globalThis.document;
   const prevWin = globalThis.window;
@@ -645,18 +655,20 @@ test('S4c audit: openUrl relative/same-origin resolution, host defense-in-depth,
   };
   globalThis.window = {open() { throw new Error('should not open window for rejected or download URL'); }};
   try {
-    assert.deepEqual(hostOpen.run({args: {url: 'https://user@example.com/a'}}), {ok: false});
-    assert.deepEqual(hostOpen.run({args: {url: 'https://example.com/a\\b'}}), {ok: false});
-    assert.deepEqual(hostOpen.run({args: {url: 'https://example.com/a\rb'}}), {ok: false});
+    assert.deepEqual(await hostSave.run({args: {url: 'https://user@example.com/a'}}), {ok: false});
+    assert.deepEqual(await hostSave.run({args: {url: 'https://example.com/a\\b'}}), {ok: false});
+    assert.deepEqual(await hostSave.run({args: {url: 'https://example.com/a\rb'}}), {ok: false});
+    assert.deepEqual(await hostSave.run({args: {url: 'mailto:test@example.com'}}), {ok: false});
+    assert.deepEqual(await hostSave.run({args: {url: ''}}), {ok: false});
     assert.deepEqual(
-      hostOpen.run({args: {url: 'https://example.com/m.glb', download: true, filename: '../../. .evil.glb'}}),
-      {ok: true},
+      await hostSave.run({args: {url: 'https://example.com/m.glb', filename: '../../. .evil.glb'}}),
+      {ok: true, filename: 'evil.glb'},
     );
     assert.equal(createdLinks[0].rel, 'noopener noreferrer');
     assert.equal(createdLinks[0].download, 'evil.glb');
     assert.deepEqual(
-      hostOpen.run({args: {url: 'https://example.com/m.glb', download: true, filename: '. . .'}}),
-      {ok: true},
+      await hostSave.run({args: {url: 'https://example.com/m.glb', filename: '. . .'}}),
+      {ok: true, filename: 'download'},
     );
     assert.equal(createdLinks[1].download, 'download');
   } finally {
@@ -679,15 +691,9 @@ test('S4c audit: openUrl relative/same-origin resolution, host defense-in-depth,
   assert.equal(pitchSyncs.length, 1);
   assert.equal(pitchSyncs[0].args.pitchDeg, -7.5);
 
-  const envDrain = makeAdapter({
-    hostHandlers: {
-      'studio.host.drainEvents': () => ({
-        events: [{type: 'syncCamera', hasTarget: true, target: '4.0000m 5.0000m 6.0000m', hasPitch: true, pitchDeg: 3.25}],
-      }),
-    },
-  });
+  const envDrain = makeAdapter();
   t.after(() => envDrain.cleanup());
-  await drainHostEvents();
+  await dispatchHostEvent({type: 'syncCamera', hasTarget: true, target: '4.0000m 5.0000m 6.0000m', hasPitch: true, pitchDeg: 3.25});
   assert.equal(sctx.lastCameraTarget, '4.0000m 5.0000m 6.0000m');
   assert.equal(sctx.lastWalkPitchDeg, 3.25);
   assert.equal(envDrain.hostCalls.filter((c) => c.name === 'studio.host.viewport').length, 0);
@@ -777,7 +783,7 @@ test('S4c audit: openUrl relative/same-origin resolution, host defense-in-depth,
   assert.equal(envReset.state.get('solarLatitude'), '37.8');
 });
 
-test('S4c lockstep handler parity: 25 removed handlers absent, studio.* 0/0/0, studio.host.* 18/18/18', () => {
+test('S4c lockstep handler parity: 25 removed handlers absent, studio.* 0/0/0, studio.host.* 16/16/16', () => {
   const web = readHostSource('web');
   const android = readHostSource('android');
   const ios = readHostSource('ios');
@@ -790,7 +796,7 @@ test('S4c lockstep handler parity: 25 removed handlers absent, studio.* 0/0/0, s
     assert.ok(!jsx.includes(`'${h}'`) && !jsx.includes(`"${h}"`), `jsx still references ${h}`);
   }
 
-  for (const p of ['studio.host.openUrl', 'studio.host.viewport']) {
+  for (const p of ['studio.host.viewport', 'studio.host.files.save']) {
     assert.ok(web.includes(`'${p}'`), `web missing ${p}`);
     assert.ok(android.includes(`"${p}"`), `android missing ${p}`);
     assert.ok(ios.includes(`"${p}"`), `ios missing ${p}`);

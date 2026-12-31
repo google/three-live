@@ -13,9 +13,9 @@
 // limitations under the License.
 
 /**
- * Thin Web host primitives for `A4` legacy-key migration/rebind, `A5` blob
- * image preparation (`resize`, `extractJsonBase64`, `readErrorText`), and
- * `studio.host.files.save` (text and `blobId`).
+ * Thin Web host primitives for legacy-key migration/rebind, blob image
+ * preparation (`resize`, `extractJsonBase64`, `readErrorText`), and
+ * `studio.host.files.save` (text, `blobId`, and validated `url` download).
  */
 
 import {STORAGE_PREFIX} from './constants.ts';
@@ -389,6 +389,25 @@ export const mediaPrimitiveHandlers = {
   'studio.host.files.save': {
     run: async ({args}) => {
       const a = args || {};
+      if (a.url !== undefined && a.url !== null) {
+        const rawUrl = String(a.url);
+        if (/[\x00-\x1f\x7f\\]/.test(rawUrl)) return {ok: false};
+        const url = rawUrl.trim();
+        if (!url || !/^https?:\/\//i.test(url)) return {ok: false};
+        const afterScheme = url.slice(url.indexOf('://') + 3);
+        const authEnd = afterScheme.search(/[/?#]/);
+        const authority = authEnd >= 0 ? afterScheme.slice(0, authEnd) : afterScheme;
+        if (!authority || authority.includes('@')) return {ok: false};
+        const link = document.createElement('a');
+        link.href = url;
+        link.rel = 'noopener noreferrer';
+        const rawFn = String(a.filename || '');
+        link.download = rawFn ? sanitizeSaveFilename(rawFn, 'download') : '';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        return {ok: true, filename: link.download};
+      }
       const blobId = String(a.blobId || '').trim();
       const toastPrefix = typeof a.toastPrefix === 'string' && a.toastPrefix ? a.toastPrefix : 'Saved ';
       if (blobId) {

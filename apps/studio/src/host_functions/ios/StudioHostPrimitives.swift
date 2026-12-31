@@ -47,6 +47,7 @@ extension StudioHostRuntime {
       guard let rawStore = call.stateStore else { return alreadyReply() }
       let box = StoreBox(rawStore)
       let shouldInit = lock.withLock { () -> Bool in
+        activeStateStore = rawStore
         if initialized { return false }
         initialized = true
         return true
@@ -113,55 +114,6 @@ extension StudioHostRuntime {
         syncPhotoStageLayoutOnMain(s, photoWidth: 0, photoHeight: 0)
       }
       return HostFunctionReply(resultJson: replyJson)
-    }
-
-    reg.registerAsync("studio.host.drainEvents") { [self] call in
-      let (cancel, wait) = { () -> (Bool, Bool) in
-        let args = parseCallArgs(call)
-        return (jsonBool(args["cancel"]), jsonBool(args["wait"]))
-      }()
-      let closedJson = "{\"events\":[],\"more\":false,\"closed\":true}"
-      if cancel {
-        let prev = lock.withLock { () -> CheckedContinuation<String, Never>? in
-          let old = hostEventWaiter?.cont
-          hostEventWaiter = nil
-          return old
-        }
-        prev?.resume(returning: closedJson)
-        return HostFunctionReply(resultJson: closedJson)
-      }
-      let waiterId = lock.withLock { () -> Int in
-        hostEventWaiterSeq += 1
-        return hostEventWaiterSeq
-      }
-      let batchJson = await withTaskCancellationHandler {
-        await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
-          let (immediate, displaced) = self.lock.withLock {
-            () -> (String?, CheckedContinuation<String, Never>?) in
-            if Task.isCancelled { return (closedJson, nil) }
-            if !self.pendingHostEvents.isEmpty || !wait {
-              let (json, count) = self.popEventBatchLocked()
-              if count > 0 || !wait { return (json, nil) }
-            }
-            let prev = self.hostEventWaiter?.cont
-            self.hostEventWaiter = (id: waiterId, cont: cont)
-            return (nil, prev)
-          }
-          if let immediate {
-            cont.resume(returning: immediate)
-          } else if let displaced {
-            displaced.resume(returning: closedJson)
-          }
-        }
-      } onCancel: {
-        let cancelled = self.lock.withLock { () -> CheckedContinuation<String, Never>? in
-          guard let cur = self.hostEventWaiter, cur.id == waiterId else { return nil }
-          self.hostEventWaiter = nil
-          return cur.cont
-        }
-        cancelled?.resume(returning: closedJson)
-      }
-      return HostFunctionReply(resultJson: batchJson)
     }
 
     reg.register("studio.host.savePref") { [self] call in

@@ -14,11 +14,15 @@
 
 package com.google.aetherux.app.host
 
+import android.util.Log
 import com.google.aetherux.render.AetherBlobRegistry
+import com.google.aetherux.render.HostEvents
 import com.google.aetherux.render.HostFunctionCall
 import com.google.aetherux.render.HostFunctionCallback
 import com.google.aetherux.render.HostFunctionRegistry
 import com.google.aetherux.render.HostFunctionReply
+import com.google.aetherux.render.StateStore
+import java.lang.ref.WeakReference
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import org.json.JSONArray
@@ -38,9 +42,8 @@ private val ALLOWED_NON_SECRET_PREFS =
     "photoImageModel",
   )
 
-private const val MAX_EVENT_BATCH_BYTES = 180_000
+private const val HOST_EVENT_CHANNEL = "studio.event"
 private const val MAX_SINGLE_EVENT_BYTES = 240_000
-private const val MAX_PENDING_HOST_EVENTS = 256
 
 internal fun parseCallArgs(call: HostFunctionCall): JSONObject {
   val raw = call.rawArgsJson.trim()
@@ -56,65 +59,37 @@ internal fun completeJson(cb: HostFunctionCallback, obj: JSONObject) {
   cb.complete(Result.success(HostFunctionReply(resultJson = obj.toString())))
 }
 
-private fun completeRaw(cb: HostFunctionCallback, json: String) {
-  cb.complete(Result.success(HostFunctionReply(resultJson = json)))
-}
-
-private fun AppHostFunctions.popEventBatchLocked(): Pair<String, Int> {
-  val sb = StringBuilder("{\"events\":[")
-  var count = 0
-  var totalBytes = 24
-  while (pendingHostEvents.isNotEmpty()) {
-    val next = pendingHostEvents.first()
-    val size = next.toByteArray(StandardCharsets.UTF_8).size + 2
-    if (size > MAX_SINGLE_EVENT_BYTES) {
-      pendingHostEvents.removeAt(0)
-      continue
-    }
-    if (count > 0 && totalBytes + size > MAX_EVENT_BATCH_BYTES) break
-    pendingHostEvents.removeAt(0)
-    if (count > 0) sb.append(',')
-    sb.append(next)
-    count += 1
-    totalBytes += size
-  }
-  sb.append("],\"more\":")
-  sb.append(pendingHostEvents.isNotEmpty())
-  sb.append('}')
-  return sb.toString() to count
-}
-
-internal fun AppHostFunctions.emitHostEvent(ev: JSONObject) {
+internal fun AppHostFunctions.emitHostEvent(ev: JSONObject, store: StateStore? = null): Boolean {
   val encoded = ev.toString()
-  val isSyncCtx = ev.optString("type") == "syncBridgeContext"
-  var waiter: HostFunctionCallback? = null
-  var batchJson: String? = null
-  synchronized(hostEventsLock) {
-    if (isSyncCtx && pendingHostEvents.isNotEmpty()) {
-      val lastType = runCatching { JSONObject(pendingHostEvents.last()).optString("type") }.getOrNull()
-      if (lastType == "syncBridgeContext") return
-    }
-    while (pendingHostEvents.size >= MAX_PENDING_HOST_EVENTS) {
-      pendingHostEvents.removeAt(0)
-    }
-    pendingHostEvents.add(encoded)
-    if (hostEventWaiter != null) {
-      val (json, count) = popEventBatchLocked()
-      if (count > 0) {
-        waiter = hostEventWaiter
-        hostEventWaiter = null
-        batchJson = json
-      }
-    }
+  val bytes = encoded.toByteArray(StandardCharsets.UTF_8).size
+  if (bytes > MAX_SINGLE_EVENT_BYTES) {
+    Log.w("ThreeLiveStudio", "Dropped oversized host event: ${ev.optString("type")} ($bytes bytes)")
+    return false
   }
-  if (waiter != null && batchJson != null) {
-    completeRaw(waiter, batchJson)
+  val target =
+    if (store != null) {
+      activeStateStore.set(WeakReference(store))
+      store
+    } else {
+      activeStateStore.get()?.get()
+    }
+  if (target == null) {
+    Log.w("ThreeLiveStudio", "Dropped host event without active StateStore: ${ev.optString("type")}")
+    return false
   }
+  val ok = HostEvents.emit(target, HOST_EVENT_CHANNEL, encoded)
+  if (!ok) {
+    Log.w("ThreeLiveStudio", "Host event refused: ${ev.optString("type")}")
+  }
+  return ok
 }
 
 internal fun AppHostFunctions.registerHostPrimitives() {
   HostFunctionRegistry.registerAsync("studio.host.init") { call, cb ->
     val store = call.stateStore
+    if (store != null) {
+      activeStateStore.set(WeakReference(store))
+    }
     if (store == null || !initialized.compareAndSet(false, true)) {
       completeJson(
         cb,
@@ -187,43 +162,6 @@ internal fun AppHostFunctions.registerHostPrimitives() {
             .put("bundledDemos", bundledMeta),
         )
       }
-    }
-  }
-
-  HostFunctionRegistry.registerAsync("studio.host.drainEvents") { call, cb ->
-    val args = parseCallArgs(call)
-    if (args.optBoolean("cancel", false)) {
-      val prev = synchronized(hostEventsLock) {
-        val p = hostEventWaiter
-        hostEventWaiter = null
-        p
-      }
-      val closedJson = "{\"events\":[],\"more\":false,\"closed\":true}"
-      prev?.let { completeRaw(it, closedJson) }
-      completeRaw(cb, closedJson)
-      return@registerAsync
-    }
-    val wait = args.optBoolean("wait", false)
-    var immediate: String? = null
-    var displaced: HostFunctionCallback? = null
-    synchronized(hostEventsLock) {
-      if (pendingHostEvents.isNotEmpty() || !wait) {
-        val (json, count) = popEventBatchLocked()
-        if (count > 0 || !wait) {
-          immediate = json
-        } else {
-          displaced = hostEventWaiter
-          hostEventWaiter = cb
-        }
-      } else {
-        displaced = hostEventWaiter
-        hostEventWaiter = cb
-      }
-    }
-    if (immediate != null) {
-      completeRaw(cb, immediate)
-    } else if (displaced != null) {
-      completeRaw(displaced, "{\"events\":[],\"more\":false,\"closed\":true}")
     }
   }
 
@@ -437,14 +375,14 @@ internal fun AppHostFunctions.registerHostPrimitives() {
         postState(store) { s ->
           if (navId > 0) {
             val snap = captureSceneSnapshot(s)
-            synchronized(hostEventsLock) { navSnapshots[navId] = snap }
+            synchronized(snapshotsLock) { navSnapshots[navId] = snap }
           }
           completeJson(cb, JSONObject().put("ok", true))
         }
       }
       "restore" -> {
         val navId = args.optInt("navId", 0)
-        val snap = synchronized(hostEventsLock) { navSnapshots[navId] }
+        val snap = synchronized(snapshotsLock) { navSnapshots[navId] }
         if (snap == null) {
           completeJson(cb, JSONObject().put("restored", false))
           return@registerAsync
@@ -481,7 +419,7 @@ internal fun AppHostFunctions.registerHostPrimitives() {
       }
       "release" -> {
         val ids = args.optJSONArray("ids")
-        synchronized(hostEventsLock) {
+        synchronized(snapshotsLock) {
           if (ids != null) {
             for (i in 0 until ids.length()) navSnapshots.remove(ids.optInt(i, 0))
           }
@@ -531,7 +469,7 @@ internal fun AppHostFunctions.registerHostPrimitives() {
         postState(store) { s ->
           val snapId = "t_${tempSnapSeq.incrementAndGet()}"
           val snap = captureSceneSnapshot(s)
-          synchronized(hostEventsLock) {
+          synchronized(snapshotsLock) {
             if (tempSnapshots.size >= 16) tempSnapshots.remove(tempSnapshots.keys.first())
             tempSnapshots[snapId] = snap
           }
@@ -540,7 +478,7 @@ internal fun AppHostFunctions.registerHostPrimitives() {
       }
       "restoreTemp" -> {
         val snapId = args.optString("snapId", "")
-        val snap = synchronized(hostEventsLock) { tempSnapshots.remove(snapId) }
+        val snap = synchronized(snapshotsLock) { tempSnapshots.remove(snapId) }
         if (snap == null) {
           completeJson(cb, JSONObject().put("restored", false))
           return@registerAsync
@@ -551,7 +489,7 @@ internal fun AppHostFunctions.registerHostPrimitives() {
         }
       }
       "releaseTemp" -> {
-        synchronized(hostEventsLock) { tempSnapshots.remove(args.optString("snapId", "")) }
+        synchronized(snapshotsLock) { tempSnapshots.remove(args.optString("snapId", "")) }
         completeJson(cb, JSONObject().put("ok", true))
       }
       "pushLocalVersion" -> {

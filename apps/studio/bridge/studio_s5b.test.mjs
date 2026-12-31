@@ -68,7 +68,7 @@ import {photorealRender} from '../src/lib/photo_render.mjs';
 import {exportModel, setRoomPreview} from '../src/lib/scene_actions.mjs';
 import {saveDirectSettings} from '../src/lib/settings_controller.mjs';
 import {openOnPhone} from '../src/lib/share_link.mjs';
-import {drainHostEvents} from '../src/lib/studio_boot.mjs';
+import {dispatchHostEvent} from '../src/lib/studio_boot.mjs';
 import {resetStudioControllerState, sctx, setStudioRuntimeAdapter, sreg} from '../src/lib/studio_store.mjs';
 import {isAllowedDirectEndpoint, parseHttpUrl} from '../src/lib/url_utils.mjs';
 
@@ -89,6 +89,8 @@ const RETIRED_S5B_HOST_PRIMITIVES = [
   'studio.host.syncTitle',
   'studio.host.camera',
   'studio.host.photo',
+  'studio.host.drainEvents',
+  'studio.host.openUrl',
 ];
 
 function makeEnv({platform = 'web', initial = {}, hostHandlers = {}, fetchHandler = null, picker = null} = {}) {
@@ -755,7 +757,7 @@ test('folded S5a nits: trailing empty port, control chars before trim, Kelvin si
   assert.equal(env.toasts.length, 0, 'stale photoRenderGen must suppress toast');
 });
 
-test('S5b final lockstep parity: 0/0/0 studio.*, 18/18/18 studio.host.*, 22/22/22 viewport ops, 0 Aether.host in TSX, <= 800L per file', () => {
+test('S5b final lockstep parity: 0/0/0 studio.*, 16/16/16 studio.host.*, 22/22/22 viewport ops, 0 Aether.host in TSX, <= 800L per file', () => {
   const srcDir = path.join(DEFAULT_STUDIO_ROOT, 'src');
   const expectedHost = new Set(S5B_HOST_PRIMITIVES);
   const hostFiles = {
@@ -792,6 +794,26 @@ test('S5b final lockstep parity: 0/0/0 studio.*, 18/18/18 studio.host.*, 22/22/2
     assert.equal(text.includes('readHostSecureKey'), false, plat + ' still contains readHostSecureKey');
     assert.equal(text.includes('readHostDirectApiKey'), false, plat + ' still contains readHostDirectApiKey');
   }
+
+  // Native SDK helpers for HostEvents and serialized SecureStorageRegistry.
+  assert.ok(hostFiles.android.includes('HostEvents.emit('), 'android must use HostEvents.emit');
+  assert.ok(hostFiles.ios.includes('HostEvents.emit('), 'ios must use HostEvents.emit');
+  for (const fn of ['migrateIfAbsent', 'rebindAllowedHosts', 'normalizeHost']) {
+    assert.ok(
+      hostFiles.android.includes(`SecureStorageRegistry.${fn}`),
+      `android must use SecureStorageRegistry.${fn}`,
+    );
+    assert.ok(
+      hostFiles.ios.includes(`SecureStorageRegistry.${fn}`) ||
+        hostFiles.ios.includes(`SecureStorageRegistry.shared.${fn}`),
+      `ios must use SecureStorageRegistry.${fn}`,
+    );
+  }
+  assert.equal(
+    hostFiles.android.includes('AndroidKeystoreSecureStorageBackend'),
+    false,
+    'android must not bypass SecureStorageRegistry lock with AndroidKeystoreSecureStorageBackend',
+  );
 
   // Exact 22/22/22 studio.host.viewport op parity across Web, Android, and iOS.
   const webVpSrc = fs.readFileSync(path.join(srcDir, 'host_functions', 'web', 'viewport_handler.ts'), 'utf8');
@@ -974,7 +996,6 @@ test('S5b audit blockers 10, 11, 12 + static guards 3, 8, 13: snapId cleanup, ab
     hostHandlers: {
       'studio.host.snapshot': (a) => (a.op === 'captureTemp' ? {snapId: 'snap_9'} : {ok: true}),
       'studio.host.openScene': () => ({ok: true}),
-      'studio.host.drainEvents': () => (env._queuedEvents && env._queuedEvents.length ? {events: env._queuedEvents.splice(0)} : {events: []}),
     },
     fetchHandler: () =>
       new Promise((resolve) => {
@@ -998,12 +1019,11 @@ test('S5b audit blockers 10, 11, 12 + static guards 3, 8, 13: snapId cleanup, ab
   assert.equal(env.state.get('isEditing'), false);
   assert.equal(env.state.get('isLoadingModel'), false);
 
-  // Blocker #12: drainHostEvents does not await sendEdit / submitCreateFromPrompt.
+  // Blocker #12: dispatchHostEvent does not await sendEdit / submitCreateFromPrompt.
   resolveFetch = null;
   env.state.set('promptText', 'lamp');
-  env._queuedEvents = [{type: 'sendEdit'}];
   const pumpDone = await Promise.race([
-    drainHostEvents().then(() => 'returned'),
+    dispatchHostEvent({type: 'sendEdit'}).then(() => 'returned'),
     new Promise((r) => setTimeout(() => r('blocked'), 100)),
   ]);
   assert.equal(pumpDone, 'returned');

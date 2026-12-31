@@ -409,7 +409,7 @@ internal fun AppHostFunctions.restoreSceneSnapshot(s: StateStore, snap: SceneSna
   s.setState("canShareLink", snap.canShareLink.toString())
   s.setState("compileMsLabel", snap.compileMsLabel)
   s.setState("isLoadingModel", "false")
-  emitHostEvent(JSONObject().put("type", "updateBackend"))
+  emitHostEvent(JSONObject().put("type", "updateBackend"), s)
 }
 
 internal fun AppHostFunctions.finishPendingCompile(pc: PendingCompile) {

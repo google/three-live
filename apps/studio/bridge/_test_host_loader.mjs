@@ -253,9 +253,7 @@ export const S5B_MIGRATED_HANDLERS = [
 
 export const S5B_HOST_PRIMITIVES = [
   'studio.host.init',
-  'studio.host.drainEvents',
   'studio.host.savePref',
-  'studio.host.openUrl',
   'studio.host.prepareLoad',
   'studio.host.sceneLoaded',
   'studio.host.openScene',
@@ -271,6 +269,117 @@ export const S5B_HOST_PRIMITIVES = [
   'studio.host.qr.encode',
   'studio.host.roomPreview.set',
 ];
+
+export function createMockHostEvents({win = null} = {}) {
+  const MAX_TYPE_BYTES = 256;
+  const MAX_PAYLOAD_BYTES = 256 * 1024;
+  const MAX_PAYLOAD_DEPTH = 16;
+  const MAX_HELD = 64;
+  const MAX_HELD_BYTES = 1024 * 1024;
+  const held = [];
+  let heldBytes = 0;
+  const listeners = [];
+  let scheduled = false;
+
+  const depthOf = (value) => {
+    if (value === null || typeof value !== 'object') return 0;
+    let deepest = 0;
+    for (const item of Object.values(value)) {
+      deepest = Math.max(deepest, depthOf(item));
+    }
+    return deepest + 1;
+  };
+
+  const take = (index) => {
+    const [ev] = held.splice(index, 1);
+    heldBytes -= ev.bytes;
+    return ev;
+  };
+
+  const deliverOne = () => {
+    const index = held.findIndex((e) => listeners.some((l) => l.active && l.type === e.type));
+    if (index < 0) return false;
+    const ev = take(index);
+    for (const listener of listeners.slice()) {
+      if (!listener.active || listener.type !== ev.type) continue;
+      try {
+        listener.fn(JSON.parse(ev.json));
+      } catch {
+        // Isolate per-listener errors, matching host_events.ts / boa_bootstrap_js.rs.
+      }
+    }
+    return true;
+  };
+
+  const schedule = () => {
+    if (scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      scheduled = false;
+      if (deliverOne()) schedule();
+    });
+  };
+
+  const emitHostEvent = (type, payload) => {
+    if (typeof type !== 'string' || !type || Buffer.byteLength(type, 'utf8') > MAX_TYPE_BYTES) {
+      return false;
+    }
+    let json;
+    let bytes;
+    try {
+      json = JSON.stringify(payload ?? null) ?? 'null';
+      bytes = Buffer.byteLength(json, 'utf8');
+      if (bytes > MAX_PAYLOAD_BYTES) return false;
+      if (depthOf(JSON.parse(json)) > MAX_PAYLOAD_DEPTH) return false;
+    } catch {
+      return false;
+    }
+    bytes += Buffer.byteLength(type, 'utf8');
+    held.push({type, json, bytes});
+    heldBytes += bytes;
+    while (held.length > MAX_HELD || heldBytes > MAX_HELD_BYTES) {
+      take(0);
+    }
+    schedule();
+    return true;
+  };
+
+  const onHostEvent = (type, fn) => {
+    if (typeof type !== 'string' || !type || typeof fn !== 'function') return () => {};
+    const entry = {type, fn, active: true};
+    listeners.push(entry);
+    schedule();
+    return () => {
+      if (!entry.active) return;
+      entry.active = false;
+      const idx = listeners.indexOf(entry);
+      if (idx >= 0) listeners.splice(idx, 1);
+    };
+  };
+
+  const flush = async () => {
+    while (deliverOne()) {
+      await Promise.resolve();
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+
+  const targetWin = win || (typeof globalThis.window !== 'undefined' ? globalThis.window : null);
+  if (targetWin && typeof targetWin === 'object') {
+    const early = targetWin.__ae_host_events;
+    targetWin.__ae_host_events = {
+      push: (...events) => {
+        for (const ev of events) {
+          if (Array.isArray(ev)) emitHostEvent(ev[0], ev[1]);
+        }
+      },
+    };
+    if (Array.isArray(early)) targetWin.__ae_host_events.push(...early);
+  }
+
+  return {onHostEvent, emitHostEvent, flush, held, listeners};
+}
 
 export function createMockSecureStorage({getOrigin = null} = {}) {
   const fallbackMap = new Map();
@@ -772,8 +881,18 @@ export async function attachStudioController({
 
   const secureStorage = aetherApi.secureStorage || createMockSecureStorage();
   const blobs = aetherApi.blobs || createMockBlobs({platform: 'web'});
+  const hostEvents = createMockHostEvents();
   if (!aetherApi.secureStorage) aetherApi.secureStorage = secureStorage;
   if (!aetherApi.blobs) aetherApi.blobs = blobs;
+  if (typeof aetherApi.onHostEvent !== 'function') aetherApi.onHostEvent = hostEvents.onHostEvent;
+  if (typeof aetherApi.emitHostEvent !== 'function') aetherApi.emitHostEvent = hostEvents.emitHostEvent;
+  if (typeof aetherApi.openUrl !== 'function') {
+    aetherApi.openUrl = (url) => {
+      if (typeof globalThis.window?.open === 'function') {
+        globalThis.window.open(String(url), '_blank', 'noopener,noreferrer');
+      }
+    };
+  }
   const tlHosts = threeLiveHosts || createMockThreeLiveHosts({getViewport, blobs});
   if (router && !aetherApi.router) aetherApi.router = router;
   const wrappedDevice = {
@@ -869,16 +988,15 @@ export async function attachStudioController({
       if (typeof aetherApi.subscribe === 'function') return aetherApi.subscribe(a, b);
       return () => {};
     },
+    onHostEvent: (type, fn) => aetherApi.onHostEvent(type, fn),
+    openUrl: (url) => aetherApi.openUrl(url),
   });
-  runtimeMod.ensureStudioRuntimeWired();
+  if (typeof storeMod.sreg.applyProject !== 'function') {
+    runtimeMod.ensureStudioRuntimeWired();
+  }
 
   const drainIfNotLooping = async () => {
-    if (!storeMod.sctx.drainingEvents) {
-      await runtimeMod.drainHostEvents();
-    } else {
-      await Promise.resolve();
-      await Promise.resolve();
-    }
+    await hostEvents.flush();
   };
 
   const merged = {};
@@ -1028,7 +1146,7 @@ export async function attachStudioController({
     nav: navMod,
     drain: drainIfNotLooping,
     dispose() {
-      try { rawHosts['studio.host.drainEvents']?.run({args: {cancel: true}}); } catch { /* ignore */ }
+      try { runtimeMod.stopHostEventListener?.(); } catch { /* ignore */ }
       try { storeMod.sctx.navUnsub?.(); } catch { /* ignore */ }
       try { storeMod.sctx.activeProjectUnsub?.(); } catch { /* ignore */ }
       try { storeMod.sctx.activeEditUnsub?.(); } catch { /* ignore */ }

@@ -68,6 +68,30 @@ export function getDevice() {
   return a && a.device ? a.device : null;
 }
 
+export function onHostEvent(type, handler) {
+  if (customAdapter && typeof customAdapter.onHostEvent === 'function') {
+    return customAdapter.onHostEvent(type, handler);
+  }
+  const a = getAether();
+  if (a && typeof a.onHostEvent === 'function') {
+    return a.onHostEvent(type, handler);
+  }
+  return () => {};
+}
+
+export function openExternalUrl(url) {
+  if (customAdapter && typeof customAdapter.openUrl === 'function') {
+    customAdapter.openUrl(url);
+    return true;
+  }
+  const a = getAether();
+  if (a && typeof a.openUrl === 'function') {
+    a.openUrl(url);
+    return true;
+  }
+  return false;
+}
+
 export async function releaseBlobSafe(blobId) {
   const id = asStr(blobId, '').trim();
   if (!id) return;
@@ -312,10 +336,8 @@ export const sctx = {
   isRestoringVersion: false,
   activeBridgePendingPatches: [],
   scriptModalReqGen: 0,
-  drainingEvents: false,
-  drainingAgain: false,
-  drainLoopGen: 0,
-  drainRetryTimer: null,
+  hostEventUnsub: null,
+  hostEventGen: 0,
   scriptCompileStartedAt: 0,
   lastCameraTarget: '',
   sceneDefaultTarget: '',
@@ -374,8 +396,8 @@ export function resetStudioControllerState() {
   if (sctx.contextSyncTimer !== null && typeof clearTimeout === 'function') {
     clearTimeout(sctx.contextSyncTimer);
   }
-  if (sctx.drainRetryTimer !== null && typeof clearTimeout === 'function') {
-    clearTimeout(sctx.drainRetryTimer);
+  if (sctx.hostEventUnsub) {
+    try { sctx.hostEventUnsub(); } catch { /* ignore */ }
   }
   if (sctx.frameAutoAbort) {
     try { sctx.frameAutoAbort.abort(); } catch { /* ignore */ }
@@ -439,10 +461,8 @@ export function resetStudioControllerState() {
   sctx.isRestoringVersion = false;
   sctx.activeBridgePendingPatches = [];
   sctx.scriptModalReqGen += 1;
-  sctx.drainingEvents = false;
-  sctx.drainingAgain = false;
-  sctx.drainLoopGen += 1;
-  sctx.drainRetryTimer = null;
+  sctx.hostEventUnsub = null;
+  sctx.hostEventGen += 1;
   sctx.scriptCompileStartedAt = 0;
   sctx.lastCameraTarget = '';
   sctx.sceneDefaultTarget = '';

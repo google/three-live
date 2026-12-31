@@ -36,47 +36,15 @@ private let directRebindDefaults: [String: String] = [
 ]
 let studioTrustedBlobOwner = BlobOwner(isTrusted: true, isMcpGuest: false, sessionOrigin: nil)
 
-private func isValidSecretKey(_ key: String) -> Bool {
-  guard !key.isEmpty, key.utf8.count <= 64 else { return false }
-  for b in key.utf8 {
-    let ok =
-      (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 46 || b == 95
-      || b == 45
-    if !ok { return false }
-  }
-  return true
-}
-
-private func isPrintableAsciiSecret(_ value: String) -> Bool {
-  guard !value.isEmpty, value.utf8.count <= 16_384 else { return false }
-  for b in value.utf8 {
-    if b < 0x20 || b > 0x7e { return false }
-  }
-  return true
-}
-
-private func normalizeAllowedHost(_ raw: String) -> String? {
-  let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-  guard !trimmed.isEmpty, trimmed.utf8.allSatisfy({ $0 >= 0x20 && $0 < 0x7f }) else { return nil }
-  let s = trimmed.lowercased()
-  guard s.utf8.count <= 253 else { return nil }
-  if s == "[::1]" || s == "::1" { return "::1" }
-  if s.hasPrefix("[") || s.hasSuffix("]") || s.contains(":") { return nil }
-  if s.hasPrefix(".") || s.hasSuffix(".") || s.contains("..") { return nil }
-  for b in s.utf8 {
-    let ok = (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 46 || b == 45
-    if !ok { return nil }
-  }
-  return s
-}
-
 private func sanitizeHostList(_ raw: Any?) -> [String] {
   guard let arr = raw as? [Any] else { return [] }
   var out: [String] = []
   var seen: Set<String> = []
   for item in arr {
     if out.count >= 32 { break }
-    guard let s = item as? String, let h = normalizeAllowedHost(s) else { continue }
+    guard let s = item as? String,
+      let h = SecureStorageRegistry.normalizeHost(s.trimmingCharacters(in: .whitespacesAndNewlines))
+    else { continue }
     if seen.contains(h) { continue }
     seen.insert(h)
     out.append(h)
@@ -87,7 +55,7 @@ private func sanitizeHostList(_ raw: Any?) -> [String] {
 private func deriveRebindAllowedHost(_ secretKey: String, _ rawEndpoint: String) -> String? {
   guard let defaultHost = directRebindDefaults[secretKey] else { return nil }
   for b in rawEndpoint.utf8 {
-    if b < 0x20 || b == 0x7f || b == 92 { return nil }
+    if b < 0x20 || b >= 0x7f || b == 92 { return nil }
   }
   let ep = rawEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
   if ep.isEmpty { return defaultHost }
@@ -150,7 +118,7 @@ private func deriveRebindAllowedHost(_ secretKey: String, _ rawEndpoint: String)
       let p = Int(portPart), p >= 1, p <= 65535
     else { return nil }
   }
-  guard let host = normalizeAllowedHost(hostPart) else { return nil }
+  guard let host = SecureStorageRegistry.normalizeHost(hostPart) else { return nil }
   if scheme == "http:", host != "127.0.0.1", host != "localhost", host != "::1" { return nil }
   return host
 }
@@ -297,11 +265,6 @@ private func encodeResizedImageData(
 }
 
 extension StudioHostRuntime {
-  func studioSecureNamespace() -> String {
-    let bid = Bundle.main.bundleIdentifier ?? "com.google.aetherux"
-    return "\(bid.utf8.count):\(bid):h:"
-  }
-
   private func extractJsonBase64Payload(
     data: Data,
     path: String,
@@ -388,49 +351,48 @@ extension StudioHostRuntime {
           sanitizeHostList(args["photoAllowedHosts"])
         )
       }()
-      let backend = SecureStorageRegistry.shared.backend
-      let ns = studioSecureNamespace()
-      if op == "rebind" {
-        guard let host = deriveRebindAllowedHost(rebindKey, rebindEndpoint) else {
-          return HostFunctionReply(resultJson: stringifyJson(["ok": false, "error": "Invalid secret key or endpoint"]))
-        }
-        guard let existing = try? backend.get(namespace: ns, key: rebindKey), !existing.value.isEmpty else {
-          return HostFunctionReply(resultJson: stringifyJson(["ok": false, "error": "No stored key to rebind"]))
-        }
-        do {
-          try backend.set(
-            namespace: ns,
-            key: rebindKey,
-            entry: SecureStorageEntry(value: existing.value, allowedHosts: [host])
-          )
-          return HostFunctionReply(resultJson: "{\"ok\":true}")
-        } catch {
-          return HostFunctionReply(resultJson: stringifyJson(["ok": false, "error": "Failed to store rebound key"]))
+      let replyJson: String = await withCheckedContinuation { cont in
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+          if op == "rebind" {
+            guard let host = deriveRebindAllowedHost(rebindKey, rebindEndpoint) else {
+              cont.resume(returning: stringifyJson(["ok": false, "error": "Invalid secret key or endpoint"]))
+              return
+            }
+            do {
+              let rebound = try SecureStorageRegistry.shared.rebindAllowedHosts(
+                key: rebindKey, allowedHosts: [host])
+              cont.resume(
+                returning: rebound
+                  ? "{\"ok\":true}"
+                  : stringifyJson(["ok": false, "error": "No stored key to rebind"]))
+            } catch SecureStorageError.invalidArgument {
+              cont.resume(returning: stringifyJson(["ok": false, "error": "Invalid secret key or endpoint"]))
+            } catch {
+              cont.resume(returning: stringifyJson(["ok": false, "error": "Failed to store rebound key"]))
+            }
+            return
+          }
+          var migrated: [String] = []
+          let migrateOne: (String, String, String, [String], () -> Void) -> Void = {
+            label, legacyVal, slot, hosts, clearLegacy in
+            guard !slot.isEmpty, !hosts.isEmpty else { return }
+            let trimmed = legacyVal.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            do {
+              let stored = try SecureStorageRegistry.shared.migrateIfAbsent(
+                key: slot, value: trimmed, allowedHosts: hosts)
+              clearLegacy()
+              if stored { migrated.append(label) }
+            } catch {
+              // Keep legacy copy if entry is unreadable or arguments are invalid.
+            }
+          }
+          migrateOne("directApiKey", readApiKey(), directKey, directHosts) { self.saveApiKey("") }
+          migrateOne("photoApiKey", readPhotoApiKey(), photoKey, photoHosts) { self.savePhotoApiKey("") }
+          cont.resume(returning: stringifyJson(["ok": true, "migrated": migrated]))
         }
       }
-      var migrated: [String] = []
-      let migrateOne: (String, String, String, [String], () -> Void) -> Void = {
-        label, legacyVal, slot, hosts, clearLegacy in
-        guard isValidSecretKey(slot) else { return }
-        let trimmed = legacyVal.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        if let existing = try? backend.get(namespace: ns, key: slot), !existing.value.isEmpty {
-          clearLegacy()
-          return
-        }
-        guard !hosts.isEmpty, isPrintableAsciiSecret(trimmed) else { return }
-        if (try? backend.set(
-          namespace: ns,
-          key: slot,
-          entry: SecureStorageEntry(value: trimmed, allowedHosts: hosts)
-        )) != nil {
-          clearLegacy()
-          migrated.append(label)
-        }
-      }
-      migrateOne("directApiKey", readApiKey(), directKey, directHosts) { self.saveApiKey("") }
-      migrateOne("photoApiKey", readPhotoApiKey(), photoKey, photoHosts) { self.savePhotoApiKey("") }
-      return HostFunctionReply(resultJson: stringifyJson(["ok": true, "migrated": migrated]))
+      return HostFunctionReply(resultJson: replyJson)
     }
 
     reg.registerAsync("studio.host.image.prepare") { [self] call in

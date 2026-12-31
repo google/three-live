@@ -69,7 +69,7 @@ extension StudioHostRuntime {
       s.setState(key: "activeBookmark", value: "")
       s.setState(key: "viewerBookmarkName", value: "")
       s.setState(key: "cameraLensShift", value: "0")
-      emitHostEvent(["type": "updateBackend"])
+      emitHostEvent(["type": "updateBackend"], store: s)
     }
   }
 

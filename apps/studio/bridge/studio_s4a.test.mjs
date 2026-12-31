@@ -35,7 +35,7 @@ import {applyProject, closeProjectToHome, onSceneLoaded} from '../src/lib/projec
 import {fetchModelSidecarConfig, openModelFromUrl} from '../src/lib/scene_open.mjs';
 import {hideSelectedMeshes, onMeshClick, removeSelection} from '../src/lib/selection.mjs';
 import {deriveSidecarUrl} from '../src/lib/sidecar_config.mjs';
-import {bootStudio, startHostEventLoop} from '../src/lib/studio_boot.mjs';
+import {bootStudio, stopHostEventListener, subscribeHostEvents} from '../src/lib/studio_boot.mjs';
 import {resetStudioControllerState, sctx, setStudioRuntimeAdapter, sreg} from '../src/lib/studio_store.mjs';
 import {
   apiUrl,
@@ -438,7 +438,6 @@ test('S4a lockstep handler registration parity and zero external deps in _test_h
   }
   const retainedS4a = [
     'studio.host.init',
-    'studio.host.drainEvents',
     'studio.host.savePref',
     'studio.host.prepareLoad',
     'studio.host.sceneLoaded',
@@ -454,10 +453,10 @@ test('S4a lockstep handler registration parity and zero external deps in _test_h
   assert.deepEqual([...a].sort(), [...i].sort());
 });
 
-test('web host drainEvents preserves FIFO, coalesces consecutive syncBridgeContext, and cancels cleanly', async () => {
-  const {stageWebHostModule} = await import('./_test_host_loader.mjs');
+test('web host emitHostEvent preserves FIFO, drops oversized events, and queues to __ae_host_events pre-runtime', async () => {
+  const {createMockHostEvents, stageWebHostModule} = await import('./_test_host_loader.mjs');
   const {pathToFileURL} = await import('node:url');
-  const staged = stageWebHostModule({studioRoot: STUDIO_ROOT, prefix: 'studio-s4a-drain-'});
+  const staged = stageWebHostModule({studioRoot: STUDIO_ROOT, prefix: 'studio-s4a-events-'});
   const state = new Map();
   const prevWin = globalThis.window;
   const prevDoc = globalThis.document;
@@ -471,49 +470,36 @@ test('web host drainEvents preserves FIFO, coalesces consecutive syncBridgeConte
     const {emitHostEvent} = await import(pathToFileURL(path.join(staged.hostDir, 'web', 'host_primitives.mjs')).href);
     const hosts = mod.default;
 
-    emitHostEvent({type: 'syncBridgeContext'});
-    emitHostEvent({type: 'syncBridgeContext'});
-    emitHostEvent({type: 'syncTitle'});
-    emitHostEvent({type: 'reloadBridgeProject', base: 'http://127.0.0.1:4310', preserveView: true});
+    // Pre-runtime: pushes to window.__ae_host_events in FIFO order.
+    assert.equal(emitHostEvent({type: 'syncBridgeContext'}), true);
+    assert.equal(emitHostEvent({type: 'syncTitle'}), true);
+    assert.equal(emitHostEvent({type: 'reloadBridgeProject', base: 'http://127.0.0.1:4310', preserveView: true}), true);
 
-    const drained = await hosts['studio.host.drainEvents'].run({args: {wait: false}});
-    assert.deepEqual(
-      drained.events.map((e) => e.type),
-      ['syncBridgeContext', 'syncTitle', 'reloadBridgeProject'],
-    );
+    // Oversized single event (> 240 KB) is dropped cleanly.
+    assert.equal(emitHostEvent({type: 'syncUserTouched', pad: 'z'.repeat(245_000)}), false);
+    assert.equal(globalThis.window.__ae_host_events.length, 3);
 
-    // Long-poll resolves on emit, and cancel resolves pending waiter with closed: true.
-    const waitP = hosts['studio.host.drainEvents'].run({args: {wait: true}});
-    emitHostEvent({type: 'syncTitle'});
-    const woken = await waitP;
-    assert.deepEqual(woken.events.map((e) => e.type), ['syncTitle']);
+    // Installing Aether host_events drains early array in FIFO order.
+    const bus = createMockHostEvents({win: globalThis.window});
+    globalThis.window.Aether.onHostEvent = bus.onHostEvent;
+    globalThis.window.Aether.emitHostEvent = bus.emitHostEvent;
+    const received = [];
+    const unsub = bus.onHostEvent('studio.event', (ev) => received.push(ev.type));
+    await bus.flush();
+    assert.deepEqual(received, ['syncBridgeContext', 'syncTitle', 'reloadBridgeProject']);
 
-    const waitCancelP = hosts['studio.host.drainEvents'].run({args: {wait: true}});
-    await hosts['studio.host.drainEvents'].run({args: {cancel: true}});
-    const cancelled = await waitCancelP;
-    assert.equal(cancelled.closed, true);
+    // Post-runtime: emits directly via Aether.emitHostEvent; refuses oversized/non-serializable/refused events.
+    assert.equal(emitHostEvent({type: 'syncUserTouched', userTouchedMood: true}), true);
+    assert.equal(emitHostEvent({type: 'syncUserTouched', pad: 'z'.repeat(245_000)}), false);
+    await bus.flush();
+    assert.deepEqual(received, ['syncBridgeContext', 'syncTitle', 'reloadBridgeProject', 'syncUserTouched']);
 
-    // Displaced waiter resolves with closed: true so old loop exits instead of spinning.
-    const waiter1 = hosts['studio.host.drainEvents'].run({args: {wait: true}});
-    const waiter2 = hosts['studio.host.drainEvents'].run({args: {wait: true}});
-    assert.equal((await waiter1).closed, true);
-    emitHostEvent({type: 'syncTitle'});
-    assert.deepEqual((await waiter2).events.map((e) => e.type), ['syncTitle']);
-
-    // Oversized single event (> 240 KB) is dropped without trapping drainEvents.
-    emitHostEvent({type: 'syncUserTouched', pad: 'z'.repeat(245_000)});
-    emitHostEvent({type: 'syncTitle'});
-    const afterBig = await hosts['studio.host.drainEvents'].run({args: {wait: false}});
-    assert.deepEqual(afterBig.events.map((e) => e.type), ['syncTitle']);
-
-    // Queue caps at 256 entries, dropping oldest.
-    for (let i = 0; i < 300; i++) {
-      emitHostEvent({type: 'syncUserTouched', seq: i});
-    }
-    const capped = await hosts['studio.host.drainEvents'].run({args: {wait: false}});
-    assert.equal(capped.events.length, 256);
-    assert.equal(capped.events[0].seq, 44);
-    assert.equal(capped.events[255].seq, 299);
+    // Refused by Aether.emitHostEvent returns false cleanly.
+    const origEmit = globalThis.window.Aether.emitHostEvent;
+    globalThis.window.Aether.emitHostEvent = () => false;
+    assert.equal(emitHostEvent({type: 'syncTitle'}), false);
+    globalThis.window.Aether.emitHostEvent = origEmit;
+    unsub();
 
     // Snapshot capture advances ctx.navNextId and preserves all 7 view* keys.
     const {ctx} = await import(pathToFileURL(path.join(staged.hostDir, 'web', 'state.mjs')).href);
@@ -655,16 +641,12 @@ test('solar invariants: null/empty northYaw never becomes "0" and native bridge-
   }
 });
 
-test('startHostEventLoop exits on closed:true, survives per-event throws, retries with backoff, and bootStudio handles realm reset', async () => {
-  const scheduledDelays = [];
-  const realSetTimeout = globalThis.setTimeout;
-  globalThis.setTimeout = (fn, ms, ...rest) => {
-    scheduledDelays.push(ms);
-    return realSetTimeout(fn, 1, ...rest);
-  };
-  let calls = 0;
-  let script = [];
-  makeInMemoryAdapter({
+test('subscribeHostEvents preserves FIFO, unsubscribes on re-init, isolates throws, does not block on sendEdit/submitCreateFromPrompt, and handles realm reset', async () => {
+  const {createMockHostEvents} = await import('./_test_host_loader.mjs');
+  const bus = createMockHostEvents();
+  let unsubCount = 0;
+  let subCount = 0;
+  const {adapter, state} = makeInMemoryAdapter({
     hostHandlers: {
       'studio.host.init': () => ({
         alreadyInitialized: true,
@@ -675,56 +657,58 @@ test('startHostEventLoop exits on closed:true, survives per-event throws, retrie
         isHostedCrossOrigin: false,
         defaultBridgeUrl: 'http://127.0.0.1:4310',
       }),
-      'studio.host.drainEvents': async () => {
-        calls += 1;
-        const step = script.shift();
-        if (!step) return {events: [], more: false, closed: true};
-        if (step.reject) throw new Error(step.reject);
-        return step;
-      },
+      'studio.host.openScene': () => new Promise(() => {}),
     },
   });
+  adapter.onHostEvent = (type, fn) => {
+    subCount += 1;
+    const realUnsub = bus.onHostEvent(type, fn);
+    return () => {
+      unsubCount += 1;
+      realUnsub();
+    };
+  };
   try {
-    // 1. Displaced waiter (closed: true) exits without re-calling.
     sctx.initialized = true;
-    script = [{events: [], more: false, closed: true}];
-    startHostEventLoop();
-    await new Promise((r) => realSetTimeout(r, 15));
-    assert.equal(calls, 1);
-    assert.equal(sctx.drainingEvents, false);
+    subscribeHostEvents();
+    assert.equal(subCount, 1);
+    assert.equal(unsubCount, 0);
 
-    // 2. Per-event exception does not kill loop; transient rejections retry with 500 -> 1000 -> reset 500.
-    calls = 0;
-    scheduledDelays.length = 0;
+    // Re-subscribing unsubscribes previous listener so events are never double-delivered.
+    subscribeHostEvents();
+    assert.equal(subCount, 2);
+    assert.equal(unsubCount, 1);
+
+    // Per-event exception does not break subsequent delivery; FIFO order preserved.
     const badProject = {};
     Object.defineProperty(badProject, 'files', {get() { throw new Error('boom'); }});
-    script = [
-      {events: [{type: 'applyProject', project: badProject}, {type: 'syncUserTouched', userTouchedMood: true}]},
-      {reject: 'transient-1'},
-      {reject: 'transient-2'},
-      {events: [{type: 'syncUserTouched', userTouchedView: true}]},
-      {reject: 'transient-3'},
-      {events: [], more: false, closed: true},
-    ];
-    startHostEventLoop();
-    await new Promise((r) => realSetTimeout(r, 60));
+    // Also check sendEdit and submitCreateFromPrompt do not block subsequent syncUserTouched.
+    state.set('editPrompt', 'add a lamp');
+    bus.emitHostEvent('studio.event', {type: 'applyProject', project: badProject});
+    bus.emitHostEvent('studio.event', {type: 'sendEdit'});
+    bus.emitHostEvent('studio.event', {type: 'submitCreateFromPrompt', prompt: 'a chair'});
+    bus.emitHostEvent('studio.event', {type: 'syncUserTouched', userTouchedMood: true, userTouchedView: true});
+    await bus.flush();
     assert.equal(sctx.userTouchedMood, true, 'event after throwing event must still dispatch');
-    assert.equal(sctx.userTouchedView, true, 'loop must resume after transient rejections');
-    assert.deepEqual(scheduledDelays, [500, 1000, 500]);
-    assert.equal(sctx.drainingEvents, false);
+    assert.equal(sctx.userTouchedView, true, 'event after sendEdit/submitCreateFromPrompt must still dispatch');
 
-    // 3. JS realm reset: bootStudio with alreadyInitialized: true still populates metadata and subscribes/starts loop.
+    // stopHostEventListener removes listener cleanly.
+    stopHostEventListener();
+    assert.equal(unsubCount, 2);
+    sctx.userTouchedMood = false;
+    bus.emitHostEvent('studio.event', {type: 'syncUserTouched', userTouchedMood: true});
+    await bus.flush();
+    assert.equal(sctx.userTouchedMood, false, 'unsubscribed listener must not receive events');
+
+    // JS realm reset: bootStudio with alreadyInitialized: true populates metadata and subscribes.
     resetStudioControllerState();
-    calls = 0;
-    script = [{events: [], more: false, closed: true}];
+    subCount = 0;
     await bootStudio();
-    await new Promise((r) => realSetTimeout(r, 15));
     assert.equal(sctx.platform, 'ios');
     assert.equal(sctx.booted, true);
     assert.ok(typeof sctx.navUnsub === 'function', 'must subscribe navigation on realm reset');
-    assert.equal(calls, 1, 'must start host event loop on realm reset');
+    assert.equal(subCount, 1, 'must subscribe host events on realm reset');
   } finally {
-    globalThis.setTimeout = realSetTimeout;
     resetStudioControllerState();
     setStudioRuntimeAdapter(null);
   }

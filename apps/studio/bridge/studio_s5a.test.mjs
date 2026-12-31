@@ -57,7 +57,7 @@ import {
   selectPhotoProvider,
   updateBackendStatus,
 } from '../src/lib/settings_controller.mjs';
-import {drainHostEvents} from '../src/lib/studio_boot.mjs';
+import {dispatchHostEvent} from '../src/lib/studio_boot.mjs';
 import {resetStudioControllerState, sctx, setStudioRuntimeAdapter} from '../src/lib/studio_store.mjs';
 import {resetView} from '../src/lib/view_controller.mjs';
 
@@ -767,21 +767,15 @@ test('S5a audit: consumed silentCapture releases blob, empty revision ignored, b
 });
 
 test('S4c folded nits: syncCamera empty pitchDeg -> NaN, viewBoundsGen bumped on lifecycle transitions', async (t) => {
-  let pendingEvents = [{type: 'syncCamera', hasPitch: true, pitchDeg: ''}];
   const env = makeEnv({
     hostHandlers: {
-      'studio.host.drainEvents': () => {
-        const ev = pendingEvents;
-        pendingEvents = [];
-        return {events: ev, more: false};
-      },
       'studio.host.prepareLoad': () => ({alreadyLoaded: false}),
     },
   });
   t.after(() => env.cleanup());
 
   sctx.lastWalkPitchDeg = 12;
-  await drainHostEvents();
+  await dispatchHostEvent({type: 'syncCamera', hasPitch: true, pitchDeg: ''});
   assert.equal(Number.isNaN(sctx.lastWalkPitchDeg), true, 'empty pitchDeg must become NaN, not 0');
 
   const g0 = sctx.viewBoundsGen;
@@ -795,7 +789,7 @@ test('S4c folded nits: syncCamera empty pitchDeg -> NaN, viewBoundsGen bumped on
   assert.ok(sctx.viewBoundsGen > g2);
 });
 
-test('S5a lockstep handler parity: 11 removed handlers absent, studio.* 0/0/0, studio.host.* 18/18/18, no secrets in init', () => {
+test('S5a lockstep handler parity: 11 removed handlers absent, studio.* 0/0/0, studio.host.* 16/16/16, no secrets in init', () => {
   const web = readHostSource('web');
   const android = readHostSource('android');
   const ios = readHostSource('ios');
@@ -836,9 +830,9 @@ test('S5a lockstep handler parity: 11 removed handlers absent, studio.* 0/0/0, s
   const wHost = extract(web, /'(studio\.host\.[A-Za-z0-9_.]+)'\s*:\s*\{/g);
   const aHost = extract(android, /register(?:Async)?\("(studio\.host\.[A-Za-z0-9_.]+)"\)/g);
   const iHost = extract(ios, /register(?:Async)?\("(studio\.host\.[A-Za-z0-9_.]+)"\)/g);
-  assert.equal(wHost.size, 18);
-  assert.equal(aHost.size, 18);
-  assert.equal(iHost.size, 18);
+  assert.equal(wHost.size, 16);
+  assert.equal(aHost.size, 16);
+  assert.equal(iHost.size, 16);
   assert.deepEqual([...wHost].sort(), [...aHost].sort());
   assert.deepEqual([...wHost].sort(), [...iHost].sort());
 });

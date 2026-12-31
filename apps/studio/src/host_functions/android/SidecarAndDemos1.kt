@@ -395,7 +395,7 @@ internal fun AppHostFunctions.openLocalScriptFile(
       s.setState("isLoadingModel", "true")
       s.setState("loadingLabel", if (demoId.isNotEmpty()) "Loading $finalTitle..." else "Compiling $name...")
     }
-    emitHostEvent(JSONObject().put("type", "updateBackend"))
+    emitHostEvent(JSONObject().put("type", "updateBackend"), s)
     onDone?.invoke()
   }
   if (same) {
@@ -483,7 +483,7 @@ internal fun AppHostFunctions.openLocalModelFile(
       s.setState("isLoadingModel", "true")
       s.setState("loadingLabel", "Loading $name...")
     }
-    emitHostEvent(JSONObject().put("type", "updateBackend"))
+    emitHostEvent(JSONObject().put("type", "updateBackend"), s)
     onDone?.invoke()
   }
 }
@@ -570,7 +570,7 @@ internal fun AppHostFunctions.prepareDirectMediaAndroid(
     s.setState("activeBookmark", "")
     s.setState("viewerBookmarkName", "")
     s.setState("cameraLensShift", "0")
-    emitHostEvent(JSONObject().put("type", "updateBackend"))
+    emitHostEvent(JSONObject().put("type", "updateBackend"), s)
     onDone()
   }
 }

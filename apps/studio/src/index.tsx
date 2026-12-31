@@ -26,6 +26,7 @@ import {
   activateAR as runActivateAR,
   autoFrameShot as runAutoFrameShot,
   bootStudio,
+  stopHostEventListener,
   cancelAutoFrame as runCancelAutoFrame,
   centerOnSelection as runCenterOnSelection,
   clearSelection,
@@ -435,6 +436,9 @@ export default function StudioApp() {
 
   useEffect(() => {
     bootStudio();
+    return () => {
+      stopHostEventListener();
+    };
   }, []);
 
   const showWalk = hasWalkable || hasBookmarks;

@@ -14,8 +14,8 @@
 
 /**
  * Shared mount-time boot orchestration (`studio.host.init`, demo manifest,
- * initial bridge probe, `Aether.router` subscription) and temporary `S4a->S5`
- * FIFO host-event drainer.
+ * initial bridge probe, `Aether.router` subscription) and `Aether.onHostEvent`
+ * listener (`studio.event`).
  */
 
 import {
@@ -63,6 +63,7 @@ import {
   callHost,
   getFetch,
   getRouter,
+  onHostEvent,
   readBool,
   readNum,
   sctx,
@@ -71,9 +72,12 @@ import {
 } from './studio_store.mjs';
 import {apiUrl} from './url_utils.mjs';
 
+const HOST_EVENT_CHANNEL = 'studio.event';
+
 export async function bootStudio() {
   if (sctx.initialized) return;
   sctx.initialized = true;
+  const bootGen = sctx.hostEventGen;
   const info = await callHost('studio.host.init', {}).catch(() => null);
   if (!info) {
     write('appReady', true);
@@ -89,7 +93,9 @@ export async function bootStudio() {
       sctx.defaultBridgeUrl = asStr(info.defaultBridgeUrl, '');
       sctx.booted = true;
       subscribeNavigation();
-      startHostEventLoop();
+      if (sctx.initialized && bootGen === sctx.hostEventGen) {
+        subscribeHostEvents();
+      }
       void refreshStoredKeyFlags().then(() => updateBackendStatus());
     }
     write('appReady', true);
@@ -149,7 +155,9 @@ export async function bootStudio() {
   updateBackendStatus();
   refreshBridgeSetupUi(savedSetupRunner, initialBridgeUrl);
   subscribeNavigation();
-  startHostEventLoop();
+  if (sctx.initialized && bootGen === sctx.hostEventGen) {
+    subscribeHostEvents();
+  }
 
   const initialUrl = parseStudioUrl();
   if (initialUrl.invalidBridge) {
@@ -229,139 +237,97 @@ export async function bootStudio() {
   }
 }
 
-// TEMPORARY(S4a->S5): Drains host-queued events emitted by remaining S4b/S5
-// handlers (e.g. direct_edit, uploadOrOpenEntries, restoreVersion, recompile).
-async function dispatchHostEvents(events) {
-  for (let i = 0; i < events.length; i++) {
-    const ev = events[i];
-    if (!ev || typeof ev !== 'object') continue;
-    try {
-      if (ev.type === 'applyProject' && ev.project) {
-        await applyProject(ev.project, asStr(ev.base, ''), Boolean(ev.preserveView), ev.navOpts);
-      } else if (ev.type === 'reloadBridgeProject') {
-        const fetchFn = getFetch();
-        const base = asStr(ev.base, '');
-        if (fetchFn) {
-          const pRes = await fetchFn(apiUrl(base, '/project'), {cache: 'no-store'});
-          if (pRes && pRes.ok) {
-            const proj = await pRes.json();
-            await applyProject(proj, base, Boolean(ev.preserveView), ev.navOpts);
-          }
+export async function dispatchHostEvent(ev) {
+  if (!ev || typeof ev !== 'object') return;
+  try {
+    if (ev.type === 'applyProject' && ev.project) {
+      await applyProject(ev.project, asStr(ev.base, ''), Boolean(ev.preserveView), ev.navOpts);
+    } else if (ev.type === 'reloadBridgeProject') {
+      const fetchFn = getFetch();
+      const base = asStr(ev.base, '');
+      if (fetchFn) {
+        const pRes = await fetchFn(apiUrl(base, '/project'), {cache: 'no-store'});
+        if (pRes && pRes.ok) {
+          const proj = await pRes.json();
+          await applyProject(proj, base, Boolean(ev.preserveView), ev.navOpts);
         }
-      } else if (ev.type === 'startBridgeEdit') {
-        await startBridgeEdit(asStr(ev.prompt, ''), ev.selections || [], asStr(ev.mode, 'auto'));
-      } else if (ev.type === 'syncBridgeContext') {
-        scheduleBridgeContextSync();
-      } else if (ev.type === 'navPushLocal') {
-        registerLocalNavEntry(ev.navId);
-      } else if (ev.type === 'navUpdate' && ev.opts) {
-        updateStudioUrl(ev.opts);
-      } else if (ev.type === 'syncTitle') {
-        syncDocumentTitle();
-      } else if (ev.type === 'openFromUrl') {
-        await openFromUrl(ev.url);
-      } else if (ev.type === 'scriptDiskChange') {
-        await notifyScriptModalDiskChange(asStr(ev.base, ''));
-      } else if (ev.type === 'openCreateDialog') {
-        openCreateDialog(ev.args || ev);
-      } else if (ev.type === 'closeCreateDialog') {
-        await closeCreateDialog();
-      } else if (ev.type === 'closeScriptModal') {
-        await closeScriptModal();
-      } else if (ev.type === 'compilePastedScript') {
-        await compilePastedScript(ev.args || ev);
-      } else if (ev.type === 'recompileScript') {
-        await recompileScript(ev.args || ev);
-      } else if (ev.type === 'reframePhoto') {
-        reframePhoto();
-      } else if (ev.type === 'exitPhotoMode') {
-        exitPhotoMode();
-      } else if (ev.type === 'openAutoFrameAiSettings') {
-        openAutoFrameAiSettings();
-      } else if (ev.type === 'photorealRender') {
-        await photorealRender(ev.args || ev);
-      } else if (ev.type === 'sendEdit') {
-        void sendEdit().catch(() => {});
-      } else if (ev.type === 'submitCreateFromPrompt') {
-        void submitCreateFromPrompt(ev.args || ev).catch(() => {});
-      } else if (ev.type === 'droppedFiles' && Array.isArray(ev.handles)) {
-        await handleDroppedFiles(ev.handles);
-      } else if (ev.type === 'updateBackend') {
-        updateBackendStatus();
-      } else if (ev.type === 'syncCamera') {
-        if (ev.hasTarget && typeof ev.target === 'string') sctx.lastCameraTarget = ev.target;
-        if (ev.hasPitch) {
-          const p = ev.pitchDeg;
-          sctx.lastWalkPitchDeg =
-            p !== null && p !== undefined && p !== '' && typeof p !== 'boolean' && Number.isFinite(Number(p))
-              ? Number(p)
-              : NaN;
-        }
-      } else if (ev.type === 'syncUserTouched') {
-        if (typeof ev.userTouchedMood === 'boolean') sctx.userTouchedMood = ev.userTouchedMood;
-        if (typeof ev.userTouchedView === 'boolean') sctx.userTouchedView = ev.userTouchedView;
       }
+    } else if (ev.type === 'startBridgeEdit') {
+      await startBridgeEdit(asStr(ev.prompt, ''), ev.selections || [], asStr(ev.mode, 'auto'));
+    } else if (ev.type === 'syncBridgeContext') {
+      scheduleBridgeContextSync();
+    } else if (ev.type === 'navPushLocal') {
+      registerLocalNavEntry(ev.navId);
+    } else if (ev.type === 'navUpdate' && ev.opts) {
+      updateStudioUrl(ev.opts);
+    } else if (ev.type === 'syncTitle') {
+      syncDocumentTitle();
+    } else if (ev.type === 'openFromUrl') {
+      await openFromUrl(ev.url);
+    } else if (ev.type === 'scriptDiskChange') {
+      await notifyScriptModalDiskChange(asStr(ev.base, ''));
+    } else if (ev.type === 'openCreateDialog') {
+      openCreateDialog(ev.args || ev);
+    } else if (ev.type === 'closeCreateDialog') {
+      await closeCreateDialog();
+    } else if (ev.type === 'closeScriptModal') {
+      await closeScriptModal();
+    } else if (ev.type === 'compilePastedScript') {
+      await compilePastedScript(ev.args || ev);
+    } else if (ev.type === 'recompileScript') {
+      await recompileScript(ev.args || ev);
+    } else if (ev.type === 'reframePhoto') {
+      reframePhoto();
+    } else if (ev.type === 'exitPhotoMode') {
+      exitPhotoMode();
+    } else if (ev.type === 'openAutoFrameAiSettings') {
+      openAutoFrameAiSettings();
+    } else if (ev.type === 'photorealRender') {
+      await photorealRender(ev.args || ev);
+    } else if (ev.type === 'sendEdit') {
+      void sendEdit().catch(() => {});
+    } else if (ev.type === 'submitCreateFromPrompt') {
+      void submitCreateFromPrompt(ev.args || ev).catch(() => {});
+    } else if (ev.type === 'droppedFiles' && Array.isArray(ev.handles)) {
+      await handleDroppedFiles(ev.handles);
+    } else if (ev.type === 'updateBackend') {
+      updateBackendStatus();
+    } else if (ev.type === 'syncCamera') {
+      if (ev.hasTarget && typeof ev.target === 'string') sctx.lastCameraTarget = ev.target;
+      if (ev.hasPitch) {
+        const p = ev.pitchDeg;
+        sctx.lastWalkPitchDeg =
+          p !== null && p !== undefined && p !== '' && typeof p !== 'boolean' && Number.isFinite(Number(p))
+            ? Number(p)
+            : NaN;
+      }
+    } else if (ev.type === 'syncUserTouched') {
+      if (typeof ev.userTouchedMood === 'boolean') sctx.userTouchedMood = ev.userTouchedMood;
+      if (typeof ev.userTouchedView === 'boolean') sctx.userTouchedView = ev.userTouchedView;
+    }
+  } catch {
+    // Isolate a single malformed or failing host event so subsequent events still dispatch.
+  }
+}
+
+export function stopHostEventListener() {
+  sctx.hostEventGen += 1;
+  if (sctx.hostEventUnsub) {
+    const unsub = sctx.hostEventUnsub;
+    sctx.hostEventUnsub = null;
+    try {
+      unsub();
     } catch {
-      // Isolate a single malformed or failing host event so the loop stays alive.
+      // Ignore listener teardown errors.
     }
   }
 }
 
-export function startHostEventLoop() {
-  if (sctx.drainingEvents) return;
-  sctx.drainingEvents = true;
-  const myGen = ++sctx.drainLoopGen;
-  let backoffMs = 500;
-  const isActive = () => sctx.initialized && myGen === sctx.drainLoopGen;
-  const stop = () => {
-    if (myGen === sctx.drainLoopGen) sctx.drainingEvents = false;
-  };
-  const step = () => {
-    if (!isActive()) {
-      stop();
-      return;
-    }
-    callHost('studio.host.drainEvents', {wait: true})
-      .then((res) => {
-        if (!isActive() || !res || res.closed) {
-          stop();
-          return;
-        }
-        backoffMs = 500;
-        const events = Array.isArray(res.events) ? res.events : [];
-        return dispatchHostEvents(events).then(() => {
-          if (isActive()) {
-            Promise.resolve().then(step);
-          } else {
-            stop();
-          }
-        });
-      })
-      .catch(() => {
-        if (!isActive()) {
-          stop();
-          return;
-        }
-        const delay = backoffMs;
-        backoffMs = Math.min(5000, backoffMs * 2);
-        sctx.drainRetryTimer = setTimeout(() => {
-          sctx.drainRetryTimer = null;
-          if (isActive()) {
-            step();
-          } else {
-            stop();
-          }
-        }, delay);
-      });
-  };
-  step();
-}
-
-export async function drainHostEvents() {
-  const res = await callHost('studio.host.drainEvents', {wait: false}).catch(() => null);
-  const events = Array.isArray(res && res.events) ? res.events : [];
-  await dispatchHostEvents(events);
-  if (res && res.more) {
-    await drainHostEvents();
-  }
+export function subscribeHostEvents() {
+  stopHostEventListener();
+  const unsub = onHostEvent(HOST_EVENT_CHANNEL, (ev) => {
+    void dispatchHostEvent(ev);
+  });
+  sctx.hostEventUnsub = typeof unsub === 'function' ? unsub : null;
+  return stopHostEventListener;
 }

@@ -62,8 +62,6 @@ export const ctx = {
   roomPreviewSeq: 0,
   isRestoringVersion: false,
   localOverrideSession: false,
-  pendingHostEvents: [],
-  hostEventWaiter: null,
 };
 
 export const rt = {};

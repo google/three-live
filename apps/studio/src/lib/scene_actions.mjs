@@ -14,8 +14,8 @@
 
 /**
  * Shared AR launch, model export dispatch (`threeLive.exportModel` +
- * `studio.host.files.save` via `A5`/`A7`), and validated URL opening across
- * Web, Android, and iOS.
+ * `studio.host.files.save`), and validated URL opening via `Aether.openUrl`
+ * across Web, Android, and iOS.
  */
 
 import {resolveCurrentSource} from './direct_edit.mjs';
@@ -24,6 +24,7 @@ import {
   asStr,
   callHost,
   isBridgeProjectActive,
+  openExternalUrl,
   readArray,
   readBool,
   readNum,
@@ -56,11 +57,14 @@ export function openUrl(args) {
       : normalizeBaseUrl(readStr('bridgeUrl', sctx.defaultBridgeUrl));
   const parsed = parseHttpUrl(raw, base || undefined);
   if (!parsed) return false;
-  void callHost('studio.host.openUrl', {
-    url: parsed.href,
-    download: Boolean(a.download),
-    filename: asStr(a.filename, ''),
-  }).catch(() => {});
+  if (Boolean(a.download) && sctx.platform === 'web') {
+    void callHost('studio.host.files.save', {
+      url: parsed.href,
+      filename: asStr(a.filename, ''),
+    }).catch(() => {});
+    return true;
+  }
+  openExternalUrl(parsed.href);
   return true;
 }
 

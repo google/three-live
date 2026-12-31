@@ -252,7 +252,7 @@ extension StudioHostRuntime {
       s.setState(key: "selections", value: selectionsJson)
       s.setState(key: "selectedMeshes", value: encoded)
     }
-    emitHostEvent(["type": "syncBridgeContext"])
+    emitHostEvent(["type": "syncBridgeContext"], store: box.store)
   }
 
   func applyLayerState(
@@ -439,49 +439,22 @@ extension StudioHostRuntime {
     s.setState(key: "maxCameraOrbit", value: "")
   }
 
-  func popEventBatchLocked() -> (String, Int) {
-    let maxEventBatchBytes = 180_000
+  @discardableResult
+  func emitHostEvent(_ ev: [String: Any], store: StateStore? = nil) -> Bool {
     let maxSingleEventBytes = 240_000
-    var parts: [String] = []
-    var totalBytes = 24
-    while !pendingHostEvents.isEmpty {
-      let next = pendingHostEvents[0]
-      let size = next.utf8.count + 2
-      if size > maxSingleEventBytes {
-        pendingHostEvents.removeFirst()
-        continue
-      }
-      if !parts.isEmpty && totalBytes + size > maxEventBatchBytes { break }
-      pendingHostEvents.removeFirst()
-      parts.append(next)
-      totalBytes += size
-    }
-    let more = !pendingHostEvents.isEmpty ? "true" : "false"
-    return ("{\"events\":[\(parts.joined(separator: ","))],\"more\":\(more)}", parts.count)
-  }
-
-  func emitHostEvent(_ ev: [String: Any]) {
-    let maxPendingHostEvents = 256
     let encoded = stringifyJson(ev)
-    let isSyncCtx = (ev["type"] as? String) == "syncBridgeContext"
-    let wakeup = lock.withLock { () -> (CheckedContinuation<String, Never>, String)? in
-      if isSyncCtx, let last = pendingHostEvents.last,
-        let lastObj = parseJsonObject(last), (lastObj["type"] as? String) == "syncBridgeContext"
-      {
-        return nil
-      }
-      while pendingHostEvents.count >= maxPendingHostEvents { pendingHostEvents.removeFirst() }
-      pendingHostEvents.append(encoded)
-      if let waiter = hostEventWaiter {
-        let (batchJson, count) = popEventBatchLocked()
-        if count > 0 {
-          hostEventWaiter = nil
-          return (waiter.cont, batchJson)
-        }
-      }
-      return nil
+    if encoded.utf8.count > maxSingleEventBytes {
+      return false
     }
-    if let (cont, batchJson) = wakeup { cont.resume(returning: batchJson) }
+    let target: StateStore? = lock.withLock {
+      if let store {
+        activeStateStore = store
+        return store
+      }
+      return activeStateStore
+    }
+    guard let target else { return false }
+    return HostEvents.emit(target, type: "studio.event", payloadJson: encoded)
   }
 
   func parseCallArgsRaw(_ rawArgsJson: String, _ fallbackArgs: [String: String]) -> [String: Any] {

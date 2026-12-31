@@ -400,7 +400,7 @@ extension StudioHostRuntime {
           key: "loadingLabel",
           value: demoId.isEmpty ? "Compiling \(name)..." : "Loading \(title)...")
       }
-      emitHostEvent(["type": "updateBackend"])
+      emitHostEvent(["type": "updateBackend"], store: s)
       onDone?()
     }
     if same {
@@ -496,7 +496,7 @@ extension StudioHostRuntime {
         s.setState(key: "isLoadingModel", value: "true")
         s.setState(key: "loadingLabel", value: "Loading \(name)...")
       }
-      emitHostEvent(["type": "updateBackend"])
+      emitHostEvent(["type": "updateBackend"], store: s)
       onDone?()
     }
   }

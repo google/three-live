@@ -25,11 +25,8 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.Base64
 import com.google.aetherux.render.AetherBlobRegistry
-import com.google.aetherux.render.AndroidKeystoreSecureStorageBackend
 import com.google.aetherux.render.BlobOwner
 import com.google.aetherux.render.HostFunctionRegistry
-import com.google.aetherux.render.SecureStorageBackend
-import com.google.aetherux.render.SecureStorageEntry
 import com.google.aetherux.render.SecureStorageRegistry
 import com.google.aetherux.render.StateStore
 import java.io.ByteArrayOutputStream
@@ -47,9 +44,6 @@ private const val MAX_DECODED_IMAGE_BYTES = 24 * 1024 * 1024
 private const val MAX_RESIZE_EDGE = 8192
 private const val MAX_DECODE_DIM = 16384
 private const val MAX_DECODE_PIXELS = 100_000_000L
-private val SECRET_KEY_RE = Regex("^[A-Za-z0-9._-]{1,64}$")
-private val PRINTABLE_ASCII_RE = Regex("^[\\x20-\\x7e]{1,16384}$")
-private val ALLOWED_HOST_RE = Regex("^[a-z0-9.-]+$")
 private val PORT_RE = Regex("^[0-9]{1,5}$")
 private val SAFE_IMAGE_MIMES = setOf("image/png", "image/jpeg", "image/webp", "image/gif", "image/avif")
 private val DIRECT_REBIND_DEFAULTS =
@@ -60,37 +54,6 @@ private val DIRECT_REBIND_DEFAULTS =
   )
 internal val TRUSTED_OWNER = BlobOwner(isTrusted = true, isMcpGuest = false, sessionOrigin = null)
 
-private val secureBackendLock = Any()
-private var cachedSecureBackend: AndroidKeystoreSecureStorageBackend? = null
-
-internal fun AppHostFunctions.resolveStudioSecureBackend(): SecureStorageBackend {
-  SecureStorageRegistry.backend?.let { return it }
-  synchronized(secureBackendLock) {
-    SecureStorageRegistry.backend?.let { return it }
-    return cachedSecureBackend ?: AndroidKeystoreSecureStorageBackend(appContext).also { cachedSecureBackend = it }
-  }
-}
-
-internal fun AppHostFunctions.studioSecureNamespace(): String {
-  val pkg = appContext.packageName.ifEmpty { "default" }
-  return "${pkg.toByteArray(StandardCharsets.UTF_8).size}:$pkg:h:"
-}
-
-private fun normalizeAllowedHost(raw: String): String? {
-  val trimmed = raw.trim()
-  if (trimmed.isEmpty()) return null
-  for (ch in trimmed) {
-    if (ch.code < 0x20 || ch.code >= 0x7f) return null
-  }
-  val s = trimmed.lowercase(Locale.ROOT)
-  if (s.toByteArray(StandardCharsets.UTF_8).size > 253) return null
-  if (s == "[::1]" || s == "::1") return "::1"
-  if (s.startsWith('[') || s.endsWith(']') || s.contains(':')) return null
-  if (s.startsWith('.') || s.endsWith('.') || s.contains("..")) return null
-  if (!ALLOWED_HOST_RE.matches(s)) return null
-  return s
-}
-
 private fun sanitizeHostList(arr: JSONArray?): List<String> {
   if (arr == null) return emptyList()
   val out = mutableListOf<String>()
@@ -98,7 +61,7 @@ private fun sanitizeHostList(arr: JSONArray?): List<String> {
   for (i in 0 until arr.length()) {
     if (out.size >= 32) break
     val raw = arr.opt(i) as? String ?: continue
-    val h = normalizeAllowedHost(raw) ?: continue
+    val h = SecureStorageRegistry.normalizeHost(raw.trim()) ?: continue
     if (!seen.add(h)) continue
     out.add(h)
   }
@@ -108,7 +71,7 @@ private fun sanitizeHostList(arr: JSONArray?): List<String> {
 private fun deriveRebindAllowedHost(secretKey: String, rawEndpoint: String): String? {
   val defaultHost = DIRECT_REBIND_DEFAULTS[secretKey] ?: return null
   for (ch in rawEndpoint) {
-    if (ch.code < 0x20 || ch.code == 0x7f || ch == '\\') return null
+    if (ch.code < 0x20 || ch.code >= 0x7f || ch == '\\') return null
   }
   val ep = rawEndpoint.trim()
   if (ep.isEmpty()) return defaultHost
@@ -161,7 +124,7 @@ private fun deriveRebindAllowedHost(secretKey: String, rawEndpoint: String): Str
     val p = portPart.toIntOrNull() ?: return null
     if (p !in 1..65535) return null
   }
-  val host = normalizeAllowedHost(hostPart) ?: return null
+  val host = SecureStorageRegistry.normalizeHost(hostPart) ?: return null
   if (scheme == "http:" && host != "127.0.0.1" && host != "localhost" && host != "::1") return null
   return host
 }
@@ -277,62 +240,54 @@ internal fun AppHostFunctions.registerMediaPrimitives() {
   HostFunctionRegistry.registerAsync("studio.host.keys.migrateLegacy") { call, cb ->
     val args = parseCallArgs(call)
     io.execute {
-      val backend = runCatching { resolveStudioSecureBackend() }.getOrNull()
-      if (backend == null) {
-        completeJson(cb, JSONObject().put("ok", false))
-        return@execute
-      }
-      val ns = studioSecureNamespace()
-      val op = args.optString("op", "migrate")
-      if (op == "rebind") {
-        val key = args.optString("secretKey", "")
-        val endpoint = if (args.has("endpoint") && !args.isNull("endpoint")) args.optString("endpoint", "") else ""
-        val host = deriveRebindAllowedHost(key, endpoint)
-        if (host == null) {
-          completeJson(cb, JSONObject().put("ok", false).put("error", "Invalid secret key or endpoint"))
-          return@execute
-        }
-        val ok =
-          runCatching {
-              val existing = backend.get(ns, key) ?: return@runCatching false
-              if (existing.value.isEmpty()) return@runCatching false
-              backend.set(ns, key, SecureStorageEntry(existing.value, listOf(host)))
-              true
+      runCatching {
+          val op = (if (!args.isNull("op")) args.opt("op") as? String else null) ?: "migrate"
+          if (op == "rebind") {
+            val key = (if (!args.isNull("secretKey")) args.opt("secretKey") as? String else null) ?: ""
+            val endpoint = (if (!args.isNull("endpoint")) args.opt("endpoint") as? String else null) ?: ""
+            val host = deriveRebindAllowedHost(key, endpoint)
+            if (host == null) {
+              completeJson(cb, JSONObject().put("ok", false).put("error", "Invalid secret key or endpoint"))
+              return@runCatching
             }
-            .getOrDefault(false)
-        completeJson(
-          cb,
-          if (ok) JSONObject().put("ok", true)
-          else JSONObject().put("ok", false).put("error", "No stored key to rebind"),
-        )
-        return@execute
-      }
-      val migrated = JSONArray()
-      fun tryMigrate(legacyPref: String, secretKey: String, rawHosts: JSONArray?) {
-        if (!SECRET_KEY_RE.matches(secretKey)) return
-        val legacyVal = (prefs.getString(legacyPref, "") ?: "").trim()
-        if (legacyVal.isEmpty()) return
-        val existing = runCatching { backend.get(ns, secretKey) }.getOrNull()
-        if (existing != null && existing.value.isNotEmpty()) {
-          prefs.edit().remove(legacyPref).apply()
-          return
+            val rebound =
+              try {
+                SecureStorageRegistry.rebindAllowedHosts(appContext, key, listOf(host))
+              } catch (_: IllegalArgumentException) {
+                completeJson(cb, JSONObject().put("ok", false).put("error", "Invalid secret key or endpoint"))
+                return@runCatching
+              }
+            completeJson(
+              cb,
+              if (rebound) JSONObject().put("ok", true)
+              else JSONObject().put("ok", false).put("error", "No stored key to rebind"),
+            )
+            return@runCatching
+          }
+          val migrated = JSONArray()
+          fun tryMigrate(legacyPref: String, secretKey: String, rawHosts: JSONArray?) {
+            if (secretKey.isEmpty()) return
+            val legacyVal = (prefs.getString(legacyPref, "") ?: "").trim()
+            if (legacyVal.isEmpty()) return
+            val hosts = sanitizeHostList(rawHosts)
+            if (hosts.isEmpty()) return
+            val stored =
+              runCatching {
+                  SecureStorageRegistry.migrateIfAbsent(appContext, secretKey, legacyVal, hosts)
+                }
+                .getOrNull() ?: return
+            prefs.edit().remove(legacyPref).apply()
+            if (stored) migrated.put(legacyPref)
+          }
+          val directKey = (if (!args.isNull("directSecretKey")) args.opt("directSecretKey") as? String else null) ?: ""
+          val photoKey = (if (!args.isNull("photoSecretKey")) args.opt("photoSecretKey") as? String else null) ?: ""
+          tryMigrate("directApiKey", directKey, args.optJSONArray("directAllowedHosts"))
+          tryMigrate("photoApiKey", photoKey, args.optJSONArray("photoAllowedHosts"))
+          completeJson(cb, JSONObject().put("ok", true).put("migrated", migrated))
         }
-        val hosts = sanitizeHostList(rawHosts)
-        if (hosts.isEmpty() || !PRINTABLE_ASCII_RE.matches(legacyVal)) return
-        val saved =
-          runCatching {
-              backend.set(ns, secretKey, SecureStorageEntry(legacyVal, hosts))
-              true
-            }
-            .getOrDefault(false)
-        if (saved) {
-          prefs.edit().remove(legacyPref).apply()
-          migrated.put(legacyPref)
+        .onFailure {
+          completeJson(cb, JSONObject().put("ok", false).put("error", "Secure storage error"))
         }
-      }
-      tryMigrate("directApiKey", args.optString("directSecretKey", ""), args.optJSONArray("directAllowedHosts"))
-      tryMigrate("photoApiKey", args.optString("photoSecretKey", ""), args.optJSONArray("photoAllowedHosts"))
-      completeJson(cb, JSONObject().put("ok", true).put("migrated", migrated))
     }
   }
 

@@ -13,14 +13,14 @@
 // limitations under the License.
 
 /**
- * Unified Web viewport/DOM residue handler (`studio.host.viewport`), validated
- * `studio.host.openUrl`, and minimal DOM helper utilities.
+ * Unified Web viewport/DOM residue handler (`studio.host.viewport`) and
+ * minimal DOM helper utilities.
  */
 
 import {canWebNativeSharePhoto, syncPhotoStageLayout} from './photo.ts';
 import {browserHasLiveAr} from './qr.ts';
 import {aether, ctx, loadPref, read, rt, write} from './state.ts';
-import {ensurePngBlob, sanitizeSaveFilename} from './utils.ts';
+import {ensurePngBlob} from './utils.ts';
 import {
   applyCameraAttrs,
   ensureCameraOutsideRoomForAutoRotate,
@@ -346,32 +346,6 @@ export const viewportHandlers = {
         return {ok: true};
       }
       return {ok: false};
-    },
-  },
-
-  'studio.host.openUrl': {
-    run: ({args}) => {
-      const rawUrl = String((args && args.url) || '');
-      if (/[\x00-\x1f\x7f\\]/.test(rawUrl)) return {ok: false};
-      const url = rawUrl.trim();
-      if (!url || !/^https?:\/\//i.test(url)) return {ok: false};
-      const afterScheme = url.slice(url.indexOf('://') + 3);
-      const authEnd = afterScheme.search(/[/?#]/);
-      const authority = authEnd >= 0 ? afterScheme.slice(0, authEnd) : afterScheme;
-      if (!authority || authority.includes('@')) return {ok: false};
-      if (args && args.download) {
-        const link = document.createElement('a');
-        link.href = url;
-        link.rel = 'noopener noreferrer';
-        const rawFn = String(args.filename || '');
-        link.download = rawFn ? sanitizeSaveFilename(rawFn, 'download') : '';
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-      } else {
-        window.open(url, '_blank', 'noopener,noreferrer');
-      }
-      return {ok: true};
     },
   },
 };

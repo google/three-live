@@ -346,16 +346,15 @@ directly from `src/lib/` and `src/components/`:
   scoped by origin and `allowedHosts`), `Aether.blobs` + `aether-blob://` +
   `fetch` `bodyBlobId` / `bodyBlobSubstitutions` / `responseType: 'blob'`
   (binary/large-payload IPC), `Aether.device.showFilePicker` (`returnHandles:
-  true`), `Aether.clipboard.writeText`, `Aether.share`, `fetch`, and
-  `Aether.subscribe` (SSE).
+  true`), `Aether.clipboard.writeText`, `Aether.share`, `Aether.openUrl`,
+  `Aether.onHostEvent`, `fetch`, and `Aether.subscribe` (SSE).
 
-The **18** thin `studio.host.*` primitives live in lockstep across Web, Android,
+The **16** thin `studio.host.*` primitives live in lockstep across Web, Android,
 and iOS:
 
 | Group | Primitive | Purpose |
 | :--- | :--- | :--- |
-| **Boot & events** | `studio.host.init` | Returns platform/boot metadata, URL environment, demo catalog, and non-secret prefs (never raw API keys). |
-| | `studio.host.drainEvents` | Long-polling FIFO queue for host-initiated events (file drops, keyboard shortcuts, viewer callbacks, native file-open intents). |
+| **Boot** | `studio.host.init` | Returns platform/boot metadata, URL environment, demo catalog, and non-secret prefs (never raw API keys). |
 | **Prefs & keys** | `studio.host.savePref` | Persists non-secret user preferences in the platform preference store. |
 | | `studio.host.keys.migrateLegacy` | Moves pre-existing stored API keys into `Aether.secureStorage` and rebinds `allowedHosts` inside the host without ever returning plaintext secrets. |
 | **Viewer lifecycle** | `studio.host.prepareLoad` | Prepares platform viewer state/attributes and cancels stale compile timers before opening a bridge or standalone scene. |
@@ -363,8 +362,7 @@ and iOS:
 | | `studio.host.openScene` | Opens local scripts, blobs, `.gltf` bundles, demos, bundled read-only assets (`readAsset`), resolves active source (`resolveSource`), decodes `b:` links, and returns `shareMeta`. |
 | | `studio.host.snapshot` | Captures/restores scene & temporary snapshots, manages pending compile rollback, and maintains local version-history records. |
 | | `studio.host.viewport` | 22 `<ThreeLive>`/window ops (camera relay/lens/shift/level/reset, photo viewport/stage, pointer modifiers, allowlisted input reads, document title, selection DOM, AR preflight, image copy). |
-| **OS & binary** | `studio.host.openUrl` | Opens validated `http:`/`https:` URLs (with download filename sanitization and `noopener noreferrer` on Web). |
-| | `studio.host.files.save` | Saves/shares exported `.js`/`.glb`/`.usdz`/image blobs or text via the native share sheet or browser download. |
+| **OS & binary** | `studio.host.files.save` | Saves/shares exported `.js`/`.glb`/`.usdz`/image blobs or text via the native share sheet or browser download (also supports validated `http:`/`https:` URL download on Web with filename sanitization and `noopener noreferrer`). |
 | | `studio.host.image.prepare` | Resizes/crops raster image blobs with pixel/byte caps, extracts allowlisted raster base64 from JSON blobs, and reads bounded UTF-8 error snippets. |
 | | `studio.host.pdf.renderPages` | Rasterizes PDF blobs to PNG page blobs (`PdfRenderer` on Android, `PDFKit` on iOS; `{ unsupported: true, pages: [] }` on Web where Gemini/Anthropic accept native PDFs). |
 | **Text & Web-only** | `studio.host.text.extractJsBlock` | Extracts fenced JS blocks (linear-time scan), strips YAML frontmatter, and parses provider LLM JSON (`extractLlmText`) outside mobile wire/regex caps. |
@@ -386,11 +384,13 @@ See [`AGENTS.md`](AGENTS.md) for the complete list. At a glance:
   dependencies, and keep `src/host_functions/web.ts` and `web/*.ts` free of
   runtime TypeScript type annotations (aside from `import type` / `export type`
   / `satisfies HostFunctions`).
-- Respect mobile Boa 0.21 limits (`10,000` iterations per `CallFrame`, `64`
-  recursion depth, `256 KiB` JSON-serialized UTF-8 wire cap on `Aether.host` /
-  `StateStore` / `fetch` `body`, `64 KiB` declarative regex haystack cap, and
-  `asStr(...)` normalization for state strings) and AetherUX `parity` CSS rules
-  (zero `styles.dropped.css`, zero `AE[0-9]{4}` diagnostics).
+- Respect mobile Boa 0.21 limits (`25,000` iterations per `CallFrame` on
+  trusted routes, `64` recursion depth, `256 KiB` JSON-serialized UTF-8 wire
+  cap on `Aether.host` / `StateStore` / `fetch` `body`, `64 KiB` declarative
+  regex haystack cap; `Aether.write` preserves typed strings in memory while
+  persisted `storage.*` entries may still need `asStr(...)` normalization) and
+  AetherUX `parity` CSS rules (zero `styles.dropped.css`, zero `AE[0-9]{4}`
+  diagnostics).
 
 ## Tests & local verification
 

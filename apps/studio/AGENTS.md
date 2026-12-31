@@ -34,7 +34,7 @@ in `src/`. Only put thin platform/OS/binary primitives in `src/host_functions/`.
 | UI controls, HUDs, tabs, modals | `src/components/*.tsx` + `src/styles/global.css` | Wire minimal state & callbacks through `src/index.tsx`. Put web-only CSS (`backdrop-filter`, hover polish, scrollbars) in `src/styles/global.web.css`. |
 | State logic, controllers, bridge/LLM/photoreal/Cycles/framing/history/bookmark workflows | `src/lib/*.mjs` | Pure ESM with zero external npm imports. Runs identically on Web and mobile (Boa). |
 | Standard 3D/XR viewer operations | `@aether/three-live` (`threeLive.*`) | Use `threeLive.readCamera`, `threeLive.getBounds`, `threeLive.capturePhoto`, `threeLive.activateAR`, `threeLive.exportModel`, `threeLive.encodeSceneLink`, `threeLive.decodeSceneLink` from `src/lib/`. |
-| Routing, secrets, blobs, file picking, clipboard, share, fetch, SSE | Built-in AetherUX APIs | Use `Aether.router`, `Aether.secureStorage`, `Aether.blobs`, `Aether.device.showFilePicker`, `Aether.clipboard.writeText`, `Aether.share`, `fetch`, `Aether.subscribe`, `useState`, `useStorage`, `useSession`. |
+| Routing, secrets, blobs, file picking, clipboard, share, URLs, host events, fetch, SSE | Built-in AetherUX APIs | Use `Aether.router`, `Aether.secureStorage`, `Aether.blobs`, `Aether.device.showFilePicker`, `Aether.clipboard.writeText`, `Aether.share`, `Aether.openUrl`, `Aether.onHostEvent`, `fetch`, `Aether.subscribe`, `useState`, `useStorage`, `useSession`. |
 | Thin OS, binary, or `<ThreeLive>` host primitives | `src/host_functions/{web,android,ios}/` | Only when AetherUX and `@aether/three-live` do not provide the capability. Implement in lockstep across Web, Android, and iOS under `studio.host.*`. |
 | Local bridge server, CLI, MCP server, Cycles runner | `bridge/` | Zero external npm dependencies (`node:*` built-ins only). |
 
@@ -64,24 +64,22 @@ apps/studio/
 
 ## 2. Host Function Surface (`studio.host.*`)
 
-Studio exposes **18** thin `studio.host.*` primitives across Web, Android, and
+Studio exposes **16** thin `studio.host.*` primitives across Web, Android, and
 iOS. Do **not** register `studio.*` application handlers or call
 `Aether.host(...)` directly from `.tsx` files — all `Aether.host(...)` calls
 belong in `src/lib/*.mjs`.
 
 | Group | Primitive | Contract |
 | :--- | :--- | :--- |
-| **Boot & events** | `studio.host.init` | Returns platform/boot metadata, URL environment, demo catalog, and non-secret prefs (never raw API keys). |
-| | `studio.host.drainEvents` | Long-polling FIFO queue delivering host-initiated events (file drops, keyboard shortcuts, viewer callbacks, native file-open intents) into `src/lib/studio_boot.mjs`. |
+| **Boot** | `studio.host.init` | Returns platform/boot metadata, URL environment, demo catalog, and non-secret prefs (never raw API keys). |
 | **Prefs & keys** | `studio.host.savePref` | Persists non-secret user preferences in the platform preference store. |
-| | `studio.host.keys.migrateLegacy` | Moves pre-existing stored API keys into `Aether.secureStorage` and rebinds `allowedHosts` inside the host without ever returning plaintext secrets. |
+| | `studio.host.keys.migrateLegacy` | Moves pre-existing stored API keys into `Aether.secureStorage` and rebinds `allowedHosts` inside the host (via serialized `SecureStorageRegistry` helpers on Android/iOS) without ever returning plaintext secrets. |
 | **Viewer lifecycle** | `studio.host.prepareLoad` | Prepares viewer attributes/state and cancels stale compile timers before opening a scene. |
 | | `studio.host.sceneLoaded` | Applies post-load viewer attributes, deferred quality promotion, solar metadata, and compile-timer cleanup. |
 | | `studio.host.openScene` | Opens local scripts, blobs, `.gltf` bundles, demos, bundled read-only assets (`readAsset`), resolves active source (`resolveSource`), decodes `b:` links, and returns `shareMeta`. |
 | | `studio.host.snapshot` | Captures/restores scene and temporary snapshots, manages pending compile rollback, and tracks local version-history records. |
 | | `studio.host.viewport` | 22 `<ThreeLive>`/window ops (camera relay/lens/shift/level/reset, photo viewport/stage, pointer modifiers, allowlisted input reads, document title, selection DOM, AR preflight, image copy) kept identical across W/A/I. |
-| **OS & binary** | `studio.host.openUrl` | Opens validated `http:`/`https:` URLs (with sanitized download filename and `noopener noreferrer` on Web). |
-| | `studio.host.files.save` | Saves/shares exported `.js`/`.glb`/`.usdz`/image blobs or text via the native share sheet or browser download. |
+| **OS & binary** | `studio.host.files.save` | Saves/shares exported `.js`/`.glb`/`.usdz`/image blobs or text via the native share sheet or browser download (also supports validated `http:`/`https:` URL download on Web with sanitized filename and `noopener noreferrer`). |
 | | `studio.host.image.prepare` | Resizes/crops raster image blobs with pixel/byte caps, extracts allowlisted raster base64 from JSON blobs, and reads bounded UTF-8 error snippets. |
 | | `studio.host.pdf.renderPages` | Rasterizes PDF blobs to PNG page blobs (`PdfRenderer` on Android, `PDFKit` on iOS; `{ unsupported: true, pages: [] }` on Web where Gemini/Anthropic accept native PDFs). |
 | **Text & Web-only** | `studio.host.text.extractJsBlock` | Extracts fenced JS blocks (linear-time scan), strips YAML frontmatter, and parses provider LLM JSON (`extractLlmText`) outside mobile wire/regex caps. |
@@ -106,20 +104,20 @@ belong in `src/lib/*.mjs`.
   - Declare helper subcomponents with `function` or `const` (never `let`/`var`, `AE1047`).
   - Only mount effects `useEffect(fn, [])` are supported (`AE2107`); never access `window` or `document` in `.tsx` (`AE1003`).
   - Never let a `useState` setter in `index.tsx` shadow an imported controller name (alias imports if names match).
-  - Do not rely on top-level side-effect expressions in imported `.mjs` helper modules; initialize lazily inside exported entry points (see `ensureStudioRuntimeWired()` in `src/lib/studio_runtime.mjs`).
+  - Top-level statements in `.mjs` helper modules run once when the route's scripts load (avoid JSX, package imports, `import.meta`, and top-level `await`, which trigger `AE1113`). See `ensureStudioRuntimeWired()` in `src/lib/studio_runtime.mjs`.
 - **No `id` attributes on reactive nodes inside `Drawer.tsx` or its tabs:** `Drawer.tsx` renders in both desktop and phone-sheet slots, so reactive `id`s collide.
 
 ### Mobile Boa 0.21 Runtime (`src/lib/*.mjs`)
 - **No browser-only globals:** Do not assume `window`, `document`, `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder`, `atob`, `btoa`, `structuredClone`, or `res.body.getReader()` exist in `src/lib/*.mjs`. Use `src/lib/url_utils.mjs` and `studio.host.text.*`.
-- **`10,000` iterations per `CallFrame`:** Sibling loops inside one function share the 10,000-iteration counter; helper calls start a fresh counter. Use native `indexOf`/`slice`/`split` or chunked helpers for large strings.
+- **`25,000` iterations per `CallFrame` on trusted routes:** Sibling loops inside one function share the per-frame iteration counter; helper calls start a fresh counter. Use native `indexOf`/`slice`/`split` or chunked helpers for large strings.
 - **`64`-frame recursion cap:** Guard recursive helpers with an explicit depth limit (e.g. `<= 16`) and a visited `Set`.
 - **`256 KiB` (`262,144`-byte) JSON-serialized UTF-8 wire cap** on `Aether.host` args/results, `StateStore` values, and `http.fetch` `body`:
   - JSON escaping can expand strings up to 6x. Measure actual serialized UTF-8 size via `fitsHostJson(...)` (`src/lib/url_utils.mjs`, `240,000`-byte budget) before sending/returning inline text, and spill larger payloads to `Aether.blobs` via `studio.host.text.readBlob` / `text.writeBlob` and `fetch(..., { bodyBlobId })`.
   - In `fetch`, `bodyBlobId` and `bodyBlobSubstitutions` are **mutually exclusive** (only string `body` + `bodyBlobSubstitutions` combine). `bodyBlobSubstitutions` supports at most `16` keys, `64` occurrences, and `128 MiB` expanded (Studio caps media parts at `15` so `1` slot remains for a visual-refinement screenshot) and must generate random placeholders verified absent from the entire request template.
 - **Avoid regexes on large inputs:** Use linear `indexOf` scans or `studio.host.text.extractJsBlock` (avoids ReDoS and AetherUX's `64 KiB` declarative regex haystack cap).
-- **Boa `StateStore` coercion:** Strings like `"0"` or `"true"` can read back as numbers/booleans in Boa; normalize string state reads with `asStr(...)` (`src/lib/studio_store.mjs`).
+- **Boa `StateStore` typing:** `Aether.write` preserves typed string values in memory, while persisted `storage.*` entries can still lose string type across restarts; normalize string state reads with `asStr(...)` (`src/lib/studio_store.mjs`).
 - **Blob lifecycle:** Always release `BlobHandle`s in `finally` (and on cancel, error, or stale-generation exit). When swapping a displayed `aether-blob://` URL, write the new URL to state *before* releasing the previous blob.
-- **Never block the host event pump:** Inside `dispatchHostEvents` (`src/lib/studio_boot.mjs`), fire long-running async jobs (like LLM edits) without awaiting them so `studio.host.drainEvents` keeps draining events.
+- **Host events (`studio.event`):** Hosts emit events (file drops, keyboard shortcuts, viewer callbacks, native file-open intents) on the single typed `studio.event` channel via `Aether.emitHostEvent` (or `window.__ae_host_events` pre-runtime) on Web and `HostEvents.emit(stateStore, "studio.event", payloadJson)` on Android/iOS, subject to the `240,000`-byte JSON-serialized UTF-8 guard. `src/lib/studio_boot.mjs` listens via `Aether.onHostEvent('studio.event', ...)` (returning the unsubscribe handle on unmount/re-init) and fires long-running async jobs (`sendEdit`, `submitCreateFromPrompt`) without awaiting them.
 
 ### Security & Secret Isolation
 - **API keys are strictly write-only:** Store credentials in `Aether.secureStorage` with exact ASCII `allowedHosts` and inject them via `fetch(..., { secretHeaders })`. Never return raw keys to JS/Boa or forward them to the bridge.

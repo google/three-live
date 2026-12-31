@@ -403,7 +403,7 @@ extension StudioHostRuntime {
     s.setState(key: "canShareLink", value: snap.canShareLink ? "true" : "false")
     s.setState(key: "compileMsLabel", value: snap.compileMsLabel)
     s.setState(key: "isLoadingModel", value: "false")
-    emitHostEvent(["type": "updateBackend"])
+    emitHostEvent(["type": "updateBackend"], store: s)
   }
 
   func clearPendingCompile(

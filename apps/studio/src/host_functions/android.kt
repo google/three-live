@@ -18,7 +18,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
-import com.google.aetherux.render.HostFunctionCallback
+import com.google.aetherux.render.StateStore
+import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -54,9 +55,8 @@ object AppHostFunctions {
   internal val mainHandler = Handler(Looper.getMainLooper())
   internal val initialized = AtomicBoolean(false)
   internal val localOverrideSession = AtomicBoolean(false)
-  internal val hostEventsLock = Any()
-  internal val pendingHostEvents = mutableListOf<String>()
-  internal var hostEventWaiter: HostFunctionCallback? = null
+  internal val activeStateStore = AtomicReference<WeakReference<StateStore>?>(null)
+  internal val snapshotsLock = Any()
   internal val navSnapshots = mutableMapOf<Int, SceneSnapshot>()
   internal val tempSnapshots = mutableMapOf<String, SceneSnapshot>()
   internal val tempSnapSeq = AtomicInteger(0)

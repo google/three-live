@@ -1453,9 +1453,9 @@ test('Studio Project tab & Zero-State UX: closeProject, deduplicated exports, de
       globalThis.window.open = prevOpen;
     }
     assert.deepEqual(openedUrls, [['https://google.github.io/three-live/', '_blank', 'noopener,noreferrer']]);
-    for (const hostPath of [ANDROID_HOST_PATH, IOS_HOST_PATH]) {
+    for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
       const hostSrc = readHostByPath(hostPath);
-      assert.ok(hostSrc.includes('studio.host.openUrl'), `${path.basename(hostPath)} must register studio.host.openUrl for brand link parity`);
+      assert.equal(hostSrc.includes('studio.host.openUrl'), false, `${path.basename(hostPath)} must not register retired studio.host.openUrl`);
     }
 
     h.state.set('bridgeConnected', true);
@@ -2151,7 +2151,6 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
     }
     const requiredHosts = [
       'studio.host.init',
-      'studio.host.drainEvents',
       'studio.host.savePref',
       'studio.host.prepareLoad',
       'studio.host.sceneLoaded',

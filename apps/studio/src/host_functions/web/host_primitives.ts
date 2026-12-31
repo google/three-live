@@ -14,8 +14,7 @@
 
 /**
  * Thin Web host primitives (`studio.host.*`) paired with the shared `src/lib/`
- * controllers (`S4a`), plus the temporary `S4a->S5` host-to-script FIFO event
- * queue for remaining host-side callers.
+ * controllers.
  */
 
 import {utf8ByteLength} from '../../lib/url_utils.mjs';
@@ -87,59 +86,45 @@ const ALLOWED_NON_SECRET_PREFS = new Set([
   'photoImageModel',
 ]);
 
-const MAX_EVENT_BATCH_BYTES = 180_000;
+const HOST_EVENT_CHANNEL = 'studio.event';
 const MAX_SINGLE_EVENT_BYTES = 240_000;
-const MAX_PENDING_HOST_EVENTS = 256;
 
 export const navSnapshots = new Map();
 const tempSnapshots = new Map();
 let tempSnapSeq = 0;
 
-function popEventBatch() {
-  const out = [];
-  let bytes = 24;
-  while (ctx.pendingHostEvents.length > 0) {
-    const next = ctx.pendingHostEvents[0];
-    let size = 64;
-    try {
-      size = utf8ByteLength(JSON.stringify(next)) + 2;
-    } catch {
-      ctx.pendingHostEvents.shift();
-      continue;
-    }
-    if (size > MAX_SINGLE_EVENT_BYTES) {
-      ctx.pendingHostEvents.shift();
-      if (typeof console !== 'undefined' && console.warn) {
-        console.warn('[studio] Dropped oversized host event:', next && next.type, size);
-      }
-      continue;
-    }
-    if (out.length > 0 && bytes + size > MAX_EVENT_BATCH_BYTES) break;
-    ctx.pendingHostEvents.shift();
-    out.push(next);
-    bytes += size;
-  }
-  return {events: out, more: ctx.pendingHostEvents.length > 0};
-}
-
 export function emitHostEvent(ev) {
-  if (!ev || typeof ev !== 'object') return;
-  if (ev.type === 'syncBridgeContext') {
-    const last = ctx.pendingHostEvents[ctx.pendingHostEvents.length - 1];
-    if (last && last.type === 'syncBridgeContext') return;
+  if (!ev || typeof ev !== 'object') return false;
+  let size = 0;
+  try {
+    const json = JSON.stringify(ev);
+    if (typeof json !== 'string') return false;
+    size = utf8ByteLength(json);
+  } catch {
+    return false;
   }
-  while (ctx.pendingHostEvents.length >= MAX_PENDING_HOST_EVENTS) {
-    ctx.pendingHostEvents.shift();
+  if (size > MAX_SINGLE_EVENT_BYTES) {
+    if (typeof console !== 'undefined' && console.warn) {
+      console.warn('[studio] Dropped oversized host event:', ev.type, size);
+    }
+    return false;
   }
-  ctx.pendingHostEvents.push(ev);
-  if (ctx.hostEventWaiter) {
-    const batchOut = popEventBatch();
-    if (batchOut.events.length > 0) {
-      const resolve = ctx.hostEventWaiter;
-      ctx.hostEventWaiter = null;
-      resolve(batchOut);
+  const a = aether();
+  if (a && typeof a.emitHostEvent === 'function') {
+    const ok = Boolean(a.emitHostEvent(HOST_EVENT_CHANNEL, ev));
+    if (!ok && typeof console !== 'undefined' && console.warn) {
+      console.warn('[studio] Host event refused:', ev.type);
+    }
+    return ok;
+  }
+  if (typeof window !== 'undefined' && window) {
+    const queue = window.__ae_host_events || (window.__ae_host_events = []);
+    if (queue && typeof queue.push === 'function') {
+      queue.push([HOST_EVENT_CHANNEL, ev]);
+      return true;
     }
   }
+  return false;
 }
 
 export function collectPinnedNavBlobUrls() {
@@ -261,32 +246,6 @@ export const hostPrimitiveHandlers = {
         photoCanNativeShare: false,
         bundledDemos: [],
       };
-    },
-  },
-
-  'studio.host.drainEvents': {
-    run: ({args}) => {
-      const a = args || {};
-      if (a.cancel) {
-        if (ctx.hostEventWaiter) {
-          const resolve = ctx.hostEventWaiter;
-          ctx.hostEventWaiter = null;
-          resolve({events: [], more: false, closed: true});
-        }
-        return {events: [], more: false, closed: true};
-      }
-      if (ctx.pendingHostEvents.length > 0 || !a.wait) {
-        const batchOut = popEventBatch();
-        if (batchOut.events.length > 0 || !a.wait) {
-          return batchOut;
-        }
-      }
-      return new Promise((resolve) => {
-        if (ctx.hostEventWaiter) {
-          ctx.hostEventWaiter({events: [], more: false, closed: true});
-        }
-        ctx.hostEventWaiter = resolve;
-      });
     },
   },
 
