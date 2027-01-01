@@ -24,6 +24,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Trait names in the MCP authoring guide:** the guide told AI agents to write `billboard`, `follow`, `orbit`, `snapTo`, `anchor`, and `agent` options that Three-Live ignores. It now lists the ones it reads.
+
 ## [2.3.1] - 2027-01-01
 
 ### Added

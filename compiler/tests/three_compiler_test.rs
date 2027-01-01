@@ -3576,6 +3576,17 @@ fn test_mcp_server_end_to_end_jsonrpc_session() {
     assert_eq!(responses[6]["id"], 7);
     let guide_text = responses[6]["result"]["contents"][0]["text"].as_str().unwrap();
     assert!(guide_text.contains("Three-Live Authoring Guide"));
+    // Names that the trait parsers in `xr-trait-schema.ts` and `xr-sim-schema.ts` read.
+    for documented in [
+        r#"`billboard` (`"cylindrical"` | `"spherical"` | `"capsule"`)"#,
+        "`{ mode, distance, stiffness }`",
+        "`{ target, radius, speed, height }`",
+        "`{ grid, angleDeg, socketTag }`",
+        r#"`anchor` (`{ target: "floor""#,
+        r#"`agent` (`{ mode: "patrol""#,
+    ] {
+        assert!(guide_text.contains(documented), "missing from the guide: {documented}");
+    }
 
     assert_eq!(responses[7]["id"], 8);
     let prompt_text = responses[7]["result"]["messages"][0]["content"]["text"].as_str().unwrap();
