@@ -55,6 +55,7 @@ pub mod meshopt;
 #[cfg(all(feature = "jni", not(feature = "boa")))]
 mod native_jni;
 pub mod native_layer;
+pub mod native_probe;
 #[cfg(all(feature = "boa", not(target_arch = "wasm32")))]
 pub mod node_engine;
 pub mod planar_mirror;

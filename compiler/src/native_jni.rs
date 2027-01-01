@@ -26,7 +26,7 @@
 //! builds the right form for each platform. Android 8 to 11 can only find the annotated functions
 //! when they are registered by hand, which [`JNI_OnLoad`] does.
 
-use crate::native_layer;
+use crate::{native_layer, native_probe};
 use jni::sys::{
     jclass, jfloat, jint, jlong, jobject, jstring, JNIEnv, JNINativeMethod, JavaVM, JNI_OK,
     JNI_VERSION_1_6,
@@ -53,7 +53,7 @@ critical! {
     fn Java_com_google_threelive_ThreeLiveNativeLayer_nativeProbe(
         a: jlong, b: jint, c: jfloat
     ) -> jlong {
-        native_layer::three_live_kernel_native_probe(a, b, c)
+        native_probe::three_live_kernel_native_probe(a, b, c)
     }
 }
 
@@ -91,7 +91,7 @@ pub unsafe extern "system" fn Java_com_google_threelive_ThreeLiveNativeLayer_nat
         return native_layer::ERR_ARGUMENT;
     };
     // SAFETY: `data` was just checked to hold `count` doubles.
-    unsafe { native_layer::three_live_kernel_native_double_all(data, count as usize) }
+    unsafe { native_probe::three_live_kernel_native_double_all(data, count as usize) }
 }
 
 /// Address of a direct `ByteBuffer` holding at least `count` doubles.
