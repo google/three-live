@@ -2745,7 +2745,8 @@ function reportSizes() {
     // without integer rounding). Raising it needs an explicit "viewer budget"
     // note in the PR; `node scripts/viewer-size-report.mjs` shows per-module bytes.
     // +0.7 KB gz for Orbit keyboard WASD+Q/E smooth pan/dolly, Shift+Arrows pan, modifier guard, & single-viewer focus routing (280.4 KB gz, still 3.9 KB below 284.3 KB <model-viewer> ceiling).
-    {name: 'three-live-viewer.min.js', budgetKb: '283', noMangleBudgetKb: '285', noTerserBudgetKb: '292'},
+    // +0.7 KB gz viewer budget for tight light-space AABB directional shadow frustum fitting & hardware slope-scaled shadow depth bias (283.8 KB gz, still 0.5 KB below 284.3 KB <model-viewer> ceiling).
+    {name: 'three-live-viewer.min.js', budgetKb: '284', noMangleBudgetKb: '286', noTerserBudgetKb: '293'},
     // Viewer Slim Tier 1 & Tier 3: the plugin-host seam (registry hooks for the
     // animated USD writer, KHR_animation_pointer, MOZ_lightmap, resource LRU,
     // adaptive quality, <extra-model>, section-plane, and raw-image) costs
@@ -2756,7 +2757,8 @@ function reportSizes() {
     // +1.5 KB gz for persistent WebGPU scene.environmentNode, observer epoch hook, & shared dual-lightmap refs.
     // +0.7 KB gz for Orbit keyboard pan/dolly & modifier guard.
     // +0.4 KB gz for WebGPU GPUDevice.lost -> WebGL2 recovery, pre-render size sync, & visualViewport resize listener.
-    {name: 'three-live-webgpu.min.js', budgetKb: '460', noMangleBudgetKb: '462', noTerserBudgetKb: '473'},
+    // +0.7 KB gz for tight light-space AABB directional shadow frustum fitting & hardware slope-scaled shadow depth bias.
+    {name: 'three-live-webgpu.min.js', budgetKb: '461', noMangleBudgetKb: '463', noTerserBudgetKb: '474'},
     {name: 'three-live.min.js', budgetKb: '510', noMangleBudgetKb: '513', noTerserBudgetKb: '524'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
@@ -2803,7 +2805,8 @@ function reportSizes() {
     // +0.6 KB gz for robust batched/instanced solid section caps (opposing-seam cancellation, open-hair peel, corner split).
     // +0.3 KB gz for WebXR rendering into the session's own framebuffer and the WebGL swap during sessions.
     // +1.4 KB gz for self-contained scenes[0].extras.threeLive defaults, strict allowlist sanitizer, and FOV reset parity.
-    {name: 'three-live-full.min.js', budgetKb: '661', noMangleBudgetKb: '664', noTerserBudgetKb: '683'},
+    // +0.7 KB gz for tight light-space AABB directional shadow frustum fitting & hardware slope-scaled shadow depth bias.
+    {name: 'three-live-full.min.js', budgetKb: '662', noMangleBudgetKb: '665', noTerserBudgetKb: '684'},
     // +0.1 KB gz for antialias opt-out on low quality/fallback & pausing adaptive exposure on low quality (778.0 KB gz).
     {name: 'three-live-full-webgpu.min.js', budgetKb: '779', noMangleBudgetKb: '784', noTerserBudgetKb: '804'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '407'},

@@ -21,6 +21,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.xr.runtime.Session
 import androidx.xr.runtime.math.Pose
 import androidx.xr.runtime.math.Ray
+import androidx.xr.scenecore.Component
 import androidx.xr.scenecore.Entity
 import androidx.xr.scenecore.EntityMoveListener
 import androidx.xr.scenecore.InputEvent
@@ -72,11 +73,19 @@ interface ThreeLiveGrabListener {
  *
  * Create and use it on the main thread, and [close] it when the content goes away.
  */
-class ThreeLiveSceneCoreGrab(
+class ThreeLiveSceneCoreGrab
+internal constructor(
   private val session: Session,
   private val lifecycleOwner: LifecycleOwner,
   private val listener: ThreeLiveGrabListener,
+  private val attachComponent: (Entity, Component) -> Boolean,
 ) : SceneCoreComponentApplier<Entity>, AutoCloseable {
+
+  constructor(
+    session: Session,
+    lifecycleOwner: LifecycleOwner,
+    listener: ThreeLiveGrabListener,
+  ) : this(session, lifecycleOwner, listener, Entity::addComponent)
 
   private val grabs = LinkedHashMap<Entity, Grab>()
   private var closed = false
@@ -139,17 +148,22 @@ class ThreeLiveSceneCoreGrab(
         MovableComponent.createSystemMovable(session, scaleInZ = node.scalable).also {
           it.addMoveListener(this)
         }
-      check(entity.addComponent(newMovable)) { "Could not add MovableComponent" }
+      check(attachComponent(entity, newMovable)) { "Could not add MovableComponent" }
       movable = newMovable
       // The move listener drops canceled input, so watch the raw input too.
-      val newInput =
-        InteractableComponent.create(session) { event ->
-          if (event.action == InputEvent.Action.CANCEL) {
-            interrupt(ThreeLiveGrabCancelReason.INPUT_LOST)
+      try {
+        val newInput =
+          InteractableComponent.create(session) { event ->
+            if (event.action == InputEvent.Action.CANCEL) {
+              interrupt(ThreeLiveGrabCancelReason.INPUT_LOST)
+            }
           }
-        }
-      check(entity.addComponent(newInput)) { "Could not add InteractableComponent" }
-      input = newInput
+        check(attachComponent(entity, newInput)) { "Could not add InteractableComponent" }
+        input = newInput
+      } catch (t: Throwable) {
+        detach()
+        throw t
+      }
     }
 
     fun detach() {

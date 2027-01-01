@@ -1232,12 +1232,12 @@ constructor(
   }
 
   /**
-   * Computes world-space `(center, radius)` of visible mesh nodes, excluding `boundsIgnore` nodes
-   * (with fallback to all visible mesh nodes if every mesh sets `boundsIgnore`), matching Web
-   * (`three-view.ts`) and iOS (`XRLiveRuntimeSession.sceneBounds`). Returns `null` when no visible
-   * mesh declares `POSITION` accessor bounds.
+   * Computes the world-space AABB `(min, max)` of all visible mesh nodes excluding `boundsIgnore`
+   * (with an all-visible fallback), matching Web (`three-js-view.ts`) and iOS
+   * (`XRLiveRuntimeSession.sceneBoundingBox`). Returns `null` when no visible mesh declares
+   * `POSITION` accessor bounds.
    */
-  fun computeSceneBounds(): Pair<DoubleArray, Double>? {
+  fun computeSceneBoundingBox(): Pair<DoubleArray, DoubleArray>? {
     var minX = Double.POSITIVE_INFINITY
     var minY = Double.POSITIVE_INFINITY
     var minZ = Double.POSITIVE_INFINITY
@@ -1296,8 +1296,25 @@ constructor(
       maxZ = allMaxZ
     }
     if (!minX.isFinite()) return null
-    val center = doubleArrayOf((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5)
-    val radius = Math.max(0.5, XRSpatialMath.len3(maxX - minX, maxY - minY, maxZ - minZ) * 0.5)
+    return doubleArrayOf(minX, minY, minZ) to doubleArrayOf(maxX, maxY, maxZ)
+  }
+
+  /**
+   * Computes the world-space bounding sphere `(center, radius)` of all visible mesh nodes excluding
+   * `boundsIgnore` (with an all-visible fallback), matching Web (`three-view.ts`) and iOS
+   * (`XRLiveRuntimeSession.sceneBounds`). Returns `null` when no visible mesh declares `POSITION`
+   * accessor bounds.
+   */
+  fun computeSceneBounds(): Pair<DoubleArray, Double>? {
+    val (minPt, maxPt) = computeSceneBoundingBox() ?: return null
+    val center =
+      doubleArrayOf(
+        (minPt[0] + maxPt[0]) * 0.5,
+        (minPt[1] + maxPt[1]) * 0.5,
+        (minPt[2] + maxPt[2]) * 0.5,
+      )
+    val radius =
+      Math.max(0.5, XRSpatialMath.len3(maxPt[0] - minPt[0], maxPt[1] - minPt[1], maxPt[2] - minPt[2]) * 0.5)
     return center to radius
   }
 

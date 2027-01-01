@@ -28,6 +28,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **Android XR grabs (`mobile/android-scenecore`):** `ThreeLiveSceneCoreGrab` makes nodes with a `grab` trait movable in Jetpack SceneCore, and tells the app when a grab starts, moves, ends or is canceled. It isn't published to Maven yet.
 
+### Changed
+
+- **`--batch-static` merges parts of tagged objects:** Objects with an `extras.semanticId` used to be skipped entirely. Their static parts now merge within each object, and the merged mesh keeps the `semanticId` and `semanticType`, so picking it still identifies the object. Parts never merge across two tagged objects. `--batch-static=preserve-ids` still leaves tagged objects alone.
+
 ### Fixed
 
 - **Semantic IDs survive GLB reload:** Loading a GLB back into Three.js (`compileToThree` / the scene hydrator) no longer replaces an authored `userData.semanticId` with the node name. The name is still used when a node has no `semanticId`.

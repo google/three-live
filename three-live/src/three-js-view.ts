@@ -351,6 +351,7 @@ const HOST_THREE = {
   UnsignedByteType: 1009,
   isMeshCutAway,
   computeDirectionalShadowNormalBias,
+  fitDirSh,
   resolveShadowFilterConfig,
 };
 
@@ -424,6 +425,168 @@ export function computeDirectionalShadowNormalBias(
     MIN_AUTO_SHADOW_NORMAL_BIAS,
     Math.min(MAX_AUTO_SHADOW_NORMAL_BIAS, texelSize * 0.85),
   );
+}
+
+type Vec3 = readonly [number, number, number];
+
+/** Tight light-space orthographic bounds for a directional shadow camera. */
+export interface TightDirectionalShadowBounds {
+  left: number;
+  right: number;
+  bottom: number;
+  top: number;
+  near: number;
+  far: number;
+  distance: number;
+  halfExtent: number;
+  up: [number, number, number];
+}
+
+/**
+ * Projects a world-space AABB (`bMin`, `bMax`) into the directional light's
+ * orthonormal basis to build a tight, asymmetric orthographic shadow frustum
+ * (`left/right/bottom/top/near/far`).
+ */
+export function computeTightDirectionalShadowBounds(
+  bMin: Vec3,
+  bMax: Vec3,
+  dir: Vec3,
+  tgt: Vec3,
+  minHalf = 0.25,
+): TightDirectionalShadowBounds {
+  const {max, abs, hypot} = Math;
+  let [zx, zy, zz] = dir;
+  const zl = hypot(zx, zy, zz);
+  if (zl > 1e-6) {
+    zx /= zl;
+    zy /= zl;
+    zz /= zl;
+  } else {
+    zx = zz = 0;
+    zy = 1;
+  }
+  const zen = abs(zy) > 0.99;
+  const up: [number, number, number] = zen ? [0, 0, 1] : [0, 1, 0];
+  let xx = zen ? -zy : zz;
+  let xy = zen ? zx : 0;
+  let xz = zen ? 0 : -zx;
+  const xl = hypot(xx, xy, xz) || 1;
+  xx /= xl;
+  xy /= xl;
+  xz /= xl;
+  const yx = zy * xz - zz * xy;
+  const yy = zz * xx - zx * xz;
+  const yz = zx * xy - zy * xx;
+  const dx = (bMin[0] + bMax[0]) * 0.5 - tgt[0];
+  const dy = (bMin[1] + bMax[1]) * 0.5 - tgt[1];
+  const dz = (bMin[2] + bMax[2]) * 0.5 - tgt[2];
+  const hx = abs(bMax[0] - bMin[0]) * 0.5;
+  const hy = abs(bMax[1] - bMin[1]) * 0.5;
+  const hz = abs(bMax[2] - bMin[2]) * 0.5;
+  const mx = dx * xx + dy * xy + dz * xz;
+  const my = dx * yx + dy * yy + dz * yz;
+  const mz = dx * zx + dy * zy + dz * zz;
+  const ex = hx * abs(xx) + hy * abs(xy) + hz * abs(xz);
+  const ey = hx * abs(yx) + hy * abs(yy) + hz * abs(yz);
+  const ez = hx * abs(zx) + hy * abs(zy) + hz * abs(zz);
+  const rx = max(minHalf, ex + max(0.1, ex * 0.04));
+  const ry = max(minHalf, ey + max(0.1, ey * 0.04));
+  const rz = ez + max(0.1, ez * 0.04);
+  const nearZ = mz + rz;
+  const farZ = mz - rz;
+  const distance = max(nearZ + max(1, rz * 0.5), 2);
+  const near = max(0.1, distance - nearZ);
+  return {
+    left: mx - rx,
+    right: mx + rx,
+    bottom: my - ry,
+    top: my + ry,
+    near,
+    far: max(near + 0.5, distance - farZ),
+    distance,
+    halfExtent: max(rx, ry),
+    up,
+  };
+}
+
+/**
+ * Computes hardware slope-scaled depth bias (`polygonOffsetFactor` / WebGPU
+ * `depthBiasSlopeScale`) for directional shadow depth passes so shallow grazing
+ * walls stay ripple-free at `1024²`/`2048²` while keeping flat `normalBias <= 20 mm`.
+ */
+export function computeDirectionalShadowSlopeBias(
+  filterRadius: number,
+  normalBiasMeters: number,
+  texelSizeMeters: number,
+): number {
+  const r = filterRadius > 0 ? filterRadius : 2;
+  const nb = texelSizeMeters > 1e-6 && normalBiasMeters >= 0 ? normalBiasMeters / texelSizeMeters : 0.85;
+  return Math.max(1, Math.min(3.5, r + 0.75 - nb));
+}
+
+const dirSlopeBias = new WeakMap<object, number>();
+let svPoly: [boolean, number, number] | null = null;
+
+// tslint:disable-next-line:no-any
+function onDirBeforeSh(_r: any, _o: any, _c: any, sc: any, _g: any, dm: any): void {
+  const f = sc && dirSlopeBias.get(sc);
+  if (!f || !dm) return;
+  if (!dm.isShadowPassMaterial) {
+    svPoly = [!!dm.polygonOffset, dm.polygonOffsetFactor || 0, dm.polygonOffsetUnits || 0];
+  }
+  dm.polygonOffset = true;
+  dm.polygonOffsetFactor = f;
+  dm.polygonOffsetUnits = 1;
+}
+
+// tslint:disable-next-line:no-any
+function onDirAfterSh(_r: any, _o: any, _c: any, _sc: any, _g: any, dm: any): void {
+  if (!svPoly || !dm) return;
+  dm.polygonOffset = svPoly[0];
+  dm.polygonOffsetFactor = svPoly[1];
+  dm.polygonOffsetUnits = svPoly[2];
+  svPoly = null;
+}
+
+function fitDirSh(
+  // tslint:disable-next-line:no-any
+  light: any,
+  dir: Vec3,
+  bMin: Vec3,
+  bMax: Vec3,
+  tgt: Vec3,
+  mapSize: number,
+  filterR?: number,
+  minHalf = 0.25,
+  expNb?: number | null,
+  posLight = true,
+): TightDirectionalShadowBounds {
+  const b = computeTightDirectionalShadowBounds(bMin, bMax, dir, tgt, minHalf);
+  if (posLight) {
+    const l = Math.hypot(dir[0], dir[1], dir[2]) || 1;
+    light.position?.set?.(tgt[0] + (dir[0] / l) * b.distance, tgt[1] + (dir[1] / l) * b.distance, tgt[2] + (dir[2] / l) * b.distance);
+    light.target?.position?.set?.(tgt[0], tgt[1], tgt[2]);
+    light.target?.updateMatrixWorld?.();
+  }
+  const sh = light.shadow;
+  if (sh) {
+    const nb = computeDirectionalShadowNormalBias(b.halfExtent, mapSize, expNb);
+    sh.normalBias = nb;
+    const sc = sh.camera;
+    if (sc) {
+      sc.up?.set?.(b.up[0], b.up[1], b.up[2]);
+      sc.left = b.left;
+      sc.right = b.right;
+      sc.bottom = b.bottom;
+      sc.top = b.top;
+      sc.near = b.near;
+      sc.far = b.far;
+      const sz = mapSize > 0 ? Math.max(256, Math.min(4096, Math.round(mapSize))) : 1024;
+      dirSlopeBias.set(sc, computeDirectionalShadowSlopeBias(filterR ?? sh.radius ?? 2, nb, (2 * b.halfExtent) / sz));
+      sc.updateProjectionMatrix?.();
+    }
+  }
+  return b;
 }
 
 export {
@@ -1082,10 +1245,14 @@ const readCast = (ex: unknown): boolean | undefined => readShd(ex, 'cast', 'cast
 const readRecv = (ex: unknown): boolean | undefined => readShd(ex, 'receive', 'receiveShadow');
 
 // Preserve `material.side` in the shadow pass so Three.js does not flip `FrontSide -> BackSide`
-// (which culls sun-facing fascia/overhangs and leaks light under eaves at low sun angles).
+// (PR #571 eave contact) and apply hardware slope-scaled depth bias on directional shadow passes.
 const syncShadowSide = (m: THREE.Mesh): void => {
   for (const mat of materialsOf(m)) {
     if (mat && mat.shadowSide == null) mat.shadowSide = mat.side ?? _T_FrontSide;
+  }
+  if (m.onBeforeShadow === _T_Object3D.prototype.onBeforeShadow) {
+    m.onBeforeShadow = onDirBeforeSh;
+    m.onAfterShadow = onDirAfterSh;
   }
 };
 
@@ -9108,32 +9275,34 @@ export class ThreeJsView implements WebSceneRenderer {
     const studioMapSize = this.resolveShadowMapSize(1024);
     this.applyShadowMapSize(this.studioKeyLight, studioMapSize);
     getSharedRegistry().lightingRuntimeHost?.onShadowMapSizeChanged(this, studioMapSize, HOST_THREE);
-    const [bx, cy, bz] = this.bounds.center;
-    // Cover the whole turntable sweep about an off-center pivot.
+    const {center: [bx, cy, bz], min: bMin, max: bMax} = this.bounds;
     const sw = this.turntableSwing(bx, bz);
     this.lastShadowSwing = sw;
     const cx = sw.x;
     const cz = sw.z;
-    const r = Math.max(0.5, (this.bounds.radius + sw.pad) * 1.45);
-    this.studioKeyLight.shadow.normalBias = computeDirectionalShadowNormalBias(
-      r,
+    let sMin: Vec3 = bMin;
+    let sMax: Vec3 = bMax;
+    if (sw.pad > 0) {
+      const rXZ = Math.max(
+        0.5,
+        Math.hypot(
+          Math.max(Math.abs(bMin[0] - cx), Math.abs(bMax[0] - cx)),
+          Math.max(Math.abs(bMin[2] - cz), Math.abs(bMax[2] - cz)),
+        ),
+      );
+      sMin = [cx - rXZ, bMin[1], cz - rXZ];
+      sMax = [cx + rXZ, bMax[1], cz + rXZ];
+    }
+    fitDirSh(
+      this.studioKeyLight,
+      [0.3714, 0.7428, 0.5571],
+      sMin,
+      sMax,
+      [cx, cy, cz],
       studioMapSize,
+      resolveShadowFilterConfig(this.shadowMapsMode).radius,
+      0.5,
     );
-    // Key light direction (4, 8, 6) normalized = (0.3714, 0.7428, 0.5571)
-    const dist = r * 2.6;
-    this.studioKeyLight.position.set(
-      cx + 0.3714 * dist,
-      cy + 0.7428 * dist,
-      cz + 0.5571 * dist,
-    );
-    this.studioKeyLight.target.position.set(cx, cy, cz);
-    this.studioKeyLight.target.updateMatrixWorld();
-    const cam = this.studioKeyLight.shadow.camera;
-    cam.left = cam.bottom = -r;
-    cam.right = cam.top = r;
-    cam.near = Math.max(0.05, dist - r * 2.2);
-    cam.far = dist + r * 2.4;
-    cam.updateProjectionMatrix();
   }
 
   /**
@@ -9190,9 +9359,7 @@ export class ThreeJsView implements WebSceneRenderer {
       const key = pool.reduce((a, b) =>
         (b.intensity ?? 0) > (a.intensity ?? 0) ? b : a,
       );
-      const r = Math.max(0.25, this.bounds.radius || 1);
-      const [cx, cy, cz] = this.bounds.center;
-      const half = r * 1.4;
+      const {center: [cx, cy, cz], min: bMin, max: bMax} = this.bounds;
       key.updateMatrixWorld?.(true);
       const dir = new _T_Vector3();
       if (key.target) {
@@ -9210,14 +9377,42 @@ export class ThreeJsView implements WebSceneRenderer {
       }
       if (dir.lengthSq() < 1e-6) dir.set(-0.5, -0.7, -0.5);
       dir.normalize();
+      const toLight: Vec3 = [-dir.x, -dir.y, -dir.z];
+      const dirReq =
+        (key.userData as {__tlAuthoredShadowMapSize?: number} | undefined)
+          ?.__tlAuthoredShadowMapSize ?? 2048;
+      const mapSize = this.resolveShadowMapSize(dirReq);
+      const udShadow = (
+        key.userData as
+          | {shadow?: {normalBias?: unknown; normal_bias?: unknown}}
+          | undefined
+      )?.shadow;
+      const explicitNormalBias =
+        udShadow !== undefined
+          ? posNum(udShadow?.normalBias ?? udShadow?.normal_bias)
+          : (explicitNormalBiasByName.get(key.name) ??
+            explicitNormalBiasByName.get(key.parent?.name || ''));
+      const filter = resolveShadowFilterConfig(this.shadowMapsMode);
+      const tight = fitDirSh(
+        key,
+        toLight,
+        bMin,
+        bMax,
+        [cx, cy, cz],
+        mapSize,
+        filter.radius,
+        0.25,
+        explicitNormalBias,
+        false,
+      );
       const parent = key.parent ?? this.scene;
       parent.updateMatrixWorld?.(true);
       const invParent = new _T_Matrix4().copy(parent.matrixWorld).invert();
       key.position.copy(
         new _T_Vector3(
-          cx - dir.x * r * 3,
-          cy - dir.y * r * 3,
-          cz - dir.z * r * 3,
+          cx + toLight[0] * tight.distance,
+          cy + toLight[1] * tight.distance,
+          cz + toLight[2] * tight.distance,
         ).applyMatrix4(invParent),
       );
       if (key.target) {
@@ -9228,38 +9423,10 @@ export class ThreeJsView implements WebSceneRenderer {
       key.updateMatrixWorld?.(true);
       key.castShadow = true;
       if (key.shadow) {
-        const dirReq =
-          (key.userData as {__tlAuthoredShadowMapSize?: number} | undefined)
-            ?.__tlAuthoredShadowMapSize ?? 2048;
-        const mapSize = this.resolveShadowMapSize(dirReq);
         this.applyShadowMapSize(key, mapSize);
-        const udShadow = (
-          key.userData as
-            | {shadow?: {normalBias?: unknown; normal_bias?: unknown}}
-            | undefined
-        )?.shadow;
-        const explicitNormalBias =
-          udShadow !== undefined
-            ? posNum(udShadow?.normalBias ?? udShadow?.normal_bias)
-            : (explicitNormalBiasByName.get(key.name) ??
-              explicitNormalBiasByName.get(key.parent?.name || ''));
-        const filter = resolveShadowFilterConfig(this.shadowMapsMode);
         key.shadow.bias = -0.0002;
-        key.shadow.normalBias = computeDirectionalShadowNormalBias(
-          half,
-          mapSize,
-          explicitNormalBias,
-        );
         key.shadow.radius = filter.radius;
         key.shadow.blurSamples = filter.blurSamples;
-        const sc = key.shadow.camera;
-        if (sc) {
-          sc.left = sc.bottom = -half;
-          sc.right = sc.top = half;
-          sc.near = r * 0.5;
-          sc.far = r * 6.0;
-          sc.updateProjectionMatrix?.();
-        }
         if (!HAS_WEBGPU || !this.isWebGPURenderer) disposeShdMap(key.shadow);
       }
     }

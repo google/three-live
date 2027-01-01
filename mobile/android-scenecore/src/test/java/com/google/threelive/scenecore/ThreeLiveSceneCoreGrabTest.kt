@@ -40,6 +40,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -219,6 +220,23 @@ class ThreeLiveSceneCoreGrabTest {
     controller.pause().stop().destroy()
     idle()
     assertEquals(listOf("start Box", "cancel session-hidden"), events)
+  }
+
+  @Test
+  fun failedInteractableAttachRollsBackMovableComponent() {
+    val failingGrab =
+      ThreeLiveSceneCoreGrab(session, controller.get(), listener) { entity, component ->
+        if (component is InteractableComponent) false else entity.addComponent(component)
+      }
+    try {
+      assertThrows(IllegalStateException::class.java) {
+        XRLiveSceneCoreHelper.applyTraitsFromGlb(glb(BOX), root, failingGrab)
+      }
+      assertEquals(0, root.getComponentsOfType(MovableComponent::class.java).size)
+      assertEquals(0, root.getComponentsOfType(InteractableComponent::class.java).size)
+    } finally {
+      failingGrab.close()
+    }
   }
 
   private fun bind(nodes: String) {

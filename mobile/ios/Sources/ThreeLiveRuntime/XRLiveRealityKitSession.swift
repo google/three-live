@@ -1070,14 +1070,13 @@
         }()
 
         let container: Entity
-        let sceneRadius: Float
+        let sceneBox = shadowsDisabled ? (min: SIMD3<Float>(-1, -1, -1), max: SIMD3<Float>(1, 1, 1)) : self.sceneBoundingBox()
+        let sceneRadius = max(0.5, simd_length(sceneBox.max - sceneBox.min) * 0.5)
         if canReuse, let existingContainer = daylightRigContainer {
           container = existingContainer
-          sceneRadius = 1.0
         } else {
           clearCachedDaylightRig()
           root.findEntity(named: "ThreeLiveStudioLights")?.removeFromParent()
-          sceneRadius = shadowsDisabled ? 1.0 : self.sceneBoundingRadius()
           let fresh = Entity()
           fresh.name = "ThreeLiveStudioLights"
           container = fresh
@@ -1089,21 +1088,30 @@
             sun = existingSun
           } else {
             let created = DirectionalLight()
-            if DaylightController.shouldCastDirectionalShadow(
-              sunIntensity: state.sunIntensity, shadowsDisabled: shadowsDisabled)
-            {
-              let span = max(5.0, max(1.0, sceneRadius) * 1.6)
-              let mapSize = sceneRadius > 8.0 ? 2048 : 1024
-              let normalBias = RenderScalePolicy.computeDirectionalShadowNormalBias(
-                frustumHalfExtent: span, mapSize: mapSize)
-              var shadow = DirectionalLightComponent.Shadow()
-              shadow.depthBias = RenderScalePolicy.computeRealityKitDepthBias(
-                normalBiasMeters: normalBias, isExplicit: false)
-              created.shadow = shadow
-            }
             container.addChild(created)
             daylightSunEntity = created
             sun = created
+          }
+          if DaylightController.shouldCastDirectionalShadow(
+            sunIntensity: state.sunIntensity, shadowsDisabled: shadowsDisabled)
+          {
+            let tight = RenderScalePolicy.computeTightDirectionalShadowBounds(
+              boundsMin: sceneBox.min,
+              boundsMax: sceneBox.max,
+              lightDirection: state.lightDirection,
+              minHalfExtent: 0.5)
+            let mapSize = sceneRadius > 8.0 ? 2048 : 1024
+            let normalBias = RenderScalePolicy.computeDirectionalShadowNormalBias(
+              frustumHalfExtent: tight.halfExtent, mapSize: mapSize)
+            var shadow = sun.shadow ?? DirectionalLightComponent.Shadow()
+            #if !os(tvOS)
+              shadow.maximumDistance = tight.maximumDistance
+            #endif
+            shadow.depthBias = RenderScalePolicy.computeRealityKitDepthBias(
+              normalBiasMeters: normalBias, isExplicit: false)
+            sun.shadow = shadow
+          } else if sun.shadow != nil {
+            sun.shadow = nil
           }
           sun.light.intensity = max(0, state.sunIntensity * 900) * scale
           sun.light.color = XRPlatformColor(
@@ -1168,13 +1176,23 @@
               let created = DirectionalLight()
               if entry.castsShadow {
                 var shadow = DirectionalLightComponent.Shadow()
-                let halfExtent = max(0.25, sceneRadius) * 1.4
+                let toLight =
+                  simd_length_squared(lightDef.direction) > 1e-4
+                  ? lightDef.direction : SIMD3<Float>(0.5, 0.7, 0.5)
+                let tight = RenderScalePolicy.computeTightDirectionalShadowBounds(
+                  boundsMin: sceneBox.min,
+                  boundsMax: sceneBox.max,
+                  lightDirection: toLight,
+                  minHalfExtent: 0.25)
                 let mapSize = lightDef.shadow?.mapSize ?? (sceneRadius > 8.0 ? 2048 : 1024)
                 let explicitBias = lightDef.shadow?.explicitNormalBias
                 let normalBias = RenderScalePolicy.computeDirectionalShadowNormalBias(
-                  frustumHalfExtent: halfExtent,
+                  frustumHalfExtent: tight.halfExtent,
                   mapSize: mapSize,
                   explicitNormalBias: explicitBias)
+                #if !os(tvOS)
+                  shadow.maximumDistance = tight.maximumDistance
+                #endif
                 shadow.depthBias = RenderScalePolicy.computeRealityKitDepthBias(
                   normalBiasMeters: normalBias,
                   isExplicit: explicitBias != nil)
@@ -1361,9 +1379,20 @@
     #endif
 
     #if !os(visionOS)
-      private func sceneBoundingRadius() -> Float {
+      private func sceneBoundingBox() -> (min: SIMD3<Float>, max: SIMD3<Float>) {
+        if let box = session.sceneBoundingBox {
+          return box
+        }
         let vb = root.visualBounds(recursive: true, relativeTo: root)
-        let r = simd_length(vb.extents) * 0.5
+        if vb.min.x.isFinite, vb.max.x.isFinite, simd_length(vb.extents) > 1e-4 {
+          return (min: vb.min, max: vb.max)
+        }
+        return (min: SIMD3<Float>(-1, -1, -1), max: SIMD3<Float>(1, 1, 1))
+      }
+
+      private func sceneBoundingRadius() -> Float {
+        let box = sceneBoundingBox()
+        let r = simd_length(box.max - box.min) * 0.5
         return (r.isFinite && r > 0) ? r : 1.0
       }
     #endif
@@ -1388,12 +1417,20 @@
           keyLight.light.intensity = 1500 * scale
           keyLight.light.color = XRPlatformColor(red: 1.0, green: 0.99, blue: 0.97, alpha: 1.0)
           if !shadowsDisabled && promoteShadows {
-            let sceneRadius = self.sceneBoundingRadius()
-            let halfExtent = max(0.5, sceneRadius * 1.45)
+            let sceneBox = self.sceneBoundingBox()
+            let sceneRadius = max(0.5, simd_length(sceneBox.max - sceneBox.min) * 0.5)
+            let tight = RenderScalePolicy.computeTightDirectionalShadowBounds(
+              boundsMin: sceneBox.min,
+              boundsMax: sceneBox.max,
+              lightDirection: SIMD3<Float>(0.3714, 0.7428, 0.5571),
+              minHalfExtent: 0.5)
             let mapSize = sceneRadius > 8.0 ? 2048 : 1024
             let normalBias = RenderScalePolicy.computeDirectionalShadowNormalBias(
-              frustumHalfExtent: halfExtent, mapSize: mapSize)
+              frustumHalfExtent: tight.halfExtent, mapSize: mapSize)
             var shadow = DirectionalLightComponent.Shadow()
+            #if !os(tvOS)
+              shadow.maximumDistance = tight.maximumDistance
+            #endif
             shadow.depthBias = RenderScalePolicy.computeRealityKitDepthBias(
               normalBiasMeters: normalBias, isExplicit: false)
             keyLight.shadow = shadow
@@ -1433,7 +1470,11 @@
                   || activeLocalShadowSet.contains($0.offset))
               }).prefix(8))
           var dirShadowBudget = shadowsDisabled ? 0 : 4
-          let sceneRadius = shadowsDisabled ? 1.0 : self.sceneBoundingRadius()
+          let sceneBox =
+            shadowsDisabled
+            ? (min: SIMD3<Float>(-1, -1, -1), max: SIMD3<Float>(1, 1, 1))
+            : self.sceneBoundingBox()
+          let sceneRadius = max(0.5, simd_length(sceneBox.max - sceneBox.min) * 0.5)
           for (lightIdx, lightDef) in orderedLights {
             let wantsDirShadow =
               lightDef.type == "directional" && dirShadowBudget > 0 && lightDef.shadow?.cast == true
@@ -1452,13 +1493,23 @@
               dirLight.light.color = color
               if wantsDirShadow {
                 var shadow = DirectionalLightComponent.Shadow()
-                let halfExtent = max(0.25, sceneRadius) * 1.4
+                let toLight =
+                  simd_length_squared(lightDef.direction) > 1e-4
+                  ? lightDef.direction : SIMD3<Float>(0.5, 0.7, 0.5)
+                let tight = RenderScalePolicy.computeTightDirectionalShadowBounds(
+                  boundsMin: sceneBox.min,
+                  boundsMax: sceneBox.max,
+                  lightDirection: toLight,
+                  minHalfExtent: 0.25)
                 let mapSize = lightDef.shadow?.mapSize ?? (sceneRadius > 8.0 ? 2048 : 1024)
                 let explicitBias = lightDef.shadow?.explicitNormalBias
                 let normalBias = RenderScalePolicy.computeDirectionalShadowNormalBias(
-                  frustumHalfExtent: halfExtent,
+                  frustumHalfExtent: tight.halfExtent,
                   mapSize: mapSize,
                   explicitNormalBias: explicitBias)
+                #if !os(tvOS)
+                  shadow.maximumDistance = tight.maximumDistance
+                #endif
                 shadow.depthBias = RenderScalePolicy.computeRealityKitDepthBias(
                   normalBiasMeters: normalBias,
                   isExplicit: explicitBias != nil)

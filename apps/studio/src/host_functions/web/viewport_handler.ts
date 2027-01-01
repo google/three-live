@@ -23,6 +23,7 @@ import {aether, ctx, loadPref, read, rt, write} from './state.ts';
 import {ensurePngBlob} from './utils.ts';
 import {
   applyCameraAttrs,
+  applyViewerAttrs,
   cancelQualityRamp,
   ensureCameraOutsideRoomForAutoRotate,
   removeAttrIfPresent,
@@ -30,6 +31,17 @@ import {
   setAttrIfChanged,
   viewportElement,
 } from './viewport.ts';
+
+function cancelRampAndLiftBaseCap(tl) {
+  const st = ctx.qualityRamp?.getState?.();
+  const shouldLift =
+    !ctx.safeMode &&
+    Boolean(st && st.started && !st.halted && st.activeIndex < (st.steps?.length ?? 0) - 1);
+  cancelQualityRamp();
+  if (shouldLift) {
+    applyViewerAttrs(ctx.lastViewerConfig, tl, true, {preserveSolar: true});
+  }
+}
 
 export function syncWebLensShiftAttr(tl, shift) {
   if (!tl) return;
@@ -331,19 +343,19 @@ export const viewportHandlers = {
         if (typeof a.userTouchedMood === 'boolean') ctx.userTouchedMood = a.userTouchedMood;
         if (typeof a.userTouchedView === 'boolean') {
           ctx.userTouchedView = a.userTouchedView;
-          if (a.userTouchedView) cancelQualityRamp();
+          if (a.userTouchedView) cancelRampAndLiftBaseCap(tl);
         }
         return {ok: true};
       }
       if (op === 'autoRotate') {
         ctx.userTouchedView = true;
-        cancelQualityRamp();
+        cancelRampAndLiftBaseCap(tl);
         if (a.enabled) ensureCameraOutsideRoomForAutoRotate();
         return {ok: true};
       }
       if (op === 'setExposureAttr') {
         ctx.userTouchedView = true;
-        cancelQualityRamp();
+        cancelRampAndLiftBaseCap(tl);
         if (tl && a.value !== undefined) setAttrIfChanged(tl, 'exposure', String(a.value));
         return {ok: true};
       }

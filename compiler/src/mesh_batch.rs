@@ -68,10 +68,14 @@ pub enum BatchStaticMode {
     #[default]
     Off,
     /// Merge compatible static `TRIANGLES` primitives in the active scene into shared batches.
+    ///
+    /// Parts of an object tagged with `extras.semanticId` merge only with each other, and the
+    /// batch keeps that `semanticId`, so picking it still identifies the object.
     Merge,
     /// Merge compatible static primitives while excluding nodes that carry (or descend from a node
     /// with, or reference a mesh with) an explicit semantic `name` (anything other than empty or
-    /// auto-generated `Node_<n>`/`Mesh_<n>`/`Object_<n>`), `extras.id`, or `extras.xr.id`.
+    /// auto-generated `Node_<n>`/`Mesh_<n>`/`Object_<n>`), `extras.id`, `extras.xr.id`, or
+    /// `extras.semanticId`.
     PreserveIds,
 }
 
@@ -241,6 +245,19 @@ struct SafeMeta {
     section_cap: Option<bool>,
     walkthrough: WalkthroughMeta,
     has_explicit_id: bool,
+    semantic_id: Option<String>,
+    semantic_type: Option<String>,
+    has_frames: bool,
+}
+
+/// Nearest ancestor-or-self node tagged with `extras.semanticId`.
+///
+/// Keyed by node index as well as ID so two instances sharing an ID never merge together.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct SemanticOwner {
+    node_idx: usize,
+    id: String,
+    semantic_type: Option<String>,
 }
 
 /// Deterministic grouping key for batching compatible static `TRIANGLES` primitives.
@@ -257,6 +274,8 @@ struct BatchKey {
     no_occlusion: bool,
     section_cap: Option<bool>,
     safe_walkthrough_key: String,
+    /// Primitives merge only with others owned by the same tagged object (or with no owner).
+    semantic_owner: Option<SemanticOwner>,
 }
 
 /// Lightweight candidate `(node, primitive)` validated during scene traversal.
@@ -983,6 +1002,27 @@ fn parse_safe_meta_object(val: &Value, is_xr_scope: bool, out: &mut SafeMeta) ->
                     out.has_explicit_id = true;
                 }
             }
+            "semanticId" | "semanticType" if !is_xr_scope => {
+                let Some(s) = v.as_str() else {
+                    return false;
+                };
+                if s.trim().is_empty() {
+                    continue;
+                }
+                if k == "semanticId" {
+                    out.semantic_id = Some(s.to_string());
+                    out.has_explicit_id = true;
+                } else {
+                    out.semantic_type = Some(s.to_string());
+                }
+            }
+            // Attachment frames are local to the tagged node, which is kept as-is.
+            "frames" if !is_xr_scope => {
+                if !v.is_object() {
+                    return false;
+                }
+                out.has_frames = true;
+            }
             other if is_opt_out_flag_key(other) => {
                 if v.as_bool() != Some(false) {
                     return false;
@@ -990,6 +1030,11 @@ fn parse_safe_meta_object(val: &Value, is_xr_scope: bool, out: &mut SafeMeta) ->
             }
             _ => return false,
         }
+    }
+    // `semanticType` / `frames` describe a tagged object; without an ID they stay unsafe to merge.
+    if !is_xr_scope && out.semantic_id.is_none() && (out.semantic_type.is_some() || out.has_frames)
+    {
+        return false;
     }
     true
 }
@@ -1873,6 +1918,12 @@ fn build_batch_node_extras(key: &BatchKey, wt: &WalkthroughMeta) -> Option<Value
     let mut extras = Map::new();
     let mut xr = Map::new();
 
+    if let Some(ref owner) = key.semantic_owner {
+        extras.insert("semanticId".to_string(), Value::String(owner.id.clone()));
+        if let Some(ref ty) = owner.semantic_type {
+            extras.insert("semanticType".to_string(), Value::String(ty.clone()));
+        }
+    }
     if let Some(ref layer) = key.layer {
         extras.insert("layer".to_string(), Value::String(layer.clone()));
         xr.insert("layer".to_string(), Value::String(layer.clone()));
@@ -2320,6 +2371,7 @@ pub fn batch_static_glb(
         section_cap: Option<bool>,
         walkthrough: WalkthroughMeta,
         ancestor_explicit_id: bool,
+        semantic_owner: Option<SemanticOwner>,
     }
 
     let mut groups: BTreeMap<BatchKey, (WalkthroughMeta, Vec<CandidatePrim>)> = BTreeMap::new();
@@ -2340,6 +2392,7 @@ pub fn batch_static_glb(
         section_cap: None,
         walkthrough: WalkthroughMeta::default(),
         ancestor_explicit_id: false,
+        semantic_owner: None,
     };
     let mut dfs_stack: Vec<(usize, bool, Inherited)> = active_scene
         .get("nodes")
@@ -2437,6 +2490,14 @@ pub fn batch_static_glb(
         let effective_explicit_id =
             inh.ancestor_explicit_id || safe_meta.has_explicit_id || !is_auto_generated_name(name);
         node_has_explicit_id[ni] = effective_explicit_id;
+        let semantic_owner = match safe_meta.semantic_id {
+            Some(ref id) => Some(SemanticOwner {
+                node_idx: ni,
+                id: id.clone(),
+                semantic_type: safe_meta.semantic_type.clone(),
+            }),
+            None => inh.semantic_owner.clone(),
+        };
 
         if let Some(mi) = node.get("mesh").and_then(json_usize) {
             if let Some(mesh) = meshes.get(mi) {
@@ -2469,7 +2530,8 @@ pub fn batch_static_glb(
                     || mesh_name_excluded
                     || mesh_ext_unsafe
                     || mesh_has_weights
-                    || mesh_meta_opt.is_none()
+                    // A shared mesh can't own an ID; only nodes identify objects.
+                    || mesh_meta_opt.as_ref().is_none_or(|m| m.semantic_id.is_some())
                 {
                     excluded_mesh_nodes.insert(ni);
                 } else {
@@ -2664,6 +2726,7 @@ pub fn batch_static_glb(
                             no_occlusion: final_no_occlusion,
                             section_cap: final_section_cap,
                             safe_walkthrough_key: wt_key.clone(),
+                            semantic_owner: semantic_owner.clone(),
                         };
                         let entry =
                             groups.entry(key).or_insert_with(|| (final_wt.clone(), Vec::new()));
@@ -2700,6 +2763,7 @@ pub fn batch_static_glb(
                 section_cap: effective_section_cap,
                 walkthrough: effective_wt,
                 ancestor_explicit_id: effective_explicit_id,
+                semantic_owner,
             };
             for c in children.iter().rev() {
                 if let Some(ci) = json_usize(c) {
@@ -3007,6 +3071,10 @@ pub fn batch_static_glb(
         let (ext_safe, has_attach) = check_node_extensions(n, &mut meta);
         if !ext_safe || has_attach || (mode == BatchStaticMode::PreserveIds && meta.has_explicit_id)
         {
+            continue;
+        }
+        // Keep tagged nodes even when emptied: they hold the object's transform and frames.
+        if meta.semantic_id.is_some() {
             continue;
         }
         pruned[ni] = true;
@@ -3894,6 +3962,88 @@ mod tests {
             .unwrap()
             .iter()
             .any(|n| n["name"] == "Singleton" && n.get("mesh").is_some()));
+    }
+
+    #[test]
+    fn test_semantic_id_batches_within_each_tagged_object() {
+        let mut b = TestGlbBuilder::new();
+        let m0 = b.add_material("OPAQUE");
+        let mesh = b.add_tri_mesh(Some(m0), true, false, false);
+        let mut roots = Vec::new();
+        // Two instances share one ID; the third is distinct. Each has three parts.
+        for (i, id) in ["pump", "pump", "valve"].iter().enumerate() {
+            let parts: Vec<usize> = (0..3)
+                .map(|p| b.add_node(json!({ "mesh": mesh, "translation": [0.0, p as f64, 0.0] })))
+                .collect();
+            roots.push(b.add_node(json!({
+                "children": parts,
+                "translation": [i as f64, 0.0, 0.0],
+                "extras": {
+                    "semanticId": id,
+                    "semanticType": "industrial.pump",
+                    "frames": { "inlet": { "position": [0, 0, 0], "normal": [1, 0, 0] } }
+                },
+            })));
+        }
+        // Untagged neighbors merge with each other, never into a tagged object.
+        for i in 0..2 {
+            roots.push(b.add_node(json!({ "mesh": mesh, "translation": [i as f64, 5.0, 0.0] })));
+        }
+        // A tagged child inside a tagged parent keeps its own identity.
+        let inner = b.add_node(json!({ "mesh": mesh, "extras": { "semanticId": "gauge" } }));
+        let outer: Vec<usize> = (0..2).map(|_| b.add_node(json!({ "mesh": mesh }))).collect();
+        roots.push(b.add_node(json!({
+            "children": [inner, outer[0], outer[1]],
+            "extras": { "semanticId": "skid" }
+        })));
+        let glb = b.build(roots);
+
+        let (out, stats) = batch_static_glb(&glb, BatchStaticMode::Merge).unwrap();
+        assert_eq!(stats.excluded_nodes, 0);
+        assert_eq!(stats.merged_primitives, 13);
+        let (gj, _) = parse_glb_chunks(&out).unwrap();
+        let nodes = gj["nodes"].as_array().unwrap();
+        let mut batch_ids: Vec<Option<&str>> = nodes
+            .iter()
+            .filter(|n| n["name"].as_str().is_some_and(|s| s.starts_with("Batch_")))
+            .map(|n| n["extras"]["semanticId"].as_str())
+            .collect();
+        batch_ids.sort_unstable();
+        assert_eq!(
+            batch_ids,
+            [None, Some("pump"), Some("pump"), Some("skid"), Some("valve")],
+            "one batch per tagged object, plus one for untagged meshes"
+        );
+        assert!(nodes[inner].get("mesh").is_some(), "lone tagged part is left in place");
+        assert!(nodes
+            .iter()
+            .any(|n| n["extras"]["semanticId"] == "valve" && n["extras"]["frames"].is_object()));
+
+        let (kept, kept_stats) = batch_static_glb(&glb, BatchStaticMode::PreserveIds).unwrap();
+        assert_eq!(kept_stats.merged_primitives, 2, "preserve-ids leaves tagged objects alone");
+        assert!(parse_glb_chunks(&kept).unwrap().0["nodes"][inner].get("mesh").is_some());
+    }
+
+    #[test]
+    fn test_semantic_metadata_without_id_or_with_unknown_keys_is_not_batched() {
+        for extras in [
+            json!({ "semanticType": "industrial.pump" }),
+            json!({ "frames": {} }),
+            json!({ "semanticId": 7 }),
+            json!({ "semanticId": "pump", "unknownTrait": true }),
+        ] {
+            let mut b = TestGlbBuilder::new();
+            let m0 = b.add_material("OPAQUE");
+            let mesh = b.add_tri_mesh(Some(m0), true, false, false);
+            let parts = vec![
+                b.add_node(json!({ "mesh": mesh })),
+                b.add_node(json!({ "mesh": mesh, "translation": [1.0, 0.0, 0.0] })),
+            ];
+            let root = b.add_node(json!({ "children": parts, "extras": extras }));
+            let (_, stats) =
+                batch_static_glb(&b.build(vec![root]), BatchStaticMode::Merge).unwrap();
+            assert_eq!((stats.output_batches, stats.excluded_nodes), (0, 2), "extras: {extras}");
+        }
     }
 
     #[test]
