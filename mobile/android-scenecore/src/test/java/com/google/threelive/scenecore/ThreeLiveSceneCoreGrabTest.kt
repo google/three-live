@@ -24,7 +24,6 @@ import androidx.xr.runtime.math.Pose
 import androidx.xr.runtime.math.Quaternion
 import androidx.xr.runtime.math.Ray
 import androidx.xr.runtime.math.Vector3
-import androidx.xr.scenecore.Component
 import androidx.xr.scenecore.Entity
 import androidx.xr.scenecore.InputEvent
 import androidx.xr.scenecore.InteractableComponent
@@ -225,16 +224,19 @@ class ThreeLiveSceneCoreGrabTest {
 
   @Test
   fun failedInteractableAttachRollsBackMovableComponent() {
-    val rejectingEntity =
-      object : Entity by root {
-        override fun addComponent(component: Component): Boolean =
-          if (component is InteractableComponent) false else root.addComponent(component)
+    val failingGrab =
+      ThreeLiveSceneCoreGrab(session, controller.get(), listener) { entity, component ->
+        if (component is InteractableComponent) false else entity.addComponent(component)
       }
-    assertThrows(IllegalStateException::class.java) {
-      XRLiveSceneCoreHelper.applyTraitsFromGlb(glb(BOX), rejectingEntity, grab)
+    try {
+      assertThrows(IllegalStateException::class.java) {
+        XRLiveSceneCoreHelper.applyTraitsFromGlb(glb(BOX), root, failingGrab)
+      }
+      assertEquals(0, root.getComponentsOfType(MovableComponent::class.java).size)
+      assertEquals(0, root.getComponentsOfType(InteractableComponent::class.java).size)
+    } finally {
+      failingGrab.close()
     }
-    assertEquals(0, root.getComponentsOfType(MovableComponent::class.java).size)
-    assertEquals(0, root.getComponentsOfType(InteractableComponent::class.java).size)
   }
 
   private fun bind(nodes: String) {
