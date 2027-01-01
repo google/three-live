@@ -50,6 +50,7 @@ import {
   XRSpatialSlotManager,
   type ProjectedScreenPoint,
   type SpatialPanelHandle,
+  type SpatialPanelPose,
   type SpatialPanelSpec,
 } from './xr-spatial-slot';
 import {getMeshXRTraits, XRTraitSystem, type XRPose6DoF} from './xr-traits';
@@ -117,11 +118,16 @@ export class XRHostController {
     this.inputManager = new XRInputManager(
       host,
       this.traitSystem,
-      (hit, type) => {
-        this.slotManager.handleHit(hit, type);
-        if (getBoolAttr(host, 'sound-feedback')) {
+      (hit, type, ctx) => {
+        const res = this.slotManager.handlePointerInteraction(hit, type, ctx);
+        if (
+          hit &&
+          (type === 'pointerdown' || type === 'click') &&
+          getBoolAttr(host, 'sound-feedback')
+        ) {
           this.audioController.playEarcon('grab', hit.point);
         }
+        return res.captured;
       },
     );
   }
@@ -723,6 +729,12 @@ export const xrEnginePlugin: ThreeLivePlugin = {
         return getXRHostController(this).slotManager.listPanels();
       },
     },
+    getSpatialPanelPose: {
+      writable: true,
+      value(this: any, id: string): SpatialPanelPose | null {
+        return getXRHostController(this).slotManager.getPanelPose(id);
+      },
+    },
     projectNodeToScreen: {
       writable: true,
       value(
@@ -797,6 +809,14 @@ export const xrEnginePlugin: ThreeLivePlugin = {
       optional.add('hand-tracking');
       sessionInit.optionalFeatures = Array.from(optional);
     }
+    if (
+      typeof (globalThis as any)?.XRWebGLBinding?.prototype?.createQuadLayer ===
+      'function'
+    ) {
+      const optional = new Set<string>(sessionInit.optionalFeatures || []);
+      optional.add('layers');
+      sessionInit.optionalFeatures = Array.from(optional);
+    }
   },
 
   onXRFrame(viewer: any, session: any, frame: any, refSpace: any): void {
@@ -849,6 +869,7 @@ export const xrEnginePlugin: ThreeLivePlugin = {
       frame,
       refSpace,
       allowHands,
+      dt,
     );
     if (allowHands) {
       ctrl.gestureClassifier.processXRFrame(host, session, frame, refSpace);
@@ -878,6 +899,7 @@ export const xrEnginePlugin: ThreeLivePlugin = {
       isAR: session?.environmentBlendMode !== 'opaque',
       headPositionLocal,
     });
+    ctrl.slotManager.syncQuadLayers(viewer, session, frame, refSpace);
   },
 
   onTapMiss(viewer: any, tap: any): void {
@@ -911,6 +933,7 @@ export const xrEnginePlugin: ThreeLivePlugin = {
     }
     const entry = resolveXRHost(viewer);
     entry?.ctrl.inputManager?.cancelActiveSelects?.(viewer, 'session-end');
+    entry?.ctrl.slotManager?.clearQuadLayers?.();
     entry?.ctrl.depthManager?.clearSessionDepth?.(viewer);
   },
 };

@@ -29,7 +29,8 @@ import {
   mat4Multiply,
 } from '../math';
 import type {XRMeshTraits} from '../three-convert';
-import type {XRInputHit} from './xr-input';
+import type {XRInputHit, XRSpatialPointerContext} from './xr-input';
+import {paintSpatialPanelDOM} from './xr-spatial-painter';
 import {
   extractPosition,
   extractQuaternion,
@@ -87,6 +88,8 @@ export interface SpatialPanelSpec {
   billboard?: SpatialPanelBillboard;
   movable?: boolean;
   dpi?: number;
+  /** Prefer WebXR compositor `XRQuadLayer` when available (default `true`). */
+  preferQuadLayer?: boolean;
 }
 
 /** Normalized panel spec with clamped dimensions and defaulted fields. */
@@ -98,6 +101,13 @@ export interface NormalizedSpatialPanelSpec {
   billboard: SpatialPanelBillboard;
   movable: boolean;
   dpi: number;
+  preferQuadLayer: boolean;
+}
+
+/** Model-local position and unit quaternion of a mounted spatial panel. */
+export interface SpatialPanelPose {
+  position: [number, number, number];
+  quaternion: [number, number, number, number];
 }
 
 /** Returned by `mountSpatialPanel()` to mutate or tear down a mounted panel. */
@@ -125,14 +135,60 @@ export interface SpatialSlotEntry {
   meshGpu: any;
   widthPx: number;
   heightPx: number;
+  cssWidthPx: number;
+  cssHeightPx: number;
   widthMeters: number;
   heightMeters: number;
   dirty: boolean;
   observer: MutationObserver | null;
+  domCleanup?: () => void;
   canvas?: HTMLCanvasElement | null;
   texAllocated?: boolean;
   wasGrabbing?: boolean;
   userLocalOffset?: [number, number, number];
+  hoveredElement?: HTMLElement | null;
+  activeElement?: HTMLElement | null;
+  hoverUV?: [number, number] | null;
+  lastControlFingerprint?: string;
+  quadLayer?: any | null;
+  quadLayerW?: number;
+  quadLayerH?: number;
+  quadLayerDirty?: boolean;
+  logicalVisible?: boolean;
+}
+
+/**
+ * Computes auto-fitted physical panel height in meters from content aspect ratio,
+ * clamped to `[MIN_SPATIAL_PANEL_METERS, maxHeightMeters]` (parity with Swift & Kotlin).
+ */
+export function fitPanelHeightMeters(
+  widthMeters: number,
+  maxHeightMeters: number,
+  contentWidthPx: number,
+  contentHeightPx: number,
+): number {
+  const safeW = clampFinite(
+    widthMeters,
+    DEFAULT_SPATIAL_PANEL_WIDTH_METERS,
+    MIN_SPATIAL_PANEL_METERS,
+    MAX_SPATIAL_PANEL_METERS,
+  );
+  const safeMaxH = clampFinite(
+    maxHeightMeters,
+    DEFAULT_SPATIAL_PANEL_MAX_HEIGHT_METERS,
+    MIN_SPATIAL_PANEL_METERS,
+    MAX_SPATIAL_PANEL_METERS,
+  );
+  if (
+    !Number.isFinite(contentWidthPx) ||
+    !Number.isFinite(contentHeightPx) ||
+    contentWidthPx <= 0 ||
+    contentHeightPx <= 0
+  ) {
+    return safeMaxH;
+  }
+  const aspect = contentHeightPx / contentWidthPx;
+  return Math.min(safeMaxH, Math.max(MIN_SPATIAL_PANEL_METERS, safeW * aspect));
 }
 
 function clampFinite(value: number | undefined, fallback: number, min: number, max: number): number {
@@ -176,6 +232,7 @@ export function normalizeSpatialPanelSpec(spec: SpatialPanelSpec): NormalizedSpa
   const dpi = Math.round(clampFinite(spec.dpi, DEFAULT_SPATIAL_PANEL_DPI, 100, 4096));
   const billboard: SpatialPanelBillboard = spec.billboard ?? 'y';
   const movable = Boolean(spec.movable);
+  const preferQuadLayer = spec.preferQuadLayer !== false;
 
   let anchor: SpatialPanelAnchor;
   switch (spec.anchor?.kind) {
@@ -221,6 +278,7 @@ export function normalizeSpatialPanelSpec(spec: SpatialPanelSpec): NormalizedSpa
     billboard,
     movable,
     dpi,
+    preferQuadLayer,
   };
 }
 
@@ -581,7 +639,14 @@ function measureElementDimensions(
   dpi: number,
   widthMetersOverride?: number,
   maxHeightMetersOverride?: number,
-): {widthPx: number; heightPx: number; widthMeters: number; heightMeters: number} {
+): {
+  widthPx: number;
+  heightPx: number;
+  cssWidthPx: number;
+  cssHeightPx: number;
+  widthMeters: number;
+  heightMeters: number;
+} {
   const rect =
     typeof el.getBoundingClientRect === 'function'
       ? el.getBoundingClientRect()
@@ -594,10 +659,11 @@ function measureElementDimensions(
   let widthMeters = widthMetersOverride ?? rawWidthPx / dpi;
   let heightMeters: number;
   if (widthMetersOverride !== undefined) {
-    const aspect = rawHeightPx / Math.max(1, rawWidthPx);
-    heightMeters = Math.min(
+    heightMeters = fitPanelHeightMeters(
+      widthMeters,
       maxHeightMetersOverride ?? MAX_SPATIAL_PANEL_METERS,
-      Math.max(MIN_SPATIAL_PANEL_METERS, widthMeters * aspect),
+      rawWidthPx,
+      rawHeightPx,
     );
   } else {
     heightMeters = rawHeightPx / dpi;
@@ -616,9 +682,322 @@ function measureElementDimensions(
   return {
     widthPx: Math.min(MAX_SPATIAL_SLOT_DIMENSION, targetWidthPx),
     heightPx: Math.min(MAX_SPATIAL_SLOT_DIMENSION, targetHeightPx),
+    cssWidthPx: rawWidthPx,
+    cssHeightPx: rawHeightPx,
     widthMeters,
     heightMeters,
   };
+}
+
+interface PointerCaptureState {
+  entry: SpatialSlotEntry;
+  targetEl: HTMLElement;
+  isInteractive: boolean;
+  isSlider: boolean;
+  initialSliderValue: string;
+  scrollContainer: HTMLElement | null;
+  startLocalY: number;
+  lastLocalY: number;
+  scrolled: boolean;
+}
+
+const INTERACTIVE_SELECTOR =
+  'button, input, select, textarea, a, [role="button"], [role="slider"], [role="switch"], [data-xr-action]';
+const SCROLL_DRAG_THRESHOLD_PX = 6;
+const THUMBSTICK_SCROLL_PX_PER_SEC = 360;
+
+function isRangeInput(el: any): boolean {
+  return (
+    String(el?.tagName || '').toUpperCase() === 'INPUT' &&
+    String(el?.type || '').toLowerCase() === 'range'
+  );
+}
+
+function isScrollableElement(el: any): boolean {
+  if (!el || typeof el !== 'object') return false;
+  const sh = Number(el.scrollHeight || 0);
+  const ch = Number(el.clientHeight || 0);
+  if (!(sh > ch + 1)) return false;
+  if (typeof getComputedStyle === 'function') {
+    try {
+      const cs = getComputedStyle(el);
+      const oy = cs?.overflowY || cs?.overflow || '';
+      return oy === 'auto' || oy === 'scroll' || oy === 'overlay';
+    } catch (_) {}
+  }
+  const oy = el.style?.overflowY || el.style?.overflow || '';
+  return !oy || oy === 'auto' || oy === 'scroll' || oy === 'overlay';
+}
+
+function computeControlFingerprint(el: HTMLElement): string {
+  const rect =
+    typeof el.getBoundingClientRect === 'function'
+      ? el.getBoundingClientRect()
+      : null;
+  let fp = `${Math.round(rect?.width || 0)}x${Math.round(rect?.height || 0)}:${Math.round((el as any).scrollTop || 0)}`;
+  const controls = el.querySelectorAll?.('input, select, textarea, [role="switch"]');
+  if (controls && controls.length > 0) {
+    const count = Math.min(controls.length, 64);
+    for (let i = 0; i < count; i++) {
+      const c = controls[i] as any;
+      const aria = c.getAttribute?.('aria-checked') ?? '';
+      fp += `|${c.value ?? ''}:${c.checked ? 1 : 0}:${c.disabled ? 1 : 0}:${aria}`;
+    }
+  }
+  return fp;
+}
+
+function dispatchSyntheticDOMEvent(target: any, type: string): void {
+  if (!target || typeof target.dispatchEvent !== 'function' || typeof Event === 'undefined') {
+    return;
+  }
+  const bubbles = type !== 'pointerenter' && type !== 'pointerleave';
+  try {
+    target.dispatchEvent(new Event(type, {bubbles, composed: true}));
+  } catch (_) {
+    try {
+      target.dispatchEvent(new Event(type, {bubbles}));
+    } catch (_) {}
+  }
+}
+
+function updateRangeSliderValue(
+  slider: any,
+  localX: number,
+  parentRect: {left: number; width: number},
+): boolean {
+  const r =
+    typeof slider.getBoundingClientRect === 'function'
+      ? slider.getBoundingClientRect()
+      : null;
+  const sx = r && r.width > 0 ? r.left - parentRect.left : 0;
+  const sw = r && r.width > 0 ? r.width : Math.max(1, parentRect.width);
+  const t = Math.max(0, Math.min(1, (localX - sx) / sw));
+  const min = Number.isFinite(parseFloat(slider.min)) ? parseFloat(slider.min) : 0;
+  const max = Number.isFinite(parseFloat(slider.max)) ? parseFloat(slider.max) : 100;
+  const span = max > min ? max - min : 1;
+  let nextVal = min + t * span;
+  const rawStep = String(slider.step ?? '').trim().toLowerCase();
+  if (rawStep !== 'any') {
+    const step = rawStep ? parseFloat(rawStep) : 1;
+    if (Number.isFinite(step) && step > 0) {
+      nextVal = min + Math.round((nextVal - min) / step) * step;
+    }
+  }
+  nextVal = Math.min(max, Math.max(min, nextVal));
+  const formatted = String(Number(nextVal.toPrecision(7)));
+  if (String(slider.value) === formatted) return false;
+  slider.value = formatted;
+  dispatchSyntheticDOMEvent(slider, 'input');
+  return true;
+}
+
+interface SlotManagerRuntime {
+  pointerCaptures: Map<string, PointerCaptureState>;
+  hoverHands: Map<string, SpatialSlotEntry>;
+  quadBindingSession: any;
+  quadBinding: any;
+  quadLayersUnsupported: boolean;
+  activeQuadLayers: any[];
+}
+
+const slotRuntimeState = new WeakMap<XRSpatialSlotManager, SlotManagerRuntime>();
+
+function getSlotRuntime(mgr: XRSpatialSlotManager): SlotManagerRuntime {
+  let st = slotRuntimeState.get(mgr);
+  if (!st) {
+    st = {
+      pointerCaptures: new Map(),
+      hoverHands: new Map(),
+      quadBindingSession: null,
+      quadBinding: null,
+      quadLayersUnsupported: false,
+      activeQuadLayers: [],
+    };
+    slotRuntimeState.set(mgr, st);
+  }
+  return st;
+}
+
+function getPanelCssMetrics(entry: SpatialSlotEntry): {
+  parentRect: {left: number; top: number; width: number; height: number};
+  cssW: number;
+  cssH: number;
+} {
+  const raw =
+    typeof entry.element.getBoundingClientRect === 'function'
+      ? entry.element.getBoundingClientRect()
+      : {left: 0, top: 0, width: entry.cssWidthPx || entry.widthPx, height: entry.cssHeightPx || entry.heightPx};
+  const cssW = raw.width > 0 ? raw.width : entry.cssWidthPx || entry.widthPx;
+  const cssH = raw.height > 0 ? raw.height : entry.cssHeightPx || entry.heightPx;
+  return {
+    parentRect: {
+      left: Number.isFinite(raw.left) ? raw.left : 0,
+      top: Number.isFinite(raw.top) ? raw.top : 0,
+      width: cssW,
+      height: cssH,
+    },
+    cssW,
+    cssH,
+  };
+}
+
+function hitTestInteractive(
+  entry: SpatialSlotEntry,
+  localX: number,
+  localY: number,
+  parentRect: {left: number; top: number; width: number; height: number},
+  vCoord: number,
+): HTMLElement {
+  const interactiveChildren = Array.from(
+    entry.element.querySelectorAll?.(INTERACTIVE_SELECTOR) || [],
+  ) as HTMLElement[];
+  if (interactiveChildren.length === 0) return entry.element;
+
+  let bestMatch: HTMLElement | null = null;
+  let bestArea = Infinity;
+  let anyHasRect = false;
+
+  for (const child of interactiveChildren) {
+    if ((child as any).disabled || (child as any).hidden) continue;
+    const r =
+      typeof child.getBoundingClientRect === 'function'
+        ? child.getBoundingClientRect()
+        : null;
+    if (r && r.width > 0 && r.height > 0) {
+      anyHasRect = true;
+      const cx = r.left - parentRect.left;
+      const cy = r.top - parentRect.top;
+      if (
+        localX >= cx &&
+        localX <= cx + r.width &&
+        localY >= cy &&
+        localY <= cy + r.height
+      ) {
+        const area = r.width * r.height;
+        if (area <= bestArea) {
+          bestArea = area;
+          bestMatch = child;
+        }
+      }
+    }
+  }
+  if (bestMatch) return bestMatch;
+  if (anyHasRect) return entry.element;
+
+  const idx = Math.min(
+    interactiveChildren.length - 1,
+    Math.floor((1 - vCoord) * interactiveChildren.length),
+  );
+  return interactiveChildren[Math.max(0, idx)] || entry.element;
+}
+
+function findScrollableAt(
+  entry: SpatialSlotEntry,
+  localX: number,
+  localY: number,
+  parentRect: {left: number; top: number; width: number; height: number},
+): HTMLElement | null {
+  const all = Array.from(entry.element.querySelectorAll?.('*') || []) as HTMLElement[];
+  let best: HTMLElement | null = null;
+  let bestArea = Infinity;
+  for (const el of all) {
+    if (!isScrollableElement(el)) continue;
+    const r =
+      typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+    if (r && r.width > 0 && r.height > 0) {
+      const cx = r.left - parentRect.left;
+      const cy = r.top - parentRect.top;
+      if (
+        localX >= cx &&
+        localX <= cx + r.width &&
+        localY >= cy &&
+        localY <= cy + r.height
+      ) {
+        const area = r.width * r.height;
+        if (area <= bestArea) {
+          bestArea = area;
+          best = el;
+        }
+      }
+    }
+  }
+  if (best) return best;
+  return isScrollableElement(entry.element) ? entry.element : null;
+}
+
+function setEntryLogicalVisible(entry: SpatialSlotEntry, visible: boolean): void {
+  entry.logicalVisible = visible;
+  if (entry.meshGpu) {
+    entry.meshGpu.visible = visible && !entry.meshGpu.renderViaQuadLayer;
+  }
+}
+
+function destroyEntryQuadLayer(entry: SpatialSlotEntry): void {
+  if (entry.quadLayer) {
+    try {
+      entry.quadLayer.destroy?.();
+    } catch (_) {}
+    entry.quadLayer = null;
+    entry.quadLayerW = undefined;
+    entry.quadLayerH = undefined;
+    entry.quadLayerDirty = false;
+  }
+}
+
+function applyEntryResize(
+  entry: SpatialSlotEntry,
+  dims: {
+    widthPx: number;
+    heightPx: number;
+    cssWidthPx: number;
+    cssHeightPx: number;
+    widthMeters: number;
+    heightMeters: number;
+  },
+  viewer?: any,
+): void {
+  entry.widthPx = dims.widthPx;
+  entry.heightPx = dims.heightPx;
+  entry.cssWidthPx = dims.cssWidthPx;
+  entry.cssHeightPx = dims.cssHeightPx;
+  entry.widthMeters = dims.widthMeters;
+  entry.heightMeters = dims.heightMeters;
+  const prim = entry.meshGpu.primitives?.[0];
+  if (prim) {
+    prim.positions = buildQuadPositions(dims.widthMeters, dims.heightMeters);
+    prim._boundingSphere = undefined;
+    prim._threeDirty = true;
+    const gl = viewer?.gl as WebGL2RenderingContext | undefined;
+    if (gl && prim.buffers?.[0]) {
+      try {
+        gl.bindBuffer(gl.ARRAY_BUFFER, prim.buffers[0]);
+        gl.bufferData(gl.ARRAY_BUFFER, prim.positions, gl.STATIC_DRAW);
+      } catch (_) {}
+    }
+  }
+  entry.dirty = true;
+}
+
+function clearHoverForHand(
+  rt: SlotManagerRuntime,
+  hand: string,
+  viewer: any,
+): void {
+  const prevEntry = rt.hoverHands.get(hand);
+  if (!prevEntry) return;
+  rt.hoverHands.delete(hand);
+  for (const other of rt.hoverHands.values()) {
+    if (other === prevEntry) return;
+  }
+  const prevEl = prevEntry.hoveredElement;
+  if (prevEl || prevEntry.hoverUV) {
+    prevEntry.hoveredElement = null;
+    prevEntry.hoverUV = null;
+    if (prevEl) dispatchSyntheticDOMEvent(prevEl, 'pointerleave');
+    prevEntry.dirty = true;
+    viewer?.requestRender?.();
+  }
 }
 
 export class XRSpatialSlotManager {
@@ -636,6 +1015,11 @@ export class XRSpatialSlotManager {
     for (let i = 0; i < this.entries.length; i++) {
       const e = this.entries[i];
       if (e.dirty) return true;
+      const fp = computeControlFingerprint(e.element);
+      if (fp !== e.lastControlFingerprint) {
+        e.dirty = true;
+        return true;
+      }
       const spec = e.spec;
       if (spec) {
         if (spec.anchor.kind !== 'world') return true;
@@ -651,6 +1035,17 @@ export class XRSpatialSlotManager {
     const key = String(id || '').trim();
     if (!key) return undefined;
     return this.entries.find((e) => e.id === key);
+  }
+
+  /** Returns the current model-local position and quaternion of a mounted spatial panel. */
+  public getPanelPose(id: string): SpatialPanelPose | null {
+    const entry = this.getPanel(id);
+    const m = entry?.meshGpu?.transform;
+    if (!m || m.length < 16) return null;
+    return {
+      position: extractPosition(m),
+      quaternion: extractQuaternion(m),
+    };
   }
 
   public listPanels(): NormalizedSpatialPanelSpec[] {
@@ -752,30 +1147,15 @@ export class XRSpatialSlotManager {
       Math.abs(dims.widthMeters - entry.widthMeters) > 1e-4 ||
       Math.abs(dims.heightMeters - entry.heightMeters) > 1e-4 ||
       dims.widthPx !== entry.widthPx ||
-      dims.heightPx !== entry.heightPx;
+      dims.heightPx !== entry.heightPx ||
+      Math.abs(dims.cssWidthPx - entry.cssWidthPx) > 1 ||
+      Math.abs(dims.cssHeightPx - entry.cssHeightPx) > 1;
     if (sizeChanged) {
-      entry.widthPx = dims.widthPx;
-      entry.heightPx = dims.heightPx;
-      entry.widthMeters = dims.widthMeters;
-      entry.heightMeters = dims.heightMeters;
-      const prim = entry.meshGpu.primitives?.[0];
-      if (prim) {
-        prim.positions = buildQuadPositions(dims.widthMeters, dims.heightMeters);
-        prim._boundingSphere = undefined;
-        prim._threeDirty = true;
-        const gl = activeViewer?.gl as WebGL2RenderingContext | undefined;
-        if (gl && prim.buffers?.[0]) {
-          try {
-            gl.bindBuffer(gl.ARRAY_BUFFER, prim.buffers[0]);
-            gl.bufferData(gl.ARRAY_BUFFER, prim.positions, gl.STATIC_DRAW);
-          } catch (_) {}
-        }
-      }
-      entry.dirty = true;
+      applyEntryResize(entry, dims, activeViewer);
     }
 
     if (next.anchor.kind === 'world') {
-      entry.meshGpu.visible = true;
+      setEntryLogicalVisible(entry, true);
       this.applyPoseToMesh(
         entry.meshGpu,
         next.anchor.position,
@@ -783,7 +1163,7 @@ export class XRSpatialSlotManager {
         extractScale(entry.meshGpu.transform),
       );
     } else if (next.anchor.kind === 'head') {
-      entry.meshGpu.visible = true;
+      setEntryLogicalVisible(entry, true);
       const resolved = resolveSpatialPanelAnchorPose(
         next.anchor,
         activeViewer?.meshes || [],
@@ -801,10 +1181,10 @@ export class XRSpatialSlotManager {
         activeViewer,
       );
       if (resolved) {
-        entry.meshGpu.visible = true;
+        setEntryLogicalVisible(entry, true);
         this.applyPositionPreservingOrientation(entry.meshGpu, resolved.position);
       } else {
-        entry.meshGpu.visible = false;
+        setEntryLogicalVisible(entry, false);
       }
     }
 
@@ -846,10 +1226,10 @@ export class XRSpatialSlotManager {
       if (!anchor || (anchor.kind !== 'node' && anchor.kind !== 'slot')) continue;
       const mat = resolveSpatialAnchorLocalMatrix(anchor, meshes, viewer);
       if (!mat) {
-        entry.meshGpu.visible = false;
+        setEntryLogicalVisible(entry, false);
         continue;
       }
-      entry.meshGpu.visible = true;
+      setEntryLogicalVisible(entry, true);
 
       const nowGrabbing = Boolean(isGrabbing?.(entry.meshGpu));
       if (nowGrabbing) {
@@ -902,8 +1282,29 @@ export class XRSpatialSlotManager {
     // Ensure every entry (both declarative and programmatic) is attached & rasterized.
     for (const entry of this.entries) {
       this.attachEntryToViewer(entry, viewer);
+      const fp = computeControlFingerprint(entry.element);
+      if (fp !== entry.lastControlFingerprint) {
+        entry.dirty = true;
+      }
       if (entry.dirty) {
+        if (entry.spec) {
+          const dims = measureElementDimensions(
+            entry.element,
+            entry.spec.dpi,
+            entry.spec.widthMeters,
+            entry.spec.maxHeightMeters,
+          );
+          if (
+            Math.abs(dims.widthMeters - entry.widthMeters) > 1e-3 ||
+            Math.abs(dims.heightMeters - entry.heightMeters) > 1e-3 ||
+            Math.abs(dims.cssWidthPx - entry.cssWidthPx) > 1 ||
+            Math.abs(dims.cssHeightPx - entry.cssHeightPx) > 1
+          ) {
+            applyEntryResize(entry, dims, viewer);
+          }
+        }
         this.rasterizeSlotToTexture(entry, viewer.gl);
+        entry.lastControlFingerprint = computeControlFingerprint(entry.element);
         entry.dirty = false;
       }
     }
@@ -1064,19 +1465,39 @@ export class XRSpatialSlotManager {
   }
 
   private attachMutationObserver(entry: SpatialSlotEntry): void {
-    if (typeof MutationObserver === 'undefined') return;
-    const observer = new MutationObserver(() => {
+    const markDirty = () => {
+      if (!this.entries.includes(entry)) return;
       entry.dirty = true;
-    });
-    try {
-      observer.observe(entry.element, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        characterData: true,
-      });
-    } catch (_) {}
-    entry.observer = observer;
+      this.lastViewer?.requestRender?.();
+    };
+    if (typeof MutationObserver !== 'undefined') {
+      const observer = new MutationObserver(markDirty);
+      try {
+        observer.observe(entry.element, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          characterData: true,
+        });
+      } catch (_) {}
+      entry.observer = observer;
+    }
+    if (typeof entry.element?.addEventListener === 'function') {
+      const events = ['input', 'change', 'scroll'] as const;
+      const opts: AddEventListenerOptions = {capture: true, passive: true};
+      for (const ev of events) {
+        try {
+          entry.element.addEventListener(ev, markDirty, opts);
+        } catch (_) {}
+      }
+      entry.domCleanup = () => {
+        for (const ev of events) {
+          try {
+            entry.element.removeEventListener(ev, markDirty, opts);
+          } catch (_) {}
+        }
+      };
+    }
   }
 
   private createProgrammaticEntry(
@@ -1113,12 +1534,11 @@ export class XRSpatialSlotManager {
       traits,
       viewer?.gl,
     );
-    if (
+    const initialVisible = !(
       (spec.anchor.kind === 'node' || spec.anchor.kind === 'slot') &&
       resolved === null
-    ) {
-      meshGpu.visible = false;
-    }
+    );
+    meshGpu.visible = initialVisible;
 
     const entry: SpatialSlotEntry = {
       id: spec.id,
@@ -1128,10 +1548,13 @@ export class XRSpatialSlotManager {
       meshGpu,
       widthPx: dims.widthPx,
       heightPx: dims.heightPx,
+      cssWidthPx: dims.cssWidthPx,
+      cssHeightPx: dims.cssHeightPx,
       widthMeters: dims.widthMeters,
       heightMeters: dims.heightMeters,
       dirty: true,
       observer: null,
+      logicalVisible: initialVisible,
     };
     this.attachMutationObserver(entry);
     return entry;
@@ -1207,10 +1630,13 @@ export class XRSpatialSlotManager {
       meshGpu,
       widthPx: dims.widthPx,
       heightPx: dims.heightPx,
+      cssWidthPx: dims.cssWidthPx,
+      cssHeightPx: dims.cssHeightPx,
       widthMeters: dims.widthMeters,
       heightMeters: dims.heightMeters,
       dirty: true,
       observer: null,
+      logicalVisible: anchorResolved,
     };
     this.attachMutationObserver(entry);
     return entry;
@@ -1223,13 +1649,28 @@ export class XRSpatialSlotManager {
     if (typeof document === 'undefined') return;
     const tex = entry.meshGpu.primitives?.[0]?.texture;
 
+    const rect =
+      typeof entry.element.getBoundingClientRect === 'function'
+        ? entry.element.getBoundingClientRect()
+        : null;
+    const cssW = Math.max(64, rect && rect.width > 0 ? rect.width : entry.cssWidthPx || entry.widthPx);
+    const cssH = Math.max(48, rect && rect.height > 0 ? rect.height : entry.cssHeightPx || entry.heightPx);
+    entry.cssWidthPx = cssW;
+    entry.cssHeightPx = cssH;
+
+    // 2x HiDPI backing scale for crisp VR/AR text, capped at MAX_SPATIAL_SLOT_DIMENSION (2048).
+    const hiDpiScale = Math.min(
+      2,
+      MAX_SPATIAL_SLOT_DIMENSION / Math.max(1, cssW),
+      MAX_SPATIAL_SLOT_DIMENSION / Math.max(1, cssH),
+    );
     const targetW = Math.min(
       MAX_SPATIAL_SLOT_DIMENSION,
-      Math.max(64, entry.widthPx),
+      Math.max(64, Math.round(cssW * hiDpiScale)),
     );
     const targetH = Math.min(
       MAX_SPATIAL_SLOT_DIMENSION,
-      Math.max(48, entry.heightPx),
+      Math.max(48, Math.round(cssH * hiDpiScale)),
     );
 
     let canvas = entry.canvas;
@@ -1246,29 +1687,36 @@ export class XRSpatialSlotManager {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    // 1. Immediate procedural 2D canvas render of card background & child text/buttons
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = 'rgba(22, 26, 36, 0.92)';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.strokeStyle = 'rgba(120, 160, 255, 0.45)';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(1, 1, canvas.width - 2, canvas.height - 2);
-
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 16px sans-serif';
-    const textLines = (entry.element.textContent || '')
-      .split('\n')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    let y = 28;
-    for (const line of textLines.slice(0, 6)) {
-      ctx.fillText(line.slice(0, 42), 16, y);
-      y += 24;
+    const sx = targetW / cssW;
+    const sy = targetH / cssH;
+    if (typeof ctx.setTransform === 'function') {
+      ctx.setTransform(sx, 0, 0, sy, 0, 0);
+    } else if (typeof ctx.scale === 'function') {
+      ctx.save?.();
+      ctx.scale(sx, sy);
     }
 
-    // Expose rasterized 2D canvas for ThreeJsView CanvasTexture syncing (WebGL2 & WebGPU).
+    paintSpatialPanelDOM(ctx, entry.element, cssW, cssH, {
+      hoveredElement: entry.hoveredElement,
+      activeElement: entry.activeElement,
+      hoverUV: entry.hoverUV,
+      onAsyncAssetReady: () => {
+        if (!this.entries.includes(entry)) return;
+        entry.dirty = true;
+        this.lastViewer?.requestRender?.();
+      },
+    });
+
+    if (typeof ctx.setTransform === 'function') {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+    } else if (typeof ctx.restore === 'function') {
+      ctx.restore();
+    }
+
+    // Expose rasterized 2D canvas for ThreeJsView CanvasTexture & XRQuadLayer syncing.
     entry.meshGpu.spatialCanvas = canvas;
     entry.meshGpu.spatialCanvasDirty = true;
+    entry.quadLayerDirty = true;
 
     if (!gl || !tex) return;
     try {
@@ -1302,87 +1750,532 @@ export class XRSpatialSlotManager {
   }
 
   /**
+   * Projects a 3D world ray onto a panel's plane (clamping UV to `[0, 1]`) so dragging
+   * a `<input type="range">` slider past the left/right edge smoothly pins to `min`/`max`.
+   */
+  public projectRayToPanelUV(
+    entry: SpatialSlotEntry,
+    rayOrigin: [number, number, number],
+    rayDirection: [number, number, number],
+    viewer?: any,
+  ): [number, number] | null {
+    const v = viewer ?? this.lastViewer;
+    const mesh = entry.meshGpu;
+    if (!mesh?.transform || mesh.transform.length < 16) return null;
+    const worldMat = mat4Create();
+    if (!mesh.worldSpace && v?.modelRootMatrix && v.modelRootMatrix.length === 16) {
+      mat4Multiply(worldMat, v.modelRootMatrix, mesh.transform);
+    } else if (mesh.worldSpace && mesh.worldMatrix?.length === 16) {
+      worldMat.set(mesh.worldMatrix);
+    } else {
+      worldMat.set(mesh.transform);
+    }
+    const inv = mat4Create();
+    if (!mat4Invert(inv, worldMat)) return null;
+
+    const lo = transformPointByMat4(inv, rayOrigin);
+    const ldX = inv[0] * rayDirection[0] + inv[4] * rayDirection[1] + inv[8] * rayDirection[2];
+    const ldY = inv[1] * rayDirection[0] + inv[5] * rayDirection[1] + inv[9] * rayDirection[2];
+    const ldZ = inv[2] * rayDirection[0] + inv[6] * rayDirection[1] + inv[10] * rayDirection[2];
+    if (Math.abs(ldZ) < 1e-6) return null;
+    const t = -lo[2] / ldZ;
+    if (t <= 0) return null;
+    const lx = lo[0] + ldX * t;
+    const ly = lo[1] + ldY * t;
+    const u = Math.max(0, Math.min(1, lx / Math.max(1e-4, entry.widthMeters) + 0.5));
+    const vCoord = Math.max(0, Math.min(1, ly / Math.max(1e-4, entry.heightMeters) + 0.5));
+    return [u, vCoord];
+  }
+
+  /**
+   * Full pointer state machine for stereoscopic WebXR interaction:
+   * hover reticle + highlight, `<input type="range">` live dragging, vertical drag &
+   * thumbstick scrolling, button/switch/checkbox clicks, and `pointercancel` cleanup.
+   *
+   * Returns `{target, captured}`. When `captured` is `true` on `'pointerdown'`, the
+   * input manager skips grabbing the panel so interacting with controls on a `movable`
+   * panel never yanks the panel away.
+   */
+  public handlePointerInteraction(
+    hit: XRInputHit | null,
+    eventType: 'pointerdown' | 'pointerup' | 'pointermove' | 'pointercancel' | 'click' = 'click',
+    ctx?: XRSpatialPointerContext,
+  ): {target: HTMLElement | null; captured: boolean} {
+    const rt = getSlotRuntime(this);
+    const hand = ctx?.hand ?? 'screen';
+
+    if (eventType === 'pointercancel') {
+      const cap = rt.pointerCaptures.get(hand);
+      rt.pointerCaptures.delete(hand);
+      clearHoverForHand(rt, hand, this.lastViewer);
+      if (cap) {
+        cap.entry.activeElement = null;
+        cap.entry.hoverUV = null;
+        dispatchSyntheticDOMEvent(cap.targetEl, 'pointercancel');
+        cap.entry.dirty = true;
+        this.lastViewer?.requestRender?.();
+        return {target: cap.targetEl, captured: false};
+      }
+      return {target: null, captured: false};
+    }
+
+    if (eventType === 'pointerup') {
+      const cap = rt.pointerCaptures.get(hand);
+      rt.pointerCaptures.delete(hand);
+      if (!cap) {
+        if (!hit) return {target: null, captured: false};
+        const entry = this.entries.find((e) => e.meshGpu === hit.mesh);
+        if (!entry) return {target: null, captured: false};
+        const [u, v] = Array.isArray(hit.uv) ? hit.uv : [0.5, 0.5];
+        const {parentRect, cssW, cssH} = getPanelCssMetrics(entry);
+        const target = hitTestInteractive(entry, u * cssW, (1 - v) * cssH, parentRect, v);
+        dispatchSyntheticDOMEvent(target, 'pointerup');
+        entry.dirty = true;
+        return {target, captured: false};
+      }
+
+      const {entry, targetEl, isInteractive, isSlider, initialSliderValue, scrolled} = cap;
+      entry.activeElement = null;
+      dispatchSyntheticDOMEvent(targetEl, 'pointerup');
+
+      if (isSlider) {
+        if (String((targetEl as any).value) !== initialSliderValue) {
+          dispatchSyntheticDOMEvent(targetEl, 'change');
+        }
+      } else if (!scrolled && isInteractive) {
+        if (typeof targetEl.click === 'function') {
+          targetEl.click();
+        } else {
+          dispatchSyntheticDOMEvent(targetEl, 'click');
+        }
+      }
+      entry.dirty = true;
+      this.lastViewer?.requestRender?.();
+      return {target: targetEl, captured: false};
+    }
+
+    // Active drag continuation (`pointermove` while captured)
+    if (eventType === 'pointermove' && (ctx?.buttons ?? 0) > 0) {
+      const cap = rt.pointerCaptures.get(hand);
+      if (cap) {
+        const entry = cap.entry;
+        let uv: [number, number] | null = null;
+        if (hit && hit.mesh === entry.meshGpu && Array.isArray(hit.uv)) {
+          uv = [hit.uv[0], hit.uv[1]];
+        } else if (ctx?.rayOrigin && ctx?.rayDirection) {
+          uv = this.projectRayToPanelUV(entry, ctx.rayOrigin, ctx.rayDirection);
+        }
+        if (uv) {
+          const {parentRect, cssW, cssH} = getPanelCssMetrics(entry);
+          const localX = uv[0] * cssW;
+          const localY = (1 - uv[1]) * cssH;
+          entry.hoverUV = uv;
+
+          if (cap.isSlider) {
+            if (updateRangeSliderValue(cap.targetEl, localX, parentRect)) {
+              entry.dirty = true;
+            }
+          } else if (cap.scrollContainer) {
+            const totalTravel = Math.abs(localY - cap.startLocalY);
+            if (!cap.scrolled && totalTravel >= SCROLL_DRAG_THRESHOLD_PX) {
+              cap.scrolled = true;
+            }
+            if (cap.scrolled) {
+              const sc = cap.scrollContainer as any;
+              const maxScroll = Math.max(0, (sc.scrollHeight || 0) - (sc.clientHeight || 0));
+              const dy = localY - cap.lastLocalY;
+              const nextTop = Math.max(0, Math.min(maxScroll, (sc.scrollTop || 0) - dy));
+              if (Math.abs(nextTop - (sc.scrollTop || 0)) > 0.25) {
+                sc.scrollTop = nextTop;
+                dispatchSyntheticDOMEvent(sc, 'scroll');
+              }
+            }
+          }
+          cap.lastLocalY = localY;
+          entry.dirty = true;
+          this.lastViewer?.requestRender?.();
+        }
+        dispatchSyntheticDOMEvent(cap.targetEl, 'pointermove');
+        return {target: cap.targetEl, captured: true};
+      }
+    }
+
+    // Hover leave (`hit == null` on `pointermove` with no buttons pressed)
+    if (!hit) {
+      if (eventType === 'pointermove') {
+        clearHoverForHand(rt, hand, this.lastViewer);
+      }
+      return {target: null, captured: false};
+    }
+
+    const entry = this.entries.find((e) => e.meshGpu === hit.mesh);
+    if (!entry) {
+      if (eventType === 'pointermove') clearHoverForHand(rt, hand, this.lastViewer);
+      return {target: null, captured: false};
+    }
+
+    const [u, v] = Array.isArray(hit.uv) ? hit.uv : [0.5, 0.5];
+    const {parentRect, cssW, cssH} = getPanelCssMetrics(entry);
+    const localX = u * cssW;
+    const localY = (1 - v) * cssH;
+    const targetEl = hitTestInteractive(entry, localX, localY, parentRect, v);
+    const isInteractive = targetEl !== entry.element;
+
+    if (eventType === 'pointermove') {
+      const prevEntry = rt.hoverHands.get(hand);
+      if (prevEntry && prevEntry !== entry) {
+        clearHoverForHand(rt, hand, this.lastViewer);
+      }
+      rt.hoverHands.set(hand, entry);
+
+      const prevHoverEl = entry.hoveredElement ?? null;
+      const prevUV = entry.hoverUV;
+      const nextHoverEl = isInteractive ? targetEl : null;
+      if (prevHoverEl !== nextHoverEl) {
+        if (prevHoverEl) dispatchSyntheticDOMEvent(prevHoverEl, 'pointerleave');
+        entry.hoveredElement = nextHoverEl;
+        if (nextHoverEl) dispatchSyntheticDOMEvent(nextHoverEl, 'pointerenter');
+        entry.dirty = true;
+      }
+      const uvMoved =
+        !prevUV ||
+        Math.abs(prevUV[0] - u) > 0.004 ||
+        Math.abs(prevUV[1] - v) > 0.004;
+      entry.hoverUV = [u, v];
+      if (uvMoved) {
+        entry.dirty = true;
+      }
+
+      // Thumbstick vertical scroll while hovering over a scrollable container.
+      const stickY = ctx?.thumbstickY ?? 0;
+      if (Math.abs(stickY) > 0.15) {
+        const scrollEl = findScrollableAt(entry, localX, localY, parentRect) as any;
+        if (scrollEl) {
+          const dt = Math.min(0.1, Math.max(1 / 120, ctx?.dt ?? 1 / 60));
+          const maxScroll = Math.max(
+            0,
+            (scrollEl.scrollHeight || 0) - (scrollEl.clientHeight || 0),
+          );
+          const nextTop = Math.max(
+            0,
+            Math.min(maxScroll, (scrollEl.scrollTop || 0) + stickY * THUMBSTICK_SCROLL_PX_PER_SEC * dt),
+          );
+          if (Math.abs(nextTop - (scrollEl.scrollTop || 0)) > 0.25) {
+            scrollEl.scrollTop = nextTop;
+            dispatchSyntheticDOMEvent(scrollEl, 'scroll');
+            entry.dirty = true;
+          }
+        }
+      }
+
+      dispatchSyntheticDOMEvent(targetEl, 'pointermove');
+      if (entry.dirty) this.lastViewer?.requestRender?.();
+      return {target: targetEl, captured: false};
+    }
+
+    if (eventType === 'pointerdown') {
+      entry.hoverUV = [u, v];
+      entry.hoveredElement = isInteractive ? targetEl : null;
+      const scrollEl = findScrollableAt(entry, localX, localY, parentRect);
+      const slider = isInteractive && isRangeInput(targetEl);
+      const captureScroll =
+        !isInteractive &&
+        scrollEl !== null &&
+        (!entry.spec?.movable || scrollEl !== entry.element);
+
+      if (isInteractive || captureScroll) {
+        if (isInteractive) entry.activeElement = targetEl;
+        const initialSliderValue = slider ? String((targetEl as any).value ?? '') : '';
+        rt.pointerCaptures.set(hand, {
+          entry,
+          targetEl,
+          isInteractive,
+          isSlider: slider,
+          initialSliderValue,
+          scrollContainer: scrollEl,
+          startLocalY: localY,
+          lastLocalY: localY,
+          scrolled: false,
+        });
+        dispatchSyntheticDOMEvent(targetEl, 'pointerdown');
+        if (slider) {
+          updateRangeSliderValue(targetEl, localX, parentRect);
+        }
+        entry.dirty = true;
+        this.lastViewer?.requestRender?.();
+        return {target: targetEl, captured: true};
+      }
+
+      // Non-interactive background chrome: allow `traitSystem.startGrab` if panel is movable.
+      dispatchSyntheticDOMEvent(entry.element, 'pointerdown');
+      return {target: entry.element, captured: false};
+    }
+
+    // Direct `'click'` (legacy callers & gaze-dwell)
+    if (typeof targetEl.click === 'function') {
+      targetEl.click();
+    } else {
+      dispatchSyntheticDOMEvent(targetEl, 'click');
+    }
+    entry.dirty = true;
+    this.lastViewer?.requestRender?.();
+    return {target: targetEl, captured: isInteractive};
+  }
+
+  /**
    * Maps a 3D raycast UV hit `(u, v)` on a spatial quad to the corresponding child DOM element
    * and dispatches synthetic pointer/click events.
    */
   public handleHit(
     hit: XRInputHit,
-    eventType: 'pointerdown' | 'pointerup' | 'pointermove' | 'click' = 'click',
+    eventType: 'pointerdown' | 'pointerup' | 'pointermove' | 'pointercancel' | 'click' = 'click',
+    ctx?: XRSpatialPointerContext,
   ): HTMLElement | null {
-    const entry = this.entries.find((e) => e.meshGpu === hit.mesh);
-    if (!entry) return null;
+    return this.handlePointerInteraction(hit, eventType, ctx).target;
+  }
 
-    const [u, v] = hit.uv;
-    const parentRect =
-      typeof entry.element.getBoundingClientRect === 'function'
-        ? entry.element.getBoundingClientRect()
-        : {left: 0, top: 0, width: entry.widthPx, height: entry.heightPx};
-    const cssW = parentRect.width > 0 ? parentRect.width : entry.widthPx;
-    const cssH = parentRect.height > 0 ? parentRect.height : entry.heightPx;
-    const localX = u * cssW;
-    const localY = (1 - v) * cssH;
+  /**
+   * Upgrades visible spatial panels to WebXR compositor `XRQuadLayer`s when
+   * `XRWebGLBinding.prototype.createQuadLayer` is available (Meta Quest Browser,
+   * Android XR Chrome), falling back automatically to the Three.js textured quad
+   * on WebGPU, `xr-simulator`, or browsers without WebXR Layers support.
+   */
+  public syncQuadLayers(
+    viewer: any,
+    session: any,
+    frame: any,
+    refSpace: any,
+  ): boolean {
+    if (!viewer || !session || !frame || !refSpace) return false;
+    if (viewer.isWebGPURenderer) return false;
+    const gl = (viewer.getGLContext?.() || viewer.gl) as WebGL2RenderingContext | undefined;
+    const BindingCtor = (globalThis as any)?.XRWebGLBinding;
+    const RigidTransformCtor = (globalThis as any)?.XRRigidTransform;
+    if (
+      !gl ||
+      typeof BindingCtor !== 'function' ||
+      typeof BindingCtor.prototype?.createQuadLayer !== 'function' ||
+      typeof RigidTransformCtor !== 'function' ||
+      typeof session.updateRenderState !== 'function'
+    ) {
+      return false;
+    }
 
-    const interactiveChildren = Array.from(
-      entry.element.querySelectorAll?.(
-        'button, input, select, a, [role="button"], [data-xr-action]',
-      ) || [],
-    ) as HTMLElement[];
+    const rt = getSlotRuntime(this);
+    if (rt.quadBindingSession !== session) {
+      this.clearQuadLayers(rt.quadBindingSession);
+      rt.quadBindingSession = session;
+      rt.quadBinding = null;
+      rt.quadLayersUnsupported = false;
+      rt.activeQuadLayers = [];
+    }
+    if (rt.quadLayersUnsupported) return false;
 
-    let targetEl: HTMLElement = entry.element;
-    if (interactiveChildren.length > 0) {
-      for (const child of interactiveChildren) {
-        const r =
-          typeof child.getBoundingClientRect === 'function'
-            ? child.getBoundingClientRect()
-            : null;
-        if (r && r.width > 0 && r.height > 0) {
-          const cx = r.left - parentRect.left;
-          const cy = r.top - parentRect.top;
-          if (
-            localX >= cx &&
-            localX <= cx + r.width &&
-            localY >= cy &&
-            localY <= cy + r.height
-          ) {
-            targetEl = child;
-            break;
-          }
-        } else {
-          const idx = Math.min(
-            interactiveChildren.length - 1,
-            Math.floor((1 - v) * interactiveChildren.length),
-          );
-          targetEl = interactiveChildren[Math.max(0, idx)];
-          break;
-        }
+    if (!rt.quadBinding) {
+      try {
+        rt.quadBinding = new BindingCtor(session, gl);
+      } catch (_) {
+        rt.quadLayersUnsupported = true;
+        return false;
       }
     }
 
-    if (typeof targetEl.click === 'function' && eventType === 'click') {
-      targetEl.click();
-    } else if (
-      typeof targetEl.dispatchEvent === 'function' &&
-      typeof Event !== 'undefined'
-    ) {
-      targetEl.dispatchEvent(new Event(eventType, {bubbles: true}));
+    const renderState = session.renderState;
+    const baseLayer = renderState?.layers?.[0] ?? renderState?.baseLayer;
+    if (!baseLayer) return false;
+
+    const nextQuadLayers: any[] = [];
+    const tmpWorld = mat4Create();
+
+    for (const entry of this.entries) {
+      const logicalVis = entry.logicalVisible !== false;
+      const wantsQuad =
+        logicalVis &&
+        entry.spec?.preferQuadLayer !== false &&
+        Boolean(entry.canvas && entry.canvas.width > 0 && entry.canvas.height > 0);
+
+      if (!wantsQuad) {
+        if (entry.meshGpu) {
+          entry.meshGpu.renderViaQuadLayer = false;
+          entry.meshGpu.visible = logicalVis;
+        }
+        destroyEntryQuadLayer(entry);
+        continue;
+      }
+
+      const canvas = entry.canvas!;
+      const mesh = entry.meshGpu;
+      if (!mesh.worldSpace && viewer.modelRootMatrix?.length === 16) {
+        mat4Multiply(tmpWorld, viewer.modelRootMatrix, mesh.transform);
+      } else if (mesh.worldSpace && mesh.worldMatrix?.length === 16) {
+        tmpWorld.set(mesh.worldMatrix);
+      } else {
+        tmpWorld.set(mesh.transform);
+      }
+
+      const worldPos = extractPosition(tmpWorld);
+      const worldQuat = extractQuaternion(tmpWorld);
+      const worldScale = extractScale(tmpWorld);
+      // W3C WebXR Layers spec: XRQuadLayer.width / height are HALF-EXTENTS in meters.
+      const halfW = Math.max(0.01, 0.5 * entry.widthMeters * worldScale[0]);
+      const halfH = Math.max(0.01, 0.5 * entry.heightMeters * worldScale[1]);
+
+      if (
+        !entry.quadLayer ||
+        entry.quadLayerW !== canvas.width ||
+        entry.quadLayerH !== canvas.height
+      ) {
+        destroyEntryQuadLayer(entry);
+        try {
+          entry.quadLayer = rt.quadBinding.createQuadLayer({
+            space: refSpace,
+            viewPixelWidth: canvas.width,
+            viewPixelHeight: canvas.height,
+            layout: 'mono',
+            width: halfW,
+            height: halfH,
+            isStatic: false,
+          });
+          entry.quadLayerW = canvas.width;
+          entry.quadLayerH = canvas.height;
+          entry.quadLayerDirty = true;
+        } catch (_) {
+          // Graceful per-session fallback if `layers` feature was not granted.
+          rt.quadLayersUnsupported = true;
+          this.clearQuadLayers(session);
+          return false;
+        }
+      }
+
+      const layer = entry.quadLayer;
+      try {
+        layer.transform = new RigidTransformCtor(
+          {x: worldPos[0], y: worldPos[1], z: worldPos[2], w: 1},
+          {x: worldQuat[0], y: worldQuat[1], z: worldQuat[2], w: worldQuat[3]},
+        );
+        if (Math.abs((layer.width ?? 0) - halfW) > 1e-4) layer.width = halfW;
+        if (Math.abs((layer.height ?? 0) - halfH) > 1e-4) layer.height = halfH;
+      } catch (_) {}
+
+      if (entry.quadLayerDirty || layer.needsRedraw) {
+        try {
+          const subImage = rt.quadBinding.getSubImage?.(layer, frame);
+          if (subImage?.colorTexture) {
+            const prevFlip =
+              typeof gl.getParameter === 'function'
+                ? gl.getParameter(gl.UNPACK_FLIP_Y_WEBGL)
+                : false;
+            const vpX = subImage.viewport?.x ?? 0;
+            const vpY = subImage.viewport?.y ?? 0;
+            gl.pixelStorei?.(gl.UNPACK_FLIP_Y_WEBGL, true);
+            gl.bindTexture(gl.TEXTURE_2D, subImage.colorTexture);
+            gl.texSubImage2D(
+              gl.TEXTURE_2D,
+              0,
+              vpX,
+              vpY,
+              gl.RGBA,
+              gl.UNSIGNED_BYTE,
+              canvas,
+            );
+            gl.pixelStorei?.(gl.UNPACK_FLIP_Y_WEBGL, Boolean(prevFlip));
+            entry.quadLayerDirty = false;
+          }
+        } catch (_) {}
+      }
+
+      mesh.renderViaQuadLayer = true;
+      mesh.visible = false;
+      nextQuadLayers.push(layer);
     }
 
-    if (eventType !== 'pointermove') {
-      entry.dirty = true;
+    const changed =
+      nextQuadLayers.length !== rt.activeQuadLayers.length ||
+      nextQuadLayers.some((l, idx) => l !== rt.activeQuadLayers[idx]);
+    if (changed) {
+      rt.activeQuadLayers = nextQuadLayers;
+      try {
+        session.updateRenderState({layers: [baseLayer, ...nextQuadLayers]});
+      } catch (_) {
+        rt.quadLayersUnsupported = true;
+        this.clearQuadLayers(session);
+        return false;
+      }
     }
-    return targetEl;
+
+    return nextQuadLayers.length > 0;
+  }
+
+  /** Destroys active `XRQuadLayer`s and restores Three.js quad rendering cleanly. */
+  public clearQuadLayers(session?: any): void {
+    const rt = getSlotRuntime(this);
+    const activeSession = session ?? rt.quadBindingSession;
+    for (const entry of this.entries) {
+      destroyEntryQuadLayer(entry);
+      if (entry.meshGpu) {
+        entry.meshGpu.renderViaQuadLayer = false;
+        entry.meshGpu.visible = entry.logicalVisible !== false;
+      }
+    }
+    if (rt.activeQuadLayers.length > 0 && activeSession?.updateRenderState) {
+      const baseLayer =
+        activeSession.renderState?.layers?.[0] ?? activeSession.renderState?.baseLayer;
+      if (baseLayer) {
+        try {
+          activeSession.updateRenderState({layers: [baseLayer]});
+        } catch (_) {}
+      }
+    }
+    rt.activeQuadLayers = [];
+    if (!session || session === rt.quadBindingSession) {
+      rt.quadBindingSession = null;
+      rt.quadBinding = null;
+      rt.quadLayersUnsupported = false;
+    }
   }
 
   private deleteEntryGpuResources(
     entry: SpatialSlotEntry,
     gl?: WebGL2RenderingContext | null,
   ): void {
+    const rt = getSlotRuntime(this);
+    for (const [hand, cap] of rt.pointerCaptures.entries()) {
+      if (cap.entry === entry) rt.pointerCaptures.delete(hand);
+    }
+    for (const [hand, hovered] of rt.hoverHands.entries()) {
+      if (hovered === entry) rt.hoverHands.delete(hand);
+    }
+    entry.hoveredElement = null;
+    entry.activeElement = null;
+    entry.hoverUV = null;
+
+    const hadQuad = Boolean(entry.quadLayer);
+    const removedLayer = entry.quadLayer;
+    destroyEntryQuadLayer(entry);
+    if (hadQuad && removedLayer) {
+      const next = rt.activeQuadLayers.filter((l) => l !== removedLayer);
+      if (next.length !== rt.activeQuadLayers.length) {
+        rt.activeQuadLayers = next;
+        const activeSession = rt.quadBindingSession;
+        const baseLayer =
+          activeSession?.renderState?.layers?.[0] ?? activeSession?.renderState?.baseLayer;
+        if (baseLayer && typeof activeSession?.updateRenderState === 'function') {
+          try {
+            activeSession.updateRenderState({layers: [baseLayer, ...next]});
+          } catch (_) {}
+        }
+      }
+    }
+
     entry.observer?.disconnect();
     entry.observer = null;
+    entry.domCleanup?.();
+    entry.domCleanup = undefined;
     entry.canvas = null;
     if (entry.meshGpu) {
       entry.meshGpu.spatialCanvas = null;
       entry.meshGpu.spatialCanvasDirty = false;
+      entry.meshGpu.renderViaQuadLayer = false;
     }
     if (!gl) return;
     const prim = entry.meshGpu?.primitives?.[0];
@@ -1404,6 +2297,10 @@ export class XRSpatialSlotManager {
   }
 
   public dispose(gl?: WebGL2RenderingContext | null): void {
+    const rt = getSlotRuntime(this);
+    this.clearQuadLayers();
+    rt.pointerCaptures.clear();
+    rt.hoverHands.clear();
     const meshes: any[] | undefined = this.lastViewer?.meshes;
     for (const entry of this.entries) {
       this.deleteEntryGpuResources(entry, gl ?? this.lastViewer?.gl);

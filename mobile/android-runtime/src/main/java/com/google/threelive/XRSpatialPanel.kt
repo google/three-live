@@ -490,6 +490,47 @@ object XRSpatialPanelMath {
       ndcZ in -1f..1f && ndcX in -1f..1f && ndcY in -1f..1f
     return XRProjectedScreenPoint(x, y, ndcZ, visible)
   }
+
+  /**
+   * Computes auto-fitted physical panel height in meters from content aspect ratio,
+   * clamped to `[XRSpatialPanelSpec.MIN_DIMENSION_METERS, maxHeightMeters]`
+   * (parity with Web `fitPanelHeightMeters` and iOS `XRSpatialPanelMath.fitPanelHeightMeters`).
+   */
+  fun fitPanelHeightMeters(
+    widthMeters: Float,
+    maxHeightMeters: Float,
+    contentWidthPx: Float,
+    contentHeightPx: Float,
+  ): Float {
+    val safeW =
+      if (widthMeters.isFinite()) {
+        widthMeters.coerceIn(
+          XRSpatialPanelSpec.MIN_DIMENSION_METERS,
+          XRSpatialPanelSpec.MAX_DIMENSION_METERS,
+        )
+      } else {
+        XRSpatialPanelSpec.DEFAULT_WIDTH_METERS
+      }
+    val safeMaxH =
+      if (maxHeightMeters.isFinite()) {
+        maxHeightMeters.coerceIn(
+          XRSpatialPanelSpec.MIN_DIMENSION_METERS,
+          XRSpatialPanelSpec.MAX_DIMENSION_METERS,
+        )
+      } else {
+        XRSpatialPanelSpec.DEFAULT_MAX_HEIGHT_METERS
+      }
+    if (
+      !contentWidthPx.isFinite() ||
+        !contentHeightPx.isFinite() ||
+        contentWidthPx <= 0f ||
+        contentHeightPx <= 0f
+    ) {
+      return safeMaxH
+    }
+    val aspect = contentHeightPx / contentWidthPx
+    return (safeW * aspect).coerceIn(XRSpatialPanelSpec.MIN_DIMENSION_METERS, safeMaxH)
+  }
 }
 
 /** Observer for panel lifecycle mutations on [XRSpatialPanelRegistry]. */

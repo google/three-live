@@ -425,6 +425,35 @@ class ThreeLiveSceneCorePanelTest {
   }
 
   @Test
+  fun mountPanelAutoFitsCompactViewHeightAndExposesPose() {
+    val compactView =
+      object : View(activity) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+          val w = MeasureSpec.getSize(widthMeasureSpec)
+          setMeasuredDimension(w, (w * 0.5f).toInt())
+        }
+      }
+    val spec =
+      XRSpatialPanelSpec(
+        id = "compact",
+        anchor = XRSpatialPanelAnchor.World(x = 0.2f, y = 1.1f, z = -1.5f),
+        widthMeters = 0.48f,
+        maxHeightMeters = 0.60f,
+        dpi = 1000,
+      )
+    val entity = panels.mountPanel(spec, compactView)
+    assertEquals(0.48f, entity.size.width, 1e-4f)
+    assertEquals(0.24f, entity.size.height, 1e-3f)
+
+    val queriedPose = panels.getPanelPose("compact")
+    assertNotNull(queriedPose)
+    assertEquals(0.2f, queriedPose!!.x, 1e-4f)
+    assertEquals(1.1f, queriedPose.y, 1e-4f)
+    assertEquals(-1.5f, queriedPose.z, 1e-4f)
+    assertNull(panels.getPanelPose("missing"))
+  }
+
+  @Test
   fun closeAndDestroyAreIdempotentAndCleanUpPanels() {
     panels.mountPanel(XRSpatialPanelSpec("a", XRSpatialPanelAnchor.Head()), View(activity))
     panels.close()

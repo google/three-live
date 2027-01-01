@@ -323,6 +323,27 @@ final class XRSpatialPanelTests: XCTestCase {
       XCTAssertEqual(forward.x, 1.0, accuracy: 1e-3)
       XCTAssertEqual(forward.y, 0.0, accuracy: 1e-3)
       XCTAssertEqual(forward.z, 0.0, accuracy: 1e-3)
+
+      let queriedPose = try XCTUnwrap(rkSession.spatialPanelPose(for: "baked-callout"))
+      XCTAssertEqual(queriedPose.position.x, 2.0, accuracy: 1e-4)
+      XCTAssertEqual(queriedPose.position.y, 1.5, accuracy: 1e-4)
+      XCTAssertEqual(queriedPose.position.z, -4.0, accuracy: 1e-4)
+      XCTAssertNil(rkSession.spatialPanelPose(for: "missing"))
+    }
+
+    func testFitPanelHeightMetersMatchesAspectAndClamps() {
+      let half = XRSpatialPanelMath.fitPanelHeightMeters(
+        widthMeters: 0.48, maxHeightMeters: 0.60, contentWidthPx: 480, contentHeightPx: 240)
+      XCTAssertEqual(half, 0.24, accuracy: 1e-5)
+      let clampedMax = XRSpatialPanelMath.fitPanelHeightMeters(
+        widthMeters: 0.48, maxHeightMeters: 0.60, contentWidthPx: 400, contentHeightPx: 1200)
+      XCTAssertEqual(clampedMax, 0.60, accuracy: 1e-5)
+      let clampedMin = XRSpatialPanelMath.fitPanelHeightMeters(
+        widthMeters: 0.48, maxHeightMeters: 0.60, contentWidthPx: 480, contentHeightPx: 10)
+      XCTAssertEqual(clampedMin, XRSpatialPanelSpec.minDimensionMeters, accuracy: 1e-5)
+      let invalidFallback = XRSpatialPanelMath.fitPanelHeightMeters(
+        widthMeters: 0.48, maxHeightMeters: 0.60, contentWidthPx: 0, contentHeightPx: 200)
+      XCTAssertEqual(invalidFallback, 0.60, accuracy: 1e-5)
     }
 
     private static func makeGLB(json: String) -> Data {

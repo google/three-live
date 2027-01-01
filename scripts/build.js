@@ -3009,7 +3009,9 @@ function reportSizes() {
     // +~2.5 KB gz for framework-agnostic SpatialPanel host (`mountSpatialPanel`, `updateSpatialPanel`,
     // `unmountSpatialPanel`, `projectSceneNodeToScreen`, `node`/`slot`/`head`/`world` anchors,
     // model-local transform safety, movable offset retention, and WebGPU/WebGL2 resize hygiene).
-    {name: 'three-live-xr.min.js', budgetKb: '51', noTerserBudgetKb: '52'},
+    // +~8.1 KB gz for Milestone 3 rich stereoscopic WebXR panels: 2x HiDPI DOM-box Canvas 2D painter,
+    // full hover/slider/scroll/thumbstick/cancel raycast bridge, and WebXR compositor XRQuadLayer support.
+    {name: 'three-live-xr.min.js', budgetKb: '60', noTerserBudgetKb: '62'},
     // +0.7 KB gz: XRHeightfieldPhysics extends XRPhysics, which now collides with scene meshes and tosses on tap.
     // Main sits at ~10.98 KB gz, so the near-touch occluder / look-back expiry
     // fixes have no headroom left under 11; 12 is the next integer budget.

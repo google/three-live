@@ -230,6 +230,30 @@ class XRSpatialPanelTest {
     assertEquals(listOf("mount:hud:0.45", "update:hud:0.6", "unmount:hud"), events)
   }
 
+  @Test
+  fun fitPanelHeightMetersMatchesAspectAndClamps() {
+    assertEquals(
+      0.24f,
+      XRSpatialPanelMath.fitPanelHeightMeters(0.48f, 0.60f, 480f, 240f),
+      1e-5f,
+    )
+    assertEquals(
+      0.60f,
+      XRSpatialPanelMath.fitPanelHeightMeters(0.48f, 0.60f, 400f, 1200f),
+      1e-5f,
+    )
+    assertEquals(
+      XRSpatialPanelSpec.MIN_DIMENSION_METERS,
+      XRSpatialPanelMath.fitPanelHeightMeters(0.48f, 0.60f, 480f, 10f),
+      1e-5f,
+    )
+    assertEquals(
+      0.60f,
+      XRSpatialPanelMath.fitPanelHeightMeters(0.48f, 0.60f, 0f, 200f),
+      1e-5f,
+    )
+  }
+
   private fun rotateZByQuat(q: FloatArray): FloatArray {
     val x = q[0]; val y = q[1]; val z = q[2]; val w = q[3]
     // Rotate (0, 0, 1) by unit quaternion (x, y, z, w).

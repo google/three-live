@@ -95,6 +95,7 @@ import type {
   SpatialPanelAnchor,
   SpatialPanelBillboard,
   SpatialPanelHandle,
+  SpatialPanelPose,
   SpatialPanelSpec,
 } from './three-live/src/xr/xr-spatial-slot';
 export {
@@ -104,6 +105,7 @@ export {
   MAX_SPATIAL_PANEL_METERS,
   MIN_SPATIAL_PANEL_METERS,
   findSpatialAnchorMesh,
+  fitPanelHeightMeters,
   normalizeSpatialPanelSpec,
   projectSceneNodeToScreen,
   resolveSpatialPanelAnchorPose,
@@ -112,6 +114,7 @@ export {
   type SpatialPanelAnchor,
   type SpatialPanelBillboard,
   type SpatialPanelHandle,
+  type SpatialPanelPose,
   type SpatialPanelSpec,
 } from './three-live/src/xr/xr-spatial-slot';
 
@@ -1491,6 +1494,8 @@ declare module './three-live/src/three-live-element' {
     unmountSpatialPanel?(id: string, customViewer?: unknown): boolean;
     /** Returns normalized copies of all programmatically mounted spatial panels (`three-live/xr-engine`). */
     getSpatialPanels?(): NormalizedSpatialPanelSpec[];
+    /** Returns the current model-local position and quaternion of a mounted spatial panel (`three-live/xr-engine`). */
+    getSpatialPanelPose?(id: string): SpatialPanelPose | null;
     /** Projects a named glTF scene node onto 2D viewport coordinates (`three-live/xr-engine`). */
     projectNodeToScreen?(
       nodeName: string,
