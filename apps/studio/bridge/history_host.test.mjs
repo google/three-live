@@ -1947,18 +1947,26 @@ test('Closed Bridge + active Demo isolates Edit, Direct Edit, Restore, Undo, Con
 });
 
 test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scene Script modal & 3-platform parity', async () => {
-  // 1. manifest.json has 5 featured demos (instanced marked featured: false) -> +1 Create tile = neat 3x2 grid
+  // 1. manifest.json has 7 featured demos (instanced, pagoda, spheres marked featured: false) -> +1 Create tile = neat 4x2 grid
   const scenesDir = path.resolve(STUDIO_ROOT, '..', '..', 'examples', 'scenes');
   const manifest = JSON.parse(fs.readFileSync(path.join(scenesDir, 'manifest.json'), 'utf8'));
   const featured = manifest.filter((d) => d.featured !== false);
-  assert.equal(featured.length, 5, 'expected 5 featured demos alongside 1 Create tile');
+  assert.equal(featured.length, 7, 'expected 7 featured demos alongside 1 Create tile');
   assert.equal(manifest.find((d) => d.id === 'instanced')?.featured, false, 'instanced demo should be featured: false');
   assert.equal(manifest.find((d) => d.id === 'pagoda')?.featured, false, 'pagoda stays linkable but leaves the zero state');
+  assert.equal(manifest.find((d) => d.id === 'spheres')?.featured, false, 'living room stays linkable but leaves the zero state');
   assert.ok(featured.some((d) => d.id === 'ballpit'), 'ballpit is the zero-state XR demo');
+  assert.ok(featured.some((d) => d.id === 'guest_house'), 'guest_house is featured on the zero state');
+  assert.ok(featured.some((d) => d.id === 'robot_arm'), 'robot_arm is featured on the zero state');
+  assert.ok(featured.some((d) => d.id === 'protein'), 'protein is featured on the zero state');
   for (const hostPath of [ANDROID_HOST_PATH, IOS_HOST_PATH]) {
     const lines = readHostByPath(hostPath).split('\n').filter((l) => l.includes('DemoScene('));
     assert.ok(lines.some((l) => l.includes('"ballpit.js"') && !l.includes('featured')), `${path.basename(hostPath)} features ballpit`);
+    assert.ok(lines.some((l) => l.includes('"guest_house.js"') && !l.includes('featured')), `${path.basename(hostPath)} features guest_house`);
+    assert.ok(lines.some((l) => l.includes('"robot_arm.js"') && !l.includes('featured')), `${path.basename(hostPath)} features robot_arm`);
+    assert.ok(lines.some((l) => l.includes('"protein.js"') && !l.includes('featured')), `${path.basename(hostPath)} features protein`);
     assert.match(lines.find((l) => l.includes('"pagoda.js"')) || '', /featured\s*[:=]\s*false/);
+    assert.match(lines.find((l) => l.includes('"living_room.js"')) || '', /featured\s*[:=]\s*false/);
   }
 
   // 2. index.tsx structure: single Close project button (not in Edit), unified SCENE card, Create tile, both modals, onError
@@ -2028,7 +2036,7 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
   try {
     await h.hosts['studio.init'].run({});
     await new Promise((r) => setTimeout(r, 25));
-    assert.equal((h.state.get('demoScenes') || []).length, 5, 'zero state demoScenes should exclude unfeatured instanced');
+    assert.equal((h.state.get('demoScenes') || []).length, 7, 'zero state demoScenes should exclude unfeatured instanced/pagoda/spheres');
 
     // Deep-linking/loading instanced by id still works
     await h.hosts['studio.loadDemo'].run({args: {id: 'instanced'}});

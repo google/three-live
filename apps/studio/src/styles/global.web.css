@@ -192,6 +192,16 @@ html, body {
   }
 }
 
+@media (min-width: 920px) and (min-height: 560px) {
+  .studio-zero-state {
+    width: 880px;
+  }
+
+  .studio-demo-strip.ae-stack.ae-row {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
 .studio-demo-tile:hover {
   border-color: rgba(56, 189, 248, 0.52);
   background: rgba(56, 189, 248, 0.08);

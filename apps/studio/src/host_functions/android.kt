@@ -43,7 +43,10 @@ object AppHostFunctions {
   internal val defaultDemoScenes =
     listOf(
       DemoScene("espresso", "espresso.js", "thumb-espresso.jpg", "PBR · Product", "Espresso", "Commercial E61 espresso machine with brushed steel body, brew group, and crema stream", listOf("artifact")),
-      DemoScene("spheres", "living_room.js", "thumb-spheres.jpg", "Interior · Light", "Living Room", "Minimalist sunlit living room with walnut sofa, coffee table, and fluted ceramic & brass lamp", listOf("living_room", "living-room")),
+      DemoScene("guest_house", "guest_house.js", "thumb-guest-house.jpg", "Architecture · Solar", "Guest House", "Modernist backyard guest house with cedar siding, furnished interior, and solar daylight", listOf("guest-house", "guesthouse")),
+      DemoScene("robot_arm", "robot_arm.js", "thumb-robot-arm.jpg", "Robotics · Motion", "Robot Arm", "Animated 6-DOF articulated industrial robot arm with interactive pick-and-place cycle", listOf("robot-arm", "robotarm", "robot")),
+      DemoScene("protein", "protein.js", "thumb-protein.jpg", "Science · Molecular", "Protein Complex", "80-residue folded ribbon protein with bound small-molecule ligand and hydrogen bonds", listOf("protein-complex", "molecule")),
+      DemoScene("spheres", "living_room.js", "thumb-spheres.jpg", "Interior · Light", "Living Room", "Minimalist sunlit living room with walnut sofa, coffee table, and fluted ceramic & brass lamp", listOf("living_room", "living-room"), featured = false),
       DemoScene("cad", "cad_gears.js", "thumb-cad.jpg", "CAD · CSG", "CAD Gears", "CNC-machined planetary gearbox with CSG billet carrier, 16-tooth involute gears, and instanced bolts", listOf("cad_gears", "cad-gears")),
       DemoScene("tsl", "holo_tsl.js", "thumb-tsl.jpg", "Shaders · TSL", "Holo TSL", "Loop-free TSL node materials with procedural Voronoi alloy core and animated Fresnel energy shield", listOf("holo_tsl", "holo-tsl")),
       DemoScene("instanced", "instanced_lattice.js", "thumb-instanced.jpg", "GPU Instancing", "Instanced Lattice", "125-instance hardware GPU crystal lattice around a glowing core", listOf("instanced_lattice", "instanced-lattice"), featured = false),
