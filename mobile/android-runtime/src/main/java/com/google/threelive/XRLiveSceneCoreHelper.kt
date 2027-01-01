@@ -526,6 +526,12 @@ data class XRLiveNodeTraits(
   val pointerEvents: String? = null,
   /** Canonical XR trait schema version (defaults to 1). */
   val schemaVersion: Int = 1,
+  /**
+   * The node's column-major transform relative to the entity a [SceneCoreComponentApplier] hook
+   * receives. [XRLiveSceneCoreHelper.applyTraitsFromGlb] sets it, because it passes the scene's root
+   * entity for every node. `null` means the entity is the node itself.
+   */
+  val entityFromNode: List<Double>? = null,
 ) {
   /** Binary-compatible constructor matching the original 8-parameter signature. */
   constructor(
@@ -851,18 +857,41 @@ object XRLiveSceneCoreHelper {
     return if (out.isEmpty()) null else out
   }
 
-  /** Extracts spatial traits from [glb] and invokes [applier] hooks for [rootEntity]. */
+  /**
+   * Extracts spatial traits from [glb] and invokes [applier] hooks for [rootEntity].
+   *
+   * Every hook receives [rootEntity], with the node's place under it in
+   * [XRLiveNodeTraits.entityFromNode].
+   */
   @JvmStatic
   fun <EntityT> applyTraitsFromGlb(
     glb: ByteBuffer,
     rootEntity: EntityT,
     applier: SceneCoreComponentApplier<EntityT>,
   ): List<XRLiveNodeTraits> {
-    val traitsList = extractNodeTraits(glb)
+    val json = extractGlbJsonChunk(glb) ?: return emptyList()
+    val root = MiniJson.parseObjectOrNull(json)
+    val traitsList = if (root != null) parseNodeTraits(root) else parseNodeTraitsFromGltfJson(json)
+    val nodes = MiniJson.asList(root?.get("nodes")).orEmpty()
+    val parentOf = if (traitsList.isEmpty()) emptyMap() else parentIndices(nodes)
     for (trait in traitsList) {
-      applyTraits(trait, rootEntity, applier)
+      val matrix = AssetResolver.sceneMatrix(nodes, parentOf, trait.nodeIndex).toList()
+      val placed =
+        if (matrix.all { it.isFinite() }) trait.copy(entityFromNode = matrix) else trait
+      applyTraits(placed, rootEntity, applier)
     }
     return traitsList
+  }
+
+  private fun parentIndices(nodes: List<Any?>): Map<Int, Int> {
+    val parentOf = HashMap<Int, Int>()
+    for ((parent, raw) in nodes.withIndex()) {
+      for (child in MiniJson.asList(MiniJson.asMap(raw)?.get("children")).orEmpty()) {
+        val index = (child as? Number)?.toInt() ?: continue
+        if (index !in parentOf) parentOf[index] = parent
+      }
+    }
+    return parentOf
   }
 
   /** Invokes every [applier] hook relevant to [trait] on [entity]. */

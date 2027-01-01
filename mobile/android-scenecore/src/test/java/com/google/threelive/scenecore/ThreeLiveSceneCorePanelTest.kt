@@ -22,6 +22,7 @@ import androidx.activity.ComponentActivity
 import androidx.xr.runtime.Session
 import androidx.xr.runtime.SessionCreateSuccess
 import androidx.xr.runtime.math.Pose
+import androidx.xr.runtime.math.Vector3
 import androidx.xr.scenecore.Entity
 import androidx.xr.scenecore.MovableComponent
 import androidx.xr.scenecore.PanelEntity
@@ -365,6 +366,65 @@ class ThreeLiveSceneCorePanelTest {
   }
 
   @Test
+  fun movablePanelStaysWhereTheUserPutItUntilItsAnchorChanges() {
+    val spec =
+      XRSpatialPanelSpec(
+        id = "moved",
+        anchor = XRSpatialPanelAnchor.World(x = 0f, y = 1f, z = -1f),
+        movable = true,
+      )
+    val entity = panels.mountPanel(spec, View(activity))
+    entity.setPose(Pose(Vector3(0.7f, 1.2f, -0.5f)))
+
+    panels.updateHeadPose(position = floatArrayOf(1f, 0f, 0f))
+    assertTranslation(0.7f, 1.2f, -0.5f, entity)
+
+    assertTrue(panels.updatePanel(spec.copy(widthMeters = 0.8f)))
+    assertEquals(0.8f, entity.size.width, 1e-4f)
+    assertTranslation(0.7f, 1.2f, -0.5f, entity)
+
+    val elsewhere = XRSpatialPanelAnchor.World(x = -1f, y = 1f, z = -1f)
+    assertTrue(panels.updatePanel(spec.copy(anchor = elsewhere)))
+    assertTranslation(-1f, 1f, -1f, entity)
+  }
+
+  @Test
+  fun slotPanelsSitAtTheirOwnNodes() {
+    val glb =
+      glb(
+        """{"name":"Car","translation":[0,0,2],"scale":[2,2,2],"children":[1,2]},""" +
+          """{"name":"Left","translation":[-1,0,0],"extras":{"xr":{"spatialSlot":"left"}}},""" +
+          """{"name":"Right","translation":[1,0,0],"rotation":[0,0.70710678,0,0.70710678],""" +
+          """"extras":{"xr":{"spatialSlot":"right"}}}"""
+      )
+    // One panel is mounted before the GLB loads and one after.
+    val left =
+      panels.mountPanel(
+        XRSpatialPanelSpec("l", XRSpatialPanelAnchor.Slot("left")),
+        View(activity),
+      )
+    XRLiveSceneCoreHelper.applyTraitsFromGlb(glb, root, panels)
+    val right =
+      panels.mountPanel(
+        XRSpatialPanelSpec("r", XRSpatialPanelAnchor.Slot("right", offsetZ = 0.5f)),
+        View(activity),
+      )
+
+    assertSame(root, left.parent)
+    assertSame(root, right.parent)
+    assertTranslation(-2f, 0f, 2f, left)
+    // The offset follows the node's quarter turn about Y and its parent's scale of 2.
+    assertTranslation(3f, 0f, 2f, right)
+    assertEquals(0.7071f, right.getPose().rotation.y, 1e-3f)
+
+    // A slot entity registered by the app is the node itself, so no offset applies.
+    val own = Entity.create(session, "own", Pose.Identity, root)
+    panels.registerSlotEntity("left", own)
+    assertSame(own, left.parent)
+    assertTranslation(0f, 0f, 0f, left)
+  }
+
+  @Test
   fun closeAndDestroyAreIdempotentAndCleanUpPanels() {
     panels.mountPanel(XRSpatialPanelSpec("a", XRSpatialPanelAnchor.Head()), View(activity))
     panels.close()
@@ -378,6 +438,13 @@ class ThreeLiveSceneCorePanelTest {
     idle()
     assertTrue(second.mountedPanels().isEmpty())
     assertEquals("unmount:b", events.last())
+  }
+
+  private fun assertTranslation(x: Float, y: Float, z: Float, entity: Entity) {
+    val t = entity.getPose().translation
+    assertEquals(x, t.x, 1e-4f)
+    assertEquals(y, t.y, 1e-4f)
+    assertEquals(z, t.z, 1e-4f)
   }
 
   private fun idle() = shadowOf(Looper.getMainLooper()).idle()
