@@ -213,6 +213,19 @@ try await head.start()
 Start it once your `ImmersiveSpace` is open, and call `head.stop()` when the space closes. visionOS
 doesn't report a usable head pose without one.
 
+`XRPlaneDetectionSource` supplies the floors, tables, and walls that visionOS detects, as the
+`TrackedPlane` values that `WorldUnderstanding`, `XRDetections`, and `AISpatialPriors` take:
+
+```swift
+let surfaces = XRPlaneDetectionSource()
+surfaces.capabilities = ThreeLiveCapabilities(sensors: true)
+try await surfaces.start()
+let hit = WorldUnderstanding.hitTestPlanes(surfaces.planes, origin: origin, direction: direction)
+```
+
+It also needs an open `ImmersiveSpace`, and `NSWorldSensingUsageDescription` in Info.plist. It isn't
+supported in the simulator.
+
 ## Native headset XR bridges (visionOS and Android XR)
 
 Some headset features only exist as an API of the operating system. A small native bridge connects each one to the shared runtime. They have no web version, so [`docs/parity.json`](../../docs/parity.json) doesn't track them. Update this table when you add a bridge.
@@ -223,7 +236,7 @@ Some headset features only exist as an API of the operating system. A small nati
 | Hand tracking | `XRHandTrackingSource` | `AndroidXrHandJointSource` in [`android-hands-androidxr`](../android-hands-androidxr) |
 | Grounding shadows | `GroundingShadowComponent`, set by `XRLiveRealityKitSession` (visionOS 2) | No bridge yet |
 | Head pose | `XRHeadTrackingSource` | No bridge yet: the app passes `headPose` to `step` |
-| Planes | No bridge yet: the app passes `TrackedPlane` values | No bridge yet: the app passes `TrackedPlane` values |
+| Planes | `XRPlaneDetectionSource` | No bridge yet: the app passes `TrackedPlane` values |
 | World anchor persistence | No bridge yet: poses are saved through `anchorStoreSet`, not as system anchors | No bridge yet: same as visionOS |
 
 ## Building the XCFramework locally
