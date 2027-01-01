@@ -222,7 +222,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--testdata-dir",
-        default=os.path.abspath(os.path.join(os.path.dirname(__file__), "../../testdata")),
+        default=os.path.abspath(os.path.join(os.path.dirname(__file__), "../testdata")),
         help="Path to robotics/testdata directory",
     )
     args = parser.parse_args(argv)

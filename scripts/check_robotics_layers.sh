@@ -29,25 +29,31 @@ crate_names() {
 }
 
 kernels_crates="$(crate_names -p three-live-compiler --no-default-features --features kernels,jni --target all -e normal,build)"
-if grep -Eiw '^(three-live-robotics-core|rapier3d|parry3d|boa_engine)$' <<<"${kernels_crates}"; then
+if grep -Eiw '^(three-live-robotics-core|three-live-robotics-cli|rapier3d|parry3d|boa_engine)$' <<<"${kernels_crates}"; then
   echo "error: three-live-compiler kernels must not depend on robotics, Rapier, or Boa." >&2
   failed=1
 fi
 
 compiler_crates="$(crate_names -p three-live-compiler --all-features --target all -e normal,build)"
-if grep -Eiw '^(three-live-robotics-core|rapier3d|parry3d|three-live-sim-core)$' <<<"${compiler_crates}"; then
+if grep -Eiw '^(three-live-robotics-core|three-live-robotics-cli|rapier3d|parry3d|three-live-sim-core)$' <<<"${compiler_crates}"; then
   echo "error: three-live-compiler must not depend on robotics, Rapier, or simulation." >&2
   failed=1
 fi
 
 robotics_crates="$(crate_names -p three-live-robotics-core --all-features --target all -e normal,build)"
-if grep -Eiw '^(boa_engine|rapier3d|parry3d|three-live-sim-core|three-live-compiler)$' <<<"${robotics_crates}"; then
-  echo "error: three-live-robotics-core must not depend on Boa, Rapier, simulation, or compiler." >&2
+if grep -Eiw '^(boa_engine|rapier3d|parry3d|three-live-sim-core|three-live-compiler|three-live-robotics-cli|clap|lz4_flex|ruzstd)$' <<<"${robotics_crates}"; then
+  echo "error: three-live-robotics-core must not depend on Boa, Rapier, simulation, compiler, CLI, or MCAP decompression crates." >&2
+  failed=1
+fi
+
+robotics_cli_crates="$(crate_names -p three-live-robotics-cli --all-features --target all -e normal,build)"
+if grep -Eiw '^(boa_engine|rapier3d|parry3d|three-live-sim-core|three-live-compiler)$' <<<"${robotics_cli_crates}"; then
+  echo "error: three-live-robotics-cli must not depend on Boa, Rapier, simulation, or compiler." >&2
   failed=1
 fi
 
 if git grep --untracked -nIE \
-  -e 'three_live_robotics|three-live-robotics-core|three-live-urdf|robotics/converter|ThreeLiveRobotics|com\.google\.threelive\.robotics' \
+  -e 'three_live_robotics|three-live-robotics-core|three-live-robotics-cli|robotics/cli|robotics/converter|ThreeLiveRobotics|com\.google\.threelive\.robotics' \
   -- mobile/ compiler/ bin/ Package.swift 'three-live/' ':!three-live/src/robotics.ts' ':!three-live/src/plugins/robotics*.ts' ':!three-live/tests/robotics_plugin_test.ts'; then
   echo "error: base three-live packages must not depend directly on robotics." >&2
   failed=1

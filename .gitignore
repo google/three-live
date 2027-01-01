@@ -65,8 +65,6 @@ __pycache__/
 local.properties
 mobile/**/src/main/jniLibs/
 robotics/android/src/main/jniLibs/
-robotics/converter/LICENSE
-robotics/converter/dist/
 robotics/dist/
 robotics/ios/ThreeLiveRobotics.xcframework/
 robotics/ios/.build/

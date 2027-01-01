@@ -15,6 +15,7 @@
 [workspace]
 members = [
     "compiler",
+    "robotics/cli",
     "robotics/core",
     "simulation/core",
 ]

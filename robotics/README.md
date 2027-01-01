@@ -24,8 +24,9 @@ Optional robotics foundations for `three-live`. Base `three-live` never depends 
 - `robotics/android/` (`:robotics:android`): optional Android Gradle module wrapping `libthree_live_robotics.so` (`ThreeLiveRoboticsNative`, `ThreeLiveRoboticsController`, and optional Jetpack Compose `RobotJointControls`).
 - `robotics/ios/` (`ThreeLiveRobotics`): optional SwiftPM package for iOS, visionOS, and macOS wrapping `ThreeLiveRobotics.xcframework` (`ThreeLiveRoboticsModel`, `ThreeLiveRoboticsController`, and optional SwiftUI `RobotJointControlsView`).
 - `three-live/robotics` (`three-live/src/robotics.ts`): optional Web `<three-live>` plugin (`< 15 KB gz`, 0 B in core bundles) with matching pure-TS `f64` FK, collapsible joint-slider overlay (`robotics-ui`), and named-frame axis triads (`robotics-frames`).
-- `robotics/converter/` (`three-live-urdf`): optional zero-runtime-dependency Node CLI/library that converts URDF (+ STL, OBJ/MTL, COLLADA `.dae`, GLB) into self-contained `threeLive.robotics` v1 GLB 2.0 files.
-- `robotics/converter/python/`: optional MuJoCo MJCF-to-GLB converter (`mjcf_to_glb.py`, using the official `mujoco` Python package) and MuJoCo `mj_forward()` golden generator (`generate_fk_goldens.py`).
+- `robotics/cli/` (`three-live-robotics`): optional standalone native Rust CLI that converts URDF (+ STL, OBJ/MTL, COLLADA `.dae`, GLB) into self-contained `threeLive.robotics` v1 GLB 2.0 files and inspects robot GLBs and `.tlrec` recordings (zero Node.js dependency; self-validates every emitted GLB in-process against `robotics/core`).
+- `robotics/mjcf/`: optional MuJoCo MJCF-to-GLB converter (`mjcf_to_glb.py`, using the official `mujoco` Python package) and MuJoCo `mj_forward()` golden generator (`generate_fk_goldens.py`).
+- `robotics/scripts/`: helper scripts such as `fetch_reference_robots.sh` (pinned SO-101, Franka Panda, and Unitree Go2 conformance fixtures).
 - `robotics/testdata/`: synthetic and MuJoCo Menagerie kinematic fixtures (`synthetic/`, `mujoco/`) and shared cross-platform forward-kinematics golden expectations (`fk_goldens.json`).
 - `robotics/examples/`: standalone Jetpack Compose (`android/So101RoboticsScreen.kt`) and SwiftUI + RealityKit (`ios/So101RoboticsView.swift`) sample integrations.
 - `robotics/build.sh`: builds native libraries for `host`, `android`, and `ios`.
@@ -45,5 +46,6 @@ Robot semantics live in standard GLB 2.0 node hierarchy and `node.extras`:
 ```bash
 cargo test --locked -p three-live-robotics-core
 cargo test --locked -p three-live-robotics-core --features jni
+cargo test --locked -p three-live-robotics-cli
 scripts/check_robotics_layers.sh
 ```

@@ -40,7 +40,7 @@ from mjcf_to_glb import (
     quat_rotate,
 )
 
-REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 
 
 def find_validate_glb() -> str:

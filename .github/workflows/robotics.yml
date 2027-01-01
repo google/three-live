@@ -113,13 +113,13 @@ jobs:
           cargo build --locked --release -p three-live-robotics-core --target wasm32-unknown-unknown
           scripts/check_robotics_layers.sh
 
-  converter:
-    name: URDF converter (${{ matrix.os }})
+  cli:
+    name: Robotics CLI & URDF converter (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
     timeout-minutes: 20
     steps:
       - name: Checkout repository
@@ -127,24 +127,29 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Node.js 22.x
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - name: Set up Rust (Linux x86_64 with fmt/clippy)
+        if: matrix.os == 'ubuntu-latest'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
-          node-version: '22.x'
+          toolchain: stable
+          components: rustfmt, clippy
 
-      - name: Set up Rust (for cross-validating converted GLBs with three-live-robotics-core)
+      - name: Set up Rust (ARM64 / macOS)
+        if: matrix.os != 'ubuntu-latest'
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: stable
 
-      - name: Install root dev tools (esbuild, typescript)
-        run: npm install --no-audit --no-fund
-
-      - name: Build and test three-live-urdf (including Rust core cross-validation & NodeNext types)
+      - name: Run CLI and URDF converter tests
         run: |
-          node robotics/converter/scripts/build.mjs
-          cargo build --locked -p three-live-robotics-core --example validate_glb
-          node robotics/converter/tests/converter_test.mjs
+          cargo test --locked -p three-live-robotics-cli
+          cargo test --locked --profile ci-release -p three-live-robotics-cli
+
+      - name: Check formatting and lints
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          cargo fmt -p three-live-robotics-cli --check
+          cargo clippy --locked -p three-live-robotics-cli --all-targets -- -D warnings
 
   mjcf-converter:
     name: MJCF converter (${{ matrix.os }})
@@ -177,7 +182,7 @@ jobs:
       - name: Test mjcf_to_glb.py against MuJoCo mj_forward() and three-live-robotics-core
         run: |
           cargo build --locked -p three-live-robotics-core --example validate_glb
-          python robotics/converter/python/test_mjcf_to_glb.py
+          python robotics/mjcf/test_mjcf_to_glb.py
 
   android:
     name: Robotics Android JNI & Gradle (Ubuntu, Java 17)

@@ -10,23 +10,22 @@ Live interactive demo: [`examples/robotics/so101.html`](../examples/robotics/so1
 
 ### Step 1 — Convert a URDF to a self-contained GLB
 
-No ROS installation is required.
+No ROS or Node.js installation is required — `three-live-robotics` is a standalone native Rust CLI.
 
 ```bash
-# From a checkout of this repository:
-node robotics/converter/scripts/build.mjs
-node robotics/converter/dist/cli.mjs convert path/to/robot.urdf -o robot.glb \
+# Build from a checkout of this repository (or use a prebuilt release binary):
+cargo run --release -p three-live-robotics-cli -- urdf convert path/to/robot.urdf -o robot.glb \
   --package-map my_robot_description=./my_robot_description
 
-# Or via npm once `three-live-urdf` is installed:
-npx three-live-urdf convert path/to/robot.urdf -o robot.glb \
+# Or with `three-live-robotics` on PATH:
+three-live-robotics urdf convert path/to/robot.urdf -o robot.glb \
   --package-map my_robot_description=./my_robot_description
 ```
 
-Inspect the converted GLB or validate it against `three-live`:
+Inspect a converted robot GLB (or `.tlrec` recording) and validate it against `three-live`:
 
 ```bash
-node robotics/converter/dist/cli.mjs inspect robot.glb
+three-live-robotics inspect robot.glb
 three-live-cli validate robot.glb
 ```
 
@@ -60,16 +59,16 @@ For **live WebXR AR** (Android Chrome, Meta Quest), import the full `three-live`
 
 ## 2. Converting from MuJoCo MJCF
 
-Use the optional Python converter (`robotics/converter/python/mjcf_to_glb.py`) backed by the official Apache-2.0 `mujoco` package so `<include>`, `<default>`, `<replicate>`, `angle="degree"`, `fromto`, and `autolimits` resolve identically to MuJoCo:
+Use the optional Python converter (`robotics/mjcf/mjcf_to_glb.py`) backed by the official Apache-2.0 `mujoco` package so `<include>`, `<default>`, `<replicate>`, `angle="degree"`, `fromto`, and `autolimits` resolve identically to MuJoCo:
 
 ```bash
 python3 -m pip install 'mujoco>=3.2,<5'
-python3 robotics/converter/python/mjcf_to_glb.py path/to/robot.xml -o robot.glb
+python3 robotics/mjcf/mjcf_to_glb.py path/to/robot.xml -o robot.glb
 ```
 
 Useful flags supported by both converters:
 
-| Flag | URDF (`three-live-urdf`) | MJCF (`mjcf_to_glb.py`) | Purpose |
+| Flag | URDF (`three-live-robotics urdf convert`) | MJCF (`mjcf_to_glb.py`) | Purpose |
 | :-- | :-- | :-- | :-- |
 | `-o <file.glb>` | Required | Required | Output self-contained binary glTF 2.0 |
 | `--package-map pkg=/dir` | Repeatable | — | Map `package://pkg/...` mesh URIs |
@@ -209,8 +208,8 @@ three-live-cli render examples/robotics/assets/so101.glb --view iso \
 
 ## 9. Troubleshooting
 
-- **Unexpanded Xacro (`<xacro:...>` or `${...}`):** `three-live-urdf` rejects unexpanded Xacro files with a clear diagnostic. Expand first via `xacro robot.urdf.xacro > robot.urdf`, then convert.
+- **Unexpanded Xacro (`<xacro:...>` or `${...}`):** `three-live-robotics` rejects unexpanded Xacro files with a clear diagnostic. Expand first via `xacro robot.urdf.xacro > robot.urdf`, then convert.
 - **Missing `package://` meshes:** Pass `--package-map <pkg>=<dir>` or `--package-root <workspace_src>` (or set `ROS_PACKAGE_PATH` / `AMENT_PREFIX_PATH`). The converter reports all missing mesh files in a single pass.
-- **Rotated COLLADA (`.dae`) meshes:** `three-live-urdf` automatically honors COLLADA `<asset><up_axis>` (`Y_UP` rotates `+90°` around X into URDF Z-up; `Z_UP` stays as-is) and `<asset><unit meter="..."/>`.
+- **Rotated COLLADA (`.dae`) meshes:** `three-live-robotics` automatically honors COLLADA `<asset><up_axis>` (`Y_UP` rotates `+90°` around X into URDF Z-up; `Z_UP` stays as-is) and `<asset><unit meter="..."/>`.
 - **Unsupported `planar` or `floating` joints:** Release 1 supports `fixed`, `revolute`, `continuous`, and `prismatic` joints. Free/ball root joints in MJCF are treated as a fixed base with a warning.
 - **Large STL meshes exceeding mobile limits (`TL108`):** Raw CAD STLs often have hundreds of thousands of unindexed triangles. Weld/decimate high-poly STLs before conversion (target `< 100k` vertices / `< 1.5 MB` GLB for smooth mobile WebGL & AR).

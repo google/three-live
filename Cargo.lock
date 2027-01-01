@@ -1713,6 +1713,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "three-live-robotics-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "serde",
+ "serde_json",
+ "three-live-robotics-core",
+]
+
+[[package]]
 name = "three-live-robotics-core"
 version = "0.1.0"
 dependencies = [
