@@ -121,7 +121,7 @@ export interface WebSceneRenderer {
   pan?(dx: number, dy: number): void;
   nudgeCamera?(dThetaDeg: number, dPhiDeg: number, distanceScale?: number): void;
   resetCamera(): void;
-  jumpCameraToGoal(): void;
+  jumpCameraToGoal(opts?: {render?: boolean}): void;
   setFieldOfView(fovDeg: number): void;
   getFieldOfView(): number;
   setCameraFitFill(fill: number | null): void;

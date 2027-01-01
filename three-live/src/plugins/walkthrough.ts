@@ -1612,12 +1612,42 @@ export function isWalkableSurfaceForGlide(
  * with exact collision on merged static `Batch_*` meshes, and
  * `userData.xr.navigable`).
  */
+const WT_PRECHECK_BOX: number[] = [0, 0, 0, 0, 0, 0];
+
+function readBox3IfFinite(box: any): number[] | null {
+  if (!box || !box.min || !box.max) return null;
+  const x0 = box.min.x, y0 = box.min.y, z0 = box.min.z;
+  const x1 = box.max.x, y1 = box.max.y, z1 = box.max.z;
+  if (
+    !Number.isFinite(x0 + y0 + z0 + x1 + y1 + z1) ||
+    x0 > x1 ||
+    y0 > y1 ||
+    z0 > z1
+  ) {
+    return null;
+  }
+  WT_PRECHECK_BOX[0] = x0;
+  WT_PRECHECK_BOX[1] = y0;
+  WT_PRECHECK_BOX[2] = z0;
+  WT_PRECHECK_BOX[3] = x1;
+  WT_PRECHECK_BOX[4] = y1;
+  WT_PRECHECK_BOX[5] = z1;
+  return WT_PRECHECK_BOX;
+}
+
+function isObject3dTreeVisible(obj: any): boolean {
+  for (let cur = obj; cur; cur = cur.parent) {
+    if (cur.visible === false) return false;
+  }
+  return true;
+}
+
 export function raycastWalkthroughScene(
   meshes: ReadonlyArray<any>,
   origin: readonly [number, number, number],
   dir: readonly [number, number, number],
   maxDist: number,
-  filter?: 'walkable' | 'wall' | 'solid' | 'all',
+  filter?: 'walkable' | 'wall' | 'solid' | 'all' | 'pick',
   viewer?: any,
 ): WalkthroughRayHit | null {
   const ox = origin[0];
@@ -1687,9 +1717,14 @@ export function raycastWalkthroughScene(
     const xr = meta.xr ?? {};
     const collider = normalizeColliderMode(xr.collider ?? meta.collider);
     const isColliderOnly = collider === 'only';
-    if (mesh.visible === false && !isColliderOnly) continue;
-    if (filter !== 'all' && collider === false) {
-      continue;
+    if (filter === 'pick') {
+      if (mesh.visible === false || meta.noHit || xr.pointerEvents === 'none') continue;
+      if (mesh.object3d && !isObject3dTreeVisible(mesh.object3d)) continue;
+    } else {
+      if (mesh.visible === false && !isColliderOnly) continue;
+      if (filter !== 'all' && collider === false) {
+        continue;
+      }
     }
     const navHint = resolveMeshNavHint(mesh, viewer?.gltf);
     if (filter === 'walkable' && (navHint === false || navHint === 'blocked')) {
@@ -1707,6 +1742,18 @@ export function raycastWalkthroughScene(
 
     const instMats = getMeshInstanceMatrices(mesh);
     const instCount = instMats ? instMats.count : 1;
+    // Broad-phase AABB check before decoding quantized vertex attributes or
+    // expanding thousands of instanced matrices on the first walk-mode ray.
+    const obj3d = mesh.object3d;
+    const preBox =
+      instCount > 1
+        ? readBox3IfFinite(obj3d?.boundingBox)
+        : prims.length === 1
+          ? readBox3IfFinite(obj3d?.geometry?.boundingBox)
+          : null;
+    if (preBox && !rayHitsWorldAabb(ox, oy, oz, dx, dy, dz, bestT, preBox, nodeWm)) {
+      continue;
+    }
     for (const prim of prims) {
       const pos = resolvePrimitivePositions(mesh, prim);
       if (!pos || pos.length < 9) continue;
@@ -1727,11 +1774,13 @@ export function raycastWalkthroughScene(
       const iMeta = idx ? getAttrCacheMeta(mesh, prim, 'index', idx as object) : null;
       const triCount = idx ? (idx.length / 3) | 0 : (pos.length / 9) | 0;
       const mode: 0 | 1 | 2 =
-        collider === 'capsule'
-          ? 2
-          : collider === 'box' || (collider === undefined && triCount > effMaxTris)
-            ? 1
-            : 0;
+        filter === 'pick'
+          ? 0
+          : collider === 'capsule'
+            ? 2
+            : collider === 'box' || (collider === undefined && triCount > effMaxTris)
+              ? 1
+              : 0;
       for (let inst = 0; inst < instCount; inst++) {
         const wm = instMats
           ? mulAffineMat4(nodeWm, instMats.array, inst * 16, instWmScratch)
@@ -3988,7 +4037,7 @@ export class WalkthroughController {
         this.clearHoverRing();
         return;
       }
-      const hit = v.raycastFromScreenPoint?.(xy[0], xy[1]);
+      const hit = this.pickScreenPoint(v, xy[0], xy[1]);
       const mIdx = typeof hit?.meshIndex === 'number' ? hit.meshIndex : -1;
       const meshObj = mIdx >= 0 ? v.meshes?.[mIdx] : undefined;
       const ok =
@@ -4554,8 +4603,8 @@ export class WalkthroughController {
         else if (typeof v.clearTarget === 'function') v.clearTarget();
         else v.setTarget?.(null);
         v.setCamera?.(o.thetaDeg, o.phiDeg, o.distance);
-        v.jumpCameraToGoal?.();
-        v.render?.();
+        v.jumpCameraToGoal?.({render: false});
+        v.requestRender?.();
       }
     }
     this.savedOrbit = null;
@@ -4568,7 +4617,7 @@ export class WalkthroughController {
     if (!this.distanceCalibrated) {
       const probeD = Math.max(0.5, (viewer.bounds?.radius || 2) * 0.5);
       viewer.setCamera(this.yawDeg, 90 + this.pitchDeg, probeD);
-      viewer.jumpCameraToGoal?.();
+      viewer.jumpCameraToGoal?.({render: false});
       const orbit = viewer.getCameraOrbit?.();
       this.actualDistance =
         orbit && Number.isFinite(orbit.radius) && orbit.radius > 0
@@ -4588,7 +4637,7 @@ export class WalkthroughController {
       finalPose.target[2],
     );
     viewer.setCamera(finalPose.thetaDeg, finalPose.phiDeg, finalPose.distance);
-    viewer.jumpCameraToGoal?.();
+    viewer.jumpCameraToGoal?.({render: false});
     viewer.requestRender?.();
   }
 
@@ -4695,6 +4744,72 @@ export class WalkthroughController {
     }
   };
 
+  /**
+   * Picks the closest visible surface at `(clientX, clientY)` using the cached
+   * walkthrough SAH BVH when a standard perspective camera is active, avoiding
+   * brute-force `THREE.Raycaster.intersectObjects` on high-poly/instanced GLBs.
+   * Falls back to `viewer.raycastFromScreenPoint` for section planes, ortho,
+   * stereo SBS, or test mocks without camera matrices.
+   */
+  private pickScreenPoint(viewer: any, clientX: number, clientY: number): any {
+    if (!viewer) return null;
+    const cam = viewer.camera;
+    const canvas = viewer.canvas;
+    const meshes = viewer.meshes;
+    const invP: ArrayLike<number> | undefined = cam?.projectionMatrixInverse?.elements;
+    const mw: ArrayLike<number> | undefined = cam?.matrixWorld?.elements;
+    if (
+      Array.isArray(meshes) &&
+      meshes.length > 0 &&
+      !viewer.stereoSBS &&
+      !viewer.clippingActive &&
+      viewer.cameraProjection !== 'orthographic' &&
+      invP &&
+      invP.length >= 16 &&
+      mw &&
+      mw.length >= 16 &&
+      typeof canvas?.getBoundingClientRect === 'function'
+    ) {
+      const rect = canvas.getBoundingClientRect();
+      if (rect && rect.width > 0 && rect.height > 0) {
+        const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+        const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
+        const vw = invP[3]! * ndcX + invP[7]! * ndcY + invP[11]! * 0.5 + invP[15]!;
+        if (Math.abs(vw) > 1e-9) {
+          const vx = (invP[0]! * ndcX + invP[4]! * ndcY + invP[8]! * 0.5 + invP[12]!) / vw;
+          const vy = (invP[1]! * ndcX + invP[5]! * ndcY + invP[9]! * 0.5 + invP[13]!) / vw;
+          const vz = (invP[2]! * ndcX + invP[6]! * ndcY + invP[10]! * 0.5 + invP[14]!) / vw;
+          const dx = mw[0]! * vx + mw[4]! * vy + mw[8]! * vz;
+          const dy = mw[1]! * vx + mw[5]! * vy + mw[9]! * vz;
+          const dz = mw[2]! * vx + mw[6]! * vy + mw[10]! * vz;
+          const ox = mw[12]!;
+          const oy = mw[13]!;
+          const oz = mw[14]!;
+          const far = Number(cam.far);
+          const maxDist = Number.isFinite(far) && far > 1 ? far : 1000;
+          const bvhHit = raycastWalkthroughScene(
+            meshes,
+            [ox, oy, oz],
+            [dx, dy, dz],
+            maxDist,
+            'pick',
+            viewer,
+          );
+          if (!bvhHit) return null;
+          return {
+            hitPoint: bvhHit.point,
+            normal: bvhHit.normal,
+            meshIndex: bvhHit.meshIndex,
+            meshName: bvhHit.meshName,
+            nodeIndex: bvhHit.nodeIndex,
+            ...(bvhHit.instanceId !== undefined ? {instanceId: bvhHit.instanceId} : {}),
+          };
+        }
+      }
+    }
+    return viewer.raycastFromScreenPoint?.(clientX, clientY);
+  }
+
   private readonly onPointerUp = (e: PointerEvent): void => {
     if (e.pointerType === 'touch') {
       const wasPinch = this.activeTouches.size >= 2;
@@ -4716,7 +4831,7 @@ export class WalkthroughController {
     }
 
     // 1. Prioritize interactive nodes (doors, drawers, windows, elevators) within reach.
-    const hit = v?.raycastFromScreenPoint?.(e.clientX, e.clientY);
+    const hit = this.pickScreenPoint(v, e.clientX, e.clientY);
     if (hit && Array.isArray(hit.hitPoint)) {
       const eye = this.getEyePoint();
       const dist = Math.hypot(

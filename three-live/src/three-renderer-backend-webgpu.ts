@@ -70,10 +70,10 @@ export function createWebGPURendererBackend(
   }
 
   // tslint:disable-next-line:no-any WebGPURenderer from three/webgpu
-  const makeRenderer = (forceWebGL: boolean): any => {
+  const makeRenderer = (forceWebGL: boolean, antialias = opts?.antialias !== false): any => {
     const r = new WebGPURenderer({
       canvas,
-      antialias: opts?.antialias !== false,
+      antialias,
       alpha: true,
       preserveDrawingBuffer: opts?.preserveDrawingBuffer === true,
       forceWebGL,
@@ -97,9 +97,11 @@ export function createWebGPURendererBackend(
       if (typeof renderer.init === 'function') {
         await renderer.init();
       }
-      handle.backendType = renderer.backend?.isWebGPUBackend
-        ? 'webgpu'
-        : 'webgl2';
+      const resolvedWebGPU = Boolean(renderer.backend?.isWebGPUBackend);
+      handle.backendType = resolvedWebGPU ? 'webgpu' : 'webgl2';
+      if (hasWebGPU && !resolvedWebGPU) {
+        handle.fellBackFromWebGPU = true;
+      }
     } catch (err) {
       if (hasWebGPU) {
         // Once `canvas.getContext('webgpu')` has locked the canvas, `getContext('webgl2')`
@@ -112,13 +114,15 @@ export function createWebGPURendererBackend(
           renderer.dispose?.();
         } catch {}
         if (canvasLocked) throw err;
-        // Adapter unavailable / blocked before locking canvas: retry with WebGLBackend.
-        renderer = makeRenderer(true);
+        // Adapter unavailable / blocked before locking canvas: retry with WebGLBackend
+        // and MSAA disabled (matching handleWebGPUDeviceLost recovery).
+        renderer = makeRenderer(true, false);
         handle.renderer = renderer;
         if (typeof renderer.init === 'function') {
           await renderer.init();
         }
         handle.backendType = 'webgl2';
+        handle.fellBackFromWebGPU = true;
         return;
       }
       throw err;

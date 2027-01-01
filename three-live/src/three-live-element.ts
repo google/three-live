@@ -5881,6 +5881,12 @@ export class ThreeLiveElement extends BaseElement {
           this.handleWebGPUDeviceLost(info);
         }
       },
+      onBackendFallback: (info: {from: 'webgpu'; to: 'webgl2'; reason: string}) => {
+        if (this.viewer === createdViewer) {
+          this.webgpuFallbackToWebGL = true;
+          this.fireEvent('three-renderer-fallback', info);
+        }
+      },
       ...(this.webgpuFallbackToWebGL ? {antialias: false} : {}),
     };
     const customFactory = this.resolveRendererFactory();

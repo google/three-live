@@ -51,6 +51,8 @@ export interface ThreeRendererBackendHandle {
   isAsync?: boolean;
   /** True when backed by Three.js `WebGPURenderer` (even on its WebGLBackend fallback). */
   isWebGPURenderer?: boolean;
+  /** True when WebGPU was requested and present, but initialization fell back to `WebGLBackend`. */
+  fellBackFromWebGPU?: boolean;
 }
 
 export interface ThreeRendererBackendOptions {

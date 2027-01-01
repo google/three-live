@@ -628,6 +628,59 @@ function bruteForceRay(
     (globalThis as any).MutationObserver = prevMO;
   }
 
+  // Broad-phase AABB pre-check skips reading/decoding off-ray quantized positions.
+  {
+    let getXCalls = 0;
+    const rawOffRay = new Int16Array([0, 0, 0, 1000, 0, 0, 0, 0, 1000]);
+    const offRayMesh = {
+      name: 'FarQuantized',
+      nodeIndex: 99,
+      worldMatrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 50, 0, 0, 1],
+      object3d: {
+        visible: true,
+        matrixWorld: {
+          elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 50, 0, 0, 1],
+        },
+        geometry: {
+          boundingBox: {min: {x: 0, y: 0, z: 0}, max: {x: 1, y: 0.1, z: 1}},
+          attributes: {
+            position: {
+              array: rawOffRay,
+              count: 3,
+              itemSize: 3,
+              normalized: true,
+              version: 0,
+              getX: (i: number) => { getXCalls++; return rawOffRay[i * 3]! / 32767; },
+              getY: (i: number) => rawOffRay[i * 3 + 1]! / 32767,
+              getZ: (i: number) => rawOffRay[i * 3 + 2]! / 32767,
+            },
+          },
+        },
+      },
+      primitives: [{positions: rawOffRay, indices: null}],
+    };
+    const miss = raycastWalkthroughScene([offRayMesh], [0, 2, 0], [0, -1, 0], 10, 'walkable');
+    check(
+      miss === null && getXCalls === 0,
+      `broad-phase AABB pre-check skips decoding off-ray quantized positions (getXCalls=${getXCalls})`,
+    );
+
+    // filter: 'pick' ignores noHit, hidden-ancestor, and collider-only meshes.
+    const floorPos = new Float32Array([-5, 0, -5, 5, 0, 5, 5, 0, -5, -5, 0, -5, -5, 0, 5, 5, 0, 5]);
+    const hiddenParent = {visible: false};
+    const pickMeshes = [
+      {name: 'NoHit', extras: {noHit: true}, primitives: [{positions: floorPos, indices: null}]},
+      {name: 'ColliderOnly', visible: false, extras: {collider: 'only'}, primitives: [{positions: floorPos, indices: null}]},
+      {name: 'HiddenParent', object3d: {visible: true, parent: hiddenParent}, primitives: [{positions: floorPos, indices: null}]},
+      {name: 'VisibleFloor', primitives: [{positions: floorPos, indices: null}]},
+    ];
+    const pHit = raycastWalkthroughScene(pickMeshes, [0, 2, 0], [0, -1, 0], 10, 'pick');
+    check(
+      pHit !== null && pHit.meshName === 'VisibleFloor',
+      `filter='pick' skips noHit/collider-only/hidden-ancestor meshes (hit=${pHit?.meshName})`,
+    );
+  }
+
   ctrl.dispose();
 }
 

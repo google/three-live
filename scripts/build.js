@@ -2952,7 +2952,8 @@ function reportSizes() {
     // +0.4 KB gz for WebGPU GPUDevice.lost -> WebGL2 recovery, pre-render size sync, & visualViewport resize listener.
     // +0.7 KB gz for tight light-space AABB directional shadow frustum fitting & hardware slope-scaled shadow depth bias.
     {name: 'three-live-webgpu.min.js', budgetKb: '461', noMangleBudgetKb: '463', noTerserBudgetKb: '474'},
-    {name: 'three-live.min.js', budgetKb: '510', noMangleBudgetKb: '513', noTerserBudgetKb: '524'},
+    // +0.1 KB gz for deferred jumpCameraToGoal and silent WebGPU -> WebGL2 fallback hook (510.1 KB gz).
+    {name: 'three-live.min.js', budgetKb: '511', noMangleBudgetKb: '514', noTerserBudgetKb: '525'},
     {name: 'three-live-studio.min.js', budgetKb: '28'},
     {name: 'three-live-cad.min.js', budgetKb: '22'},
     {name: 'three-live-kit-mechanical.min.js', budgetKb: '20'},
@@ -3004,7 +3005,8 @@ function reportSizes() {
     // +0.7 KB gz for tight light-space AABB directional shadow frustum fitting & hardware slope-scaled shadow depth bias.
     {name: 'three-live-full.min.js', budgetKb: '662', noMangleBudgetKb: '665', noTerserBudgetKb: '684'},
     // +0.1 KB gz for antialias opt-out on low quality/fallback & pausing adaptive exposure on low quality (778.0 KB gz).
-    {name: 'three-live-full-webgpu.min.js', budgetKb: '779', noMangleBudgetKb: '784', noTerserBudgetKb: '804'},
+    // +0.1 KB gz for silent WebGPU -> WebGL2 fallback signal and deferred jumpCameraToGoal (779.1 KB gz).
+    {name: 'three-live-full-webgpu.min.js', budgetKb: '780', noMangleBudgetKb: '785', noTerserBudgetKb: '805'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '407'},
     // +~2.5 KB gz for framework-agnostic SpatialPanel host (`mountSpatialPanel`, `updateSpatialPanel`,
     // `unmountSpatialPanel`, `projectSceneNodeToScreen`, `node`/`slot`/`head`/`world` anchors,

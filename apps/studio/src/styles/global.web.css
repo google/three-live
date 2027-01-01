@@ -34,6 +34,24 @@ html, body {
   -webkit-backdrop-filter: blur(6px);
 }
 
+.studio-scroll-x {
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
+  contain: layout paint;
+  will-change: scroll-position;
+}
+
+/* Avoid expensive per-frame backdrop-filter readback/re-blur over the live
+   WebGPU/WebGL2 canvas while scrolling the bookmark strip on iOS / touch. */
+@media (hover: none), (pointer: coarse) {
+  .studio-bookmark-strip.studio-pill {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: rgba(16, 20, 29, 0.92);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.32);
+  }
+}
+
 .studio-scroll::-webkit-scrollbar,
 .studio-scroll-x::-webkit-scrollbar {
   width: 6px;

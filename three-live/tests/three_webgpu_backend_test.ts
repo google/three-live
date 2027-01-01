@@ -391,6 +391,76 @@ async function main(): Promise<void> {
     } as unknown as import('../src/glb-utils').ViewOptions);
     assert(lowOpts?.antialias === false, 'quality="low" forwards antialias=false to backendFactory');
     gView.dispose();
+
+    // 5h. Silent WebGPU -> WebGL2 fallback invokes onBackendFallback.
+    const fbEvents: Array<{from: string; to: string; reason: string}> = [];
+    let resolveFb!: () => void;
+    const fbReady = new Promise<void>((r) => { resolveFb = r; });
+    const fbHandle: import('../src/three-renderer-backend').ThreeRendererBackendHandle = {
+      renderer: f.fakeRenderer as unknown as import('three').WebGLRenderer,
+      backendType: 'webgpu',
+      isAsync: true,
+      isWebGPURenderer: true,
+      ready: fbReady,
+    };
+    const fbView = new ThreeJsView(gContainer, gCanvas, {
+      autoStart: false,
+      onBackendFallback: (info: {from: string; to: string; reason: string}) => fbEvents.push(info),
+      backendFactory: () => fbHandle,
+    } as unknown as import('../src/glb-utils').ViewOptions);
+    fbHandle.backendType = 'webgl2';
+    fbHandle.fellBackFromWebGPU = true;
+    resolveFb();
+    await fbView.backendReadyPromise;
+    assert(
+      fbEvents.length === 1 && fbEvents[0]!.from === 'webgpu' && fbEvents[0]!.to === 'webgl2',
+      'silent WebGPU -> WebGL2 init fallback invokes onBackendFallback',
+    );
+    fbView.dispose();
+
+    // 5i. jumpCameraToGoal({render: false}) and in-update jumpCameraToGoal() avoid redundant sync render().
+    const {createHeadlessFallbackRenderer} = await import('../src/three-renderer-backend');
+    let renderCalls = 0;
+    const jRenderer = createHeadlessFallbackRenderer(gCanvas, null) as unknown as Record<string, unknown>;
+    jRenderer.render = () => { renderCalls++; };
+    const jView = new ThreeJsView(gContainer, gCanvas, {
+      autoStart: false,
+      backendFactory: () => ({
+        renderer: jRenderer as unknown as import('three').WebGLRenderer,
+        backendType: 'webgl2',
+        isAsync: false,
+        isWebGPURenderer: false,
+        ready: Promise.resolve(),
+      }),
+    } as unknown as import('../src/glb-utils').ViewOptions);
+    renderCalls = 0;
+    jView.setCamera(45, 75, 4);
+    jView.jumpCameraToGoal({render: false});
+    assert(renderCalls === 0, 'jumpCameraToGoal({render: false}) skips synchronous render()');
+    const reg = (await import('../src/plugin')).getSharedRegistry();
+    let onUpdateCalls = 0;
+    const jp: import('../src/plugin').ThreeLivePlugin = {
+      name: '__jump_no_double_render__',
+      onUpdate(v: ThreeJsView) {
+        onUpdateCalls++;
+        v.setCamera(50, 75, 4);
+        v.jumpCameraToGoal();
+      },
+    };
+    reg.plugins.push(jp);
+    try {
+      renderCalls = 0;
+      onUpdateCalls = 0;
+      jView.stepFrame(1 / 60);
+      assert(
+        renderCalls === 1 && onUpdateCalls === 1,
+        `jumpCameraToGoal() inside stepFrame renders once and skips re-entrant onUpdate (renders=${renderCalls}, onUpdate=${onUpdateCalls})`,
+      );
+    } finally {
+      const idx = reg.plugins.indexOf(jp);
+      if (idx >= 0) reg.plugins.splice(idx, 1);
+      jView.dispose();
+    }
   }
 
   console.log(`\nResults: ${passed} passed, ${failed} failed`);

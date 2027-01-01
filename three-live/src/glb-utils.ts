@@ -302,6 +302,8 @@ export interface ViewOptions {
   onVariantChange?: (name: string | null) => void;
   /** Called when the underlying WebGPU `GPUDevice` is unexpectedly lost. */
   onDeviceLost?: (info: {reason?: string; message?: string}) => void;
+  /** Called when WebGPU initialization silently degrades to the WebGL2 backend without a device-lost event. */
+  onBackendFallback?: (info: {from: 'webgpu'; to: 'webgl2'; reason: string}) => void;
 }
 
 /** `render-scale` event detail (`<model-viewer>` parity). */

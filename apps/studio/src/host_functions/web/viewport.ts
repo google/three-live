@@ -287,6 +287,7 @@ export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
     }
   }
   if (ctx.safeMode) {
+    setAttrIfChanged(target, 'max-dpr', '1');
     target.viewer?.setMaxDpr?.(1);
     setAttrIfChanged(target, 'ambient-occlusion', 'off');
     setAttrIfChanged(target, 'shadow-maps', 'off');

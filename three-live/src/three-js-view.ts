@@ -1561,6 +1561,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private loadedModelPlugins = new WeakSet<ThreeLivePlugin>();
   private modelReady = false;
   private inRender = false;
+  private inUpdate = false;
   private inCapture = false;
   private captureHold = false;
   private capturePendingResize = false;
@@ -2034,9 +2035,11 @@ export class ThreeJsView implements WebSceneRenderer {
       } else {
         applyShaderErrorChecking(this.renderer, this.checkShaderErrors);
       }
+      const fellBack = HAS_WEBGPU && this.isWebGPURenderer && (backendHandle.fellBackFromWebGPU || (this.backendType === 'webgpu' && backendHandle.backendType === 'webgl2'));
       this.backendType = backendHandle.backendType;
       this.gl = extractWebGLContext(this.renderer);
       this.backendReady = true;
+      if (fellBack) this.opts.onBackendFallback?.({from: 'webgpu', to: 'webgl2', reason: 'init-fallback'});
       // Observe GPUDevice.lost on native WebGPU backend (mirrors webglcontextlost).
       // tslint:disable-next-line:no-any
       const gpuDevice = (this.renderer as any)?.backend?.device;
@@ -4735,7 +4738,12 @@ export class ThreeJsView implements WebSceneRenderer {
     // Clear before update/render so a re-entrant requestRender() inside a
     // plugin hook marks the next frame dirty without being wiped out.
     this.renderDirty = false;
-    this.update(dtSec);
+    this.inUpdate = true;
+    try {
+      this.update(dtSec);
+    } finally {
+      this.inUpdate = false;
+    }
 
     const rafDelta = this.currentRafDeltaMs;
     this.currentRafDeltaMs = 0;
@@ -6233,7 +6241,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.requestRender();
   }
 
-  public jumpCameraToGoal(): void {
+  public jumpCameraToGoal(opts?: {render?: boolean}): void {
     this.currTheta = this.targetTheta;
     this.currPhi = this.targetPhi;
     this.currDistance = this.targetDistance;
@@ -6246,6 +6254,11 @@ export class ThreeJsView implements WebSceneRenderer {
       this.targetGoal = null;
     }
     this.updateCameraTransform();
+    if (this.inUpdate || opts?.render === false) {
+      if (this.inUpdate) this.renderDirty = true;
+      else this.requestRender();
+      return;
+    }
     for (const plugin of getRegisteredPlugins()) {
       plugin.onUpdate?.(this, 0);
     }

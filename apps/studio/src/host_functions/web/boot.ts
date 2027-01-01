@@ -479,6 +479,14 @@ export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
             ctx.contextLostTimer = null;
           }
         };
+        tl.addEventListener('three-renderer-fallback', (ev) => {
+          const detail = ev && ev.detail;
+          if (!detail || detail.to !== 'webgl2') return;
+          ctx.safeMode = true;
+          cancelQualityRamp();
+          applyViewerAttrs(ctx.lastViewerConfig, tl, false, {preserveSolar: true});
+          showToast('WebGPU unavailable — switched to WebGL2 (reduced quality).');
+        });
         tl.addEventListener('three-context-lost', (ev) => {
           const api = ev && ev.detail && ev.detail.api;
           ctx.safeMode = true;

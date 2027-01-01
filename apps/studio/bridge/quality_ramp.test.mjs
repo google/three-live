@@ -534,3 +534,23 @@ test('cross-platform shadow parity: Android/iOS default to auto shadows and Web 
   assert.match(viewportHandler, /!ctx\.safeMode[\s\S]*?!st\.halted/);
   assert.match(viewportHandler, /applyViewerAttrs\(ctx\.lastViewerConfig,\s*tl,\s*true,\s*\{preserveSolar:\s*true\}\)/);
 });
+
+test('silent WebGPU init fallback enables safeMode, persists max-dpr=1, and optimizes mobile bookmark strip scroll', () => {
+  const boot = fs.readFileSync(
+    path.join(REPO_ROOT, 'apps/studio/src/host_functions/web/boot.ts'),
+    'utf8',
+  );
+  const viewport = fs.readFileSync(
+    path.join(REPO_ROOT, 'apps/studio/src/host_functions/web/viewport.ts'),
+    'utf8',
+  );
+  const webCss = fs.readFileSync(
+    path.join(REPO_ROOT, 'apps/studio/src/styles/global.web.css'),
+    'utf8',
+  );
+  assert.match(boot, /addEventListener\('three-renderer-fallback'/);
+  assert.match(boot, /detail\.to !== 'webgl2'[\s\S]*?ctx\.safeMode = true/);
+  assert.match(viewport, /if \(ctx\.safeMode\)\s*\{[\s\S]*?setAttrIfChanged\(target,\s*'max-dpr',\s*'1'\)/);
+  assert.match(webCss, /\.studio-scroll-x\s*\{[\s\S]*?touch-action:\s*pan-x/);
+  assert.match(webCss, /\.studio-bookmark-strip\.studio-pill\s*\{[\s\S]*?backdrop-filter:\s*none/);
+});
