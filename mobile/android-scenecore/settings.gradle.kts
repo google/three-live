@@ -43,13 +43,18 @@ dependencyResolutionManagement {
 
 rootProject.name = "three-live-scenecore"
 
-include(":android-runtime")
+include(":android-runtime", ":mobile:android-kernels")
 
 project(":android-runtime").projectDir = file("../android-runtime")
 
+// `:android-runtime` refers to this library by its path in the root build.
+project(":mobile").projectDir = file("..")
+
+project(":mobile:android-kernels").projectDir = file("../android-kernels")
+
 // Keep this build's outputs apart from the root build's, which compiles the same sources.
 gradle.beforeProject {
-  if (path == ":android-runtime") {
-    layout.buildDirectory.set(rootDir.resolve("build/android-runtime"))
+  if (path == ":android-runtime" || path == ":mobile:android-kernels") {
+    layout.buildDirectory.set(rootDir.resolve("build/$name"))
   }
 }
