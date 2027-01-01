@@ -128,8 +128,13 @@ impl<T> HandleTable<T> {
         if !self.is_alive(handle) {
             return ERR_HANDLE;
         }
-        let result = guard(|| f(&mut item));
-        if result == ERR_PANIC {
+        let mut finished = false;
+        let result = guard(|| {
+            let result = f(&mut item);
+            finished = true;
+            result
+        });
+        if !finished {
             self.remove(handle);
         }
         result
@@ -204,6 +209,10 @@ mod tests {
         assert_eq!(table.with(h, |_| panic!("on purpose")), ERR_PANIC);
         assert_eq!(table.with(h, |v| *v), ERR_HANDLE);
         assert_eq!(guard(|| panic!("on purpose")), ERR_PANIC);
+        // Passing on the error of some other object does not count as a panic.
+        let h = table.insert(ERR_PANIC);
+        assert_eq!(table.with(h, |v| *v), ERR_PANIC);
+        assert!(table.is_alive(h));
     }
 
     #[test]
