@@ -24,19 +24,20 @@ plugins {
 // `android-scenecore` isn't listed because Jetpack SceneCore itself is built for 2.1.
 val kotlin19Libraries =
   setOf(
-    "android-runtime",
-    "android-kernels",
-    "android",
-    "android-filament",
-    "android-arcore",
-    "android-firebase-ai",
-    "android-detect-mlkit",
-    "android-hands-androidxr",
-    "android-hands-mediapipe",
+    ":mobile:android-runtime",
+    ":mobile:android-kernels",
+    ":mobile:android",
+    ":mobile:android-filament",
+    ":mobile:android-arcore",
+    ":mobile:android-firebase-ai",
+    ":mobile:android-detect-mlkit",
+    ":mobile:android-hands-androidxr",
+    ":mobile:android-hands-mediapipe",
+    ":simulation:android",
   )
 
 subprojects {
-  if (parent?.name != "mobile" || name !in kotlin19Libraries) return@subprojects
+  if (path !in kotlin19Libraries) return@subprojects
   plugins.withId("org.jetbrains.kotlin.android") {
     extensions.configure<org.jetbrains.kotlin.gradle.dsl.KotlinAndroidProjectExtension> {
       coreLibrariesVersion = "1.9.22"
