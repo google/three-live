@@ -24,6 +24,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Android XR grabs (`mobile/android-scenecore`):** `ThreeLiveSceneCoreGrab` makes nodes with a `grab` trait movable in Jetpack SceneCore, and tells the app when a grab starts, moves, ends or is canceled. It isn't published to Maven yet.
+
 ### Changed
 
 - **Android 8 is now the minimum (API 26).** Android 7 can't use the faster native calls that Three-Live is moving to.

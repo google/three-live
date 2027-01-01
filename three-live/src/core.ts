@@ -19,8 +19,10 @@
 
 export * from './capabilities';
 export * from './glb-utils';
+export type {AnimationClip} from './glb-utils';
 export * from './renderer-adapter';
 export * from './three-author';
+export {generateUSDZ, glbToUSDZ} from './three-author';
 export * from './three-convert';
 export {ThreeJsView, ThreeJsView as ThreeView} from './three-js-view';
 export * from './three-xr';

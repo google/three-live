@@ -98,7 +98,7 @@ const KIT_SPECS = [
     importPath: 'three-live/kits/mechanical',
     summary: 'Involute spur/bevel/ring gears, racks, pulleys, ISO metric bolts/nuts/washers, stepped shafts, couplers, bearings, pillow blocks, helical springs, flanges, and structural extrusions.',
     notes: [
-      'Use `metricFastener(size)` for ISO thread specs, `gearMeshDistance(z1, z2, module)` for exact center distances, and `motion` helpers for `KHR_interactivity` gear trains, crank-sliders, racks, hinges, and linear slides.',
+      'Use `metricFastener(size)` for ISO thread specs, `gearMeshDistance(gearA, gearB)` (pass gear geometries or `{ module, teeth, internal? }` objects) for exact center distances, ratio, and phase offset, and `motion` helpers for `KHR_interactivity` gear trains, crank-sliders, racks, hinges, and linear slides.',
     ],
   },
   {

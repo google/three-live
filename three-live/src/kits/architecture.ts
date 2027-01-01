@@ -1756,7 +1756,8 @@ export function installArchitectureKit(threeNs: any, reg?: any): any {
     const V3 = threeNs.Vector3;
     const lo = V3 ? new V3(minX, minY, minZ) : {x: minX, y: minY, z: minZ};
     const hi = V3 ? new V3(maxX, maxY, maxZ) : {x: maxX, y: maxY, z: maxZ};
-    geom.boundingBox = {min: lo, max: hi};
+    const B3 = threeNs.Box3;
+    geom.boundingBox = B3 ? new B3(lo, hi) : {min: lo, max: hi};
   }
 
   function mergeRaw(parts: readonly RawBufs[]): RawBufs {

@@ -109,7 +109,7 @@ import {
 /** `MOZ_lightmap` + local shadow-light host (`three-live/lighting`), if installed. */
 const lmShadows = () => getSharedRegistry().lightmapShadows;
 
-const THREE = {
+const THREE_RT = {
   ACESFilmicToneMapping: _T_ACESFilmicToneMapping,
   AgXToneMapping: _T_AgXToneMapping,
   AnimationAction: _T_AnimationAction,
@@ -262,6 +262,7 @@ import {
   type PlanarMirrorControllerLike,
   type PlanarMirrorRenderOptions,
   type PostProcessingControllerLike,
+  type ShadowMapsMode,
   type ThreeLivePlugin,
 } from './plugin';
 import {CompressionLoaderManager} from './compression-loaders';
@@ -645,23 +646,23 @@ const MAX_PHI_DEFAULT = Math.PI - 0.05;
 function mapToneMappingToThree(mode: ToneMappingMode): THREE.ToneMapping {
   switch (mode) {
     case 'none':
-      return THREE.NoToneMapping;
+      return THREE_RT.NoToneMapping;
     case 'reinhard':
-      return THREE.ReinhardToneMapping;
+      return THREE_RT.ReinhardToneMapping;
     case 'aces':
-      return THREE.ACESFilmicToneMapping;
+      return THREE_RT.ACESFilmicToneMapping;
     case 'agx':
-      return THREE.AgXToneMapping;
+      return THREE_RT.AgXToneMapping;
     case 'neutral':
     default:
-      return THREE.NeutralToneMapping ?? THREE.AgXToneMapping;
+      return THREE_RT.NeutralToneMapping ?? THREE_RT.AgXToneMapping;
   }
 }
 
 function visitMeshWorldVertices(
   mesh: THREE.Mesh,
   visitor: (v: THREE.Vector3) => void,
-  v = new THREE.Vector3(),
+  v = new THREE_RT.Vector3(),
 ): boolean {
   const pos = mesh.geometry?.getAttribute?.('position');
   if (!pos || pos.count === 0) return false;
@@ -688,9 +689,9 @@ function visitMeshWorldVertices(
   if (inst.isInstancedMesh) {
     const count = inst.count ?? 0;
     if (count <= 0) return true;
-    const im = new THREE.Matrix4();
-    const wm = new THREE.Matrix4();
-    const lb = count * pos.count > 100_000 ? new THREE.Box3() : null;
+    const im = new THREE_RT.Matrix4();
+    const wm = new THREE_RT.Matrix4();
+    const lb = count * pos.count > 100_000 ? new THREE_RT.Box3() : null;
     if (lb) {
       for (let i = 0; i < pos.count; i++) {
         readPos(i);
@@ -731,14 +732,14 @@ function visitMeshWorldVertices(
   return true;
 }
 
-const _triA = new THREE.Vector3();
-const _triB = new THREE.Vector3();
-const _triC = new THREE.Vector3();
-const _triP = new THREE.Vector3();
-const _triN = new THREE.Vector3();
-const _normMat = new THREE.Matrix3();
-const _pickUv = new THREE.Vector2();
-const _projM4 = new THREE.Matrix4();
+const _triA = new THREE_RT.Vector3();
+const _triB = new THREE_RT.Vector3();
+const _triC = new THREE_RT.Vector3();
+const _triP = new THREE_RT.Vector3();
+const _triN = new THREE_RT.Vector3();
+const _normMat = new THREE_RT.Matrix3();
+const _pickUv = new THREE_RT.Vector2();
+const _projM4 = new THREE_RT.Matrix4();
 
 interface BlendState {
   a: string[];
@@ -1214,7 +1215,7 @@ export class ThreeJsView implements WebSceneRenderer {
 
   public readonly backendName = 'threejs';
   /** Host three.js classes for a la carte plugins (avoids a second three copy). */
-  public readonly three = THREE;
+  public readonly three = THREE_RT;
   public readonly supportsInstanceOffsets = true;
   public canvas: HTMLCanvasElement;
   public container: HTMLElement;
@@ -1318,7 +1319,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private envLoadSeq = 0;
   private skyboxLoadSeq = 0;
   private backdropLoadSeq = 0;
-  private textureLoader = new THREE.TextureLoader();
+  private textureLoader = new THREE_RT.TextureLoader();
   public environmentSource: string | HTMLImageElement | ImageBitmap | null = null;
   public environmentTexture: THREE.Texture | null = null;
   public skyboxTexture: THREE.Texture | null = null;
@@ -1353,7 +1354,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private localLightPool: LocalLightPool | null = null;
   private localShadowLights: THREE.Light[] = [];
   private lastLocalShadowCamPos: [number, number, number] | null = null;
-  private readonly localShadowTmpPos = new THREE.Vector3();
+  private readonly localShadowTmpPos = new THREE_RT.Vector3();
   private lightingHostBound: LightingRuntimeHost | null = null;
   /** `lightmapShadows` host active when the current model was parsed (late-load detection). */
   private lmHost: unknown = null;
@@ -1436,12 +1437,12 @@ export class ThreeJsView implements WebSceneRenderer {
   private playingAnimation = false;
   private animationName: string | null = null;
   private autoplay = false;
-  private raycaster = new THREE.Raycaster();
+  private raycaster = new THREE_RT.Raycaster();
   private vpMatrix = mat4Create();
-  private tmpMat4 = new THREE.Matrix4();
-  private tmpMat4B = new THREE.Matrix4();
-  private tmpMat4C = new THREE.Matrix4();
-  private tmpColor = new THREE.Color();
+  private tmpMat4 = new THREE_RT.Matrix4();
+  private tmpMat4B = new THREE_RT.Matrix4();
+  private tmpMat4C = new THREE_RT.Matrix4();
+  private tmpColor = new THREE_RT.Color();
 
   // Camera / orbit state (matching ThreeView spherical conventions)
   private currTheta = DEFAULT_THETA;
@@ -1606,7 +1607,7 @@ export class ThreeJsView implements WebSceneRenderer {
   private variantName: string | null = null;
   // tslint:disable-next-line:no-any
   private gltfParser: any = null;
-  private clippingPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
+  private clippingPlane = new THREE_RT.Plane(new THREE_RT.Vector3(0, -1, 0), 0);
   private clippingActive = false;
   private readonly compressionLoaders = new CompressionLoaderManager();
   private readonly contactShadow = new StudioContactShadow();
@@ -1831,7 +1832,7 @@ export class ThreeJsView implements WebSceneRenderer {
     const configureRendererState = () => {
       applyShaderErrorChecking(this.renderer, this.checkShaderErrors);
       this.lastWebGpuFrameId = -1;
-      this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+      this.renderer.outputColorSpace = THREE_RT.SRGBColorSpace;
       this.renderer.toneMapping = mapToneMappingToThree(this.toneMappingMode);
       this.applyEffectiveExposure();
       this.renderer.shadowMap.enabled =
@@ -1842,12 +1843,12 @@ export class ThreeJsView implements WebSceneRenderer {
       // Use bleed-free depth PCF (Vogel-disk + IGN in r187+) across all modes,
       // scaling `shadow.radius` by mode instead of VSM (which bleeds distant
       // canopy shadows through closed doors/walls) or deprecated PCFSoftShadowMap.
-      this.renderer.shadowMap.type = THREE.PCFShadowMap;
+      this.renderer.shadowMap.type = THREE_RT.PCFShadowMap;
       this.renderer.shadowMap.autoUpdate = false;
       this.renderer.shadowMap.needsUpdate = true;
       this.renderer.localClippingEnabled = true;
       this.renderer.setClearColor(
-        new THREE.Color(
+        new THREE_RT.Color(
           this._clearColor[0],
           this._clearColor[1],
           this._clearColor[2],
@@ -1912,7 +1913,7 @@ export class ThreeJsView implements WebSceneRenderer {
     });
     this.pendingLoadPromise = this.backendReadyPromise;
 
-    this.scene = new THREE.Scene();
+    this.scene = new THREE_RT.Scene();
     const WebGPUClippingGroup =
       HAS_WEBGPU && this.isWebGPURenderer ? getSharedRegistry().webgpuClippingGroupCtor : undefined;
     if (typeof WebGPUClippingGroup === 'function') {
@@ -1922,25 +1923,25 @@ export class ThreeJsView implements WebSceneRenderer {
       cg.clippingPlanes = [];
       this.modelRoot = cg;
     } else {
-      this.modelRoot = new THREE.Group();
+      this.modelRoot = new THREE_RT.Group();
     }
     this.modelRoot.name = '__three_live_model_root__';
     this.modelRoot.matrixAutoUpdate = false;
     this.scene.add(this.modelRoot);
 
-    this.backdropRoot = new THREE.Group();
+    this.backdropRoot = new THREE_RT.Group();
     this.backdropRoot.name = '__three_live_backdrop__';
     this.scene.add(this.backdropRoot);
 
-    this.camera = new THREE.PerspectiveCamera(this.fovDeg, 1, 0.01, 1000);
+    this.camera = new THREE_RT.PerspectiveCamera(this.fovDeg, 1, 0.01, 1000);
 
     // Default studio lighting + PMREM neutral/legacy EnvironmentScene (matches
     // <model-viewer> PBR IBL). Once PMREM initializes, analytical fill lights
     // dial down to avoid double-lighting washout.
-    this.studioLights = new THREE.Group();
-    this.studioHemiLight = new THREE.HemisphereLight(0xffffff, 0x444444, 0.8);
+    this.studioLights = new THREE_RT.Group();
+    this.studioHemiLight = new THREE_RT.HemisphereLight(0xffffff, 0x444444, 0.8);
     this.studioHemiLight.position.set(0, 10, 0);
-    this.studioKeyLight = new THREE.DirectionalLight(0xffffff, 1.8);
+    this.studioKeyLight = new THREE_RT.DirectionalLight(0xffffff, 1.8);
     this.studioKeyLight.position.set(4, 8, 6);
     this.studioKeyLight.castShadow = this.renderer.shadowMap.enabled;
     const initShadowFilter = resolveShadowFilterConfig(this.shadowMapsMode);
@@ -1950,7 +1951,7 @@ export class ThreeJsView implements WebSceneRenderer {
     this.studioKeyLight.shadow.radius = initShadowFilter.radius;
     this.studioKeyLight.shadow.blurSamples = initShadowFilter.blurSamples;
     lockLightShadow(this.studioKeyLight, true);
-    this.studioFillLight = new THREE.DirectionalLight(0xdbeafe, 0.6);
+    this.studioFillLight = new THREE_RT.DirectionalLight(0xdbeafe, 0.6);
     this.studioFillLight.position.set(-5, 3, -4);
     this.studioLights.add(
       this.studioHemiLight,
@@ -1979,7 +1980,7 @@ export class ThreeJsView implements WebSceneRenderer {
     // host re-hydrates loaded models from `hydrateLateInteractivity`.
     this.loader.register((parser: unknown) => {
       const lm = lmShadows();
-      return lm ? lm.plugin(THREE)(parser) : {name: '__tlLm'};
+      return lm ? lm.plugin(THREE_RT)(parser) : {name: '__tlLm'};
     });
 
     if (opts.camera) {
@@ -2260,7 +2261,7 @@ export class ThreeJsView implements WebSceneRenderer {
             resolve();
             return;
           }
-          const root = gltfResult.scene ?? new THREE.Group();
+          const root = gltfResult.scene ?? new THREE_RT.Group();
           this.gltfRoot = root;
           this.applyModelTransform();
           this.modelRoot.add(root);
@@ -2564,7 +2565,7 @@ export class ThreeJsView implements WebSceneRenderer {
           this.disposeObjectSubtree(gltfResult.scene);
           return;
         }
-        const root = gltfResult.scene ?? new THREE.Group();
+        const root = gltfResult.scene ?? new THREE_RT.Group();
         if (offset) {
           root.position.set(offset[0], offset[1], offset[2]);
         }
@@ -3995,7 +3996,7 @@ export class ThreeJsView implements WebSceneRenderer {
         // retained parser and enable nearest-N local shadow lights.
         this.lmHost = lm;
         if (this.gltfParser) {
-          lm.plugin(THREE)(this.gltfParser);
+          lm.plugin(THREE_RT)(this.gltfParser);
           this.syncLightMapsForRoot(this.gltfRoot, this.gltfParser);
         }
         this.updateLocalShadowLights(true);
@@ -5058,7 +5059,7 @@ export class ThreeJsView implements WebSceneRenderer {
         this.currDistance * Math.tan((this.fovDeg * Math.PI) / 360),
       );
       if (!this.orthoCamera) {
-        this.orthoCamera = new THREE.OrthographicCamera(
+        this.orthoCamera = new THREE_RT.OrthographicCamera(
           -halfH * aspect,
           halfH * aspect,
           halfH,
@@ -5497,10 +5498,10 @@ export class ThreeJsView implements WebSceneRenderer {
       return false;
     };
 
-    const box = new THREE.Box3();
-    const allBox = new THREE.Box3();
+    const box = new THREE_RT.Box3();
+    const allBox = new THREE_RT.Box3();
     const unignoredMeshes: THREE.Mesh[] = [];
-    const scratchVert = new THREE.Vector3();
+    const scratchVert = new THREE_RT.Vector3();
     let anyBoundsIgnored = false;
 
     for (const m of this.meshObjects) {
@@ -5529,7 +5530,7 @@ export class ThreeJsView implements WebSceneRenderer {
     ): number => {
       let maxDistSq = 0;
       let visitedAny = false;
-      const fbBox = new THREE.Box3();
+      const fbBox = new THREE_RT.Box3();
       for (const m of list) {
         if (
           visitMeshWorldVertices(
@@ -5559,11 +5560,11 @@ export class ThreeJsView implements WebSceneRenderer {
         }
       }
       if (visitedAny) return Math.max(Math.sqrt(maxDistSq), 0.001);
-      return Math.max(fallbackBox.getBoundingSphere(new THREE.Sphere()).radius, 0.001);
+      return Math.max(fallbackBox.getBoundingSphere(new THREE_RT.Sphere()).radius, 0.001);
     };
 
     if (!allBox.isEmpty()) {
-      const allCenter = allBox.getCenter(new THREE.Vector3());
+      const allCenter = allBox.getCenter(new THREE_RT.Vector3());
       this.renderSphere = {
         center: [allCenter.x, allCenter.y, allCenter.z],
         radius: tightRadius(this.meshObjects, allCenter, allBox),
@@ -5589,7 +5590,7 @@ export class ThreeJsView implements WebSceneRenderer {
       return false;
     }
 
-    const center = effectiveBox.getCenter(new THREE.Vector3());
+    const center = effectiveBox.getCenter(new THREE_RT.Vector3());
     const reuseRenderRadius =
       this.renderSphere !== null && (!anyBoundsIgnored || !useFiltered);
     const radius = reuseRenderRadius
@@ -5602,7 +5603,7 @@ export class ThreeJsView implements WebSceneRenderer {
       radius,
     };
     const tgt = this.customTarget;
-    const fc = tgt ? new THREE.Vector3(tgt[0], tgt[1], tgt[2]) : center;
+    const fc = tgt ? new THREE_RT.Vector3(tgt[0], tgt[1], tgt[2]) : center;
     this.framingRadius = tgt ? tightRadius(effectiveMeshes, fc, effectiveBox) : null;
     const framed =
       Number.isFinite(this.framedFovDeg) && this.framedFovDeg > 0 && this.framedFovDeg < 180
@@ -5680,7 +5681,7 @@ export class ThreeJsView implements WebSceneRenderer {
     const r = this.gltfRoot;
     if (!r) return;
     const [roll, pitch, yaw] = this.modelOrientation;
-    r.quaternion.setFromEuler(new THREE.Euler(pitch, yaw, roll, 'YXZ'));
+    r.quaternion.setFromEuler(new THREE_RT.Euler(pitch, yaw, roll, 'YXZ'));
     r.scale.fromArray(this.modelScale);
     r.updateMatrix();
   }
@@ -5723,10 +5724,10 @@ export class ThreeJsView implements WebSceneRenderer {
    * its floor (x/z) or back wall (x/y).
    */
   public hasBakedShadow(): boolean {
-    const box = new THREE.Box3();
-    const size = new THREE.Vector3();
+    const box = new THREE_RT.Box3();
+    const size = new THREE_RT.Vector3();
     const flat: THREE.Box3[] = [];
-    const model = new THREE.Box3();
+    const model = new THREE_RT.Box3();
     for (const m of this.meshObjects) {
       box.setFromObject(m).getSize(size);
       const mats = materialsOf(m);
@@ -6422,7 +6423,7 @@ export class ThreeJsView implements WebSceneRenderer {
     const {hit, mesh: m, meshIndex, rect} = raw;
     const normal = hit.face
       ? applyNorm(hit.face.normal.clone(), m.matrixWorld)
-      : new THREE.Vector3(0, 1, 0);
+      : new THREE_RT.Vector3(0, 1, 0);
 
     const modelIndex =
       typeof m.userData.__tlModelIndex === 'number'
@@ -6757,7 +6758,7 @@ export class ThreeJsView implements WebSceneRenderer {
   }
 
   private initMixer(root: THREE.Object3D): void {
-    this.mixer = new THREE.AnimationMixer(root);
+    this.mixer = new THREE_RT.AnimationMixer(root);
     const emit = (type: string, detail: object) =>
       this.container?.dispatchEvent?.(
         new CustomEvent(type, {bubbles: true, composed: true, detail}),
@@ -7042,10 +7043,10 @@ export class ThreeJsView implements WebSceneRenderer {
     const reps = Number.isFinite(r) ? Math.max(1, Math.floor(r)) : Infinity;
     const loopMode: THREE.AnimationActionLoopStyles =
       opts.pingpong || opts.pingPong
-        ? THREE.LoopPingPong
+        ? THREE_RT.LoopPingPong
         : reps === 1
-          ? THREE.LoopOnce
-          : THREE.LoopRepeat;
+          ? THREE_RT.LoopOnce
+          : THREE_RT.LoopRepeat;
     const w = toNum(opts.weight);
     const ts = toNum(opts.timeScale);
     const t = toNum(opts.time);
@@ -7168,18 +7169,18 @@ export class ThreeJsView implements WebSceneRenderer {
       ) ?? null;
     }
     if (typeof this.renderer.readRenderTargetPixels !== 'function') return null;
-    const rt = new THREE.WebGLRenderTarget(w, h);
-    const mat = new THREE.ShaderMaterial({
-      uniforms: {tMap: {value: tex}, uSrgb: {value: tex.colorSpace === THREE.SRGBColorSpace ? 1 : 0}},
+    const rt = new THREE_RT.WebGLRenderTarget(w, h);
+    const mat = new THREE_RT.ShaderMaterial({
+      uniforms: {tMap: {value: tex}, uSrgb: {value: tex.colorSpace === THREE_RT.SRGBColorSpace ? 1 : 0}},
       vertexShader: 'varying vec2 vUv;void main(){vUv=position.xy*.5+.5;gl_Position=vec4(position.xy,0.,1.);}',
       fragmentShader: 'uniform sampler2D tMap;uniform float uSrgb;varying vec2 vUv;void main(){vec4 c=texture2D(tMap,vUv);if(uSrgb>.5)c.rgb=mix(pow(max(c.rgb,0.),vec3(1./2.4))*1.055-.055,c.rgb*12.92,step(c.rgb,vec3(.0031308)));gl_FragColor=c;}',
       depthTest: false, depthWrite: false,
     });
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
-    const scene = new THREE.Scene();
-    scene.add(new THREE.Mesh(geo, mat));
-    const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    const geo = new THREE_RT.BufferGeometry();
+    geo.setAttribute('position', new THREE_RT.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
+    const scene = new THREE_RT.Scene();
+    scene.add(new THREE_RT.Mesh(geo, mat));
+    const cam = new THREE_RT.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     const prevRt = this.renderer.getRenderTarget();
     try {
       this.renderer.setRenderTarget(rt);
@@ -7198,9 +7199,9 @@ export class ThreeJsView implements WebSceneRenderer {
     name: string,
     uri?: string,
   ): SceneGraphTexture {
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
+    tex.colorSpace = THREE_RT.SRGBColorSpace;
+    tex.wrapS = THREE_RT.RepeatWrapping;
+    tex.wrapT = THREE_RT.RepeatWrapping;
     this.createdTextures.add(tex);
     const wrapped = new SceneGraphTexture(
       () => {
@@ -7237,7 +7238,7 @@ export class ThreeJsView implements WebSceneRenderer {
       tex = await this.loadKTX2Texture(mappedUri, withCredentials, host);
       tex.userData.mimeType = 'image/png';
     } else {
-      const loader = new THREE.TextureLoader();
+      const loader = new THREE_RT.TextureLoader();
       loader.setWithCredentials(withCredentials);
       loader.setCrossOrigin(withCredentials ? 'use-credentials' : 'anonymous');
       tex = await new Promise<THREE.Texture>((resolve, reject) =>
@@ -7271,7 +7272,7 @@ export class ThreeJsView implements WebSceneRenderer {
       // Ignore autoplay rejections in headless/restricted contexts.
     }
     this.createdVideos.add(video);
-    const tex = new THREE.VideoTexture(video);
+    const tex = new THREE_RT.VideoTexture(video);
     tex.name = uri;
     return this.wrapSceneTexture(tex, uri, uri);
   }
@@ -7279,7 +7280,7 @@ export class ThreeJsView implements WebSceneRenderer {
   /** Creates an HTML `<canvas>` texture wrapped in a scene-graph `Texture`. */
   public createCanvasTexture(): SceneGraphTexture {
     const canvas = document.createElement('canvas');
-    const tex = new THREE.CanvasTexture(canvas);
+    const tex = new THREE_RT.CanvasTexture(canvas);
     return this.wrapSceneTexture(tex, '');
   }
 
@@ -9361,8 +9362,8 @@ export class ThreeJsView implements WebSceneRenderer {
         this.textureLoader.load(
           src,
           (tex) => {
-            tex.mapping = THREE.EquirectangularReflectionMapping;
-            tex.colorSpace = THREE.SRGBColorSpace;
+            tex.mapping = THREE_RT.EquirectangularReflectionMapping;
+            tex.colorSpace = THREE_RT.SRGBColorSpace;
             resolve(tex);
           },
           undefined,
@@ -9370,9 +9371,9 @@ export class ThreeJsView implements WebSceneRenderer {
         );
       });
     }
-    const tex = new THREE.Texture(src);
-    tex.mapping = THREE.EquirectangularReflectionMapping;
-    tex.colorSpace = THREE.SRGBColorSpace;
+    const tex = new THREE_RT.Texture(src);
+    tex.mapping = THREE_RT.EquirectangularReflectionMapping;
+    tex.colorSpace = THREE_RT.SRGBColorSpace;
     tex.needsUpdate = true;
     return tex;
   }
@@ -9428,7 +9429,7 @@ export class ThreeJsView implements WebSceneRenderer {
     if (this.destroyed || this.pmremGenerator) return;
     let pmrem: THREE.PMREMGenerator | null = null;
     try {
-      pmrem = new THREE.PMREMGenerator(this.renderer);
+      pmrem = new THREE_RT.PMREMGenerator(this.renderer);
       this.pmremGenerator = pmrem;
       this.defaultEnvTarget = this.bakeBuiltInEnv('neutral');
       const dlOn = this.isDaylightOn();
@@ -9702,7 +9703,7 @@ export class ThreeJsView implements WebSceneRenderer {
       // Match `<model-viewer>` skybox tone mapping & exposure: Three.js skips
       // tone mapping on `SRGBColorSpace` scene backgrounds, whereas upstream
       // `HDRJPGLoader` supplies linear `HalfFloatType` textures for LDR skyboxes.
-      if (tex.colorSpace === THREE.SRGBColorSpace && tex.image) {
+      if (tex.colorSpace === THREE_RT.SRGBColorSpace && tex.image) {
         const linearTex = srgbImageToLinearHalfTexture(tex.image);
         if (linearTex) {
           tex.dispose();
@@ -10045,7 +10046,7 @@ export class ThreeJsView implements WebSceneRenderer {
     // ThreeView discards geometry where dot(n, p) > constant; Three.js clips
     // where dot(plane.normal, p) + plane.constant < 0 -> normal = -n, constant = d.
     this.clippingPlane.set(
-      new THREE.Vector3(
+      new THREE_RT.Vector3(
         -active.normal[0],
         -active.normal[1],
         -active.normal[2],

@@ -436,7 +436,7 @@ export class Scene extends RawThree.Scene {
   // Quota enforcement lives here rather than in the renderer because these
   // three methods are the only way a scene leaves the authoring sandbox. The
   // renderer is not on the path taken by the script runner.
-  public toCanvas3D(options?: ConvertAnimOptions): GLBData {
+  public toCanvas3D(options?: import('./three-convert').ConvertAnimOptions): GLBData {
     SceneQuotaValidator.validate(this);
     return sceneToCanvas3D(this as any, options);
   }
