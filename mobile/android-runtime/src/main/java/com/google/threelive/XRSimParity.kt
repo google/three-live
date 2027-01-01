@@ -28,6 +28,15 @@ object XRSimParity {
 
   private fun r6(v: FloatArray): List<Double> = v.map { r6(it.toDouble()) }
 
+  /** Rounds every number in an event detail to 1e-6. */
+  private fun r6Deep(v: Any?): Any? =
+    when (v) {
+      is Number -> r6(v.toDouble())
+      is List<*> -> v.map { r6Deep(it) }
+      is Map<*, *> -> v.mapValues { r6Deep(it.value) }
+      else -> v
+    }
+
   /** Renderer-independent summary of [HitZones.visuals] (same shape as `xr_sim_test.ts`). */
   @JvmStatic
   fun visualsSummary(world: XRSimWorld): Map<String, Any?> {
@@ -82,12 +91,22 @@ object XRSimParity {
     (cfg["attempts"] as? Number)?.let { world.attempts = it.toInt() }
     (cfg["scenarioTimer"] as? Number)?.let { world.scenarioTimerSec = it.toDouble() }
     (cfg["targetScore"] as? Number)?.let { world.targetScore = it.toDouble() }
+    world.characterMode = cfg["characterMode"] as? String
+    world.characterCamera = cfg["characterCamera"] as? String
+    world.characterSpeed = (cfg["characterSpeed"] as? Number)?.toDouble()
+    world.characterJump = (cfg["characterJump"] as? Number)?.toDouble()
+    val inXRSession = cfg["inXRSession"] == true
+    val details = scene["details"] == true
+    val eventLog = ArrayList<Map<String, Any?>>()
+    var frame = 0
     val events = LinkedHashMap<String, Int>()
     for (e in MiniJson.asList(scene["events"]).orEmpty()) events[e as String] = 0
     world.listener =
       object : XRSimWorld.Listener {
         override fun onSimEvent(type: String, detail: Map<String, Any?>) {
-          events[type]?.let { events[type] = it + 1 }
+          val n = events[type] ?: return
+          events[type] = n + 1
+          eventLog += mapOf("frame" to frame, "type" to type, "detail" to r6Deep(detail))
         }
       }
     val hp = MiniJson.asMap(scene["headPose"]) ?: emptyMap()
@@ -98,17 +117,30 @@ object XRSimParity {
     val inputs = MiniJson.asList(scene["inputs"]).orEmpty().mapNotNull { MiniJson.asMap(it) }
     val checkpoints = MiniJson.asList(scene["checkpoints"]).orEmpty().map { (it as Number).toInt() }
     val out = ArrayList<Map<String, Any?>>()
-    val dt = 1.0 / 60
+    val frameTimes =
+      MiniJson.asList(scene["frameTimes"])?.map { (it as Number).toDouble() } ?: listOf(1.0 / 60)
     val inputAtZero = inputs.any { (it["frame"] as Number).toInt() == 0 }
     for (f in 0 until frames) {
+      frame = f + 1
+      val dt = frameTimes[f % frameTimes.size]
       for (inp in inputs.filter { (it["frame"] as Number).toInt() == f }) {
-        if (f == 0) world.step(dt, head)
+        if (f == 0) world.step(dt, head, inXRSession)
+        if (inp["reset"] == true) world.reset()
         world.moveX = (inp["moveX"] as? Number)?.toDouble() ?: 0.0
         world.moveZ = (inp["moveZ"] as? Number)?.toDouble() ?: 0.0
         if (inp["jump"] == true) world.jump()
         if (inp["fire"] == true) world.fire()
+        world.sprint = inp["sprint"] == true
+        for (p in MiniJson.asList(inp["impulses"]).orEmpty().mapNotNull { MiniJson.asMap(it) }) {
+          val impulse = MiniJson.asList(p["impulse"])!!.map { (it as Number).toDouble() }
+          RigidBodyPhysics.applyImpulse(
+            world,
+            world.body(p["node"] as String)!!,
+            impulse.toDoubleArray(),
+          )
+        }
       }
-      if (f != 0 || !inputAtZero) world.step(dt, head)
+      if (f != 0 || !inputAtZero) world.step(dt, head, inXRSession)
       if ((f + 1) in checkpoints) {
         val bodies = LinkedHashMap<String, Any?>()
         for (b in world.bodies) {
@@ -120,17 +152,26 @@ object XRSimParity {
           cp["visuals"] = visualsSummary(world)
           cp["camera"] = cameraSummary(world)
         }
+        if (details) {
+          cp["rot"] = world.bodies.associate { it.name to r6(it.rot) }
+          cp["vel"] = world.bodies.associate { it.name to r6(it.vel) }
+          val theta = CharacterController.cameraRig(world)?.thetaDeg ?: Double.NaN
+          cp["camera"] =
+            cameraSummary(world)?.let { if (theta.isNaN()) it else it + ("thetaDeg" to r6(theta)) }
+        }
         out += cp
       }
     }
     val sc = Objectives.scenario(world)
-    return mapOf(
-      "checkpoints" to out,
-      "events" to events,
-      "score" to (sc?.score ?: 0.0),
-      "attemptsLeft" to sc?.attemptsLeft,
-      "integrity" to
-        world.bodies.filter { it.traits.integrity != null }.associate { it.name to it.integrity },
-    )
+    val log = if (details) mapOf("eventLog" to eventLog) else emptyMap()
+    return log +
+      mapOf(
+        "checkpoints" to out,
+        "events" to events,
+        "score" to (sc?.score ?: 0.0),
+        "attemptsLeft" to sc?.attemptsLeft,
+        "integrity" to
+          world.bodies.filter { it.traits.integrity != null }.associate { it.name to it.integrity },
+      )
   }
 }

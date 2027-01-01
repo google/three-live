@@ -1,0 +1,46 @@
+{
+  "description": "Trigger zones: box and sphere shapes, a turned zone, group filters, a zone carried by a moving body, and exits when a body is reset out of a zone.",
+  "gltf": {
+    "asset": {"version": "2.0"},
+    "scene": 0,
+    "scenes": [{"nodes": [0, 2, 3, 4, 5, 6, 7, 8]}],
+    "nodes": [
+      {"name": "Hero", "translation": [0, 0, 2], "extras": {"xr": {"character": {"speed": 2.5, "radius": 0.25}}}, "children": [1]},
+      {"name": "HeroMesh", "mesh": 0, "translation": [0, 0.5, 0]},
+      {"name": "BoxZone", "translation": [0, 0.5, 0], "extras": {"xr": {"zone": {"size": [1.5, 1, 1], "color": "#3366ff"}}}},
+      {"name": "SphereZone", "translation": [0, 0.5, -1], "extras": {"xr": {"zone": {"shape": "sphere", "radius": 0.77, "watchGroups": ["character"]}}}},
+      {"name": "PhysicsZone", "translation": [2, 0.5, 0], "extras": {"xr": {"zone": {"size": 1.03, "watchGroups": "physics"}}}},
+      {"name": "EveryZone", "translation": [2, 1.5, 0], "extras": {"xr": {"zone": "sphere"}}},
+      {"name": "Dropped", "translation": [2.25, 3, 0.125], "mesh": 1, "extras": {"xr": {"rigidBody": {"restitution": 0.7}}}},
+      {"name": "Roller", "translation": [-3, 0.25, -1], "mesh": 2, "extras": {"xr": {"rigidBody": {"velocity": [4, 0, 0], "friction": 0.05, "linearDamping": 0}}}},
+      {"name": "Scanner", "translation": [-2, 0.5, 0], "mesh": 1, "extras": {"xr": {"rigidBody": {"body": "kinematic", "velocity": [0.5, 0, -0.25], "angularVelocity": [0, 1.5, 0]}, "zone": {"size": [2, 1, 0.25]}}}}
+    ],
+    "meshes": [
+      {"name": "Box0", "primitives": [{"attributes": {"POSITION": 0}}]},
+      {"name": "Box1", "primitives": [{"attributes": {"POSITION": 1}}]},
+      {"name": "Box2", "primitives": [{"attributes": {"POSITION": 2}}]}
+    ],
+    "accessors": [
+      {"componentType": 5126, "count": 24, "type": "VEC3", "min": [-0.25, -0.5, -0.25], "max": [0.25, 0.5, 0.25]},
+      {"componentType": 5126, "count": 24, "type": "VEC3", "min": [-0.125, -0.125, -0.125], "max": [0.125, 0.125, 0.125]},
+      {"componentType": 5126, "count": 24, "type": "VEC3", "min": [-0.25, -0.25, -0.25], "max": [0.25, 0.25, 0.25]}
+    ]
+  },
+  "headPose": {"position": [0, 1.6, 4], "quaternion": [0, 0, 0, 1]},
+  "config": {"hitMode": "off", "objectives": false},
+  "details": true,
+  "tolerance": 1.5e-06,
+  "frames": 420,
+  "visuals": true,
+  "inputs": [
+    {"frame": 0, "moveX": 0, "moveZ": 1},
+    {"frame": 130, "moveX": -1, "moveZ": 0},
+    {"frame": 200, "moveX": 0, "moveZ": 0},
+    {"frame": 260, "moveX": 0, "moveZ": 1},
+    {"frame": 310, "moveX": 0, "moveZ": 0},
+    {"frame": 315, "reset": true},
+    {"frame": 330, "moveX": 1, "moveZ": 0}
+  ],
+  "checkpoints": [1, 60, 130, 200, 260, 315, 316, 420],
+  "events": ["xrzoneenter", "xrzoneexit", "xrcollision", "xrsleep"]
+}

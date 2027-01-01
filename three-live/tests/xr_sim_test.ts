@@ -25,7 +25,7 @@ import {
   resolveNodeWorldMatrices,
 } from '../src/math';
 import {ThreeJsView} from '../src/three-js-view';
-import {AUDIO_CUES} from '../src/xr-sim-schema';
+import {AUDIO_CUES, normalizeSimTraits} from '../src/xr-sim-schema';
 import {buildBoxGeometry} from '../src/xr/plugins/common';
 import {
   characterCameraRig,
@@ -1637,6 +1637,18 @@ function simCameraSummary(world: SimWorld): Record<string, unknown> | null {
     : null;
 }
 
+/** Rounds every number in an event detail to 1e-6. */
+function r6Deep(v: unknown): unknown {
+  if (typeof v === 'number') return r6(v);
+  if (Array.isArray(v)) return v.map(r6Deep);
+  if (v && typeof v === 'object') {
+    return Object.fromEntries(
+      Object.entries(v).map(([k, x]) => [k, r6Deep(x)]),
+    );
+  }
+  return v;
+}
+
 /** Deep comparison with a numeric tolerance (goldens round to 1e-6). */
 function nearlyEqual(a: unknown, b: unknown, eps = 1e-4): boolean {
   if (typeof a === 'number' && typeof b === 'number') {
@@ -1714,9 +1726,19 @@ export function runSimParityScene(scene: any): Record<string, unknown> {
     attrs.set('scenario-timer', String(cfg.scenarioTimer));
   if (cfg.targetScore !== undefined)
     attrs.set('target-score', String(cfg.targetScore));
+  for (const [key, attr] of [
+    ['characterMode', 'character-controller'],
+    ['characterCamera', 'character-camera'],
+    ['characterSpeed', 'character-speed'],
+    ['characterJump', 'character-jump'],
+  ]) {
+    if (cfg[key] !== undefined) attrs.set(attr, String(cfg[key]));
+  }
   const listeners = new Map<string, Set<(e: unknown) => void>>();
   const counts: Record<string, number> = {};
   for (const e of scene.events) counts[e] = 0;
+  const eventLog: Array<Record<string, unknown>> = [];
+  let frame = 0;
   const element = {
     getAttribute: (n: string) => (attrs.has(n) ? attrs.get(n)! : null),
     hasAttribute: (n: string) => attrs.has(n),
@@ -1727,7 +1749,10 @@ export function runSimParityScene(scene: any): Record<string, unknown> {
     },
     removeEventListener: () => {},
     dispatchEvent: (e: CustomEvent) => {
-      if (e.type in counts) counts[e.type]++;
+      if (e.type in counts) {
+        counts[e.type]++;
+        eventLog.push({frame, type: e.type, detail: r6Deep(e.detail)});
+      }
       return true;
     },
   };
@@ -1747,6 +1772,7 @@ export function runSimParityScene(scene: any): Record<string, unknown> {
     container: element,
     modelRootMatrix: mat4Create(),
     viewMatrix: view,
+    xrSessionActive: cfg.inXRSession === true,
   };
   const world = getSimWorld(viewer);
   const key = (type: string, code: string) => {
@@ -1767,19 +1793,27 @@ export function runSimParityScene(scene: any): Record<string, unknown> {
   const checkpoints: Array<Record<string, unknown>> = [];
   // Frame 0 attaches input; inputs scheduled at frame f apply before step f+1.
   stepSimWorld(world, 0);
+  const frameTime = (f: number): number =>
+    scene.frameTimes ? scene.frameTimes[f % scene.frameTimes.length] : 1 / 60;
   for (let f = 0; f < scene.frames; f++) {
+    frame = f + 1;
     // tslint:disable-next-line:no-any Input record.
     for (const inp of scene.inputs.filter((x: any) => x.frame === f)) {
-      if (f === 0) stepSimWorld(world, 1 / 60);
+      if (f === 0) stepSimWorld(world, frameTime(0));
+      if (inp.reset) resetSimScenario(viewer);
       setKey('KeyW', inp.moveZ > 0);
       setKey('KeyS', inp.moveZ < 0);
       setKey('KeyD', inp.moveX > 0);
       setKey('KeyA', inp.moveX < 0);
+      setKey('ShiftLeft', inp.sprint === true);
       if (inp.jump) key('keydown', 'Space');
       if (inp.fire) key('keydown', 'KeyF');
+      for (const p of inp.impulses ?? []) {
+        sim.applyRigidBodyImpulse(world, world.byName.get(p.node)!, p.impulse);
+      }
     }
     if (f !== 0 || !scene.inputs.some((x: {frame: number}) => x.frame === 0)) {
-      stepSimWorld(world, 1 / 60);
+      stepSimWorld(world, frameTime(f));
     }
     if (scene.checkpoints.includes(f + 1)) {
       const bodies: Record<string, number[]> = {};
@@ -1793,6 +1827,20 @@ export function runSimParityScene(scene: any): Record<string, unknown> {
         cp['visuals'] = simVisualsSummary(world);
         cp['camera'] = simCameraSummary(world);
       }
+      if (scene.details) {
+        const rot: Record<string, number[]> = {};
+        const vel: Record<string, number[]> = {};
+        for (const b of world.bodies) {
+          rot[b.name] = r6v(b.rot);
+          vel[b.name] = r6v(b.vel);
+        }
+        cp['rot'] = rot;
+        cp['vel'] = vel;
+        const camera = simCameraSummary(world);
+        const theta = characterCameraRig(world)?.thetaDeg;
+        if (camera && theta !== undefined) camera['thetaDeg'] = r6(theta);
+        cp['camera'] = camera;
+      }
       checkpoints.push(cp);
     }
   }
@@ -1800,6 +1848,7 @@ export function runSimParityScene(scene: any): Record<string, unknown> {
   return {
     checkpoints,
     events: counts,
+    ...(scene.details ? {eventLog} : {}),
     score: st?.score ?? 0,
     attemptsLeft:
       st && Number.isFinite(st.attemptsLeft) ? st.attemptsLeft : null,
@@ -1816,9 +1865,16 @@ const SIM_GOLDENS = [
   ['sim_scene.json', 'sim_expected.json'],
   ['sim_visuals_scene.json', 'sim_visuals_expected.json'],
   ['sim_physics_scene.json', 'sim_physics_expected.json'],
+  ['sim_joints_scene.json', 'sim_joints_expected.json'],
+  ['sim_rigid_body_scene.json', 'sim_rigid_body_expected.json'],
+  ['sim_stack_scene.json', 'sim_stack_expected.json'],
+  ['sim_character_scene.json', 'sim_character_expected.json'],
+  ['sim_first_person_scene.json', 'sim_first_person_expected.json'],
+  ['sim_zones_scene.json', 'sim_zones_expected.json'],
+  ['sim_xr_zone_scene.json', 'sim_xr_zone_expected.json'],
 ] as const;
 
-function testGoldenParity() {
+function findGoldenDir(): string | undefined {
   // tslint:disable-next-line:no-require-imports
   const fs = require('fs');
   // tslint:disable-next-line:no-require-imports
@@ -1847,9 +1903,17 @@ function testGoldenParity() {
         ]
       : []),
   ];
-  const dir = dirs.find((d: string) =>
+  return dirs.find((d: string) =>
     fs.existsSync(path.join(d, 'sim_scene.json')),
   );
+}
+
+function testGoldenParity() {
+  // tslint:disable-next-line:no-require-imports
+  const fs = require('fs');
+  // tslint:disable-next-line:no-require-imports
+  const path = require('path');
+  const dir = findGoldenDir();
   if (!dir) {
     assert(false, 'testdata/golden/sim_scene.json found');
     return;
@@ -1865,6 +1929,7 @@ function testGoldenParity() {
     }
     const scene = JSON.parse(fs.readFileSync(scenePath, 'utf8'));
     const actual = runSimParityScene(scene);
+    const eps: number = scene.tolerance ?? 1e-4;
     if (outDir) {
       fs.writeFileSync(
         path.join(outDir, expectedFile),
@@ -1896,20 +1961,34 @@ function testGoldenParity() {
       );
       for (const [name, pose] of Object.entries(e.bodies)) {
         assert(
-          nearlyEqual(a.bodies?.[name], pose),
+          nearlyEqual(a.bodies?.[name], pose, eps),
           `frame ${e.frame}: ${name} pose matches golden`,
         );
       }
       if ('visuals' in e) {
         assert(
-          nearlyEqual(a.visuals, e.visuals),
+          nearlyEqual(a.visuals, e.visuals, eps),
           `frame ${e.frame}: visuals match golden`,
         );
         assert(
-          nearlyEqual(a.camera, e.camera),
+          nearlyEqual(a.camera, e.camera, eps),
           `frame ${e.frame}: camera rig matches golden`,
         );
       }
+      if ('rot' in e) {
+        for (const k of ['rot', 'vel', 'camera']) {
+          assert(
+            nearlyEqual(a[k], e[k], eps),
+            `frame ${e.frame}: ${k} matches golden`,
+          );
+        }
+      }
+    }
+    if (exp.eventLog) {
+      assert(
+        nearlyEqual(act.eventLog, exp.eventLog, eps),
+        `${sceneFile}: event order and details match golden`,
+      );
     }
     for (const [ev, n] of Object.entries(exp.events)) {
       assert(
@@ -1929,6 +2008,53 @@ function testGoldenParity() {
   }
 }
 
+/** The traits the shared simulation core reads, in one explicit shape. */
+function simCoreTraits(raw: unknown): Record<string, unknown> {
+  const t = normalizeSimTraits(raw);
+  return {
+    character: t?.character
+      ? {cameraEngage: 'immediate', ...t.character}
+      : null,
+    zone: t?.zone ? {color: null, ...t.zone} : null,
+    rigidBody: t?.rigidBody ?? null,
+    joint: t?.joint ?? null,
+    collidable: t?.collidable === true,
+  };
+}
+
+/** Trait parsing shared with the Android, iOS, and Rust runtimes. */
+function testTraitGoldens() {
+  console.log('\n🏷️ cross-platform trait parsing (sim_traits.json)');
+  const dir = findGoldenDir();
+  if (!dir) {
+    assert(false, 'testdata/golden/sim_traits.json found');
+    return;
+  }
+  // tslint:disable-next-line:no-require-imports
+  const fs = require('fs');
+  // tslint:disable-next-line:no-require-imports
+  const path = require('path');
+  const cases = JSON.parse(
+    fs.readFileSync(path.join(dir, 'sim_traits.json'), 'utf8'),
+  ) as Array<{xr: unknown; expected: unknown}>;
+  const outDir = process.env['UPDATE_SIM_GOLDEN'];
+  if (outDir) {
+    const lines = cases.map(
+      (c) => '  ' + JSON.stringify({xr: c.xr, expected: simCoreTraits(c.xr)}),
+    );
+    fs.writeFileSync(
+      path.join(outDir, 'sim_traits.json'),
+      `[\n${lines.join(',\n')}\n]\n`,
+    );
+  }
+  for (const c of cases) {
+    assert(
+      nearlyEqual(simCoreTraits(c.xr), c.expected, 1e-9),
+      `traits of ${JSON.stringify(c.xr)}`,
+    );
+  }
+}
+
 async function run() {
   console.log('🎮 Running xr-live-sim plugin tests...');
   testHelpers();
@@ -1944,6 +2070,7 @@ async function run() {
   testBundleExports();
   testRigidBodyPhysics();
   testMechanicalJoints();
+  testTraitGoldens();
   testGoldenParity();
   console.log(
     `\n🏆 xr-live-sim Test Results: ${passed} Passed, ${failed} Failed.`,
