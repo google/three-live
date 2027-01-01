@@ -3316,8 +3316,10 @@ test('Studio Home navigation: context-aware logo, leave confirm, Resume snapshot
       emptySrc.includes('href="https://google.github.io/three-live/"') &&
       emptySrc.includes('href="https://google.github.io/three-live/kits/"') &&
       (emptySrc.match(/target="_self"/g) || []).length >= 2 &&
-      emptySrc.includes("onOpenUrl({url: 'https://github.com/google/three-live'})"),
-    'EmptyGallery must render Resume chip, same-tab Three-Live/Kits links, and external GitHub link',
+      emptySrc.includes("onOpenUrl({url: 'https://github.com/google/three-live'})") &&
+      !emptySrc.includes('Powered by Three-Live') &&
+      /Built with[\s\S]*?<a\s+id="studio_home_aetherux_link"\s+href="https:\/\/aetherux\.dev\/"\s+target="_blank"\s+rel="noopener noreferrer"[\s\S]*?AetherUX\s*<\/a>/.test(emptySrc),
+    'EmptyGallery must render Resume chip, Built with AetherUX link, same-tab Three-Live/Kits links, and external GitHub link',
   );
   assert.match(
     projectTabSrc,
