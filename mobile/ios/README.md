@@ -226,6 +226,23 @@ let hit = WorldUnderstanding.hitTestPlanes(surfaces.planes, origin: origin, dire
 It also needs an open `ImmersiveSpace`, and `NSWorldSensingUsageDescription` in Info.plist. It isn't
 supported in the simulator.
 
+`XRWorldAnchorSource` keeps a model at the same place in the room when the app is opened again:
+
+```swift
+let place = XRWorldAnchorSource(name: "room-a")
+place.capabilities = ThreeLiveCapabilities(sensors: true, storage: true)
+place.onUpdate = { pose in
+    root.setPosition(pose.position, relativeTo: nil)
+    root.setOrientation(pose.orientation, relativeTo: nil)
+}
+try await place.start()
+// When the user has placed the model:
+try await place.save(XRPose(matrix: root.transformMatrix(relativeTo: nil)))
+```
+
+Nodes that move inside the model are saved relative to it, by `savePersistedAnchors()`. It needs an
+open `ImmersiveSpace`, and the simulator can't save places.
+
 ## Native headset XR bridges (visionOS and Android XR)
 
 Some headset features only exist as an API of the operating system. A small native bridge connects each one to the shared runtime. They have no web version, so [`docs/parity.json`](../../docs/parity.json) doesn't track them. Update this table when you add a bridge.
@@ -237,7 +254,7 @@ Some headset features only exist as an API of the operating system. A small nati
 | Grounding shadows | `GroundingShadowComponent`, set by `XRLiveRealityKitSession` (visionOS 2) | No bridge yet |
 | Head pose | `XRHeadTrackingSource` | No bridge yet: the app passes `headPose` to `step` |
 | Planes | `XRPlaneDetectionSource` | No bridge yet: the app passes `TrackedPlane` values |
-| World anchor persistence | No bridge yet: poses are saved through `anchorStoreSet`, not as system anchors | No bridge yet: same as visionOS |
+| World anchor persistence | `XRWorldAnchorSource` | No bridge yet: poses are saved through `anchorStoreSet`, not as system anchors |
 
 ## Building the XCFramework locally
 

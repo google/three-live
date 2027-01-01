@@ -30,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **visionOS grabs (`XRSystemManipulation`):** nodes with a `grab` trait can use visionOS 26's `ManipulationComponent`. The session follows the moved entity, and the app is told when a grab starts, moves, ends or is canceled.
 - **visionOS head pose (`XRHeadTrackingSource`):** supplies the head pose for lazy follow, `faceUser`, and orbit target `"head"` while the app has an open `ImmersiveSpace`.
 - **visionOS planes (`XRPlaneDetectionSource`):** supplies the floors, tables, and walls that visionOS detects as `TrackedPlane` values, for hit tests, detections, and AI scene context.
+- **visionOS world anchors (`XRWorldAnchorSource`):** keeps a model at the same place in the room when the app is opened again.
 - **Attachment frames in GLB for tagged objects:** Objects with a `userData.semanticId` now export their geometry's named attachment frames (for example a conveyor's `infeed` and `outfeed`) to `node.extras.frames`. Untagged objects are unchanged: their geometry frames stay author-time only.
 - **Prefab renderers (experimental):** `PrefabView` on web (`three-live/prefabs`) and `PrefabRenderer` on Android and iOS draw many copies of a few models at positions you pass each frame. They are separate from `<three-live>`, and their API may change. See [`docs/prefabs.md`](docs/prefabs.md).
 
