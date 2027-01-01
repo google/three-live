@@ -472,6 +472,7 @@ public enum XRSpatialPanelMath {
 #endif
 
 #if canImport(RealityKit) && (!os(tvOS) || compiler(>=6.2))
+  @available(iOS 15.0, macOS 12.0, visionOS 1.0, tvOS 26.0, *)
   struct ManagedSpatialPanelState {
     var spec: XRSpatialPanelSpec
     var collisionSize: SIMD2<Float>?

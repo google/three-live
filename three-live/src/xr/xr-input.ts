@@ -182,11 +182,7 @@ export function raycastGpuMeshes(
   const rootScale = modelRootMatrix ? maxMatrixScale(modelRootMatrix) : 1.0;
 
   for (const mesh of meshes) {
-    if (
-      !mesh ||
-      (mesh.visible === false && !mesh.renderViaQuadLayer) ||
-      mesh.name === '__xr_reticle__'
-    ) {
+    if (!mesh || mesh.visible === false || mesh.name === '__xr_reticle__') {
       continue;
     }
     const traits = getMeshXRTraits(mesh);

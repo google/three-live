@@ -7,11 +7,11 @@
  * DOM-box Canvas 2D painter (2x HiDPI, rounded cards, buttons, sliders,
  * checkboxes, switches, images, inline SVGs, wrapped text, clipping, scrollbars,
  * hover reticle), full pointer/hover/slider-drag/scroll/thumbstick/cancel
- * raycast bridge, IDL dirty tracking, XRQuadLayer compositor upgrade + fallback,
- * and cross-platform `fitPanelHeightMeters` / `getPanelPose` parity.
+ * raycast bridge, IDL dirty tracking, and cross-platform
+ * `fitPanelHeightMeters` / `getPanelPose` parity.
  */
 
-import {raycastGpuMeshes, XRInputManager} from '../src/xr/xr-input';
+import {XRInputManager} from '../src/xr/xr-input';
 import {paintSpatialPanelDOM} from '../src/xr/xr-spatial-painter';
 import {
   fitPanelHeightMeters,
@@ -572,238 +572,72 @@ console.log('=== Running Milestone 3 WebXR SpatialPanel Tests ===');
   mgr.dispose();
 }
 
-// 5. XRQuadLayer compositor upgrade, W3C half-extent sizing, flipY restoration, and graceful fallback
+// 5. Inline <svg> painter XML validity: merges color into existing style="..." without duplicate style=
 {
-  const prevBinding = (globalThis as any).XRWebGLBinding;
-  const prevRigid = (globalThis as any).XRRigidTransform;
-  const prevDoc = (globalThis as any).document;
-
-  const createdLayers: any[] = [];
-  const renderStateUpdates: any[] = [];
-  const pixelStoreOps: Array<[number, boolean]> = [];
-  const boundTextures: any[] = [];
-  let texSubImageCalls = 0;
-
-  class MockRigidTransform {
-    constructor(public position: any, public orientation: any) {}
-  }
-  class MockXRWebGLBinding {
-    constructor(public session: any, public gl: any) {}
-    createQuadLayer(init: any) {
-      const layer = {
-        ...init,
-        needsRedraw: true,
-        destroyed: false,
-        transform: null,
-        destroy() {
-          this.destroyed = true;
-        },
-      };
-      createdLayers.push(layer);
-      return layer;
-    }
-    getSubImage(layer: any) {
-      return {
-        colorTexture: {id: 'quad-tex'},
-        viewport: {x: 0, y: 0, width: layer.viewPixelWidth, height: layer.viewPixelHeight},
-      };
-    }
-  }
-
-  (globalThis as any).XRRigidTransform = MockRigidTransform;
-  (globalThis as any).XRWebGLBinding = MockXRWebGLBinding;
-  (globalThis as any).document = {
-    createElement: () => ({width: 0, height: 0, getContext: () => makeMockCtx()}),
-  };
-
-  try {
-    const gl: any = {
-      TEXTURE_2D: 0x0de1,
-      TEXTURE_BINDING_2D: 0x8069,
-      RGBA: 0x1908,
-      UNSIGNED_BYTE: 0x1401,
-      UNPACK_FLIP_Y_WEBGL: 0x9240,
-      UNPACK_PREMULTIPLY_ALPHA_WEBGL: 0x9241,
-      getParameter: (p: number) => (p === 0x8069 ? {id: 'prev-tex'} : false),
-      pixelStorei: (pname: number, val: boolean) => pixelStoreOps.push([pname, val]),
-      bindTexture: (_target: number, tex: any) => boundTextures.push(tex),
-      texSubImage2D: () => {
-        texSubImageCalls++;
-      },
-    };
-    const baseLayer = {name: 'projection-base'};
-    const session: any = {
-      renderState: {layers: [baseLayer]},
-      updateRenderState(patch: any) {
-        renderStateUpdates.push(patch);
-        if (patch.layers) this.renderState.layers = patch.layers;
-      },
-    };
-    let resetStateCalls = 0;
-    const viewer: any = {
-      meshes: [],
-      gl,
-      isWebGPURenderer: false,
-      renderer: {
-        resetState() {
-          resetStateCalls++;
-        },
-      },
-      requestRender() {},
-    };
-    const root = makeMockEl({
-      tagName: 'div',
-      rect: {left: 0, top: 0, width: 400, height: 200},
-      text: 'Sharp Quad Layer',
-    });
-
-    const mgr = new XRSpatialSlotManager();
-    const handle = mgr.mountPanel(
-      {
-        id: 'sharp',
-        anchor: {kind: 'world', position: [0.5, 1.4, -1.2]},
-        widthMeters: 0.6,
-        maxHeightMeters: 0.3,
-        billboard: 'none',
-      },
-      root,
-      viewer,
-    );
-    const entry = mgr.getPanel('sharp')!;
-
-    // Frame 1 registers the quad layer in renderState.layers while keeping the Three.js
-    // mesh visible so getSubImage is never called before the layer is active.
-    const active1 = mgr.syncQuadLayers(viewer, session, {}, {name: 'local'});
-    assert(
-      active1 === false &&
-        createdLayers.length === 1 &&
-        Math.abs(createdLayers[0].width - 0.3) < 1e-4 && // W3C half-width = 0.5 * 0.6m
-        Math.abs(createdLayers[0].height - 0.15) < 1e-4 && // W3C half-height = 0.5 * 0.3m
-        entry.meshGpu.renderViaQuadLayer === false &&
-        entry.meshGpu.visible === true &&
-        renderStateUpdates.length === 1 &&
-        session.renderState.layers.length === 2 &&
-        texSubImageCalls === 0,
-      'XRQuadLayer frame 1 registers half-extent compositor layer without premature getSubImage or blank flicker',
-    );
-
-    // Frame 2 sees the layer active in renderState.layers, uploads with flipY + premultiply + texture restore,
-    // resets Three.js GL state, hides duplicate mesh, and remains raycastable.
-    const active2 = mgr.syncQuadLayers(viewer, session, {}, {name: 'local'});
-    const quadRaycastHit = raycastGpuMeshes(viewer.meshes, [0.5, 1.4, 0], [0, 0, -1]);
-    const flipOps = pixelStoreOps.filter(([p]) => p === gl.UNPACK_FLIP_Y_WEBGL);
-    const premulOps = pixelStoreOps.filter(([p]) => p === gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL);
-    assert(
-      active2 === true &&
-        entry.meshGpu.renderViaQuadLayer === true &&
-        entry.meshGpu.visible === false &&
-        quadRaycastHit?.mesh === entry.meshGpu &&
-        renderStateUpdates.length === 1 &&
-        texSubImageCalls === 1 &&
-        flipOps.length === 2 &&
-        flipOps[0][1] === true &&
-        flipOps[1][1] === false &&
-        premulOps.length === 2 &&
-        premulOps[0][1] === true &&
-        premulOps[1][1] === false &&
-        boundTextures[boundTextures.length - 1]?.id === 'prev-tex' &&
-        resetStateCalls === 1,
-      'XRQuadLayer frame 2 uploads with flipY/premultiply/TEXTURE_BINDING_2D restore, hides duplicate quad, and stays raycastable',
-    );
-
-    // Frame 3 with no dirty/layer changes avoids redundant updateRenderState and texture uploads.
-    createdLayers[0].needsRedraw = false;
-    mgr.syncQuadLayers(viewer, session, {}, {name: 'local'});
-    assert(
-      renderStateUpdates.length === 1 && texSubImageCalls === 1,
-      'Steady-state XRQuadLayer frame skips redundant updateRenderState and texture uploads',
-    );
-
-    // Unmounting destroys the quad layer and restores baseLayer only.
-    handle.unmount();
-    assert(
-      createdLayers[0].destroyed === true &&
-        session.renderState.layers.length === 1 &&
-        session.renderState.layers[0] === baseLayer,
-      'Unmounting XRQuadLayer panel destroys layer and restores base renderState layers',
-    );
-
-    // Legacy XRWebGLLayer sessions must NOT call updateRenderState({layers}) (spec violation).
-    const prevWebGLLayer = (globalThis as any).XRWebGLLayer;
-    class MockXRWebGLLayer {}
-    (globalThis as any).XRWebGLLayer = MockXRWebGLLayer;
-    try {
-      let legacyUpdateCalls = 0;
-      const legacySession: any = {
-        renderState: {baseLayer: new MockXRWebGLLayer(), layers: [new MockXRWebGLLayer()]},
-        updateRenderState() {
-          legacyUpdateCalls++;
-        },
-      };
-      const legacyMgr = new XRSpatialSlotManager();
-      const legacyViewer = {...viewer, meshes: [] as any[]};
-      legacyMgr.mountPanel(
-        {id: 'legacy', anchor: {kind: 'world', position: [0, 1.4, -1]}, widthMeters: 0.4},
-        root,
-        legacyViewer,
-      );
-      const legacyActive = legacyMgr.syncQuadLayers(legacyViewer, legacySession, {}, {name: 'local'});
-      assert(
-        legacyActive === false && legacyUpdateCalls === 0,
-        'Legacy XRWebGLLayer sessions never attempt updateRenderState({layers})',
-      );
-      legacyMgr.dispose();
-    } finally {
-      (globalThis as any).XRWebGLLayer = prevWebGLLayer;
-    }
-
-    // Unsupported/failing createQuadLayer latches per session without thrashing every frame.
-    let failingCreateAttempts = 0;
-    class FailingBinding {
-      createQuadLayer() {
-        failingCreateAttempts++;
-        throw new Error('NotSupportedError');
+  const prevImage = (globalThis as any).Image;
+  const decodedMarkups: string[] = [];
+  class MockImage {
+    complete = true;
+    naturalWidth = 24;
+    naturalHeight = 24;
+    private _src = '';
+    set src(val: string) {
+      this._src = val;
+      const prefix = 'data:image/svg+xml;charset=utf-8,';
+      if (val.startsWith(prefix)) {
+        decodedMarkups.push(decodeURIComponent(val.slice(prefix.length)));
       }
     }
-    (globalThis as any).XRWebGLBinding = FailingBinding;
-    const failSession: any = {
-      renderState: {layers: [{name: 'proj'}]},
-      updateRenderState() {},
-    };
-    const failMgr = new XRSpatialSlotManager();
-    const failViewer = {...viewer, meshes: [] as any[]};
-    failMgr.mountPanel(
-      {id: 'fail', anchor: {kind: 'world', position: [0, 1.4, -1]}, widthMeters: 0.4},
-      root,
-      failViewer,
-    );
-    failMgr.syncQuadLayers(failViewer, failSession, {}, {name: 'local'});
-    failMgr.syncQuadLayers(failViewer, failSession, {}, {name: 'local'});
-    failMgr.syncQuadLayers(failViewer, failSession, {}, {name: 'local'});
-    assert(
-      failingCreateAttempts === 1,
-      'Failed createQuadLayer latches unsupported per session without per-frame thrashing',
-    );
-    failMgr.dispose();
-    (globalThis as any).XRWebGLBinding = MockXRWebGLBinding;
+    get src() {
+      return this._src;
+    }
+  }
+  (globalThis as any).Image = MockImage;
+  try {
+    const svgWithStyle = makeMockEl({
+      tagName: 'svg',
+      rect: {left: 8, top: 8, width: 16, height: 16},
+      style: {color: '#38bdf8'},
+      outerHTML: '<svg style="width:16px;height:16px" viewBox="0 0 24 24"><path fill="currentColor" d="M0 0h24v24H0z"/></svg>',
+    });
+    const svgWithBgColor = makeMockEl({
+      tagName: 'svg',
+      rect: {left: 32, top: 8, width: 16, height: 16},
+      style: {color: '#22c55e'},
+      outerHTML: '<svg style="background-color:red" viewBox="0 0 24 24"><path fill="currentColor"/></svg>',
+    });
+    const svgWithExplicitColor = makeMockEl({
+      tagName: 'svg',
+      rect: {left: 56, top: 8, width: 16, height: 16},
+      style: {color: '#f8fafc'},
+      outerHTML: '<svg style="color:#ff0;width:16px" viewBox="0 0 24 24"><path fill="currentColor"/></svg>',
+    });
+    const svgNoStyle = makeMockEl({
+      tagName: 'svg',
+      rect: {left: 80, top: 8, width: 16, height: 16},
+      style: {color: '#f59e0b'},
+      outerHTML: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>',
+    });
+    const svgRoot = makeMockEl({
+      tagName: 'div',
+      rect: {left: 0, top: 0, width: 200, height: 60},
+      children: [svgWithStyle, svgWithBgColor, svgWithExplicitColor, svgNoStyle],
+    });
+    const svgCtx = makeMockCtx();
+    paintSpatialPanelDOM(svgCtx, svgRoot, 200, 60);
 
-    // WebGPU viewer gracefully skips XRQuadLayer and keeps Three.js quad active.
-    const webgpuViewer = {...viewer, isWebGPURenderer: true, meshes: [] as any[]};
-    mgr.mountPanel(
-      {id: 'wgpu', anchor: {kind: 'world', position: [0, 1.4, -1]}, widthMeters: 0.4},
-      root,
-      webgpuViewer,
-    );
-    const wgpuActive = mgr.syncQuadLayers(webgpuViewer, session, {}, {name: 'local'});
+    const styleAttrCount = (xml: string) => (xml.match(/<svg\b[^>]*>/i)?.[0].match(/\bstyle\s*=/gi) || []).length;
     assert(
-      wgpuActive === false && !mgr.getPanel('wgpu')!.meshGpu.renderViaQuadLayer,
-      'WebGPU renderer gracefully falls back to Three.js CanvasTexture quad',
+      decodedMarkups.length === 4 &&
+        decodedMarkups.every((m) => styleAttrCount(m) === 1) &&
+        decodedMarkups[0].includes('style="width:16px;height:16px;color:#38bdf8"') &&
+        decodedMarkups[1].includes('style="background-color:red;color:#22c55e"') &&
+        decodedMarkups[2].includes('style="color:#ff0;width:16px"') &&
+        decodedMarkups[3].includes('style="color:#f59e0b"'),
+      'Inline <svg> painter merges color into existing style="..." with zero duplicate style= attributes',
     );
-    mgr.dispose();
   } finally {
-    (globalThis as any).XRWebGLBinding = prevBinding;
-    (globalThis as any).XRRigidTransform = prevRigid;
-    (globalThis as any).document = prevDoc;
+    (globalThis as any).Image = prevImage;
   }
 }
 

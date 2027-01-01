@@ -393,6 +393,7 @@ export class XRHostController {
         arPlacement: this.host.arPlacement,
         onExit: () => {
           this.host.activeXRSession = null;
+          this.host.setAttribute?.('ar-status', 'not-presenting');
           this.host.dispatchEvent?.(
             new CustomEvent('ar-status', {
               bubbles: true,
@@ -403,6 +404,7 @@ export class XRHostController {
         },
         onError: (err) => {
           this.host.activeXRSession = null;
+          this.host.setAttribute?.('ar-status', 'failed');
           this.host.dispatchEvent?.(
             new CustomEvent('ar-status', {
               bubbles: true,
@@ -809,14 +811,6 @@ export const xrEnginePlugin: ThreeLivePlugin = {
       optional.add('hand-tracking');
       sessionInit.optionalFeatures = Array.from(optional);
     }
-    if (
-      typeof (globalThis as any)?.XRWebGLBinding?.prototype?.createQuadLayer ===
-      'function'
-    ) {
-      const optional = new Set<string>(sessionInit.optionalFeatures || []);
-      optional.add('layers');
-      sessionInit.optionalFeatures = Array.from(optional);
-    }
   },
 
   onXRFrame(viewer: any, session: any, frame: any, refSpace: any): void {
@@ -899,7 +893,6 @@ export const xrEnginePlugin: ThreeLivePlugin = {
       isAR: session?.environmentBlendMode !== 'opaque',
       headPositionLocal,
     });
-    ctrl.slotManager.syncQuadLayers(viewer, session, frame, refSpace);
   },
 
   onTapMiss(viewer: any, tap: any): void {
@@ -933,7 +926,6 @@ export const xrEnginePlugin: ThreeLivePlugin = {
     }
     const entry = resolveXRHost(viewer);
     entry?.ctrl.inputManager?.cancelActiveSelects?.(viewer, 'session-end');
-    entry?.ctrl.slotManager?.clearQuadLayers?.();
     entry?.ctrl.depthManager?.clearSessionDepth?.(viewer);
   },
 };

@@ -445,8 +445,7 @@ export class XRGazeDwellController {
       nextMesh !== this.activeMesh &&
       Array.isArray(viewer.meshes) &&
       viewer.meshes.includes(this.activeMesh) &&
-      (this.activeMesh.visible !== false ||
-        this.activeMesh.renderViaQuadLayer === true)
+      this.activeMesh.visible !== false
     ) {
       const toPrev = vSub(this.activePoint, origin);
       if (

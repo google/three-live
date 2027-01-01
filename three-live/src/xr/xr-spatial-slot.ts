@@ -88,8 +88,6 @@ export interface SpatialPanelSpec {
   billboard?: SpatialPanelBillboard;
   movable?: boolean;
   dpi?: number;
-  /** Prefer WebXR compositor `XRQuadLayer` when available (default `true`). */
-  preferQuadLayer?: boolean;
 }
 
 /** Normalized panel spec with clamped dimensions and defaulted fields. */
@@ -101,7 +99,6 @@ export interface NormalizedSpatialPanelSpec {
   billboard: SpatialPanelBillboard;
   movable: boolean;
   dpi: number;
-  preferQuadLayer: boolean;
 }
 
 /** Model-local position and unit quaternion of a mounted spatial panel. */
@@ -153,11 +150,6 @@ export interface SpatialSlotEntry {
   activeByHand?: Map<string, HTMLElement>;
   lastControlFingerprint?: string;
   lastFingerprintCheckMs?: number;
-  quadLayer?: any | null;
-  quadLayerW?: number;
-  quadLayerH?: number;
-  quadLayerDirty?: boolean;
-  quadLayerReady?: boolean;
   logicalVisible?: boolean;
   declarativeDpi?: number;
   declarativeWidthOverride?: number;
@@ -239,7 +231,6 @@ export function normalizeSpatialPanelSpec(spec: SpatialPanelSpec): NormalizedSpa
   const dpi = Math.round(clampFinite(spec.dpi, DEFAULT_SPATIAL_PANEL_DPI, 100, 4096));
   const billboard: SpatialPanelBillboard = spec.billboard ?? 'y';
   const movable = Boolean(spec.movable);
-  const preferQuadLayer = spec.preferQuadLayer !== false;
 
   let anchor: SpatialPanelAnchor;
   switch (spec.anchor?.kind) {
@@ -285,7 +276,6 @@ export function normalizeSpatialPanelSpec(spec: SpatialPanelSpec): NormalizedSpa
     billboard,
     movable,
     dpi,
-    preferQuadLayer,
   };
 }
 
@@ -852,11 +842,6 @@ function activateInteractiveControl(targetEl: any): void {
 interface SlotManagerRuntime {
   pointerCaptures: Map<string, PointerCaptureState>;
   hoverHands: Map<string, SpatialSlotEntry>;
-  quadBindingSession: any;
-  quadBinding: any;
-  quadLayersUnsupported: boolean;
-  activeQuadLayers: any[];
-  quadScratchCanvas: HTMLCanvasElement | null;
 }
 
 const slotRuntimeState = new WeakMap<XRSpatialSlotManager, SlotManagerRuntime>();
@@ -867,11 +852,6 @@ function getSlotRuntime(mgr: XRSpatialSlotManager): SlotManagerRuntime {
     st = {
       pointerCaptures: new Map(),
       hoverHands: new Map(),
-      quadBindingSession: null,
-      quadBinding: null,
-      quadLayersUnsupported: false,
-      activeQuadLayers: [],
-      quadScratchCanvas: null,
     };
     slotRuntimeState.set(mgr, st);
   }
@@ -1037,21 +1017,7 @@ function findScrollableAt(
 function setEntryLogicalVisible(entry: SpatialSlotEntry, visible: boolean): void {
   entry.logicalVisible = visible;
   if (entry.meshGpu) {
-    if (!visible) entry.meshGpu.renderViaQuadLayer = false;
-    entry.meshGpu.visible = visible && !entry.meshGpu.renderViaQuadLayer;
-  }
-}
-
-function destroyEntryQuadLayer(entry: SpatialSlotEntry): void {
-  if (entry.quadLayer) {
-    try {
-      entry.quadLayer.destroy?.();
-    } catch (_) {}
-    entry.quadLayer = null;
-    entry.quadLayerW = undefined;
-    entry.quadLayerH = undefined;
-    entry.quadLayerDirty = false;
-    entry.quadLayerReady = false;
+    entry.meshGpu.visible = visible;
   }
 }
 
@@ -1196,98 +1162,6 @@ function ensureDeclarativeSpatialSlotLayout(hostElement: any): void {
       slot.style.pointerEvents = 'none';
       slot.style.visibility = 'visible';
     }
-  }
-}
-
-function isCompositionBaseLayer(layer: any): boolean {
-  if (!layer) return false;
-  const WebGLLayerCtor = (globalThis as any)?.XRWebGLLayer;
-  if (typeof WebGLLayerCtor === 'function' && layer instanceof WebGLLayerCtor) {
-    return false;
-  }
-  return true;
-}
-
-function uploadCanvasToQuadSubImage(
-  gl: any,
-  subImage: any,
-  canvas: HTMLCanvasElement,
-  rt: SlotManagerRuntime,
-  viewer: any,
-): boolean {
-  if (!subImage?.colorTexture) return false;
-  const vpX = subImage.viewport?.x ?? 0;
-  const vpY = subImage.viewport?.y ?? 0;
-  const vpW = subImage.viewport?.width ?? canvas.width;
-  const vpH = subImage.viewport?.height ?? canvas.height;
-  if (!(vpW > 0 && vpH > 0)) return false;
-
-  let uploadSource: HTMLCanvasElement = canvas;
-  if (vpW !== canvas.width || vpH !== canvas.height) {
-    if (typeof document === 'undefined') return false;
-    if (
-      !rt.quadScratchCanvas ||
-      rt.quadScratchCanvas.width !== vpW ||
-      rt.quadScratchCanvas.height !== vpH
-    ) {
-      rt.quadScratchCanvas = document.createElement('canvas');
-      rt.quadScratchCanvas.width = vpW;
-      rt.quadScratchCanvas.height = vpH;
-    }
-    const sctx = rt.quadScratchCanvas.getContext('2d');
-    if (!sctx) return false;
-    sctx.clearRect(0, 0, vpW, vpH);
-    sctx.drawImage(canvas, 0, 0, vpW, vpH);
-    uploadSource = rt.quadScratchCanvas;
-  }
-
-  const getP = typeof gl.getParameter === 'function' ? (p: number) => gl.getParameter(p) : null;
-  const prevTex = getP && gl.TEXTURE_BINDING_2D ? getP(gl.TEXTURE_BINDING_2D) : undefined;
-  const prevFlip = getP && gl.UNPACK_FLIP_Y_WEBGL ? getP(gl.UNPACK_FLIP_Y_WEBGL) : false;
-  const prevPremul =
-    getP && gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL ? getP(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL) : false;
-  const prevAlign = getP && gl.UNPACK_ALIGNMENT ? getP(gl.UNPACK_ALIGNMENT) : 4;
-  const prevRowLen = getP && gl.UNPACK_ROW_LENGTH ? getP(gl.UNPACK_ROW_LENGTH) : 0;
-  const prevSkipPix = getP && gl.UNPACK_SKIP_PIXELS ? getP(gl.UNPACK_SKIP_PIXELS) : 0;
-  const prevSkipRows = getP && gl.UNPACK_SKIP_ROWS ? getP(gl.UNPACK_SKIP_ROWS) : 0;
-  const prevPbo =
-    getP && gl.PIXEL_UNPACK_BUFFER_BINDING ? getP(gl.PIXEL_UNPACK_BUFFER_BINDING) : null;
-
-  try {
-    if (gl.PIXEL_UNPACK_BUFFER && prevPbo) gl.bindBuffer?.(gl.PIXEL_UNPACK_BUFFER, null);
-    if (gl.UNPACK_ALIGNMENT) gl.pixelStorei?.(gl.UNPACK_ALIGNMENT, 4);
-    if (gl.UNPACK_ROW_LENGTH) gl.pixelStorei?.(gl.UNPACK_ROW_LENGTH, 0);
-    if (gl.UNPACK_SKIP_PIXELS) gl.pixelStorei?.(gl.UNPACK_SKIP_PIXELS, 0);
-    if (gl.UNPACK_SKIP_ROWS) gl.pixelStorei?.(gl.UNPACK_SKIP_ROWS, 0);
-    if (gl.UNPACK_FLIP_Y_WEBGL) gl.pixelStorei?.(gl.UNPACK_FLIP_Y_WEBGL, true);
-    if (gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL) {
-      gl.pixelStorei?.(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-    }
-    gl.bindTexture(gl.TEXTURE_2D, subImage.colorTexture);
-    gl.texSubImage2D(
-      gl.TEXTURE_2D,
-      0,
-      vpX,
-      vpY,
-      gl.RGBA,
-      gl.UNSIGNED_BYTE,
-      uploadSource,
-    );
-    return true;
-  } finally {
-    try {
-      if (gl.UNPACK_FLIP_Y_WEBGL) gl.pixelStorei?.(gl.UNPACK_FLIP_Y_WEBGL, Boolean(prevFlip));
-      if (gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL) {
-        gl.pixelStorei?.(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, Boolean(prevPremul));
-      }
-      if (gl.UNPACK_ALIGNMENT) gl.pixelStorei?.(gl.UNPACK_ALIGNMENT, prevAlign);
-      if (gl.UNPACK_ROW_LENGTH) gl.pixelStorei?.(gl.UNPACK_ROW_LENGTH, prevRowLen);
-      if (gl.UNPACK_SKIP_PIXELS) gl.pixelStorei?.(gl.UNPACK_SKIP_PIXELS, prevSkipPix);
-      if (gl.UNPACK_SKIP_ROWS) gl.pixelStorei?.(gl.UNPACK_SKIP_ROWS, prevSkipRows);
-      if (gl.PIXEL_UNPACK_BUFFER && prevPbo) gl.bindBuffer?.(gl.PIXEL_UNPACK_BUFFER, prevPbo);
-      if (prevTex !== undefined) gl.bindTexture(gl.TEXTURE_2D, prevTex);
-      viewer?.renderer?.resetState?.();
-    } catch (_) {}
   }
 }
 
@@ -2044,10 +1918,9 @@ export class XRSpatialSlotManager {
       ctx.restore();
     }
 
-    // Expose rasterized 2D canvas for ThreeJsView CanvasTexture & XRQuadLayer syncing.
+    // Expose rasterized 2D canvas for ThreeJsView CanvasTexture syncing.
     entry.meshGpu.spatialCanvas = canvas;
     entry.meshGpu.spatialCanvasDirty = true;
-    entry.quadLayerDirty = true;
 
     // Skip raw WebGL2 uploads when ThreeJsView (`viewer.renderer`) manages THREE.CanvasTexture
     // so we avoid duplicate 2048px GPU uploads and Three.js WebGLState texture clobbering.
@@ -2387,201 +2260,6 @@ export class XRSpatialSlotManager {
     return this.handlePointerInteraction(hit, eventType, ctx).target;
   }
 
-  /**
-   * Upgrades visible spatial panels to WebXR compositor `XRQuadLayer`s when the session
-   * is running in WebXR Layers mode (`session.renderState.layers[0]` is an `XRProjectionLayer`,
-   * never mixing a legacy `XRWebGLLayer` into `layers`) and `XRWebGLBinding.prototype.createQuadLayer`
-   * is supported. Automatically falls back to the Three.js textured quad otherwise.
-   */
-  public syncQuadLayers(
-    viewer: any,
-    session: any,
-    frame: any,
-    refSpace: any,
-  ): boolean {
-    if (!viewer || !session || !frame || !refSpace) return false;
-    if (viewer.isWebGPURenderer) return false;
-    const gl = (viewer.getGLContext?.() || viewer.gl) as WebGL2RenderingContext | undefined;
-    const BindingCtor = (globalThis as any)?.XRWebGLBinding;
-    const RigidTransformCtor = (globalThis as any)?.XRRigidTransform;
-    if (
-      !gl ||
-      typeof BindingCtor !== 'function' ||
-      typeof BindingCtor.prototype?.createQuadLayer !== 'function' ||
-      typeof RigidTransformCtor !== 'function' ||
-      typeof session.updateRenderState !== 'function'
-    ) {
-      return false;
-    }
-
-    const renderState = session.renderState;
-    const existingLayers = Array.isArray(renderState?.layers) ? renderState.layers : null;
-    const baseLayer = existingLayers && existingLayers.length > 0 ? existingLayers[0] : null;
-    // Per W3C WebXR Layers spec, never place an XRWebGLLayer into `renderState.layers`
-    // (mixing throws NotSupportedError and blanks legacy baseLayer rendering).
-    if (!isCompositionBaseLayer(baseLayer)) return false;
-
-    const rt = getSlotRuntime(this);
-    if (rt.quadBindingSession !== session) {
-      this.clearQuadLayers(rt.quadBindingSession);
-      rt.quadBindingSession = session;
-      rt.quadBinding = null;
-      rt.quadLayersUnsupported = false;
-      rt.activeQuadLayers = [];
-    }
-    if (rt.quadLayersUnsupported) return false;
-
-    if (!rt.quadBinding) {
-      try {
-        rt.quadBinding = new BindingCtor(session, gl);
-      } catch (_) {
-        rt.quadLayersUnsupported = true;
-        return false;
-      }
-    }
-
-    const nextQuadLayers: any[] = [];
-    const tmpWorld = mat4Create();
-
-    for (const entry of this.entries) {
-      const logicalVis = entry.logicalVisible !== false;
-      const wantsQuad =
-        logicalVis &&
-        entry.spec?.preferQuadLayer !== false &&
-        Boolean(entry.canvas && entry.canvas.width > 0 && entry.canvas.height > 0);
-
-      if (!wantsQuad) {
-        if (entry.meshGpu) {
-          entry.meshGpu.renderViaQuadLayer = false;
-          entry.meshGpu.visible = logicalVis;
-        }
-        destroyEntryQuadLayer(entry);
-        continue;
-      }
-
-      const canvas = entry.canvas!;
-      const mesh = entry.meshGpu;
-      if (!mesh.worldSpace && viewer.modelRootMatrix?.length === 16) {
-        mat4Multiply(tmpWorld, viewer.modelRootMatrix, mesh.transform);
-      } else if (mesh.worldSpace && mesh.worldMatrix?.length === 16) {
-        tmpWorld.set(mesh.worldMatrix);
-      } else {
-        tmpWorld.set(mesh.transform);
-      }
-
-      const worldPos = extractPosition(tmpWorld);
-      const worldQuat = extractQuaternion(tmpWorld);
-      const worldScale = extractScale(tmpWorld);
-      // W3C WebXR Layers spec: XRQuadLayer.width / height are HALF-EXTENTS in meters.
-      const halfW = Math.max(0.01, 0.5 * entry.widthMeters * worldScale[0]);
-      const halfH = Math.max(0.01, 0.5 * entry.heightMeters * worldScale[1]);
-
-      if (
-        !entry.quadLayer ||
-        entry.quadLayerW !== canvas.width ||
-        entry.quadLayerH !== canvas.height
-      ) {
-        destroyEntryQuadLayer(entry);
-        try {
-          entry.quadLayer = rt.quadBinding.createQuadLayer({
-            space: refSpace,
-            viewPixelWidth: canvas.width,
-            viewPixelHeight: canvas.height,
-            layout: 'mono',
-            width: halfW,
-            height: halfH,
-            isStatic: false,
-          });
-          entry.quadLayerW = canvas.width;
-          entry.quadLayerH = canvas.height;
-          entry.quadLayerDirty = true;
-          entry.quadLayerReady = false;
-        } catch (_) {
-          // Graceful per-session fallback if `layers` feature was not granted.
-          this.clearQuadLayers(session, true);
-          return false;
-        }
-      }
-
-      const layer = entry.quadLayer;
-      try {
-        layer.transform = new RigidTransformCtor(
-          {x: worldPos[0], y: worldPos[1], z: worldPos[2], w: 1},
-          {x: worldQuat[0], y: worldQuat[1], z: worldQuat[2], w: worldQuat[3]},
-        );
-        if (Math.abs((layer.width ?? 0) - halfW) > 1e-4) layer.width = halfW;
-        if (Math.abs((layer.height ?? 0) - halfH) > 1e-4) layer.height = halfH;
-      } catch (_) {}
-
-      const layerActiveInRenderState = existingLayers.includes(layer);
-      if (layerActiveInRenderState && (entry.quadLayerDirty || layer.needsRedraw)) {
-        try {
-          const subImage = rt.quadBinding.getSubImage?.(layer, frame);
-          if (uploadCanvasToQuadSubImage(gl, subImage, canvas, rt, viewer)) {
-            entry.quadLayerDirty = false;
-            entry.quadLayerReady = true;
-          }
-        } catch (_) {}
-      }
-
-      // Keep Three.js mesh visible until the quad layer is active in renderState AND uploaded at least once.
-      const readyToComposite = Boolean(layerActiveInRenderState && entry.quadLayerReady);
-      mesh.renderViaQuadLayer = readyToComposite;
-      mesh.visible = logicalVis && !readyToComposite;
-      nextQuadLayers.push(layer);
-    }
-
-    const changed =
-      nextQuadLayers.length !== rt.activeQuadLayers.length ||
-      nextQuadLayers.some((l, idx) => l !== rt.activeQuadLayers[idx]);
-    if (changed) {
-      rt.activeQuadLayers = nextQuadLayers;
-      try {
-        session.updateRenderState({layers: [baseLayer, ...nextQuadLayers]});
-      } catch (_) {
-        this.clearQuadLayers(session, true);
-        return false;
-      }
-    }
-
-    return nextQuadLayers.some((l) => existingLayers.includes(l));
-  }
-
-  /** Destroys active `XRQuadLayer`s and restores Three.js quad rendering cleanly. */
-  public clearQuadLayers(session?: any, keepUnsupported = false): void {
-    const rt = getSlotRuntime(this);
-    const activeSession = session ?? rt.quadBindingSession;
-    for (const entry of this.entries) {
-      destroyEntryQuadLayer(entry);
-      if (entry.meshGpu) {
-        entry.meshGpu.renderViaQuadLayer = false;
-        entry.meshGpu.visible = entry.logicalVisible !== false;
-      }
-    }
-    if (rt.activeQuadLayers.length > 0 && activeSession?.updateRenderState) {
-      const existingLayers = Array.isArray(activeSession.renderState?.layers)
-        ? activeSession.renderState.layers
-        : null;
-      const baseLayer = existingLayers && existingLayers.length > 0 ? existingLayers[0] : null;
-      if (isCompositionBaseLayer(baseLayer)) {
-        try {
-          activeSession.updateRenderState({layers: [baseLayer]});
-        } catch (_) {}
-      }
-    }
-    rt.activeQuadLayers = [];
-    rt.quadScratchCanvas = null;
-    if (keepUnsupported && activeSession) {
-      rt.quadBindingSession = activeSession;
-      rt.quadBinding = null;
-      rt.quadLayersUnsupported = true;
-    } else if (!session || session === rt.quadBindingSession) {
-      rt.quadBindingSession = null;
-      rt.quadBinding = null;
-      rt.quadLayersUnsupported = false;
-    }
-  }
-
   private deleteEntryGpuResources(
     entry: SpatialSlotEntry,
     gl?: WebGL2RenderingContext | null,
@@ -2599,26 +2277,6 @@ export class XRSpatialSlotManager {
     entry.activeElement = null;
     entry.hoverUV = null;
 
-    const hadQuad = Boolean(entry.quadLayer);
-    const removedLayer = entry.quadLayer;
-    destroyEntryQuadLayer(entry);
-    if (hadQuad && removedLayer) {
-      const next = rt.activeQuadLayers.filter((l) => l !== removedLayer);
-      if (next.length !== rt.activeQuadLayers.length) {
-        rt.activeQuadLayers = next;
-        const activeSession = rt.quadBindingSession;
-        const existingLayers = Array.isArray(activeSession?.renderState?.layers)
-          ? activeSession.renderState.layers
-          : null;
-        const baseLayer = existingLayers && existingLayers.length > 0 ? existingLayers[0] : null;
-        if (isCompositionBaseLayer(baseLayer) && typeof activeSession?.updateRenderState === 'function') {
-          try {
-            activeSession.updateRenderState({layers: [baseLayer, ...next]});
-          } catch (_) {}
-        }
-      }
-    }
-
     entry.observer?.disconnect();
     entry.observer = null;
     entry.domCleanup?.();
@@ -2627,7 +2285,6 @@ export class XRSpatialSlotManager {
     if (entry.meshGpu) {
       entry.meshGpu.spatialCanvas = null;
       entry.meshGpu.spatialCanvasDirty = false;
-      entry.meshGpu.renderViaQuadLayer = false;
     }
     if (!gl) return;
     const prim = entry.meshGpu?.primitives?.[0];
@@ -2650,7 +2307,6 @@ export class XRSpatialSlotManager {
 
   public dispose(gl?: WebGL2RenderingContext | null): void {
     const rt = getSlotRuntime(this);
-    this.clearQuadLayers();
     rt.pointerCaptures.clear();
     rt.hoverHands.clear();
     const viewer = this.lastViewer;

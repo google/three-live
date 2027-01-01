@@ -235,6 +235,7 @@ function drawSvgElement(
   // Inline xmlns, computed `color` (so `currentColor` stays crisp on dark cards), and explicit size
   // so viewBox-only SVGs decode with non-zero naturalWidth.
   const color = !isTransparentColor(style.color) ? style.color : '#f8fafc';
+  const safeColor = color.replace(/["'<>]/g, '');
   const rw = Math.max(1, Math.round(w));
   const rh = Math.max(1, Math.round(h));
   markup = markup.replace(/<svg\b([^>]*)>/i, (_full, attrs: string) => {
@@ -242,7 +243,19 @@ function drawSvgElement(
     if (!/\bxmlns=/.test(next)) next += ' xmlns="http://www.w3.org/2000/svg"';
     if (!/\bwidth=/.test(next)) next += ` width="${rw}"`;
     if (!/\bheight=/.test(next)) next += ` height="${rh}"`;
-    if (!/\bcolor=/.test(next)) next += ` style="color:${color}"`;
+    if (!/\bcolor=/.test(next)) {
+      const styleAttrRe = /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
+      const styleMatch = next.match(styleAttrRe);
+      if (styleMatch) {
+        const existing = (styleMatch[1] ?? styleMatch[2] ?? '').trim();
+        if (!/(?:^|[;\s])color\s*:/i.test(existing)) {
+          const sep = existing && !existing.endsWith(';') ? ';' : '';
+          next = next.replace(styleAttrRe, `style="${existing}${sep}color:${safeColor}"`);
+        }
+      } else {
+        next += ` style="color:${safeColor}"`;
+      }
+    }
     return `<svg${next}>`;
   });
 
