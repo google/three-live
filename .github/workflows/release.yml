@@ -379,14 +379,32 @@ jobs:
             :simulation:android:publishReleasePublicationToMavenCentralRepository \
             --stacktrace
 
-  build-ios:
-    name: Build Apple XCFrameworks
+  build-ios-slice:
+    name: Build Apple Slice (${{ matrix.target }})
     if: github.event_name == 'push'
     runs-on: macos-latest
-    outputs:
-      checksum: ${{ steps.package_xcframework.outputs.checksum }}
-      kernels_checksum: ${{ steps.package_xcframework.outputs.kernels_checksum }}
-      simulation_checksum: ${{ steps.package_simulation.outputs.checksum }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-ios
+            required: true
+          - target: aarch64-apple-ios-sim
+            required: true
+          - target: x86_64-apple-ios
+            required: true
+          - target: aarch64-apple-darwin
+            required: true
+          - target: x86_64-apple-darwin
+            required: true
+          - target: aarch64-apple-visionos
+            required: false
+          - target: aarch64-apple-visionos-sim
+            required: false
+          - target: aarch64-apple-tvos
+            required: false
+          - target: aarch64-apple-tvos-sim
+            required: false
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -407,10 +425,111 @@ jobs:
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master; stable toolchain below
         with:
           toolchain: stable
+          targets: ${{ matrix.required && matrix.target || '' }}
+
+      - name: Restore Cargo cache from main (read-only)
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: cargo-${{ runner.os }}-swift-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'compiler/Cargo.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-swift-
+
+      - name: Build and strip Apple slice
+        env:
+          TARGET: ${{ matrix.target }}
+        run: bash scripts/build_ios_xcframework.sh --slice "${TARGET}"
+
+      - name: Upload staged slice libraries
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ios-slice-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/staged/*.a
+          if-no-files-found: ${{ matrix.required && 'error' || 'ignore' }}
+          retention-days: 1
+
+  build-simulation-ios:
+    name: Build Simulation Apple XCFramework (experimental)
+    if: github.event_name == 'push'
+    runs-on: macos-latest
+    outputs:
+      checksum: ${{ steps.package_simulation.outputs.checksum }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master; stable toolchain below
+        with:
+          toolchain: stable
           targets: aarch64-apple-ios, aarch64-apple-ios-sim, x86_64-apple-ios, aarch64-apple-darwin, x86_64-apple-darwin
 
-      - name: Build XCFrameworks (ThreeLiveKernels & ThreeLiveCompiler)
-        run: bash scripts/build_ios_xcframework.sh
+      - name: Restore Cargo cache from main (read-only)
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: cargo-${{ runner.os }}-swift-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'compiler/Cargo.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-swift-
+
+      - name: Build and zip the simulation XCFramework (experimental)
+        id: package_simulation
+        run: |
+          simulation/build.sh ios
+          cd simulation/ios
+          zip -r -y ThreeLiveSimulation.xcframework.zip ThreeLiveSimulation.xcframework
+          echo "checksum=$(swift package compute-checksum ThreeLiveSimulation.xcframework.zip)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload simulation XCFramework Artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ThreeLiveSimulation.xcframework.zip
+          path: simulation/ios/ThreeLiveSimulation.xcframework.zip
+          if-no-files-found: error
+
+  build-ios:
+    name: Build Apple XCFrameworks
+    if: github.event_name == 'push'
+    needs: [build-ios-slice, build-simulation-ios]
+    runs-on: macos-latest
+    outputs:
+      checksum: ${{ steps.package_xcframework.outputs.checksum }}
+      kernels_checksum: ${{ steps.package_xcframework.outputs.kernels_checksum }}
+      simulation_checksum: ${{ needs.build-simulation-ios.outputs.checksum }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download staged Apple slice libraries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: ios-slice-*
+          path: staged-slices
+
+      - name: Stage slice libraries into target directory
+        run: |
+          set -euo pipefail
+          for dir in staged-slices/ios-slice-*; do
+            [[ -d "${dir}" ]] || continue
+            target="${dir#staged-slices/ios-slice-}"
+            mkdir -p "target/${target}/release/staged"
+            mv "${dir}"/*.a "target/${target}/release/staged/"
+          done
+
+      - name: Package XCFrameworks (ThreeLiveKernels & ThreeLiveCompiler)
+        run: bash scripts/build_ios_xcframework.sh --package-only
 
       - name: Verify XCFrameworks completeness & Boa symbol isolation
         run: |
@@ -442,21 +561,6 @@ jobs:
         with:
           name: ThreeLiveKernels.xcframework.zip
           path: mobile/ios/ThreeLiveKernels.xcframework.zip
-          if-no-files-found: error
-
-      - name: Build and zip the simulation XCFramework (experimental)
-        id: package_simulation
-        run: |
-          simulation/build.sh ios
-          cd simulation/ios
-          zip -r -y ThreeLiveSimulation.xcframework.zip ThreeLiveSimulation.xcframework
-          echo "checksum=$(swift package compute-checksum ThreeLiveSimulation.xcframework.zip)" >> "$GITHUB_OUTPUT"
-
-      - name: Upload simulation XCFramework Artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ThreeLiveSimulation.xcframework.zip
-          path: simulation/ios/ThreeLiveSimulation.xcframework.zip
           if-no-files-found: error
 
   build-simulation-web:
@@ -525,6 +629,7 @@ jobs:
       - name: Stage Release Assets
         run: |
           mkdir -p dist-release web-bundle/three-live
+          rm -rf release-artifacts/ios-slice-*
           find release-artifacts -type f -exec cp {} dist-release/ \;
           cp dist/*.js dist/*.min.js dist/engine-requirements.json dist/three-live-sandbox.html web-bundle/
           cp three-live/dist/*.js three-live/dist/*.mjs three-live/dist/*.min.js three-live/dist/*.cjs three-live/dist/*.d.ts three-live/dist/*.d.mts three-live/dist/engine-requirements.json web-bundle/three-live/
