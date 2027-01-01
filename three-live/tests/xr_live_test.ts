@@ -49,7 +49,10 @@ import {
 import {bodyNearTouch, XRHeightfieldPhysics} from '../src/xr/xr-physics';
 import {XRDesktopSimulator} from '../src/xr/xr-simulator';
 import {
+  normalizeSpatialPanelSpec,
   parseSlotAttributes,
+  projectSceneNodeToScreen,
+  resolveSpatialPanelAnchorPose,
   XRSpatialSlotManager,
 } from '../src/xr/xr-spatial-slot';
 import {
@@ -355,6 +358,126 @@ async function runXRLiveTests() {
       slotEntries[0].meshGpu.primitives[0].positions.length === 12 &&
       slotEntries[0].meshGpu.primitives[0].indices.length === 6,
     'Phase 1.3: XRSpatialSlotManager creates 3D textured quad geometry for <div slot="spatial">',
+  );
+
+  // Programmatic SpatialPanel host (cross-platform parity with iOS/visionOS & Android XR)
+  const normSpec = normalizeSpatialPanelSpec({
+    id: '  ',
+    anchor: {kind: 'head', distance: 99, offset: [Number.NaN, 0.2, Infinity], lazy: false},
+    widthMeters: 10,
+    maxHeightMeters: -2,
+    billboard: 'full',
+    movable: true,
+    dpi: 99999,
+  });
+  assert(
+    normSpec.id === 'spatial-panel' &&
+      normSpec.widthMeters === 4.0 &&
+      normSpec.maxHeightMeters === 0.05 &&
+      normSpec.dpi === 4096 &&
+      normSpec.anchor.kind === 'head' &&
+      normSpec.anchor.distance === 10.0 &&
+      normSpec.anchor.offset?.[0] === 0 &&
+      normSpec.anchor.offset?.[1] === 0.2,
+    'SpatialPanel: normalizeSpatialPanelSpec clamps dimensions, dpi, and anchor offsets',
+  );
+
+  const progEl = {
+    id: 'inspector-ui',
+    style: {width: '400px', height: '240px'},
+    textContent: 'Reactor\n98% nominal',
+    getBoundingClientRect: () => ({left: 0, top: 0, width: 400, height: 240}),
+    querySelectorAll: () => [],
+  } as unknown as HTMLElement;
+  const targetNodeMesh = {
+    name: 'Engine',
+    isSpatialSlot: false,
+    transform: new Float32Array([
+      1, 0, 0, 0,
+      0, 1, 0, 0,
+      0, 0, 1, 0,
+      2, 1, -3, 1,
+    ]),
+    userData: {xr: {spatialSlot: 'engine-card'}},
+  };
+  const progViewer = {
+    meshes: [targetNodeMesh] as any[],
+    gl: undefined,
+    projectPointToScreen: (pt: [number, number, number]) => ({
+      x: pt[0] * 100 + 400,
+      y: -pt[1] * 100 + 300,
+      z: 0.2,
+      visible: true,
+    }),
+  };
+  const progMgr = new XRSpatialSlotManager();
+  const handle = progMgr.mountPanel(
+    {
+      id: 'engine-hud',
+      anchor: {kind: 'slot', name: 'engine-card', offset: [0, 0.4, 0]},
+      widthMeters: 0.5,
+      maxHeightMeters: 0.35,
+      billboard: 'y',
+      movable: true,
+    },
+    progEl,
+    progViewer,
+  );
+  assert(
+    progMgr.listPanels().length === 1 &&
+      progViewer.meshes.length === 2 &&
+      Math.abs(progMgr.getPanel('engine-hud')!.meshGpu.transform[12] - 2) < 1e-4 &&
+      Math.abs(progMgr.getPanel('engine-hud')!.meshGpu.transform[13] - 1.4) < 1e-4 &&
+      Math.abs(progMgr.getPanel('engine-hud')!.meshGpu.transform[14] - -3) < 1e-4,
+    'SpatialPanel: mountPanel resolves glTF spatialSlot anchor and attaches to viewer.meshes',
+  );
+  // Programmatic panels survive syncSlots when hostElement has no [slot="spatial"] DOM nodes.
+  progMgr.syncSlots({querySelectorAll: () => []}, progViewer);
+  assert(
+    progMgr.listPanels().length === 1 && progViewer.meshes.length === 2,
+    'SpatialPanel: syncSlots preserves programmatically mounted panels',
+  );
+  // Moving target node updates anchored panel transform unless actively grabbed.
+  targetNodeMesh.transform[12] = 5;
+  progMgr.updateAnchoredTransforms(progViewer, undefined, () => true);
+  assert(
+    Math.abs(progMgr.getPanel('engine-hud')!.meshGpu.transform[12] - 2) < 1e-4,
+    'SpatialPanel: updateAnchoredTransforms skips panels currently grabbed by user',
+  );
+  progMgr.updateAnchoredTransforms(progViewer, undefined, () => false);
+  assert(
+    Math.abs(progMgr.getPanel('engine-hud')!.meshGpu.transform[12] - 5) < 1e-4,
+    'SpatialPanel: updateAnchoredTransforms tracks moved target node',
+  );
+  // Updating panel dimensions updates quad geometry and sets _threeDirty for WebGL2/WebGPU sync.
+  handle.update({widthMeters: 0.8, maxHeightMeters: 0.6});
+  const resizedPrim = progMgr.getPanel('engine-hud')!.meshGpu.primitives[0];
+  assert(
+    resizedPrim._threeDirty === true &&
+      Math.abs(resizedPrim.positions[3] - 0.4) < 1e-4,
+    'SpatialPanel: updatePanel resizes quad and marks _threeDirty for ThreeJsView sync',
+  );
+  // projectSceneNodeToScreen projects node + offset through viewer.projectPointToScreen.
+  const proj = projectSceneNodeToScreen(progViewer, 'Engine', [0, 0.5, 0]);
+  assert(
+    proj !== null &&
+      proj.visible &&
+      Math.abs(proj.x - 900) < 1e-4 &&
+      Math.abs(proj.y - 150) < 1e-4,
+    'SpatialPanel: projectSceneNodeToScreen projects target node + offset to viewport pixels',
+  );
+  const resolvedMissing = resolveSpatialPanelAnchorPose(
+    {kind: 'node', name: 'MissingNode'},
+    progViewer.meshes,
+  );
+  assert(
+    resolvedMissing === null,
+    'SpatialPanel: resolveSpatialPanelAnchorPose returns null for unresolved node',
+  );
+  handle.unmount();
+  assert(
+    progMgr.listPanels().length === 0 && progViewer.meshes.length === 1,
+    'SpatialPanel: unmount removes panel entry and detaches quad from viewer.meshes',
   );
 
   // =========================================================================

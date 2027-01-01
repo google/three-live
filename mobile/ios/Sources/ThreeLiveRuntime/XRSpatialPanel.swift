@@ -1,0 +1,528 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import Foundation
+import simd
+
+#if canImport(SwiftUI)
+  import SwiftUI
+#endif
+#if canImport(RealityKit) && (!os(tvOS) || compiler(>=6.2))
+  import RealityKit
+#endif
+
+/// Cross-platform spatial anchor for mounting a 2D UI panel inside a 3D scene
+/// (parity with Web `SpatialPanelAnchor` and Android `XRSpatialPanelAnchor`).
+public enum XRSpatialPanelAnchor: Equatable, Hashable, Sendable {
+  /// Floats in front of the viewer's head at `distance` meters plus optional `offset`.
+  case head(distance: Float = 1.2, offset: SIMD3<Float> = .zero, lazy: Bool = true)
+  /// Fixed pose in scene/world space.
+  case world(position: SIMD3<Float>, rotation: simd_quatf = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1))
+  /// Anchored to a named glTF scene node plus optional local offset.
+  case node(name: String, offset: SIMD3<Float> = .zero)
+  /// Anchored to a glTF node declaring `extras.xr.spatialSlot` / `ANDROID_xr_scenecore.spatialPanel.slot`.
+  case slot(name: String, offset: SIMD3<Float> = .zero)
+
+  public static func == (lhs: XRSpatialPanelAnchor, rhs: XRSpatialPanelAnchor) -> Bool {
+    switch (lhs, rhs) {
+    case (.head(let ld, let lo, let ll), .head(let rd, let ro, let rl)):
+      return ld == rd && lo == ro && ll == rl
+    case (.world(let lp, let lr), .world(let rp, let rr)):
+      return lp == rp && lr.vector == rr.vector
+    case (.node(let ln, let lo), .node(let rn, let ro)):
+      return ln == rn && lo == ro
+    case (.slot(let ln, let lo), .slot(let rn, let ro)):
+      return ln == rn && lo == ro
+    default:
+      return false
+    }
+  }
+
+  public func hash(into hasher: inout Hasher) {
+    switch self {
+    case .head(let d, let o, let l):
+      hasher.combine(0)
+      hasher.combine(d)
+      hasher.combine(o.x)
+      hasher.combine(o.y)
+      hasher.combine(o.z)
+      hasher.combine(l)
+    case .world(let p, let r):
+      hasher.combine(1)
+      hasher.combine(p.x)
+      hasher.combine(p.y)
+      hasher.combine(p.z)
+      hasher.combine(r.vector.x)
+      hasher.combine(r.vector.y)
+      hasher.combine(r.vector.z)
+      hasher.combine(r.vector.w)
+    case .node(let n, let o):
+      hasher.combine(2)
+      hasher.combine(n)
+      hasher.combine(o.x)
+      hasher.combine(o.y)
+      hasher.combine(o.z)
+    case .slot(let n, let o):
+      hasher.combine(3)
+      hasher.combine(n)
+      hasher.combine(o.x)
+      hasher.combine(o.y)
+      hasher.combine(o.z)
+    }
+  }
+}
+
+/// Facing behavior for a spatial panel (matches Web & Android).
+public enum XRSpatialPanelBillboard: String, Codable, Equatable, Hashable, Sendable {
+  case none
+  case y
+  case full
+  case capsule
+}
+
+/// Framework-agnostic descriptor for a 3D spatial UI panel.
+public struct XRSpatialPanelSpec: Identifiable, Equatable, Sendable {
+  public static let minDimensionMeters: Float = 0.05
+  public static let maxDimensionMeters: Float = 4.0
+  public static let defaultWidthMeters: Float = 0.48
+  public static let defaultMaxHeightMeters: Float = 0.60
+  public static let defaultDpi: Int = 1000
+
+  public let id: String
+  public var anchor: XRSpatialPanelAnchor
+  public var widthMeters: Float
+  public var maxHeightMeters: Float
+  public var billboard: XRSpatialPanelBillboard
+  public var movable: Bool
+  public var dpi: Int
+
+  public init(
+    id: String,
+    anchor: XRSpatialPanelAnchor,
+    widthMeters: Float = defaultWidthMeters,
+    maxHeightMeters: Float = defaultMaxHeightMeters,
+    billboard: XRSpatialPanelBillboard = .y,
+    movable: Bool = false,
+    dpi: Int = defaultDpi
+  ) {
+    let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+    self.id = trimmed.isEmpty ? "spatial-panel" : trimmed
+    self.anchor = Self.sanitized(anchor)
+    self.widthMeters = Self.clamp(
+      widthMeters, fallback: Self.defaultWidthMeters,
+      min: Self.minDimensionMeters, max: Self.maxDimensionMeters
+    )
+    self.maxHeightMeters = Self.clamp(
+      maxHeightMeters, fallback: Self.defaultMaxHeightMeters,
+      min: Self.minDimensionMeters, max: Self.maxDimensionMeters
+    )
+    self.billboard = billboard
+    self.movable = movable
+    self.dpi = Swift.min(4096, Swift.max(100, dpi))
+  }
+
+  /// Returns a copy with all numeric fields clamped to valid bounds.
+  public func clamped() -> XRSpatialPanelSpec {
+    XRSpatialPanelSpec(
+      id: id,
+      anchor: anchor,
+      widthMeters: widthMeters,
+      maxHeightMeters: maxHeightMeters,
+      billboard: billboard,
+      movable: movable,
+      dpi: dpi
+    )
+  }
+
+  private static func clamp(_ v: Float, fallback: Float, min lo: Float, max hi: Float) -> Float {
+    guard v.isFinite else { return fallback }
+    return Swift.min(hi, Swift.max(lo, v))
+  }
+
+  private static func finiteVec3(_ v: SIMD3<Float>, fallback: SIMD3<Float> = .zero) -> SIMD3<Float> {
+    SIMD3<Float>(
+      v.x.isFinite ? v.x : fallback.x,
+      v.y.isFinite ? v.y : fallback.y,
+      v.z.isFinite ? v.z : fallback.z
+    )
+  }
+
+  private static func sanitized(_ anchor: XRSpatialPanelAnchor) -> XRSpatialPanelAnchor {
+    switch anchor {
+    case .head(let dist, let offset, let lazy):
+      return .head(
+        distance: clamp(dist, fallback: 1.2, min: 0.25, max: 10.0),
+        offset: finiteVec3(offset),
+        lazy: lazy
+      )
+    case .world(let pos, let rot):
+      let finiteRot =
+        (rot.vector.x.isFinite && rot.vector.y.isFinite && rot.vector.z.isFinite
+          && rot.vector.w.isFinite && simd_length_squared(rot.vector) > 1e-8)
+        ? simd_normalize(rot)
+        : simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
+      return .world(position: finiteVec3(pos), rotation: finiteRot)
+    case .node(let name, let offset):
+      return .node(name: name.trimmingCharacters(in: .whitespacesAndNewlines), offset: finiteVec3(offset))
+    case .slot(let name, let offset):
+      return .slot(name: name.trimmingCharacters(in: .whitespacesAndNewlines), offset: finiteVec3(offset))
+    }
+  }
+}
+
+/// 2D viewport screen projection of a 3D world point (used for 2D progressive fallback callouts).
+public struct XRProjectedScreenPoint: Equatable, Sendable {
+  public let x: Float
+  public let y: Float
+  public let z: Float
+  public let visible: Bool
+
+  public init(x: Float, y: Float, z: Float, visible: Bool) {
+    self.x = x
+    self.y = y
+    self.z = z
+    self.visible = visible
+  }
+}
+
+/// Pure, platform-neutral math for spatial panel placement, billboarding, and 2D screen projection.
+public enum XRSpatialPanelMath {
+  /// Computes local position and orientation relative to the panel's parent entity.
+  ///
+  /// When parented directly to a resolved `.node`/`.slot` entity, pass `parentedToTarget = true`
+  /// so the returned position is the local `offset` rather than the world-space position.
+  public static func computeLocalPose(
+    spec: XRSpatialPanelSpec,
+    targetWorldMatrix: simd_float4x4? = nil,
+    headPose: XRPose? = nil,
+    parentedToTarget: Bool = false
+  ) -> (position: SIMD3<Float>, rotation: simd_quatf) {
+    let clamped = spec.clamped()
+    let identity = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
+    let pos: SIMD3<Float>
+    let baseRot: simd_quatf
+
+    switch clamped.anchor {
+    case .world(let p, let r):
+      pos = p
+      baseRot = r
+    case .head(let distance, let offset, _):
+      if let hp = headPose {
+        let forward = hp.orientation.act(SIMD3<Float>(0, 0, -distance))
+        let worldOffset = hp.orientation.act(offset)
+        pos = hp.position + forward + worldOffset
+      } else {
+        pos = SIMD3<Float>(offset.x, 1.5 + offset.y, -distance + offset.z)
+      }
+      baseRot = identity
+    case .node(_, let offset), .slot(_, let offset):
+      if parentedToTarget {
+        pos = offset
+      } else if let m = targetWorldMatrix {
+        let p4 = m * SIMD4<Float>(offset.x, offset.y, offset.z, 1.0)
+        pos = SIMD3<Float>(p4.x, p4.y, p4.z)
+      } else {
+        pos = offset
+      }
+      baseRot = identity
+    }
+
+    if clamped.billboard != .none, let viewerPos = headPose?.position, !parentedToTarget {
+      return (pos, computeBillboardRotation(panelPosition: pos, viewerPosition: viewerPos, mode: clamped.billboard))
+    }
+    return (pos, baseRot)
+  }
+
+  /// Computes a right-handed quaternion orienting a +Z-facing panel toward `viewerPosition`.
+  public static func computeBillboardRotation(
+    panelPosition: SIMD3<Float>,
+    viewerPosition: SIMD3<Float>,
+    mode: XRSpatialPanelBillboard
+  ) -> simd_quatf {
+    let identity = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
+    if mode == .none { return identity }
+
+    let delta = viewerPosition - panelPosition
+    switch mode {
+    case .none:
+      return identity
+    case .y, .capsule:
+      let horizLen = hypot(delta.x, delta.z)
+      guard horizLen > 1e-5 else { return identity }
+      let yaw = atan2(delta.x, delta.z)
+      return simd_quatf(angle: yaw, axis: SIMD3<Float>(0, 1, 0))
+    case .full:
+      let len = simd_length(delta)
+      guard len > 1e-5 else { return identity }
+      let zAxis = delta / len
+      let worldUp = abs(zAxis.y) > 0.99 ? SIMD3<Float>(0, 0, 1) : SIMD3<Float>(0, 1, 0)
+      let xAxis = simd_normalize(simd_cross(worldUp, zAxis))
+      let yAxis = simd_cross(zAxis, xAxis)
+      let rotMat = simd_float3x3(columns: (xAxis, yAxis, zAxis))
+      return simd_quatf(rotMat)
+    }
+  }
+
+  /// Projects a 3D world-space point into 2D viewport pixel coordinates (top-left origin).
+  public static func projectWorldPoint(
+    _ worldPoint: SIMD3<Float>,
+    viewProjection: simd_float4x4,
+    viewportSize: SIMD2<Float>
+  ) -> XRProjectedScreenPoint {
+    guard viewportSize.x > 0, viewportSize.y > 0 else {
+      return XRProjectedScreenPoint(x: 0, y: 0, z: 1, visible: false)
+    }
+    let clip = viewProjection * SIMD4<Float>(worldPoint.x, worldPoint.y, worldPoint.z, 1.0)
+    guard clip.w.isFinite, clip.w > 1e-5 else {
+      return XRProjectedScreenPoint(x: 0, y: 0, z: 1, visible: false)
+    }
+    let ndcX = clip.x / clip.w
+    let ndcY = clip.y / clip.w
+    let ndcZ = clip.z / clip.w
+    guard ndcX.isFinite, ndcY.isFinite, ndcZ.isFinite else {
+      return XRProjectedScreenPoint(x: 0, y: 0, z: 1, visible: false)
+    }
+    let x = (ndcX * 0.5 + 0.5) * viewportSize.x
+    let y = (-ndcY * 0.5 + 0.5) * viewportSize.y
+    let visible = ndcZ >= -1.0 && ndcZ <= 1.0 && ndcX >= -1.0 && ndcX <= 1.0 && ndcY >= -1.0 && ndcY <= 1.0
+    return XRProjectedScreenPoint(x: x, y: y, z: ndcZ, visible: visible)
+  }
+}
+
+#if canImport(Combine)
+  import Combine
+
+  /// Observable store of mounted spatial panels for SwiftUI / RealityView hosts.
+  ///
+  /// On visionOS, a `RealityView` host iterates `store.panels` inside `attachments:` using
+  /// `Attachment(id: panel.id) { store.content(for: panel.id) }` and passes each resolved
+  /// attachment entity to `XRLiveRealityKitSession.attachSpatialPanelEntity(_:for:headPose:)`.
+  @MainActor
+  public final class XRSpatialPanelStore: ObservableObject {
+    @Published public private(set) var panels: [XRSpatialPanelSpec] = []
+    #if canImport(SwiftUI)
+      private var builders: [String: () -> AnyView] = [:]
+    #endif
+
+    public init() {}
+
+    /// Registers or replaces a panel spec without SwiftUI view content (e.g. headless / non-UI tests).
+    public func mountSpec(_ spec: XRSpatialPanelSpec) {
+      let clamped = spec.clamped()
+      if let idx = panels.firstIndex(where: { $0.id == clamped.id }) {
+        panels[idx] = clamped
+      } else {
+        panels.append(clamped)
+      }
+    }
+
+    #if canImport(SwiftUI)
+      /// Registers or replaces a spatial panel backed by an arbitrary SwiftUI view builder.
+      public func mountPanel(
+        _ spec: XRSpatialPanelSpec,
+        content: @escaping () -> AnyView
+      ) {
+        let clamped = spec.clamped()
+        builders[clamped.id] = content
+        mountSpec(clamped)
+      }
+
+      /// Builds the mounted SwiftUI content for `id`, or `nil` when not mounted.
+      public func content(for id: String) -> AnyView? {
+        builders[id]?()
+      }
+    #endif
+
+    /// Updates an already-mounted panel spec in place. Returns `false` if `id` is not mounted.
+    @discardableResult
+    public func updatePanel(_ spec: XRSpatialPanelSpec) -> Bool {
+      let clamped = spec.clamped()
+      guard let idx = panels.firstIndex(where: { $0.id == clamped.id }) else { return false }
+      panels[idx] = clamped
+      return true
+    }
+
+    /// Mutates an already-mounted panel spec in place. Returns `false` if `id` is not mounted.
+    @discardableResult
+    public func updatePanel(id: String, _ mutate: (inout XRSpatialPanelSpec) -> Void) -> Bool {
+      guard let idx = panels.firstIndex(where: { $0.id == id }) else { return false }
+      var copy = panels[idx]
+      mutate(&copy)
+      panels[idx] = copy.clamped()
+      return true
+    }
+
+    /// Unmounts the panel with `id`. Returns `true` if a panel was removed.
+    @discardableResult
+    public func unmountPanel(id: String) -> Bool {
+      #if canImport(SwiftUI)
+        builders.removeValue(forKey: id)
+      #endif
+      guard let idx = panels.firstIndex(where: { $0.id == id }) else { return false }
+      panels.remove(at: idx)
+      return true
+    }
+
+    /// Returns the mounted panel spec for `id`, if present.
+    public func panel(id: String) -> XRSpatialPanelSpec? {
+      panels.first(where: { $0.id == id })
+    }
+
+    /// Removes all mounted panels.
+    public func unmountAll() {
+      #if canImport(SwiftUI)
+        builders.removeAll()
+      #endif
+      panels.removeAll()
+    }
+  }
+#endif
+
+#if canImport(RealityKit) && (!os(tvOS) || compiler(>=6.2))
+  @available(iOS 15.0, macOS 12.0, visionOS 1.0, tvOS 26.0, *)
+  extension XRLiveRealityKitSession {
+    /// Finds the first glTF node index whose name equals `nodeName`.
+    public func nodeIndex(named nodeName: String) -> Int? {
+      let trimmed = nodeName.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else { return nil }
+      for idx in 0..<session.nodeCount {
+        if session.nodeName(at: idx) == trimmed {
+          return idx
+        }
+      }
+      return nil
+    }
+
+    /// Finds the first glTF node index declaring `spatialSlot == slotName`.
+    public func nodeIndex(forSpatialSlot slotName: String) -> Int? {
+      let trimmed = slotName.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else { return nil }
+      for idx in 0..<session.nodeCount {
+        if session.traits(at: idx)?.spatialSlot == trimmed {
+          return idx
+        }
+      }
+      return nil
+    }
+
+    /// Resolves the glTF node index targeted by a `.node` or `.slot` spatial panel anchor.
+    public func resolveNodeIndex(for anchor: XRSpatialPanelAnchor) -> Int? {
+      switch anchor {
+      case .node(let name, _):
+        return nodeIndex(named: name)
+      case .slot(let name, _):
+        return nodeIndex(forSpatialSlot: name)
+      case .head, .world:
+        return nil
+      }
+    }
+
+    /// Resolves the RealityKit `Entity` targeted by a `.node` or `.slot` anchor, if bound.
+    public func entity(for anchor: XRSpatialPanelAnchor) -> Entity? {
+      guard let idx = resolveNodeIndex(for: anchor) else { return nil }
+      return entity(forNode: idx)
+    }
+
+    /// Computes the world-space position of `anchor` from the current scene graph.
+    public func worldPosition(
+      for anchor: XRSpatialPanelAnchor,
+      headPose: XRPose? = nil
+    ) -> SIMD3<Float>? {
+      switch anchor {
+      case .world(let pos, _):
+        return pos
+      case .head(let distance, let offset, _):
+        let spec = XRSpatialPanelSpec(id: "_query", anchor: .head(distance: distance, offset: offset))
+        return XRSpatialPanelMath.computeLocalPose(spec: spec, headPose: headPose).position
+      case .node, .slot:
+        guard let idx = resolveNodeIndex(for: anchor) else { return nil }
+        let m = session.worldMatrix(of: idx)
+        let offset: SIMD3<Float>
+        switch anchor {
+        case .node(_, let o), .slot(_, let o): offset = o
+        default: offset = .zero
+        }
+        let p4 = m * SIMD4<Float>(offset.x, offset.y, offset.z, 1.0)
+        return SIMD3<Float>(p4.x, p4.y, p4.z)
+      }
+    }
+
+    /// Attaches a RealityKit entity (e.g. a visionOS `RealityView` `Attachment(id:)` entity)
+    /// into this session's scene graph according to `spec`.
+    ///
+    /// Parents `.node`/`.slot` panels to their resolved target entity (falling back to `rootEntity`
+    /// when unresolved), applies pose, billboard component (visionOS 2+ / iOS 18+ / macOS 15+),
+    /// and input/collision targets when `spec.movable` is true.
+    @discardableResult
+    public func attachSpatialPanelEntity(
+      _ attachmentEntity: Entity,
+      for spec: XRSpatialPanelSpec,
+      headPose: XRPose? = nil
+    ) -> Entity {
+      let clamped = spec.clamped()
+      let targetEntity = entity(for: clamped.anchor)
+      let parent = targetEntity ?? rootEntity
+      if attachmentEntity.parent !== parent {
+        parent.addChild(attachmentEntity)
+      }
+
+      let pose = XRSpatialPanelMath.computeLocalPose(
+        spec: clamped,
+        targetWorldMatrix: resolveNodeIndex(for: clamped.anchor).map { session.worldMatrix(of: $0) },
+        headPose: headPose,
+        parentedToTarget: targetEntity != nil
+      )
+      attachmentEntity.position = pose.position
+      attachmentEntity.orientation = pose.rotation
+
+      #if !os(tvOS) && compiler(>=6.0)
+        if #available(iOS 18.0, macOS 15.0, visionOS 2.0, *) {
+          if clamped.billboard != .none {
+            attachmentEntity.components.set(BillboardComponent())
+          } else {
+            attachmentEntity.components.remove(BillboardComponent.self)
+          }
+        }
+      #endif
+
+      if clamped.movable {
+        let box = ShapeResource.generateBox(
+          width: clamped.widthMeters,
+          height: clamped.maxHeightMeters,
+          depth: 0.02
+        )
+        attachmentEntity.components.set(CollisionComponent(shapes: [box]))
+        #if os(visionOS)
+          attachmentEntity.components.set(InputTargetComponent(allowedInputTypes: .all))
+        #elseif os(iOS) && compiler(>=6.0)
+          if #available(iOS 18.0, *) {
+            attachmentEntity.components.set(InputTargetComponent(allowedInputTypes: .all))
+          }
+        #endif
+      } else {
+        #if os(visionOS)
+          attachmentEntity.components.remove(InputTargetComponent.self)
+        #elseif os(iOS) && compiler(>=6.0)
+          if #available(iOS 18.0, *) {
+            attachmentEntity.components.remove(InputTargetComponent.self)
+          }
+        #endif
+      }
+
+      return parent
+    }
+  }
+#endif

@@ -1,0 +1,437 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.google.threelive
+
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * Cross-platform spatial anchor for mounting a 2D UI panel inside a 3D scene
+ * (parity with Web `SpatialPanelAnchor` and iOS/visionOS `XRSpatialPanelAnchor`).
+ */
+sealed class XRSpatialPanelAnchor {
+  /** Floats in front of the viewer's head at [distance] meters plus optional local offset. */
+  data class Head(
+    val distance: Float = 1.2f,
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f,
+    val offsetZ: Float = 0f,
+    val lazy: Boolean = true,
+  ) : XRSpatialPanelAnchor()
+
+  /** Fixed pose in scene/world space (unit quaternion `(qx, qy, qz, qw)`). */
+  data class World(
+    val x: Float = 0f,
+    val y: Float = 1.4f,
+    val z: Float = -0.8f,
+    val qx: Float = 0f,
+    val qy: Float = 0f,
+    val qz: Float = 0f,
+    val qw: Float = 1f,
+  ) : XRSpatialPanelAnchor()
+
+  /** Anchored to a named glTF scene node plus optional local offset. */
+  data class Node(
+    val name: String,
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f,
+    val offsetZ: Float = 0f,
+  ) : XRSpatialPanelAnchor()
+
+  /** Anchored to a glTF node declaring `extras.xr.spatialSlot` / `ANDROID_xr_scenecore.spatialPanel.slot`. */
+  data class Slot(
+    val name: String,
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f,
+    val offsetZ: Float = 0f,
+  ) : XRSpatialPanelAnchor()
+}
+
+/** Facing behavior for a spatial panel (matches Web & iOS/visionOS). */
+enum class XRSpatialPanelBillboard(val wireValue: String) {
+  NONE("none"),
+  Y("y"),
+  FULL("full"),
+  CAPSULE("capsule"),
+}
+
+/** Framework-agnostic descriptor for a 3D spatial UI panel. */
+data class XRSpatialPanelSpec(
+  val id: String,
+  val anchor: XRSpatialPanelAnchor,
+  val widthMeters: Float = DEFAULT_WIDTH_METERS,
+  val maxHeightMeters: Float = DEFAULT_MAX_HEIGHT_METERS,
+  val billboard: XRSpatialPanelBillboard = XRSpatialPanelBillboard.Y,
+  val movable: Boolean = false,
+  val dpi: Int = DEFAULT_DPI,
+) {
+  /** Returns a normalized copy with all dimensions and anchor values clamped to safe ranges. */
+  fun clamped(): XRSpatialPanelSpec {
+    val cleanId = id.trim().ifEmpty { "spatial-panel" }
+    val w = clampFinite(widthMeters, DEFAULT_WIDTH_METERS, MIN_DIMENSION_METERS, MAX_DIMENSION_METERS)
+    val h = clampFinite(maxHeightMeters, DEFAULT_MAX_HEIGHT_METERS, MIN_DIMENSION_METERS, MAX_DIMENSION_METERS)
+    val safeDpi = dpi.coerceIn(100, 4096)
+    val cleanAnchor =
+      when (anchor) {
+        is XRSpatialPanelAnchor.Head ->
+          XRSpatialPanelAnchor.Head(
+            distance = clampFinite(anchor.distance, 1.2f, 0.25f, 10f),
+            offsetX = finiteOr(anchor.offsetX, 0f),
+            offsetY = finiteOr(anchor.offsetY, 0f),
+            offsetZ = finiteOr(anchor.offsetZ, 0f),
+            lazy = anchor.lazy,
+          )
+        is XRSpatialPanelAnchor.World -> {
+          val qLen =
+            sqrt(
+              anchor.qx * anchor.qx +
+                anchor.qy * anchor.qy +
+                anchor.qz * anchor.qz +
+                anchor.qw * anchor.qw
+            )
+          val validQ =
+            anchor.qx.isFinite() &&
+              anchor.qy.isFinite() &&
+              anchor.qz.isFinite() &&
+              anchor.qw.isFinite() &&
+              qLen > 1e-4f
+          XRSpatialPanelAnchor.World(
+            x = finiteOr(anchor.x, 0f),
+            y = finiteOr(anchor.y, 1.4f),
+            z = finiteOr(anchor.z, -0.8f),
+            qx = if (validQ) anchor.qx / qLen else 0f,
+            qy = if (validQ) anchor.qy / qLen else 0f,
+            qz = if (validQ) anchor.qz / qLen else 0f,
+            qw = if (validQ) anchor.qw / qLen else 1f,
+          )
+        }
+        is XRSpatialPanelAnchor.Node ->
+          XRSpatialPanelAnchor.Node(
+            name = anchor.name.trim(),
+            offsetX = finiteOr(anchor.offsetX, 0f),
+            offsetY = finiteOr(anchor.offsetY, 0f),
+            offsetZ = finiteOr(anchor.offsetZ, 0f),
+          )
+        is XRSpatialPanelAnchor.Slot ->
+          XRSpatialPanelAnchor.Slot(
+            name = anchor.name.trim(),
+            offsetX = finiteOr(anchor.offsetX, 0f),
+            offsetY = finiteOr(anchor.offsetY, 0f),
+            offsetZ = finiteOr(anchor.offsetZ, 0f),
+          )
+      }
+    return copy(
+      id = cleanId,
+      anchor = cleanAnchor,
+      widthMeters = w,
+      maxHeightMeters = h,
+      dpi = safeDpi,
+    )
+  }
+
+  companion object {
+    const val MIN_DIMENSION_METERS = 0.05f
+    const val MAX_DIMENSION_METERS = 4.0f
+    const val DEFAULT_WIDTH_METERS = 0.48f
+    const val DEFAULT_MAX_HEIGHT_METERS = 0.60f
+    const val DEFAULT_DPI = 1000
+
+    private fun finiteOr(v: Float, fallback: Float): Float = if (v.isFinite()) v else fallback
+
+    private fun clampFinite(v: Float, fallback: Float, min: Float, max: Float): Float =
+      if (v.isFinite()) v.coerceIn(min, max) else fallback
+  }
+}
+
+/** 2D viewport screen projection of a 3D point (top-left origin, pixels). */
+data class XRProjectedScreenPoint(
+  val x: Float,
+  val y: Float,
+  val z: Float,
+  val visible: Boolean,
+)
+
+/** Computed local position + right-handed quaternion `(qx, qy, qz, qw)`. */
+data class XRSpatialPanelPose(
+  val x: Float,
+  val y: Float,
+  val z: Float,
+  val qx: Float = 0f,
+  val qy: Float = 0f,
+  val qz: Float = 0f,
+  val qw: Float = 1f,
+)
+
+/** Pure math helpers for spatial panel placement, billboarding, and 2D screen projection. */
+object XRSpatialPanelMath {
+  /**
+   * Computes a panel's pose relative to its parent entity.
+   *
+   * When [parentedToTarget] is `true` for a [XRSpatialPanelAnchor.Node] or
+   * [XRSpatialPanelAnchor.Slot] anchor, the returned translation is the local offset.
+   */
+  fun computeLocalPose(
+    spec: XRSpatialPanelSpec,
+    targetWorldMatrix: FloatArray? = null,
+    headPosition: FloatArray? = null,
+    parentedToTarget: Boolean = false,
+  ): XRSpatialPanelPose {
+    val c = spec.clamped()
+    var px = 0f
+    var py = 1.4f
+    var pz = -0.8f
+    var qx = 0f
+    var qy = 0f
+    var qz = 0f
+    var qw = 1f
+
+    when (val a = c.anchor) {
+      is XRSpatialPanelAnchor.World -> {
+        px = a.x
+        py = a.y
+        pz = a.z
+        qx = a.qx
+        qy = a.qy
+        qz = a.qz
+        qw = a.qw
+      }
+      is XRSpatialPanelAnchor.Head -> {
+        val hx = if (headPosition != null && headPosition.size >= 3) headPosition[0] else 0f
+        val hy = if (headPosition != null && headPosition.size >= 3) headPosition[1] else 1.5f
+        val hz = if (headPosition != null && headPosition.size >= 3) headPosition[2] else 0f
+        px = hx + a.offsetX
+        py = hy + a.offsetY
+        pz = hz - a.distance + a.offsetZ
+      }
+      is XRSpatialPanelAnchor.Node -> {
+        if (parentedToTarget || targetWorldMatrix == null || targetWorldMatrix.size < 16) {
+          px = a.offsetX
+          py = a.offsetY
+          pz = a.offsetZ
+        } else {
+          px = targetWorldMatrix[0] * a.offsetX + targetWorldMatrix[4] * a.offsetY + targetWorldMatrix[8] * a.offsetZ + targetWorldMatrix[12]
+          py = targetWorldMatrix[1] * a.offsetX + targetWorldMatrix[5] * a.offsetY + targetWorldMatrix[9] * a.offsetZ + targetWorldMatrix[13]
+          pz = targetWorldMatrix[2] * a.offsetX + targetWorldMatrix[6] * a.offsetY + targetWorldMatrix[10] * a.offsetZ + targetWorldMatrix[14]
+        }
+      }
+      is XRSpatialPanelAnchor.Slot -> {
+        if (parentedToTarget || targetWorldMatrix == null || targetWorldMatrix.size < 16) {
+          px = a.offsetX
+          py = a.offsetY
+          pz = a.offsetZ
+        } else {
+          px = targetWorldMatrix[0] * a.offsetX + targetWorldMatrix[4] * a.offsetY + targetWorldMatrix[8] * a.offsetZ + targetWorldMatrix[12]
+          py = targetWorldMatrix[1] * a.offsetX + targetWorldMatrix[5] * a.offsetY + targetWorldMatrix[9] * a.offsetZ + targetWorldMatrix[13]
+          pz = targetWorldMatrix[2] * a.offsetX + targetWorldMatrix[6] * a.offsetY + targetWorldMatrix[10] * a.offsetZ + targetWorldMatrix[14]
+        }
+      }
+    }
+
+    if (c.billboard != XRSpatialPanelBillboard.NONE && headPosition != null && headPosition.size >= 3 && !parentedToTarget) {
+      val q = computeBillboardQuaternion(px, py, pz, headPosition[0], headPosition[1], headPosition[2], c.billboard)
+      qx = q[0]
+      qy = q[1]
+      qz = q[2]
+      qw = q[3]
+    }
+    return XRSpatialPanelPose(px, py, pz, qx, qy, qz, qw)
+  }
+
+  /**
+   * Computes a right-handed unit quaternion `[qx, qy, qz, qw]` orienting a +Z-facing panel
+   * toward `(viewerX, viewerY, viewerZ)`.
+   */
+  fun computeBillboardQuaternion(
+    panelX: Float,
+    panelY: Float,
+    panelZ: Float,
+    viewerX: Float,
+    viewerY: Float,
+    viewerZ: Float,
+    mode: XRSpatialPanelBillboard,
+  ): FloatArray {
+    if (mode == XRSpatialPanelBillboard.NONE) return floatArrayOf(0f, 0f, 0f, 1f)
+    val dx = viewerX - panelX
+    val dy = viewerY - panelY
+    val dz = viewerZ - panelZ
+    return when (mode) {
+      XRSpatialPanelBillboard.NONE -> floatArrayOf(0f, 0f, 0f, 1f)
+      XRSpatialPanelBillboard.Y,
+      XRSpatialPanelBillboard.CAPSULE -> {
+        val h = hypot(dx.toDouble(), dz.toDouble()).toFloat()
+        if (h <= 1e-5f) return floatArrayOf(0f, 0f, 0f, 1f)
+        val halfYaw = atan2(dx.toDouble(), dz.toDouble()) * 0.5
+        floatArrayOf(0f, sin(halfYaw).toFloat(), 0f, cos(halfYaw).toFloat())
+      }
+      XRSpatialPanelBillboard.FULL -> {
+        val len = sqrt(dx * dx + dy * dy + dz * dz)
+        if (len <= 1e-5f) return floatArrayOf(0f, 0f, 0f, 1f)
+        val zx = dx / len
+        val zy = dy / len
+        val zz = dz / len
+        val upX = 0f
+        val upY = if (abs(zy) > 0.99f) 0f else 1f
+        val upZ = if (abs(zy) > 0.99f) 1f else 0f
+        // xAxis = normalize(cross(up, z))
+        var xx = upY * zz - upZ * zy
+        var xy = upZ * zx - upX * zz
+        var xz = upX * zy - upY * zx
+        val xLen = sqrt(xx * xx + xy * xy + xz * xz)
+        if (xLen <= 1e-5f) return floatArrayOf(0f, 0f, 0f, 1f)
+        xx /= xLen; xy /= xLen; xz /= xLen
+        // yAxis = cross(z, x)
+        val yx = zy * xz - zz * xy
+        val yy = zz * xx - zx * xz
+        val yz = zx * xy - zy * xx
+        // Rotation matrix columns: (x, y, z) -> quaternion
+        val trace = xx + yy + zz
+        val qx: Float
+        val qy: Float
+        val qz: Float
+        val qw: Float
+        if (trace > 0f) {
+          val s = sqrt(trace + 1f) * 2f
+          qw = 0.25f * s
+          qx = (yz - zy) / s
+          qy = (zx - xz) / s
+          qz = (xy - yx) / s
+        } else if (xx > yy && xx > zz) {
+          val s = sqrt(1f + xx - yy - zz) * 2f
+          qw = (yz - zy) / s
+          qx = 0.25f * s
+          qy = (yx + xy) / s
+          qz = (zx + xz) / s
+        } else if (yy > zz) {
+          val s = sqrt(1f + yy - xx - zz) * 2f
+          qw = (zx - xz) / s
+          qx = (yx + xy) / s
+          qy = 0.25f * s
+          qz = (zy + yz) / s
+        } else {
+          val s = sqrt(1f + zz - xx - yy) * 2f
+          qw = (xy - yx) / s
+          qx = (zx + xz) / s
+          qy = (zy + yz) / s
+          qz = 0.25f * s
+        }
+        val n = sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+        if (n > 1e-6f) floatArrayOf(qx / n, qy / n, qz / n, qw / n) else floatArrayOf(0f, 0f, 0f, 1f)
+      }
+    }
+  }
+
+  /**
+   * Projects a 3D world-space point into 2D viewport pixel coordinates (top-left origin)
+   * given a column-major 4x4 `viewProjection` matrix (`proj * view`).
+   */
+  fun projectWorldPoint(
+    worldX: Float,
+    worldY: Float,
+    worldZ: Float,
+    viewProjection: FloatArray,
+    viewportWidth: Float,
+    viewportHeight: Float,
+  ): XRProjectedScreenPoint {
+    if (viewProjection.size < 16 || viewportWidth <= 0f || viewportHeight <= 0f) {
+      return XRProjectedScreenPoint(0f, 0f, 1f, false)
+    }
+    val clipX = viewProjection[0] * worldX + viewProjection[4] * worldY + viewProjection[8] * worldZ + viewProjection[12]
+    val clipY = viewProjection[1] * worldX + viewProjection[5] * worldY + viewProjection[9] * worldZ + viewProjection[13]
+    val clipZ = viewProjection[2] * worldX + viewProjection[6] * worldY + viewProjection[10] * worldZ + viewProjection[14]
+    val clipW = viewProjection[3] * worldX + viewProjection[7] * worldY + viewProjection[11] * worldZ + viewProjection[15]
+    if (!clipW.isFinite() || clipW <= 1e-5f) {
+      return XRProjectedScreenPoint(0f, 0f, 1f, false)
+    }
+    val ndcX = clipX / clipW
+    val ndcY = clipY / clipW
+    val ndcZ = clipZ / clipW
+    if (!ndcX.isFinite() || !ndcY.isFinite() || !ndcZ.isFinite()) {
+      return XRProjectedScreenPoint(0f, 0f, 1f, false)
+    }
+    val x = (ndcX * 0.5f + 0.5f) * viewportWidth
+    val y = (-ndcY * 0.5f + 0.5f) * viewportHeight
+    val visible =
+      ndcZ in -1f..1f && ndcX in -1f..1f && ndcY in -1f..1f
+    return XRProjectedScreenPoint(x, y, ndcZ, visible)
+  }
+}
+
+/** Observer for panel lifecycle mutations on [XRSpatialPanelRegistry]. */
+interface XRSpatialPanelListener {
+  fun onPanelMounted(spec: XRSpatialPanelSpec) {}
+  fun onPanelUpdated(spec: XRSpatialPanelSpec) {}
+  fun onPanelUnmounted(id: String) {}
+}
+
+/**
+ * Zero-dependency platform-neutral registry of mounted spatial panels for a `three-live` scene.
+ *
+ * Bridges framework-agnostic UI hosts (Compose, AetherUX, or custom Android Views) with either
+ * a 2D overlay fallback or the optional `:android-scenecore` Jetpack XR adapter.
+ */
+class XRSpatialPanelRegistry {
+  private val entries = LinkedHashMap<String, XRSpatialPanelSpec>()
+  private val listeners = ArrayList<XRSpatialPanelListener>()
+
+  fun addListener(listener: XRSpatialPanelListener) {
+    if (listener !in listeners) listeners.add(listener)
+  }
+
+  fun removeListener(listener: XRSpatialPanelListener) {
+    listeners.remove(listener)
+  }
+
+  fun mountPanel(spec: XRSpatialPanelSpec): XRSpatialPanelSpec {
+    val clamped = spec.clamped()
+    val existed = entries.containsKey(clamped.id)
+    entries[clamped.id] = clamped
+    for (l in listeners.toList()) {
+      if (existed) l.onPanelUpdated(clamped) else l.onPanelMounted(clamped)
+    }
+    return clamped
+  }
+
+  fun updatePanel(spec: XRSpatialPanelSpec): Boolean {
+    val clamped = spec.clamped()
+    if (!entries.containsKey(clamped.id)) return false
+    entries[clamped.id] = clamped
+    for (l in listeners.toList()) l.onPanelUpdated(clamped)
+    return true
+  }
+
+  fun unmountPanel(id: String): Boolean {
+    if (entries.remove(id) == null) return false
+    for (l in listeners.toList()) l.onPanelUnmounted(id)
+    return true
+  }
+
+  fun getPanel(id: String): XRSpatialPanelSpec? = entries[id]
+
+  fun panels(): List<XRSpatialPanelSpec> = entries.values.toList()
+
+  fun clear() {
+    val ids = entries.keys.toList()
+    entries.clear()
+    for (id in ids) {
+      for (l in listeners.toList()) l.onPanelUnmounted(id)
+    }
+  }
+}

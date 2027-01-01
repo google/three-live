@@ -86,7 +86,9 @@ import com.google.threelive.ThreeLiveRendererListener
 import com.google.threelive.TslMaterialCompiler
 import com.google.threelive.TslValidatedGraph
 import com.google.threelive.XRLiveSceneCoreHelper
+import com.google.threelive.XRProjectedScreenPoint
 import com.google.threelive.XRSpatialMath
+import com.google.threelive.XRSpatialPanelMath
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -3087,6 +3089,51 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     val dir = DoubleArray(3)
     ray(xPx, yPx, origin, dir)
     return ThreeLivePointer(origin, dir, raycastBounds(origin, dir))
+  }
+
+  /**
+   * Projects a named glTF scene node (plus optional node-local offset in meters) onto 2D viewport
+   * pixel coordinates (top-left origin). Returns `null` when no asset or matching node is loaded.
+   *
+   * Parity with Web `<three-live>.projectNodeToScreen(nodeName, offset)` and iOS/visionOS
+   * `XRSpatialPanelMath.projectWorldPoint`.
+   */
+  fun projectNodeToScreen(
+    nodeName: String,
+    offsetX: Float = 0f,
+    offsetY: Float = 0f,
+    offsetZ: Float = 0f,
+  ): XRProjectedScreenPoint? {
+    val loaded = asset ?: return null
+    val trimmed = nodeName.trim()
+    if (trimmed.isEmpty() || viewportWidth <= 0 || viewportHeight <= 0) return null
+    val entity = loaded.getFirstEntityByName(trimmed)
+    if (entity == 0) return null
+    val tm = engine.transformManager
+    val ti = tm.getInstance(entity)
+    if (ti == 0) return null
+
+    val nodeWorld = tm.getWorldTransform(ti, FloatArray(16))
+    val wx = nodeWorld[0] * offsetX + nodeWorld[4] * offsetY + nodeWorld[8] * offsetZ + nodeWorld[12]
+    val wy = nodeWorld[1] * offsetX + nodeWorld[5] * offsetY + nodeWorld[9] * offsetZ + nodeWorld[13]
+    val wz = nodeWorld[2] * offsetX + nodeWorld[6] * offsetY + nodeWorld[10] * offsetZ + nodeWorld[14]
+
+    val camWorldF = FloatArray(16)
+    camera.getModelMatrix(camWorldF)
+    val camWorldD = DoubleArray(16) { camWorldF[it].toDouble() }
+    val viewD = DoubleArray(16)
+    if (!XRSpatialMath.mat4Invert(camWorldD, viewD)) return null
+    val projD = camera.getProjectionMatrix(DoubleArray(16))
+    val vpD = XRSpatialMath.mat4Multiply(projD, viewD, DoubleArray(16))
+    val vpF = FloatArray(16) { vpD[it].toFloat() }
+    return XRSpatialPanelMath.projectWorldPoint(
+      wx,
+      wy,
+      wz,
+      vpF,
+      viewportWidth.toFloat(),
+      viewportHeight.toFloat(),
+    )
   }
 
   // ---- Dynamic meshes ---------------------------------------------------------------------------
