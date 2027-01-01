@@ -101,7 +101,7 @@ export function installMyDomain(threeNs: any, reg?: any) {
       const r = Math.min(10, Math.max(0.01, Number.isFinite(opts.radius) ? opts.radius! : 0.5));
       const segs = Math.min(64, Math.max(3, Math.round(Number.isFinite(opts.segments) ? opts.segments! : 16)));
       // 2. Populate position, normal, uv, and index via threeNs.BufferAttribute.
-      // 3. Optionally attach author-time frames on this.userData.frames (not exported to GLB).
+      // 3. Optionally attach author-time frames on this.userData.frames (exported to GLB only on objects with a `semanticId`).
     }
   }
 
@@ -145,7 +145,7 @@ registerPlugin(myDomainPlugin);
    - Solid meshes MUST be watertight 2-manifold with finite positions, unit outward normals, finite UVs, and strictly positive signed volume.
    - Authoring scenes must compile through `scene.toGLB()` and `scene.toUSDZ()` without triggering fatal lowering errors (`TL110`–`TL114`).
 7. **Author-time `frames` (optional):**
-   - Constructors may attach local attachment frames on `geometry.userData.frames` (`Record<string, { position: [number, number, number]; normal: [number, number, number]; up: [number, number, number] }>`). `geometry.userData` is author-time only and is not copied into GLB.
+   - Constructors may attach local attachment frames on `geometry.userData.frames` (`Record<string, { position: [number, number, number]; normal: [number, number, number]; up: [number, number, number] }>`). `geometry.userData` is author-time only and is not copied into GLB, with one exception: when the object using the geometry has a `userData.semanticId`, its `frames` are exported to `node.extras.frames`. Frames set directly on the object's own `userData.frames` are always exported and take precedence.
 
 ---
 

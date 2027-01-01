@@ -24,6 +24,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Attachment frames in GLB for tagged objects:** Objects with a `userData.semanticId` now export their geometry's named attachment frames (for example a conveyor's `infeed` and `outfeed`) to `node.extras.frames`. Untagged objects are unchanged: their geometry frames stay author-time only.
+
 ## [2.2.2] - 2026-12-31
 
 ### Fixed

@@ -191,6 +191,40 @@ assert(
   'GLB exports opt-in snapSocket in node.extras while keeping geometry.userData.frames author-time only',
 );
 
+// 6b. Objects tagged with a semanticId export their geometry frames
+{
+  const tagScene = new THREE.Scene();
+  const belt = (id?: string) => {
+    const m = new THREE.Mesh(new T.Industrial.ConveyorGeometry({length: 3}), mat);
+    m.name = id ?? 'Untagged';
+    if (id) m.userData.semanticId = id;
+    tagScene.add(m);
+    return m;
+  };
+  const tagged = belt('belt-7');
+  belt();
+  const custom = belt('belt-8');
+  custom.userData.frames = {mine: {position: [1, 2, 3], normal: [0, 1, 0]}};
+  const out: Uint8Array = (tagScene as unknown as {toGLB(): Uint8Array}).toGLB();
+  const nodes = parseGLB(
+    out.buffer.slice(out.byteOffset, out.byteOffset + out.byteLength) as ArrayBuffer,
+  ).gltf.nodes;
+  const extrasOf = (name: string) =>
+    nodes.find((n: {name?: string}) => n.name === name)?.extras ?? {};
+  assert(
+    JSON.stringify(extrasOf('belt-7').frames) ===
+      JSON.stringify(tagged.geometry.userData.frames) &&
+      Array.isArray(extrasOf('belt-7').frames?.infeed?.position) &&
+      Array.isArray(extrasOf('belt-7').frames?.outfeed?.position),
+    'object with semanticId exports its geometry frames to node.extras.frames',
+  );
+  assert(!('frames' in extrasOf('Untagged')), 'untagged object keeps geometry frames author-time only');
+  assert(
+    Object.keys(extrasOf('belt-8').frames).join() === 'mine' && !('frames' in tagged.userData),
+    "object's own userData.frames wins, and export does not modify the source object",
+  );
+}
+
 // 7. Diagnostics: unknown frame, non-finite options, and cycle detection
 assertThrows(
   () => T.Frames.attach(bearing, 'nonexistent', shaft, 'end_pos'),

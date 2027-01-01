@@ -4236,8 +4236,16 @@ function serializeScene(
     const geomUd = (obj as any).geometry?.userData;
     const hasGeomMeta = Boolean(geomUd && (geomUd.xr || geomUd.asset || geomUd.clearance));
     const hasObjUd = Boolean(obj.userData && Object.keys(obj.userData).length > 0);
+    // Geometry attachment frames stay author-time only, except on objects tagged with a
+    // `semanticId`, whose named connection points are part of the exported semantic model.
+    // Appended last so a large frame table can't starve other extras of the JSON budget.
+    const ownSemId = obj.userData?.semanticId;
+    const tagFrames =
+      typeof ownSemId === 'string' && ownSemId.trim() && !obj.userData.frames
+        ? geomUd?.frames
+        : undefined;
     if (hasObjUd || hasGeomMeta) {
-      const mergedUd = hasGeomMeta
+      const baseUd = hasGeomMeta
         ? {
             ...(geomUd.asset ? {asset: geomUd.asset} : {}),
             ...(geomUd.clearance ? {clearance: geomUd.clearance} : {}),
@@ -4248,6 +4256,8 @@ function serializeScene(
               : {}),
           }
         : obj.userData;
+      const mergedUd =
+        tagFrames && typeof tagFrames === 'object' ? {...baseUd, frames: tagFrames} : baseUd;
       const safeExtras = toSafeExtrasJson(mergedUd);
       if (safeExtras) {
         node.extras = safeExtras;
