@@ -73,11 +73,105 @@ class XRSimWorld(val session: XRLiveRuntimeSession, gltfJson: String) {
     /** AABB half extents. */
     val half: DoubleArray,
   ) {
+    // While the shared Rust core runs the scene, these read from its buffer: arrays are copied out
+    // the first time they are looked at after a step, and sent back before the next one in case the
+    // host changed them.
+    private var link: XRSimCore.Link? = null
+    private var posVersion = -1
+    private var rotVersion = -1
+    private var velVersion = -1
+
     var pos: DoubleArray = initPos.copyOf()
+      get() {
+        val l = link
+        if (l != null && posVersion != l.version) {
+          field = l.read(ThreeLiveNativeSim.POS, DoubleArray(3))
+          posVersion = l.version
+        }
+        return field
+      }
+      set(value) {
+        field = value
+        posVersion = link?.version ?: -1
+      }
+
     var yaw: Double = 0.0
+      get() = link?.let { it.sim.get(it.at + ThreeLiveNativeSim.YAW) } ?: field
+      set(value) {
+        field = value
+        link?.let { it.sim.put(it.at + ThreeLiveNativeSim.YAW, value) }
+      }
+
     var rot: DoubleArray = doubleArrayOf(0.0, 0.0, 0.0, 1.0)
+      get() {
+        val l = link
+        if (l != null && rotVersion != l.version) {
+          field = l.read(ThreeLiveNativeSim.ROT, DoubleArray(4))
+          rotVersion = l.version
+        }
+        return field
+      }
+      set(value) {
+        field = value
+        rotVersion = link?.version ?: -1
+      }
+
     var vel: DoubleArray = DoubleArray(3)
+      get() {
+        val l = link
+        if (l != null && velVersion != l.version) {
+          field = l.read(ThreeLiveNativeSim.VEL, DoubleArray(3))
+          velVersion = l.version
+        }
+        return field
+      }
+      set(value) {
+        field = value
+        velVersion = link?.version ?: -1
+      }
+
     var hidden: Boolean = false
+      get() = link?.let { it.sim.get(it.at + ThreeLiveNativeSim.HIDDEN) != 0.0 } ?: field
+      set(value) {
+        field = value
+        link?.let { it.sim.put(it.at + ThreeLiveNativeSim.HIDDEN, if (value) 1.0 else 0.0) }
+      }
+
+    /** Starts reading from [link], after copying the current values to it. */
+    internal fun attach(link: XRSimCore.Link) {
+      link.write(ThreeLiveNativeSim.POS, pos)
+      link.write(ThreeLiveNativeSim.ROT, rot)
+      link.write(ThreeLiveNativeSim.VEL, vel)
+      val yaw = yaw
+      val hidden = hidden
+      this.link = link
+      this.yaw = yaw
+      this.hidden = hidden
+    }
+
+    /** Goes back to keeping values here, starting from the current ones. */
+    internal fun detach() {
+      pos = pos
+      rot = rot
+      vel = vel
+      val yaw = yaw
+      val hidden = hidden
+      link = null
+      this.yaw = yaw
+      this.hidden = hidden
+    }
+
+    /** Whether the host may have changed the position since the last step. */
+    internal fun isTouched(): Boolean = link.let { it != null && posVersion == it.version }
+
+    /** Sends values the host may have changed to Rust. */
+    internal fun push() {
+      val l = link ?: return
+      if (posVersion == l.version) l.write(ThreeLiveNativeSim.POS, pos)
+      if (rotVersion == l.version) l.write(ThreeLiveNativeSim.ROT, rot)
+      if (velVersion == l.version) l.write(ThreeLiveNativeSim.VEL, vel)
+    }
+
     var isTemplate: Boolean = false
       internal set
 
@@ -186,11 +280,23 @@ class XRSimWorld(val session: XRLiveRuntimeSession, gltfJson: String) {
   val sceneBounds: DoubleArray?
   internal var spawnCounter = 0
   internal val rng = makeRng(0x5eed)
-  private var accumulator = 0.0
+  internal var accumulator = 0.0
   internal var headPose: XRPose = XRPose(floatArrayOf(0f, 1.6f, 0f))
   internal var xrActive = false
   internal val state = HashMap<String, Any>()
   private val parents: IntArray
+
+  /** The shared Rust core, while it runs this world. */
+  internal var core: XRSimCore? = null
+    private set
+
+  /** Whether the shared Rust core is running this world. Goes away along with [useRustCore]. */
+  val isUsingRustCore: Boolean
+    get() = core != null
+
+  private var coreDecided = !useRustCore
+  /** `extras.xr` of each body, until the core has been chosen or not. */
+  private var settings: Map<Body, Any?> = emptyMap()
   private val busListeners =
     HashMap<String, MutableList<(Map<String, Any?>, Body?, Body?) -> Unit>>()
 
@@ -266,7 +372,33 @@ class XRSimWorld(val session: XRLiveRuntimeSession, gltfJson: String) {
         b.hidden = true
       }
     }
+    if (!coreDecided) {
+      val nodes = MiniJson.asList(root["nodes"]).orEmpty()
+      settings =
+        bodies.associateWith {
+          MiniJson.asMap(MiniJson.asMap(nodes[it.nodeIndex])?.get("extras"))?.get("xr")
+        }
+    }
     applyBodies()
+  }
+
+  /**
+   * The Rust core if it runs this world. Decided on first use, so that hosts can finish setting up
+   * first, and given up for good once the host turns on something only the Kotlin code has.
+   */
+  internal fun activeCore(): XRSimCore? {
+    if (!coreDecided) {
+      coreDecided = true
+      core = if (bodies.isEmpty()) null else XRSimCore.create(this, settings)
+      settings = emptyMap()
+    }
+    if (core != null && XRSimCore.needsKotlin(this)) leaveCore()
+    return core
+  }
+
+  private fun leaveCore() {
+    core?.handOver()
+    core = null
   }
 
   /** First body named [name] (spawned instances are `Name#n`). */
@@ -350,6 +482,11 @@ class XRSimWorld(val session: XRLiveRuntimeSession, gltfJson: String) {
     this.headPose = toSceneLocal(headPose)
     xrActive = inXRSession
     if (bodies.isEmpty()) return
+    if (activeCore()?.step(dtSeconds) == true) {
+      applyBodies()
+      return
+    }
+    leaveCore()
     val frame = if (dtSeconds.isFinite()) Math.max(0.0, Math.min(0.25, dtSeconds)) else 0.0
     accumulator = Math.min(accumulator + frame, STEP * MAX_SUBSTEPS)
     while (accumulator >= STEP - 1e-9) {
@@ -413,6 +550,7 @@ class XRSimWorld(val session: XRLiveRuntimeSession, gltfJson: String) {
       b.lastHitMs = Double.NEGATIVE_INFINITY
       b.data.clear()
     }
+    core?.reset()
     timeMs = 0.0
     accumulator = 0.0
     ended = false
@@ -435,6 +573,13 @@ class XRSimWorld(val session: XRLiveRuntimeSession, gltfJson: String) {
   private val invRoot = DoubleArray(16).also { for (k in 0 until 16 step 5) it[k] = 1.0 }
   private val rootQuat = doubleArrayOf(0.0, 0.0, 0.0, 1.0)
   private var rootIdentity = true
+  /** Moves a scene-space pose into the session's world space, in place. */
+  private val placeInRoot: (DoubleArray, DoubleArray) -> Unit = { p, q ->
+    if (!rootIdentity) {
+      XRSpatialMath.transformPoint(root, p[0], p[1], p[2], p)
+      XRSpatialMath.quatMultiply(rootQuat, q, q)
+    }
+  }
   private val poseM = DoubleArray(16)
   private val localM = DoubleArray(16)
 
@@ -491,6 +636,10 @@ class XRSimWorld(val session: XRLiveRuntimeSession, gltfJson: String) {
 
   /** Writes changed body poses and visibility to the session (or instance listener). */
   internal fun applyBodies() {
+    core?.let {
+      it.applyBodies(placeInRoot)
+      return
+    }
     for (b in bodies) {
       val visible = !b.hidden && !b.viewHidden
       val last = b.lastWritten
@@ -540,6 +689,15 @@ class XRSimWorld(val session: XRLiveRuntimeSession, gltfJson: String) {
     const val STEP: Double = 1.0 / 60.0
     const val MAX_SUBSTEPS: Int = 5
     const val MAX_INSTANCES: Int = 128
+
+    /**
+     * Runs new worlds on the shared Rust core. Off by default, and temporary: once the core has
+     * been tried on phones it becomes the only option and this setting goes away.
+     *
+     * Needs `com.google.threelive:kernels`. Worlds with steering agents, spawners, objectives, or
+     * hits stay on the Kotlin code either way. Set it before creating a world.
+     */
+    @JvmStatic @Volatile var useRustCore: Boolean = false
 
     private val SYSTEMS: List<(XRSimWorld, Double) -> Unit> =
       listOf(

@@ -48,7 +48,7 @@ object Objectives {
     val unsubs = ArrayList<() -> Unit>()
   }
 
-  private fun enabled(world: XRSimWorld): Boolean =
+  internal fun enabled(world: XRSimWorld): Boolean =
     world.objectivesEnabled ||
       world.targetScore > 0 ||
       world.scenarioTimerSec > 0 ||

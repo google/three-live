@@ -437,6 +437,11 @@ public enum HitZones {
     return true
   }
 
+  /// Continues with what the shared Rust core last found in each zone.
+  static func restore(_ world: XRSimWorld, _ occupants: [ObjectIdentifier: Set<String>]) {
+    state(world).zones = occupants
+  }
+
   static func reset(_ world: XRSimWorld) {
     guard let st = world.state[key] as? State else { return }
     for s in st.shots { s.active = false }

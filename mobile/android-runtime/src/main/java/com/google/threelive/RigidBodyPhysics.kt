@@ -167,8 +167,17 @@ object RigidBodyPhysics {
 
   /** Whether a dynamic rigid body is currently sleeping. */
   @JvmStatic
-  fun isSleeping(@Suppress("UNUSED_PARAMETER") world: XRSimWorld, body: XRSimWorld.Body): Boolean =
-    bodyState(body)?.sleeping == true
+  fun isSleeping(world: XRSimWorld, body: XRSimWorld.Body): Boolean =
+    world.core?.isSleeping(body) ?: (bodyState(body)?.sleeping == true)
+
+  /** Continues from a state the shared Rust core left off at. */
+  internal fun restore(b: XRSimWorld.Body, state: BodyState) {
+    b.data[KEY] = state
+  }
+
+  internal fun restore(b: XRSimWorld.Body, state: JointState) {
+    b.data[JOINT_KEY] = state
+  }
 
   /**
    * Applies a world-space linear impulse (N*s) to a dynamic rigid body or jointed body and wakes
@@ -176,10 +185,13 @@ object RigidBodyPhysics {
    */
   @JvmStatic
   fun applyImpulse(
-    @Suppress("UNUSED_PARAMETER") world: XRSimWorld,
+    world: XRSimWorld,
     body: XRSimWorld.Body,
     impulse: DoubleArray,
   ): Boolean {
+    world.activeCore()?.let {
+      return it.impulse(body, impulse)
+    }
     val opts = body.traits.rigidBody
     val hasJointOnly = opts == null && body.traits.joint != null
     if (

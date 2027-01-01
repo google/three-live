@@ -40,7 +40,7 @@ private final class SimRecorder: XRSimWorldDelegate {
   func count(_ type: String) -> Int { events.filter { $0.0 == type }.count }
 }
 
-final class XRSimWorldTests: XCTestCase {
+class XRSimWorldTests: XCTestCase {
   private struct Node {
     var name: String
     var t: [Double] = [0, 0, 0]
@@ -359,7 +359,7 @@ final class XRSimWorldTests: XCTestCase {
     }
   }
 
-  private func goldenDir() -> URL {
+  func goldenDir() -> URL {
     let spm = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
       .deletingLastPathComponent().deletingLastPathComponent()

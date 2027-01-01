@@ -145,16 +145,19 @@ public enum RigidBodyPhysics {
 
   /// Whether a dynamic rigid body is currently sleeping.
   public static func isSleeping(_ world: XRSimWorld, _ body: XRSimWorld.Body) -> Bool {
-    _ = world
-    return bodyState(body)?.sleeping == true
+    world.core?.isSleeping(body) ?? (bodyState(body)?.sleeping == true)
   }
+
+  /// Continues from a state the shared Rust core left off at.
+  static func restore(_ b: XRSimWorld.Body, _ state: BodyState) { b.data[key] = state }
+  static func restore(_ b: XRSimWorld.Body, _ state: JointState) { b.data[jointKey] = state }
 
   /// Applies a world-space linear impulse (N*s) to a dynamic rigid body or jointed body and wakes it.
   @discardableResult
   public static func applyImpulse(
     _ world: XRSimWorld, _ body: XRSimWorld.Body, _ impulse: SIMD3<Double>
   ) -> Bool {
-    _ = world
+    if let core = world.activeCore() { return core.impulse(body, impulse) }
     let opts = body.traits.rigidBody
     let hasJointOnly = opts == nil && body.traits.joint != nil
     guard hasJointOnly || opts?.body == "dynamic", !body.hidden, !body.isTemplate,

@@ -116,6 +116,7 @@ public enum CharacterController {
   /// The camera rig, or `nil` when there is no visible character, the camera is `fixed`, an
   /// XR session drives the camera, or `cameraEngage` is `on-input` and no input has arrived yet.
   public static func cameraRig(_ world: XRSimWorld) -> CameraRig? {
+    if let core = world.core { return core.cameraRig() }
     guard let st = world.state[key] as? State, let base = st.body.traits.character,
       !st.body.hidden, !world.xrActive, let opts = resolve(world, base),
       opts.cameraMode != "fixed", opts.cameraEngage != "on-input" || st.cameraEngaged
@@ -253,6 +254,9 @@ public enum CharacterController {
       if let name = opts.clips[clip] { world.delegate?.simCharacterClip(name) }
     }
   }
+
+  /// Continues from a state the shared Rust core left off at.
+  static func restore(_ world: XRSimWorld, _ state: State) { world.state[key] = state }
 
   static func reset(_ world: XRSimWorld) {
     guard let st = world.state[key] as? State else { return }

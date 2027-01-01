@@ -53,7 +53,7 @@ public enum Objectives {
     }
   }
 
-  private static func enabled(_ world: XRSimWorld) -> Bool {
+  static func enabled(_ world: XRSimWorld) -> Bool {
     world.objectivesEnabled || world.targetScore > 0 || world.scenarioTimerSec > 0
       || world.attempts != nil || world.bodies.contains { $0.traits.objective != nil }
   }

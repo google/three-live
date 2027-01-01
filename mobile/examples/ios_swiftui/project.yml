@@ -49,6 +49,7 @@ targetTemplates:
           - Info.plist
           - InfoTV.plist
           - UITests
+          - DeviceTests
           - .build
           - '*.xcodeproj'
       # Reuse the repository's single-source-of-truth preset scripts as a bundled folder reference.
@@ -67,6 +68,9 @@ targets:
   ThreeLiveDemo:
     templates: [DemoApp]
     platform: iOS
+    scheme:
+      testTargets:
+        - ThreeLiveDemoDeviceTests
     info:
       path: Info.plist
       properties:
@@ -92,6 +96,25 @@ targets:
         CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]: 'NO'
         CODE_SIGNING_REQUIRED[sdk=iphonesimulator*]: 'NO'
         CODE_SIGN_IDENTITY[sdk=iphonesimulator*]: ''
+
+  # Compares the Rust and Swift simulations on a phone.
+  ThreeLiveDemoDeviceTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: DeviceTests
+      - path: ../../../testdata/golden
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - target: ThreeLiveDemo
+      - package: ThreeLiveCompiler
+        product: ThreeLiveRuntime
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.google.threelive.demo.tests
+        SWIFT_VERSION: '5.9'
+        GENERATE_INFOPLIST_FILE: 'YES'
 
   # Apple TV demo (TVContentView.swift): the same presets, explored with the Siri Remote.
   ThreeLiveDemoTV:

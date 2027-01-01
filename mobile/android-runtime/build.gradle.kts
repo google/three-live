@@ -34,6 +34,7 @@ android {
     minSdk = 26
     targetSdk = 34
     consumerProguardFiles("consumer-rules.pro")
+    testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
   buildTypes {
@@ -47,6 +48,8 @@ android {
     sourceCompatibility = JavaVersion.VERSION_17
     targetCompatibility = JavaVersion.VERSION_17
   }
+
+  sourceSets { getByName("androidTest") { assets.srcDir(rootProject.file("testdata/golden")) } }
 
   // Unit tests run on desktop Java with the library from scripts/build_host_kernels.sh, if built.
   testOptions.unitTests.all {
@@ -76,6 +79,8 @@ dependencies {
   implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.0")
 
   testImplementation("junit:junit:4.13.2")
+  androidTestImplementation("androidx.test:runner:1.5.2")
+  androidTestImplementation("androidx.test.ext:junit:1.1.5")
 }
 
 publishing {

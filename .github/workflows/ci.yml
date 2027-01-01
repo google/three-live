@@ -534,6 +534,7 @@ jobs:
           :mobile:android-runtime:assembleRelease
           :mobile:android-kernels:assembleRelease
           :mobile:android-kernels:assembleDebugAndroidTest
+          :mobile:android-runtime:assembleDebugAndroidTest
           :mobile:android:assembleRelease
           :mobile:android-filament:assembleRelease
           :mobile:android-arcore:assembleRelease
@@ -730,7 +731,7 @@ jobs:
             -destination 'generic/platform=iOS' \
             -derivedDataPath .build/xcodebuild \
             CODE_SIGNING_ALLOWED=NO \
-            build
+            build-for-testing
 
       - name: Build tvOS example app
         working-directory: mobile/examples/ios_swiftui

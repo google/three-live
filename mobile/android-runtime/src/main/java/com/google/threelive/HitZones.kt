@@ -505,6 +505,11 @@ object HitZones {
     return true
   }
 
+  /** Continues with [occupants], what the shared Rust core last found in each zone. */
+  internal fun restore(world: XRSimWorld, occupants: Map<XRSimWorld.Body, MutableSet<String>>) {
+    state(world).zones.putAll(occupants)
+  }
+
   internal fun reset(world: XRSimWorld) {
     val st = world.state[KEY] as? State ?: return
     for (s in st.shots) s.active = false

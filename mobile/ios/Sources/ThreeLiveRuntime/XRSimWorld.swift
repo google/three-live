@@ -69,11 +69,55 @@ public final class XRSimWorld {
     /// AABB half extents.
     public let half: SIMD3<Double>
     public let radius: Double
-    public var pos: SIMD3<Double>
-    public var yaw = 0.0
-    public var rot = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)
-    public var vel = SIMD3<Double>(repeating: 0)
-    public var hidden = false
+    // While the shared Rust core runs the scene, these live in its buffer. The offsets are the ones
+    // in `ThreeLiveKernels.h`.
+    private var link: XRSimCore.Link?
+    private var ownPos: SIMD3<Double>
+    private var ownYaw = 0.0
+    private var ownRot = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)
+    private var ownVel = SIMD3<Double>(repeating: 0)
+    private var ownHidden = false
+
+    public var pos: SIMD3<Double> {
+      get { link.map { $0.memory.vector($0.at) } ?? ownPos }
+      set {
+        if let l = link { l.memory.setVector(l.at, newValue) } else { ownPos = newValue }
+      }
+    }
+    public var yaw: Double {
+      get { link.map { $0.memory.data[$0.at + 3] } ?? ownYaw }
+      set {
+        if let l = link { l.memory.data[l.at + 3] = newValue } else { ownYaw = newValue }
+      }
+    }
+    public var rot: simd_quatd {
+      get { link.map { $0.memory.rotation($0.at + 4) } ?? ownRot }
+      set {
+        if let l = link { l.memory.setRotation(l.at + 4, newValue) } else { ownRot = newValue }
+      }
+    }
+    public var vel: SIMD3<Double> {
+      get { link.map { $0.memory.vector($0.at + 8) } ?? ownVel }
+      set {
+        if let l = link { l.memory.setVector(l.at + 8, newValue) } else { ownVel = newValue }
+      }
+    }
+    public var hidden: Bool {
+      get { link.map { $0.memory.data[$0.at + 11] != 0 } ?? ownHidden }
+      set {
+        if let l = link { l.memory.data[l.at + 11] = newValue ? 1 : 0 } else { ownHidden = newValue }
+      }
+    }
+
+    /// Moves the values above to or from the shared buffer.
+    private func move(to next: XRSimCore.Link?) {
+      let (p, y, r, v, h) = (pos, yaw, rot, vel, hidden)
+      link = next
+      (pos, yaw, rot, vel, hidden) = (p, y, r, v, h)
+    }
+    func attach(_ link: XRSimCore.Link) { move(to: link) }
+    func detach() { move(to: nil) }
+
     public internal(set) var isTemplate = false
     /// Key of the spawner that created this instance, or `nil` for glTF nodes.
     public internal(set) var spawnedFrom: String?
@@ -98,7 +142,7 @@ public final class XRSimWorld {
       self.center = center
       self.half = half
       self.radius = simd_length(half)
-      self.pos = initPos
+      self.ownPos = initPos
       self.integrity = traits.integrity?.current ?? 0
     }
 
@@ -172,13 +216,28 @@ public final class XRSimWorld {
   public let sceneBounds: (min: SIMD3<Double>, max: SIMD3<Double>)?
   var spawnCounter = 0
   var rng = XRSimWorld.makeRng(0x5eed)
-  private var accumulator = 0.0
+  var accumulator = 0.0
   var headPose = XRPose(position: SIMD3<Float>(0, 1.6, 0))
   var xrActive = false
   var state: [String: AnyObject] = [:]
   private var parents: [Int]
   private var bus: [String: [(id: Int, fn: ([String: Any], Body?, Body?) -> Void)]] = [:]
   private var busId = 0
+
+  /// Runs new worlds on the shared Rust core. Off by default, and temporary: once the core has been
+  /// tried on phones it becomes the only option and this setting goes away.
+  ///
+  /// Worlds with steering agents, spawners, objectives, or hits stay on the Swift code either way.
+  /// Set it before creating a world.
+  public static var useRustCore = false
+
+  /// The shared Rust core, while it runs this world.
+  private(set) var core: XRSimCore?
+  /// Whether the shared Rust core is running this world. Goes away along with `useRustCore`.
+  public var isUsingRustCore: Bool { core != nil }
+  private var coreDecided = !XRSimWorld.useRustCore
+  /// `extras.xr` of each body, until the core has been chosen or not.
+  private var bodySettings: [Any] = []
 
   public init(session: XRLiveRuntimeSession, gltf root: [String: Any]) {
     self.session = session
@@ -251,7 +310,31 @@ public final class XRSimWorld {
       b.isTemplate = true
       b.hidden = true
     }
+    if !coreDecided {
+      let nodes = XRJSON.array(root["nodes"]) ?? []
+      bodySettings = bodies.compactMap { b in
+        guard nodes.indices.contains(b.nodeIndex) else { return nil }
+        return XRJSON.object(XRJSON.object(nodes[b.nodeIndex])?["extras"])?["xr"]
+      }
+    }
     applyBodies()
+  }
+
+  /// The Rust core if it runs this world. Decided on first use, so that hosts can finish setting up
+  /// first, and given up for good once the host turns on something only the Swift code has.
+  func activeCore() -> XRSimCore? {
+    if !coreDecided {
+      coreDecided = true
+      core = bodies.isEmpty ? nil : XRSimCore.create(self, xr: bodySettings)
+      bodySettings = []
+    }
+    if core != nil, XRSimCore.needsSwift(self) { leaveCore() }
+    return core
+  }
+
+  private func leaveCore() {
+    core?.handOver()
+    core = nil
   }
 
   /// First body named `name` (spawned instances are `Name#n`).
@@ -324,6 +407,11 @@ public final class XRSimWorld {
     self.headPose = rootIsIdentity ? headPose : XRPose(matrix: invRoot * headPose.matrix)
     xrActive = inXRSession
     if bodies.isEmpty { return }
+    if activeCore()?.step(dt) == true {
+      applyBodies()
+      return
+    }
+    leaveCore()
     let frame = dt.isFinite ? Swift.max(0, Swift.min(0.25, dt)) : 0
     accumulator = Swift.min(accumulator + frame, Self.step * Double(Self.maxSubsteps))
     while accumulator >= Self.step - 1e-9 {
@@ -387,6 +475,7 @@ public final class XRSimWorld {
       b.lastHitMs = -.infinity
       b.data.removeAll()
     }
+    core?.reset()
     timeMs = 0
     accumulator = 0
     ended = false
@@ -441,6 +530,10 @@ public final class XRSimWorld {
 
   /// Writes changed poses and visibility to the session (or the instance delegate).
   func applyBodies() {
+    if let core = core {
+      core.applyBodies { place($0, $1, $2) }
+      return
+    }
     let idRot = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)
     for b in bodies {
       let visible = !b.hidden && !b.viewHidden
@@ -457,15 +550,7 @@ public final class XRSimWorld {
         }
       } else {
         if moved && b.lastWritten != nil {
-          // Bodies live in scene space; the session's world space includes the scene root.
-          var p = SIMD3<Float>(Float(b.pos.x), Float(b.pos.y), Float(b.pos.z))
-          var r = simd_quatf(
-            ix: Float(rot.imag.x), iy: Float(rot.imag.y), iz: Float(rot.imag.z), r: Float(rot.real))
-          if !rootIsIdentity {
-            p = XRSpatialMath.transformPoint(root, p)
-            r = rootRotation * r
-          }
-          session.setNodeWorldPose(b.nodeIndex, position: p, rotation: r)
+          place(b, b.pos, rot)
         }
         if b.lastVisible != visible { session.setNodeVisible(b.nodeIndex, visible) }
       }
@@ -473,6 +558,18 @@ public final class XRSimWorld {
       b.lastWrittenRot = b.rot
       b.lastVisible = visible
     }
+  }
+
+  /// Moves a body's node to a scene-space pose. The session's world space includes the scene root.
+  private func place(_ b: Body, _ pos: SIMD3<Double>, _ rot: simd_quatd) {
+    var p = SIMD3<Float>(Float(pos.x), Float(pos.y), Float(pos.z))
+    var r = simd_quatf(
+      ix: Float(rot.imag.x), iy: Float(rot.imag.y), iz: Float(rot.imag.z), r: Float(rot.real))
+    if !rootIsIdentity {
+      p = XRSpatialMath.transformPoint(root, p)
+      r = rootRotation * r
+    }
+    session.setNodeWorldPose(b.nodeIndex, position: p, rotation: r)
   }
 
   // MARK: Math (shared with the web and Android runtimes)

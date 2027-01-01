@@ -119,6 +119,9 @@ object CharacterController {
    */
   @JvmStatic
   fun cameraRig(world: XRSimWorld): CameraRig? {
+    world.core?.let {
+      return it.cameraRig()
+    }
     val st = world.state[KEY] as? State ?: return null
     val b = st.body
     if (b.hidden || world.xrActive) return null
@@ -275,6 +278,23 @@ object CharacterController {
       st.clip = clip
       opts.clips[clip]?.let { world.listener?.onCharacterClip(it) }
     }
+  }
+
+  /** Continues from a state the shared Rust core left off at. */
+  internal fun restore(
+    world: XRSimWorld,
+    body: XRSimWorld.Body,
+    grounded: Boolean,
+    vy: Double,
+    clip: String?,
+    cameraEngaged: Boolean,
+  ) {
+    val st = State(body)
+    st.grounded = grounded
+    st.vy = vy
+    st.clip = clip
+    st.cameraEngaged = cameraEngaged
+    world.state[KEY] = st
   }
 
   internal fun reset(world: XRSimWorld) {
