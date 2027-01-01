@@ -619,6 +619,9 @@
           referenceEntity = entity.parent ?? root
         }
       }
+      for index in inverseBakedSceneByNode.keys.filter(isPlacedByHierarchy) {
+        inverseBakedSceneByNode[index] = nil
+      }
 
       // Apply calibrated studio materials (sRGB tint + calibrated metallic factor) to all
       // bound entities immediately so initial colors and reflections match Web and Android.
@@ -647,6 +650,26 @@
         else { continue }
         RealityKitHelper.applyOutline(outline, to: entity)
       }
+    }
+
+    /// Whether node `index` has an identity entity because it was authored at its parent's origin,
+    /// not because its place is baked into the vertices.
+    private func isPlacedByHierarchy(_ index: Int) -> Bool {
+      var current = index
+      var depth = 0
+      while inverseBakedSceneByNode[current] != nil {
+        guard depth < 128, let entity = entitiesByNode[current],
+          !Self.isInsideUsdMeshesScope(entity, stopAt: root),
+          let local = session.nodeTransform(at: current),
+          Self.isApproximatelyIdentity(local.matrix)
+        else { return false }
+        guard let parent = session.parentIndex(of: current) else { return true }
+        guard let parentEntity = entitiesByNode[parent], entity.parent === parentEntity
+        else { return false }
+        current = parent
+        depth += 1
+      }
+      return true
     }
 
     private static func isInsideUsdMeshesScope(_ entity: Entity, stopAt root: Entity) -> Bool {
