@@ -4265,7 +4265,7 @@ export class ThreeJsView implements WebSceneRenderer {
     if (!xrOverride && this.camera) {
       this.updateCameraTransform();
     }
-    if (this.localShadowLights?.length) {
+    if (this.localShadowLights?.length && (!this.isCurrentlyInteracting?.() || !this.lastLocalShadowCamPos)) {
       this.updateLocalShadowLights(false, xrOverride?.eyePos);
     }
 
@@ -4989,6 +4989,11 @@ export class ThreeJsView implements WebSceneRenderer {
         this.currTheta = this.targetTheta;
         this.currPhi = this.targetPhi;
         this.currDistance = this.targetDistance;
+        if (this.localShadowLights?.length) {
+          const prevSh = this.shInvs;
+          this.updateLocalShadowLights(false);
+          if (this.shInvs !== prevSh) this.requestRender();
+        }
         if (this.isAdaptiveDegraded?.()) {
           this.renderedAtReducedDpr = true;
           this.armAdaptiveSettleTimer?.();

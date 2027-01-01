@@ -27,6 +27,7 @@ import {
 } from './viewport.ts';
 
 export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
+      ctx.isMobile = Boolean(isMobileUa && !isHeadsetUa);
       const enableArIfSupported = () => {
         const tl = document.querySelector('three-live');
         if (tl) tl.setAttribute('ar', '');
@@ -502,9 +503,16 @@ export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
               }
             }, 3000);
           } else {
+            if (read('hasModel', false)) {
+              batch(() => {
+                write('isLoadingModel', true);
+                write('loadingLabel', 'Restoring view…');
+              });
+            }
             ctx.contextLostTimer = setTimeout(() => {
               ctx.contextLostTimer = null;
               if (!tl.viewer || (typeof tl.viewer.isContextLost === 'function' && tl.viewer.isContextLost())) {
+                write('isLoadingModel', false);
                 showToast('WebGPU device lost — reload to recover.');
               }
             }, 1500);
@@ -515,6 +523,13 @@ export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
           const detail = ev && ev.detail;
           if (ctx.safeMode) {
             applyViewerAttrs(ctx.lastViewerConfig, tl, false, {preserveSolar: true});
+          }
+          if (read('isLoadingModel', false)) {
+            if (!read('hasModel', false) || isViewportLoaded(tl)) {
+              write('isLoadingModel', false);
+            } else {
+              scheduleSafetyReveal(4000);
+            }
           }
           if (detail && detail.fallback === 'webgl2') {
             showToast('WebGPU lost — switched to WebGL2 (reduced quality).');

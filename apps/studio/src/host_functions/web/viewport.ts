@@ -262,6 +262,15 @@ export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
       else setAttrIfChanged(target, attr, '1');
       continue;
     }
+    if (
+      ctx.isMobile &&
+      !ctx.safeMode &&
+      (key === 'maxActiveLocalLights' || key === 'maxLocalShadowLights') &&
+      (!cfg || cfg[key] === undefined || cfg[key] === null || cfg[key] === '')
+    ) {
+      setAttrIfChanged(target, attr, key === 'maxActiveLocalLights' ? '8' : '1');
+      continue;
+    }
     if (!cfg || (!heavy && DEFERRED_QUALITY_KEYS.has(key) && !(hasBaseShadows && isShadowKey(key)))) {
       removeAttrIfPresent(target, attr);
       continue;
@@ -291,6 +300,9 @@ export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
     target.viewer?.setMaxDpr?.(1);
     setAttrIfChanged(target, 'ambient-occlusion', 'off');
     setAttrIfChanged(target, 'shadow-maps', 'off');
+  } else if (ctx.isMobile && !target.hasAttribute('max-dpr')) {
+    setAttrIfChanged(target, 'max-dpr', '1.5');
+    target.viewer?.setMaxDpr?.(1.5);
   }
   if (hasBaseShadows) {
     // Match Android/iOS (`shadowMapsMode = "auto"`) and DEMO_VIEWER_CONFIG:
@@ -371,8 +383,14 @@ export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
     write('viewExposureMax', nextExpMax);
     write('viewExposureSpeed', nextExpSpeed);
     write('viewDaylightLamps', dlRaw === 'auto' || dlRaw === 'all-punctual' || dlRaw === 'on' || dlRaw === 'off' ? dlRaw : '');
-    write('viewMaxActiveLocalLights', ctx.safeMode ? '8' : cfg ? fmtInt(cfg.maxActiveLocalLights) : '');
-    write('viewMaxLocalShadowLights', ctx.safeMode ? '1' : (cfg ? fmtInt(cfg.maxLocalShadowLights) : ''));
+    write(
+      'viewMaxActiveLocalLights',
+      ctx.safeMode ? '8' : cfg && fmtInt(cfg.maxActiveLocalLights) ? fmtInt(cfg.maxActiveLocalLights) : ctx.isMobile ? '8' : '',
+    );
+    write(
+      'viewMaxLocalShadowLights',
+      ctx.safeMode ? '1' : cfg && fmtInt(cfg.maxLocalShadowLights) ? fmtInt(cfg.maxLocalShadowLights) : ctx.isMobile ? '1' : '',
+    );
     write('viewShadowMaps', ctx.safeMode ? 'off' : (smRaw === 'auto' || smRaw === 'pcf' || smRaw === 'off' ? smRaw : ''));
     write('viewShadowMapSize', nextSmSize);
     write('viewBloomThreshold', heavy && cfg ? fmtNum(cfg.bloomThreshold) : '');

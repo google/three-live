@@ -69,8 +69,14 @@ export function createWebGPURendererBackend(
     };
   }
 
+  const isMobileUa =
+    typeof navigator !== 'undefined' &&
+    /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+  const defaultAntialias =
+    opts?.antialias !== undefined ? opts.antialias !== false : !isMobileUa;
+
   // tslint:disable-next-line:no-any WebGPURenderer from three/webgpu
-  const makeRenderer = (forceWebGL: boolean, antialias = opts?.antialias !== false): any => {
+  const makeRenderer = (forceWebGL: boolean, antialias = defaultAntialias): any => {
     const r = new WebGPURenderer({
       canvas,
       antialias,

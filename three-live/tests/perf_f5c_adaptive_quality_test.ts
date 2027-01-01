@@ -184,6 +184,14 @@ console.log('=== Testing PR 2 (F5c): Adaptive Quality Ladder & Debounced Crisp I
   for (let i = 0; i < 8; i++) c.recordFrame(60, false, 2, 0.5, heavy, 5000 + i * 60);
   check(c.tier === 0, 'non-interactive slow frames never trigger downshift');
 
+  // Resuming interaction after an idle settle returns immediately to the previously
+  // learned degraded tier instead of spending 4-9 frames re-learning at Tier 0.
+  const resumed = c.recordFrame(40, true, 2, 0.5, heavy, 5600);
+  check(
+    resumed.changed && resumed.previousTier === 0 && resumed.state.tier === 4 && c.tier === 4,
+    'first interactive frame after settleIfDue resumes previous degraded tier',
+  );
+
   // > 2000 ms spikes, negative, NaN, Infinity are ignored.
   c.resetToFull();
   for (const bad of [2001, 5000, -10, Number.NaN, Number.POSITIVE_INFINITY]) {

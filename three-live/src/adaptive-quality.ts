@@ -145,6 +145,7 @@ export class AdaptiveQualityController {
   private _lastStepUpMs = -Infinity;
   private _graceFrames = 0;
   private _lastInteractiveMs = -Infinity;
+  private _settledFromTier: AdaptiveQualityTier = 0;
   private _baseDpr = 1;
   private _minRenderScale = 0.5;
 
@@ -213,6 +214,7 @@ export class AdaptiveQualityController {
     this._dprScale = state.dprScale;
     this._slowStreak = 0;
     this._fastStreak = 0;
+    this._settledFromTier = 0;
     if (clamped !== previousTier) this._emaMs = 0;
     const dprChanged = Math.abs(state.dprScale - prevDpr) > 1e-4;
     if (dprChanged) this._graceFrames = 1;
@@ -237,6 +239,7 @@ export class AdaptiveQualityController {
     this._fastStreakReq = ADAPTIVE_FAST_STREAK;
     this._lastStepUpMs = -Infinity;
     this._lastInteractiveMs = -Infinity;
+    this._settledFromTier = settled && previousTier > 0 ? previousTier : 0;
     this._graceFrames = 0;
     const changed = previousTier !== 0;
     return {
@@ -295,6 +298,28 @@ export class AdaptiveQualityController {
     if (this._graceFrames > 0) {
       this._graceFrames--;
       return syncUnchanged();
+    }
+    // Resume the previously learned degraded tier on the first interactive frame
+    // after a crisp idle settle, avoiding 4-9 stuttering frames on every drag.
+    if (interactive && this._tier === 0 && this._settledFromTier > 0) {
+      const resume = this._settledFromTier;
+      this._settledFromTier = 0;
+      const state = adaptiveStateForTier(resume, b, minS);
+      this._tier = resume;
+      this._dprScale = state.dprScale;
+      this._emaMs = 0;
+      this._slowStreak = 0;
+      this._fastStreak = 0;
+      const dprChanged = Math.abs(state.dprScale - prevDpr) > 1e-4;
+      if (dprChanged) this._graceFrames = 1;
+      return {
+        changed: true,
+        dprChanged,
+        previousTier: 0,
+        state,
+        emaMs: sampleMs,
+        settled: false,
+      };
     }
 
     this._emaMs =

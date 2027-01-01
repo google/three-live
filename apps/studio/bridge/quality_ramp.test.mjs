@@ -554,3 +554,24 @@ test('silent WebGPU init fallback enables safeMode, persists max-dpr=1, and opti
   assert.match(webCss, /\.studio-scroll-x\s*\{[\s\S]*?touch-action:\s*pan-x/);
   assert.match(webCss, /\.studio-bookmark-strip\.studio-pill\s*\{[\s\S]*?backdrop-filter:\s*none/);
 });
+
+test('mobile baseline defaults cap DPR/lights and keep loading curtain during WebGPU device-lost recovery', () => {
+  const boot = fs.readFileSync(
+    path.join(REPO_ROOT, 'apps/studio/src/host_functions/web/boot.ts'),
+    'utf8',
+  );
+  const viewport = fs.readFileSync(
+    path.join(REPO_ROOT, 'apps/studio/src/host_functions/web/viewport.ts'),
+    'utf8',
+  );
+  const backend = fs.readFileSync(
+    path.join(REPO_ROOT, 'three-live/src/three-renderer-backend-webgpu.ts'),
+    'utf8',
+  );
+  assert.match(boot, /ctx\.isMobile\s*=\s*Boolean\(isMobileUa && !isHeadsetUa\)/);
+  assert.match(boot, /loadingLabel',\s*'Restoring view…'/);
+  assert.match(viewport, /ctx\.isMobile && !target\.hasAttribute\('max-dpr'\)[\s\S]*?setAttrIfChanged\(target,\s*'max-dpr',\s*'1\.5'\)/);
+  assert.match(viewport, /ctx\.isMobile \? '8' : ''/);
+  assert.match(viewport, /ctx\.isMobile \? '1' : ''/);
+  assert.match(backend, /defaultAntialias\s*=[\s\S]*?!isMobileUa/);
+});
