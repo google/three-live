@@ -82,3 +82,8 @@ apps/studio/aether.lock.json
 apps/studio/aether_native_views.d.ts
 apps/studio/aether_native_views.kt
 apps/studio/aether_native_views.swift
+
+# Built by simulation/build.sh.
+simulation/android/src/main/jniLibs/
+simulation/ios/ThreeLiveSimulation.xcframework/
+simulation/ios/.build/

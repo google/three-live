@@ -76,3 +76,54 @@ jobs:
         run: |
           cargo build --locked --release -p three-live-sim-core --target wasm32-unknown-unknown
           node simulation/web/tests/replay_test.mjs
+
+  packages:
+    name: Packages (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: web, os: ubuntu-latest}
+          - {platform: android, os: ubuntu-latest}
+          - {platform: ios, os: macos-latest}
+    timeout-minutes: 45
+    env:
+      SIMULATION_PROFILE: ci-release
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - name: Install JavaScript tools
+        if: matrix.platform == 'web'
+        run: npm ci --ignore-scripts
+
+      - name: Build
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: simulation/build.sh "${PLATFORM}"
+
+      - name: Test the web wrapper
+        if: matrix.platform == 'web'
+        run: node simulation/web/tests/wrapper_test.mjs
+
+      - name: Pack the Android library
+        if: matrix.platform == 'android'
+        run: |
+          [[ -f gradle/wrapper/gradle-wrapper.jar ]] || bash scripts/bootstrap_gradle_wrapper.sh
+          ./gradlew :simulation:android:assembleRelease
+          unzip -l simulation/android/build/outputs/aar/*-release.aar | grep arm64-v8a/libthree_live_sim.so
+
+      - name: Test the Swift package, then build it for iOS
+        if: matrix.platform == 'ios'
+        working-directory: simulation/ios
+        run: |
+          swift test
+          xcodebuild build -scheme ThreeLiveSimulation -destination 'generic/platform=iOS' -quiet

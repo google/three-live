@@ -128,6 +128,14 @@ double three_live_sim_math(uint32_t function, double a, double b);
 int32_t three_live_sim_inspect(int64_t handle, const uint8_t* request, size_t len, uint8_t* out,
                                size_t cap);
 
+/**
+ * The same operations as a table, for script engines that bind functions by name. The format is
+ * that of three_live_kernels.h, version 1.
+ */
+const void* three_live_sim_kernel_table(size_t* count);
+uint32_t three_live_sim_kernel_abi_version(void);
+void three_live_sim_kernel_free(uint8_t* data, size_t capacity);
+
 /** Frees a scene. Later calls with its handle do nothing. */
 int32_t three_live_sim_dispose(int64_t handle);
 

@@ -82,6 +82,16 @@ character's jump with the heights and distances on the way:
 
 It doesn't look for walls or ceilings, so "reachable" still needs a run to prove it.
 
+## Packages
+
+`simulation/build.sh web android ios host` builds them. None is published.
+
+| Platform | Package |
+| :--- | :--- |
+| Web | `simulation/dist/three-live-simulation.min.js` and `three_live_sim.wasm` |
+| Android | the `:simulation:android` Gradle module |
+| iOS, macOS | the Swift package in `simulation/ios` |
+
 ## Working on it
 
 ```bash
