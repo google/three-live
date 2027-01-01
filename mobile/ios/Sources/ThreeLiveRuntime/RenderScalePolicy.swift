@@ -15,6 +15,7 @@
  */
 
 import Foundation
+import simd
 
 /// Cross-platform `max-dpr` render-scale cap policy (parity with `<three-live max-dpr>`).
 public enum RenderScalePolicy {
@@ -64,6 +65,140 @@ public enum RenderScalePolicy {
     let size = Float(mapSize > 0 ? max(256, min(4096, mapSize)) : 1024)
     let texelSize = (2.0 * half) / size
     return max(minAutoShadowNormalBias, min(maxAutoShadowNormalBias, texelSize * 0.85))
+  }
+
+  /// Tight light-space orthographic bounds for a directional shadow frustum
+  /// (parity with Web `computeTightDirectionalShadowBounds` and Android).
+  public struct TightDirectionalShadowBounds: Equatable, Sendable {
+    public let left: Float
+    public let right: Float
+    public let bottom: Float
+    public let top: Float
+    public let near: Float
+    public let far: Float
+    public let halfExtent: Float
+    public let depthSpan: Float
+    public let maximumDistance: Float
+
+    public init(
+      left: Float,
+      right: Float,
+      bottom: Float,
+      top: Float,
+      near: Float,
+      far: Float,
+      halfExtent: Float,
+      depthSpan: Float,
+      maximumDistance: Float
+    ) {
+      self.left = left
+      self.right = right
+      self.bottom = bottom
+      self.top = top
+      self.near = near
+      self.far = far
+      self.halfExtent = halfExtent
+      self.depthSpan = depthSpan
+      self.maximumDistance = maximumDistance
+    }
+  }
+
+  /// Projects a world-space scene AABB (`boundsMin`, `boundsMax`) into the directional
+  /// light's orthonormal basis to build tight asymmetric shadow bounds and RealityKit
+  /// `maximumDistance` (eliminating loose `±1.6 * radius` shadow-map waste).
+  public static func computeTightDirectionalShadowBounds(
+    boundsMin: SIMD3<Float>,
+    boundsMax: SIMD3<Float>,
+    lightDirection: SIMD3<Float>,
+    marginFraction: Float = 0.02,
+    minMargin: Float = 0.1,
+    minHalfExtent: Float = 0.25
+  ) -> TightDirectionalShadowBounds {
+    let zLen = simd_length(lightDirection)
+    let z: SIMD3<Float> =
+      (zLen.isFinite && zLen > 1e-6) ? (lightDirection / zLen) : SIMD3<Float>(0, 1, 0)
+    let up: SIMD3<Float> = abs(z.y) > 0.99 ? SIMD3<Float>(0, 0, 1) : SIMD3<Float>(0, 1, 0)
+    let rawX = simd_cross(up, z)
+    let xLen = simd_length(rawX)
+    let x: SIMD3<Float> = (xLen.isFinite && xLen > 1e-6) ? (rawX / xLen) : SIMD3<Float>(1, 0, 0)
+    let y = simd_cross(z, x)
+
+    let center = (boundsMin + boundsMax) * 0.5
+    var minX = Float.greatestFiniteMagnitude
+    var maxX = -Float.greatestFiniteMagnitude
+    var minY = Float.greatestFiniteMagnitude
+    var maxY = -Float.greatestFiniteMagnitude
+    var minZ = Float.greatestFiniteMagnitude
+    var maxZ = -Float.greatestFiniteMagnitude
+    for c in 0..<8 {
+      let p = SIMD3<Float>(
+        (c & 1) != 0 ? boundsMax.x : boundsMin.x,
+        (c & 2) != 0 ? boundsMax.y : boundsMin.y,
+        (c & 4) != 0 ? boundsMax.z : boundsMin.z
+      ) - center
+      let lx = simd_dot(p, x)
+      let ly = simd_dot(p, y)
+      let lz = simd_dot(p, z)
+      if lx < minX { minX = lx }
+      if lx > maxX { maxX = lx }
+      if ly < minY { minY = ly }
+      if ly > maxY { maxY = ly }
+      if lz < minZ { minZ = lz }
+      if lz > maxZ { maxZ = lz }
+    }
+    if !minX.isFinite {
+      minX = -1; maxX = 1; minY = -1; maxY = 1; minZ = -1; maxZ = 1
+    }
+    let padX = max(minMargin, (maxX - minX) * marginFraction)
+    let padY = max(minMargin, (maxY - minY) * marginFraction)
+    let padZ = max(minMargin, (maxZ - minZ) * marginFraction)
+    var left = minX - padX
+    var right = maxX + padX
+    var bottom = minY - padY
+    var top = maxY + padY
+    if right - left < minHalfExtent * 2 {
+      let mid = (left + right) * 0.5
+      left = mid - minHalfExtent
+      right = mid + minHalfExtent
+    }
+    if top - bottom < minHalfExtent * 2 {
+      let mid = (bottom + top) * 0.5
+      bottom = mid - minHalfExtent
+      top = mid + minHalfExtent
+    }
+    let nearZ = maxZ + padZ
+    let farZ = minZ - padZ
+    let depthSpan = max(0.5, nearZ - farZ)
+    let distance = max(nearZ + max(1.0, depthSpan * 0.25), 2.0)
+    let near = max(0.1, distance - nearZ)
+    let far = max(near + 0.5, distance - farZ)
+    let halfExtent = max(right - left, top - bottom) * 0.5
+    let maximumDistance = max(8.0, min(250.0, depthSpan * 1.5 + halfExtent))
+    return TightDirectionalShadowBounds(
+      left: left,
+      right: right,
+      bottom: bottom,
+      top: top,
+      near: near,
+      far: far,
+      halfExtent: halfExtent,
+      depthSpan: depthSpan,
+      maximumDistance: maximumDistance
+    )
+  }
+
+  /// Computes hardware slope-scaled shadow depth bias (`polygonOffsetFactor`) matching Web & Android.
+  public static func computeDirectionalShadowSlopeBias(
+    filterRadius: Float,
+    normalBiasMeters: Float,
+    texelSizeMeters: Float
+  ) -> Float {
+    let r: Float = (filterRadius.isFinite && filterRadius > 0) ? filterRadius : 2.0
+    let nbTexels: Float =
+      (texelSizeMeters.isFinite && texelSizeMeters > 1e-6 && normalBiasMeters.isFinite)
+      ? max(0.0, normalBiasMeters / texelSizeMeters)
+      : 0.85
+    return max(1.0, min(3.5, r + 0.75 - nbTexels))
   }
 
   /// Converts a world-space shadow normal bias (meters) to RealityKit `depthBias`,

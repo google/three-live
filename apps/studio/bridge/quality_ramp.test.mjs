@@ -524,4 +524,13 @@ test('cross-platform shadow parity: Android/iOS default to auto shadows and Web 
   assert.match(androidRenderer, /var shadowMapsMode: String = "auto"/);
   assert.match(iosSession, /var shadowMapsMode: XRShadowMapsMode = \.auto/);
   assert.match(lifecycle, /applyViewerState\(sctx\.lastViewerConfig,\s*sctx\.platform !== 'web'/);
+  // Early userTouchedView cancellation during Stage 0 lifts the temporary 1024 shadow cap
+  // unless safeMode or a prior frame-budget halt is active.
+  const viewportHandler = fs.readFileSync(
+    path.join(REPO_ROOT, 'apps/studio/src/host_functions/web/viewport_handler.ts'),
+    'utf8',
+  );
+  assert.match(viewportHandler, /function cancelRampAndLiftBaseCap/);
+  assert.match(viewportHandler, /!ctx\.safeMode[\s\S]*?!st\.halted/);
+  assert.match(viewportHandler, /applyViewerAttrs\(ctx\.lastViewerConfig,\s*tl,\s*true,\s*\{preserveSolar:\s*true\}\)/);
 });

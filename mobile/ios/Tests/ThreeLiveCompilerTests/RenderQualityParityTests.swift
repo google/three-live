@@ -90,6 +90,35 @@ final class RenderQualityParityTests: XCTestCase {
       RenderScalePolicy.computeRealityKitDepthBias(normalBiasMeters: bias2k, isExplicit: false),
       1.5)
 
+    // Tight light-space AABB directional shadow fitting (Web & Android parity) shrinks
+    // open-reach.glb's 75.3 m loose sphere frustum and stays finite at zenith [0, 1, 0].
+    let winterTight = RenderScalePolicy.computeTightDirectionalShadowBounds(
+      boundsMin: SIMD3<Float>(-12.02, -7.01, -18.0),
+      boundsMax: SIMD3<Float>(8.68, 16.29, 19.59),
+      lightDirection: SIMD3<Float>(-0.925, 0.358, 0.124),
+      minHalfExtent: 0.5)
+    let oldSpan: Float = 23.52 * 1.6
+    XCTAssertLessThan(winterTight.halfExtent, oldSpan * 0.65)
+    XCTAssertLessThan(winterTight.depthSpan, oldSpan * 1.2)
+    XCTAssertGreaterThan(winterTight.maximumDistance, winterTight.depthSpan)
+    let zenithTight = RenderScalePolicy.computeTightDirectionalShadowBounds(
+      boundsMin: SIMD3<Float>(-5, 0, -5),
+      boundsMax: SIMD3<Float>(5, 8, 5),
+      lightDirection: SIMD3<Float>(0, 1, 0))
+    XCTAssertTrue(zenithTight.halfExtent.isFinite && zenithTight.halfExtent > 5.0)
+    let slope1k = RenderScalePolicy.computeDirectionalShadowSlopeBias(
+      filterRadius: 2.0,
+      normalBiasMeters: 0.02,
+      texelSizeMeters: (2.0 * winterTight.halfExtent) / 1024.0)
+    let slope2k = RenderScalePolicy.computeDirectionalShadowSlopeBias(
+      filterRadius: 2.0,
+      normalBiasMeters: RenderScalePolicy.computeDirectionalShadowNormalBias(
+        frustumHalfExtent: winterTight.halfExtent, mapSize: 2048),
+      texelSizeMeters: (2.0 * winterTight.halfExtent) / 2048.0)
+    XCTAssertGreaterThan(slope1k, slope2k)
+    XCTAssertGreaterThanOrEqual(slope1k, 2.0)
+    XCTAssertLessThanOrEqual(slope1k, 3.5)
+
     // Verify native USDZ compilation with GTAO/auto baked AO produces a valid archive.
     let script = """
       const m = new THREE.MeshStandardMaterial({ color: 0xdddddd });

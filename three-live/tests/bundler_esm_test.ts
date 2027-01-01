@@ -108,14 +108,15 @@ async function main(): Promise<void> {
   }
   // Ratcheted with `three-live-viewer.min.js` after Viewer Slim Tier 3 (118.2 KB gz),
   // + ~0.8 KB gz for Orbit keyboard pan/dolly (WASD+Q/E), modifier guard, & focus routing (119.8 KB gz),
-  // + ~1.5 KB gz for self-contained `scenes[0].extras.threeLive` defaults & sanitizer (121.3 KB gz).
+  // + ~1.5 KB gz for self-contained `scenes[0].extras.threeLive` defaults & sanitizer (121.3 KB gz),
+  // + ~0.7 KB gz for tight light-space directional shadow AABB fitting & hardware slope bias (123.2 KB gz).
   const bundlerBudgetKb = hasTerser
     ? hasPrivMangle
-      ? 123
-      : 126
+      ? 124
+      : 127
     : hasPrivMangle
-      ? 127
-      : 130;
+      ? 128
+      : 131;
   assert(
     gzKb < bundlerBudgetKb,
     `three-live-viewer.bundler.mjs is ultra-lean (< ${bundlerBudgetKb} KB gz, got ${gzKb.toFixed(1)} KB gz)`,

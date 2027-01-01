@@ -391,6 +391,33 @@ class ThreeLiveFilamentTest {
     assertEquals(2.0f, csClamped.maxShadowDistance, 1e-6f)
     assertEquals(4, csClamped.stepCount)
 
+    // 2-cascade stabilized CSM for large directional scenes (grazing shadow acne parity).
+    val csm =
+      ThreeLiveFilamentRenderer.buildLightShadowOptions(
+        mapSize = 2048,
+        constantBias = 0.001f,
+        normalBias = 0.85f,
+        lightSize = 0.15f,
+        shadowCascades = 2,
+        cascadeSplitPositions = floatArrayOf(0.25f),
+        shadowFar = 72f,
+        stable = true,
+      )
+    assertEquals(2, csm.shadowCascades)
+    assertEquals(3, csm.cascadeSplitPositions.size)
+    assertEquals(0.25f, csm.cascadeSplitPositions[0], 1e-6f)
+    assertEquals(72f, csm.shadowFar, 1e-6f)
+    assertTrue(csm.stable)
+    val csmClamped =
+      ThreeLiveFilamentRenderer.buildLightShadowOptions(
+        mapSize = 1024,
+        constantBias = 0.001f,
+        normalBias = 0.5f,
+        lightSize = 0.15f,
+        shadowCascades = 9,
+      )
+    assertEquals(4, csmClamped.shadowCascades)
+
     // lightSize -> Filament shadowBulbRadius (meters), matching USDZ inputs:radius = lightSize * 0.5.
     assertEquals(0.075f, ThreeLiveFilamentRenderer.shadowBulbRadiusFor(0.15f), 1e-6f)
     assertEquals(0.225f, ThreeLiveFilamentRenderer.shadowBulbRadiusFor(0.45f), 1e-6f)

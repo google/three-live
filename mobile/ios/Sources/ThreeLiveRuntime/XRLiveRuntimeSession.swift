@@ -4076,10 +4076,10 @@ public final class XRLiveRuntimeSession {
     return false
   }
 
-  /// World-space bounding sphere (`center`, `radius`) of all visible mesh nodes in the glTF
-  /// scene, computed with the exact same transformed AABB formula as Web (`three-view.ts`) and
-  /// Android (`ThreeLiveFilamentRenderer.kt`).
-  public var sceneBounds: (center: SIMD3<Double>, radius: Double) {
+  /// World-space bounding box (`min`, `max`) of all visible mesh nodes excluding `boundsIgnore`
+  /// (with an all-visible fallback when every mesh sets `boundsIgnore`), matching Web (`three-js-view.ts`)
+  /// and Android (`GltfSceneIndex.computeSceneBoundingBox`).
+  public var sceneBoundingBox: (min: SIMD3<Float>, max: SIMD3<Float>)? {
     var bMin = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
     var bMax = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
     var allMin = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
@@ -4115,11 +4115,19 @@ public final class XRLiveRuntimeSession {
       bMax = allMax
       found = true
     }
-    guard found, bMin.x.isFinite, bMax.x.isFinite else {
+    guard found, bMin.x.isFinite, bMax.x.isFinite else { return nil }
+    return (min: bMin, max: bMax)
+  }
+
+  /// World-space bounding sphere (`center`, `radius`) of all visible mesh primitives in the
+  /// scene, computed with the exact same transformed AABB formula as Web (`three-view.ts`) and
+  /// Android (`ThreeLiveFilamentRenderer.kt`).
+  public var sceneBounds: (center: SIMD3<Double>, radius: Double) {
+    guard let box = sceneBoundingBox else {
       return (center: .zero, radius: 1.0)
     }
-    let c = (bMin + bMax) * 0.5
-    let radius = max(Double(simd_length(bMax - bMin) * 0.5), 0.5)
+    let c = (box.min + box.max) * 0.5
+    let radius = max(Double(simd_length(box.max - box.min) * 0.5), 0.5)
     return (
       center: SIMD3<Double>(Double(c.x), Double(c.y), Double(c.z)),
       radius: radius
