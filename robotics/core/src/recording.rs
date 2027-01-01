@@ -585,8 +585,8 @@ impl RobotRecording {
             let mut timestamps_ns = Vec::with_capacity(spec.count);
             let slice = &payload[spec.byte_offset..end];
             let mut prev: Option<u64> = None;
-            for chunk in slice.chunks_exact(8) {
-                let ts = u64::from_le_bytes(chunk.try_into().expect("8-byte chunk"));
+            for &chunk in slice.as_chunks::<8>().0 {
+                let ts = u64::from_le_bytes(chunk);
                 if ts > header.duration_ns {
                     return Err(RobotError::new(format!(
                         "timeTables[{ti}] timestamp {ts} exceeds durationNs ({})",
@@ -702,8 +702,8 @@ impl RobotRecording {
             let mut values = Vec::with_capacity(count);
             match spec.value_type {
                 ValueType::F32 => {
-                    for (si, chunk) in slice.chunks_exact(4).enumerate() {
-                        let v = f32::from_le_bytes(chunk.try_into().expect("4-byte chunk")) as f64;
+                    for (si, &chunk) in slice.as_chunks::<4>().0.iter().enumerate() {
+                        let v = f32::from_le_bytes(chunk) as f64;
                         if !v.is_finite() {
                             return Err(RobotError::new(format!(
                                 "jointTracks[{ji}] (`{jid}`) sample {si} is non-finite"
@@ -713,8 +713,8 @@ impl RobotRecording {
                     }
                 }
                 ValueType::F64 => {
-                    for (si, chunk) in slice.chunks_exact(8).enumerate() {
-                        let v = f64::from_le_bytes(chunk.try_into().expect("8-byte chunk"));
+                    for (si, &chunk) in slice.as_chunks::<8>().0.iter().enumerate() {
+                        let v = f64::from_le_bytes(chunk);
                         if !v.is_finite() {
                             return Err(RobotError::new(format!(
                                 "jointTracks[{ji}] (`{jid}`) sample {si} is non-finite"
@@ -793,10 +793,10 @@ impl RobotRecording {
             }
             let slice = &payload[spec.byte_offset..end];
             let mut poses = Vec::with_capacity(count);
-            for (si, chunk) in slice.chunks_exact(56).enumerate() {
+            for (si, chunk) in slice.as_chunks::<56>().0.iter().enumerate() {
                 let mut d = [0.0f64; 7];
-                for (k, c8) in chunk.chunks_exact(8).enumerate() {
-                    let v = f64::from_le_bytes(c8.try_into().expect("8-byte chunk"));
+                for (k, &c8) in chunk.as_chunks::<8>().0.iter().enumerate() {
+                    let v = f64::from_le_bytes(c8);
                     if !v.is_finite() {
                         return Err(RobotError::new(format!(
                             "basePoseTracks[{bi}] (`{rid}`) sample {si} component {k} is non-finite"

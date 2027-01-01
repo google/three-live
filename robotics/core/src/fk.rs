@@ -400,12 +400,8 @@ impl RobotModel {
     }
 
     fn reset_base_poses(&mut self) {
-        for t in &mut self.scratch_base_t {
-            *t = [0.0; 3];
-        }
-        for q in &mut self.scratch_base_q {
-            *q = [0.0, 0.0, 0.0, 1.0];
-        }
+        self.scratch_base_t.fill([0.0; 3]);
+        self.scratch_base_q.fill([0.0, 0.0, 0.0, 1.0]);
     }
 
     fn set_base_poses(&mut self, base_poses: &[LocalTrs]) -> Result<(), RobotError> {
