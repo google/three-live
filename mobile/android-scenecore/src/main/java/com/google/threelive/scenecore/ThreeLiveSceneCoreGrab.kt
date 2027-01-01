@@ -142,14 +142,19 @@ class ThreeLiveSceneCoreGrab(
       check(entity.addComponent(newMovable)) { "Could not add MovableComponent" }
       movable = newMovable
       // The move listener drops canceled input, so watch the raw input too.
-      val newInput =
-        InteractableComponent.create(session) { event ->
-          if (event.action == InputEvent.Action.CANCEL) {
-            interrupt(ThreeLiveGrabCancelReason.INPUT_LOST)
+      try {
+        val newInput =
+          InteractableComponent.create(session) { event ->
+            if (event.action == InputEvent.Action.CANCEL) {
+              interrupt(ThreeLiveGrabCancelReason.INPUT_LOST)
+            }
           }
-        }
-      check(entity.addComponent(newInput)) { "Could not add InteractableComponent" }
-      input = newInput
+        check(entity.addComponent(newInput)) { "Could not add InteractableComponent" }
+        input = newInput
+      } catch (t: Throwable) {
+        detach()
+        throw t
+      }
     }
 
     fun detach() {

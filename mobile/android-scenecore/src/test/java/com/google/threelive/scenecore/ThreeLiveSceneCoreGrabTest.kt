@@ -24,6 +24,7 @@ import androidx.xr.runtime.math.Pose
 import androidx.xr.runtime.math.Quaternion
 import androidx.xr.runtime.math.Ray
 import androidx.xr.runtime.math.Vector3
+import androidx.xr.scenecore.Component
 import androidx.xr.scenecore.Entity
 import androidx.xr.scenecore.InputEvent
 import androidx.xr.scenecore.InteractableComponent
@@ -40,6 +41,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -219,6 +221,20 @@ class ThreeLiveSceneCoreGrabTest {
     controller.pause().stop().destroy()
     idle()
     assertEquals(listOf("start Box", "cancel session-hidden"), events)
+  }
+
+  @Test
+  fun failedInteractableAttachRollsBackMovableComponent() {
+    val rejectingEntity =
+      object : Entity by root {
+        override fun addComponent(component: Component): Boolean =
+          if (component is InteractableComponent) false else root.addComponent(component)
+      }
+    assertThrows(IllegalStateException::class.java) {
+      XRLiveSceneCoreHelper.applyTraitsFromGlb(glb(BOX), rejectingEntity, grab)
+    }
+    assertEquals(0, root.getComponentsOfType(MovableComponent::class.java).size)
+    assertEquals(0, root.getComponentsOfType(InteractableComponent::class.java).size)
   }
 
   private fun bind(nodes: String) {
