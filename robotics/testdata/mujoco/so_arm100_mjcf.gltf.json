@@ -1,0 +1,274 @@
+{
+  "asset": {
+    "version": "2.0",
+    "generator": "three-live-mjcf 0.1.0"
+  },
+  "scene": 0,
+  "scenes": [
+    {
+      "name": "so_arm100",
+      "nodes": [
+        0
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "name": "so_arm100",
+      "rotation": [
+        -0.5,
+        -0.5,
+        -0.5,
+        0.5
+      ],
+      "extras": {
+        "semanticId": "so_arm100",
+        "semanticType": "robotics.robot",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "sourceFormat": "mjcf",
+            "sourceFrame": "ros-rep103"
+          }
+        }
+      },
+      "children": [
+        1
+      ]
+    },
+    {
+      "name": "Base",
+      "extras": {
+        "semanticId": "Base",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1
+          }
+        }
+      },
+      "children": [
+        2
+      ]
+    },
+    {
+      "name": "Rotation_Pitch",
+      "translation": [
+        0.0,
+        -0.0452,
+        0.0165
+      ],
+      "rotation": [
+        0.707108281185553,
+        0.0,
+        0.0,
+        0.7071052811843601
+      ],
+      "extras": {
+        "semanticId": "Rotation_Pitch",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "Rotation",
+              "kind": "revolute",
+              "axis": [
+                0.0,
+                1.0,
+                0.0
+              ],
+              "lower": -1.92,
+              "upper": 1.92
+            }
+          }
+        }
+      },
+      "children": [
+        3
+      ]
+    },
+    {
+      "name": "Upper_Arm",
+      "translation": [
+        0.0,
+        0.1025,
+        0.0306
+      ],
+      "rotation": [
+        0.7071045443232222,
+        0.0,
+        0.0,
+        0.7071090180427969
+      ],
+      "extras": {
+        "semanticId": "Upper_Arm",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "Pitch",
+              "kind": "revolute",
+              "axis": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "lower": -3.32,
+              "upper": 0.174
+            }
+          }
+        }
+      },
+      "children": [
+        4
+      ]
+    },
+    {
+      "name": "Lower_Arm",
+      "translation": [
+        0.0,
+        0.11257,
+        0.028
+      ],
+      "rotation": [
+        -0.7071045443232222,
+        0.0,
+        0.0,
+        0.7071090180427969
+      ],
+      "extras": {
+        "semanticId": "Lower_Arm",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "Elbow",
+              "kind": "revolute",
+              "axis": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "lower": -0.174,
+              "upper": 3.14
+            }
+          }
+        }
+      },
+      "children": [
+        5
+      ]
+    },
+    {
+      "name": "Wrist_Pitch_Roll",
+      "translation": [
+        0.0,
+        0.0052,
+        0.1349
+      ],
+      "rotation": [
+        -0.7071045443232222,
+        0.0,
+        0.0,
+        0.7071090180427969
+      ],
+      "extras": {
+        "semanticId": "Wrist_Pitch_Roll",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "Wrist_Pitch",
+              "kind": "revolute",
+              "axis": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "lower": -1.66,
+              "upper": 1.66
+            }
+          }
+        }
+      },
+      "children": [
+        6
+      ]
+    },
+    {
+      "name": "Fixed_Jaw",
+      "translation": [
+        0.0,
+        -0.0601,
+        0.0
+      ],
+      "rotation": [
+        0.0,
+        0.7071045443232222,
+        0.0,
+        0.7071090180427969
+      ],
+      "extras": {
+        "semanticId": "Fixed_Jaw",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "Wrist_Roll",
+              "kind": "revolute",
+              "axis": [
+                0.0,
+                1.0,
+                0.0
+              ],
+              "lower": -2.79,
+              "upper": 2.79
+            }
+          }
+        }
+      },
+      "children": [
+        7
+      ]
+    },
+    {
+      "name": "Moving_Jaw",
+      "translation": [
+        -0.0202,
+        -0.0244,
+        0.0
+      ],
+      "rotation": [
+        -3.6732099999504398e-06,
+        0.9999999999865076,
+        -3.6732099999504398e-06,
+        1.3492399999817955e-11
+      ],
+      "extras": {
+        "semanticId": "Moving_Jaw",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "Jaw",
+              "kind": "revolute",
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "lower": -0.174,
+              "upper": 1.75
+            }
+          }
+        }
+      }
+    }
+  ]
+}

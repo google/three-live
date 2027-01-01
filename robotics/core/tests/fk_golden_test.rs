@@ -94,6 +94,9 @@ fn shared_fk_goldens_match_rust_api_and_c_abi_and_glb() {
 
     for case in goldens["cases"].as_array().unwrap() {
         let model_rel = case["model"].as_str().unwrap();
+        let case_pos_tol = case["positionToleranceMeters"].as_f64().unwrap_or(pos_tol);
+        let case_rot_tol = case["rotationToleranceRadians"].as_f64().unwrap_or(rot_tol);
+        let is_mujoco_case = case["source"].as_str() == Some("mujoco_mj_forward");
         let model_json = std::fs::read_to_string(td.join(model_rel)).unwrap();
         // Include a trailing BIN chunk so GLB parsing is exercised on multi-chunk files too.
         let glb = pack_glb(&model_json, Some(&[1, 2, 3, 4, 5]));
@@ -194,18 +197,23 @@ fn shared_fk_goldens_match_rust_api_and_c_abi_and_glb() {
                 assert_eq!(res.resolved_joints[j], shared[res_off + j]);
             }
 
-            let exp_mov = pose["movableLocalTrs"].as_array().unwrap();
-            assert_eq!(exp_mov.len(), mc);
-            for (i, em) in exp_mov.iter().enumerate() {
-                assert_eq!(
-                    c_meta.movable_nodes[i].node_index,
-                    em["nodeIndex"].as_u64().unwrap() as usize
-                );
-                let et = as_vec3(&em["translation"]);
-                let eq = as_vec4(&em["rotation"]);
-                assert!(vec3_err(res.movable_local_trs[i].translation, et) <= pos_tol);
-                assert!(quat_angle_err(res.movable_local_trs[i].rotation, eq) <= rot_tol);
-
+            if !is_mujoco_case {
+                let exp_mov = pose["movableLocalTrs"]
+                    .as_array()
+                    .expect("synthetic golden pose must include movableLocalTrs");
+                assert_eq!(exp_mov.len(), mc);
+                for (i, em) in exp_mov.iter().enumerate() {
+                    assert_eq!(
+                        c_meta.movable_nodes[i].node_index,
+                        em["nodeIndex"].as_u64().unwrap() as usize
+                    );
+                    let et = as_vec3(&em["translation"]);
+                    let eq = as_vec4(&em["rotation"]);
+                    assert!(vec3_err(res.movable_local_trs[i].translation, et) <= case_pos_tol);
+                    assert!(quat_angle_err(res.movable_local_trs[i].rotation, eq) <= case_rot_tol);
+                }
+            }
+            for i in 0..mc {
                 let base = mov_off + i * 7;
                 assert_eq!(
                     res.movable_local_trs[i].translation,
@@ -218,24 +226,33 @@ fn shared_fk_goldens_match_rust_api_and_c_abi_and_glb() {
             }
 
             let exp_links = pose["linksWorld"].as_object().unwrap();
-            assert_eq!(exp_links.len(), lc);
+            if !is_mujoco_case {
+                assert_eq!(exp_links.len(), lc);
+            } else {
+                let real_link_count =
+                    c_meta.links.iter().filter(|l| !l.semantic_id.contains("__dof_")).count();
+                assert_eq!(exp_links.len(), real_link_count, "{model_rel}/{pname}: link count");
+            }
             for (key, ev) in exp_links {
                 let li = link_idx_by_key[key];
                 let et = as_vec3(&ev["translation"]);
                 let eq = as_vec4(&ev["rotation"]);
                 let got = res.link_world_trs[li];
                 assert!(
-                    vec3_err(got.translation, et) <= pos_tol,
+                    vec3_err(got.translation, et) <= case_pos_tol,
                     "{model_rel}/{pname} link {key}: got {:?} exp {:?}",
                     got.translation,
                     et
                 );
                 assert!(
-                    quat_angle_err(got.rotation, eq) <= rot_tol,
+                    quat_angle_err(got.rotation, eq) <= case_rot_tol,
                     "{model_rel}/{pname} link {key} rot: got {:?} exp {:?}",
                     got.rotation,
                     eq
                 );
+            }
+            for li in 0..lc {
+                let got = res.link_world_trs[li];
                 let base = lnk_off + li * 7;
                 assert_eq!(got.translation, [shared[base], shared[base + 1], shared[base + 2]]);
                 assert_eq!(
@@ -252,13 +269,13 @@ fn shared_fk_goldens_match_rust_api_and_c_abi_and_glb() {
                 let eq = as_vec4(&ev["rotation"]);
                 let got = res.frame_world_trs[fi];
                 assert!(
-                    vec3_err(got.translation, et) <= pos_tol,
+                    vec3_err(got.translation, et) <= case_pos_tol,
                     "{model_rel}/{pname} frame {key}: got {:?} exp {:?}",
                     got.translation,
                     et
                 );
                 assert!(
-                    quat_angle_err(got.rotation, eq) <= rot_tol,
+                    quat_angle_err(got.rotation, eq) <= case_rot_tol,
                     "{model_rel}/{pname} frame {key} rot: got {:?} exp {:?}",
                     got.rotation,
                     eq

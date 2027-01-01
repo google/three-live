@@ -1,0 +1,392 @@
+{
+  "asset": {
+    "version": "2.0",
+    "generator": "three-live-mjcf 0.1.0"
+  },
+  "scene": 0,
+  "scenes": [
+    {
+      "name": "panda",
+      "nodes": [
+        0
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "name": "panda",
+      "rotation": [
+        -0.5,
+        -0.5,
+        -0.5,
+        0.5
+      ],
+      "extras": {
+        "semanticId": "panda",
+        "semanticType": "robotics.robot",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "sourceFormat": "mjcf",
+            "sourceFrame": "ros-rep103"
+          }
+        }
+      },
+      "children": [
+        1
+      ]
+    },
+    {
+      "name": "link0",
+      "extras": {
+        "semanticId": "link0",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1
+          }
+        }
+      },
+      "children": [
+        2
+      ]
+    },
+    {
+      "name": "link1",
+      "translation": [
+        0.0,
+        0.0,
+        0.333
+      ],
+      "extras": {
+        "semanticId": "link1",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "joint1",
+              "kind": "revolute",
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "lower": -2.8973,
+              "upper": 2.8973
+            }
+          }
+        }
+      },
+      "children": [
+        3
+      ]
+    },
+    {
+      "name": "link2",
+      "rotation": [
+        -0.7071067811865476,
+        0.0,
+        0.0,
+        0.7071067811865476
+      ],
+      "extras": {
+        "semanticId": "link2",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "joint2",
+              "kind": "revolute",
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "lower": -1.7628,
+              "upper": 1.7628
+            }
+          }
+        }
+      },
+      "children": [
+        4
+      ]
+    },
+    {
+      "name": "link3",
+      "translation": [
+        0.0,
+        -0.316,
+        0.0
+      ],
+      "rotation": [
+        0.7071067811865476,
+        0.0,
+        0.0,
+        0.7071067811865476
+      ],
+      "extras": {
+        "semanticId": "link3",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "joint3",
+              "kind": "revolute",
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "lower": -2.8973,
+              "upper": 2.8973
+            }
+          }
+        }
+      },
+      "children": [
+        5
+      ]
+    },
+    {
+      "name": "link4",
+      "translation": [
+        0.0825,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.7071067811865476,
+        0.0,
+        0.0,
+        0.7071067811865476
+      ],
+      "extras": {
+        "semanticId": "link4",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "joint4",
+              "kind": "revolute",
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "lower": -3.0718,
+              "upper": -0.0698
+            }
+          }
+        }
+      },
+      "children": [
+        6
+      ]
+    },
+    {
+      "name": "link5",
+      "translation": [
+        -0.0825,
+        0.384,
+        0.0
+      ],
+      "rotation": [
+        -0.7071067811865476,
+        0.0,
+        0.0,
+        0.7071067811865476
+      ],
+      "extras": {
+        "semanticId": "link5",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "joint5",
+              "kind": "revolute",
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "lower": -2.8973,
+              "upper": 2.8973
+            }
+          }
+        }
+      },
+      "children": [
+        7
+      ]
+    },
+    {
+      "name": "link6",
+      "rotation": [
+        0.7071067811865476,
+        0.0,
+        0.0,
+        0.7071067811865476
+      ],
+      "extras": {
+        "semanticId": "link6",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "joint6",
+              "kind": "revolute",
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "lower": -0.0175,
+              "upper": 3.7525
+            }
+          }
+        }
+      },
+      "children": [
+        8
+      ]
+    },
+    {
+      "name": "link7",
+      "translation": [
+        0.088,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        0.7071067811865476,
+        0.0,
+        0.0,
+        0.7071067811865476
+      ],
+      "extras": {
+        "semanticId": "link7",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "joint7",
+              "kind": "revolute",
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "lower": -2.8973,
+              "upper": 2.8973
+            }
+          }
+        }
+      },
+      "children": [
+        9
+      ]
+    },
+    {
+      "name": "hand",
+      "translation": [
+        0.0,
+        0.0,
+        0.107
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        -0.38268341623423263,
+        0.9238795391929064
+      ],
+      "extras": {
+        "semanticId": "hand",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1
+          }
+        }
+      },
+      "children": [
+        10,
+        11
+      ]
+    },
+    {
+      "name": "left_finger",
+      "translation": [
+        0.0,
+        0.0,
+        0.0584
+      ],
+      "extras": {
+        "semanticId": "left_finger",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "finger_joint1",
+              "kind": "prismatic",
+              "axis": [
+                0.0,
+                1.0,
+                0.0
+              ],
+              "lower": 0.0,
+              "upper": 0.04,
+              "mimic": {
+                "joint": "finger_joint2",
+                "multiplier": 1.0,
+                "offset": 0.0
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "right_finger",
+      "translation": [
+        0.0,
+        0.0,
+        0.0584
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        1.0,
+        0.0
+      ],
+      "extras": {
+        "semanticId": "right_finger",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "finger_joint2",
+              "kind": "prismatic",
+              "axis": [
+                0.0,
+                1.0,
+                0.0
+              ],
+              "lower": 0.0,
+              "upper": 0.04
+            }
+          }
+        }
+      }
+    }
+  ]
+}

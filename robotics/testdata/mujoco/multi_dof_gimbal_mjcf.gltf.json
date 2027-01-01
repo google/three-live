@@ -1,0 +1,231 @@
+{
+  "asset": {
+    "version": "2.0",
+    "generator": "three-live-mjcf 0.1.0"
+  },
+  "scene": 0,
+  "scenes": [
+    {
+      "name": "multi_dof_gimbal",
+      "nodes": [
+        0
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "name": "multi_dof_gimbal",
+      "rotation": [
+        -0.5,
+        -0.5,
+        -0.5,
+        0.5
+      ],
+      "extras": {
+        "semanticId": "multi_dof_gimbal",
+        "semanticType": "robotics.robot",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "sourceFormat": "mjcf",
+            "sourceFrame": "ros-rep103"
+          }
+        }
+      },
+      "children": [
+        1
+      ]
+    },
+    {
+      "name": "pedestal",
+      "translation": [
+        0.0,
+        0.0,
+        0.2
+      ],
+      "extras": {
+        "semanticId": "pedestal",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1
+          }
+        }
+      },
+      "children": [
+        2
+      ]
+    },
+    {
+      "name": "gimbal__dof_0",
+      "translation": [
+        0.05,
+        0.0,
+        0.3
+      ],
+      "rotation": [
+        0.0,
+        0.0,
+        -0.1246747333852277,
+        0.9921976672293291
+      ],
+      "extras": {
+        "semanticId": "gimbal__dof_0",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "pan",
+              "kind": "revolute",
+              "axis": [
+                0.0,
+                0.0,
+                1.0
+              ],
+              "lower": -1.5,
+              "upper": 1.5,
+              "default": 0.25
+            }
+          }
+        }
+      },
+      "children": [
+        3
+      ]
+    },
+    {
+      "name": "gimbal__dof_1",
+      "translation": [
+        0.0,
+        0.02,
+        0.1
+      ],
+      "rotation": [
+        0.0,
+        0.07492970727274234,
+        0.0,
+        0.9971888181122075
+      ],
+      "extras": {
+        "semanticId": "gimbal__dof_1",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "tilt",
+              "kind": "revolute",
+              "axis": [
+                0.0,
+                1.0,
+                0.0
+              ],
+              "lower": -1.0,
+              "upper": 1.0,
+              "default": -0.15
+            }
+          }
+        }
+      },
+      "children": [
+        4
+      ]
+    },
+    {
+      "name": "gimbal",
+      "translation": [
+        -0.05,
+        -0.02,
+        -0.1
+      ],
+      "extras": {
+        "semanticId": "gimbal",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1
+          }
+        }
+      },
+      "children": [
+        5
+      ]
+    },
+    {
+      "name": "slider_arm",
+      "translation": [
+        0.1,
+        0.0,
+        0.05
+      ],
+      "extras": {
+        "semanticId": "slider_arm",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "extend",
+              "kind": "prismatic",
+              "axis": [
+                1.0,
+                0.0,
+                0.0
+              ],
+              "lower": 0.0,
+              "upper": 0.4,
+              "default": 0.1
+            }
+          }
+        },
+        "frames": {
+          "tip_site": {
+            "position": [
+              0.15,
+              0.03,
+              -0.02
+            ],
+            "normal": [
+              -0.38941834230865047,
+              -0.18298657129998705,
+              0.9027010963754599
+            ],
+            "up": [
+              -0.5933637833613874,
+              0.7994364766224349,
+              -0.09391879705664649
+            ]
+          }
+        }
+      },
+      "children": [
+        6
+      ]
+    },
+    {
+      "name": "tip_site",
+      "extras": {
+        "semanticId": "tip_site",
+        "semanticType": "robotics.frame",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "frame": true
+          }
+        }
+      },
+      "translation": [
+        0.15,
+        0.03,
+        -0.02
+      ],
+      "rotation": [
+        0.0241284701011939,
+        -0.21924248845250277,
+        0.31575240081329287,
+        0.9228493753415947
+      ]
+    }
+  ]
+}
