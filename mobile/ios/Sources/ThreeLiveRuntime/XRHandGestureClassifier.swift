@@ -417,7 +417,6 @@ public final class XRMediaPipeHandJointSource: XRHandJointSource, @unchecked Sen
     public private(set) var handPoses: [XRHand: XRPose] = [:]
 
     private let arSession = ARKitSession()
-    private let provider = HandTrackingProvider()
     private var tracker = XRHandGestureTracker()
     private var updatesTask: Task<Void, Never>?
     private let jointsLock = NSLock()
@@ -486,6 +485,8 @@ public final class XRMediaPipeHandJointSource: XRHandJointSource, @unchecked Sen
         throw XRHandTrackingError.capabilityDenied(
           "Capability 'sensors' is disabled in ThreeLiveCapabilities.")
       }
+      // ARKit can't run a stopped provider again, so each start needs a new one.
+      let provider = HandTrackingProvider()
       try await arSession.run([provider])
       let updates = provider.anchorUpdates
       updatesTask = Task { @MainActor [weak self] in
