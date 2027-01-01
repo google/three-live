@@ -311,6 +311,7 @@ export default function StudioApp() {
   const [bridgeHasAutoFrame, setBridgeHasAutoFrame] = useState(false);
   const [bridgeHasCycles, setBridgeHasCycles] = useState(false);
   const [canRenderCycles, setCanRenderCycles] = useState(false);
+  const [bridgeScratchActive, setBridgeScratchActive] = useState(false);
   const [bridgeCyclesLabel, setBridgeCyclesLabel] = useState('Blender Cycles');
   const [bridgeAgent, setBridgeAgent] = useState('');
   const [bridgeLiveWatch, setBridgeLiveWatch] = useState(false);
@@ -980,7 +981,8 @@ export default function StudioApp() {
             isMobile={false} activeTab={activeTab} activeVersionId={activeVersionId}
             activeVersionLabel={activeVersionLabel} arAvailable={arAvailable} arIsStill={arIsStill}
             autoRotate={autoRotate} backendDotColor={backendDotColor}
-            backendStatusLabel={backendStatusLabel} canShareLink={canShareLink} canUndo={canUndo}
+            backendStatusLabel={backendStatusLabel} bridgeScratchActive={bridgeScratchActive}
+            canShareLink={canShareLink} canUndo={canUndo}
             checksExpanded={checksExpanded} checksItems={checksItems} checksOk={checksOk}
             checksSummary={checksSummary} compileMsLabel={compileMsLabel}
             directPendingImage={directPendingImage} editError={editError} editLogs={editLogs}
@@ -993,7 +995,7 @@ export default function StudioApp() {
             modelFile={modelFile} modelSize={modelSize} openBackendModal={openBackendModal}
             phoneQr={phoneQr} phoneQrNote={phoneQrNote} phoneQrOpen={phoneQrOpen}
             primaryGlbSizeLabel={primaryGlbSizeLabel} promptText={promptText} refFiles={refFiles}
-            roomBusy={roomBusy} roomPreview={roomPreview} sectionAxis={sectionAxis}
+            reopenBridgeTitle={reopenBridgeTitle} roomBusy={roomBusy} roomPreview={roomPreview} sectionAxis={sectionAxis}
             sectionCap={sectionCap} sectionFlipped={sectionFlipped} sectionOffset={sectionOffset}
             sectionOffsetLabel={sectionOffsetLabel} selectDrawerTab={selectDrawerTab}
             selections={selections} setChecksExpanded={setChecksExpanded}
@@ -1007,6 +1009,7 @@ export default function StudioApp() {
             viewToneMapping={viewToneMapping} xrDepth={xrDepth} xrDevice={xrDevice}
             xrEnterLabel={xrEnterLabel} xrHands={xrHands} onClearMeasure={handleClearMeasure}
             onClearSelection={handleClearSelection} onRemoveSelection={handleRemoveSelection}
+            onReopenBridgeProject={handleReopenBridgeProject}
             onSetEditSpeedMode={handleSetEditSpeedMode} onCloseProject={handleCloseProject}
             onRestoreVersion={handleRestoreVersion} onUndoVersion={handleUndoVersion}
             onOpenCreateDialog={handleOpenCreateDialog} onOpenScriptModal={handleOpenScriptModal}
@@ -1030,7 +1033,8 @@ export default function StudioApp() {
             isMobile={true} activeTab={activeTab} activeVersionId={activeVersionId}
             activeVersionLabel={activeVersionLabel} arAvailable={arAvailable} arIsStill={arIsStill}
             autoRotate={autoRotate} backendDotColor={backendDotColor}
-            backendStatusLabel={backendStatusLabel} canShareLink={canShareLink} canUndo={canUndo}
+            backendStatusLabel={backendStatusLabel} bridgeScratchActive={bridgeScratchActive}
+            canShareLink={canShareLink} canUndo={canUndo}
             checksExpanded={checksExpanded} checksItems={checksItems} checksOk={checksOk}
             checksSummary={checksSummary} compileMsLabel={compileMsLabel}
             directPendingImage={directPendingImage} editError={editError} editLogs={editLogs}
@@ -1043,7 +1047,7 @@ export default function StudioApp() {
             modelFile={modelFile} modelSize={modelSize} openBackendModal={openBackendModal}
             phoneQr={phoneQr} phoneQrNote={phoneQrNote} phoneQrOpen={phoneQrOpen}
             primaryGlbSizeLabel={primaryGlbSizeLabel} promptText={promptText} refFiles={refFiles}
-            roomBusy={roomBusy} roomPreview={roomPreview} sectionAxis={sectionAxis}
+            reopenBridgeTitle={reopenBridgeTitle} roomBusy={roomBusy} roomPreview={roomPreview} sectionAxis={sectionAxis}
             sectionCap={sectionCap} sectionFlipped={sectionFlipped} sectionOffset={sectionOffset}
             sectionOffsetLabel={sectionOffsetLabel} selectDrawerTab={selectDrawerTab}
             selections={selections} setChecksExpanded={setChecksExpanded}
@@ -1057,6 +1061,7 @@ export default function StudioApp() {
             viewToneMapping={viewToneMapping} xrDepth={xrDepth} xrDevice={xrDevice}
             xrEnterLabel={xrEnterLabel} xrHands={xrHands} onClearMeasure={handleClearMeasure}
             onClearSelection={handleClearSelection} onRemoveSelection={handleRemoveSelection}
+            onReopenBridgeProject={handleReopenBridgeProject}
             onSetEditSpeedMode={handleSetEditSpeedMode} onCloseProject={handleCloseProject}
             onRestoreVersion={handleRestoreVersion} onUndoVersion={handleUndoVersion}
             onOpenCreateDialog={handleOpenCreateDialog} onOpenScriptModal={handleOpenScriptModal}

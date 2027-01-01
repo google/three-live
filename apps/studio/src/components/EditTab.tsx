@@ -13,13 +13,11 @@
 // limitations under the License.
 
 export function EditTab({
-  activeVersionId, activeVersionLabel, canUndo, directPendingImage, editError, editLogs,
-  editLogsOpen, editSpeedMode, editSteps, historyItems, historyOpen, isEditing, promptText,
-  selections, setEditLogsOpen, setHistoryOpen, setPromptText, versions,
-  onClearSelection, onRemoveSelection, onSetEditSpeedMode, onRestoreVersion, onUndoVersion,
-  onCopyPrompt,
-  onClearPendingImage,
-  onSendEdit,
+  activeVersionId, activeVersionLabel, bridgeScratchActive, canUndo, directPendingImage, editError,
+  editLogs, editLogsOpen, editSpeedMode, editSteps, historyItems, historyOpen, isEditing,
+  promptText, reopenBridgeTitle, selections, setEditLogsOpen, setHistoryOpen, setPromptText,
+  versions, onClearSelection, onRemoveSelection, onReopenBridgeProject, onSetEditSpeedMode,
+  onRestoreVersion, onUndoVersion, onCopyPrompt, onClearPendingImage, onSendEdit,
 }) {
   const historyTriggerLabel = activeVersionLabel
     ? activeVersionLabel
@@ -84,6 +82,22 @@ export function EditTab({
               onClick={() => onClearPendingImage()}>
               ×
             </Button>
+          </HStack>
+        )}
+
+        {/* Quiet notice when editing a demo/standalone scene via a connected bridge */}
+        {bridgeScratchActive && (
+          <HStack className="studio-pending-image-bar studio-g-8 studio-wrap studio-items-center">
+            <Text className="studio-body-sky">
+              Temporary copy · not saved to disk
+            </Text>
+            {reopenBridgeTitle && (
+              <Button
+                className="studio-text-action studio-text-action-accent"
+                onClick={() => onReopenBridgeProject()}>
+                {'Reopen ' + reopenBridgeTitle}
+              </Button>
+            )}
           </HStack>
         )}
 

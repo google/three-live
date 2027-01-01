@@ -55,6 +55,7 @@ import {
   syncCreateMediaCapability,
 } from './create_queue.mjs';
 import {
+  applyScratchSource,
   cancelDirectMediaBuild,
   clearPendingImage,
   sendEdit,
@@ -128,6 +129,7 @@ export function ensureStudioRuntimeWired() {
   if (sreg.applyProject === applyProject) return;
   sreg.applyCameraRelay = applyCameraRelay;
   sreg.applyProject = applyProject;
+  sreg.applyScratchSource = applyScratchSource;
   sreg.cancelDirectMediaBuild = cancelDirectMediaBuild;
   sreg.clearCreateMediaEntries = clearCreateMediaEntries;
   sreg.clearCreateOpenEntries = clearCreateOpenEntries;

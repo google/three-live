@@ -362,6 +362,7 @@ export async function onSceneLoaded(rawEv) {
     sctx.activeExplicitSubtitle = meta.hostActiveExplicitSubtitle;
   }
   if (meta && meta.hostOpenedScene) write('urlBackedScript', false);
+  updateBackendStatus();
   if (meta && meta.hostLastViewerConfig !== undefined && (meta.hostOpenedScene || !sctx.lastViewerConfig)) {
     sctx.lastViewerConfig = meta.hostLastViewerConfig;
   }

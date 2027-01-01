@@ -3589,3 +3589,74 @@ test('Resume <scene> & Back/Forward replay Tier-1 patches and preserve mobile ca
     h.cleanup();
   }
 });
+
+test('Bridge scratch-edit capability allows editing detached demo scenes without opening BackendModal', async () => {
+  const scenesDir = path.resolve(STUDIO_ROOT, '..', '..', 'examples', 'scenes');
+  const manifest = JSON.parse(fs.readFileSync(path.join(scenesDir, 'manifest.json'), 'utf8'));
+  const postedEdits = [];
+  const h = await createWebHostHarness({
+    fetchWrapper: async (url, init) => {
+      const u = String(url);
+      if (u.endsWith('/manifest.json')) return {ok: true, status: 200, json: async () => manifest};
+      if (u.endsWith('/espresso.js')) {
+        return {ok: true, status: 200, text: async () => fs.readFileSync(path.join(scenesDir, 'espresso.js'), 'utf8')};
+      }
+      if (u.includes('127.0.0.1:4310/health')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            runner: 'custom',
+            agent: 'TestAgent',
+            capabilities: ['files', 'versions', 'coding-agent', 'scratch-edit'],
+          }),
+        };
+      }
+      if (u.includes('127.0.0.1:4310/project')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            title: 'My Project',
+            entryFile: 'scene.js',
+            modelFile: 'scene.glb',
+            glbUrl: '/versions/v1/model.glb',
+            activeVersionId: 'v1',
+            files: [],
+            exports: [],
+            versions: [{id: 'v1', label: 'v1', summary: 'base', glbUrl: '/versions/v1/model.glb', active: true}],
+          }),
+        };
+      }
+      if (u.includes('127.0.0.1:4310/edit')) {
+        postedEdits.push(JSON.parse(String(init.body || '{}')));
+        return {ok: true, status: 202, json: async () => ({editId: 'e1', streamUrl: '/edit/e1/stream'})};
+      }
+      return {ok: false, status: 404, json: async () => ({})};
+    },
+  });
+  try {
+    await h.hosts['studio.init'].run({});
+    await new Promise((r) => setTimeout(r, 20));
+    h.hosts['studio.connect'].run({args: {url: 'http://127.0.0.1:4310'}});
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(h.state.get('bridgeConnected'), true);
+    assert.equal(h.state.get('bridgeScratchActive'), false);
+
+    await h.hosts['studio.loadDemo'].run({args: {id: 'espresso'}});
+    await h.hosts['studio.onSceneLoaded'].run({args: {meshCount: 5, triCount: 100}});
+    assert.equal(h.state.get('bridgeScratchActive'), true);
+
+    h.state.set('promptText', 'make the cup red');
+    await h.hosts['studio.sendEdit'].run({});
+    assert.notEqual(h.state.get('backendModalOpen'), true, 'must not open BackendModal when scratch-edit is supported');
+    assert.equal(postedEdits.length, 1);
+    assert.equal(postedEdits[0].scratch, true);
+    assert.equal(postedEdits[0].prompt, 'make the cup red');
+    assert.ok(postedEdits[0].scratchId && postedEdits[0].scratchId.startsWith('espresso_'));
+    assert.ok(typeof postedEdits[0].sourceCode === 'string' && postedEdits[0].sourceCode.length > 0);
+  } finally {
+    h.cleanup();
+  }
+});

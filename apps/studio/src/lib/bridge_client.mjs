@@ -23,6 +23,7 @@ import {
   refreshBridgeSetupUi,
 } from './bridge_setup.mjs';
 import {dispatchSceneEdit} from './edit_dispatch.mjs';
+import {writeTextToBlob} from './llm_prompts.mjs';
 import {makeUniqueBlobPlaceholder} from './llm_providers.mjs';
 import {updateBackendStatus} from './settings_controller.mjs';
 import {
@@ -42,7 +43,7 @@ import {
   sreg,
   write,
 } from './studio_store.mjs';
-import {apiUrl, isLoopbackUrl, normalizeBaseUrl} from './url_utils.mjs';
+import {MAX_HOST_WIRE_BYTES, apiUrl, fitsUtf8Bytes, isLoopbackUrl, normalizeBaseUrl} from './url_utils.mjs';
 import {syncBookmarkState} from './viewer_state.mjs';
 
 export function closeProjectEvents() {
@@ -451,9 +452,11 @@ export function handleSseEvent(ev, base) {
     }
   } else if (ev.type === 'ready') {
     closeEditEvents();
+    const scratchMeta = ev.scratch === true ? sctx.activeScratchEdit : null;
+    if (ev.scratch === true) sctx.activeScratchEdit = null;
     const prevModelUrl = readStr('modelUrl', '');
     const nextGlbUrl = ev.project && ev.project.glbUrl ? apiUrl(base, ev.project.glbUrl) : '';
-    if (ev.project && typeof sreg.applyProject === 'function') {
+    if (ev.scratch !== true && ev.project && typeof sreg.applyProject === 'function') {
       void sreg.applyProject(ev.project, base, true);
     }
     const patchWait = sctx.activeBridgePatchWait;
@@ -475,6 +478,15 @@ export function handleSseEvent(ev, base) {
           sctx.localPatchUndoDepth = receipt.undoDepth;
         }
         if (receipt && receipt.applied) {
+          if (ev.scratch === true && ev.patch) {
+            const summary = asStr(ev.patch.summary, '') || asStr(scratchMeta && scratchMeta.prompt, '').slice(0, 64) || 'Fast patch';
+            await callHost('studio.host.snapshot', {
+              op: 'pushLocalVersion',
+              kind: 'patch',
+              summary,
+              patchJson: JSON.stringify(ev.patch),
+            }).catch(() => {});
+          }
           for (let i = 0; i < curSteps.length; i++) {
             if (curSteps[i].status === 'running') curSteps[i] = {...curSteps[i], status: 'done'};
           }
@@ -484,6 +496,7 @@ export function handleSseEvent(ev, base) {
             write('isEditing', false);
             write('editError', '');
             write('promptText', '');
+            if (ev.scratch === true) write('urlBackedScript', false);
           });
           showToast(asStr(ev.message, '') || 'Applied fast patch');
         } else {
@@ -503,6 +516,49 @@ export function handleSseEvent(ev, base) {
           showToast('Patch error: ' + errMsg);
         }
       })();
+    } else if (ev.scratch === true && ev.changed === true && typeof ev.sourceCode === 'string' && ev.sourceCode.trim()) {
+      for (let i = 0; i < steps.length; i++) {
+        if (steps[i].status === 'running') steps[i] = {...steps[i], status: 'done'};
+      }
+      steps.push({id: String(ev.seq) + '-compile', message: 'Compiling updated scene...', status: 'running'});
+      write('editSteps', steps);
+      void (async () => {
+        const res = typeof sreg.applyScratchSource === 'function'
+          ? await sreg.applyScratchSource(
+              ev.sourceCode,
+              ev.entryName || (scratchMeta && scratchMeta.entryName) || 'scene.js',
+              (scratchMeta && scratchMeta.prompt) || '',
+              (scratchMeta && scratchMeta.initialSource) || '',
+            )
+          : {ok: false, error: 'Scratch source compiler is unavailable'};
+        if (res && res.cancelled) return;
+        const curSteps = readArray('editSteps').slice();
+        if (res && res.ok) {
+          for (let i = 0; i < curSteps.length; i++) {
+            if (curSteps[i].status === 'running') curSteps[i] = {...curSteps[i], status: 'done'};
+          }
+          curSteps.push({id: String(ev.seq), message: 'Updated temporary copy', status: 'done'});
+          batch(() => {
+            write('editSteps', curSteps);
+            write('isEditing', false);
+            write('editError', '');
+            write('promptText', '');
+          });
+          showToast('Updated temporary copy (not saved to disk)');
+        } else {
+          const errMsg = asStr(res && res.error, 'Scene edit failed validation');
+          for (let i = 0; i < curSteps.length; i++) {
+            if (curSteps[i].status === 'running') curSteps[i] = {...curSteps[i], status: 'error'};
+          }
+          curSteps.push({id: String(ev.seq), message: 'Compile failed', status: 'error'});
+          batch(() => {
+            write('editSteps', curSteps);
+            write('isEditing', false);
+            write('editError', errMsg);
+          });
+          showToast(errMsg);
+        }
+      })();
     } else {
       for (let i = 0; i < steps.length; i++) {
         if (steps[i].status === 'running') steps[i] = {...steps[i], status: 'done'};
@@ -518,6 +574,7 @@ export function handleSseEvent(ev, base) {
     }
   } else if (ev.type === 'error') {
     sctx.activeBridgePatchWait = null;
+    sctx.activeScratchEdit = null;
     for (let i = 0; i < steps.length; i++) {
       if (steps[i].status === 'running') steps[i] = {...steps[i], status: 'error'};
     }
@@ -531,12 +588,13 @@ export function handleSseEvent(ev, base) {
   }
 }
 
-export async function startBridgeEdit(prompt, selections, mode) {
+export async function startBridgeEdit(prompt, selections, mode, scratchOpts) {
   const fetchFn = getFetch();
   if (!fetchFn) return;
   const base = normalizeBaseUrl(readStr('bridgeUrl', sctx.defaultBridgeUrl));
   const sels = Array.isArray(selections) ? selections : [];
   const first = sels[0] || null;
+  const isScratch = Boolean(scratchOpts && scratchOpts.scratch);
   const payload = {
     prompt,
     selection: sels.map((s) => ({
@@ -555,22 +613,37 @@ export async function startBridgeEdit(prompt, selections, mode) {
     },
     mode: mode || 'auto',
   };
+  if (isScratch) {
+    payload.scratch = true;
+    if (scratchOpts.scratchId) payload.scratchId = scratchOpts.scratchId;
+    if (typeof scratchOpts.sourceCode === 'string') payload.sourceCode = scratchOpts.sourceCode;
+    if (scratchOpts.entryName) payload.entryName = scratchOpts.entryName;
+    if (scratchOpts.title) payload.title = scratchOpts.title;
+  }
 
   closeEditEvents();
   sctx.activeBridgePatchWait = null;
+  sctx.activeScratchEdit = isScratch
+    ? {prompt, initialSource: asStr(scratchOpts.sourceCode, ''), entryName: asStr(scratchOpts.entryName, 'scene.js')}
+    : null;
   batch(() => {
     write('isEditing', true);
     write('editError', '');
-    write('editSteps', [{id: '0', message: 'Starting edit...', status: 'running'}]);
+    write('editSteps', [{id: '0', message: isScratch ? 'Starting temporary edit...' : 'Starting edit...', status: 'running'}]);
     write('editLogs', []);
   });
 
+  let bodyBlobId = '';
   try {
-    const res = await fetchFn(apiUrl(base, '/edit'), {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify(payload),
-    });
+    const body = JSON.stringify(payload);
+    const fetchInit = {method: 'POST', headers: {'Content-Type': 'application/json'}};
+    if (fitsUtf8Bytes(body, MAX_HOST_WIRE_BYTES)) {
+      fetchInit.body = body;
+    } else {
+      bodyBlobId = await writeTextToBlob(body, 'application/json', 'edit-request.json');
+      fetchInit.bodyBlobId = bodyBlobId;
+    }
+    const res = await fetchFn(apiUrl(base, '/edit'), fetchInit);
     const data = await res.json();
     if (!res.ok) {
       throw new Error((data && data.error) || 'HTTP ' + res.status);
@@ -621,10 +694,13 @@ export async function startBridgeEdit(prompt, selections, mode) {
       },
     });
   } catch (err) {
+    sctx.activeScratchEdit = null;
     batch(() => {
       write('isEditing', false);
       write('editError', err && err.message ? err.message : String(err));
       write('editSteps', [{id: 'err', message: 'Failed to start edit', status: 'error'}]);
     });
+  } finally {
+    if (bodyBlobId) await releaseBlobSafe(bodyBlobId);
   }
 }

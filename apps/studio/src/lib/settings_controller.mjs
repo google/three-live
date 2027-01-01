@@ -241,6 +241,10 @@ export function updateBackendStatus() {
     write('bridgeHasAutoFrame', connected && sctx.bridgeCapabilities.has('auto-frame'));
     write('bridgeHasCycles', hasCycles);
     write('canRenderCycles', hasCycles && isBridgeProjectActive());
+    write(
+      'bridgeScratchActive',
+      connected && mode === 'bridge' && !isBridgeProjectActive() && sctx.bridgeCapabilities.has('scratch-edit'),
+    );
     write('bridgeCyclesLabel', hasCycles ? sctx.bridgeCyclesLabel || 'Blender Cycles' : 'Blender Cycles');
     write('photoCanPhotoreal', photoCap.canPhotoreal);
     write('photoBackendLabel', photoCap.backendLabel);

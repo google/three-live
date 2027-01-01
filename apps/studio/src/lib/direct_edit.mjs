@@ -421,6 +421,58 @@ export async function runDirectEdit(prompt, selections, speedMode, directMediaJo
   }
 }
 
+export async function applyScratchSource(code, entryName, prompt, initialSource) {
+  const nextCode = asStr(code, '');
+  if (!nextCode.trim()) return {ok: false, error: 'Bridge returned an empty script'};
+  cancelDirectMediaBuild(false);
+  const myGen = ++sctx.directMediaJobGen;
+  let outBlobId = '';
+  try {
+    const name = asStr(entryName, '').trim() || readStr('entryFile', '').trim() || 'scene.js';
+    const summary = asStr(prompt, '').trim().slice(0, 64) || 'Scratch edit';
+    if (!fitsHostJson({op: 'executeScript', code: nextCode, blobId: '', name, summary})) {
+      outBlobId = await writeTextToBlob(nextCode, 'text/javascript', name);
+      if (myGen !== sctx.directMediaJobGen) return {ok: false, cancelled: true};
+    }
+    const cam = await callHost('threeLive.readCamera', {}).catch(() => null);
+    if (myGen !== sctx.directMediaJobGen) return {ok: false, cancelled: true};
+    const compiled = await compileCandidateScript(nextCode, outBlobId, name, summary, myGen);
+    if (compiled.cancelled || myGen !== sctx.directMediaJobGen) return {ok: false, cancelled: true};
+    if (!compiled.ok) return {ok: false, error: asStr(compiled.error, 'Scene edit failed validation')};
+
+    sctx.localPatchUndoDepth = 0;
+    const pushArgs = {
+      op: 'pushLocalVersion',
+      kind: 'code',
+      code: outBlobId ? '' : nextCode,
+      blobId: outBlobId,
+      initialSource: asStr(initialSource, ''),
+      summary,
+    };
+    if (!fitsHostJson(pushArgs, MAX_HOST_WIRE_BYTES)) pushArgs.initialSource = '';
+    await callHost('studio.host.snapshot', pushArgs).catch(() => {});
+    if (myGen !== sctx.directMediaJobGen) return {ok: false, cancelled: true};
+    await callHost('studio.host.snapshot', {
+      op: 'setActiveDirectSource',
+      code: outBlobId ? '' : nextCode,
+      blobId: outBlobId,
+    }).catch(() => {});
+    if (myGen !== sctx.directMediaJobGen) return {ok: false, cancelled: true};
+    batch(() => {
+      if (cam && cam.orbit) write('pinnedCameraOrbit', String(cam.orbit));
+      if (cam && cam.target) write('pinnedCameraTarget', String(cam.target));
+      if (sctx.platform !== 'web') write('inlineCode', nextCode);
+      write('hasModel', true);
+      write('urlBackedScript', false);
+    });
+    return {ok: true};
+  } catch (err) {
+    return {ok: false, error: asStr(err && err.message, String(err))};
+  } finally {
+    if (outBlobId) await releaseBlobSafe(outBlobId);
+  }
+}
+
 export async function sendEdit() {
   const prompt = readStr('promptText', '').trim();
   if (!prompt || readBool('isEditing', false)) return;
@@ -431,6 +483,34 @@ export async function sendEdit() {
   const speedMode = readStr('editSpeedMode', 'auto');
   if (mode === 'direct') {
     await runDirectEdit(prompt, selections, speedMode);
+    return;
+  }
+  if (mode === 'bridge' && connected && !bridgeActive && sctx.bridgeCapabilities.has('scratch-edit')) {
+    const srcInfo = await resolveCurrentSource();
+    let sourceCode = srcInfo.code || '';
+    try {
+      if (!sourceCode.trim() && srcInfo.blobId) {
+        sourceCode = await readBlobUtf8Chunked(srcInfo.blobId, 2 * 1024 * 1024);
+      }
+    } finally {
+      if (srcInfo.owned && srcInfo.blobId) await releaseBlobSafe(srcInfo.blobId);
+    }
+    const demoId = readStr('activeDemoId', '').trim();
+    const title = readStr('title', '').trim();
+    const entryName = readStr('entryFile', '').trim() || (demoId ? demoId + '.js' : 'scene.js');
+    const sceneKey = demoId || title || entryName;
+    if (sctx.activeScratchKey !== sceneKey || !sctx.activeScratchId) {
+      sctx.activeScratchKey = sceneKey;
+      const slug = sceneKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24) || 'scene';
+      sctx.activeScratchId = slug + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+    }
+    await startBridgeEdit(prompt, selections, speedMode === 'fast' ? 'patch' : speedMode, {
+      scratch: true,
+      scratchId: sctx.activeScratchId,
+      sourceCode,
+      entryName,
+      title,
+    });
     return;
   }
   if (mode !== 'bridge' || !bridgeActive) {

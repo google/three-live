@@ -2001,7 +2001,10 @@ export function createBridgeServer(rawOptions = {}) {
       'bookmarks',
       'camera-relay',
     ];
-    if (runner.id !== 'none') capabilities.push('coding-agent');
+    if (runner.id !== 'none') {
+      capabilities.push('coding-agent');
+      capabilities.push('scratch-edit');
+    }
     if (watchEnabled) capabilities.push('live-watch');
     if (buildCmd || cliBin) capabilities.push('build');
     if (checkCmd) capabilities.push('checks');
@@ -2217,6 +2220,50 @@ export function createBridgeServer(rawOptions = {}) {
   let activeEditId = null;
   let activePatch = false;
   let activeRebuild = false;
+
+  // Ephemeral scratch directories for editing demo/standalone scenes without
+  // touching `projectDir` (bounded LRU, cleaned up on bridge close).
+  const MAX_SCRATCH_DIRS = 8;
+  const MAX_SCRATCH_SOURCE_BYTES = 2 * 1024 * 1024;
+  const scratchDirs = new Map();
+
+  function sanitizeScratchEntryName(raw) {
+    const base = path.basename(String(raw || '').trim() || 'scene.js').replace(/[^a-zA-Z0-9._-]/g, '_');
+    if (!base || base === '.' || base === '..') return 'scene.js';
+    return base.endsWith('.js') ? base : `${base}.js`;
+  }
+
+  function resolveScratchDir(scratchId) {
+    const key =
+      typeof scratchId === 'string' && /^[a-zA-Z0-9_-]{4,64}$/.test(scratchId.trim())
+        ? scratchId.trim()
+        : null;
+    if (key && scratchDirs.has(key)) {
+      const existing = scratchDirs.get(key);
+      if (fs.existsSync(existing)) {
+        scratchDirs.delete(key);
+        scratchDirs.set(key, existing);
+        return {dir: existing, persistedKey: key};
+      }
+      scratchDirs.delete(key);
+    }
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'three-live-scratch-'));
+    if (key) {
+      scratchDirs.set(key, dir);
+      while (scratchDirs.size > MAX_SCRATCH_DIRS) {
+        const oldestKey = scratchDirs.keys().next().value;
+        if (oldestKey === key) break;
+        const oldestDir = scratchDirs.get(oldestKey);
+        scratchDirs.delete(oldestKey);
+        try {
+          fs.rmSync(oldestDir, {recursive: true, force: true});
+        } catch {
+          // Ignore scratch cleanup failure.
+        }
+      }
+    }
+    return {dir, persistedKey: key};
+  }
   let activeUpload = false;
 
   function isBusy() {
@@ -2390,7 +2437,149 @@ export function createBridgeServer(rawOptions = {}) {
     activeEditId = editId;
     (async () => {
       let tmpDir = null;
+      let ephemeralScratchDir = null;
       try {
+        if (editReq.scratch === true) {
+          const hasScratchSource = typeof editReq.sourceCode === 'string' && editReq.sourceCode.trim().length > 0;
+          const scratchEntry = hasScratchSource ? sanitizeScratchEntryName(editReq.entryName) : null;
+          const resolved = resolveScratchDir(editReq.scratchId);
+          const scratchDir = resolved.dir;
+          if (!resolved.persistedKey) ephemeralScratchDir = scratchDir;
+          const scratchEntryPath = scratchEntry ? path.join(scratchDir, scratchEntry) : null;
+          if (scratchEntryPath) {
+            fs.writeFileSync(scratchEntryPath, editReq.sourceCode, 'utf8');
+          }
+          const entryHashBefore = sha256File(scratchEntryPath);
+          const tier = classifyEditTier({
+            prompt: editReq.prompt,
+            selection: editReq.selection || [],
+            mode: hasScratchSource ? editReq.mode || 'auto' : 'patch',
+            hasSource: hasScratchSource,
+          });
+          tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'three-live-studio-'));
+          const promptFile = path.join(tmpDir, 'prompt.txt');
+          const contextFile = path.join(tmpDir, 'context.json');
+          const patchOutFile = path.join(tmpDir, 'patch.json');
+          const promptText = buildAgentPrompt(editReq, {
+            entryFile: scratchEntry,
+            modelFile: null,
+            references: [],
+            hasPatches: false,
+            tier,
+            patchOutFile,
+          });
+          fs.writeFileSync(promptFile, promptText, 'utf8');
+          fs.writeFileSync(
+            contextFile,
+            JSON.stringify(
+              {
+                editId,
+                scratch: true,
+                title: typeof editReq.title === 'string' ? editReq.title : '',
+                prompt: editReq.prompt,
+                selection: editReq.selection || [],
+                hitPoint: editReq.hitPoint || null,
+                camera: editReq.camera || null,
+                mode: editReq.mode || 'auto',
+                tier,
+                patchOutFile,
+                entryFile: scratchEntry,
+                modelFile: null,
+                references: [],
+                patchesFile: null,
+              },
+              null,
+              2,
+            ),
+            'utf8',
+          );
+          emit({type: 'status', phase: 'agent', message: `Running ${runner.label || runner.id}...`});
+          const spawnArgs = runner.addDirArg ? [...runner.args, runner.addDirArg, tmpDir] : runner.args;
+          const agentRes = await runProcess(runner.command, spawnArgs, {
+            cwd: scratchDir,
+            shell: runner.shell,
+            stdin: promptText,
+            env: {
+              ...process.env,
+              STUDIO_EDIT_ID: editId,
+              STUDIO_EDIT_MODE: String(editReq.mode || 'auto'),
+              STUDIO_EDIT_TIER: tier,
+              STUDIO_SCRATCH: '1',
+              STUDIO_PROMPT: editReq.prompt,
+              STUDIO_PROMPT_FILE: promptFile,
+              STUDIO_CONTEXT_FILE: contextFile,
+              STUDIO_PATCH_OUT_FILE: patchOutFile,
+              STUDIO_PATCHES_FILE: '',
+              STUDIO_PROJECT_DIR: scratchDir,
+              STUDIO_ENTRY_FILE: scratchEntry || '',
+              STUDIO_MODEL_FILE: '',
+              STUDIO_BRIDGE_URL: currentBridgeUrl(),
+              THREE_LIVE_CLI_BIN: cliBin,
+            },
+            onLine: (line, stream) => emit({type: 'log', stream, line}),
+          });
+          if (agentRes.code !== 0) {
+            const tail = (agentRes.stderr || agentRes.stdout || '').trim().split('\n').slice(-4).join(' | ');
+            throw new Error(`Agent exited with code ${agentRes.code}${tail ? ': ' + tail : ''}`);
+          }
+          const entryChanged = Boolean(scratchEntryPath && sha256File(scratchEntryPath) !== entryHashBefore);
+          let appliedPatch = null;
+          if (fs.existsSync(patchOutFile)) {
+            try {
+              const parsedPatch = JSON.parse(fs.readFileSync(patchOutFile, 'utf8'));
+              const cleanPatch = sanitizePatchPayload(parsedPatch);
+              if (!cleanPatch) throw new Error('Missing or unsupported patch op');
+              renderPatchSnippet(parsedPatch);
+              appliedPatch = cleanPatch;
+              emit({
+                type: 'patch',
+                phase: 'patch',
+                payload: {...cleanPatch, autoAccept: parsedPatch.autoAccept !== false},
+              });
+            } catch (patchErr) {
+              emit({type: 'log', stream: 'stderr', line: `Ignored invalid patch.json: ${patchErr.message}`});
+            }
+          }
+          const normMode = String(editReq.mode || 'auto').toLowerCase();
+          if (appliedPatch && !entryChanged && normMode !== 'full') {
+            emit({
+              type: 'ready',
+              phase: 'done',
+              scratch: true,
+              fastPatch: true,
+              changed: true,
+              patch: appliedPatch,
+              message: 'Applied fast patch (temporary copy)',
+            });
+            return;
+          }
+          if (entryChanged && scratchEntryPath && fs.existsSync(scratchEntryPath)) {
+            const updatedSource = fs.readFileSync(scratchEntryPath, 'utf8');
+            if (Buffer.byteLength(updatedSource, 'utf8') > MAX_SCRATCH_SOURCE_BYTES) {
+              throw new Error('Updated scratch script exceeds size limit');
+            }
+            emit({
+              type: 'ready',
+              phase: 'done',
+              scratch: true,
+              fastPatch: false,
+              changed: true,
+              sourceCode: updatedSource,
+              entryName: scratchEntry,
+              message: 'Updated temporary copy',
+            });
+            return;
+          }
+          emit({
+            type: 'ready',
+            phase: 'done',
+            scratch: true,
+            fastPatch: false,
+            changed: false,
+            message: 'No file changes',
+          });
+          return;
+        }
         ensureBaselineSnapshot();
         const references = listProjectFiles(projectDir)
           .filter((f) => f.kind === 'reference')
@@ -2638,7 +2827,14 @@ export function createBridgeServer(rawOptions = {}) {
             // Ignore temp cleanup failure.
           }
         }
-        drainPendingWatch();
+        if (ephemeralScratchDir) {
+          try {
+            fs.rmSync(ephemeralScratchDir, {recursive: true, force: true});
+          } catch {
+            // Ignore scratch cleanup failure.
+          }
+        }
+        if (editReq.scratch !== true) drainPendingWatch();
       }
     })();
 
@@ -3768,7 +3964,7 @@ export function createBridgeServer(rawOptions = {}) {
       if (isBusy()) {
         throw new HttpError(409, `An edit (${activeEditId || 'busy'}) is already in progress`);
       }
-      const raw = await readBody(req, 2 * 1024 * 1024);
+      const raw = await readBody(req, 4 * 1024 * 1024);
       let parsed;
       try {
         parsed = JSON.parse(raw.toString('utf8') || '{}');
@@ -3778,6 +3974,17 @@ export function createBridgeServer(rawOptions = {}) {
       const prompt = typeof parsed.prompt === 'string' ? parsed.prompt.trim() : '';
       if (!prompt) {
         throw new HttpError(400, 'prompt is required');
+      }
+      if (parsed.scratch === true) {
+        if (parsed.sourceCode !== undefined && typeof parsed.sourceCode !== 'string') {
+          throw new HttpError(400, 'sourceCode must be a string');
+        }
+        if (parsed.sourceCode && Buffer.byteLength(parsed.sourceCode, 'utf8') > MAX_SCRATCH_SOURCE_BYTES) {
+          throw new HttpError(413, 'sourceCode exceeds 2 MiB scratch limit');
+        }
+        if (!String(parsed.sourceCode || '').trim() && String(parsed.mode || '').toLowerCase() === 'full') {
+          throw new HttpError(400, 'Open a .js scene script for full edits, or switch Speed to Fast for .glb patches.');
+        }
       }
       if (isBusy()) {
         throw new HttpError(409, `An edit (${activeEditId || 'busy'}) is already in progress`);
@@ -4081,6 +4288,14 @@ export function createBridgeServer(rawOptions = {}) {
     }
     pendingCaptures.clear();
     projectSubscribers.clear();
+    for (const dir of scratchDirs.values()) {
+      try {
+        fs.rmSync(dir, {recursive: true, force: true});
+      } catch {
+        // Ignore scratch cleanup failure.
+      }
+    }
+    scratchDirs.clear();
   }
 
   server.on('close', cleanupBridgeResources);

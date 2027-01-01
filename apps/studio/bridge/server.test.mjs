@@ -2820,3 +2820,118 @@ test('runProcess handles synchronous spawn throws as controlled failures instead
     fs.rmSync(projectDir, {recursive: true, force: true});
   }
 });
+
+test('POST /edit scratch mode edits demo source and fast patches in an isolated temp dir without touching projectDir', async () => {
+  const projectDir = makeTempDir();
+  const markerPath = path.join(projectDir, 'agent_cwd.txt');
+  const origScene = '// original bridge project scene\nexport const v = 1;\n';
+  fs.writeFileSync(path.join(projectDir, 'scene.js'), origScene, 'utf8');
+  fs.writeFileSync(path.join(projectDir, 'model.glb'), makeMinimalGlb({asset: {version: '2.0'}, scenes: [{}]}));
+  const agentScript = path.join(os.tmpdir(), `studio-scratch-agent-${Date.now()}.mjs`);
+  fs.writeFileSync(
+    agentScript,
+    `import fs from 'node:fs';
+import path from 'node:path';
+const cwd = process.cwd();
+fs.writeFileSync(${JSON.stringify(markerPath)}, cwd + '\\n', {flag: 'a'});
+if (process.env.STUDIO_PROMPT.includes('fast-patch')) {
+  fs.writeFileSync(process.env.STUDIO_PATCH_OUT_FILE, JSON.stringify({op: 'remove', target: 'Cup', summary: 'Remove cup'}));
+} else if (process.env.STUDIO_ENTRY_FILE) {
+  const p = path.join(cwd, process.env.STUDIO_ENTRY_FILE);
+  fs.writeFileSync(p, fs.readFileSync(p, 'utf8') + '// edited\\n');
+}
+`,
+    'utf8',
+  );
+  const srv = await startServer({
+    projectDir,
+    entry: 'scene.js',
+    model: 'model.glb',
+    runner: 'custom',
+    agentCmd: `${JSON.stringify(process.execPath)} ${JSON.stringify(agentScript)}`,
+    agentLabel: 'TestAgent',
+  });
+  const readEvents = async (streamUrl) => {
+    const res = await fetch(srv.baseUrl + streamUrl);
+    assert.equal(res.status, 200);
+    const text = await res.text();
+    return text
+      .split('\n\n')
+      .map((chunk) => chunk.trim())
+      .filter((chunk) => chunk.startsWith('data:'))
+      .map((chunk) => JSON.parse(chunk.replace(/^data:\s*/, '')));
+  };
+  let scratchDirsSeen = [];
+  try {
+    const health = await (await fetch(srv.baseUrl + '/health')).json();
+    assert.ok(health.capabilities.includes('scratch-edit'), 'runner should advertise scratch-edit');
+
+    // 1. Script edit runs in isolated scratch dir and returns updated sourceCode
+    const r1 = await fetch(srv.baseUrl + '/edit', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        prompt: 'add comment',
+        mode: 'full',
+        scratch: true,
+        scratchId: 'demo_espresso_1',
+        entryName: '../weird/espresso.js',
+        sourceCode: '// demo v1\n',
+        title: 'Espresso',
+      }),
+    });
+    assert.equal(r1.status, 202);
+    const {streamUrl: s1} = await r1.json();
+    const ev1 = await readEvents(s1);
+    const ready1 = ev1.find((e) => e.type === 'ready');
+    assert.ok(ready1, `expected ready event, got ${JSON.stringify(ev1)}`);
+    assert.equal(ready1.scratch, true);
+    assert.equal(ready1.changed, true);
+    assert.equal(ready1.fastPatch, false);
+    assert.equal(ready1.entryName, 'espresso.js');
+    assert.equal(ready1.sourceCode, '// demo v1\n// edited\n');
+
+    // 2. Second edit with same scratchId reuses the scratch dir and supports fast-patch on .glb-only (no sourceCode)
+    const r2 = await fetch(srv.baseUrl + '/edit', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        prompt: 'fast-patch hide cup',
+        mode: 'patch',
+        scratch: true,
+        scratchId: 'demo_espresso_1',
+      }),
+    });
+    assert.equal(r2.status, 202);
+    const {streamUrl: s2} = await r2.json();
+    const ev2 = await readEvents(s2);
+    const ready2 = ev2.find((e) => e.type === 'ready');
+    assert.equal(ready2.scratch, true);
+    assert.equal(ready2.fastPatch, true);
+    assert.equal(ready2.patch.op, 'remove');
+    assert.equal(ready2.patch.target, 'Cup');
+
+    // 3. Full mode without sourceCode is rejected cleanly with 400
+    const r3 = await fetch(srv.baseUrl + '/edit', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({prompt: 'rewrite', mode: 'full', scratch: true}),
+    });
+    assert.equal(r3.status, 400);
+
+    // 4. projectDir is completely untouched (no scene.js edit, no src/patches.js)
+    assert.equal(fs.readFileSync(path.join(projectDir, 'scene.js'), 'utf8'), origScene);
+    assert.equal(fs.existsSync(path.join(projectDir, 'src', 'patches.js')), false);
+    scratchDirsSeen = fs.readFileSync(markerPath, 'utf8').trim().split('\n');
+    assert.equal(scratchDirsSeen.length, 2);
+    assert.notEqual(scratchDirsSeen[0], projectDir);
+    assert.equal(scratchDirsSeen[0], scratchDirsSeen[1], 'same scratchId must reuse scratch dir');
+  } finally {
+    await srv.close();
+    for (const d of scratchDirsSeen) {
+      assert.equal(fs.existsSync(d), false, `scratch dir ${d} must be removed on close`);
+    }
+    fs.rmSync(agentScript, {force: true});
+    fs.rmSync(projectDir, {recursive: true, force: true});
+  }
+});

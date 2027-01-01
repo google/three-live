@@ -21,19 +21,19 @@ import {XrTab} from './XrTab';
 // updates go to the first element with that id, so the phone's copy would never change.
 export function Drawer({
   isMobile, activeTab, activeVersionId, activeVersionLabel, arAvailable, arIsStill, autoRotate,
-  backendDotColor, backendStatusLabel, canShareLink, canUndo, checksExpanded, checksItems,
+  backendDotColor, backendStatusLabel, bridgeScratchActive, canShareLink, canUndo, checksExpanded, checksItems,
   checksOk, checksSummary, compileMsLabel, directPendingImage, editError, editLogs,
   editLogsOpen, editSpeedMode, editSteps, entryFile, explode, explodeLabel, extraExportsList,
   hasChecks, hasModel, headsetOptionsOpen, historyItems, historyOpen, inlineCode, isEditing,
   measureReadout, meshCount, modelBytesLabel, modelFile, modelSize, openBackendModal, phoneQr,
-  phoneQrNote, phoneQrOpen, primaryGlbSizeLabel, promptText, refFiles, roomBusy, roomPreview,
+  phoneQrNote, phoneQrOpen, primaryGlbSizeLabel, promptText, refFiles, reopenBridgeTitle, roomBusy, roomPreview,
   sectionAxis, sectionCap, sectionFlipped, sectionOffset, sectionOffsetLabel, selectDrawerTab,
   selections, setChecksExpanded, setDrawerOpen, setEditLogsOpen, setHeadsetOptionsOpen,
   setHistoryOpen, setPromptText, setSheetDetent, setXrDepth, setXrHands, sheetDetent,
   sourceFiles, spatialMeasure, subtitle, title, triCount, versions, viewBloom, viewBloomLabel,
   viewExposure, viewExposureAuto, viewExposureLabel, viewToneMapping, xrDepth, xrDevice,
   xrEnterLabel, xrHands, onClearMeasure, onClearSelection, onRemoveSelection,
-  onSetEditSpeedMode, onCloseProject, onRestoreVersion, onUndoVersion, onOpenCreateDialog,
+  onReopenBridgeProject, onSetEditSpeedMode, onCloseProject, onRestoreVersion, onUndoVersion, onOpenCreateDialog,
   onOpenScriptModal, onShareLink, onCopyPrompt, onSetViewOption, onResetView, onActivateAR,
   onClearPendingImage, onSendEdit, onPickFiles, onOpenOnPhone, onSetRoomPreview,
   onExportModel, onOpenUrl,
@@ -103,13 +103,16 @@ export function Drawer({
 
       {activeTab === 'edit' && (
         <EditTab
-          activeVersionId={activeVersionId} activeVersionLabel={activeVersionLabel} canUndo={canUndo}
+          activeVersionId={activeVersionId} activeVersionLabel={activeVersionLabel}
+          bridgeScratchActive={bridgeScratchActive} canUndo={canUndo}
           directPendingImage={directPendingImage} editError={editError} editLogs={editLogs}
           editLogsOpen={editLogsOpen} editSpeedMode={editSpeedMode} editSteps={editSteps}
           historyItems={historyItems} historyOpen={historyOpen} isEditing={isEditing}
-          promptText={promptText} selections={selections} setEditLogsOpen={setEditLogsOpen}
-          setHistoryOpen={setHistoryOpen} setPromptText={setPromptText} versions={versions}
+          promptText={promptText} reopenBridgeTitle={reopenBridgeTitle} selections={selections}
+          setEditLogsOpen={setEditLogsOpen} setHistoryOpen={setHistoryOpen}
+          setPromptText={setPromptText} versions={versions}
           onClearSelection={onClearSelection} onRemoveSelection={onRemoveSelection}
+          onReopenBridgeProject={onReopenBridgeProject}
           onSetEditSpeedMode={onSetEditSpeedMode} onRestoreVersion={onRestoreVersion}
           onUndoVersion={onUndoVersion} onCopyPrompt={onCopyPrompt}
           onClearPendingImage={onClearPendingImage} onSendEdit={onSendEdit}
