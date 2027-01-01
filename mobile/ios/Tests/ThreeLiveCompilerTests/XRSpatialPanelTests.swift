@@ -295,14 +295,14 @@ final class XRSpatialPanelTests: XCTestCase {
       {
         "asset": {"version": "2.0"},
         "nodes": [
-          {"name": "BakedEngine", "translation": [2.0, 1.0, -4.0]}
+          {"name": "BakedEngine", "translation": [2.0, 1.0, -4.0], "rotation": [0.0, 0.70710678, 0.0, 0.70710678]}
         ]
       }
       """
       let glb = Self.makeGLB(json: gltfJSON)
       let runtime = try XCTUnwrap(XRLiveRuntimeSession(glbData: glb))
       let root = Entity()
-      // Identity entity mimics a USDZ-baked mesh whose initial glTF translation was baked into vertices.
+      // Identity entity mimics a USDZ-baked mesh whose initial glTF transform was baked into vertices.
       let bakedEntity = Entity()
       bakedEntity.name = "BakedEngine"
       root.addChild(bakedEntity)
@@ -318,6 +318,11 @@ final class XRSpatialPanelTests: XCTestCase {
       XCTAssertEqual(attachment.position.x, 2.0, accuracy: 1e-4)
       XCTAssertEqual(attachment.position.y, 1.5, accuracy: 1e-4)
       XCTAssertEqual(attachment.position.z, -4.0, accuracy: 1e-4)
+      // Baked 90-degree Y rotation turns local +Z forward to (+1, 0, 0) when billboard == .none.
+      let forward = attachment.orientation.act(SIMD3<Float>(0, 0, 1))
+      XCTAssertEqual(forward.x, 1.0, accuracy: 1e-3)
+      XCTAssertEqual(forward.y, 0.0, accuracy: 1e-3)
+      XCTAssertEqual(forward.z, 0.0, accuracy: 1e-3)
     }
 
     private static func makeGLB(json: String) -> Data {

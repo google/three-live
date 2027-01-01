@@ -144,6 +144,21 @@ class XRSpatialPanelTest {
     assertEquals(0f, parented.x, 1e-5f)
     assertEquals(0.4f, parented.y, 1e-5f)
     assertEquals(0f, parented.z, 1e-5f)
+
+    // Unparented node rotated +90 deg around Y with non-uniform scale preserves rotation when billboard == NONE.
+    val rotScaled =
+      floatArrayOf(
+        0f, 0f, -2f, 0f,
+        0f, 3f, 0f, 0f,
+        2f, 0f, 0f, 0f,
+        1f, 0f, -2f, 1f,
+      )
+    val rotatedPose =
+      XRSpatialPanelMath.computeLocalPose(spec, targetWorldMatrix = rotScaled, parentedToTarget = false)
+    val fwd = rotateZByQuat(floatArrayOf(rotatedPose.qx, rotatedPose.qy, rotatedPose.qz, rotatedPose.qw))
+    assertEquals(1f, fwd[0], 1e-4f)
+    assertEquals(0f, fwd[1], 1e-4f)
+    assertEquals(0f, fwd[2], 1e-4f)
   }
 
   @Test

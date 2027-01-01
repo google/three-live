@@ -231,19 +231,50 @@ public enum XRSpatialPanelMath {
     case .node(_, let offset), .slot(_, let offset):
       if parentedToTarget {
         pos = offset
+        baseRot = identity
       } else if let m = targetWorldMatrix {
         let p4 = m * SIMD4<Float>(offset.x, offset.y, offset.z, 1.0)
         pos = SIMD3<Float>(p4.x, p4.y, p4.z)
+        baseRot = rotationQuaternion(from: m)
       } else {
         pos = offset
+        baseRot = identity
       }
-      baseRot = identity
     }
 
     if clamped.billboard != .none, let viewerPos = headPose?.position, !parentedToTarget {
       return (pos, computeBillboardRotation(panelPosition: pos, viewerPosition: viewerPos, mode: clamped.billboard))
     }
     return (pos, baseRot)
+  }
+
+  /// Extracts a normalized right-handed rotation quaternion from the upper-left 3x3 of `m`,
+  /// tolerating non-uniform scale or minor shear and falling back to identity when degenerate.
+  private static func rotationQuaternion(from m: simd_float4x4) -> simd_quatf {
+    let identity = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
+    var c0 = SIMD3<Float>(m.columns.0.x, m.columns.0.y, m.columns.0.z)
+    var c1 = SIMD3<Float>(m.columns.1.x, m.columns.1.y, m.columns.1.z)
+    let c2Raw = SIMD3<Float>(m.columns.2.x, m.columns.2.y, m.columns.2.z)
+    let l0 = simd_length(c0)
+    let l1 = simd_length(c1)
+    let l2 = simd_length(c2Raw)
+    guard l0.isFinite, l1.isFinite, l2.isFinite, l0 > 1e-6, l1 > 1e-6, l2 > 1e-6 else {
+      return identity
+    }
+    c0 /= l0
+    c1 /= l1
+    c1 = c1 - simd_dot(c1, c0) * c0
+    let l1Ortho = simd_length(c1)
+    guard l1Ortho.isFinite, l1Ortho > 1e-6 else { return identity }
+    c1 /= l1Ortho
+    let c2 = simd_cross(c0, c1)
+    let q = simd_quatf(simd_float3x3(columns: (c0, c1, c2)))
+    guard q.vector.x.isFinite, q.vector.y.isFinite, q.vector.z.isFinite, q.vector.w.isFinite,
+      simd_length_squared(q.vector) > 1e-8
+    else {
+      return identity
+    }
+    return simd_normalize(q)
   }
 
   /// Computes a right-handed quaternion orienting a +Z-facing panel toward `viewerPosition`.
@@ -544,7 +575,7 @@ public enum XRSpatialPanelMath {
           let pose = XRSpatialPanelMath.computeLocalPose(
             spec: clamped,
             targetWorldMatrix: bakedW0,
-            headPose: headPose,
+            headPose: nil,
             parentedToTarget: bakedW0 == nil
           )
           attachmentEntity.position = pose.position

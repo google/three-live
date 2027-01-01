@@ -267,6 +267,8 @@ object XRSpatialPanelMath {
           px = targetWorldMatrix[0] * a.offsetX + targetWorldMatrix[4] * a.offsetY + targetWorldMatrix[8] * a.offsetZ + targetWorldMatrix[12]
           py = targetWorldMatrix[1] * a.offsetX + targetWorldMatrix[5] * a.offsetY + targetWorldMatrix[9] * a.offsetZ + targetWorldMatrix[13]
           pz = targetWorldMatrix[2] * a.offsetX + targetWorldMatrix[6] * a.offsetY + targetWorldMatrix[10] * a.offsetZ + targetWorldMatrix[14]
+          val rot = extractRotationQuaternion(targetWorldMatrix)
+          qx = rot[0]; qy = rot[1]; qz = rot[2]; qw = rot[3]
         }
       }
       is XRSpatialPanelAnchor.Slot -> {
@@ -278,6 +280,8 @@ object XRSpatialPanelMath {
           px = targetWorldMatrix[0] * a.offsetX + targetWorldMatrix[4] * a.offsetY + targetWorldMatrix[8] * a.offsetZ + targetWorldMatrix[12]
           py = targetWorldMatrix[1] * a.offsetX + targetWorldMatrix[5] * a.offsetY + targetWorldMatrix[9] * a.offsetZ + targetWorldMatrix[13]
           pz = targetWorldMatrix[2] * a.offsetX + targetWorldMatrix[6] * a.offsetY + targetWorldMatrix[10] * a.offsetZ + targetWorldMatrix[14]
+          val rot = extractRotationQuaternion(targetWorldMatrix)
+          qx = rot[0]; qy = rot[1]; qz = rot[2]; qw = rot[3]
         }
       }
     }
@@ -290,6 +294,68 @@ object XRSpatialPanelMath {
       qw = q[3]
     }
     return XRSpatialPanelPose(px, py, pz, qx, qy, qz, qw)
+  }
+
+  /**
+   * Extracts a normalized right-handed rotation quaternion `[qx, qy, qz, qw]` from the upper-left
+   * 3x3 of a column-major 4x4 matrix, matching iOS `XRSpatialPanelMath.rotationQuaternion(from:)`.
+   */
+  private fun extractRotationQuaternion(m: FloatArray): FloatArray {
+    var c0x = m[0]; var c0y = m[1]; var c0z = m[2]
+    var c1x = m[4]; var c1y = m[5]; var c1z = m[6]
+    val c2RawX = m[8]; val c2RawY = m[9]; val c2RawZ = m[10]
+    val l0 = sqrt(c0x * c0x + c0y * c0y + c0z * c0z)
+    val l1 = sqrt(c1x * c1x + c1y * c1y + c1z * c1z)
+    val l2 = sqrt(c2RawX * c2RawX + c2RawY * c2RawY + c2RawZ * c2RawZ)
+    if (!l0.isFinite() || !l1.isFinite() || !l2.isFinite() || l0 <= 1e-6f || l1 <= 1e-6f || l2 <= 1e-6f) {
+      return floatArrayOf(0f, 0f, 0f, 1f)
+    }
+    c0x /= l0; c0y /= l0; c0z /= l0
+    c1x /= l1; c1y /= l1; c1z /= l1
+    val dot01 = c1x * c0x + c1y * c0y + c1z * c0z
+    c1x -= dot01 * c0x; c1y -= dot01 * c0y; c1z -= dot01 * c0z
+    val l1Ortho = sqrt(c1x * c1x + c1y * c1y + c1z * c1z)
+    if (!l1Ortho.isFinite() || l1Ortho <= 1e-6f) {
+      return floatArrayOf(0f, 0f, 0f, 1f)
+    }
+    c1x /= l1Ortho; c1y /= l1Ortho; c1z /= l1Ortho
+    val c2x = c0y * c1z - c0z * c1y
+    val c2y = c0z * c1x - c0x * c1z
+    val c2z = c0x * c1y - c0y * c1x
+
+    val m00 = c0x; val m10 = c0y; val m20 = c0z
+    val m01 = c1x; val m11 = c1y; val m21 = c1z
+    val m02 = c2x; val m12 = c2y; val m22 = c2z
+    val trace = m00 + m11 + m22
+    val qx: Float; val qy: Float; val qz: Float; val qw: Float
+    if (trace > 0f) {
+      val s = 2f * sqrt(trace + 1f)
+      qw = 0.25f * s
+      qx = (m21 - m12) / s
+      qy = (m02 - m20) / s
+      qz = (m10 - m01) / s
+    } else if (m00 > m11 && m00 > m22) {
+      val s = 2f * sqrt(1f + m00 - m11 - m22)
+      qw = (m21 - m12) / s
+      qx = 0.25f * s
+      qy = (m01 + m10) / s
+      qz = (m02 + m20) / s
+    } else if (m11 > m22) {
+      val s = 2f * sqrt(1f + m11 - m00 - m22)
+      qw = (m02 - m20) / s
+      qx = (m01 + m10) / s
+      qy = 0.25f * s
+      qz = (m12 + m21) / s
+    } else {
+      val s = 2f * sqrt(1f + m22 - m00 - m11)
+      qw = (m10 - m01) / s
+      qx = (m02 + m20) / s
+      qy = (m12 + m21) / s
+      qz = 0.25f * s
+    }
+    val qLen = sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+    if (!qLen.isFinite() || qLen <= 1e-6f) return floatArrayOf(0f, 0f, 0f, 1f)
+    return floatArrayOf(qx / qLen, qy / qLen, qz / qLen, qw / qLen)
   }
 
   /**
