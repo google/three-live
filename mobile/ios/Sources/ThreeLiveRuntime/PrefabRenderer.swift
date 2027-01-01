@@ -65,7 +65,9 @@
       light.light.intensity = 1500
       if shadows {
         var shadow = DirectionalLightComponent.Shadow()
-        shadow.maximumDistance = 60
+        #if !os(tvOS)
+          shadow.maximumDistance = 60
+        #endif
         light.shadow = shadow
       }
       light.look(at: .zero, from: [0.5, 1, 0.8], relativeTo: nil)
