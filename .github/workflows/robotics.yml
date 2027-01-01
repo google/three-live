@@ -198,7 +198,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@d9c87d481d55275bb5441eef3fe0e46805f9ef70 # v3
         with:
-          gradle-version: '8.7'
+          gradle-version: '8.14.3'
 
       - name: Set up Rust (host + Android ABIs)
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master

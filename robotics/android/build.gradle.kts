@@ -22,6 +22,7 @@
 plugins {
   id("com.android.library")
   id("org.jetbrains.kotlin.android")
+  id("org.jetbrains.kotlin.plugin.compose")
 }
 
 base { archivesName.set("three-live-robotics") }
@@ -49,7 +50,6 @@ android {
   }
 
   buildFeatures { compose = true }
-  composeOptions { kotlinCompilerExtensionVersion = "1.5.8" }
 
   sourceSets { getByName("main") { jniLibs.srcDirs("src/main/jniLibs") } }
 
