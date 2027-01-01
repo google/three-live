@@ -153,6 +153,22 @@ html, body {
   max-width: calc(100vw - 396px) !important;
 }
 
+.studio-replay-gap-seg-all {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(245, 158, 11, 0.85) 0 4px,
+    rgba(15, 23, 42, 0.72) 4px 8px
+  );
+}
+
+.studio-replay-gap-seg-partial {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(245, 158, 11, 0.55) 0 4px,
+    rgba(56, 189, 248, 0.28) 4px 8px
+  );
+}
+
 .studio-demo-strip {
   scroll-snap-type: x mandatory;
   -webkit-overflow-scrolling: touch;

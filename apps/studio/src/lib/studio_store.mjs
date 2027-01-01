@@ -375,6 +375,12 @@ export const sctx = {
   submitCreatePromptInFlight: false,
   submitCreateMediaInFlight: false,
   submitCreateOpenInFlight: false,
+  roboticsOpGen: 0,
+  roboticsJointSeq: 0,
+  roboticsStateProbedGen: -1,
+  roboticsPickerOpen: false,
+  pendingRoboticsRecordingUrl: '',
+  activeModelRecordingUrl: '',
 };
 
 /** Late-bound cross-module callbacks (prevents circular ES module imports). */
@@ -501,4 +507,10 @@ export function resetStudioControllerState() {
   sctx.submitCreatePromptInFlight = false;
   sctx.submitCreateMediaInFlight = false;
   sctx.submitCreateOpenInFlight = false;
+  sctx.roboticsOpGen += 1;
+  sctx.roboticsJointSeq += 1;
+  sctx.roboticsStateProbedGen = -1;
+  sctx.roboticsPickerOpen = false;
+  sctx.pendingRoboticsRecordingUrl = '';
+  sctx.activeModelRecordingUrl = '';
 }

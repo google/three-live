@@ -1111,9 +1111,14 @@ test('URL deep-link parsing (?demo=, ?model=, ?bridge=, #p=, #s=) and security v
     demo: 'espresso',
     model: '',
     config: '',
+    recording: '',
     sceneCode: '',
     hasScene: true,
   });
+
+  // Optional ?recording= param.
+  setLoc('https://example.github.io/three-live/studio/?model=./so101.glb&recording=./pick.tlrec');
+  assert.equal(parseStudioUrl(curEnv).recording, './pick.tlrec');
 
   // Optional ?config= param and validation.
   setLoc('https://example.github.io/three-live/studio/?model=./house.glb&config=./studio.json');

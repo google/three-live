@@ -1034,7 +1034,7 @@ function resetModelState(s: CtrlState): void {
 export class RoboticsController {
   private readonly __c: CtrlState;
 
-  constructor(host: RoboticsHostElement) {
+  constructor(host: RoboticsHostElement, defer = false) {
     const s: CtrlState = {
       el: host,
       md: null,
@@ -1079,7 +1079,7 @@ export class RoboticsController {
       });
       s.ob.observe(host, {attributes: true, attributeFilter: OBSERVED_ATTRS});
     }
-    if (host.viewer?.gltf) this.refresh(host.viewer);
+    if (!defer && host.viewer?.gltf) this.refresh(host.viewer);
     else syncAttrs(this, s);
   }
 
@@ -1459,7 +1459,7 @@ export const roboticsPlugin: ThreeLivePlugin = {
       return;
     }
     el.__tlRoboticsInstalled = true;
-    if (!ctrl) controllers.set(el, (ctrl = new RoboticsController(el)));
+    if (!ctrl) controllers.set(el, (ctrl = new RoboticsController(el, true)));
     if (el.viewer) viewerToHost.set(el.viewer, el);
     const get = () => activeCtrl(el);
     Object.defineProperty(el, 'roboticsController', {configurable: true, get});

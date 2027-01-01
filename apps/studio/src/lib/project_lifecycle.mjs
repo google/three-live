@@ -30,6 +30,11 @@ import {
   updateStudioUrl,
 } from './navigation.mjs';
 import {releasePhotoBlobs} from './photo_controller.mjs';
+import {
+  clearDetectedPluginsOnClose,
+  resetRoboticsState,
+  syncDetectedPluginsOnSceneLoaded,
+} from './robotics_controller.mjs';
 import {clearSelection} from './selection.mjs';
 import {updateBackendStatus} from './settings_controller.mjs';
 import {sanitizeSceneThreeLiveToSidecar} from './sidecar_config.mjs';
@@ -169,6 +174,7 @@ export async function applyProject(project, base, preserveView, navOpts) {
   sctx.localOverrideSession = false;
   if (isSwitchingModel) {
     sctx.localPatchUndoDepth = 0;
+    resetRoboticsState();
   }
 
   applyViewerState(projViewer, alreadyLoaded, {
@@ -452,11 +458,7 @@ export async function onSceneLoaded(rawEv) {
     }
   }
 
-  // Promote deferred quality attrs/state now that the scene is loaded.
-  // On Web, `studio.host.sceneLoaded` (commit) drives deferred promotion via
-  // the progressive quality ramp (and respects `safeMode`).
-  // Skip writing solar coords here; the merged solar block below writes them
-  // atomically with `hasSolar` written last.
+  syncDetectedPluginsOnSceneLoaded(ev.detectedPluginsJson, glbCfg);
   applyViewerState(sctx.lastViewerConfig, sctx.platform !== 'web', {skipSolarCoords: true});
 
   const hadSolar = readBool('hasSolar', false);
@@ -627,12 +629,14 @@ export async function onSceneLoaded(rawEv) {
 export async function onSceneError(ev) {
   const message = asStr(ev && ev.message, '').trim() || 'Scene error';
   sctx.scriptCompileStartedAt = 0;
+  sctx.pendingRoboticsRecordingUrl = '';
   if (notifySceneCompileResult(false, message)) return;
   await callHost('studio.host.snapshot', {op: 'handleError', message}).catch(() => {});
 }
 
 export function syncLifecycleFromRestore(res) {
   if (!res || typeof res !== 'object') return;
+  sctx.pendingRoboticsRecordingUrl = '';
   sctx.lastViewerConfig = res.lastViewerConfig || null;
   sctx.activeExplicitConfig = res.activeExplicitConfig || null;
   sctx.activeExplicitTitle = Boolean(res.activeExplicitTitle);
@@ -690,6 +694,7 @@ export async function closeProjectToHome(opts) {
 
   await callHost('studio.host.prepareLoad', {mode: 'close'}).catch(() => {});
   clearSelection();
+  clearDetectedPluginsOnClose();
   resetViewStateKeys();
 
   batch(() => {

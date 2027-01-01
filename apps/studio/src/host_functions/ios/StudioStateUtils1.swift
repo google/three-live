@@ -410,6 +410,7 @@ extension StudioHostRuntime {
     s.setState(key: "viewExposureMax", value: "")
     s.setState(key: "viewExposureSpeed", value: "")
     s.setState(key: "viewToneMapping", value: "neutral")
+    s.setState(key: "viewEnvironmentImage", value: "")
     s.setState(key: "viewBloom", value: "0")
     s.setState(key: "viewBloomLabel", value: "0.00")
     s.setState(key: "explode", value: "0")

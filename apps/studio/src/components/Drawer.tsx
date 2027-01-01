@@ -15,6 +15,7 @@
 import {EditTab} from './EditTab';
 import {InspectTab} from './InspectTab';
 import {ProjectTab} from './ProjectTab';
+import {RoboticsTab} from './RoboticsTab';
 import {XrTab} from './XrTab';
 
 // Rendered twice (desktop drawer and phone sheet). Don't give an `id` to anything that changes:
@@ -23,11 +24,16 @@ export function Drawer({
   isMobile, activeTab, activeVersionId, activeVersionLabel, arAvailable, arIsStill, arPlacement,
   arScale, autoRotate,
   backendDotColor, backendStatusLabel, bridgeScratchActive, canShareLink, canUndo, checksExpanded, checksItems,
-  checksOk, checksSummary, compileMsLabel, directPendingImage, editError, editLogs,
+  checksOk, checksSummary, compileMsLabel, contextualTabIcon, contextualTabId, contextualTabLabel,
+  contextualTabVisible, directPendingImage, editError, editLogs,
   editLogsOpen, editSpeedMode, editSteps, entryFile, explode, explodeLabel, extraExportsList,
-  hasChecks, hasModel, headsetOptionsOpen, historyItems, historyOpen, inlineCode, isEditing,
+  hasChecks, hasModel, hasRoboticsPlugin, headsetOptionsOpen, historyItems, historyOpen, inlineCode, isEditing,
   measureReadout, meshCount, modelBytesLabel, modelFile, modelSize, openBackendModal, phoneQr,
-  phoneQrNote, phoneQrOpen, primaryGlbSizeLabel, promptText, refFiles, reopenBridgeTitle, roomBusy, roomPreview,
+  phoneQrNote, phoneQrOpen, primaryGlbSizeLabel, promptText, refFiles, reopenBridgeTitle,
+  roboticsEePose, roboticsFrameCount, roboticsFramesVisible, roboticsHasRecording, roboticsJoints,
+  roboticsReady, roboticsRecordingBusy, roboticsRecordingError, roboticsRecordingSourceLabel,
+  roboticsRobotIds, roboticsSelectedLink, roboticsSupported, roboticsTaskInstruction,
+  roomBusy, roomPreview,
   sectionAxis, sectionCap, sectionFlipped, sectionOffset, sectionOffsetLabel, selectDrawerTab,
   selections, setChecksExpanded, setDrawerOpen, setEditLogsOpen, setHeadsetOptionsOpen,
   setHistoryOpen, setPromptText, setSheetDetent, setArPlacement, setArScale, setXrDepth, setXrHands, sheetDetent,
@@ -37,7 +43,8 @@ export function Drawer({
   onReopenBridgeProject, onSetEditSpeedMode, onCloseProject, onRestoreVersion, onUndoVersion, onOpenCreateDialog,
   onOpenScriptModal, onShareLink, onCopyPrompt, onSetViewOption, onResetView, onActivateAR,
   onClearPendingImage, onSendEdit, onPickFiles, onGoToPhoneQr, onOpenOnPhone, onSetRoomPreview,
-  onExportModel, onOpenUrl,
+  onExportModel, onOpenUrl, onPickRobotRecordingFile, onResetRobotPose, onSetRobotJoint,
+  onToggleRobotFrames, onUnloadRobotRecording,
 }) {
   return (
     <VStack className="studio-drawer-shell">
@@ -99,6 +106,13 @@ export function Drawer({
             onClick={() => selectDrawerTab('project')}>
             ◫ Project
           </Button>
+          {contextualTabVisible && (
+            <Button
+              className={activeTab === contextualTabId ? (isMobile ? 'studio-btn studio-seg-item-active studio-seg-item-mobile' : 'studio-btn studio-seg-item-active') : (isMobile ? 'studio-btn studio-seg-item studio-seg-item-mobile' : 'studio-btn studio-seg-item')}
+              onClick={() => selectDrawerTab(contextualTabId)}>
+              {contextualTabIcon ? contextualTabIcon + ' ' + contextualTabLabel : contextualTabLabel}
+            </Button>
+          )}
         </HStack>
       </VStack>
 
@@ -158,6 +172,22 @@ export function Drawer({
           onOpenCreateDialog={onOpenCreateDialog} onOpenOnPhone={onOpenOnPhone}
           onOpenScriptModal={onOpenScriptModal} onShareLink={onShareLink}
           onExportModel={onExportModel} onOpenUrl={onOpenUrl} onPickFiles={onPickFiles}
+        />
+      )}
+      {contextualTabVisible && hasRoboticsPlugin && (activeTab === 'plugin:robotics' || activeTab === 'plugin:all') && (
+        <RoboticsTab
+          roboticsEePose={roboticsEePose} roboticsFrameCount={roboticsFrameCount}
+          roboticsFramesVisible={roboticsFramesVisible}
+          roboticsHasRecording={roboticsHasRecording} roboticsJoints={roboticsJoints}
+          roboticsReady={roboticsReady} roboticsRecordingBusy={roboticsRecordingBusy}
+          roboticsRecordingError={roboticsRecordingError}
+          roboticsRecordingSourceLabel={roboticsRecordingSourceLabel}
+          roboticsRobotIds={roboticsRobotIds} roboticsSelectedLink={roboticsSelectedLink}
+          roboticsSupported={roboticsSupported} roboticsTaskInstruction={roboticsTaskInstruction}
+          onPickRobotRecordingFile={onPickRobotRecordingFile}
+          onResetRobotPose={onResetRobotPose} onSetRobotJoint={onSetRobotJoint}
+          onToggleRobotFrames={onToggleRobotFrames}
+          onUnloadRobotRecording={onUnloadRobotRecording}
         />
       )}
     </VStack>

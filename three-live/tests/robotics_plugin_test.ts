@@ -694,6 +694,7 @@ function packGlb(jsonStr: string): Uint8Array {
     bounds: {radius: 1},
     requestRender() {},
   };
+  let readySawAttachedApis = false;
   const lateHost = {
     viewer: lateViewer,
     getLoadedModel: () => ({gltf: lateGltf, bin: binBuf}),
@@ -705,12 +706,19 @@ function packGlb(jsonStr: string): Uint8Array {
     removeEventListener() {},
     dispatchEvent: (e: Event) => {
       lateEvents.push(e.type);
+      if (e.type === 'robotics-ready') {
+        readySawAttachedApis =
+          Boolean(lateHost.roboticsController) &&
+          typeof lateHost.getRobotJoints === 'function' &&
+          lateHost.getRobotJoints().length > 0;
+      }
       return true;
     },
   } as unknown as RoboticsHostElement;
   lateViewer.container = lateHost;
   roboticsPlugin.onElementConnected?.(lateHost);
   assert.ok(lateEvents.includes('robotics-replay-ready'), 'late getLoadedModel() must detect embedded GLB recording');
+  assert.ok(readySawAttachedApis, 'robotics-ready must fire after el.roboticsController and el.getRobotJoints are attached');
   roboticsPlugin.onElementDisconnected?.(lateHost);
 
   (async () => {

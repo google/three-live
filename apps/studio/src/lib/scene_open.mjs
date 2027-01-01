@@ -33,6 +33,11 @@ import {
   sanitizeSceneThreeLiveToSidecar,
   sanitizeSidecarConfig,
 } from './sidecar_config.mjs';
+import {
+  loadRobotRecordingUrl,
+  resetRoboticsState,
+  unloadRobotRecording,
+} from './robotics_controller.mjs';
 import {decodeSceneLinkPayload} from './share_link.mjs';
 import {
   asStr,
@@ -274,10 +279,14 @@ export async function openModelFromUrl(rawUrl, updateUrl, opts) {
   const gen = ++sctx.hashLoadGen;
   const shouldUpdateUrl = Boolean(updateUrl) && (resolved.kind === 'glb' || resolved.isSameOrigin);
   const rawConfig = asStr(o.config, '').trim();
+  const rawRecording = asStr(o.recording, '').trim();
   const urlUpdatePayload = shouldUpdateUrl
-    ? (rawConfig
-        ? {model: asStr(rawUrl, '').trim(), config: rawConfig, push: true}
-        : {model: asStr(rawUrl, '').trim(), push: true})
+    ? {
+        model: asStr(rawUrl, '').trim(),
+        ...(rawConfig ? {config: rawConfig} : {}),
+        ...(rawRecording ? {recording: rawRecording} : {}),
+        push: true,
+      }
     : Boolean(updateUrl)
       ? {clearScene: true, push: true, recordLocalNav: true}
       : null;
@@ -309,16 +318,26 @@ export async function openModelFromUrl(rawUrl, updateUrl, opts) {
 
   if (resolved.kind === 'glb') {
     const prevUrl = readStr('modelUrl', '');
-    if (o.trackPending && prevUrl && resolved.url === prevUrl) {
+    if (prevUrl && resolved.url === prevUrl) {
       if (urlUpdatePayload && !urlUpdatePayload.recordLocalNav) {
-        updateStudioUrl({...urlUpdatePayload, push: false});
+        updateStudioUrl({...urlUpdatePayload, push: Boolean(o.trackPending)});
       }
       batch(() => {
         write('createUrlBusy', false);
         write('createError', '');
         write('createModalOpen', false);
       });
-      showToast(resolved.name + ' is already open');
+      if (readBool('roboticsReady', false)) {
+        if (rawRecording) {
+          await loadRobotRecordingUrl(rawRecording, {silentErrorToast: Boolean(o.silentToast)});
+          return true;
+        }
+        if (readBool('roboticsHasRecording', false)) {
+          await unloadRobotRecording();
+          return true;
+        }
+      }
+      if (o.trackPending) showToast(resolved.name + ' is already open');
       return true;
     }
     const sidecar = await loadSidecar();
@@ -361,6 +380,8 @@ export async function openModelFromUrl(rawUrl, updateUrl, opts) {
     sctx.explicitLayersFromBridge = false;
     sctx.loadedDemoId = '';
     sctx.activeModelConfigUrl = resolvedConfigUrl;
+    resetRoboticsState();
+    sctx.pendingRoboticsRecordingUrl = rawRecording;
     sctx.scriptCompileStartedAt = 0;
     write('urlBackedScript', false);
 
@@ -419,6 +440,7 @@ export async function openModelFromUrl(rawUrl, updateUrl, opts) {
     sctx.explicitLayersFromBridge = false;
     sctx.loadedDemoId = '';
     sctx.activeModelConfigUrl = '';
+    resetRoboticsState();
     sctx.scriptCompileStartedAt = nowMs();
     write('urlBackedScript', true);
 
@@ -494,6 +516,7 @@ export async function loadDemoById(id, updateHash) {
     sctx.explicitLayersFromBridge = false;
     sctx.loadedDemoId = preset.id;
     sctx.activeModelConfigUrl = '';
+    resetRoboticsState();
     sctx.scriptCompileStartedAt = nowMs();
     write('urlBackedScript', false);
 
@@ -548,6 +571,7 @@ export async function openFromUrl(rawArg) {
     const beforeHashPath = beforeHash.split('?')[0];
     let targetRaw = raw;
     let explicitConfig = '';
+    let explicitRecording = '';
     if (hashIdx >= 0 && !/\.(glb|gltf|m?js)$/i.test(beforeHashPath)) {
       const frag = raw.slice(hashIdx + 1);
       const sParam = getQueryParam(frag, 's');
@@ -614,6 +638,7 @@ export async function openFromUrl(rawArg) {
       const qs = beforeHash.slice(qIdx + 1);
       const qModel = asStr(getQueryParam(qs, 'model'), '').trim();
       const qConfig = asStr(getQueryParam(qs, 'config'), '').trim();
+      const qRecording = asStr(getQueryParam(qs, 'recording'), '').trim();
       const qDemo = asStr(getQueryParam(qs, 'demo'), '').trim();
       if (!qModel && qDemo) {
         if (sctx.demoCatalog.length === 0) await loadDemoManifest();
@@ -634,6 +659,7 @@ export async function openFromUrl(rawArg) {
       if (qModel) {
         targetRaw = qModel;
         explicitConfig = qConfig;
+        explicitRecording = qRecording;
       }
     }
     await openModelFromUrl(targetRaw, true, {
@@ -643,6 +669,7 @@ export async function openFromUrl(rawArg) {
       silentLoading: true,
       trackPending: true,
       config: explicitConfig,
+      recording: explicitRecording,
     });
   } catch (err) {
     await callHost('studio.host.snapshot', {op: 'clearPending'}).catch(() => {});
@@ -670,6 +697,7 @@ export async function openFromHash() {
       sctx.userTouchedView = false;
       sctx.explicitLayersFromBridge = false;
       sctx.loadedDemoId = '';
+      resetRoboticsState();
       sctx.scriptCompileStartedAt = nowMs();
       write('urlBackedScript', true);
       await callHost('studio.host.openScene', {
@@ -695,7 +723,10 @@ export async function openFromHash() {
     }
   }
   if (parsed.model) {
-    return await openModelFromUrl(parsed.model, false, {config: parsed.config});
+    return await openModelFromUrl(parsed.model, false, {
+      config: parsed.config,
+      recording: parsed.recording,
+    });
   }
   if (parsed.demo) {
     if (sctx.demoCatalog.length === 0) await loadDemoManifest();

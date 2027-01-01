@@ -286,6 +286,10 @@ export async function buildShareUrl(base) {
     if (isShareableRemoteModelUrl(cfgUrl)) {
       url += '&config=' + encodeURIComponent(cfgUrl);
     }
+    const recUrl = asStr(sctx.activeModelRecordingUrl, '').trim();
+    if (isShareableRemoteModelUrl(recUrl)) {
+      url += '&recording=' + encodeURIComponent(recUrl);
+    }
     return {url, isDemo: false, undoDepth};
   }
   const encoded = await encodeSceneLinkPayload(code);

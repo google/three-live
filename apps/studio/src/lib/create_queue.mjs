@@ -350,6 +350,7 @@ export async function uploadOrOpenEntries(rawHandles, opts) {
     if (gltfEntry && entries.length > 1) {
       await refreshCurrentLocalNavSnapshot();
       sctx.localOverrideSession = true;
+      if (typeof sreg.resetRoboticsState === 'function') sreg.resetRoboticsState();
       const res = await callHost('studio.host.openScene', {
         op: 'openGltfBundle',
         gltfBlobId: gltfEntry.blobId,
@@ -369,6 +370,7 @@ export async function uploadOrOpenEntries(rawHandles, opts) {
     if (modelItems.length > 0) {
       await refreshCurrentLocalNavSnapshot();
       sctx.localOverrideSession = true;
+      if (typeof sreg.resetRoboticsState === 'function') sreg.resetRoboticsState();
       const entry = modelItems[modelItems.length - 1];
       const res = await callHost('studio.host.openScene', {
         op: 'openBlob',
@@ -390,6 +392,7 @@ export async function uploadOrOpenEntries(rawHandles, opts) {
     if (jsItems.length > 0) {
       await refreshCurrentLocalNavSnapshot();
       sctx.localOverrideSession = true;
+      if (typeof sreg.resetRoboticsState === 'function') sreg.resetRoboticsState();
       const entry = (o.entryName && jsItems.find((e) => e.name === o.entryName)) || pickPrimaryJsEntry(jsItems) || jsItems[0];
       const res = await callHost('studio.host.openScene', {
         op: 'openBlob',

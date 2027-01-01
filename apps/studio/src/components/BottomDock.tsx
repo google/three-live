@@ -13,7 +13,8 @@
 // limitations under the License.
 
 export function BottomDock({
-  activeBookmark, activeTab, bookmarkNames, drawerOpen, hasSolar, isWalking, isWide, photoMode,
+  activeBookmark, activeTab, bookmarkNames, contextualTabIcon, contextualTabId,
+  contextualTabLabel, contextualTabVisible, drawerOpen, hasSolar, isWalking, isWide, photoMode,
   photoOpen, selectDrawerTab, setDrawerOpen, setFrameOpen, setHistoryOpen, setLayersOpen,
   setSunOpen, setWalkFov, showWalk, sunOpen, walkFov, onClearSelection, onSelectBookmark,
   onSetNavigation, onEnterPhotoMode, onResetCamera,
@@ -92,6 +93,20 @@ export function BottomDock({
         Reset
       </Button>
       <Box className="studio-divider-v-soft" />
+      {contextualTabVisible && (
+        <Button
+          className={drawerOpen && activeTab === contextualTabId ? 'studio-btn studio-pill-btn-active' : 'studio-btn studio-pill-btn'}
+          onClick={() => {
+            if (drawerOpen && activeTab === contextualTabId) {
+              setDrawerOpen(false);
+            } else {
+              setDrawerOpen(true);
+              selectDrawerTab(contextualTabId);
+            }
+          }}>
+          {contextualTabIcon ? contextualTabIcon + ' ' + contextualTabLabel : contextualTabLabel}
+        </Button>
+      )}
       <Button
         className={drawerOpen && activeTab === 'inspect' ? 'studio-btn studio-pill-btn-active' : 'studio-btn studio-pill-btn'}
         onClick={() => {

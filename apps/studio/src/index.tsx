@@ -37,6 +37,7 @@ import {
   confirmLeaveHome as runConfirmLeaveHome,
   connectBridge,
   copyPrompt as runCopyPrompt,
+  cycleRobotReplaySpeed as runCycleRobotReplaySpeed,
   dismissFrameError as runDismissFrameError,
   dismissPhotoError as runDismissPhotoError,
   downloadScript as runDownloadScript,
@@ -51,6 +52,8 @@ import {
   onCameraChange as runCameraChange,
   onMeshClick,
   onPhotoCaptured as runOnPhotoCaptured,
+  onRoboticsReplayTick as runOnRoboticsReplayTick,
+  onRoboticsState as runOnRoboticsState,
   onSceneError,
   onSceneLoaded,
   openAutoFrameAiSettings as runOpenAutoFrameAiSettings,
@@ -68,6 +71,7 @@ import {
   reopenBridgeProject,
   requestGoHome as runRequestGoHome,
   resetCamera as runResetCamera,
+  resetRobotPose as runResetRobotPose,
   resetView as runResetView,
   restoreVersion as runRestoreVersion,
   resumeLocalScene as runResumeLocalScene,
@@ -75,6 +79,7 @@ import {
   saveDirectSettings as runSaveDirectSettings,
   savePhoto as runSavePhoto,
   savePhotoAiSettings as runSavePhotoAiSettings,
+  seekRobotReplayPermille as runSeekRobotReplayPermille,
   selectBookmark as runSelectBookmark,
   selectBridgeRunner,
   selectDirectProvider as runSelectDirectProvider,
@@ -88,6 +93,7 @@ import {
   setLensMm as runSetLensMm,
   setNavigation as applyNavigation,
   setPhotoOrientation as runSetPhotoOrientation,
+  setRobotJointPermille as runSetRobotJointPermille,
   setTimeOfDay as applyTimeOfDay,
   setViewOption as applyViewOption,
   shareLink as runShareLink,
@@ -107,7 +113,12 @@ import {
   submitCreateFromPrompt as runSubmitCreateFromPrompt,
   submitCreateFromMedia as runSubmitCreateFromMedia,
   openOnPhone as runOpenOnPhone,
+  pickRobotRecordingFile as runPickRobotRecordingFile,
   setRoomPreview as runSetRoomPreview,
+  toggleRobotFrames as runToggleRobotFrames,
+  toggleRobotReplayLoop as runToggleRobotReplayLoop,
+  toggleRobotReplayPlay as runToggleRobotReplayPlay,
+  unloadRobotRecording as runUnloadRobotRecording,
 } from './lib/studio_runtime.mjs';
 import {
   clearScheduledToast,
@@ -133,6 +144,7 @@ import {CreateModal} from './components/CreateModal';
 import {Drawer} from './components/Drawer';
 import {EmptyGallery} from './components/EmptyGallery';
 import {PhotoOverlay} from './components/PhotoOverlay';
+import {ReplayDock} from './components/ReplayDock';
 import {ScriptModal} from './components/ScriptModal';
 import {SunPopover} from './components/SunPopover';
 import {TopHud} from './components/TopHud';
@@ -219,6 +231,7 @@ export default function StudioApp() {
   const [viewExposureMax, setViewExposureMax] = useState('');
   const [viewExposureSpeed, setViewExposureSpeed] = useState('');
   const [viewToneMapping, setViewToneMapping] = useState('neutral');
+  const [viewEnvironmentImage, setViewEnvironmentImage] = useState('');
   const [viewBloom, setViewBloom] = useState(0);
   const [viewBloomLabel, setViewBloomLabel] = useState('0.00');
   const [viewBloomThreshold, setViewBloomThreshold] = useState('');
@@ -434,6 +447,38 @@ export default function StudioApp() {
   const [createPromptBtnLabel, setCreatePromptBtnLabel] = useState('Generate 3D Scene');
   const [createPromptCanSubmit, setCreatePromptCanSubmit] = useState(false);
 
+  // Contextual plugin panels & optional articulated robotics state
+  const [detectedPlugins, setDetectedPlugins] = useState([]);
+  const [hasRoboticsPlugin, setHasRoboticsPlugin] = useState(false);
+  const [contextualTabVisible, setContextualTabVisible] = useState(false);
+  const [contextualTabId, setContextualTabId] = useState('');
+  const [contextualTabLabel, setContextualTabLabel] = useState('');
+  const [contextualTabIcon, setContextualTabIcon] = useState('');
+  const [contextualTabMode, setContextualTabMode] = useState('none');
+  const [roboticsReady, setRoboticsReady] = useState(false);
+  const [roboticsSupported, setRoboticsSupported] = useState(true);
+  const [roboticsRobotIds, setRoboticsRobotIds] = useState([]);
+  const [roboticsJoints, setRoboticsJoints] = useState([]);
+  const [roboticsFramesVisible, setRoboticsFramesVisible] = useState(false);
+  const [roboticsFrameCount, setRoboticsFrameCount] = useState(0);
+  const [roboticsSelectedLink, setRoboticsSelectedLink] = useState(null);
+  const [roboticsEePose, setRoboticsEePose] = useState(null);
+  const [roboticsHasRecording, setRoboticsHasRecording] = useState(false);
+  const [roboticsPlaying, setRoboticsPlaying] = useState(false);
+  const [roboticsCurrentTimeNs, setRoboticsCurrentTimeNs] = useState(0);
+  const [roboticsDurationNs, setRoboticsDurationNs] = useState(0);
+  const [roboticsTimeLabel, setRoboticsTimeLabel] = useState('00:00.00 / 00:00.00');
+  const [roboticsProgressPct, setRoboticsProgressPct] = useState(0);
+  const [roboticsSpeed, setRoboticsSpeed] = useState(1);
+  const [roboticsLooping, setRoboticsLooping] = useState(false);
+  const [roboticsOverallStatus, setRoboticsOverallStatus] = useState('valid');
+  const [roboticsGapLabel, setRoboticsGapLabel] = useState('');
+  const [roboticsGapSegments, setRoboticsGapSegments] = useState([]);
+  const [roboticsTaskInstruction, setRoboticsTaskInstruction] = useState('');
+  const [roboticsRecordingSourceLabel, setRoboticsRecordingSourceLabel] = useState('');
+  const [roboticsRecordingBusy, setRoboticsRecordingBusy] = useState(false);
+  const [roboticsRecordingError, setRoboticsRecordingError] = useState('');
+
   // Lightweight Scene Script modal state
   const [scriptModalOpen, setScriptModalOpen] = useState(false);
   const [scriptModalPath, setScriptModalPath] = useState('');
@@ -456,7 +501,10 @@ export default function StudioApp() {
   const showLayers = layerNames.length > 0;
   const isWalking = navigation === 'walkthrough';
   const showBookmarkStrip = !photoMode && bookmarkNames.length > 0 && (isWalking || savedBookmarkCount > 0);
-  const popoverBottom = showBookmarkStrip ? '112px' : '68px';
+  const showReplayDock = appReady && !photoMode && hasModel && arStatus === 'off' && roboticsHasRecording && (isWide || !drawerOpen);
+  const popoverBottom = showBookmarkStrip
+    ? (showReplayDock ? '176px' : '112px')
+    : (showReplayDock ? '126px' : '68px');
 
   const openBackendModal = () => {
     setBackendModalTab('');
@@ -690,6 +738,15 @@ export default function StudioApp() {
   const handleOpenFromUrl = (url) => {
     openFromUrl(url);
   };
+  const handleSetRobotJoint = (id, permille) => { runSetRobotJointPermille(id, permille); };
+  const handleResetRobotPose = () => { runResetRobotPose(); };
+  const handleToggleRobotFrames = () => { runToggleRobotFrames(); };
+  const handlePickRobotRecordingFile = () => { runPickRobotRecordingFile(); };
+  const handleUnloadRobotRecording = () => { runUnloadRobotRecording(); };
+  const handleToggleRobotReplayPlay = () => { runToggleRobotReplayPlay(); };
+  const handleSeekRobotReplay = (permille) => { runSeekRobotReplayPermille(permille); };
+  const handleCycleRobotReplaySpeed = () => { runCycleRobotReplaySpeed(); };
+  const handleToggleRobotReplayLoop = () => { runToggleRobotReplayLoop(); };
 
   return (
     <Box className="studio-root">
@@ -726,6 +783,7 @@ export default function StudioApp() {
         exposureMax={viewExposureMax}
         exposureSpeed={viewExposureSpeed}
         toneMapping={viewToneMapping}
+        environmentImage={viewEnvironmentImage}
         bloom={viewBloom}
         bloomThreshold={viewBloomThreshold}
         bloomRadius={viewBloomRadius}
@@ -779,6 +837,9 @@ export default function StudioApp() {
         editRevision={editRevision}
         photoCaptureOptions={photoCaptureOptions}
         photoCaptureRevision={photoCaptureRevision}
+        roboticsUi={false}
+        roboticsReplayUi={false}
+        roboticsFrames={roboticsFramesVisible}
         onSceneLoaded={(e) =>
           onSceneLoaded({
             hasWalkable: e.hasWalkable,
@@ -791,6 +852,29 @@ export default function StudioApp() {
             triCount: e.triCount,
             cameraTarget: e.cameraTarget,
             threeLiveJson: e.threeLiveJson,
+            detectedPluginsJson: e.detectedPluginsJson,
+          })
+        }
+        onRoboticsState={(e) =>
+          runOnRoboticsState({
+            ready: e.ready,
+            robotIdsJson: e.robotIdsJson,
+            jointsJson: e.jointsJson,
+            framesJson: e.framesJson,
+            selectedLinkJson: e.selectedLinkJson,
+            replayStateJson: e.replayStateJson,
+          })
+        }
+        onRoboticsReplayTick={(e) =>
+          runOnRoboticsReplayTick({
+            currentTimeNs: e.currentTimeNs,
+            durationNs: e.durationNs,
+            playing: e.playing,
+            speed: e.speed,
+            looping: e.looping,
+            overallStatus: e.overallStatus,
+            activeGapJson: e.activeGapJson,
+            eePoseJson: e.eePoseJson,
           })
         }
         onError={(e) =>
@@ -920,7 +1004,8 @@ export default function StudioApp() {
         {!photoOpen && showBookmarkStrip && (
           <BookmarkStrip
             activeBookmark={activeBookmark} bookmarkNames={bookmarkNames} drawerOpen={drawerOpen}
-            isWide={isWide} photoMode={photoMode} onSelectBookmark={handleSelectBookmark}
+            isWide={isWide} photoMode={photoMode} shiftedAboveReplay={showReplayDock}
+            onSelectBookmark={handleSelectBookmark}
           />
         )}
 
@@ -961,9 +1046,24 @@ export default function StudioApp() {
           />
         )}
 
+        {showReplayDock && (
+          <ReplayDock
+            drawerOpen={drawerOpen} isWide={isWide} roboticsGapLabel={roboticsGapLabel}
+            roboticsGapSegments={roboticsGapSegments} roboticsLooping={roboticsLooping}
+            roboticsPlaying={roboticsPlaying} roboticsProgressPct={roboticsProgressPct}
+            roboticsSpeed={roboticsSpeed} roboticsTimeLabel={roboticsTimeLabel}
+            onCycleRobotReplaySpeed={handleCycleRobotReplaySpeed}
+            onSeekRobotReplay={handleSeekRobotReplay}
+            onToggleRobotReplayLoop={handleToggleRobotReplayLoop}
+            onToggleRobotReplayPlay={handleToggleRobotReplayPlay}
+          />
+        )}
+
         {appReady && !photoMode && hasModel && arStatus === 'off' && (
           <BottomDock
             activeBookmark={activeBookmark} activeTab={activeTab} bookmarkNames={bookmarkNames}
+            contextualTabIcon={contextualTabIcon} contextualTabId={contextualTabId}
+            contextualTabLabel={contextualTabLabel} contextualTabVisible={contextualTabVisible}
             drawerOpen={drawerOpen} hasSolar={hasSolar} isWalking={isWalking} isWide={isWide}
             photoMode={photoMode} photoOpen={photoOpen} selectDrawerTab={selectDrawerTab}
             setDrawerOpen={setDrawerOpen} setFrameOpen={setFrameOpen}
@@ -976,7 +1076,7 @@ export default function StudioApp() {
         )}
       </Box>
 
-      {appReady && hasModel && arPill && arAvailable && !photoMode && !drawerOpen && !sunOpen && (
+      {appReady && hasModel && arPill && arAvailable && !photoMode && !drawerOpen && !sunOpen && !showReplayDock && (
         <ArPill
           arStatus={arStatus} xrDevice={xrDevice} xrEnterLabel={xrEnterLabel}
           onActivateAR={handleActivateAR}
@@ -995,17 +1095,28 @@ export default function StudioApp() {
             canShareLink={canShareLink} canUndo={canUndo}
             checksExpanded={checksExpanded} checksItems={checksItems} checksOk={checksOk}
             checksSummary={checksSummary} compileMsLabel={compileMsLabel}
+            contextualTabIcon={contextualTabIcon} contextualTabId={contextualTabId}
+            contextualTabLabel={contextualTabLabel} contextualTabVisible={contextualTabVisible}
             directPendingImage={directPendingImage} editError={editError} editLogs={editLogs}
             editLogsOpen={editLogsOpen} editSpeedMode={editSpeedMode} editSteps={editSteps}
             entryFile={entryFile} explode={explode} explodeLabel={explodeLabel}
             extraExportsList={extraExportsList} hasChecks={hasChecks} hasModel={hasModel}
-            headsetOptionsOpen={headsetOptionsOpen} historyItems={historyItems}
+            hasRoboticsPlugin={hasRoboticsPlugin} headsetOptionsOpen={headsetOptionsOpen} historyItems={historyItems}
             historyOpen={historyOpen} inlineCode={inlineCode} isEditing={isEditing}
             measureReadout={measureReadout} meshCount={meshCount} modelBytesLabel={modelBytesLabel}
             modelFile={modelFile} modelSize={modelSize} openBackendModal={openBackendModal}
             phoneQr={phoneQr} phoneQrNote={phoneQrNote} phoneQrOpen={phoneQrOpen}
             primaryGlbSizeLabel={primaryGlbSizeLabel} promptText={promptText} refFiles={refFiles}
-            reopenBridgeTitle={reopenBridgeTitle} roomBusy={roomBusy} roomPreview={roomPreview} sectionAxis={sectionAxis}
+            reopenBridgeTitle={reopenBridgeTitle}
+            roboticsEePose={roboticsEePose} roboticsFrameCount={roboticsFrameCount}
+            roboticsFramesVisible={roboticsFramesVisible}
+            roboticsHasRecording={roboticsHasRecording} roboticsJoints={roboticsJoints}
+            roboticsReady={roboticsReady} roboticsRecordingBusy={roboticsRecordingBusy}
+            roboticsRecordingError={roboticsRecordingError}
+            roboticsRecordingSourceLabel={roboticsRecordingSourceLabel}
+            roboticsRobotIds={roboticsRobotIds} roboticsSelectedLink={roboticsSelectedLink}
+            roboticsSupported={roboticsSupported} roboticsTaskInstruction={roboticsTaskInstruction}
+            roomBusy={roomBusy} roomPreview={roomPreview} sectionAxis={sectionAxis}
             sectionCap={sectionCap} sectionFlipped={sectionFlipped} sectionOffset={sectionOffset}
             sectionOffsetLabel={sectionOffsetLabel} selectDrawerTab={selectDrawerTab}
             selections={selections} setChecksExpanded={setChecksExpanded}
@@ -1030,7 +1141,10 @@ export default function StudioApp() {
             onPickFiles={handlePickFiles} onGoToPhoneQr={handleGoToPhoneQr} onOpenOnPhone={handleOpenOnPhone} onSetRoomPreview={handleSetRoomPreview}
             onSetViewOption={handleSetViewOption} onResetView={handleResetView}
             onActivateAR={handleActivateAR} onExportModel={handleExportModel}
-            onOpenUrl={handleOpenUrl}
+            onOpenUrl={handleOpenUrl} onPickRobotRecordingFile={handlePickRobotRecordingFile}
+            onResetRobotPose={handleResetRobotPose} onSetRobotJoint={handleSetRobotJoint}
+            onToggleRobotFrames={handleToggleRobotFrames}
+            onUnloadRobotRecording={handleUnloadRobotRecording}
           />
         </Box>
       )}
@@ -1049,17 +1163,28 @@ export default function StudioApp() {
             canShareLink={canShareLink} canUndo={canUndo}
             checksExpanded={checksExpanded} checksItems={checksItems} checksOk={checksOk}
             checksSummary={checksSummary} compileMsLabel={compileMsLabel}
+            contextualTabIcon={contextualTabIcon} contextualTabId={contextualTabId}
+            contextualTabLabel={contextualTabLabel} contextualTabVisible={contextualTabVisible}
             directPendingImage={directPendingImage} editError={editError} editLogs={editLogs}
             editLogsOpen={editLogsOpen} editSpeedMode={editSpeedMode} editSteps={editSteps}
             entryFile={entryFile} explode={explode} explodeLabel={explodeLabel}
             extraExportsList={extraExportsList} hasChecks={hasChecks} hasModel={hasModel}
-            headsetOptionsOpen={headsetOptionsOpen} historyItems={historyItems}
+            hasRoboticsPlugin={hasRoboticsPlugin} headsetOptionsOpen={headsetOptionsOpen} historyItems={historyItems}
             historyOpen={historyOpen} inlineCode={inlineCode} isEditing={isEditing}
             measureReadout={measureReadout} meshCount={meshCount} modelBytesLabel={modelBytesLabel}
             modelFile={modelFile} modelSize={modelSize} openBackendModal={openBackendModal}
             phoneQr={phoneQr} phoneQrNote={phoneQrNote} phoneQrOpen={phoneQrOpen}
             primaryGlbSizeLabel={primaryGlbSizeLabel} promptText={promptText} refFiles={refFiles}
-            reopenBridgeTitle={reopenBridgeTitle} roomBusy={roomBusy} roomPreview={roomPreview} sectionAxis={sectionAxis}
+            reopenBridgeTitle={reopenBridgeTitle}
+            roboticsEePose={roboticsEePose} roboticsFrameCount={roboticsFrameCount}
+            roboticsFramesVisible={roboticsFramesVisible}
+            roboticsHasRecording={roboticsHasRecording} roboticsJoints={roboticsJoints}
+            roboticsReady={roboticsReady} roboticsRecordingBusy={roboticsRecordingBusy}
+            roboticsRecordingError={roboticsRecordingError}
+            roboticsRecordingSourceLabel={roboticsRecordingSourceLabel}
+            roboticsRobotIds={roboticsRobotIds} roboticsSelectedLink={roboticsSelectedLink}
+            roboticsSupported={roboticsSupported} roboticsTaskInstruction={roboticsTaskInstruction}
+            roomBusy={roomBusy} roomPreview={roomPreview} sectionAxis={sectionAxis}
             sectionCap={sectionCap} sectionFlipped={sectionFlipped} sectionOffset={sectionOffset}
             sectionOffsetLabel={sectionOffsetLabel} selectDrawerTab={selectDrawerTab}
             selections={selections} setChecksExpanded={setChecksExpanded}
@@ -1084,7 +1209,10 @@ export default function StudioApp() {
             onPickFiles={handlePickFiles} onGoToPhoneQr={handleGoToPhoneQr} onOpenOnPhone={handleOpenOnPhone} onSetRoomPreview={handleSetRoomPreview}
             onSetViewOption={handleSetViewOption} onResetView={handleResetView}
             onActivateAR={handleActivateAR} onExportModel={handleExportModel}
-            onOpenUrl={handleOpenUrl}
+            onOpenUrl={handleOpenUrl} onPickRobotRecordingFile={handlePickRobotRecordingFile}
+            onResetRobotPose={handleResetRobotPose} onSetRobotJoint={handleSetRobotJoint}
+            onToggleRobotFrames={handleToggleRobotFrames}
+            onUnloadRobotRecording={handleUnloadRobotRecording}
           />
         </Box>
       )}

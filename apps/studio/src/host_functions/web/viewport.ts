@@ -416,6 +416,8 @@ export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
       cfg && typeof cfg.toneMapping === 'string' && cfg.toneMapping.trim()
         ? cfg.toneMapping.trim()
         : DEFAULT_VIEW_TONE_MAPPING;
+    const nextEnv =
+      cfg && typeof cfg.environmentImage === 'string' ? cfg.environmentImage.trim() : '';
     const nextBloom =
       heavy && cfg && typeof cfg.bloom === 'number' && Number.isFinite(cfg.bloom) && cfg.bloom > 0
         ? cfg.bloom
@@ -426,11 +428,14 @@ export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
       write('viewExposureAttr', nextExpAttr);
       write('viewExposureLabel', isAutoExp ? 'Auto' : nextExp.toFixed(2));
       write('viewToneMapping', nextTm);
+      write('viewEnvironmentImage', nextEnv);
       write('viewBloom', nextBloom);
       write('viewBloomLabel', nextBloom.toFixed(2));
     });
     setAttrIfChanged(target, 'exposure', nextExpAttr);
     setAttrIfChanged(target, 'tone-mapping', nextTm);
+    if (nextEnv) setAttrIfChanged(target, 'environment-image', nextEnv);
+    else removeAttrIfPresent(target, 'environment-image');
     if (nextBloom > 0) setAttrIfChanged(target, 'bloom', nextBloom);
     else removeAttrIfPresent(target, 'bloom');
   }
@@ -461,6 +466,7 @@ export function resetViewState(reapplyConfig) {
     write('viewExposureMin', '');
     write('viewExposureMax', '');
     write('viewExposureSpeed', '');
+    write('viewEnvironmentImage', '');
     write('viewAmbientOcclusion', 'off');
     write('viewAmbientOcclusionIntensity', '');
     write('viewAmbientOcclusionRadius', '');
@@ -497,6 +503,7 @@ export function resetViewState(reapplyConfig) {
       removeAttrIfPresent(vp, 'exposure-min');
       removeAttrIfPresent(vp, 'exposure-max');
       removeAttrIfPresent(vp, 'exposure-speed');
+      removeAttrIfPresent(vp, 'environment-image');
     }
   }
 }
