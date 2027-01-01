@@ -269,6 +269,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld
 
     steps:
       - name: Checkout repository
@@ -293,7 +295,10 @@ jobs:
           toolchain: stable
           components: rustfmt, clippy
 
-      - name: Cache Cargo registry and build artifacts
+      - name: Install lld linker
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends lld
+
+      - name: Cache Cargo registry and debug build artifacts
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: |
@@ -301,9 +306,9 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: cargo-${{ runner.os }}-${{ github.event_name == 'pull_request' && 'pr' || 'full' }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+          key: cargo-${{ runner.os }}-debug-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'compiler/Cargo.toml') }}
           restore-keys: |
-            cargo-${{ runner.os }}-${{ github.event_name == 'pull_request' && 'pr' || 'full' }}-
+            cargo-${{ runner.os }}-debug-
 
       - name: Rustfmt check
         run: cargo fmt --manifest-path compiler/Cargo.toml -- --check
@@ -338,15 +343,62 @@ jobs:
       - name: Run compiler unit tests (debug, with JNI)
         run: cargo test --manifest-path compiler/Cargo.toml --features jni -- --test-threads=1
 
-      # Release must also be tested, because several behaviours exist *only* in this profile:
-      #   * `panic = "unwind"` is set in `[profile.release]` (and inherited by `ci-release`),
-      #     so every `catch_unwind` FFI/JNI firewall in lib.rs, ffi.rs and jni.rs is exercised.
-      #   * `lto` and `opt-level = 3` are release-only, and this crate has `unsafe` FFI, so
-      #     optimizer-sensitive bugs surface nowhere else.
-      #   * The SECURITY_3D_*_CEILING_MS release values are the real product constraints;
-      #     their debug counterparts are far too loose to act as regression tripwires.
-      # PRs use `ci-release` (thin LTO, 16 codegen units); pushes to `main` and manual runs
-      # use full `[profile.release]` (fat LTO, codegen-units = 1).
+  # Release runs in parallel with `test-rust` (debug) so the two `--test-threads=1` suites
+  # do not serialize on a single runner. Several behaviours exist *only* in this profile:
+  #   * `panic = "unwind"` is set in `[profile.release]` (and inherited by `ci-release`),
+  #     so every `catch_unwind` FFI/JNI firewall in lib.rs, ffi.rs and jni.rs is exercised.
+  #   * `lto` and `opt-level = 3` are release-only, and this crate has `unsafe` FFI, so
+  #     optimizer-sensitive bugs surface nowhere else.
+  #   * The SECURITY_3D_*_CEILING_MS release values are the real product constraints;
+  #     their debug counterparts are far too loose to act as regression tripwires.
+  # PRs use `ci-release` (thin LTO, 16 codegen units); pushes to `main` and manual runs
+  # use full `[profile.release]` (fat LTO, codegen-units = 1).
+  test-rust-release:
+    name: Rust Compiler Suite (Release, Ubuntu)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '20.x'
+
+      - name: Build embedded JS engine asset
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master; stable toolchain below
+        with:
+          toolchain: stable
+
+      - name: Install lld linker
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends lld
+
+      - name: Cache Cargo registry and release build artifacts
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/${{ github.event_name == 'pull_request' && 'ci-release' || 'release' }}/
+          key: cargo-${{ runner.os }}-release-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'compiler/Cargo.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-release-pr-
+            cargo-${{ runner.os }}-release-main-
+
       - name: Run compiler unit tests (release profile, with JNI)
         env:
           CARGO_PROFILE: ${{ github.event_name == 'pull_request' && 'ci-release' || 'release' }}
@@ -495,9 +547,9 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: cargo-${{ runner.os }}-${{ github.event_name == 'pull_request' && 'pr' || 'full' }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+          key: cargo-${{ runner.os }}-swift-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'compiler/Cargo.toml') }}
           restore-keys: |
-            cargo-${{ runner.os }}-${{ github.event_name == 'pull_request' && 'pr' || 'full' }}-
+            cargo-${{ runner.os }}-swift-
 
       - name: Build XCFramework
         env:
