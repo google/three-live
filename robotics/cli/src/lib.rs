@@ -15,4 +15,5 @@
 //! Library crate for `three-live-robotics` CLI.
 
 pub mod inspect;
+pub mod mcap;
 pub mod urdf;

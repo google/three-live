@@ -19,6 +19,7 @@ on:
     branches: [main]
     paths:
       - 'robotics/**'
+      - 'examples/robotics/assets/so101.glb'
       - 'compiler/src/native_layer.rs'
       - 'scripts/check_robotics_layers.sh'
       - '.github/workflows/robotics.yml'
@@ -37,6 +38,7 @@ on:
     branches: [main]
     paths:
       - 'robotics/**'
+      - 'examples/robotics/assets/so101.glb'
       - 'compiler/src/native_layer.rs'
       - 'scripts/check_robotics_layers.sh'
       - '.github/workflows/robotics.yml'
@@ -150,6 +152,39 @@ jobs:
         run: |
           cargo fmt -p three-live-robotics-cli --check
           cargo clippy --locked -p three-live-robotics-cli --all-targets -- -D warnings
+
+  mcap-interop:
+    name: MCAP real-world interop (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+
+      - name: Install official Apache-2.0 MCAP, ZSTD, and LZ4 Python packages
+        run: |
+          python -m pip install --no-cache-dir --only-binary=:all: 'mcap>=1.1,<2' 'zstandard>=0.22,<1' 'lz4>=4.3,<5'
+
+      - name: Build three-live-robotics and run ROS 2 MCAP interop tests (none/lz4/zstd)
+        run: |
+          cargo build --locked --profile ci-release -p three-live-robotics-cli
+          python robotics/cli/tests/test_mcap_ros2_interop.py
 
   mjcf-converter:
     name: MJCF converter (${{ matrix.os }})

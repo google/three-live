@@ -19,7 +19,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use three_live_robotics_cli::inspect::inspect_bytes_to_json;
+use three_live_robotics::ValueType;
+use three_live_robotics_cli::inspect::{
+    inspect_bytes_to_json, inspect_mcap_path, peek_is_mcap_or_sqlite,
+};
+use three_live_robotics_cli::mcap::{
+    convert_ros2_mcap, GapPolicy, McapConvertOptions, TimestampSource,
+};
 use three_live_robotics_cli::urdf::{
     convert_urdf_file_to_glb, normalize_lexical, read_bounded_file, ConvertUrdfOptions, FrontAxis,
 };
@@ -44,11 +50,97 @@ enum Commands {
         #[command(subcommand)]
         command: UrdfCommands,
     },
-    /// Inspect a robot GLB (`threeLive.robotics` v1) or `.tlrec` v1 binary recording.
+    /// Convert MCAP robot recordings into compact `.tlrec` sidecars or embedded GLB files.
+    Mcap {
+        #[command(subcommand)]
+        command: McapCommands,
+    },
+    /// Inspect a robot GLB (`threeLive.robotics` v1), `.tlrec` v1 recording, or `.mcap` file.
     Inspect {
-        /// Path to a `.glb` or `.tlrec` file.
+        /// Path to a `.glb`, `.tlrec`, or `.mcap` file.
         path: PathBuf,
     },
+}
+
+#[derive(Subcommand, Debug)]
+enum McapCommands {
+    /// Convert an MCAP file into a `.tlrec` v1 recording (or embed it into a robot GLB).
+    Convert(McapConvertArgs),
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+enum TimestampSourceArg {
+    Auto,
+    Header,
+    Log,
+}
+
+impl From<TimestampSourceArg> for TimestampSource {
+    fn from(v: TimestampSourceArg) -> Self {
+        match v {
+            TimestampSourceArg::Auto => TimestampSource::Auto,
+            TimestampSourceArg::Header => TimestampSource::Header,
+            TimestampSourceArg::Log => TimestampSource::Log,
+        }
+    }
+}
+
+#[derive(Parser, Debug)]
+struct McapConvertArgs {
+    /// Input `.mcap` recording path.
+    input: PathBuf,
+
+    /// Output `.tlrec` path (required unless `--embed-into` is specified).
+    #[arg(short = 'o', long = "output")]
+    output: Option<PathBuf>,
+
+    /// Embed the recording directly into a copy of `--robot` and write the combined GLB here.
+    #[arg(long = "embed-into", value_name = "OUT_GLB")]
+    embed_into: Option<PathBuf>,
+
+    /// Robot GLB (`threeLive.robotics` v1) to validate joint bindings, infer `--base-frame`, or embed into.
+    #[arg(long = "robot", value_name = "ROBOT_GLB")]
+    robot: Option<PathBuf>,
+
+    /// Specific ROS 2 `JointState` topic(s) to read (repeatable; default: auto-discover all).
+    #[arg(long = "joint-topic", value_name = "TOPIC")]
+    joint_topics: Vec<String>,
+
+    /// Fixed world frame for `/tf` base pose extraction (e.g. `odom`, `map`, `world`).
+    #[arg(long = "fixed-frame", value_name = "FRAME")]
+    fixed_frame: Option<String>,
+
+    /// Robot base frame for `/tf` base pose extraction (defaults to root link when `--robot` is set).
+    #[arg(long = "base-frame", value_name = "FRAME")]
+    base_frame: Option<String>,
+
+    /// Subtract initial `/tf` base translation so the robot starts at the scene origin.
+    #[arg(long = "zero-origin")]
+    zero_origin: bool,
+
+    /// Gap detection threshold: `auto` (default: `max(0.25s, 4*median_dt)`) or seconds (e.g. `0.5`).
+    #[arg(long = "gap-threshold", default_value = "auto", value_name = "AUTO|SECONDS")]
+    gap_threshold: String,
+
+    /// Timestamp source for ROS messages (`auto`, `header`, or `log`).
+    #[arg(long = "timestamp-source", value_enum, default_value_t = TimestampSourceArg::Auto)]
+    timestamp_source: TimestampSourceArg,
+
+    /// Optional maximum output sample rate in Hz (decimates strictly within valid non-gap segments).
+    #[arg(long = "max-hz", value_name = "HZ")]
+    max_hz: Option<f64>,
+
+    /// Store joint tracks as `f64` instead of compact `f32`.
+    #[arg(long = "f64")]
+    use_f64: bool,
+
+    /// Optional task ID to store in `.tlrec` metadata.
+    #[arg(long = "task-id")]
+    task_id: Option<String>,
+
+    /// Optional task instruction to store in `.tlrec` metadata.
+    #[arg(long = "task-instruction")]
+    task_instruction: Option<String>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -129,6 +221,22 @@ fn parse_package_map(entries: &[String]) -> Result<BTreeMap<String, PathBuf>, St
     Ok(map)
 }
 
+fn parse_gap_policy(raw: &str) -> Result<GapPolicy, String> {
+    let t = raw.trim();
+    if t.eq_ignore_ascii_case("auto") {
+        return Ok(GapPolicy::Auto);
+    }
+    let sec: f64 = t.parse().map_err(|_| {
+        format!("--gap-threshold expects \"auto\" or positive seconds, got \"{raw}\"")
+    })?;
+    if !sec.is_finite() || !(1e-9..=86_400.0).contains(&sec) {
+        return Err(format!(
+            "--gap-threshold seconds must be finite in [1e-9, 86400], got \"{raw}\""
+        ));
+    }
+    Ok(GapPolicy::FixedNs((sec * 1e9).round().max(1.0) as u64))
+}
+
 fn run(cli: Cli) -> Result<ExitCode, String> {
     match cli.command {
         Commands::Inspect { path } => {
@@ -137,11 +245,104 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 return Ok(ExitCode::from(2));
             }
             let abs = normalize_lexical(&path);
-            let bytes = read_bounded_file(&abs, MAX_INSPECT_FILE_BYTES, "file")?;
-            let val = inspect_bytes_to_json(&bytes)?;
+            let val = if peek_is_mcap_or_sqlite(&abs)? {
+                let info = inspect_mcap_path(&abs)?;
+                serde_json::to_value(&info).map_err(|e| format!("JSON serialize error: {e}"))?
+            } else {
+                let bytes = read_bounded_file(&abs, MAX_INSPECT_FILE_BYTES, "file")?;
+                inspect_bytes_to_json(&bytes)?
+            };
             let pretty = serde_json::to_string_pretty(&val)
                 .map_err(|e| format!("JSON format error: {e}"))?;
             println!("{pretty}");
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Mcap { command: McapCommands::Convert(args) } => {
+            if args.input.as_os_str().is_empty() {
+                eprintln!("error: mcap convert requires a non-empty input path");
+                return Ok(ExitCode::from(2));
+            }
+            if args.output.is_none() && args.embed_into.is_none() {
+                eprintln!(
+                    "error: mcap convert requires -o <out.tlrec> and/or --embed-into <out.glb>"
+                );
+                return Ok(ExitCode::from(2));
+            }
+            if args.output.as_ref().is_some_and(|p| p.as_os_str().is_empty()) {
+                eprintln!("error: -o/--output requires a non-empty path");
+                return Ok(ExitCode::from(2));
+            }
+            if args.embed_into.as_ref().is_some_and(|p| p.as_os_str().is_empty()) {
+                eprintln!("error: --embed-into requires a non-empty path");
+                return Ok(ExitCode::from(2));
+            }
+            let gap_policy = match parse_gap_policy(&args.gap_threshold) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return Ok(ExitCode::from(2));
+                }
+            };
+            if args.fixed_frame.is_none() && (args.zero_origin || args.base_frame.is_some()) {
+                eprintln!(
+                    "warning: --base-frame / --zero-origin have no effect without --fixed-frame"
+                );
+            }
+            let opts = McapConvertOptions {
+                robot_glb: args.robot,
+                joint_topics: args.joint_topics,
+                fixed_frame: args.fixed_frame,
+                base_frame: args.base_frame,
+                zero_origin: args.zero_origin,
+                gap_policy,
+                timestamp_source: args.timestamp_source.into(),
+                max_hz: args.max_hz,
+                value_type: if args.use_f64 { ValueType::F64 } else { ValueType::F32 },
+                task_id: args.task_id,
+                task_instruction: args.task_instruction,
+            };
+            let res = convert_ros2_mcap(&args.input, &opts, args.embed_into.is_some())?;
+
+            if let Some(ref out_path) = args.output {
+                let abs_out = normalize_lexical(out_path);
+                if let Some(parent) = abs_out.parent() {
+                    fs::create_dir_all(parent).map_err(|e| {
+                        format!("failed to create directory \"{}\": {e}", parent.display())
+                    })?;
+                }
+                fs::write(&abs_out, &res.tlrec)
+                    .map_err(|e| format!("failed to write \"{}\": {e}", abs_out.display()))?;
+            }
+            if let (Some(ref emb_path), Some(ref emb_bytes)) = (&args.embed_into, &res.embedded_glb)
+            {
+                let abs_emb = normalize_lexical(emb_path);
+                if let Some(parent) = abs_emb.parent() {
+                    fs::create_dir_all(parent).map_err(|e| {
+                        format!("failed to create directory \"{}\": {e}", parent.display())
+                    })?;
+                }
+                fs::write(&abs_emb, emb_bytes)
+                    .map_err(|e| format!("failed to write \"{}\": {e}", abs_emb.display()))?;
+            }
+
+            let s = &res.stats;
+            let dur_s = s.duration_ns as f64 / 1e9;
+            let kb = s.tlrec_bytes as f64 / 1024.0;
+            println!(
+                "Converted MCAP ({dur_s:.2} s, {kb:.1} KB .tlrec)\n  Joint tracks: {} | Base pose tracks: {} | Time tables: {} | Gaps: {}\n  Chunks read: {} | Chunks skipped: {}",
+                s.joint_track_count,
+                s.base_pose_track_count,
+                s.time_table_count,
+                s.timeline_gap_count,
+                s.chunks_read,
+                s.chunks_skipped,
+            );
+            if let Some(matched) = s.matched_joint_count {
+                println!("  Matched robot joints: {matched}");
+            }
+            for w in &s.warnings {
+                eprintln!("warning: {w}");
+            }
             Ok(ExitCode::SUCCESS)
         }
         Commands::Urdf { command: UrdfCommands::Convert(args) } => {

@@ -30,6 +30,8 @@ path = "src/lib.rs"
 
 [dependencies]
 clap = { version = "4.4", features = ["derive"] }
+lz4_flex = "1.0"
+ruzstd = "0.9"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 three-live-robotics-core = { path = "../core" }

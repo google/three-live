@@ -14,7 +14,11 @@
 
 //! Inspection helpers for robot GLB (`threeLive.robotics` v1) and `.tlrec` v1 binary recordings.
 
+use crate::mcap::{check_not_sqlite_bag, read_mcap_summary, MCAP_MAGIC};
 use serde::Serialize;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::Path;
 use three_live_robotics::{
     extract_embedded_recording_from_glb, BoundRecording, MimicSpec, RecordingExtraMetadata,
     RobotModel, RobotRecording, TimelineGap, TLREC_MAGIC, TLREC_SCHEMA_VERSION,
@@ -200,6 +204,113 @@ fn summarize_recording(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectedMcapTopic {
+    pub channel_id: u16,
+    pub topic: String,
+    pub message_encoding: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectedMcap {
+    pub format: &'static str,
+    pub profile: String,
+    pub library: String,
+    pub has_summary: bool,
+    pub chunk_count: usize,
+    pub compressions: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ns: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_sec: Option<f64>,
+    pub topics: Vec<InspectedMcapTopic>,
+}
+
+/// Inspects an MCAP file on disk via its Summary section (constant memory on multi-GB files).
+pub fn inspect_mcap_path(path: &Path) -> Result<InspectedMcap, String> {
+    let summary = read_mcap_summary(path)?;
+    let topics = summary
+        .channels
+        .values()
+        .map(|ch| {
+            let schema = summary.schemas.get(&ch.schema_id).map(|s| s.name.clone());
+            let message_count = summary
+                .statistics
+                .as_ref()
+                .and_then(|st| st.channel_message_counts.get(&ch.id).copied());
+            InspectedMcapTopic {
+                channel_id: ch.id,
+                topic: ch.topic.clone(),
+                message_encoding: ch.message_encoding.clone(),
+                schema,
+                message_count,
+            }
+        })
+        .collect();
+
+    let (message_count, duration_ns, duration_sec, chunk_count) =
+        if let Some(ref st) = summary.statistics {
+            let dur = if st.message_count > 0 && st.message_end_time >= st.message_start_time {
+                Some(st.message_end_time - st.message_start_time)
+            } else {
+                Some(0)
+            };
+            (
+                Some(st.message_count),
+                dur,
+                dur.map(|d| d as f64 / 1e9),
+                if summary.chunk_indexes.is_empty() {
+                    st.chunk_count as usize
+                } else {
+                    summary.chunk_indexes.len()
+                },
+            )
+        } else {
+            (None, None, None, summary.chunk_indexes.len())
+        };
+
+    Ok(InspectedMcap {
+        format: "mcap",
+        profile: summary.profile,
+        library: summary.library,
+        has_summary: summary.has_summary,
+        chunk_count,
+        compressions: summary.compressions,
+        message_count,
+        duration_ns,
+        duration_sec,
+        topics,
+    })
+}
+
+/// Returns `true` if `path` starts with MCAP v0 magic (or is a `.db3` bag that should be guarded).
+pub fn peek_is_mcap_or_sqlite(path: &Path) -> Result<bool, String> {
+    check_not_sqlite_bag(path)?;
+    let meta =
+        fs::metadata(path).map_err(|e| format!("failed to stat \"{}\": {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("path \"{}\" is not a regular file", path.display()));
+    }
+    let mut f =
+        File::open(path).map_err(|e| format!("failed to open \"{}\": {e}", path.display()))?;
+    if !f.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(format!("path \"{}\" is not a regular file", path.display()));
+    }
+    let mut head = [0u8; 8];
+    if f.read_exact(&mut head).is_ok() && &head == MCAP_MAGIC {
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 /// Inspects a GLB 2.0 or `.tlrec` v1 byte buffer by magic header, returning formatted JSON.
 pub fn inspect_bytes_to_json(bytes: &[u8]) -> Result<serde_json::Value, String> {
     if bytes.len() >= 4 && &bytes[0..4] == b"glTF" {
@@ -209,7 +320,9 @@ pub fn inspect_bytes_to_json(bytes: &[u8]) -> Result<serde_json::Value, String> 
         let info = inspect_tlrec(bytes)?;
         serde_json::to_value(&info).map_err(|e| format!("JSON serialize error: {e}"))
     } else {
-        Err("unrecognized file format (expected binary GLB 2.0 \"glTF\" or .tlrec v1 \"TLRC\")"
-            .to_string())
+        Err(
+            "unrecognized file format (expected binary GLB 2.0 \"glTF\", .tlrec v1 \"TLRC\", or MCAP v0)"
+                .to_string(),
+        )
     }
 }
