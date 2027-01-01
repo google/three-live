@@ -1458,9 +1458,16 @@ export const roboticsPlugin: ThreeLivePlugin = {
   },
   onElementConnected(host: unknown): void {
     const el = host as RoboticsHostElement | null;
-    if (!el || typeof el !== 'object' || el.__tlRoboticsInstalled) return;
-    el.__tlRoboticsInstalled = true;
+    if (!el || typeof el !== 'object') return;
     let ctrl = controllers.get(el);
+    if (el.__tlRoboticsInstalled && ctrl) {
+      if (el.viewer) {
+        viewerToHost.set(el.viewer, el);
+        if (el.viewer.gltf && !ctrl.hasLoadedGltf(el.viewer.gltf)) ctrl.refresh(el.viewer);
+      }
+      return;
+    }
+    el.__tlRoboticsInstalled = true;
     if (!ctrl) controllers.set(el, (ctrl = new RoboticsController(el)));
     if (el.viewer) viewerToHost.set(el.viewer, el);
     const get = () => activeCtrl(el);

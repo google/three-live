@@ -81,6 +81,7 @@ npx -y -p three-live three-live-cli render robot.glb --recording episode.tlrec -
 <!-- Sidecar `.tlrec` (omit `robotics-recording` when using an `--embed-into` GLB): -->
 <three-live
   src="robot.glb"
+  capabilities="viewer"
   robotics-recording="episode.tlrec"
   robotics-replay-ui
   robotics-ui="top-right collapsed"
@@ -100,9 +101,9 @@ npx -y -p three-live three-live-cli render robot.glb --recording episode.tlrec -
    - Desktop / orbit / static Quick Look / Scene Viewer: `three-live/viewer` (`three-live-viewer.min.js`) + `three-live/robotics` (`<= 22 KB gz`).
    - **Live WebXR AR** (Android Chrome, Quest, Vision Pro WebXR): use `three-live` (`three-live.min.js`) + `three-live/robotics`.
    - **Safari iOS AR Quick Look** is a static bind-pose `.usdz` preview; for live iOS/visionOS AR articulation and replay, use the native `ThreeLiveRobotics` SwiftPM package.
-3. **Know `robotics-recording` URL capability rules:**
-   - Simple same-origin relative paths (`assets/episode.tlrec`, no `..` traversal or `%` encoding), `blob:`, and `data:` URLs work with no extra capabilities.
-   - Absolute `http(s):` or cross-origin recording URLs require `capabilities="remote_content"` on `<three-live>` (or embed the recording via `--embed-into`).
+3. **Always grant `capabilities="viewer"` for `<three-live src="robot.glb">`:**
+   - All `<three-live>` capabilities default to **off** on Web — without `capabilities="viewer"` (which grants `remote_content`, `network`, `camera`, and `external_handoff` while keeping `scripts` off), `<three-live>` blocks loading `src="robot.glb"` with `Capability 'remote_content' denied`.
+   - For `robotics-recording`: simple same-origin relative paths (no `..` or `%`), `blob:`, and `data:` URLs are allowed by the plugin; absolute `http(s):` or cross-origin recording URLs also require `remote_content` (included in `capabilities="viewer"`).
 4. **Never guess `safari_sdk` feature keys or joint indices:**
    - Always run `three-live-robotics inspect <mcap_or_dir>` first. It lists every discovered episode, shard, topic, schema, and `tensorflow.Example` feature key/length so you pass accurate `--episode`, `--proprio-key`, and `--joint-map` / `--joint-map-file`.
 5. **Expand Xacro & convert legacy `.db3` rosbags upfront:**

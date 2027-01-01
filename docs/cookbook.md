@@ -831,6 +831,7 @@ npx -y -p three-live three-live-cli render robot.glb --recording episode.tlrec -
 <three-live
   id="robot"
   src="robot.glb"
+  capabilities="viewer"
   robotics-recording="episode.tlrec"
   robotics-replay-ui
   robotics-ui="top-right collapsed"

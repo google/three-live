@@ -53,6 +53,7 @@ For lightweight desktop + static Quick Look/Scene Viewer (`~284 KB gz` + `<= 22 
 <!-- Sidecar `.tlrec` recording with gap-aware transport scrubber: -->
 <three-live
   src="robot.glb"
+  capabilities="viewer"
   robotics-recording="episode.tlrec"
   robotics-replay-ui
   robotics-ui="top-right collapsed"
@@ -61,7 +62,7 @@ For lightweight desktop + static Quick Look/Scene Viewer (`~284 KB gz` + `<= 22 
 ></three-live>
 
 <!-- Or a single `--embed-into` GLB (recording is auto-detected, no `robotics-recording` needed): -->
-<three-live src="robot_with_replay.glb" robotics-replay-ui camera-controls></three-live>
+<three-live src="robot_with_replay.glb" capabilities="viewer" robotics-replay-ui camera-controls></three-live>
 ```
 
 For **live WebXR AR** (Android Chrome, Meta Quest), import the full `three-live` bundle (`three-live.min.js`), which includes `WebXRSessionManager`:
@@ -71,6 +72,7 @@ For **live WebXR AR** (Android Chrome, Meta Quest), import the full `three-live`
 <script src="dist/three-live.min.js"></script>
 <three-live
   src="robot.glb"
+  capabilities="viewer"
   robotics-recording="episode.tlrec"
   robotics-replay-ui
   robotics-ui="top-right collapsed"
