@@ -6732,7 +6732,7 @@ export class ThreeLiveElement extends BaseElement {
       );
     },
   );
-  for (const p of 'cameraControls outlineSelected autoplay disableZoom disablePan disableTap withCredentials generateSchema'.split(
+  for (const p of 'cameraControls autoRotate outlineSelected autoplay disableZoom disablePan disableTap withCredentials generateSchema'.split(
     ' ',
   )) {
     const a = kebab(p);
@@ -6742,22 +6742,14 @@ export class ThreeLiveElement extends BaseElement {
         return this.getBoolAttr(a);
       },
       function (this: AttrTarget, v: unknown) {
-        this.setBoolAttr(a, v);
+        // Write explicit `'false'` for `autoRotate` so callers override
+        // `scene.userData.threeLive.cameraOptions.autoRotate = true`; pass
+        // `null`/`undefined` to clear back to the scene default.
+        if (p === 'autoRotate') this.setAttr(a, v == null ? null : v ? '' : 'false');
+        else this.setBoolAttr(a, v);
       },
     );
   }
-  // Write explicit `'false'` instead of removing `auto-rotate` on `false` so
-  // callers override `scene.userData.threeLive.cameraOptions.autoRotate = true`;
-  // pass `null`/`undefined` to clear back to the scene default.
-  def(
-    'autoRotate',
-    function (this: AttrTarget) {
-      return this.getBoolAttr('auto-rotate');
-    },
-    function (this: AttrTarget, v: unknown) {
-      this.setAttr('auto-rotate', v == null ? null : v ? '' : 'false');
-    },
-  );
   for (const [p, fb] of [
     ['exposure', 1],
     ['autoRotateDelay', 3000],
