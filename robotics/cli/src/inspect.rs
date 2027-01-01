@@ -305,10 +305,7 @@ pub fn peek_is_mcap_or_sqlite(path: &Path) -> Result<bool, String> {
         return Err(format!("path \"{}\" is not a regular file", path.display()));
     }
     let mut head = [0u8; 8];
-    if f.read_exact(&mut head).is_ok() && &head == MCAP_MAGIC {
-        return Ok(true);
-    }
-    Ok(false)
+    Ok(f.read_exact(&mut head).is_ok() && &head == MCAP_MAGIC)
 }
 
 /// Inspects a GLB 2.0 or `.tlrec` v1 byte buffer by magic header, returning formatted JSON.
