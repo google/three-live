@@ -51,6 +51,13 @@ class ArPlacementTest {
   }
 
   @Test
+  fun wallPlacementCentersVerticallyOnTheSurface() {
+    val p = ArPlacement(floatArrayOf(2f, 3f, 4f, 1f, 0.5f, 1f), wallPlacement = true)
+    p.preview(floatArrayOf(0.5f, 1.4f, -2f), 0.5f, 0f)
+    assertArrayEquals(floatArrayOf(0.5f, 1.4f, -2f), at(p, 2f, 3f, 4f), 1e-4f)
+  }
+
+  @Test
   fun largeModelsFitATabletopUnlessScaleIsFixed() {
     val room = floatArrayOf(0f, 0f, 0f, 3f, 0f, 4f) // radius 5
     assertEquals(0.06f, ArPlacement(room).scale, 1e-5f)

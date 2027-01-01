@@ -49,6 +49,14 @@ final class XRArPlacementTests: XCTestCase {
     assertNear(try at(p, SIMD3(2, 2.5, 4)), spot)
   }
 
+  func testWallPlacementCentersVerticallyOnTheSurface() throws {
+    var p = XRArPlacement(
+      center: SIMD3(2, 3, 4), halfExtents: SIMD3(1, 0.5, 1), wallPlacement: true)
+    let spot = SIMD3<Float>(0.5, 1.4, -2)
+    p.preview(at: spot, camera: SIMD3(0.5, 1.4, 0))
+    assertNear(try at(p, SIMD3(2, 3, 4)), spot)
+  }
+
   func testLargeModelsFitATabletopUnlessScaleIsFixed() {
     let room = SIMD3<Float>(3, 0, 4)  // radius 5
     XCTAssertEqual(XRArPlacement(center: .zero, halfExtents: room).scale, 0.06, accuracy: 1e-5)

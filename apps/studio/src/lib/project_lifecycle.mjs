@@ -52,13 +52,16 @@ import {apiUrl} from './url_utils.mjs';
 import {
   applyLayerState,
   applySolarMeta,
+  applySceneXrTraits,
   applyViewerState,
   buildHistoryState,
+  clearSceneXrState,
   clearSolarState,
   finiteNumOrNull,
   isNumericMood,
   mergeSidecarOverGlbDefaults,
   mergeSolarMeta,
+  refreshModelSizeFromBounds,
   resetViewStateKeys,
   resolveDefaultFovBounds,
   resolveUndoTargetId,
@@ -118,6 +121,7 @@ export async function applyProject(project, base, preserveView, navOpts) {
     sctx.sceneDefaultTarget = projTarget;
     sctx.lastCameraTarget = projTarget;
     write('viewMood', '');
+    clearSceneXrState();
     write('timeOfDayExpr', '');
     resetViewStateKeys();
   }
@@ -509,6 +513,7 @@ export async function onSceneLoaded(rawEv) {
     ? bookmarks
     : (bridgeActive ? hostSceneBms : []);
   const boundsReadout = asStr(meta && meta.boundsReadout, '');
+  const boundsGen = sctx.viewBoundsGen;
 
   // Merge viewer.solar (sidecar / bridge / extras.threeLive) on top of raw GLB
   // extras.xr.solar (matching bridge/server.mjs), including northYawDeg-only.
@@ -561,10 +566,13 @@ export async function onSceneLoaded(rawEv) {
     if (boundsReadout || sctx.platform === 'web') {
       write('modelSize', boundsReadout);
     }
+    applySceneXrTraits(meta && meta.xrTraits);
     if (sctx.platform !== 'web') {
       write('isLoadingModel', false);
     }
   });
+
+  if (!boundsReadout) void refreshModelSizeFromBounds(boundsGen);
 
   if (titleChanged) syncDocumentTitle();
 
@@ -706,6 +714,7 @@ export async function closeProjectToHome(opts) {
     write('scriptModalDiskChanged', false);
     write('meshCount', 0);
     write('triCount', 0);
+    clearSceneXrState();
     write('drawerOpen', false);
     write('historyOpen', false);
     write('layersOpen', false);

@@ -22,6 +22,7 @@ import com.google.aetherux.render.HostFunctionCallback
 import com.google.aetherux.render.HostFunctionRegistry
 import com.google.aetherux.render.HostFunctionReply
 import com.google.aetherux.render.StateStore
+import com.google.aetherux.views.threelive.ThreeLiveViewRegistry
 import java.lang.ref.WeakReference
 import java.nio.charset.StandardCharsets
 import java.util.Locale
@@ -312,9 +313,14 @@ internal fun AppHostFunctions.registerHostPrimitives() {
           if (bridgeActive) synchronized(savedBookmarksLock) { savedBookmarks.toList() }
           else loadLocalSavedBookmarks(s)
         val hostOpened = hostOpenedScene
+        val xrTraits =
+          runCatching {
+            ThreeLiveViewRegistry.resolve(store, null).currentGlbBytes()?.let { parseGlbXrTraits(it) }
+          }.getOrNull()
         val out =
           JSONObject()
             .put("threeLive", threeLive ?: JSONObject.NULL)
+            .put("xrTraits", xrTraits ?: JSONObject.NULL)
             .put("hasViewportModel", true)
             .put("boundsReadout", "")
             .put("liveCameraTarget", "")

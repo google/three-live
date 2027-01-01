@@ -133,6 +133,87 @@ export function readSceneThreeLiveFromViewport(el, extraJson) {
   return raw && typeof raw === 'object' ? raw : null;
 }
 
+function accumulateXrTrait(counts, xr) {
+  if (!xr || typeof xr !== 'object') return;
+  const phys = typeof xr.physics === 'string'
+    ? xr.physics
+    : (xr.physics && typeof xr.physics === 'object' ? xr.physics.type : '');
+  if (phys === 'dynamic') counts.physicsDynamic += 1;
+  else if (phys === 'static' || phys === 'kinematic') counts.physicsStatic += 1;
+  if (xr.grab) counts.grab += 1;
+  if (xr.scale) counts.scale += 1;
+  if (xr.pointerEvents === 'none') counts.passThrough += 1;
+  if (xr.collider === false) counts.noCollider += 1;
+  if (
+    xr.onSelect ||
+    xr.onTap ||
+    xr.onHover ||
+    xr.onGrab ||
+    xr.onRelease ||
+    xr.triggers ||
+    xr.behaviors
+  ) {
+    counts.triggers += 1;
+  }
+}
+
+function parseGlbNodesFromBytes(buf) {
+  try {
+    const view = buf instanceof ArrayBuffer
+      ? new DataView(buf)
+      : new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    if (view.byteLength < 20) return null;
+    const magic = view.getUint32(0, true);
+    const chunkLen = view.getUint32(12, true);
+    const chunkType = view.getUint32(16, true);
+    if (magic !== 0x46546c67 || chunkType !== 0x4e4f534a || chunkLen <= 0 || chunkLen > 4 * 1024 * 1024) {
+      return null;
+    }
+    if (20 + chunkLen > view.byteLength) return null;
+    const bytes = new Uint8Array(view.buffer, view.byteOffset + 20, chunkLen);
+    const root = JSON.parse(new TextDecoder('utf-8').decode(bytes));
+    return root && Array.isArray(root.nodes) ? root.nodes : null;
+  } catch {
+    return null;
+  }
+}
+
+export function readXrTraitsFromViewport(el) {
+  if (!el) return null;
+  const counts = {
+    physicsDynamic: 0,
+    physicsStatic: 0,
+    grab: 0,
+    scale: 0,
+    passThrough: 0,
+    noCollider: 0,
+    triggers: 0,
+  };
+  let scanned = false;
+  try {
+    const loaded = typeof el.getLoadedModel === 'function' ? el.getLoadedModel() : el.currentModel;
+    const gltfNodes = loaded && typeof loaded === 'object' && loaded.gltf && Array.isArray(loaded.gltf.nodes)
+      ? loaded.gltf.nodes
+      : (loaded instanceof ArrayBuffer || ArrayBuffer.isView(loaded) ? parseGlbNodesFromBytes(loaded) : null);
+    if (gltfNodes) {
+      scanned = true;
+      for (let i = 0; i < gltfNodes.length; i++) {
+        const node = gltfNodes[i];
+        if (node && node.extras && node.extras.xr) accumulateXrTrait(counts, node.extras.xr);
+      }
+    } else {
+      const root = (el.viewer && el.viewer.model) || (loaded && loaded.scene) || loaded;
+      if (root && typeof root.traverse === 'function') {
+        scanned = true;
+        root.traverse((obj) => {
+          if (obj && obj.userData && obj.userData.xr) accumulateXrTrait(counts, obj.userData.xr);
+        });
+      }
+    }
+  } catch { /* ignore */ }
+  return scanned ? counts : null;
+}
+
 export const viewportHandlers = {
   'studio.host.viewport': {
     run: async ({args}) => {

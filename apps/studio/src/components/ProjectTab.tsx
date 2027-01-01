@@ -15,9 +15,9 @@
 export function ProjectTab({
   canShareLink, checksExpanded, checksItems, checksOk, checksSummary, compileMsLabel, entryFile,
   extraExportsList, hasChecks, hasModel, inlineCode, meshCount, modelBytesLabel, modelFile,
-  primaryGlbSizeLabel, refFiles, setChecksExpanded, sourceFiles, subtitle, title, triCount,
-  onCloseProject, onOpenCreateDialog, onOpenScriptModal, onShareLink, onExportModel, onOpenUrl,
-  onPickFiles,
+  phoneQr, phoneQrNote, phoneQrOpen, primaryGlbSizeLabel, refFiles, setChecksExpanded, sourceFiles,
+  subtitle, title, triCount, xrDevice, onCloseProject, onOpenCreateDialog, onOpenOnPhone,
+  onOpenScriptModal, onShareLink, onExportModel, onOpenUrl, onPickFiles,
 }) {
   const hasScriptSource = Boolean(entryFile || inlineCode);
   const isBridgeScript = Boolean(entryFile && modelFile);
@@ -243,6 +243,42 @@ export function ProjectTab({
                       Copy
                     </Button>
                   </HStack>
+                </VStack>
+              )}
+
+              {xrDevice === 'desktop' && (
+                <VStack className="studio-g-6 studio-w-full studio-pt-4">
+                  <Box className="studio-divider-h" />
+                  <HStack
+                    className="studio-list-row studio-list-row-pad"
+                   >
+                    <VStack className="studio-grow studio-g-1">
+                      <Text className="studio-label-bright">
+                        Open on your phone
+                      </Text>
+                      <Text className="studio-caption-dim">
+                        Scan QR code to view on mobile
+                      </Text>
+                    </VStack>
+                    <Button
+                      className="studio-text-action studio-text-action-accent"
+                      aria-expanded={phoneQrOpen}
+                      onClick={() => onOpenOnPhone()}>
+                      {phoneQrOpen ? 'Hide code' : 'Show QR'}
+                    </Button>
+                  </HStack>
+                  {phoneQrOpen && (
+                    <VStack className="studio-card studio-g-10 studio-items-center studio-w-full">
+                      {phoneQr && (
+                        <Image
+                          src={phoneQr}
+                          alt="QR code that opens this scene in Studio on your phone"
+                          className="studio-qr-img"
+                        />
+                      )}
+                      <Text className="studio-body studio-lh-145">{phoneQrNote}</Text>
+                    </VStack>
+                  )}
                 </VStack>
               )}
             </VStack>

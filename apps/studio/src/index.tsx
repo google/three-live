@@ -247,6 +247,8 @@ export default function StudioApp() {
   const [xrEnterLabel, setXrEnterLabel] = useState('Enter AR');
   const [arPill, setArPill] = useState(false);
   const [arIsStill, setArIsStill] = useState(false);
+  const [arScale, setArScale] = useState('auto');
+  const [arPlacement, setArPlacement] = useState('floor');
   const [arKey, setArKey] = useState(0);
   const [arStatus, setArStatus] = useState('off');
   const [headsetOptionsOpen, setHeadsetOptionsOpen] = useState(false);
@@ -256,6 +258,8 @@ export default function StudioApp() {
   const [roomPreview, setRoomPreview] = useState(false);
   const [roomBusy, setRoomBusy] = useState(false);
   const [modelSize, setModelSize] = useState('');
+  const [xrTraitsSummary, setXrTraitsSummary] = useState('');
+  const [xrPhysicsCount, setXrPhysicsCount] = useState(0);
   const [xrDepth, setXrDepth] = useState('none');
   const [xrHands, setXrHands] = useState('none');
 
@@ -674,7 +678,11 @@ export default function StudioApp() {
   const handleLoadSampleAduDrawings = () => { runLoadSampleAduDrawings(); };
   const handleSubmitCreateFromPrompt = (args) => { runSubmitCreateFromPrompt(args); };
   const handleSubmitCreateFromMedia = (args) => { runSubmitCreateFromMedia(args); };
-  const handleOpenOnPhone = () => { runOpenOnPhone(); };
+  const handleOpenOnPhone = (opts) => { runOpenOnPhone(opts); };
+  const handleGoToPhoneQr = () => {
+    selectDrawerTab('project');
+    runOpenOnPhone({forceOpen: true});
+  };
   const handleSetRoomPreview = (args) => { runSetRoomPreview(args); };
   const handleReopenBridgeProject = () => {
     reopenBridgeProject();
@@ -709,6 +717,8 @@ export default function StudioApp() {
         ar={arAvailable}
         arKey={arKey}
         arButton={!arPill}
+        arScale={arScale}
+        arPlacement={arPlacement}
         autoplay={false}
         autoRotate={autoRotate}
         exposure={viewExposureAttr}
@@ -980,7 +990,7 @@ export default function StudioApp() {
           <Drawer
             isMobile={false} activeTab={activeTab} activeVersionId={activeVersionId}
             activeVersionLabel={activeVersionLabel} arAvailable={arAvailable} arIsStill={arIsStill}
-            autoRotate={autoRotate} backendDotColor={backendDotColor}
+            arPlacement={arPlacement} arScale={arScale} autoRotate={autoRotate} backendDotColor={backendDotColor}
             backendStatusLabel={backendStatusLabel} bridgeScratchActive={bridgeScratchActive}
             canShareLink={canShareLink} canUndo={canUndo}
             checksExpanded={checksExpanded} checksItems={checksItems} checksOk={checksOk}
@@ -1001,13 +1011,15 @@ export default function StudioApp() {
             selections={selections} setChecksExpanded={setChecksExpanded}
             setDrawerOpen={setDrawerOpen} setEditLogsOpen={setEditLogsOpen}
             setHeadsetOptionsOpen={setHeadsetOptionsOpen} setHistoryOpen={setHistoryOpen}
-            setPromptText={setPromptText} setSheetDetent={setSheetDetent} setXrDepth={setXrDepth}
+            setPromptText={setPromptText} setSheetDetent={setSheetDetent} setArPlacement={setArPlacement}
+            setArScale={setArScale} setXrDepth={setXrDepth}
             setXrHands={setXrHands} sheetDetent={sheetDetent} sourceFiles={sourceFiles}
             spatialMeasure={spatialMeasure} subtitle={subtitle} title={title} triCount={triCount} versions={versions}
             viewBloom={viewBloom} viewBloomLabel={viewBloomLabel} viewExposure={viewExposure}
             viewExposureAuto={viewExposureAuto} viewExposureLabel={viewExposureLabel}
             viewToneMapping={viewToneMapping} xrDepth={xrDepth} xrDevice={xrDevice}
-            xrEnterLabel={xrEnterLabel} xrHands={xrHands} onClearMeasure={handleClearMeasure}
+            xrEnterLabel={xrEnterLabel} xrHands={xrHands} xrPhysicsCount={xrPhysicsCount}
+            xrTraitsSummary={xrTraitsSummary} onClearMeasure={handleClearMeasure}
             onClearSelection={handleClearSelection} onRemoveSelection={handleRemoveSelection}
             onReopenBridgeProject={handleReopenBridgeProject}
             onSetEditSpeedMode={handleSetEditSpeedMode} onCloseProject={handleCloseProject}
@@ -1015,7 +1027,7 @@ export default function StudioApp() {
             onOpenCreateDialog={handleOpenCreateDialog} onOpenScriptModal={handleOpenScriptModal}
             onShareLink={handleShareLink} onCopyPrompt={handleCopyPrompt}
             onClearPendingImage={handleClearPendingImage} onSendEdit={handleSendEdit}
-            onPickFiles={handlePickFiles} onOpenOnPhone={handleOpenOnPhone} onSetRoomPreview={handleSetRoomPreview}
+            onPickFiles={handlePickFiles} onGoToPhoneQr={handleGoToPhoneQr} onOpenOnPhone={handleOpenOnPhone} onSetRoomPreview={handleSetRoomPreview}
             onSetViewOption={handleSetViewOption} onResetView={handleResetView}
             onActivateAR={handleActivateAR} onExportModel={handleExportModel}
             onOpenUrl={handleOpenUrl}
@@ -1032,7 +1044,7 @@ export default function StudioApp() {
           <Drawer
             isMobile={true} activeTab={activeTab} activeVersionId={activeVersionId}
             activeVersionLabel={activeVersionLabel} arAvailable={arAvailable} arIsStill={arIsStill}
-            autoRotate={autoRotate} backendDotColor={backendDotColor}
+            arPlacement={arPlacement} arScale={arScale} autoRotate={autoRotate} backendDotColor={backendDotColor}
             backendStatusLabel={backendStatusLabel} bridgeScratchActive={bridgeScratchActive}
             canShareLink={canShareLink} canUndo={canUndo}
             checksExpanded={checksExpanded} checksItems={checksItems} checksOk={checksOk}
@@ -1053,13 +1065,15 @@ export default function StudioApp() {
             selections={selections} setChecksExpanded={setChecksExpanded}
             setDrawerOpen={setDrawerOpen} setEditLogsOpen={setEditLogsOpen}
             setHeadsetOptionsOpen={setHeadsetOptionsOpen} setHistoryOpen={setHistoryOpen}
-            setPromptText={setPromptText} setSheetDetent={setSheetDetent} setXrDepth={setXrDepth}
+            setPromptText={setPromptText} setSheetDetent={setSheetDetent} setArPlacement={setArPlacement}
+            setArScale={setArScale} setXrDepth={setXrDepth}
             setXrHands={setXrHands} sheetDetent={sheetDetent} sourceFiles={sourceFiles}
             spatialMeasure={spatialMeasure} subtitle={subtitle} title={title} triCount={triCount} versions={versions}
             viewBloom={viewBloom} viewBloomLabel={viewBloomLabel} viewExposure={viewExposure}
             viewExposureAuto={viewExposureAuto} viewExposureLabel={viewExposureLabel}
             viewToneMapping={viewToneMapping} xrDepth={xrDepth} xrDevice={xrDevice}
-            xrEnterLabel={xrEnterLabel} xrHands={xrHands} onClearMeasure={handleClearMeasure}
+            xrEnterLabel={xrEnterLabel} xrHands={xrHands} xrPhysicsCount={xrPhysicsCount}
+            xrTraitsSummary={xrTraitsSummary} onClearMeasure={handleClearMeasure}
             onClearSelection={handleClearSelection} onRemoveSelection={handleRemoveSelection}
             onReopenBridgeProject={handleReopenBridgeProject}
             onSetEditSpeedMode={handleSetEditSpeedMode} onCloseProject={handleCloseProject}
@@ -1067,7 +1081,7 @@ export default function StudioApp() {
             onOpenCreateDialog={handleOpenCreateDialog} onOpenScriptModal={handleOpenScriptModal}
             onShareLink={handleShareLink} onCopyPrompt={handleCopyPrompt}
             onClearPendingImage={handleClearPendingImage} onSendEdit={handleSendEdit}
-            onPickFiles={handlePickFiles} onOpenOnPhone={handleOpenOnPhone} onSetRoomPreview={handleSetRoomPreview}
+            onPickFiles={handlePickFiles} onGoToPhoneQr={handleGoToPhoneQr} onOpenOnPhone={handleOpenOnPhone} onSetRoomPreview={handleSetRoomPreview}
             onSetViewOption={handleSetViewOption} onResetView={handleResetView}
             onActivateAR={handleActivateAR} onExportModel={handleExportModel}
             onOpenUrl={handleOpenUrl}

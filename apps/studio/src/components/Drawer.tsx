@@ -20,7 +20,8 @@ import {XrTab} from './XrTab';
 // Rendered twice (desktop drawer and phone sheet). Don't give an `id` to anything that changes:
 // updates go to the first element with that id, so the phone's copy would never change.
 export function Drawer({
-  isMobile, activeTab, activeVersionId, activeVersionLabel, arAvailable, arIsStill, autoRotate,
+  isMobile, activeTab, activeVersionId, activeVersionLabel, arAvailable, arIsStill, arPlacement,
+  arScale, autoRotate,
   backendDotColor, backendStatusLabel, bridgeScratchActive, canShareLink, canUndo, checksExpanded, checksItems,
   checksOk, checksSummary, compileMsLabel, directPendingImage, editError, editLogs,
   editLogsOpen, editSpeedMode, editSteps, entryFile, explode, explodeLabel, extraExportsList,
@@ -29,13 +30,13 @@ export function Drawer({
   phoneQrNote, phoneQrOpen, primaryGlbSizeLabel, promptText, refFiles, reopenBridgeTitle, roomBusy, roomPreview,
   sectionAxis, sectionCap, sectionFlipped, sectionOffset, sectionOffsetLabel, selectDrawerTab,
   selections, setChecksExpanded, setDrawerOpen, setEditLogsOpen, setHeadsetOptionsOpen,
-  setHistoryOpen, setPromptText, setSheetDetent, setXrDepth, setXrHands, sheetDetent,
+  setHistoryOpen, setPromptText, setSheetDetent, setArPlacement, setArScale, setXrDepth, setXrHands, sheetDetent,
   sourceFiles, spatialMeasure, subtitle, title, triCount, versions, viewBloom, viewBloomLabel,
   viewExposure, viewExposureAuto, viewExposureLabel, viewToneMapping, xrDepth, xrDevice,
-  xrEnterLabel, xrHands, onClearMeasure, onClearSelection, onRemoveSelection,
+  xrEnterLabel, xrHands, xrPhysicsCount, xrTraitsSummary, onClearMeasure, onClearSelection, onRemoveSelection,
   onReopenBridgeProject, onSetEditSpeedMode, onCloseProject, onRestoreVersion, onUndoVersion, onOpenCreateDialog,
   onOpenScriptModal, onShareLink, onCopyPrompt, onSetViewOption, onResetView, onActivateAR,
-  onClearPendingImage, onSendEdit, onPickFiles, onOpenOnPhone, onSetRoomPreview,
+  onClearPendingImage, onSendEdit, onPickFiles, onGoToPhoneQr, onOpenOnPhone, onSetRoomPreview,
   onExportModel, onOpenUrl,
 }) {
   return (
@@ -132,13 +133,15 @@ export function Drawer({
       )}
       {activeTab === 'xr' && (
         <XrTab
-          arAvailable={arAvailable} arIsStill={arIsStill} hasModel={hasModel}
-          headsetOptionsOpen={headsetOptionsOpen} modelSize={modelSize} phoneQr={phoneQr}
-          phoneQrNote={phoneQrNote} phoneQrOpen={phoneQrOpen} roomBusy={roomBusy}
-          roomPreview={roomPreview} setHeadsetOptionsOpen={setHeadsetOptionsOpen}
-          setXrDepth={setXrDepth} setXrHands={setXrHands} xrDepth={xrDepth} xrDevice={xrDevice}
-          xrEnterLabel={xrEnterLabel} xrHands={xrHands} onActivateAR={onActivateAR}
-          onOpenOnPhone={onOpenOnPhone} onSetRoomPreview={onSetRoomPreview}
+          arAvailable={arAvailable} arIsStill={arIsStill} arPlacement={arPlacement}
+          arScale={arScale} hasModel={hasModel} headsetOptionsOpen={headsetOptionsOpen}
+          modelSize={modelSize} roomBusy={roomBusy} roomPreview={roomPreview}
+          setArPlacement={setArPlacement} setArScale={setArScale}
+          setHeadsetOptionsOpen={setHeadsetOptionsOpen} setXrDepth={setXrDepth}
+          setXrHands={setXrHands} xrDepth={xrDepth} xrDevice={xrDevice}
+          xrEnterLabel={xrEnterLabel} xrHands={xrHands} xrPhysicsCount={xrPhysicsCount}
+          xrTraitsSummary={xrTraitsSummary} onActivateAR={onActivateAR}
+          onGoToPhoneQr={onGoToPhoneQr} onSetRoomPreview={onSetRoomPreview}
         />
       )}
       {activeTab === 'project' && (
@@ -147,12 +150,14 @@ export function Drawer({
           checksOk={checksOk} checksSummary={checksSummary} compileMsLabel={compileMsLabel}
           entryFile={entryFile} extraExportsList={extraExportsList} hasChecks={hasChecks}
           hasModel={hasModel} inlineCode={inlineCode} meshCount={meshCount}
-          modelBytesLabel={modelBytesLabel} modelFile={modelFile}
+          modelBytesLabel={modelBytesLabel} modelFile={modelFile} phoneQr={phoneQr}
+          phoneQrNote={phoneQrNote} phoneQrOpen={phoneQrOpen}
           primaryGlbSizeLabel={primaryGlbSizeLabel} refFiles={refFiles}
           setChecksExpanded={setChecksExpanded} sourceFiles={sourceFiles} subtitle={subtitle}
-          title={title} triCount={triCount} onCloseProject={onCloseProject}
-          onOpenCreateDialog={onOpenCreateDialog} onOpenScriptModal={onOpenScriptModal}
-          onShareLink={onShareLink} onExportModel={onExportModel} onOpenUrl={onOpenUrl} onPickFiles={onPickFiles}
+          title={title} triCount={triCount} xrDevice={xrDevice} onCloseProject={onCloseProject}
+          onOpenCreateDialog={onOpenCreateDialog} onOpenOnPhone={onOpenOnPhone}
+          onOpenScriptModal={onOpenScriptModal} onShareLink={onShareLink}
+          onExportModel={onExportModel} onOpenUrl={onOpenUrl} onPickFiles={onPickFiles}
         />
       )}
     </VStack>

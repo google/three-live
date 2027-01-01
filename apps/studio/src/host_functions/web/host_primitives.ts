@@ -71,6 +71,7 @@ import {
   captureLiveCamera,
   loadLocalSavedBookmarks,
   readSceneThreeLiveFromViewport,
+  readXrTraitsFromViewport,
   syncWebLensShiftAttr,
 } from './viewport_handler.ts';
 
@@ -385,6 +386,7 @@ export const hostPrimitiveHandlers = {
         const bridgeActive = isBridgeProjectActive();
         return {
           threeLive,
+          xrTraits: readXrTraitsFromViewport(tl),
           hasViewportModel,
           boundsReadout: formatBoundsReadout(tl),
           liveCameraTarget: captureLiveCamera().target || '',

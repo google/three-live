@@ -27,7 +27,7 @@ import {
 import {computeLayerState} from './layers.mjs';
 import {RAMP_BASE_SHADOW_MAP_SIZE} from './quality_ramp.mjs';
 import {computeSunHours, formatHour, localTzOffsetHours} from './solar.mjs';
-import {asStr, batch, readBool, readNum, readStr, sctx, write} from './studio_store.mjs';
+import {asStr, batch, callHost, readBool, readNum, readStr, sctx, write} from './studio_store.mjs';
 
 export function isNumericMood(raw) {
   const s = asStr(raw, '').trim();
@@ -330,9 +330,73 @@ export function resetViewStateKeys() {
     write('measureReadout', '');
     write('xrDepth', 'none');
     write('xrHands', 'none');
+    write('arScale', 'auto');
+    write('arPlacement', 'floor');
     write('roomPreview', false);
     write('phoneQrOpen', false);
   });
+}
+
+export function formatSizeReadout(size) {
+  if (!Array.isArray(size) || size.length < 3) return '';
+  const dx = Math.max(0, Number(size[0]));
+  const dy = Math.max(0, Number(size[1]));
+  const dz = Math.max(0, Number(size[2]));
+  if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz)) return '';
+  const fmt = (m) => (m < 1 ? (m * 100).toFixed(1) + ' cm' : m.toFixed(2) + ' m');
+  return fmt(dx) + ' × ' + fmt(dy) + ' × ' + fmt(dz);
+}
+
+export function formatXrTraitsSummary(traits) {
+  if (!traits || typeof traits !== 'object') return {summary: '', physicsCount: 0};
+  const n = (k) => {
+    const v = Number(traits[k]);
+    return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+  };
+  const dyn = n('physicsDynamic');
+  const stat = n('physicsStatic');
+  const grab = n('grab');
+  const scale = n('scale');
+  const triggers = n('triggers');
+  const passThrough = n('passThrough');
+  const noCollider = n('noCollider');
+  const parts = [];
+  if (dyn > 0) parts.push(dyn + ' dynamic ' + (dyn === 1 ? 'body' : 'bodies'));
+  if (stat > 0) parts.push(stat + ' static physics');
+  if (grab > 0 && grab === scale) parts.push(grab + ' grabbable & scalable');
+  else {
+    if (grab > 0) parts.push(grab + ' grabbable');
+    if (scale > 0) parts.push(scale + ' scalable');
+  }
+  if (triggers > 0) parts.push(triggers + ' ' + (triggers === 1 ? 'trigger' : 'triggers'));
+  if (passThrough > 0) parts.push(passThrough + ' tap-through');
+  if (noCollider > 0) parts.push(noCollider + ' non-colliding');
+  return {summary: parts.join(' · '), physicsCount: dyn};
+}
+
+export function clearSceneXrState() {
+  write('modelSize', '');
+  write('xrTraitsSummary', '');
+  write('xrPhysicsCount', 0);
+}
+
+export function applySceneXrTraits(traits) {
+  const info = formatXrTraitsSummary(traits);
+  write('xrTraitsSummary', info.summary);
+  write('xrPhysicsCount', info.physicsCount);
+}
+
+export function refreshModelSizeFromBounds(boundsGen) {
+  return callHost('threeLive.getBounds', {})
+    .then((b) => {
+      if (sctx.viewBoundsGen !== boundsGen || !readBool('hasModel', false)) return;
+      const formatted = formatSizeReadout(b && b.size);
+      if (formatted) {
+        sctx.lastSceneBounds = b;
+        write('modelSize', formatted);
+      }
+    })
+    .catch(() => {});
 }
 
 export function applyLayerState(layers, hidden, solo, filter) {

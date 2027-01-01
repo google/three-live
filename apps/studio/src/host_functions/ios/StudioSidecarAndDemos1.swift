@@ -154,6 +154,70 @@ extension StudioHostRuntime {
     return tl
   }
 
+  func parseGlbXrTraits(from data: Data) -> [String: Int]? {
+    guard data.count >= 20 else { return nil }
+    let magic = readGlbUInt32LE(data, 0)
+    let chunkLen = readGlbUInt32LE(data, 12)
+    let chunkType = readGlbUInt32LE(data, 16)
+    let maxJsonBytes = 4 * 1024 * 1024
+    guard magic == 0x46546C67, chunkType == 0x4E4F534A,
+          chunkLen > 0, chunkLen <= maxJsonBytes,
+          20 + chunkLen <= data.count
+    else { return nil }
+    let jsonData = data.subdata(in: 20..<(20 + chunkLen))
+    guard let root = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+          let nodes = root["nodes"] as? [[String: Any]]
+    else { return nil }
+    var physicsDynamic = 0
+    var physicsStatic = 0
+    var grab = 0
+    var scale = 0
+    var passThrough = 0
+    var noCollider = 0
+    var triggers = 0
+    func isTruthy(_ v: Any?) -> Bool {
+      guard let v else { return false }
+      if let b = v as? Bool { return b }
+      if let n = v as? NSNumber { return n.doubleValue != 0 }
+      if let s = v as? String { return !s.isEmpty }
+      return !(v is NSNull)
+    }
+    for node in nodes {
+      guard let extras = node["extras"] as? [String: Any],
+            let xr = extras["xr"] as? [String: Any]
+      else { continue }
+      let phys: String
+      if let p = xr["physics"] as? String {
+        phys = p
+      } else if let p = xr["physics"] as? [String: Any], let t = p["type"] as? String {
+        phys = t
+      } else {
+        phys = ""
+      }
+      if phys == "dynamic" { physicsDynamic += 1 }
+      else if phys == "static" || phys == "kinematic" { physicsStatic += 1 }
+      if isTruthy(xr["grab"]) { grab += 1 }
+      if isTruthy(xr["scale"]) { scale += 1 }
+      if (xr["pointerEvents"] as? String) == "none" { passThrough += 1 }
+      if let col = xr["collider"] as? Bool, !col { noCollider += 1 }
+      if isTruthy(xr["onSelect"]) || isTruthy(xr["onTap"]) || isTruthy(xr["onHover"])
+        || isTruthy(xr["onGrab"]) || isTruthy(xr["onRelease"]) || isTruthy(xr["triggers"])
+        || isTruthy(xr["behaviors"])
+      {
+        triggers += 1
+      }
+    }
+    return [
+      "physicsDynamic": physicsDynamic,
+      "physicsStatic": physicsStatic,
+      "grab": grab,
+      "scale": scale,
+      "passThrough": passThrough,
+      "noCollider": noCollider,
+      "triggers": triggers,
+    ]
+  }
+
   func readGlbThreeLiveFromFileUri(_ uriStr: String) -> [String: Any]? {
     guard let url = URL(string: uriStr), url.isFileURL else { return nil }
     guard let fh = try? FileHandle(forReadingFrom: url) else { return nil }

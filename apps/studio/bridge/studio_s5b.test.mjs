@@ -71,6 +71,7 @@ import {openOnPhone} from '../src/lib/share_link.mjs';
 import {dispatchHostEvent} from '../src/lib/studio_boot.mjs';
 import {resetStudioControllerState, sctx, setStudioRuntimeAdapter, sreg} from '../src/lib/studio_store.mjs';
 import {isAllowedDirectEndpoint, parseHttpUrl} from '../src/lib/url_utils.mjs';
+import {formatSizeReadout, formatXrTraitsSummary, refreshModelSizeFromBounds} from '../src/lib/viewer_state.mjs';
 
 const TINY_PNG_BYTES = new Uint8Array(
   Buffer.from(
@@ -584,6 +585,8 @@ test('openOnPhone, setRoomPreview, and exportModel(js) owned blobId cleanup', as
   await openOnPhone();
   assert.equal(env.state.get('phoneQrOpen'), true);
   assert.equal(env.state.get('phoneQr'), 'data:image/png;base64,QR');
+  await openOnPhone({forceOpen: true});
+  assert.equal(env.state.get('phoneQrOpen'), true, 'forceOpen keeps the QR open');
   await openOnPhone();
   assert.equal(env.state.get('phoneQrOpen'), false);
 
@@ -598,6 +601,37 @@ test('openOnPhone, setRoomPreview, and exportModel(js) owned blobId cleanup', as
   assert.equal(saved[0].blobId, ownedId);
   assert.equal(saved[0].filename, 'cabin.js');
   assert.ok(env.blobs.released.has(ownedId));
+});
+
+test('formatSizeReadout, formatXrTraitsSummary, and refreshModelSizeFromBounds', async (t) => {
+  assert.equal(formatSizeReadout([0.5, 1.25, 0.08]), '50.0 cm × 1.25 m × 8.0 cm');
+  assert.equal(formatSizeReadout(null), '');
+  assert.deepEqual(formatXrTraitsSummary(null), {summary: '', physicsCount: 0});
+  assert.deepEqual(
+    formatXrTraitsSummary({physicsDynamic: 18, grab: 18, scale: 18, passThrough: 4, noCollider: 8}),
+    {summary: '18 dynamic bodies · 18 grabbable & scalable · 4 tap-through · 8 non-colliding', physicsCount: 18},
+  );
+  assert.deepEqual(
+    formatXrTraitsSummary({physicsDynamic: 1, physicsStatic: 2, grab: 1, scale: 0, triggers: 1}),
+    {summary: '1 dynamic body · 2 static physics · 1 grabbable · 1 trigger', physicsCount: 1},
+  );
+
+  let nextBounds = {size: [3.4, 0.9, 3.4]};
+  const env = makeEnv({
+    platform: 'ios',
+    initial: {hasModel: true, modelSize: ''},
+    hostHandlers: {'threeLive.getBounds': () => nextBounds},
+  });
+  t.after(() => env.cleanup());
+
+  const gen = sctx.viewBoundsGen;
+  await refreshModelSizeFromBounds(gen);
+  assert.equal(env.state.get('modelSize'), '3.40 m × 90.0 cm × 3.40 m');
+
+  nextBounds = {size: [9, 9, 9]};
+  sctx.viewBoundsGen += 1;
+  await refreshModelSizeFromBounds(gen);
+  assert.equal(env.state.get('modelSize'), '3.40 m × 90.0 cm × 3.40 m', 'stale bounds ignored');
 });
 
 test('web text_primitives: extractJsBlock, extractLlmText, readBlob UTF-8 boundary, writeBlob append/cap, pdf/qr/room', async (t) => {

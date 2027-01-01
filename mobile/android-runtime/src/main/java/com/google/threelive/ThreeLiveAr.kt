@@ -54,6 +54,7 @@ interface ThreeLiveArFactory {
    *
    * @param fixedScale keeps the model at its real size (`ar-scale="fixed"`)
    * @param roomLight lights the model like the room (`xr-environment`)
+   * @param wallPlacement detects vertical surfaces instead of horizontal ones (`ar-placement="wall"`)
    * @return the session, or `null` when a system component is being installed first; try again when
    *   the activity resumes.
    * @throws SecurityException without the `CAMERA` permission
@@ -65,6 +66,7 @@ interface ThreeLiveArFactory {
     listener: ThreeLiveAr.Listener,
     fixedScale: Boolean = false,
     roomLight: Boolean = true,
+    wallPlacement: Boolean = false,
   ): ThreeLiveAr?
 }
 

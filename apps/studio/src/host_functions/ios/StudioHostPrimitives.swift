@@ -251,8 +251,21 @@ extension StudioHostRuntime {
       let box = StoreBox(rawStore)
       let rawArgsJson = call.rawArgsJson
       let fallbackArgs = call.args
+      let isReadPhase = self.jsonString(self.parseCallArgsRaw(rawArgsJson, fallbackArgs)["phase"]) == "read"
+      var xrTraitsObj: [String: Int]? = nil
+      if isReadPhase {
+        #if canImport(UIKit) && canImport(RealityKit) && canImport(ThreeLiveRuntime)
+          if let handle = try? ThreeLiveViewRegistry.shared.resolve(for: rawStore, viewId: nil) {
+            let glb = await MainActor.run { handle.currentGlbData() }
+            if let glb {
+              xrTraitsObj = self.parseGlbXrTraits(from: glb)
+            }
+          }
+        #endif
+      }
+      let xrTraitsSnapshot = xrTraitsObj
       let replyJson = await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
-        postState(box) { [self] s in
+        self.postState(box) { [self] s in
           let args = parseCallArgsRaw(rawArgsJson, fallbackArgs)
           if jsonString(args["phase"]) == "read" {
             let snap = lock.withLock {
@@ -287,6 +300,9 @@ extension StudioHostRuntime {
               "hostUserTouchedView": snap.8,
               "hostSceneThreeLiveApplied": snap.9,
             ]
+            if let xrTraitsSnapshot {
+              out["xrTraits"] = xrTraitsSnapshot
+            }
             if snap.5 {
               let exp = snap.10
               let viewerObj = snap.11.flatMap { parseJsonObject($0) } ?? (exp?["viewer"] as? [String: Any])

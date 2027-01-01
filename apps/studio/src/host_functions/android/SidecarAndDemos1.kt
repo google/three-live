@@ -169,6 +169,68 @@ internal fun AppHostFunctions.readGlbThreeLiveFromStreamWithNeeded(stream: Input
   return tl to 0
 }
 
+internal fun AppHostFunctions.parseGlbXrTraits(data: ByteArray): JSONObject? {
+  if (data.size < 20) return null
+  val bb = ByteBuffer.wrap(data, 0, 20).order(ByteOrder.LITTLE_ENDIAN)
+  val magic = bb.getInt(0)
+  val chunkLen = bb.getInt(12)
+  val chunkType = bb.getInt(16)
+  val maxJsonBytes = 4 * 1024 * 1024
+  if (magic != 0x46546C67 || chunkType != 0x4E4F534A || chunkLen <= 0 || chunkLen > maxJsonBytes) {
+    return null
+  }
+  if (20 + chunkLen > data.size) return null
+  val root = runCatching { JSONObject(String(data, 20, chunkLen, StandardCharsets.UTF_8)) }.getOrNull()
+    ?: return null
+  val nodes = root.optJSONArray("nodes") ?: return null
+  var physicsDynamic = 0
+  var physicsStatic = 0
+  var grab = 0
+  var scale = 0
+  var passThrough = 0
+  var noCollider = 0
+  var triggers = 0
+  fun isTruthy(v: Any?): Boolean =
+    when (v) {
+      null, JSONObject.NULL -> false
+      is Boolean -> v
+      is Number -> v.toDouble() != 0.0
+      is String -> v.isNotEmpty()
+      else -> true
+    }
+  for (i in 0 until nodes.length()) {
+    val xr = nodes.optJSONObject(i)?.optJSONObject("extras")?.optJSONObject("xr") ?: continue
+    val physRaw = xr.opt("physics")
+    val phys =
+      when (physRaw) {
+        is String -> physRaw
+        is JSONObject -> physRaw.optString("type", "")
+        else -> ""
+      }
+    if (phys == "dynamic") physicsDynamic += 1
+    else if (phys == "static" || phys == "kinematic") physicsStatic += 1
+    if (isTruthy(xr.opt("grab"))) grab += 1
+    if (isTruthy(xr.opt("scale"))) scale += 1
+    if (xr.optString("pointerEvents", "") == "none") passThrough += 1
+    if (xr.opt("collider") == false) noCollider += 1
+    if (
+      isTruthy(xr.opt("onSelect")) || isTruthy(xr.opt("onTap")) || isTruthy(xr.opt("onHover")) ||
+        isTruthy(xr.opt("onGrab")) || isTruthy(xr.opt("onRelease")) || isTruthy(xr.opt("triggers")) ||
+        isTruthy(xr.opt("behaviors"))
+    ) {
+      triggers += 1
+    }
+  }
+  return JSONObject()
+    .put("physicsDynamic", physicsDynamic)
+    .put("physicsStatic", physicsStatic)
+    .put("grab", grab)
+    .put("scale", scale)
+    .put("passThrough", passThrough)
+    .put("noCollider", noCollider)
+    .put("triggers", triggers)
+}
+
 internal fun AppHostFunctions.readGlbThreeLiveFromUrl(urlStr: String): JSONObject? {
   val scheme = runCatching { URL(urlStr).protocol.lowercase(Locale.US) }.getOrNull() ?: return null
   if (scheme != "https" && !(scheme == "http" && isLoopbackUrl(urlStr))) return null

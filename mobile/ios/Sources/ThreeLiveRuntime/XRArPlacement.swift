@@ -32,8 +32,12 @@ public struct XRArPlacement: Sendable, Equatable {
   ///   - center: Center of the model's box, in model space.
   ///   - halfExtents: Half the size of the model's box.
   ///   - fixedScale: Keep the model at its real size instead of fitting it to a tabletop.
-  public init(center: SIMD3<Float>, halfExtents: SIMD3<Float>, fixedScale: Bool = false) {
-    pivot = SIMD3(center.x, center.y - halfExtents.y, center.z)
+  ///   - wallPlacement: Anchor vertically at the model's center instead of its bottom (`ar-placement="wall"`).
+  public init(
+    center: SIMD3<Float>, halfExtents: SIMD3<Float>, fixedScale: Bool = false,
+    wallPlacement: Bool = false
+  ) {
+    pivot = SIMD3(center.x, wallPlacement ? center.y : center.y - halfExtents.y, center.z)
     let radius = simd_length(halfExtents)
     if fixedScale {
       baseScale = 1

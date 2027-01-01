@@ -13,9 +13,10 @@
 // limitations under the License.
 
 export function XrTab({
-  arAvailable, arIsStill, hasModel, headsetOptionsOpen, modelSize, phoneQr, phoneQrNote,
-  phoneQrOpen, roomBusy, roomPreview, setHeadsetOptionsOpen, setXrDepth, setXrHands, xrDepth,
-  xrDevice, xrEnterLabel, xrHands, onActivateAR, onOpenOnPhone, onSetRoomPreview,
+  arAvailable, arIsStill, arPlacement, arScale, hasModel, headsetOptionsOpen, modelSize,
+  roomBusy, roomPreview, setArPlacement, setArScale, setHeadsetOptionsOpen, setXrDepth,
+  setXrHands, xrDepth, xrDevice, xrEnterLabel, xrHands, xrPhysicsCount, xrTraitsSummary,
+  onActivateAR, onGoToPhoneQr, onSetRoomPreview,
 }) {
   return (
     <ScrollView
@@ -34,32 +35,78 @@ export function XrTab({
           </Button>
         )}
 
+        {hasModel && xrDevice !== 'desktop' && !arAvailable && (
+          <VStack className="studio-card studio-g-4 studio-w-full">
+            <Text className="studio-label">AR is unavailable here</Text>
+            <Text className="studio-caption studio-lh-145">
+              {xrDevice === 'headset'
+                ? 'This browser does not support WebXR sessions.'
+                : 'Use Chrome on Android with Google Play Services for AR updated, or Safari on iPhone. Work profiles may block AR.'}
+            </Text>
+          </VStack>
+        )}
+
         {hasModel && arIsStill && (
           <Text className="studio-body-muted studio-lh-145">
-            On iPhone, the web shows a still model in your room. Physics and taps need the iOS app.
+            {xrPhysicsCount > 0
+              ? 'On iPhone, the web shows a still model in your room — the ' +
+                xrPhysicsCount +
+                (xrPhysicsCount === 1 ? ' physics body' : ' physics bodies') +
+                ' here won’t animate in Safari. Open this scene in the iOS app for live physics and taps.'
+              : 'On iPhone, the web shows a still model in your room. Physics and taps need the iOS app.'}
           </Text>
         )}
 
-        {hasModel && xrDevice === 'desktop' && (
-          <VStack className="studio-g-10 studio-w-full">
-            <Button
-              className="studio-btn studio-xr-primary-btn"
-              aria-expanded={phoneQrOpen}
-              onClick={() => onOpenOnPhone()}>
-              {phoneQrOpen ? 'Hide code' : 'Open on your phone'}
-            </Button>
-            {phoneQrOpen && (
-              <VStack className="studio-card studio-g-10 studio-items-center studio-w-full">
-                {phoneQr && (
-                  <Image
-                    src={phoneQr}
-                    alt="QR code that opens this scene in Studio on your phone"
-                    className="studio-qr-img"
-                  />
-                )}
-                <Text className="studio-body studio-lh-145">{phoneQrNote}</Text>
-              </VStack>
-            )}
+        {hasModel && (
+          <VStack className="studio-card studio-g-10 studio-w-full">
+            <Text className="studio-section-label">SCALE &amp; PLACEMENT</Text>
+            <HStack className="studio-row-between studio-w-full">
+              <Text className="studio-body">Real-world size</Text>
+              <Text className="studio-tabular studio-caption">
+                {modelSize || 'Measuring…'}
+              </Text>
+            </HStack>
+            <Box className="studio-divider-h" />
+            <HStack className="studio-row-between studio-w-full">
+              <Text className="studio-body">Allow pinch to scale</Text>
+              <Switch
+                checked={arScale !== 'fixed'}
+                aria-label="Allow pinch to scale in AR"
+                onChange={(e) => setArScale(e.target.checked ? 'auto' : 'fixed')}
+              />
+            </HStack>
+            <HStack className="studio-row-between studio-w-full">
+              <Text className="studio-body">Placement</Text>
+              <HStack className="studio-seg-track studio-seg-track-sm">
+                <Button
+                  className={
+                    arPlacement === 'wall'
+                      ? 'studio-btn studio-seg-mini'
+                      : 'studio-btn studio-seg-mini-active'
+                  }
+                  onClick={() => setArPlacement('floor')}>
+                  Floor
+                </Button>
+                <Button
+                  className={
+                    arPlacement === 'wall'
+                      ? 'studio-btn studio-seg-mini-active'
+                      : 'studio-btn studio-seg-mini'
+                  }
+                  onClick={() => setArPlacement('wall')}>
+                  Wall
+                </Button>
+              </HStack>
+            </HStack>
+          </VStack>
+        )}
+
+        {hasModel && (
+          <VStack className="studio-card studio-g-4 studio-w-full">
+            <Text className="studio-section-label">IN XR</Text>
+            <Text className={xrTraitsSummary ? 'studio-body studio-lh-145' : 'studio-caption studio-lh-145'}>
+              {xrTraitsSummary || 'Static model — add userData.xr for physics or taps.'}
+            </Text>
           </VStack>
         )}
 
@@ -73,10 +120,20 @@ export function XrTab({
                 onChange={(e) => onSetRoomPreview({on: Boolean(e.target.checked)})}
               />
             </HStack>
-            <Text className="studio-tabular studio-caption">
-              {roomBusy ? 'Loading the room…' : modelSize ? 'Real size: ' + modelSize : 'See it at real size'}
+            <Text className="studio-caption">
+              {roomBusy ? 'Loading the room…' : 'See it at real size in a reference room'}
             </Text>
           </VStack>
+        )}
+
+        {hasModel && xrDevice === 'desktop' && (
+          <HStack className="studio-row-between studio-w-full studio-pt-4">
+            <Button
+              className="studio-text-action studio-text-action-link"
+              onClick={() => onGoToPhoneQr()}>
+              Test on a phone →
+            </Button>
+          </HStack>
         )}
 
         {hasModel && xrDevice === 'headset' && (

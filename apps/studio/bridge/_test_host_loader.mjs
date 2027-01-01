@@ -1125,7 +1125,7 @@ export async function attachStudioController({
     'studio.sendEdit': {run: () => runtimeMod.sendEdit()},
     'studio.submitCreateFromPrompt': {run: ({args} = {}) => runtimeMod.submitCreateFromPrompt(args || {})},
     'studio.submitCreateFromMedia': {run: ({args} = {}) => runtimeMod.submitCreateFromMedia(args || {})},
-    'studio.openOnPhone': {run: () => runtimeMod.openOnPhone()},
+    'studio.openOnPhone': {run: ({args} = {}) => runtimeMod.openOnPhone(args || {})},
     'studio.setRoomPreview': {run: ({args} = {}) => runtimeMod.setRoomPreview(args || {})},
     ...tlHosts,
   };

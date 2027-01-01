@@ -3223,6 +3223,22 @@ test('XR tab: one main button per device, and no controls that do nothing', () =
   assert.ok(headset.test('Mozilla/5.0 (X11; Linux x86_64; Quest 3) OculusBrowser/37.0'));
   assert.ok(!headset.test('Mozilla/5.0 (Linux; Android 16; Pixel 9a) Chrome/143.0 Mobile Safari/537.36'));
   assert.ok(!headset.test('Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) Safari/604.1'));
+
+  const projectTab = readStudioFile('components/ProjectTab.tsx', STUDIO_ROOT);
+  const xrTab = readStudioFile('components/XrTab.tsx', STUDIO_ROOT);
+  assert.match(projectTab, /Open on your phone/);
+  assert.match(projectTab, /studio-qr-img/);
+  assert.ok(!xrTab.includes('studio-qr-img'), 'QR image moved to ProjectTab');
+  assert.match(xrTab, /Test on a phone/);
+  assert.match(xrTab, /Real-world size/);
+  assert.match(xrTab, /Allow pinch to scale/);
+  assert.match(xrTab, /arPlacement === 'wall'/);
+  assert.match(xrTab, /IN XR/);
+  assert.match(tsx, /arScale=\{arScale\}/);
+  assert.match(tsx, /arPlacement=\{arPlacement\}/);
+  for (const hostPath of [WEB_HOST_PATH, ANDROID_HOST_PATH, IOS_HOST_PATH]) {
+    assert.ok(readHostByPath(hostPath).includes('xrTraits'), `${path.basename(hostPath)} reports xrTraits`);
+  }
 });
 
 test('phone AR: Studio draws one AR button clear of the dock, and explains when the browser has no AR', () => {

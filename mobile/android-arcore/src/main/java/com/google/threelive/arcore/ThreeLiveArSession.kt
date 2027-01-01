@@ -58,9 +58,10 @@ private constructor(
   private val session: Session,
   private val listener: ThreeLiveAr.Listener,
   fixedScale: Boolean,
+  private val wallPlacement: Boolean,
 ) : ThreeLiveAr, FilamentArTracker {
 
-  private val placement = ArPlacement(renderer.modelBounds(), fixedScale)
+  private val placement = ArPlacement(renderer.modelBounds(), fixedScale, wallPlacement)
   private var background: FilamentArBackground? = null
   private var anchor: Anchor? = null
   private var status: ThreeLiveAr.Status? = null
@@ -244,13 +245,14 @@ private constructor(
     anchor = hit.createAnchor()
   }
 
-  private fun surfaceAt(frame: Frame, x: Float, y: Float): HitResult? =
-    frame.hitTest(x, y).firstOrNull { hit ->
+  private fun surfaceAt(frame: Frame, x: Float, y: Float): HitResult? {
+    val targetType =
+      if (wallPlacement) Plane.Type.VERTICAL else Plane.Type.HORIZONTAL_UPWARD_FACING
+    return frame.hitTest(x, y).firstOrNull { hit ->
       val plane = hit.trackable as? Plane
-      plane != null &&
-        plane.type == Plane.Type.HORIZONTAL_UPWARD_FACING &&
-        plane.isPoseInPolygon(hit.hitPose)
+      plane != null && plane.type == targetType && plane.isPoseInPolygon(hit.hitPose)
     }
+  }
 
   private fun matchRoomLight(frame: Frame) {
     if (frame.timestamp - lastLightTimestamp < LIGHT_INTERVAL_NS) return
@@ -329,6 +331,7 @@ private constructor(
      * Starts AR.
      *
      * @param roomLight whether to light the model like the room (`xr-environment` on the web)
+     * @param wallPlacement whether to detect vertical surfaces (`ar-placement="wall"`)
      * @return the session, or `null` when Google Play Services for AR is being installed first; try
      *   again when the activity resumes.
      * @throws SecurityException without the `CAMERA` permission
@@ -340,6 +343,7 @@ private constructor(
       listener: ThreeLiveAr.Listener,
       fixedScale: Boolean = false,
       roomLight: Boolean = true,
+      wallPlacement: Boolean = false,
     ): ThreeLiveArSession? {
       check(Build.VERSION.SDK_INT >= MIN_SDK) { "AR needs Android 8.1 or newer." }
       if (
@@ -358,7 +362,9 @@ private constructor(
       try {
         session.configure(
           Config(session).apply {
-            planeFindingMode = Config.PlaneFindingMode.HORIZONTAL
+            planeFindingMode =
+              if (wallPlacement) Config.PlaneFindingMode.VERTICAL
+              else Config.PlaneFindingMode.HORIZONTAL
             updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
             textureUpdateMode = Config.TextureUpdateMode.EXPOSE_HARDWARE_BUFFER
             focusMode = Config.FocusMode.AUTO
@@ -367,7 +373,8 @@ private constructor(
               else Config.LightEstimationMode.DISABLED
           }
         )
-        val ar = ThreeLiveArSession(activity, renderer, session, listener, fixedScale)
+        val ar =
+          ThreeLiveArSession(activity, renderer, session, listener, fixedScale, wallPlacement)
         ar.background = renderer.startAr(ar)
         ar.resume()
         return ar

@@ -55,19 +55,26 @@
 
     private weak var arView: ARView?
     private let root: Entity
+    private let wallPlacement: Bool
     private let coaching = ARCoachingOverlayView()
     private var anchor: ARAnchor?
     private var dragPoint: CGPoint?
 
-    /// - Parameter root: Entity that holds the model and has no other transform. It is hidden until
-    ///   a surface is found.
+    /// - Parameters:
+    ///   - root: Entity that holds the model and has no other transform. It is hidden until
+    ///     a surface is found.
+    ///   - fixedScale: Keep the model at its real size instead of fitting it to a tabletop.
+    ///   - wallPlacement: Detect vertical planes (`ar-placement="wall"`) instead of horizontal ones.
     public init(
       arView: ARView, root: Entity, center: SIMD3<Float>, halfExtents: SIMD3<Float>,
-      fixedScale: Bool = false
+      fixedScale: Bool = false, wallPlacement: Bool = false
     ) {
       self.arView = arView
       self.root = root
-      placement = XRArPlacement(center: center, halfExtents: halfExtents, fixedScale: fixedScale)
+      self.wallPlacement = wallPlacement
+      placement = XRArPlacement(
+        center: center, halfExtents: halfExtents, fixedScale: fixedScale,
+        wallPlacement: wallPlacement)
       super.init()
     }
 
@@ -77,13 +84,13 @@
       arView.automaticallyConfigureSession = false
       arView.environment.background = .cameraFeed()
       let config = ARWorldTrackingConfiguration()
-      config.planeDetection = [.horizontal]
+      config.planeDetection = wallPlacement ? [.vertical] : [.horizontal]
       config.environmentTexturing = .automatic
       arView.session.run(config, options: [.resetTracking, .removeExistingAnchors])
 
       // Apple's own "move your iPhone" guide. It hides itself once a surface is found.
       coaching.session = arView.session
-      coaching.goal = .horizontalPlane
+      coaching.goal = wallPlacement ? .verticalPlane : .horizontalPlane
       coaching.activatesAutomatically = true
       coaching.isUserInteractionEnabled = false
       coaching.frame = arView.bounds
@@ -177,8 +184,9 @@
     }
 
     private func surface(at point: CGPoint, in arView: ARView) -> ARRaycastResult? {
-      arView.raycast(from: point, allowing: .existingPlaneGeometry, alignment: .horizontal).first
-        ?? arView.raycast(from: point, allowing: .estimatedPlane, alignment: .horizontal).first
+      let alignment: ARRaycastQuery.TargetAlignment = wallPlacement ? .vertical : .horizontal
+      return arView.raycast(from: point, allowing: .existingPlaneGeometry, alignment: alignment).first
+        ?? arView.raycast(from: point, allowing: .estimatedPlane, alignment: alignment).first
     }
 
     private func cameraPosition(_ arView: ARView) -> SIMD3<Float> {

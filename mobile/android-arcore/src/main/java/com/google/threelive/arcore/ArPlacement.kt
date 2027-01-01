@@ -27,10 +27,15 @@ import kotlin.math.sin
  *
  * @param bounds model box as center x, y, z then half-size x, y, z
  * @param fixedScale keep the model at its real size instead of fitting it to a tabletop
+ * @param wallPlacement anchor vertically at the model's center instead of its bottom (`ar-placement="wall"`)
  */
-class ArPlacement(bounds: FloatArray?, fixedScale: Boolean = false) {
+class ArPlacement(
+  bounds: FloatArray?,
+  fixedScale: Boolean = false,
+  wallPlacement: Boolean = false,
+) {
   private val pivotX = bounds?.get(0) ?: 0f
-  private val pivotY = bounds?.let { it[1] - it[4] } ?: 0f
+  private val pivotY = bounds?.let { if (wallPlacement) it[1] else it[1] - it[4] } ?: 0f
   private val pivotZ = bounds?.get(2) ?: 0f
   private val baseScale: Float
   private var userScale = 1f

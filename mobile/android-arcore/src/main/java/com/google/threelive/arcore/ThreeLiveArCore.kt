@@ -38,10 +38,18 @@ object ThreeLiveArCore : ThreeLiveArFactory {
     listener: ThreeLiveAr.Listener,
     fixedScale: Boolean,
     roomLight: Boolean,
+    wallPlacement: Boolean,
   ): ThreeLiveAr? {
     val filament =
       renderer as? ThreeLiveFilamentRenderer
         ?: throw UnsupportedOperationException("AR needs the Filament renderer.")
-    return ThreeLiveArSession.start(activity, filament, listener, fixedScale, roomLight)
+    return ThreeLiveArSession.start(
+      activity,
+      filament,
+      listener,
+      fixedScale,
+      roomLight,
+      wallPlacement,
+    )
   }
 }
