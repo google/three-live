@@ -47,9 +47,9 @@ if grep -Eiw '^(boa_engine|rapier3d|parry3d|three-live-sim-core|three-live-compi
 fi
 
 if git grep --untracked -nIE \
-  -e 'three_live_robotics|three-live-robotics-core|ThreeLiveRobotics|com\.google\.threelive\.robotics' \
-  -- mobile/ three-live/ compiler/ Package.swift settings.gradle.kts; then
-  echo "error: base three-live packages must not depend directly on three-live-robotics-core." >&2
+  -e 'three_live_robotics|three-live-robotics-core|three-live-urdf|robotics/converter|ThreeLiveRobotics|com\.google\.threelive\.robotics' \
+  -- mobile/ three-live/ compiler/ bin/ package.json Package.swift settings.gradle.kts; then
+  echo "error: base three-live packages must not depend directly on three-live-robotics-core or three-live-urdf." >&2
   failed=1
 fi
 

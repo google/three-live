@@ -21,6 +21,7 @@ Optional robotics foundations for `three-live`. Base `three-live` never depends 
 ## Layout
 
 - `robotics/core/` (`three-live-robotics-core`): shared Rust library for Android (JNI), iOS/macOS (C ABI), CLI, and WASM. Parses and validates `extras.threeLive.robotics` v1 metadata in GLB/glTF, resolves joint limits and mimic dependencies, and evaluates `f64` forward kinematics for links and named frames.
+- `robotics/converter/` (`three-live-urdf`): optional zero-runtime-dependency Node CLI/library that converts URDF (+ STL, OBJ/MTL, COLLADA `.dae`, GLB) into self-contained `threeLive.robotics` v1 GLB 2.0 files.
 - `robotics/testdata/`: synthetic GLB/glTF fixtures and shared cross-platform forward-kinematics golden expectations (`fk_goldens.json`).
 
 ## Metadata contract (`extras.threeLive.robotics` v1)

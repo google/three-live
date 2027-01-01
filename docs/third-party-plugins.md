@@ -19,7 +19,9 @@ Rather than reimplementing domain-specific loaders, CSG kernels, or physics engi
 
 ## 2. Route 1: External Execution → GLB + `node.extras`
 
-The preferred route for any tool that requires network fetches, filesystem access, DOM APIs, WASM, large asset payloads, file-format parsing, or non-`Apache-2.0`/`MIT` licenses. `three-live` intentionally ships **no converters or adapters** for third-party tools: you run the tool yourself, and `three-live` provides the contract for bringing its output in.
+The preferred route for any tool that requires network fetches, filesystem access, DOM APIs, WASM, large asset payloads, file-format parsing, or non-`Apache-2.0`/`MIT` licenses. By default, `three-live` ships **no converters or adapters** for third-party tools: you run the tool yourself, and `three-live` provides the contract for bringing its output in.
+
+> **Exception — Optional URDF converter (`three-live-urdf`):** Because URDF is the dominant robot description format and requires preserving `threeLive.robotics` joint, limit, mimic, and frame metadata during conversion, `three-live` ships an optional external CLI/library in [`robotics/converter/`](../robotics/converter/) (`three-live-urdf`). It runs strictly outside the sandbox as a separate package with zero bytes added to base `three-live` web bundles or mobile runtimes.
 
 ### 2.1 Workflow
 
@@ -71,7 +73,7 @@ Attach plain JSON to `node.extras` (or to `userData` before export; `three-conve
 These are examples of tools that can produce glTF 2.0 for this workflow. They are **not endorsements or tested integrations**; each tool's own documentation is the source of truth for exporting glTF.
 
 - **Electronics / PCB:** [tscircuit](https://github.com/tscircuit/tscircuit), [KiCad](https://www.kicad.org/)
-- **Robotics (URDF):** [urdf-loaders](https://github.com/gkjohnson/urdf-loaders)
+- **Robotics (URDF / MJCF):** [`three-live-urdf`](../robotics/converter/) (first-party optional CLI emitting `threeLive.robotics` v1 GLB), [urdf-loaders](https://github.com/gkjohnson/urdf-loaders)
 - **CAD / BIM:** [FreeCAD](https://www.freecad.org/), [Blender](https://www.blender.org/), IFC tools such as [IfcOpenShell](https://ifcopenshell.org/) and [ifc-lite](https://github.com/LTplus-AG/ifc-lite)
 - **Vegetation:** [EZ-Tree](https://github.com/dgreenheck/ez-tree) (for lightweight in-sandbox editable trees and plants, use `THREE.Landscape` — its `createTree` and `createPlantPatch` helpers set `userData.asset` swap hooks so external glTF 2.0 models can replace them via `AssetResolver`)
 - **Molecular:** [Mol*](https://molstar.org/), [NGL](https://github.com/nglviewer/ngl)

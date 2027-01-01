@@ -24,6 +24,7 @@ on:
       - '.github/workflows/robotics.yml'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'package.json'
   pull_request:
     branches: [main]
     paths:
@@ -33,6 +34,7 @@ on:
       - '.github/workflows/robotics.yml'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'package.json'
   workflow_dispatch:
 
 permissions:
@@ -94,3 +96,36 @@ jobs:
           cc -fsyntax-only -Wall -Wextra -pedantic -std=c99 robotics/core/include/three_live_robotics.h
           cargo build --locked --release -p three-live-robotics-core --target wasm32-unknown-unknown
           scripts/check_robotics_layers.sh
+
+  converter:
+    name: URDF converter (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 22.x
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.x'
+
+      - name: Set up Rust (for cross-validating converted GLBs with three-live-robotics-core)
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+
+      - name: Install root dev tools (esbuild, typescript)
+        run: npm install --no-audit --no-fund
+
+      - name: Build and test three-live-urdf (including Rust core cross-validation & NodeNext types)
+        run: |
+          node robotics/converter/scripts/build.mjs
+          cargo build --locked -p three-live-robotics-core --example validate_glb
+          node robotics/converter/tests/converter_test.mjs
