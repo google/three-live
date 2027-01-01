@@ -1,0 +1,404 @@
+{
+  "asset": {
+    "version": "2.0"
+  },
+  "scene": 0,
+  "scenes": [
+    {
+      "nodes": [
+        0
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "name": "mini_quad",
+      "rotation": [
+        -0.5,
+        -0.5,
+        -0.5,
+        0.5
+      ],
+      "children": [
+        1
+      ],
+      "extras": {
+        "semanticId": "mini_quad",
+        "semanticType": "robotics.robot",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "sourceFormat": "synthetic",
+            "sourceFrame": "ros-rep103"
+          }
+        }
+      }
+    },
+    {
+      "name": "trunk",
+      "translation": [
+        0.0,
+        0.0,
+        0.35
+      ],
+      "children": [
+        2,
+        5,
+        8,
+        11
+      ],
+      "extras": {
+        "semanticId": "trunk",
+        "semanticType": "robotics.link"
+      }
+    },
+    {
+      "name": "fl_thigh",
+      "translation": [
+        0.2,
+        0.1,
+        0.0
+      ],
+      "rotation": [
+        0.04997916927067833,
+        0.0,
+        0.0,
+        0.9987502603949663
+      ],
+      "children": [
+        3
+      ],
+      "extras": {
+        "semanticId": "fl_thigh",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "fl_hip",
+              "kind": "revolute",
+              "axis": [
+                0,
+                1,
+                0
+              ],
+              "lower": -1.5,
+              "upper": 1.5
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "fl_calf",
+      "translation": [
+        0.0,
+        0.0,
+        -0.2
+      ],
+      "children": [
+        4
+      ],
+      "extras": {
+        "semanticId": "fl_calf",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "fl_knee",
+              "kind": "revolute",
+              "axis": [
+                0,
+                1,
+                0
+              ],
+              "lower": -2.5,
+              "upper": -0.2,
+              "default": -0.8
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "fl_foot",
+      "translation": [
+        0.0,
+        0.0,
+        -0.2
+      ],
+      "extras": {
+        "semanticId": "fl_foot",
+        "semanticType": "robotics.frame",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "frame": true
+          }
+        }
+      }
+    },
+    {
+      "name": "fr_thigh",
+      "translation": [
+        0.2,
+        -0.1,
+        0.0
+      ],
+      "rotation": [
+        -0.04997916927067833,
+        0.0,
+        0.0,
+        0.9987502603949663
+      ],
+      "children": [
+        6
+      ],
+      "extras": {
+        "semanticId": "fr_thigh",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "fr_hip",
+              "kind": "revolute",
+              "axis": [
+                0,
+                1,
+                0
+              ],
+              "lower": -1.5,
+              "upper": 1.5
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "fr_calf",
+      "translation": [
+        0.0,
+        0.0,
+        -0.2
+      ],
+      "children": [
+        7
+      ],
+      "extras": {
+        "semanticId": "fr_calf",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "fr_knee",
+              "kind": "revolute",
+              "axis": [
+                0,
+                1,
+                0
+              ],
+              "lower": -2.5,
+              "upper": -0.2,
+              "default": -0.8
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "fr_foot",
+      "translation": [
+        0.0,
+        0.0,
+        -0.2
+      ],
+      "extras": {
+        "semanticId": "fr_foot",
+        "semanticType": "robotics.frame",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "frame": true
+          }
+        }
+      }
+    },
+    {
+      "name": "rl_thigh",
+      "translation": [
+        -0.2,
+        0.1,
+        0.0
+      ],
+      "rotation": [
+        0.04997916927067833,
+        0.0,
+        0.0,
+        0.9987502603949663
+      ],
+      "children": [
+        9
+      ],
+      "extras": {
+        "semanticId": "rl_thigh",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "rl_hip",
+              "kind": "revolute",
+              "axis": [
+                0,
+                1,
+                0
+              ],
+              "lower": -1.5,
+              "upper": 1.5
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "rl_calf",
+      "translation": [
+        0.0,
+        0.0,
+        -0.2
+      ],
+      "children": [
+        10
+      ],
+      "extras": {
+        "semanticId": "rl_calf",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "rl_knee",
+              "kind": "revolute",
+              "axis": [
+                0,
+                1,
+                0
+              ],
+              "lower": -2.5,
+              "upper": -0.2,
+              "default": -0.8
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "rl_foot",
+      "translation": [
+        0.0,
+        0.0,
+        -0.2
+      ],
+      "extras": {
+        "semanticId": "rl_foot",
+        "semanticType": "robotics.frame",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "frame": true
+          }
+        }
+      }
+    },
+    {
+      "name": "rr_thigh",
+      "translation": [
+        -0.2,
+        -0.1,
+        0.0
+      ],
+      "rotation": [
+        -0.04997916927067833,
+        0.0,
+        0.0,
+        0.9987502603949663
+      ],
+      "children": [
+        12
+      ],
+      "extras": {
+        "semanticId": "rr_thigh",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "rr_hip",
+              "kind": "revolute",
+              "axis": [
+                0,
+                1,
+                0
+              ],
+              "lower": -1.5,
+              "upper": 1.5
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "rr_calf",
+      "translation": [
+        0.0,
+        0.0,
+        -0.2
+      ],
+      "children": [
+        13
+      ],
+      "extras": {
+        "semanticId": "rr_calf",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "rr_knee",
+              "kind": "revolute",
+              "axis": [
+                0,
+                1,
+                0
+              ],
+              "lower": -2.5,
+              "upper": -0.2,
+              "default": -0.8
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "rr_foot",
+      "translation": [
+        0.0,
+        0.0,
+        -0.2
+      ],
+      "extras": {
+        "semanticId": "rr_foot",
+        "semanticType": "robotics.frame",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "frame": true
+          }
+        }
+      }
+    }
+  ]
+}

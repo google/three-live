@@ -64,6 +64,11 @@ __pycache__/
 # Android SDK location & generated JNI shared libraries (machine-specific / build outputs).
 local.properties
 mobile/**/src/main/jniLibs/
+robotics/android/src/main/jniLibs/
+robotics/dist/
+robotics/ios/ThreeLiveRobotics.xcframework/
+robotics/ios/.build/
+robotics/ios/.swiftpm/
 
 # Local planning / parity notes (never committed to GitHub).
 docs/xr-spatial-parity.md

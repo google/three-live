@@ -1,0 +1,40 @@
+<!--
+Copyright 2026 Google LLC
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+# Three-Live Robotics Package (Optional)
+
+Optional robotics foundations for `three-live`. Base `three-live` never depends on this package, and this package does not depend on `simulation/` or Rapier.
+
+## Layout
+
+- `robotics/core/` (`three-live-robotics-core`): shared Rust library for Android (JNI), iOS/macOS (C ABI), CLI, and WASM. Parses and validates `extras.threeLive.robotics` v1 metadata in GLB/glTF, resolves joint limits and mimic dependencies, and evaluates `f64` forward kinematics for links and named frames.
+- `robotics/testdata/`: synthetic GLB/glTF fixtures and shared cross-platform forward-kinematics golden expectations (`fk_goldens.json`).
+
+## Metadata contract (`extras.threeLive.robotics` v1)
+
+Robot semantics live in standard GLB 2.0 node hierarchy and `node.extras`:
+
+- **Robot root** (`semanticType: "robotics.robot"`): carries the ROS Z-up → glTF Y-up rigid rotation written by converters/authors (standard convention `[-0.5, -0.5, -0.5, 0.5]`, mapping ROS `+X` forward to glTF `+Z`, `+Y` left to `+X`, `+Z` up to `+Y`; omitting `rotation` uses glTF identity `[0, 0, 0, 1]`). Internal links, joint origins, axes, and frames remain in native ROS Z-up coordinates.
+- **Link** (`semanticType: "robotics.link"`): child of its parent link in `nodes[].children`; its node TRS is the zero-pose joint origin. `extras.threeLive.robotics.joint` declares `{ id, kind, axis, lower, upper, default, mimic }` (`fixed`, `revolute`, `continuous`, `prismatic`).
+- **Named frame** (`semanticType: "robotics.frame"` or `extras.frames` on a link): fixed coordinate frames such as `tool0` or `flange`.
+
+## Testing
+
+```bash
+cargo test --locked -p three-live-robotics-core
+cargo test --locked -p three-live-robotics-core --features jni
+scripts/check_robotics_layers.sh
+```

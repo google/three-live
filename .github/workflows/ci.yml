@@ -110,6 +110,9 @@ jobs:
               # Isolated Studio app & bridge are validated by .github/workflows/studio.yml.
               apps/studio/*)
                 ;;
+              # Isolated optional robotics package is validated by .github/workflows/robotics.yml.
+              robotics/*|scripts/check_robotics_layers.sh)
+                ;;
               # Rust JNI / C header files also affect Android + Swift wrappers.
               compiler/src/jni.rs|compiler/include/*)
                 RUST=true; ANDROID=true; SWIFT=true
@@ -282,7 +285,7 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     env:
-      RUSTFLAGS: -C link-arg=-fuse-ld=lld
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=lld
 
     steps:
       - name: Checkout repository
@@ -377,7 +380,7 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     env:
-      RUSTFLAGS: -C link-arg=-fuse-ld=lld
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=lld
 
     steps:
       - name: Checkout repository

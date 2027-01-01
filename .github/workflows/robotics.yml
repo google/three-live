@@ -1,0 +1,96 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Robotics package
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'robotics/**'
+      - 'compiler/src/native_layer.rs'
+      - 'scripts/check_robotics_layers.sh'
+      - '.github/workflows/robotics.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'robotics/**'
+      - 'compiler/src/native_layer.rs'
+      - 'scripts/check_robotics_layers.sh'
+      - '.github/workflows/robotics.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  core:
+    name: Robotics core (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust (Linux x86_64 with fmt/clippy/wasm32)
+        if: matrix.os == 'ubuntu-latest'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - name: Set up Rust (ARM64 / macOS)
+        if: matrix.os != 'ubuntu-latest'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+
+      - name: Run tests
+        run: cargo test --locked -p three-live-robotics-core
+
+      - name: Run tests (JNI feature)
+        run: cargo test --locked -p three-live-robotics-core --features jni
+
+      - name: Run tests (release profile, default + JNI)
+        run: |
+          cargo test --locked --profile ci-release -p three-live-robotics-core
+          cargo test --locked --profile ci-release -p three-live-robotics-core --features jni
+
+      - name: Check formatting, lints, C header, layers, and WASM build
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          cargo fmt -p three-live-robotics-core --check
+          cargo clippy --locked -p three-live-robotics-core --all-targets -- -D warnings
+          cargo clippy --locked -p three-live-robotics-core --features jni --all-targets -- -D warnings
+          cc -fsyntax-only -Wall -Wextra -pedantic -std=c99 robotics/core/include/three_live_robotics.h
+          cargo build --locked --release -p three-live-robotics-core --target wasm32-unknown-unknown
+          scripts/check_robotics_layers.sh

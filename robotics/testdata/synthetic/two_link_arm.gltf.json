@@ -1,0 +1,148 @@
+{
+  "asset": {
+    "version": "2.0"
+  },
+  "scene": 0,
+  "scenes": [
+    {
+      "nodes": [
+        0
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "name": "two_link_arm",
+      "rotation": [
+        -0.5,
+        -0.5,
+        -0.5,
+        0.5
+      ],
+      "children": [
+        1
+      ],
+      "extras": {
+        "semanticId": "two_link_arm",
+        "semanticType": "robotics.robot",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "sourceFormat": "synthetic",
+            "sourceFrame": "ros-rep103"
+          }
+        }
+      }
+    },
+    {
+      "name": "base_link",
+      "children": [
+        2
+      ],
+      "extras": {
+        "semanticId": "base_link",
+        "semanticType": "robotics.link"
+      }
+    },
+    {
+      "name": "upper_arm",
+      "children": [
+        3
+      ],
+      "extras": {
+        "semanticId": "upper_arm",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "shoulder",
+              "kind": "revolute",
+              "axis": [
+                0,
+                0,
+                1
+              ],
+              "lower": -3.141592653589793,
+              "upper": 3.141592653589793,
+              "default": 0.0
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "forearm",
+      "translation": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "children": [
+        4
+      ],
+      "extras": {
+        "semanticId": "forearm",
+        "semanticType": "robotics.link",
+        "frames": {
+          "mid_attach": {
+            "position": [
+              0.5,
+              0.0,
+              0.0
+            ],
+            "normal": [
+              1.0,
+              0.0,
+              0.0
+            ],
+            "up": [
+              0.0,
+              0.0,
+              1.0
+            ]
+          }
+        },
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "elbow",
+              "kind": "revolute",
+              "axis": [
+                0,
+                0,
+                1
+              ],
+              "lower": -3.141592653589793,
+              "upper": 3.141592653589793,
+              "default": 0.0
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "tool0",
+      "translation": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "extras": {
+        "semanticId": "tool0",
+        "semanticType": "robotics.frame",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "frame": true,
+            "joint": {
+              "id": "tool0_fixed",
+              "kind": "fixed"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

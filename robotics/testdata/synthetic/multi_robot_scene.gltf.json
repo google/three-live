@@ -1,0 +1,161 @@
+{
+  "asset": {
+    "version": "2.0"
+  },
+  "scene": 0,
+  "scenes": [
+    {
+      "nodes": [
+        0,
+        3
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "name": "arm_a",
+      "translation": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        -0.5,
+        -0.5,
+        -0.5,
+        0.5
+      ],
+      "children": [
+        1
+      ],
+      "extras": {
+        "semanticId": "arm_a",
+        "semanticType": "robotics.robot",
+        "threeLive": {
+          "robotics": {
+            "version": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "link_a",
+      "children": [
+        2
+      ],
+      "extras": {
+        "semanticId": "link_a",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "j1",
+              "kind": "revolute",
+              "axis": [
+                0,
+                0,
+                1
+              ],
+              "lower": -3.14,
+              "upper": 3.14
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "tip_a",
+      "translation": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "extras": {
+        "semanticId": "tip_a",
+        "semanticType": "robotics.frame",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "frame": true
+          }
+        }
+      }
+    },
+    {
+      "name": "arm_b",
+      "translation": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "rotation": [
+        -0.5,
+        -0.5,
+        -0.5,
+        0.5
+      ],
+      "scale": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "children": [
+        4
+      ],
+      "extras": {
+        "semanticId": "arm_b",
+        "semanticType": "robotics.robot",
+        "threeLive": {
+          "robotics": {
+            "version": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "link_b",
+      "children": [
+        5
+      ],
+      "extras": {
+        "semanticId": "link_b",
+        "semanticType": "robotics.link",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "joint": {
+              "id": "j1",
+              "kind": "revolute",
+              "axis": [
+                0,
+                0,
+                1
+              ],
+              "lower": -3.14,
+              "upper": 3.14
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "tip_b",
+      "translation": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "extras": {
+        "semanticId": "tip_b",
+        "semanticType": "robotics.frame",
+        "threeLive": {
+          "robotics": {
+            "version": 1,
+            "frame": true
+          }
+        }
+      }
+    }
+  ]
+}
