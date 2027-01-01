@@ -27,6 +27,17 @@ const MAX_NODES: usize = 65_536;
 const MAX_ROBOTS: usize = 1024;
 const MAX_JOINTS: usize = 4096;
 
+const TLREC_MAGIC: &[u8; 4] = b"TLRC";
+const TLREC_HEADER_BYTES: usize = 16;
+const MAX_RECORDING_BYTES: usize = 64 * 1024 * 1024;
+const MAX_TLREC_HEADER_BYTES: usize = 4 * 1024 * 1024;
+const MAX_TIME_TABLES: usize = 256;
+const MAX_BASE_TRACKS: usize = 1024;
+const MAX_SAMPLES_PER_TABLE: usize = 1_000_000;
+const MAX_GAPS_PER_TABLE: usize = 65_536;
+const MAX_TOTAL_DECODED_VALUES: usize = 8_000_000;
+const MAX_SAFE_TIME_NS: u64 = 9_007_199_254_740_991;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum JointKind {
     Fixed,
@@ -43,6 +54,16 @@ struct MimicSpec {
 }
 
 #[derive(Clone, Debug)]
+struct RobotRootDef {
+    id: String,
+    node_index: usize,
+    source_frame: Option<String>,
+    bind_t: [f64; 3],
+    bind_q: [f64; 4],
+    bind_scale: f64,
+}
+
+#[derive(Clone, Debug)]
 struct JointDef {
     id: String,
     robot_id: String,
@@ -55,15 +76,94 @@ struct JointDef {
     explicit_default: bool,
     bind_t: [f64; 3],
     bind_q: [f64; 4],
+    bind_scale: f64,
     mimic: Option<MimicSpec>,
 }
 
-/// Solved local transform override for one movable glTF node.
+/// Solved local transform override for one robot root or movable glTF node.
 #[derive(Clone, Debug)]
 pub(crate) struct NodeLocalOverride {
     pub(crate) node_index: usize,
     pub(crate) translation: [f32; 3],
     pub(crate) rotation: [f32; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CliReplayOverallStatus {
+    Valid,
+    PartialGap,
+    AllGap,
+    NoData,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CliReplaySample {
+    pub(crate) time_ns: u64,
+    pub(crate) overall_status: CliReplayOverallStatus,
+    pub(crate) active_gap: Option<(u64, u64)>,
+    pub(crate) overrides: Vec<NodeLocalOverride>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) resolved_joints: Vec<f64>,
+}
+
+struct ParsedCliRobot {
+    robots: Vec<RobotRootDef>,
+    joints: Vec<JointDef>,
+    joint_lookup: HashMap<String, usize>,
+    mimic_order: Vec<(usize, usize)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CliTimelineGapKind {
+    All,
+    Partial,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CliTimelineGap {
+    start_ns: u64,
+    end_ns: u64,
+    kind: CliTimelineGapKind,
+}
+
+/// Pre-bound `.tlrec` v1 recording ready for stateless deterministic `O(log N)` CLI frame sampling.
+pub(crate) struct BoundCliRecording {
+    robot: ParsedCliRobot,
+    duration_ns: u64,
+    time_tables: Vec<CliTimeTable>,
+    joint_tracks: Vec<CliJointTrack>,
+    base_pose_tracks: Vec<CliBasePoseTrack>,
+    joint_to_track: Vec<Option<usize>>,
+    robot_to_base_track: Vec<Option<usize>>,
+    timeline_gaps: Vec<CliTimelineGap>,
+}
+
+struct CliTimeTable {
+    timestamps_ns: Vec<u64>,
+    gap_after: Vec<bool>,
+    gaps: Vec<[u64; 2]>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CliInterp {
+    Linear,
+    Step,
+}
+
+struct CliJointTrack {
+    joint_id: String,
+    time_table: usize,
+    interp: CliInterp,
+    values: Vec<f64>,
+}
+
+type Pose3d = ([f64; 3], [f64; 4]);
+
+struct CliBasePoseTrack {
+    robot_id: String,
+    time_table: usize,
+    interp: CliInterp,
+    poses: Vec<Pose3d>,
 }
 
 /// Parses `--joints "j1=0.5,j2=-0.3"` into `(joint_id, value)` pairs.
@@ -112,8 +212,65 @@ pub(crate) fn solve_glb_joints(
     spec: &str,
 ) -> Result<Vec<NodeLocalOverride>, String> {
     let overrides = parse_joints_arg(spec)?;
-    let gltf = extract_glb_json(glb_bytes)?;
-    solve_gltf_joints(&gltf, &overrides)
+    let (gltf, _) = extract_glb_chunks(glb_bytes)?;
+    let robot = parse_cli_robot(&gltf, true)?;
+    robot.solve_with_cli_overrides(&overrides)
+}
+
+/// Reads a bounded `.tlrec` file from disk (rejecting FIFOs/non-regular files and > 64 MiB).
+pub(crate) fn read_bounded_recording_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let pre = std::fs::metadata(path)
+        .map_err(|e| format!("failed to stat recording \"{}\": {e}", path.display()))?;
+    if !pre.is_file() {
+        return Err(format!("recording path \"{}\" is not a regular file", path.display()));
+    }
+    let f = std::fs::File::open(path)
+        .map_err(|e| format!("failed to open recording \"{}\": {e}", path.display()))?;
+    let meta = f
+        .metadata()
+        .map_err(|e| format!("failed to stat recording \"{}\": {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("recording path \"{}\" is not a regular file", path.display()));
+    }
+    if meta.len() > MAX_RECORDING_BYTES as u64 {
+        return Err(format!(
+            "recording \"{}\" ({} bytes) exceeds 64 MiB limit",
+            path.display(),
+            meta.len()
+        ));
+    }
+    let mut out = Vec::with_capacity((meta.len() as usize).min(1024 * 1024));
+    f.take((MAX_RECORDING_BYTES as u64) + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| format!("failed to read recording \"{}\": {e}", path.display()))?;
+    if out.len() > MAX_RECORDING_BYTES {
+        return Err(format!("recording \"{}\" exceeds 64 MiB limit", path.display()));
+    }
+    Ok(out)
+}
+
+/// Loads and binds a standalone `.tlrec` v1 recording against a binary robot GLB.
+pub(crate) fn bind_glb_recording(
+    glb_bytes: &[u8],
+    tlrec_bytes: &[u8],
+) -> Result<BoundCliRecording, String> {
+    let (gltf, _) = extract_glb_chunks(glb_bytes)?;
+    let robot = parse_cli_robot(&gltf, false)?;
+    BoundCliRecording::from_parts(robot, tlrec_bytes)
+}
+
+/// Auto-detects and binds an embedded `.tlrec` v1 recording from a robot GLB's BIN chunk,
+/// returning `Ok(None)` if `scenes[active].extras.threeLive.robotics.recording` is absent.
+pub(crate) fn bind_embedded_glb_recording(
+    glb_bytes: &[u8],
+) -> Result<Option<BoundCliRecording>, String> {
+    let (gltf, bin) = extract_glb_chunks(glb_bytes)?;
+    let Some(slice) = extract_embedded_recording_slice(&gltf, bin)? else {
+        return Ok(None);
+    };
+    let robot = parse_cli_robot(&gltf, false)?;
+    BoundCliRecording::from_parts(robot, slice).map(Some)
 }
 
 /// Applies pre-solved local TRS overrides onto a parsed `SceneGraph`.
@@ -126,10 +283,12 @@ pub(crate) fn apply_joint_overrides(scene: &mut SceneGraph, overrides: &[NodeLoc
     }
 }
 
-fn extract_glb_json(bytes: &[u8]) -> Result<Value, String> {
+fn extract_glb_chunks(bytes: &[u8]) -> Result<(Value, Option<&[u8]>), String> {
     if bytes.len() < 20 || &bytes[0..4] != b"glTF" {
-        return Err("--joints requires a binary GLB 2.0 input carrying extras.threeLive.robotics"
-            .to_string());
+        return Err(
+            "robotics posing/replay requires a binary GLB 2.0 input carrying extras.threeLive.robotics"
+                .to_string(),
+        );
     }
     let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
     if version != 2 {
@@ -152,14 +311,125 @@ fn extract_glb_json(bytes: &[u8]) -> Result<Value, String> {
     if chunk_type != 0x4E4F_534A || !json_len.is_multiple_of(4) || json_end > total_len {
         return Err("invalid GLB JSON chunk".to_string());
     }
-    serde_json::from_slice(&bytes[20..json_end])
-        .map_err(|e| format!("failed to parse GLB JSON chunk: {e}"))
+    let gltf: Value = serde_json::from_slice(&bytes[20..json_end])
+        .map_err(|e| format!("failed to parse GLB JSON chunk: {e}"))?;
+
+    let mut bin: Option<&[u8]> = None;
+    let mut off = json_end;
+    let mut chunk_idx = 1usize;
+    while off < total_len {
+        if off + 8 > total_len {
+            return Err("truncated GLB chunk header".to_string());
+        }
+        let clen = u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
+            as usize;
+        let ctype =
+            u32::from_le_bytes([bytes[off + 4], bytes[off + 5], bytes[off + 6], bytes[off + 7]]);
+        let Some(end) = off.checked_add(8).and_then(|v| v.checked_add(clen)) else {
+            return Err("GLB chunk length overflow".to_string());
+        };
+        if !clen.is_multiple_of(4) || end > total_len {
+            return Err("GLB chunk out of bounds".to_string());
+        }
+        if chunk_idx == 1 && ctype == 0x004E_4942 {
+            bin = Some(&bytes[off + 8..end]);
+        }
+        off = end;
+        chunk_idx += 1;
+    }
+    Ok((gltf, bin))
 }
 
-fn solve_gltf_joints(
-    root: &Value,
-    overrides: &[(String, f64)],
-) -> Result<Vec<NodeLocalOverride>, String> {
+fn extract_embedded_recording_slice<'a>(
+    gltf: &Value,
+    bin: Option<&'a [u8]>,
+) -> Result<Option<&'a [u8]>, String> {
+    let Some(scenes) = gltf.get("scenes").and_then(Value::as_array) else {
+        return Ok(None);
+    };
+    if scenes.is_empty() {
+        return Ok(None);
+    }
+    let si = match gltf.get("scene").filter(|v| !v.is_null()) {
+        None => 0usize,
+        Some(v) => v
+            .as_u64()
+            .and_then(|x| usize::try_from(x).ok())
+            .filter(|&x| x < scenes.len())
+            .ok_or_else(|| format!("invalid active glTF scene index {v}"))?,
+    };
+    let Some(ptr) = scenes[si]
+        .get("extras")
+        .and_then(|e| e.get("threeLive"))
+        .and_then(|t| t.get("robotics"))
+        .and_then(|r| r.get("recording"))
+        .filter(|v| !v.is_null())
+    else {
+        return Ok(None);
+    };
+    let obj = ptr
+        .as_object()
+        .ok_or_else(|| "embedded recording metadata must be an object".to_string())?;
+    if obj.get("version").and_then(Value::as_u64) != Some(1) {
+        return Err("unsupported embedded recording version (expected 1)".to_string());
+    }
+    let bv_idx = obj
+        .get("bufferView")
+        .and_then(Value::as_u64)
+        .and_then(|x| usize::try_from(x).ok())
+        .ok_or_else(|| "invalid embedded recording bufferView index".to_string())?;
+    let bvs = gltf
+        .get("bufferViews")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "missing glTF bufferViews for embedded recording".to_string())?;
+    let bv = bvs
+        .get(bv_idx)
+        .and_then(Value::as_object)
+        .ok_or_else(|| format!("embedded recording bufferView {bv_idx} out of bounds"))?;
+    if bv.get("buffer").and_then(Value::as_u64) != Some(0) {
+        return Err("embedded recording must reference GLB buffer 0".to_string());
+    }
+    if gltf
+        .get("buffers")
+        .and_then(Value::as_array)
+        .and_then(|a| a.first())
+        .and_then(|b| b.get("uri"))
+        .is_some_and(|v| !v.is_null())
+    {
+        return Err("embedded recording requires inline GLB buffer 0 without uri".to_string());
+    }
+    let off = match bv.get("byteOffset").filter(|v| !v.is_null()) {
+        None => 0usize,
+        Some(v) => v
+            .as_u64()
+            .and_then(|x| usize::try_from(x).ok())
+            .ok_or_else(|| "invalid embedded recording bufferView byteOffset".to_string())?,
+    };
+    let bv_len = bv
+        .get("byteLength")
+        .and_then(Value::as_u64)
+        .and_then(|x| usize::try_from(x).ok())
+        .ok_or_else(|| "embedded recording bufferView missing byteLength".to_string())?;
+    let len = match obj.get("byteLength").filter(|v| !v.is_null()) {
+        None => bv_len,
+        Some(v) => v
+            .as_u64()
+            .and_then(|x| usize::try_from(x).ok())
+            .ok_or_else(|| "invalid embedded recording byteLength".to_string())?,
+    };
+    if !off.is_multiple_of(4) || len == 0 || len > bv_len || len > MAX_RECORDING_BYTES {
+        return Err("invalid embedded recording byte range".to_string());
+    }
+    let bin_bytes =
+        bin.ok_or_else(|| "missing GLB BIN chunk for embedded recording".to_string())?;
+    let end = off
+        .checked_add(len)
+        .filter(|&e| e <= bin_bytes.len())
+        .ok_or_else(|| "embedded recording exceeds GLB BIN chunk".to_string())?;
+    Ok(Some(&bin_bytes[off..end]))
+}
+
+fn parse_cli_robot(root: &Value, require_movable: bool) -> Result<ParsedCliRobot, String> {
     let nodes = root
         .get("nodes")
         .and_then(Value::as_array)
@@ -237,7 +507,7 @@ fn solve_gltf_joints(
     }
 
     // Two-pass robot root scoping (matches `robotics/core/src/schema.rs`).
-    let mut robot_ids: Vec<String> = Vec::new();
+    let mut robots: Vec<RobotRootDef> = Vec::new();
     let mut seen_robot_ids: HashSet<String> = HashSet::new();
     let mut node_robot_idx: Vec<Option<usize>> = vec![None; node_count];
 
@@ -261,15 +531,24 @@ fn solve_gltf_joints(
             if parent_robot.is_some() {
                 return Err(format!("nested robotics.robot root at node {ni}"));
             }
-            if robot_ids.len() >= MAX_ROBOTS {
+            if robots.len() >= MAX_ROBOTS {
                 return Err(format!("robot count exceeds limit ({MAX_ROBOTS})"));
             }
             let rid = resolve_node_id(node, ni, "robot");
             if !seen_robot_ids.insert(rid.clone()) {
                 return Err(format!("duplicate robot id `{rid}`"));
             }
-            let r_idx = robot_ids.len();
-            robot_ids.push(rid);
+            let (bind_t, bind_q, bind_scale) = parse_node_bind_trs(ni, node)?;
+            let source_frame = parse_robot_source_frame(node, ni)?;
+            let r_idx = robots.len();
+            robots.push(RobotRootDef {
+                id: rid,
+                node_index: ni,
+                source_frame,
+                bind_t,
+                bind_q,
+                bind_scale,
+            });
             node_robot_idx[ni] = Some(r_idx);
         } else if let Some(pr) = parent_robot {
             node_robot_idx[ni] = Some(pr);
@@ -294,15 +573,24 @@ fn solve_gltf_joints(
             || st.as_deref() == Some("robotics.link")
             || st.as_deref() == Some("robotics.frame")
         {
-            if robot_ids.len() >= MAX_ROBOTS {
+            if robots.len() >= MAX_ROBOTS {
                 return Err(format!("robot count exceeds limit ({MAX_ROBOTS})"));
             }
             let rid = resolve_node_id(node, ni, "robot");
             if !seen_robot_ids.insert(rid.clone()) {
                 return Err(format!("duplicate robot id `{rid}`"));
             }
-            let r_idx = robot_ids.len();
-            robot_ids.push(rid);
+            let (bind_t, bind_q, bind_scale) = parse_node_bind_trs(ni, node)?;
+            let source_frame = parse_robot_source_frame(node, ni)?;
+            let r_idx = robots.len();
+            robots.push(RobotRootDef {
+                id: rid,
+                node_index: ni,
+                source_frame,
+                bind_t,
+                bind_q,
+                bind_scale,
+            });
             node_robot_idx[ni] = Some(r_idx);
         }
     }
@@ -435,7 +723,7 @@ fn solve_gltf_joints(
             }
         };
 
-        let robot_id = robot_ids[r_idx].clone();
+        let robot_id = robots[r_idx].id.clone();
         let key = (r_idx, id.clone());
         if fixed_joint_ids.contains(&key) || joint_by_robot_and_id.contains_key(&key) {
             return Err(format!("duplicate joint id `{id}` in robot `{robot_id}`"));
@@ -448,7 +736,7 @@ fn solve_gltf_joints(
             return Err(format!("joint count exceeds limit ({MAX_JOINTS})"));
         }
 
-        let (bind_t, bind_q) = parse_node_bind_tr(ni, node)?;
+        let (bind_t, bind_q, bind_scale) = parse_node_bind_trs(ni, node)?;
         let ji = joints.len();
         joint_by_robot_and_id.insert(key, ji);
         joint_lookup.entry(id.clone()).or_insert(ji);
@@ -465,11 +753,12 @@ fn solve_gltf_joints(
             explicit_default,
             bind_t,
             bind_q,
+            bind_scale,
             mimic,
         });
     }
 
-    if joints.is_empty() {
+    if require_movable && joints.is_empty() {
         return Err(
             "GLB contains no movable `extras.threeLive.robotics` joints; cannot apply --joints"
                 .to_string(),
@@ -478,7 +767,7 @@ fn solve_gltf_joints(
 
     // Mimic topological order, cycle check, & default propagation (matches `schema.rs`).
     let robot_idx_by_id: HashMap<&str, usize> =
-        robot_ids.iter().enumerate().map(|(i, id)| (id.as_str(), i)).collect();
+        robots.iter().enumerate().map(|(i, r)| (r.id.as_str(), i)).collect();
     let mut driver_of: Vec<Option<usize>> = vec![None; joints.len()];
     for (ji, j) in joints.iter().enumerate() {
         if let Some(ref m) = j.mimic {
@@ -539,77 +828,856 @@ fn solve_gltf_joints(
         joints[dep].default_value = derived;
     }
 
-    // Start from default values, apply CLI overrides, clamp, and propagate mimics.
-    let mut values: Vec<f64> = joints.iter().map(|j| j.default_value).collect();
-    let mut assigned_idx = HashSet::new();
-    for (key, val) in overrides {
-        let Some(&ji) = joint_lookup.get(key) else {
-            let available: Vec<&str> = joints.iter().map(|j| j.id.as_str()).collect();
-            return Err(format!(
-                "unknown joint `{key}` (available joints: {})",
-                available.join(", ")
-            ));
-        };
-        if !assigned_idx.insert(ji) {
-            return Err(format!("--joints specifies joint `{}` more than once", joints[ji].id));
+    Ok(ParsedCliRobot { robots, joints, joint_lookup, mimic_order })
+}
+
+impl ParsedCliRobot {
+    fn solve_with_cli_overrides(
+        &self,
+        overrides: &[(String, f64)],
+    ) -> Result<Vec<NodeLocalOverride>, String> {
+        let mut values: Vec<f64> = self.joints.iter().map(|j| j.default_value).collect();
+        let mut assigned_idx = HashSet::new();
+        for (key, val) in overrides {
+            let Some(&ji) = self.joint_lookup.get(key) else {
+                let available: Vec<&str> = self.joints.iter().map(|j| j.id.as_str()).collect();
+                return Err(format!(
+                    "unknown joint `{key}` (available joints: {})",
+                    available.join(", ")
+                ));
+            };
+            if !assigned_idx.insert(ji) {
+                return Err(format!(
+                    "--joints specifies joint `{}` more than once",
+                    self.joints[ji].id
+                ));
+            }
+            if let Some(ref m) = self.joints[ji].mimic {
+                return Err(format!(
+                    "joint `{}` is a mimic joint driven by `{}`; set `{}` instead",
+                    self.joints[ji].id, m.joint, m.joint
+                ));
+            }
+            values[ji] = *val;
         }
-        if let Some(ref m) = joints[ji].mimic {
-            return Err(format!(
-                "joint `{}` is a mimic joint driven by `{}`; set `{}` instead",
-                joints[ji].id, m.joint, m.joint
-            ));
-        }
-        values[ji] = *val;
+        let (ov, _) = self.solve_values_and_bases(&values, None)?;
+        Ok(ov)
     }
 
-    let mut resolved = vec![0.0f64; joints.len()];
-    for (i, j) in joints.iter().enumerate() {
-        resolved[i] = match (j.lower, j.upper) {
-            (Some(lo), Some(hi)) => values[i].clamp(lo, hi),
-            _ => values[i],
-        };
+    fn solve_values_and_bases(
+        &self,
+        values: &[f64],
+        base_poses: Option<&[([f64; 3], [f64; 4])]>,
+    ) -> Result<(Vec<NodeLocalOverride>, Vec<f64>), String> {
+        let mut resolved = vec![0.0f64; self.joints.len()];
+        for (i, j) in self.joints.iter().enumerate() {
+            resolved[i] = match (j.lower, j.upper) {
+                (Some(lo), Some(hi)) => values[i].clamp(lo, hi),
+                _ => values[i],
+            };
+        }
+        for &(dep, drv) in &self.mimic_order {
+            let j = &self.joints[dep];
+            let m = j.mimic.as_ref().unwrap();
+            let mut v = m.multiplier * resolved[drv] + m.offset;
+            if !v.is_finite() {
+                return Err(format!("joint `{}` mimic evaluation overflowed", j.id));
+            }
+            if let (Some(lo), Some(hi)) = (j.lower, j.upper) {
+                v = v.clamp(lo, hi);
+            }
+            resolved[dep] = v;
+        }
+
+        let mut out = Vec::with_capacity(
+            self.joints.len() + if base_poses.is_some() { self.robots.len() } else { 0 },
+        );
+        // Track robot root overrides first so any implicit-root movable joint composes on top.
+        let mut root_trs_by_node: HashMap<usize, ([f64; 3], [f64; 4])> = HashMap::new();
+        if let Some(bases) = base_poses {
+            for (ri, r) in self.robots.iter().enumerate() {
+                let (bt, bq) = bases[ri];
+                let (mut lt, mut lq) = (r.bind_t, r.bind_q);
+                if bt[0] != 0.0
+                    || bt[1] != 0.0
+                    || bt[2] != 0.0
+                    || bq[0] != 0.0
+                    || bq[1] != 0.0
+                    || bq[2] != 0.0
+                    || bq[3] != 1.0
+                {
+                    let rot_t = quat_rotate(
+                        lq,
+                        [bt[0] * r.bind_scale, bt[1] * r.bind_scale, bt[2] * r.bind_scale],
+                    );
+                    lt = [lt[0] + rot_t[0], lt[1] + rot_t[1], lt[2] + rot_t[2]];
+                    lq = quat_normalize(quat_mul(lq, bq));
+                }
+                root_trs_by_node.insert(r.node_index, (lt, lq));
+                let t32 = [lt[0] as f32, lt[1] as f32, lt[2] as f32];
+                let q32 = [lq[0] as f32, lq[1] as f32, lq[2] as f32, lq[3] as f32];
+                if !t32.iter().all(|x| x.is_finite()) || !q32.iter().all(|x| x.is_finite()) {
+                    return Err(format!("robot `{}` root transform overflowed f32 range", r.id));
+                }
+                out.push(NodeLocalOverride {
+                    node_index: r.node_index,
+                    translation: t32,
+                    rotation: q32,
+                });
+            }
+        }
+
+        for (i, j) in self.joints.iter().enumerate() {
+            let q_val = resolved[i];
+            let (base_t, base_q) =
+                root_trs_by_node.get(&j.node_index).copied().unwrap_or((j.bind_t, j.bind_q));
+            let (lt, lq) = match j.kind {
+                JointKind::Revolute | JointKind::Continuous => {
+                    let half = 0.5 * q_val;
+                    let (s, c) = half.sin_cos();
+                    let qm = [j.axis[0] * s, j.axis[1] * s, j.axis[2] * s, c];
+                    (base_t, quat_normalize(quat_mul(base_q, qm)))
+                }
+                JointKind::Prismatic => {
+                    let sq = q_val * j.bind_scale;
+                    let delta =
+                        quat_rotate(base_q, [j.axis[0] * sq, j.axis[1] * sq, j.axis[2] * sq]);
+                    ([base_t[0] + delta[0], base_t[1] + delta[1], base_t[2] + delta[2]], base_q)
+                }
+                JointKind::Fixed => unreachable!("fixed joints are skipped above"),
+            };
+            let t32 = [lt[0] as f32, lt[1] as f32, lt[2] as f32];
+            let q32 = [lq[0] as f32, lq[1] as f32, lq[2] as f32, lq[3] as f32];
+            if !t32.iter().all(|x| x.is_finite()) || !q32.iter().all(|x| x.is_finite()) {
+                return Err(format!("joint `{}` transform overflowed f32 range", j.id));
+            }
+            out.push(NodeLocalOverride {
+                node_index: j.node_index,
+                translation: t32,
+                rotation: q32,
+            });
+        }
+        Ok((out, resolved))
     }
-    for &(dep, drv) in &mimic_order {
-        let j = &joints[dep];
-        let m = j.mimic.as_ref().unwrap();
-        let mut v = m.multiplier * resolved[drv] + m.offset;
-        if !v.is_finite() {
-            return Err(format!("joint `{}` mimic evaluation overflowed", j.id));
-        }
-        if let (Some(lo), Some(hi)) = (j.lower, j.upper) {
-            v = v.clamp(lo, hi);
-        }
-        resolved[dep] = v;
+}
+
+// ---------------------------------------------------------------------------
+// Standalone `.tlrec` v1 binary reader & stateless deterministic sampler (CLI-only)
+// ---------------------------------------------------------------------------
+
+impl BoundCliRecording {
+    pub(crate) fn duration_ns(&self) -> u64 {
+        self.duration_ns
     }
 
-    // Compute local TRS per movable joint node.
-    let mut out = Vec::with_capacity(joints.len());
-    for (i, j) in joints.iter().enumerate() {
-        let q_val = resolved[i];
-        let (lt, lq) = match j.kind {
-            JointKind::Revolute | JointKind::Continuous => {
-                let half = 0.5 * q_val;
-                let (s, c) = half.sin_cos();
-                let qm = [j.axis[0] * s, j.axis[1] * s, j.axis[2] * s, c];
-                (j.bind_t, quat_normalize(quat_mul(j.bind_q, qm)))
-            }
-            JointKind::Prismatic => {
-                let delta = quat_rotate(
-                    j.bind_q,
-                    [j.axis[0] * q_val, j.axis[1] * q_val, j.axis[2] * q_val],
-                );
-                ([j.bind_t[0] + delta[0], j.bind_t[1] + delta[1], j.bind_t[2] + delta[2]], j.bind_q)
-            }
-            JointKind::Fixed => unreachable!("fixed joints are skipped above"),
-        };
-        let t32 = [lt[0] as f32, lt[1] as f32, lt[2] as f32];
-        let q32 = [lq[0] as f32, lq[1] as f32, lq[2] as f32, lq[3] as f32];
-        if !t32.iter().all(|x| x.is_finite()) || !q32.iter().all(|x| x.is_finite()) {
-            return Err(format!("joint `{}` transform overflowed f32 range", j.id));
+    fn from_parts(robot: ParsedCliRobot, bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() < TLREC_HEADER_BYTES || bytes.len() > MAX_RECORDING_BYTES {
+            return Err("invalid .tlrec byte length".to_string());
         }
-        out.push(NodeLocalOverride { node_index: j.node_index, translation: t32, rotation: q32 });
+        if &bytes[0..4] != TLREC_MAGIC {
+            return Err("invalid .tlrec magic (expected \"TLRC\")".to_string());
+        }
+        let version = u16::from_le_bytes([bytes[4], bytes[5]]);
+        let flags = u16::from_le_bytes([bytes[6], bytes[7]]);
+        if version != 1 || flags != 0 {
+            return Err(format!("unsupported .tlrec version={version} flags={flags}"));
+        }
+        let header_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+        let payload_len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+        if header_len == 0
+            || header_len > MAX_TLREC_HEADER_BYTES
+            || !header_len.is_multiple_of(8)
+            || !payload_len.is_multiple_of(8)
+        {
+            return Err("invalid .tlrec header/payload alignment or length".to_string());
+        }
+        let payload_start = TLREC_HEADER_BYTES
+            .checked_add(header_len)
+            .filter(|&ps| ps.checked_add(payload_len) == Some(bytes.len()))
+            .ok_or_else(|| ".tlrec header + payload length mismatch".to_string())?;
+        let hdr_str = std::str::from_utf8(&bytes[TLREC_HEADER_BYTES..payload_start])
+            .map_err(|_| ".tlrec JSON header is not valid UTF-8".to_string())?;
+        let hdr: Value = serde_json::from_str(hdr_str)
+            .map_err(|e| format!("failed to parse .tlrec JSON header: {e}"))?;
+        if hdr.get("version").and_then(Value::as_u64) != Some(1) {
+            return Err("unsupported .tlrec JSON schema version".to_string());
+        }
+        if hdr.get("sourceFormat").and_then(Value::as_str).map(str::trim).is_none_or(str::is_empty)
+        {
+            return Err("missing or empty .tlrec sourceFormat".to_string());
+        }
+        if let Some(st) = hdr.get("startTimeNs").filter(|v| !v.is_null()) {
+            let s = st.as_str().ok_or_else(|| {
+                ".tlrec startTimeNs must be a canonical decimal i64 string".to_string()
+            })?;
+            let digits = s.strip_prefix('-').unwrap_or(s);
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(format!("invalid .tlrec startTimeNs `{s}`"));
+            }
+            s.parse::<i64>().map_err(|_| format!("invalid .tlrec startTimeNs `{s}`"))?;
+        }
+        let duration_ns = hdr
+            .get("durationNs")
+            .and_then(Value::as_u64)
+            .filter(|&d| d <= MAX_SAFE_TIME_NS)
+            .ok_or_else(|| "invalid .tlrec durationNs".to_string())?;
+        if let Some(meta) = hdr.get("metadata").filter(|v| !v.is_null()) {
+            let m_obj =
+                meta.as_object().ok_or_else(|| ".tlrec metadata must be an object".to_string())?;
+            if let Some(orig) = m_obj.get("originOffsetRos").filter(|v| !v.is_null()) {
+                let _ = parse_vec3(orig, ".tlrec metadata.originOffsetRos")?;
+            }
+        }
+        if let Some(tg_val) = hdr.get("timelineGaps").filter(|v| !v.is_null()) {
+            let tgs = tg_val
+                .as_array()
+                .ok_or_else(|| ".tlrec timelineGaps must be an array".to_string())?;
+            let mut prev_end: Option<u64> = None;
+            for (gi, g) in tgs.iter().enumerate() {
+                let obj = g
+                    .as_object()
+                    .ok_or_else(|| format!(".tlrec timelineGaps[{gi}] must be an object"))?;
+                let a = obj
+                    .get("startNs")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| format!(".tlrec timelineGaps[{gi}].startNs invalid"))?;
+                let b = obj
+                    .get("endNs")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| format!(".tlrec timelineGaps[{gi}].endNs invalid"))?;
+                let kind = obj.get("kind").and_then(Value::as_str);
+                if !matches!(kind, Some("all" | "partial")) {
+                    return Err(format!(".tlrec timelineGaps[{gi}].kind invalid"));
+                }
+                if a >= b || b > duration_ns || prev_end.is_some_and(|pe| a < pe) {
+                    return Err(format!(
+                        ".tlrec timelineGaps[{gi}] [{a}, {b}] invalid or unsorted"
+                    ));
+                }
+                prev_end = Some(b);
+            }
+        }
+
+        let payload = &bytes[payload_start..];
+        let mut budget = 0usize;
+        let mut add_budget = |n: usize| -> Result<(), String> {
+            budget = budget.saturating_add(n);
+            if budget > MAX_TOTAL_DECODED_VALUES {
+                return Err("recording exceeds maximum decoded value budget".to_string());
+            }
+            Ok(())
+        };
+
+        let raw_tables = match hdr.get("timeTables").filter(|v| !v.is_null()) {
+            None => Vec::new(),
+            Some(v) => v
+                .as_array()
+                .ok_or_else(|| ".tlrec timeTables must be an array".to_string())?
+                .clone(),
+        };
+        if raw_tables.len() > MAX_TIME_TABLES {
+            return Err("recording exceeds maximum time table count".to_string());
+        }
+        let mut time_tables = Vec::with_capacity(raw_tables.len());
+        for (ti, sp) in raw_tables.iter().enumerate() {
+            let count = sp
+                .get("count")
+                .and_then(Value::as_u64)
+                .and_then(|x| usize::try_from(x).ok())
+                .filter(|&c| c > 0 && c <= MAX_SAMPLES_PER_TABLE)
+                .ok_or_else(|| format!("invalid count in timeTables[{ti}]"))?;
+            let off = sp
+                .get("byteOffset")
+                .and_then(Value::as_u64)
+                .and_then(|x| usize::try_from(x).ok())
+                .filter(|&o| o.is_multiple_of(8))
+                .ok_or_else(|| format!("invalid byteOffset in timeTables[{ti}]"))?;
+            add_budget(count)?;
+            let end = off
+                .checked_add(count * 8)
+                .filter(|&e| e <= payload.len())
+                .ok_or_else(|| format!("timeTables[{ti}] out of payload bounds"))?;
+            let mut ts = Vec::with_capacity(count);
+            for &ch in payload[off..end].as_chunks::<8>().0 {
+                let v = u64::from_le_bytes(ch);
+                if v > duration_ns || ts.last().is_some_and(|&prev| v <= prev) {
+                    return Err(format!(
+                        "non-monotonic or out-of-range timestamp in timeTables[{ti}]"
+                    ));
+                }
+                ts.push(v);
+            }
+            let mut gap_after = vec![false; count];
+            if let Some(gv) = sp.get("gaps").filter(|v| !v.is_null()) {
+                let gaps = gv
+                    .as_array()
+                    .ok_or_else(|| format!("timeTables[{ti}].gaps must be an array"))?;
+                if gaps.len() > MAX_GAPS_PER_TABLE {
+                    return Err(format!("timeTables[{ti}] exceeds gap limit"));
+                }
+                let mut prev_end: Option<u64> = None;
+                for g in gaps {
+                    let pair = g
+                        .as_array()
+                        .filter(|a| a.len() == 2)
+                        .ok_or_else(|| format!("invalid gap pair in timeTables[{ti}]"))?;
+                    let a = pair[0].as_u64().ok_or_else(|| "invalid gap start".to_string())?;
+                    let b = pair[1].as_u64().ok_or_else(|| "invalid gap end".to_string())?;
+                    if a >= b || b > duration_ns || prev_end.is_some_and(|pe| a < pe) {
+                        return Err(format!("invalid/unsorted gap [{a}, {b}] in timeTables[{ti}]"));
+                    }
+                    prev_end = Some(b);
+                    if (a == 0 && b == ts[0]) || (a == *ts.last().unwrap() && b == duration_ns) {
+                        continue;
+                    }
+                    let hi = ts.partition_point(|&x| x <= a);
+                    if hi == 0 || ts[hi - 1] != a || hi >= ts.len() || ts[hi] != b {
+                        return Err(format!("gap [{a}, {b}] not adjacent in timeTables[{ti}]"));
+                    }
+                    gap_after[hi - 1] = true;
+                }
+            }
+            let gaps = collect_table_gaps(&ts, &gap_after, duration_ns);
+            time_tables.push(CliTimeTable { timestamps_ns: ts, gap_after, gaps });
+        }
+
+        let parse_interp = |sp: &Value| -> Result<CliInterp, String> {
+            match sp.get("interpolation").and_then(Value::as_str) {
+                Some("linear") => Ok(CliInterp::Linear),
+                Some("step") => Ok(CliInterp::Step),
+                _ => Err("invalid track interpolation".to_string()),
+            }
+        };
+
+        let raw_joints = match hdr.get("jointTracks").filter(|v| !v.is_null()) {
+            None => Vec::new(),
+            Some(v) => v
+                .as_array()
+                .ok_or_else(|| ".tlrec jointTracks must be an array".to_string())?
+                .clone(),
+        };
+        if raw_joints.len() > MAX_JOINTS {
+            return Err("recording exceeds maximum joint track count".to_string());
+        }
+        let mut joint_tracks = Vec::with_capacity(raw_joints.len());
+        let mut seen_j = HashSet::new();
+        for sp in &raw_joints {
+            let jid = sp
+                .get("jointId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "invalid jointId in .tlrec".to_string())?
+                .to_string();
+            if !seen_j.insert(jid.clone()) {
+                return Err(format!("duplicate jointTrack `{jid}`"));
+            }
+            let tt = sp
+                .get("timeTable")
+                .and_then(Value::as_u64)
+                .and_then(|x| usize::try_from(x).ok())
+                .filter(|&i| i < time_tables.len())
+                .ok_or_else(|| format!("invalid timeTable on jointTrack `{jid}`"))?;
+            let interp = parse_interp(sp)?;
+            let is_f32 = match sp.get("valueType").and_then(Value::as_str) {
+                Some("f32") => true,
+                Some("f64") => false,
+                _ => return Err(format!("invalid valueType on jointTrack `{jid}`")),
+            };
+            let off = sp
+                .get("byteOffset")
+                .and_then(Value::as_u64)
+                .and_then(|x| usize::try_from(x).ok())
+                .filter(|&o| o.is_multiple_of(8))
+                .ok_or_else(|| format!("invalid byteOffset on jointTrack `{jid}`"))?;
+            let count = time_tables[tt].timestamps_ns.len();
+            add_budget(count)?;
+            let elem_bytes = if is_f32 { 4 } else { 8 };
+            let end = off
+                .checked_add(count * elem_bytes)
+                .filter(|&e| e <= payload.len())
+                .ok_or_else(|| format!("jointTrack `{jid}` out of bounds"))?;
+            let mut values = Vec::with_capacity(count);
+            if is_f32 {
+                for &ch in payload[off..end].as_chunks::<4>().0 {
+                    let v = f32::from_le_bytes(ch) as f64;
+                    if !v.is_finite() {
+                        return Err(format!("non-finite sample in jointTrack `{jid}`"));
+                    }
+                    values.push(v);
+                }
+            } else {
+                for &ch in payload[off..end].as_chunks::<8>().0 {
+                    let v = f64::from_le_bytes(ch);
+                    if !v.is_finite() {
+                        return Err(format!("non-finite sample in jointTrack `{jid}`"));
+                    }
+                    values.push(v);
+                }
+            }
+            joint_tracks.push(CliJointTrack { joint_id: jid, time_table: tt, interp, values });
+        }
+
+        let raw_bases = match hdr.get("basePoseTracks").filter(|v| !v.is_null()) {
+            None => Vec::new(),
+            Some(v) => v
+                .as_array()
+                .ok_or_else(|| ".tlrec basePoseTracks must be an array".to_string())?
+                .clone(),
+        };
+        if raw_bases.len() > MAX_BASE_TRACKS {
+            return Err("recording exceeds maximum base pose track count".to_string());
+        }
+        let mut base_pose_tracks = Vec::with_capacity(raw_bases.len());
+        let mut seen_r = HashSet::new();
+        for sp in &raw_bases {
+            if sp.get("frame").and_then(Value::as_str) != Some("ros-rep103") {
+                return Err("unsupported basePoseTrack frame".to_string());
+            }
+            let rid = sp
+                .get("robotId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "invalid robotId in .tlrec".to_string())?
+                .to_string();
+            if !seen_r.insert(rid.clone()) {
+                return Err(format!("duplicate basePoseTrack `{rid}`"));
+            }
+            let tt = sp
+                .get("timeTable")
+                .and_then(Value::as_u64)
+                .and_then(|x| usize::try_from(x).ok())
+                .filter(|&i| i < time_tables.len())
+                .ok_or_else(|| format!("invalid timeTable on basePoseTrack `{rid}`"))?;
+            let interp = parse_interp(sp)?;
+            let off = sp
+                .get("byteOffset")
+                .and_then(Value::as_u64)
+                .and_then(|x| usize::try_from(x).ok())
+                .filter(|&o| o.is_multiple_of(8))
+                .ok_or_else(|| format!("invalid byteOffset on basePoseTrack `{rid}`"))?;
+            let count = time_tables[tt].timestamps_ns.len();
+            add_budget(count * 7)?;
+            let end = off
+                .checked_add(count * 56)
+                .filter(|&e| e <= payload.len())
+                .ok_or_else(|| format!("basePoseTrack `{rid}` out of bounds"))?;
+            let mut poses = Vec::with_capacity(count);
+            for &ch in payload[off..end].as_chunks::<56>().0 {
+                let f = |i: usize| f64::from_le_bytes(ch[i * 8..i * 8 + 8].try_into().unwrap());
+                let t = [f(0), f(1), f(2)];
+                let q = normalize4([f(3), f(4), f(5), f(6)]).ok_or_else(|| {
+                    format!("zero/non-finite quaternion in basePoseTrack `{rid}`")
+                })?;
+                if !t.iter().all(|x| x.is_finite()) {
+                    return Err(format!("non-finite translation in basePoseTrack `{rid}`"));
+                }
+                poses.push((t, q));
+            }
+            base_pose_tracks.push(CliBasePoseTrack {
+                robot_id: rid,
+                time_table: tt,
+                interp,
+                poses,
+            });
+        }
+
+        // Bind tracks to robot joints & roots (matching `robotics/core/src/recording.rs`).
+        let mut qual: HashMap<String, usize> = HashMap::new();
+        let mut unqual: HashMap<String, Option<usize>> = HashMap::new();
+        for (ji, j) in robot.joints.iter().enumerate() {
+            qual.insert(format!("{}/{}", j.robot_id, j.id), ji);
+            unqual.entry(j.id.clone()).and_modify(|v| *v = None).or_insert(Some(ji));
+        }
+        let mut joint_to_track: Vec<Option<usize>> = vec![None; robot.joints.len()];
+        let mut seen_bound = vec![false; robot.joints.len()];
+        let mut bound_table_indices: Vec<usize> = Vec::new();
+        for (ti, tr) in joint_tracks.iter().enumerate() {
+            let ji_opt = if let Some(&ji) = qual.get(&tr.joint_id) {
+                Some(ji)
+            } else if let Some(&u) = unqual.get(&tr.joint_id) {
+                match u {
+                    Some(ji) => Some(ji),
+                    None => {
+                        return Err(format!(
+                            "ambiguous joint track `{}`; qualify as <robotId>/<jointId>",
+                            tr.joint_id
+                        ));
+                    }
+                }
+            } else {
+                None
+            };
+            if let Some(ji) = ji_opt {
+                if seen_bound[ji] {
+                    return Err(format!("duplicate binding for joint `{}`", tr.joint_id));
+                }
+                seen_bound[ji] = true;
+                if robot.joints[ji].mimic.is_none() {
+                    joint_to_track[ji] = Some(ti);
+                    bound_table_indices.push(tr.time_table);
+                }
+            }
+        }
+
+        let r_by_id: HashMap<&str, usize> =
+            robot.robots.iter().enumerate().map(|(i, r)| (r.id.as_str(), i)).collect();
+        let mut robot_to_base_track: Vec<Option<usize>> = vec![None; robot.robots.len()];
+        for (bi, bt) in base_pose_tracks.iter().enumerate() {
+            let ri_opt = if let Some(&ri) = r_by_id.get(bt.robot_id.as_str()) {
+                Some(ri)
+            } else if robot.robots.len() == 1 && bt.robot_id == "*" {
+                Some(0)
+            } else {
+                None
+            };
+            if let Some(ri) = ri_opt {
+                if robot_to_base_track[ri].is_some() {
+                    return Err(format!(
+                        "duplicate basePoseTrack binding for robot `{}`",
+                        bt.robot_id
+                    ));
+                }
+                if let Some(ref sf) = robot.robots[ri].source_frame {
+                    if sf != "ros-rep103" {
+                        return Err(format!(
+                            "cannot bind ros-rep103 base pose track to robot `{}` with sourceFrame `{sf}`",
+                            robot.robots[ri].id
+                        ));
+                    }
+                }
+                robot_to_base_track[ri] = Some(bi);
+                bound_table_indices.push(bt.time_table);
+            }
+        }
+
+        let timeline_gaps = merge_timeline_gaps(&time_tables, &bound_table_indices);
+
+        Ok(Self {
+            robot,
+            duration_ns,
+            time_tables,
+            joint_tracks,
+            base_pose_tracks,
+            joint_to_track,
+            robot_to_base_track,
+            timeline_gaps,
+        })
     }
-    Ok(out)
+
+    /// Stateless deterministic sampling at `time_ns` (exact parity with `robotics/core`).
+    pub(crate) fn sample_at(&self, time_ns: u64) -> Result<CliReplaySample, String> {
+        let t = time_ns.min(self.duration_ns);
+        let mut values: Vec<f64> = self.robot.joints.iter().map(|j| j.default_value).collect();
+        let mut bases: Vec<([f64; 3], [f64; 4])> =
+            vec![([0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]); self.robot.robots.len()];
+
+        let mut bound_count = 0usize;
+        let mut valid_count = 0usize;
+        let mut gap_count = 0usize;
+
+        for (ji, &tr_opt) in self.joint_to_track.iter().enumerate() {
+            let Some(ti) = tr_opt else { continue };
+            bound_count += 1;
+            let tr = &self.joint_tracks[ti];
+            let tt = &self.time_tables[tr.time_table];
+            let (v, st) = sample_scalar_track(
+                tt,
+                &tr.values,
+                tr.interp,
+                t,
+                self.robot.joints[ji].default_value,
+            );
+            values[ji] = v;
+            match st {
+                0 => valid_count += 1,
+                1 => gap_count += 1,
+                _ => {}
+            }
+        }
+
+        for (ri, &bi_opt) in self.robot_to_base_track.iter().enumerate() {
+            let Some(bi) = bi_opt else { continue };
+            bound_count += 1;
+            let tr = &self.base_pose_tracks[bi];
+            let tt = &self.time_tables[tr.time_table];
+            let (pose, st) = sample_pose_track(tt, &tr.poses, tr.interp, t);
+            bases[ri] = pose;
+            match st {
+                0 => valid_count += 1,
+                1 => gap_count += 1,
+                _ => {}
+            }
+        }
+
+        let overall_status = if bound_count == 0 {
+            CliReplayOverallStatus::NoData
+        } else if valid_count == bound_count {
+            CliReplayOverallStatus::Valid
+        } else if valid_count > 0 {
+            CliReplayOverallStatus::PartialGap
+        } else if gap_count > 0 {
+            CliReplayOverallStatus::AllGap
+        } else {
+            CliReplayOverallStatus::NoData
+        };
+        let active_gap = if overall_status == CliReplayOverallStatus::Valid {
+            None
+        } else {
+            find_active_timeline_gap(&self.timeline_gaps, t, self.duration_ns, overall_status)
+        };
+
+        let (overrides, resolved_joints) =
+            self.robot.solve_values_and_bases(&values, Some(&bases))?;
+        Ok(CliReplaySample { time_ns: t, overall_status, active_gap, overrides, resolved_joints })
+    }
+}
+
+#[inline]
+fn lerp_f64(a: f64, b: f64, alpha: f64) -> f64 {
+    let d = b - a;
+    if d.is_finite() {
+        a + d * alpha
+    } else {
+        a * (1.0 - alpha) + b * alpha
+    }
+}
+
+/// Returns `(value, status_code: 0=Valid 1=Gap 2=NoData)`.
+fn sample_scalar_track(
+    tt: &CliTimeTable,
+    vals: &[f64],
+    interp: CliInterp,
+    t: u64,
+    default_val: f64,
+) -> (f64, u8) {
+    let ts = &tt.timestamps_ns;
+    let hi = ts.partition_point(|&x| x <= t);
+    if hi == 0 {
+        return (default_val, 2);
+    }
+    if ts[hi - 1] == t {
+        return (vals[hi - 1], 0);
+    }
+    if hi == ts.len() {
+        return (vals[ts.len() - 1], 1);
+    }
+    let lo = hi - 1;
+    if tt.gap_after[lo] {
+        return (vals[lo], 1);
+    }
+    let v = match interp {
+        CliInterp::Step => vals[lo],
+        CliInterp::Linear => {
+            let alpha = (t - ts[lo]) as f64 / (ts[hi] - ts[lo]) as f64;
+            lerp_f64(vals[lo], vals[hi], alpha)
+        }
+    };
+    (v, 0)
+}
+
+fn sample_pose_track(
+    tt: &CliTimeTable,
+    poses: &[Pose3d],
+    interp: CliInterp,
+    t: u64,
+) -> (Pose3d, u8) {
+    let id = ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]);
+    let ts = &tt.timestamps_ns;
+    let hi = ts.partition_point(|&x| x <= t);
+    if hi == 0 {
+        return (id, 2);
+    }
+    if ts[hi - 1] == t {
+        return (poses[hi - 1], 0);
+    }
+    if hi == ts.len() {
+        return (poses[ts.len() - 1], 1);
+    }
+    let lo = hi - 1;
+    if tt.gap_after[lo] {
+        return (poses[lo], 1);
+    }
+    let p = match interp {
+        CliInterp::Step => poses[lo],
+        CliInterp::Linear => {
+            let alpha = (t - ts[lo]) as f64 / (ts[hi] - ts[lo]) as f64;
+            let (ta, qa) = poses[lo];
+            let (tb, qb) = poses[hi];
+            let pos = [
+                lerp_f64(ta[0], tb[0], alpha),
+                lerp_f64(ta[1], tb[1], alpha),
+                lerp_f64(ta[2], tb[2], alpha),
+            ];
+            (pos, slerp_shortest_arc(qa, qb, alpha))
+        }
+    };
+    (p, 0)
+}
+
+fn collect_table_gaps(
+    timestamps_ns: &[u64],
+    gap_after: &[bool],
+    duration_ns: u64,
+) -> Vec<[u64; 2]> {
+    let mut gaps = Vec::new();
+    if timestamps_ns.is_empty() {
+        return gaps;
+    }
+    if timestamps_ns[0] > 0 {
+        gaps.push([0, timestamps_ns[0]]);
+    }
+    for i in 0..timestamps_ns.len().saturating_sub(1) {
+        if gap_after[i] {
+            gaps.push([timestamps_ns[i], timestamps_ns[i + 1]]);
+        }
+    }
+    let last = *timestamps_ns.last().expect("non-empty");
+    if last < duration_ns {
+        gaps.push([last, duration_ns]);
+    }
+    gaps
+}
+
+fn merge_timeline_gaps(
+    time_tables: &[CliTimeTable],
+    track_table_indices: &[usize],
+) -> Vec<CliTimelineGap> {
+    let total_tracks = track_table_indices.len();
+    if total_tracks == 0 {
+        return Vec::new();
+    }
+    let mut weights = vec![0i32; time_tables.len()];
+    for &ti in track_table_indices {
+        weights[ti] = weights[ti].saturating_add(1);
+    }
+    let mut events: Vec<(u64, i32)> = Vec::new();
+    for (ti, &w) in weights.iter().enumerate() {
+        if w == 0 {
+            continue;
+        }
+        for &[start, end] in &time_tables[ti].gaps {
+            if start < end {
+                events.push((start, w));
+                events.push((end, -w));
+            }
+        }
+    }
+    if events.is_empty() {
+        return Vec::new();
+    }
+    events.sort_unstable_by_key(|&(t, delta)| (t, delta));
+
+    let mut merged: Vec<CliTimelineGap> = Vec::new();
+    let mut active: i32 = 0;
+    let mut i = 0usize;
+    while i < events.len() {
+        let t = events[i].0;
+        let mut hit_zero = false;
+        while i < events.len() && events[i].0 == t {
+            active += events[i].1;
+            if active == 0 {
+                hit_zero = true;
+            }
+            i += 1;
+        }
+        if i < events.len() && active > 0 {
+            let next_t = events[i].0;
+            if next_t > t {
+                let kind = if active as usize >= total_tracks {
+                    CliTimelineGapKind::All
+                } else {
+                    CliTimelineGapKind::Partial
+                };
+                if !hit_zero {
+                    if let Some(last) = merged.last_mut() {
+                        if last.end_ns == t && last.kind == kind {
+                            last.end_ns = next_t;
+                            continue;
+                        }
+                    }
+                }
+                merged.push(CliTimelineGap { start_ns: t, end_ns: next_t, kind });
+            }
+        }
+    }
+    merged
+}
+
+fn find_active_timeline_gap(
+    gaps: &[CliTimelineGap],
+    t: u64,
+    duration_ns: u64,
+    overall: CliReplayOverallStatus,
+) -> Option<(u64, u64)> {
+    if gaps.is_empty() {
+        return None;
+    }
+    let desired_kind = match overall {
+        CliReplayOverallStatus::PartialGap => CliTimelineGapKind::Partial,
+        CliReplayOverallStatus::AllGap | CliReplayOverallStatus::NoData => CliTimelineGapKind::All,
+        CliReplayOverallStatus::Valid => return None,
+    };
+    let idx = gaps.partition_point(|g| g.end_ns < t);
+    if let Some(g) = gaps.get(idx) {
+        if g.start_ns < t && t < g.end_ns {
+            return Some((g.start_ns, g.end_ns));
+        }
+    }
+    if t == 0 {
+        if let Some(g) = gaps.first() {
+            if g.start_ns == 0 {
+                return Some((g.start_ns, g.end_ns));
+            }
+        }
+    }
+    if t == duration_ns {
+        if let Some(g) = gaps.last() {
+            if g.end_ns == duration_ns {
+                return Some((g.start_ns, g.end_ns));
+            }
+        }
+    }
+    let mut fallback: Option<(u64, u64)> = None;
+    for offset in 0..=1usize {
+        if let Some(g) = gaps.get(idx + offset) {
+            if g.start_ns <= t && t <= g.end_ns {
+                if g.kind == desired_kind {
+                    return Some((g.start_ns, g.end_ns));
+                }
+                fallback.get_or_insert((g.start_ns, g.end_ns));
+            }
+        }
+    }
+    fallback
+}
+
+fn slerp_shortest_arc(a: [f64; 4], b: [f64; 4], alpha: f64) -> [f64; 4] {
+    let mut dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+    let mut b2 = b;
+    if dot < 0.0 {
+        dot = -dot;
+        b2 = [-b[0], -b[1], -b[2], -b[3]];
+    }
+    if dot > 0.999_999_99 {
+        return quat_normalize([
+            a[0] + (b2[0] - a[0]) * alpha,
+            a[1] + (b2[1] - a[1]) * alpha,
+            a[2] + (b2[2] - a[2]) * alpha,
+            a[3] + (b2[3] - a[3]) * alpha,
+        ]);
+    }
+    let theta = dot.clamp(-1.0, 1.0).acos();
+    let sin_t = theta.sin();
+    let wa = ((1.0 - alpha) * theta).sin() / sin_t;
+    let wb = (alpha * theta).sin() / sin_t;
+    quat_normalize([
+        wa * a[0] + wb * b2[0],
+        wa * a[1] + wb * b2[1],
+        wa * a[2] + wb * b2[2],
+        wa * a[3] + wb * b2[3],
+    ])
 }
 
 fn resolve_active_roots(
@@ -661,6 +1729,24 @@ fn resolve_active_roots(
     Ok((0..node_count).filter(|&i| parent_of[i].is_none()).collect())
 }
 
+fn parse_robot_source_frame(node: &Value, ni: usize) -> Result<Option<String>, String> {
+    let Some(rob) = node
+        .get("extras")
+        .and_then(|e| e.get("threeLive"))
+        .and_then(|t| t.get("robotics"))
+        .filter(|v| !v.is_null())
+    else {
+        return Ok(None);
+    };
+    let Some(sf) = rob.get("sourceFrame").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let s = sf.as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {
+        format!("node {ni}: extras.threeLive.robotics.sourceFrame must be a non-empty string")
+    })?;
+    Ok(Some(s.to_string()))
+}
+
 fn node_semantic_type(node: &Value) -> Option<String> {
     node.get("extras")
         .and_then(|e| e.get("semanticType"))
@@ -688,7 +1774,7 @@ fn resolve_node_id(node: &Value, ni: usize, prefix: &str) -> String {
     format!("{prefix}_{ni}")
 }
 
-fn parse_node_bind_tr(ni: usize, node: &Value) -> Result<([f64; 3], [f64; 4]), String> {
+fn parse_node_bind_trs(ni: usize, node: &Value) -> Result<([f64; 3], [f64; 4], f64), String> {
     let has_matrix = node.get("matrix").is_some_and(|v| !v.is_null());
     let has_trs = node.get("translation").is_some_and(|v| !v.is_null())
         || node.get("rotation").is_some_and(|v| !v.is_null())
@@ -740,7 +1826,11 @@ fn parse_node_bind_tr(ni: usize, node: &Value) -> Result<([f64; 3], [f64; 4]), S
         if (max_s - min_s) / max_s > 1e-4 {
             return Err(format!("node {ni}: non-uniform matrix scale is not supported"));
         }
-        return Ok(([m[12], m[13], m[14]], mat3_cols_to_quat(u0, u1, u2)));
+        return Ok((
+            [m[12], m[13], m[14]],
+            mat3_cols_to_quat(u0, u1, u2),
+            sx / 3.0 + sy / 3.0 + sz / 3.0,
+        ));
     }
     let t = match node.get("translation").filter(|v| !v.is_null()) {
         None => [0.0, 0.0, 0.0],
@@ -763,6 +1853,7 @@ fn parse_node_bind_tr(ni: usize, node: &Value) -> Result<([f64; 3], [f64; 4]), S
             normalize4(raw).ok_or_else(|| format!("node {ni}: zero-length rotation quaternion"))?
         }
     };
+    let mut scale = 1.0;
     if let Some(sv) = node.get("scale").filter(|v| !v.is_null()) {
         let s = parse_vec3(sv, &format!("node {ni} scale"))?;
         if s[0] <= 1e-6 || s[1] <= 1e-6 || s[2] <= 1e-6 {
@@ -773,8 +1864,9 @@ fn parse_node_bind_tr(ni: usize, node: &Value) -> Result<([f64; 3], [f64; 4]), S
         if (max_s - min_s) / max_s > 1e-4 {
             return Err(format!("node {ni}: non-uniform scale is not supported"));
         }
+        scale = s[0] / 3.0 + s[1] / 3.0 + s[2] / 3.0;
     }
-    Ok((t, q))
+    Ok((t, q, scale))
 }
 
 fn parse_opt_finite(val: Option<&Value>, label: &str) -> Result<Option<f64>, String> {
@@ -1109,5 +2201,314 @@ mod tests {
             diff_pixels > 500,
             "expected posed SO-101 render to differ significantly from home (diff_pixels={diff_pixels})"
         );
+    }
+
+    fn pack_glb_with_embedded_tlrec(json_bytes: &[u8], tlrec: &[u8]) -> Vec<u8> {
+        let mut root: Value = serde_json::from_slice(json_bytes).unwrap();
+        let bin_pad = (8 - (tlrec.len() % 8)) % 8;
+        let mut bin = Vec::with_capacity(tlrec.len() + bin_pad);
+        bin.extend_from_slice(tlrec);
+        bin.resize(tlrec.len() + bin_pad, 0);
+        root["buffers"] = serde_json::json!([{ "byteLength": bin.len() }]);
+        root["bufferViews"] =
+            serde_json::json!([{ "buffer": 0, "byteOffset": 0, "byteLength": tlrec.len() }]);
+        if root.get("scenes").and_then(Value::as_array).is_none_or(|a| a.is_empty()) {
+            root["scenes"] = serde_json::json!([{ "nodes": [0] }]);
+            root["scene"] = serde_json::json!(0);
+        }
+        let si = root.get("scene").and_then(Value::as_u64).unwrap_or(0) as usize;
+        root["scenes"][si]["extras"]["threeLive"]["robotics"]["recording"] = serde_json::json!({
+            "version": 1,
+            "bufferView": 0,
+            "byteLength": tlrec.len()
+        });
+        let raw_json = serde_json::to_vec(&root).unwrap();
+        let mut json_len = raw_json.len();
+        while json_len % 8 != 4 {
+            json_len += 1;
+        }
+        let total_len = 20 + json_len + 8 + bin.len();
+        let mut out = Vec::with_capacity(total_len);
+        out.extend_from_slice(b"glTF");
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&(total_len as u32).to_le_bytes());
+        out.extend_from_slice(&(json_len as u32).to_le_bytes());
+        out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+        out.extend_from_slice(&raw_json);
+        out.resize(20 + json_len, 0x20);
+        out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x004E_4942u32.to_le_bytes());
+        out.extend_from_slice(&bin);
+        out
+    }
+
+    #[test]
+    fn cli_recording_matches_replay_goldens_seek_vs_play_and_embedded_glb() {
+        let td = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../robotics/testdata");
+        let goldens_path = td.join("replay_goldens.json");
+        if !goldens_path.exists() {
+            return;
+        }
+        let goldens: Value =
+            serde_json::from_str(&std::fs::read_to_string(&goldens_path).unwrap()).unwrap();
+        let j_tol = goldens["jointTolerance"].as_f64().unwrap();
+        let pos_tol = goldens["positionToleranceMeters"].as_f64().unwrap().max(1e-5);
+        let rot_tol = goldens["rotationToleranceRadians"].as_f64().unwrap().max(1e-5);
+
+        let quat_angle = |a: [f32; 4], b: [f64; 4]| -> f64 {
+            let na = quat_normalize([a[0] as f64, a[1] as f64, a[2] as f64, a[3] as f64]);
+            let nb = quat_normalize(b);
+            let dot = na[0] * nb[0] + na[1] * nb[1] + na[2] * nb[2] + na[3] * nb[3];
+            let s = if dot < 0.0 { -1.0 } else { 1.0 };
+            let diff = (0..4).map(|k| (na[k] - s * nb[k]).powi(2)).sum::<f64>().sqrt();
+            let sum = (0..4).map(|k| (na[k] + s * nb[k]).powi(2)).sum::<f64>().sqrt();
+            2.0 * diff.atan2(sum)
+        };
+
+        for case in goldens["cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let model_bytes = std::fs::read(td.join(case["model"].as_str().unwrap())).unwrap();
+            let tlrec_bytes = std::fs::read(td.join(case["recording"].as_str().unwrap())).unwrap();
+            let glb = pack_glb(&model_bytes);
+            let emb_glb = pack_glb_with_embedded_tlrec(&model_bytes, &tlrec_bytes);
+
+            assert!(bind_embedded_glb_recording(&glb).unwrap().is_none());
+            let standalone = bind_glb_recording(&glb, &tlrec_bytes).unwrap();
+            let embedded = bind_embedded_glb_recording(&emb_glb).unwrap().unwrap();
+            assert_eq!(standalone.duration_ns(), case["durationNs"].as_u64().unwrap());
+            assert_eq!(embedded.duration_ns(), standalone.duration_ns());
+
+            let samples = case["samples"].as_array().unwrap();
+            let mut forward = HashMap::new();
+            for s in samples {
+                let q_t = s["queryTimeNs"].as_u64().unwrap();
+                let res = standalone.sample_at(q_t).unwrap();
+                forward.insert(q_t, res);
+            }
+            // Reverse seek order -> assert bit-exact seek-vs-play equivalence & embedded parity!
+            for s in samples.iter().rev() {
+                let q_t = s["queryTimeNs"].as_u64().unwrap();
+                let rev = embedded.sample_at(q_t).unwrap();
+                let fwd = &forward[&q_t];
+                assert_eq!(rev.time_ns, fwd.time_ns, "{name} t={q_t}");
+                assert_eq!(rev.overall_status, fwd.overall_status, "{name} t={q_t}");
+                assert_eq!(rev.resolved_joints, fwd.resolved_joints, "{name} t={q_t}");
+
+                let exp_status = match s["overallStatus"].as_str().unwrap() {
+                    "valid" => CliReplayOverallStatus::Valid,
+                    "partial_gap" => CliReplayOverallStatus::PartialGap,
+                    "all_gap" => CliReplayOverallStatus::AllGap,
+                    _ => CliReplayOverallStatus::NoData,
+                };
+                assert_eq!(rev.overall_status, exp_status, "{name} t={q_t}");
+                let exp_gap = s["activeGap"]
+                    .as_array()
+                    .map(|a| (a[0].as_u64().unwrap(), a[1].as_u64().unwrap()));
+                assert_eq!(rev.active_gap, exp_gap, "{name} t={q_t} activeGap");
+                let exp_j = s["resolvedJoints"].as_array().unwrap();
+                for (ji, ej) in exp_j.iter().enumerate() {
+                    assert!(
+                        (rev.resolved_joints[ji] - ej.as_f64().unwrap()).abs() <= j_tol,
+                        "{name} t={q_t} joint[{ji}]"
+                    );
+                }
+
+                // Verify both rootLocalTrs (mobile /tf) and movableLocalTrs against goldens!
+                let exp_roots = s["rootLocalTrs"].as_array().unwrap();
+                let exp_mov = s["movableLocalTrs"].as_array().unwrap();
+                assert_eq!(
+                    rev.overrides.len(),
+                    exp_roots.len() + exp_mov.len(),
+                    "{name} t={q_t} override count"
+                );
+                for (idx, exp_trs) in exp_roots.iter().chain(exp_mov.iter()).enumerate() {
+                    let ov = &rev.overrides[idx];
+                    let et = exp_trs["translation"].as_array().unwrap();
+                    let eq = exp_trs["rotation"].as_array().unwrap();
+                    for a in 0..3 {
+                        assert!(
+                            (ov.translation[a] as f64 - et[a].as_f64().unwrap()).abs() <= pos_tol,
+                            "{name} t={q_t} override[{idx}].t[{a}]"
+                        );
+                    }
+                    let ang = quat_angle(
+                        ov.rotation,
+                        [
+                            eq[0].as_f64().unwrap(),
+                            eq[1].as_f64().unwrap(),
+                            eq[2].as_f64().unwrap(),
+                            eq[3].as_f64().unwrap(),
+                        ],
+                    );
+                    assert!(ang <= rot_tol, "{name} t={q_t} override[{idx}] rot err={ang}");
+                }
+            }
+        }
+
+        // Regression tests for audit findings: staggered overlapping active_gap,
+        // non-ros-rep103 sourceFrame rejection, multi-robot "*" unmatched, negative i64 startTimeNs,
+        // empty recording with omitted timeTables, and extreme-value lerp_f64.
+        let two_joint_gltf = serde_json::json!({
+            "asset": { "version": "2.0" },
+            "scenes": [{ "nodes": [0] }],
+            "scene": 0,
+            "nodes": [
+                {
+                    "name": "r0",
+                    "children": [1, 2],
+                    "extras": { "semanticType": "robotics.robot", "semanticId": "r0", "threeLive": { "robotics": { "version": 1, "sourceFrame": "ros-rep103" } } }
+                },
+                {
+                    "name": "l1",
+                    "extras": { "semanticType": "robotics.link", "semanticId": "l1", "threeLive": { "robotics": { "version": 1, "joint": { "id": "j1", "kind": "revolute", "axis": [0,0,1], "lower": -3.0, "upper": 3.0 } } } }
+                },
+                {
+                    "name": "l2",
+                    "extras": { "semanticType": "robotics.link", "semanticId": "l2", "threeLive": { "robotics": { "version": 1, "joint": { "id": "j2", "kind": "revolute", "axis": [0,0,1], "lower": -3.0, "upper": 3.0 } } } }
+                }
+            ]
+        });
+        let glb_2j = pack_glb(&serde_json::to_vec(&two_joint_gltf).unwrap());
+
+        let pack_tlrec = |hdr: Value, payload: &[u8]| -> Vec<u8> {
+            let mut hb = serde_json::to_vec(&hdr).unwrap();
+            while !hb.len().is_multiple_of(8) {
+                hb.push(b' ');
+            }
+            let mut pb = payload.to_vec();
+            while !pb.len().is_multiple_of(8) {
+                pb.push(0);
+            }
+            let mut out = Vec::with_capacity(16 + hb.len() + pb.len());
+            out.extend_from_slice(b"TLRC");
+            out.extend_from_slice(&1u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&(hb.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(pb.len() as u32).to_le_bytes());
+            out.extend_from_slice(&hb);
+            out.extend_from_slice(&pb);
+            out
+        };
+
+        // Staggered overlapping gaps: j1 gap [1s, 3s], j2 gap [2s, 4s] -> at t=2.5s active_gap=(2s, 3s).
+        let mut p = Vec::new();
+        let t0_off = p.len();
+        for ts in [0u64, 1_000_000_000, 3_000_000_000, 5_000_000_000] {
+            p.extend_from_slice(&ts.to_le_bytes());
+        }
+        let t1_off = p.len();
+        for ts in [0u64, 2_000_000_000, 4_000_000_000, 5_000_000_000] {
+            p.extend_from_slice(&ts.to_le_bytes());
+        }
+        let v0_off = p.len();
+        for v in [0.0f64, 0.5, 1.0, 1.5] {
+            p.extend_from_slice(&v.to_le_bytes());
+        }
+        let v1_off = p.len();
+        for v in [0.0f64, -0.5, -1.0, -1.5] {
+            p.extend_from_slice(&v.to_le_bytes());
+        }
+        let stag_rec = pack_tlrec(
+            serde_json::json!({
+                "version": 1,
+                "sourceFormat": "synthetic",
+                "startTimeNs": "-42",
+                "durationNs": 5_000_000_000u64,
+                "timeTables": [
+                    { "count": 4, "byteOffset": t0_off, "gaps": [[1_000_000_000u64, 3_000_000_000u64]] },
+                    { "count": 4, "byteOffset": t1_off, "gaps": [[2_000_000_000u64, 4_000_000_000u64]] }
+                ],
+                "jointTracks": [
+                    { "jointId": "j1", "timeTable": 0, "interpolation": "linear", "valueType": "f64", "byteOffset": v0_off },
+                    { "jointId": "j2", "timeTable": 1, "interpolation": "linear", "valueType": "f64", "byteOffset": v1_off }
+                ],
+                "basePoseTracks": []
+            }),
+            &p,
+        );
+        let bound_stag = bind_glb_recording(&glb_2j, &stag_rec).unwrap();
+        let s_mid = bound_stag.sample_at(2_500_000_000).unwrap();
+        assert_eq!(s_mid.overall_status, CliReplayOverallStatus::AllGap);
+        assert_eq!(s_mid.active_gap, Some((2_000_000_000, 3_000_000_000)));
+        let s_part = bound_stag.sample_at(1_500_000_000).unwrap();
+        assert_eq!(s_part.overall_status, CliReplayOverallStatus::PartialGap);
+        assert_eq!(s_part.active_gap, Some((1_000_000_000, 2_000_000_000)));
+
+        // Non-ros-rep103 sourceFrame rejects basePoseTrack binding.
+        let mut bad_sf = two_joint_gltf.clone();
+        bad_sf["nodes"][0]["extras"]["threeLive"]["robotics"]["sourceFrame"] =
+            serde_json::json!("custom-yup");
+        let glb_bad_sf = pack_glb(&serde_json::to_vec(&bad_sf).unwrap());
+        let mut bp = Vec::new();
+        bp.extend_from_slice(&0u64.to_le_bytes());
+        for f in [0.0f64, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] {
+            bp.extend_from_slice(&f.to_le_bytes());
+        }
+        let base_rec = pack_tlrec(
+            serde_json::json!({
+                "version": 1,
+                "sourceFormat": "synthetic",
+                "durationNs": 1_000_000_000u64,
+                "timeTables": [{ "count": 1, "byteOffset": 0, "gaps": [] }],
+                "jointTracks": [],
+                "basePoseTracks": [{ "robotId": "*", "frame": "ros-rep103", "timeTable": 0, "interpolation": "linear", "byteOffset": 8 }]
+            }),
+            &bp,
+        );
+        assert!(bind_glb_recording(&glb_bad_sf, &base_rec).is_err());
+
+        // Empty recording omitting `timeTables` is accepted (matches robotics/core).
+        let empty_rec = pack_tlrec(
+            serde_json::json!({ "version": 1, "sourceFormat": "synthetic", "durationNs": 0 }),
+            &[],
+        );
+        let bound_empty = bind_glb_recording(&glb_2j, &empty_rec).unwrap();
+        assert_eq!(
+            bound_empty.sample_at(0).unwrap().overall_status,
+            CliReplayOverallStatus::NoData
+        );
+
+        // Overflow-safe linear interpolation matches robotics/core.
+        assert!(lerp_f64(-1e308, 1e308, 0.5).is_finite());
+
+        // Verify SO-101 demo recording replay binds cleanly, detects its interior gap, and changes
+        // rendered pixels across timestamps!
+        let so101 = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../examples/robotics/assets/so101.glb");
+        let rec_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../examples/robotics/assets/so101_pick_demo.tlrec");
+        if so101.exists() && rec_path.exists() {
+            let glb = std::fs::read(&so101).unwrap();
+            let rec = std::fs::read(&rec_path).unwrap();
+            let bound = bind_glb_recording(&glb, &rec).unwrap();
+            assert_eq!(bound.duration_ns(), 6_000_000_000);
+            let base_scene = three_live_compiler::read_glb(&glb).unwrap();
+            let mut s0 = base_scene.clone();
+            let mut s1 = base_scene;
+            let p0 = bound.sample_at(0).unwrap();
+            let p_gap = bound.sample_at(2_950_000_000).unwrap();
+            let p1 = bound.sample_at(1_600_000_000).unwrap();
+            assert_eq!(p0.overall_status, CliReplayOverallStatus::Valid);
+            assert_eq!(p0.active_gap, None);
+            assert_eq!(p_gap.overall_status, CliReplayOverallStatus::AllGap);
+            assert_eq!(p_gap.active_gap, Some((2_200_000_000, 3_700_000_000)));
+            assert_eq!(p1.overall_status, CliReplayOverallStatus::Valid);
+            // Seek-vs-play equivalence: jumping to gap holds the exact 2.20s sample pose.
+            let p_edge = bound.sample_at(2_200_000_000).unwrap();
+            assert_eq!(p_gap.resolved_joints, p_edge.resolved_joints);
+            apply_joint_overrides(&mut s0, &p0.overrides);
+            apply_joint_overrides(&mut s1, &p1.overrides);
+            let opts = three_live_compiler::RenderOptions {
+                width: 96,
+                height: 96,
+                view: three_live_compiler::RenderViewMode::Iso,
+                ..Default::default()
+            };
+            let (_, _, img0) = three_live_compiler::render_scene_rgba(&s0, &opts);
+            let (_, _, img1) = three_live_compiler::render_scene_rgba(&s1, &opts);
+            let diff =
+                img0.chunks_exact(4).zip(img1.chunks_exact(4)).filter(|(a, b)| a != b).count();
+            assert!(diff > 300, "expected SO-101 replay frames to differ (diff={diff})");
+        }
     }
 }

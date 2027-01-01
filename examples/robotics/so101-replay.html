@@ -1,0 +1,314 @@
+<!--
+Copyright 2026 Google LLC
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SO-101 Recording Replay — Three-Live Robotics Demo</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b101b;
+      --panel: rgba(15, 23, 42, 0.88);
+      --border: rgba(148, 163, 184, 0.24);
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --warn: #fbbf24;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 35%, #162238 0%, var(--bg) 75%);
+      color: var(--text);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    three-live {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    .hud {
+      position: fixed;
+      left: 14px;
+      top: 14px;
+      z-index: 30;
+      max-width: 325px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(10px);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4);
+      font-size: 12px;
+      line-height: 1.45;
+    }
+    .hud-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 4px;
+    }
+    .hud h1 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+    .hud-toggle {
+      background: #1e293b;
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 2px 7px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .hud-toggle:hover { color: var(--accent); border-color: var(--accent); }
+    .hud.collapsed .hud-body { display: none; }
+    .hud.collapsed { max-width: 220px; padding: 8px 10px; }
+    .hud p {
+      margin: 0 0 10px;
+      color: var(--muted);
+    }
+    .jumps {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+    .jumps button {
+      background: #1e293b;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 9px;
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .jumps button:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .jumps button.gap-btn {
+      border-color: rgba(245, 158, 11, 0.5);
+      color: #fde68a;
+    }
+    .readout {
+      padding: 7px 9px;
+      border-radius: 8px;
+      background: rgba(2, 6, 23, 0.55);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11px;
+      margin-bottom: 8px;
+    }
+    .readout strong {
+      display: block;
+      font-family: system-ui, sans-serif;
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--accent);
+      margin-bottom: 2px;
+    }
+    .readout span { display: block; }
+    .status-gap { color: var(--warn); font-weight: 600; }
+    .note {
+      font-size: 11px;
+      color: var(--muted);
+      margin: 0;
+    }
+    .note a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+    .note a:hover { text-decoration: underline; }
+    @media (max-width: 640px) {
+      .hud {
+        top: 10px;
+        left: 10px;
+        right: auto;
+        max-width: calc(100vw - 128px);
+      }
+    }
+  </style>
+</head>
+<body>
+  <three-live
+    id="robot"
+    src="assets/so101.glb"
+    robotics-recording="assets/so101_pick_demo.tlrec"
+    robotics-replay-ui
+    robotics-ui="top-right collapsed"
+    robotics-frames
+    ar
+    camera-controls
+    exposure="1.2"
+    shadow-intensity="0.8"
+    camera-orbit="38deg 68deg 0.65m"
+    camera-target="0m 0.14m 0.12m"
+  ></three-live>
+
+  <aside class="hud" id="hud" aria-label="SO-101 Recording Replay Info">
+    <div class="hud-header">
+      <h1>SO-101 Recording Replay</h1>
+      <button type="button" class="hud-toggle" id="hud-toggle" aria-expanded="true">Hide</button>
+    </div>
+    <div class="hud-body">
+    <p>
+      Stateless <code>.tlrec</code> v1 playback (<code>6.0 s</code> @ 50 Hz) with an explicit
+      <strong>1.50 s data gap</strong> (<code>2.20 s–3.70 s</code>) rendered as a hatched cutout on
+      the scrubber. Jumping to any moment gives the exact same pose &amp; gap status as playing to it.
+    </p>
+
+    <div class="jumps">
+      <button type="button" data-seek="0">Start (0.0s)</button>
+      <button type="button" data-seek="1600000000">Pick (1.6s)</button>
+      <button type="button" class="gap-btn" data-seek="2950000000">Inside Gap (2.95s)</button>
+      <button type="button" data-seek="4500000000">Place (4.5s)</button>
+      <button type="button" data-seek="6000000000">End (6.0s)</button>
+    </div>
+
+    <div class="readout">
+      <strong>Replay State</strong>
+      <span id="replay-status">Loading recording…</span>
+      <span id="replay-task"></span>
+    </div>
+
+    <div class="readout">
+      <strong>gripperframe (live FK)</strong>
+      <span id="frame-ros">—</span>
+      <span id="frame-gltf"></span>
+    </div>
+
+    <p class="note">
+      Also see the <a href="so101.html">interactive joint posing demo</a>. Model:
+      <a href="https://github.com/TheRobotStudio/SO-ARM100" target="_blank" rel="noopener">TheRobotStudio/SO-ARM100</a>
+      (Apache-2.0).
+    </p>
+    </div>
+  </aside>
+
+  <script>
+    (async () => {
+      const viewer = document.getElementById('robot');
+      const hud = document.getElementById('hud');
+      const hudToggle = document.getElementById('hud-toggle');
+      const statusEl = document.getElementById('replay-status');
+      const taskEl = document.getElementById('replay-task');
+      const frameRos = document.getElementById('frame-ros');
+      const frameGltf = document.getElementById('frame-gltf');
+      let replayReady = false;
+
+      function setHudCollapsed(collapsed) {
+        hud.classList.toggle('collapsed', collapsed);
+        hudToggle.textContent = collapsed ? 'Info' : 'Hide';
+        hudToggle.setAttribute('aria-expanded', String(!collapsed));
+      }
+      if (window.matchMedia?.('(max-width: 640px)').matches) setHudCollapsed(true);
+      hudToggle.addEventListener('click', () => setHudCollapsed(!hud.classList.contains('collapsed')));
+
+      function updateReadouts(state) {
+        const st = state ?? viewer.getRobotReplayState?.();
+        if (st) {
+          const t = (st.currentTimeNs / 1e9).toFixed(2);
+          const dur = (st.durationNs / 1e9).toFixed(2);
+          if (st.overallStatus !== 'valid') {
+            const span = st.activeGap
+              ? ` (${((st.activeGap[1] - st.activeGap[0]) / 1e9).toFixed(2)}s)`
+              : '';
+            const label = st.overallStatus === 'no_data'
+              ? 'NO DATA — bind pose'
+              : st.overallStatus === 'partial_gap'
+                ? 'PARTIAL GAP — holding last pose'
+                : 'DATA GAP — holding last pose';
+            statusEl.textContent = `t=${t}/${dur}s · ${label}${span}`;
+            statusEl.className = 'status-gap';
+          } else {
+            statusEl.textContent = `t=${t}/${dur}s · VALID (${st.playing ? 'playing' : 'paused'} @ ${st.speed}×)`;
+            statusEl.className = '';
+          }
+          const instr = st.metadata?.metadata?.taskInstruction;
+          if (instr) taskEl.textContent = `Task: ${instr}`;
+        } else if (replayReady) {
+          statusEl.textContent = 'Manual pose override (paused)';
+          statusEl.className = '';
+        }
+        const pose = viewer.getRobotFramePose?.('gripperframe');
+        if (pose) {
+          const [rx, ry, rz] = pose.robotSpace.translation;
+          const [wx, wy, wz] = pose.worldSpace.translation;
+          frameRos.textContent = `ROS base: [${rx.toFixed(3)}, ${ry.toFixed(3)}, ${rz.toFixed(3)}] m`;
+          frameGltf.textContent = `glTF Y-up: [${wx.toFixed(3)}, ${wy.toFixed(3)}, ${wz.toFixed(3)}] m`;
+        }
+      }
+
+      viewer.addEventListener('robotics-replay-ready', (e) => {
+        replayReady = true;
+        viewer.setRobotPlaybackLoop?.(true);
+        updateReadouts(e.detail?.state);
+        viewer.playRobotRecording?.();
+      });
+      viewer.addEventListener('robotics-replay-state', (e) => updateReadouts(e.detail));
+      viewer.addEventListener('robotics-pose-change', () => updateReadouts());
+
+      document.querySelectorAll('[data-seek]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const ns = Number(btn.getAttribute('data-seek'));
+          viewer.pauseRobotRecording?.();
+          const st = viewer.seekRobotRecording?.(ns);
+          updateReadouts(st);
+        });
+      });
+
+      async function loadScript(primary, fallback) {
+        for (const src of [primary, fallback]) {
+          try {
+            await new Promise((resolve, reject) => {
+              const s = document.createElement('script');
+              s.src = src;
+              s.onload = resolve;
+              s.onerror = () => {
+                s.remove();
+                reject(new Error(`Failed to load ${src}`));
+              };
+              document.head.appendChild(s);
+            });
+            return;
+          } catch (_) {}
+        }
+        throw new Error(`Could not load ${primary} or ${fallback}`);
+      }
+
+      try {
+        await loadScript('../dist/three-live-robotics.min.js', '../../three-live/dist/three-live-robotics.min.js');
+        await loadScript('../dist/three-live.min.js', '../../three-live/dist/three-live.min.js');
+        updateReadouts();
+      } catch (err) {
+        statusEl.textContent = 'Run `npm run build` and serve from repo root or GitHub Pages.';
+        taskEl.textContent = String(err?.message ?? err);
+      }
+    })();
+  </script>
+</body>
+</html>

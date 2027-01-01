@@ -3018,6 +3018,7 @@ pub fn render_scene_rgba_filtered(
         let full_w = (cell_w * 2) as usize;
         let full_h = (cell_h * 2) as usize;
 
+        let cam_label = opts.label_override.as_deref().unwrap_or("CAMERA");
         let q_cam = render_viewport_rgba_filtered(
             scene,
             cell_w,
@@ -3025,7 +3026,7 @@ pub fn render_scene_rgba_filtered(
             RenderViewMode::Camera,
             opts.show_grid,
             opts.show_annotations,
-            Some("CAMERA"),
+            Some(cam_label),
             0.0,
             filter,
         );

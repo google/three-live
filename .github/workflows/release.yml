@@ -34,18 +34,23 @@ jobs:
           - target: x86_64-unknown-linux-musl
             os: ubuntu-latest
             artifact_name: three-live-cli-linux-x86_64
+            robotics_artifact_name: three-live-robotics-linux-x86_64
           - target: aarch64-unknown-linux-musl
             os: ubuntu-latest
             artifact_name: three-live-cli-linux-aarch64
+            robotics_artifact_name: three-live-robotics-linux-aarch64
           - target: x86_64-apple-darwin
             os: macos-latest
             artifact_name: three-live-cli-macos-x86_64
+            robotics_artifact_name: three-live-robotics-macos-x86_64
           - target: aarch64-apple-darwin
             os: macos-latest
             artifact_name: three-live-cli-macos-arm64
+            robotics_artifact_name: three-live-robotics-macos-arm64
           - target: x86_64-pc-windows-msvc
             os: windows-latest
             artifact_name: three-live-cli-windows-x86_64.exe
+            robotics_artifact_name: three-live-robotics-windows-x86_64.exe
 
     steps:
       - name: Checkout repository
@@ -74,36 +79,51 @@ jobs:
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
           TARGET: ${{ matrix.target }}
-        run: cargo build --manifest-path compiler/Cargo.toml --release --bin three-live-cli --target "${TARGET}"
+        run: |
+          cargo build --manifest-path compiler/Cargo.toml --release --bin three-live-cli --target "${TARGET}"
+          cargo build --locked --release -p three-live-robotics-cli --bin three-live-robotics --target "${TARGET}"
 
-      - name: Verify Linux binary is statically linked (zero GLIBC version dependency)
+      - name: Verify Linux binaries are statically linked (zero GLIBC version dependency)
         if: runner.os == 'Linux'
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          file "target/${TARGET}/release/three-live-cli"
-          if objdump -T "target/${TARGET}/release/three-live-cli" 2>/dev/null | grep -q "GLIBC_"; then
-            echo "::error::Linux CLI binary contains dynamic GLIBC symbol references; expected static musl binary"
-            exit 1
-          fi
+          for bin in "target/${TARGET}/release/three-live-cli" "target/${TARGET}/release/three-live-robotics"; do
+            test -x "${bin}" || { echo "::error::Expected binary ${bin} was not produced"; exit 1; }
+            file "${bin}"
+            if objdump -T "${bin}" 2>/dev/null | grep -q "GLIBC_"; then
+              echo "::error::Linux binary ${bin} contains dynamic GLIBC symbol references; expected static musl binary"
+              exit 1
+            fi
+          done
 
-      - name: Rename binary to target artifact name
+      - name: Rename binaries to target artifact names
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
           ARTIFACT_NAME: ${{ matrix.artifact_name }}
+          ROBOTICS_ARTIFACT_NAME: ${{ matrix.robotics_artifact_name }}
         run: |
           if [ -f "target/${TARGET}/release/three-live-cli.exe" ]; then
             cp "target/${TARGET}/release/three-live-cli.exe" "target/${TARGET}/release/${ARTIFACT_NAME}"
+            cp "target/${TARGET}/release/three-live-robotics.exe" "target/${TARGET}/release/${ROBOTICS_ARTIFACT_NAME}"
           else
             cp "target/${TARGET}/release/three-live-cli" "target/${TARGET}/release/${ARTIFACT_NAME}"
+            cp "target/${TARGET}/release/three-live-robotics" "target/${TARGET}/release/${ROBOTICS_ARTIFACT_NAME}"
           fi
 
-      - name: Upload Binary Artifact
+      - name: Upload CLI Binary Artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.artifact_name }}
           path: target/${{ matrix.target }}/release/${{ matrix.artifact_name }}
+          if-no-files-found: error
+
+      - name: Upload Robotics CLI Binary Artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.robotics_artifact_name }}
+          path: target/${{ matrix.target }}/release/${{ matrix.robotics_artifact_name }}
           if-no-files-found: error
 
   build-android:
@@ -439,7 +459,7 @@ jobs:
           cp three-live/dist/*.js three-live/dist/*.mjs three-live/dist/*.min.js three-live/dist/*.cjs three-live/dist/*.d.ts three-live/dist/*.d.mts three-live/dist/engine-requirements.json web-bundle/three-live/
           (cd web-bundle && zip -r ../dist-release/three-live-web-dist.zip .)
           cp dist/three-live.min.js dist/three-live-viewer.min.js dist/three-live-studio.min.js dist/three-live-cad.min.js dist/three-live-animation.min.js dist/three-live-compiler-bundle.min.js dist/engine-requirements.json dist/three-live-sandbox.html dist-release/
-          cp three-live/dist/three-live-full.min.js three-live/dist/three-live-xr.min.js three-live/dist/three-live-xr-sensors.min.js three-live/dist/three-live-spatial.min.js three-live/dist/three-live-sim.min.js three-live/dist/three-live-splat-webgpu.min.js dist-release/
+          cp three-live/dist/three-live-full.min.js three-live/dist/three-live-xr.min.js three-live/dist/three-live-xr-sensors.min.js three-live/dist/three-live-spatial.min.js three-live/dist/three-live-sim.min.js three-live/dist/three-live-robotics.min.js three-live/dist/three-live-splat-webgpu.min.js dist-release/
           ls -la dist-release
 
       - name: Extract current version release notes from CHANGELOG.md

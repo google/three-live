@@ -653,6 +653,16 @@ enum Commands {
         #[arg(long)]
         joints: Option<String>,
 
+        /// Path to a `.tlrec` v1 robotics recording sidecar to replay on a robot GLB
+        /// (omit to auto-detect an embedded GLB recording when present)
+        #[arg(long)]
+        recording: Option<PathBuf>,
+
+        /// Timestamp in seconds at which to evaluate a robotics recording (`--recording` or
+        /// embedded GLB recording) for a single-frame render
+        #[arg(long)]
+        time: Option<f64>,
+
         /// Time-of-day mood preset (dawn, morning, noon, golden-hour, dusk, night) or hour (0..24)
         #[arg(long, alias = "time-of-day")]
         mood: Option<String>,
@@ -2292,6 +2302,8 @@ fn run(command: Commands) {
             layers,
             explode,
             joints,
+            recording,
+            time,
             explode_mode,
             explode_scale,
             mood,
@@ -2393,6 +2405,93 @@ fn run(command: Commands) {
                     eprintln!("[{}] ({}) {}", diag.code, diag.node_name, diag.message);
                 }
             }
+            if joints.is_some() && (recording.is_some() || time.is_some()) {
+                eprintln!("Error: --joints cannot be combined with --recording or --time");
+                std::process::exit(1);
+            }
+            if let Some(t_sec) = time {
+                if !t_sec.is_finite() || t_sec < 0.0 {
+                    eprintln!("Error: --time must be a finite non-negative number of seconds");
+                    std::process::exit(1);
+                }
+            }
+            let bound_recording = if let Some(ref rec_path) = recording {
+                if !is_input_glb {
+                    eprintln!("Error: --recording is only supported for binary .glb robot inputs");
+                    std::process::exit(1);
+                }
+                let rec_bytes = match cli_joints::read_bounded_recording_file(rec_path) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        eprintln!("Error loading --recording: {e}");
+                        std::process::exit(1);
+                    }
+                };
+                match cli_joints::bind_glb_recording(&input_bytes, &rec_bytes) {
+                    Ok(b) => Some(b),
+                    Err(e) => {
+                        eprintln!("Error binding --recording: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            } else if is_input_glb && joints.is_none() {
+                match cli_joints::bind_embedded_glb_recording(&input_bytes) {
+                    Ok(opt) => {
+                        if opt.is_none() && time.is_some() {
+                            eprintln!(
+                                "Error: --time requires --recording <ep.tlrec> or a GLB with an embedded recording"
+                            );
+                            std::process::exit(1);
+                        }
+                        opt
+                    }
+                    Err(e) => {
+                        eprintln!("Error loading embedded recording from GLB: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            } else {
+                if time.is_some() {
+                    eprintln!("Error: --time requires --recording <ep.tlrec> or a robot GLB");
+                    std::process::exit(1);
+                }
+                None
+            };
+
+            let render_view: RenderViewMode = view.into();
+            let out_path_preview = output.clone().unwrap_or_else(|| {
+                if turntable {
+                    input.with_extension("gif")
+                } else {
+                    input.with_extension("png")
+                }
+            });
+            let is_gif_preview = out_path_preview
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("gif"))
+                .unwrap_or(turntable);
+            let frame_count_preview = frames
+                .unwrap_or(if turntable || is_gif_preview {
+                    12
+                } else if trigger_select.is_some() {
+                    8
+                } else {
+                    1
+                })
+                .clamp(1, 60);
+            let is_multi_frame = reference.is_none()
+                && (turntable || frame_count_preview > 1 || trigger_select.is_some());
+            if bound_recording.is_some() && time.is_some() && !turntable && frame_count_preview > 1
+            {
+                eprintln!(
+                    "Error: --time selects a single frozen timestamp and cannot be combined with multi-frame/--frames/GIF recording animation (omit --time to animate across the recording, or add --turntable to orbit the frozen pose)"
+                );
+                std::process::exit(1);
+            }
+
+            let mut single_frame_gap_tag: Option<&'static str> = None;
+            let mut single_frame_label: Option<String> = None;
             let joint_overrides = if let Some(ref spec) = joints {
                 if !is_input_glb {
                     eprintln!("Error: --joints is only supported for binary .glb robot inputs");
@@ -2405,9 +2504,62 @@ fn run(command: Commands) {
                         std::process::exit(1);
                     }
                 }
+            } else if let Some(ref rec) = bound_recording {
+                // Only evaluate a single timestamp upfront for single-frame renders or a
+                // frozen `--time` turntable; animated multi-frame playback samples per frame.
+                if !is_multi_frame || time.is_some() {
+                    let t_ns = time
+                        .map(|s| ((s * 1e9).round().clamp(0.0, rec.duration_ns() as f64)) as u64)
+                        .unwrap_or(0);
+                    match rec.sample_at(t_ns) {
+                        Ok(sample) => {
+                            if sample.overall_status != cli_joints::CliReplayOverallStatus::Valid {
+                                let tag = match sample.overall_status {
+                                    cli_joints::CliReplayOverallStatus::PartialGap => "PARTIAL GAP",
+                                    cli_joints::CliReplayOverallStatus::NoData => "NO DATA",
+                                    _ => "GAP",
+                                };
+                                single_frame_gap_tag = Some(tag);
+                                single_frame_label =
+                                    Some(format!("T={:.2}S ({tag})", sample.time_ns as f64 / 1e9));
+                                if let Some((gs, ge)) = sample.active_gap {
+                                    eprintln!(
+                                        "Note: recording at t={:.3}s is in {tag} [{:.3}s..{:.3}s] (holding last valid pose)",
+                                        sample.time_ns as f64 / 1e9,
+                                        gs as f64 / 1e9,
+                                        ge as f64 / 1e9,
+                                    );
+                                } else {
+                                    eprintln!(
+                                        "Note: recording at t={:.3}s is in {tag} (holding last valid pose)",
+                                        sample.time_ns as f64 / 1e9
+                                    );
+                                }
+                            } else if time.is_some() {
+                                single_frame_label =
+                                    Some(format!("T={:.2}S", sample.time_ns as f64 / 1e9));
+                            }
+                            Some(sample.overrides)
+                        }
+                        Err(e) => {
+                            eprintln!("Error sampling recording: {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                } else {
+                    None
+                }
             } else {
                 None
             };
+            // Preserve an un-posed, un-exploded scene for animated multi-frame recording playback
+            // so `--explode` and `--mood` apply cleanly after each frame's joint/base overrides.
+            let recording_base_scene =
+                if is_multi_frame && bound_recording.is_some() && time.is_none() {
+                    Some(scene.clone())
+                } else {
+                    None
+                };
             if let Some(ref ov) = joint_overrides {
                 cli_joints::apply_joint_overrides(&mut scene, ov);
             }
@@ -2441,7 +2593,6 @@ fn run(command: Commands) {
                 }
             }
 
-            let render_view: RenderViewMode = view.into();
             if let Some(spec) = reference {
                 if turntable || frames.is_some_and(|f| f > 1) || trigger_select.is_some() {
                     eprintln!(
@@ -2591,7 +2742,17 @@ fn run(command: Commands) {
                     render_view
                 };
 
-                let temporal_keyframes = if !turntable {
+                let effective_duration = if let Some(ref rec) = bound_recording {
+                    if time.is_none() && rec.duration_ns() > 0 {
+                        rec.duration_ns() as f64 / 1e9
+                    } else {
+                        duration
+                    }
+                } else {
+                    duration
+                };
+
+                let temporal_keyframes = if !turntable && bound_recording.is_none() {
                     evaluate_temporal_keyframes(
                         &input_bytes,
                         is_input_glb,
@@ -2605,7 +2766,67 @@ fn run(command: Commands) {
                 };
 
                 for k in 0..frame_count {
-                    let (t_sec, mut frame_scene) = if let Some(ref kf) = temporal_keyframes {
+                    let mut rec_gap_tag: Option<&'static str> = single_frame_gap_tag;
+                    let (t_sec, mut frame_scene) = if let (Some(ref rec), true) =
+                        (&bound_recording, time.is_none())
+                    {
+                        let dur_ns = rec.duration_ns();
+                        let t_ns = if frame_count > 1 && dur_ns > 0 {
+                            ((k as u128 * dur_ns as u128) / ((frame_count - 1) as u128)) as u64
+                        } else {
+                            0
+                        };
+                        let mut s =
+                            recording_base_scene.as_ref().cloned().unwrap_or_else(|| scene.clone());
+                        match rec.sample_at(t_ns) {
+                            Ok(sample) => {
+                                cli_joints::apply_joint_overrides(&mut s, &sample.overrides);
+                                if let Some(factor) = explode {
+                                    apply_explode(&mut s, factor, &explode_mode, explode_scale);
+                                }
+                                if let Some(ref m) = mood {
+                                    let m_trim = m.trim().to_ascii_lowercase();
+                                    if !m_trim.is_empty()
+                                        && !matches!(m_trim.as_str(), "off" | "none" | "false")
+                                    {
+                                        if let Some((mut lit, state)) =
+                                            three_live_compiler::apply_daylight_to_scene(
+                                                &s,
+                                                m,
+                                                sun_azimuth,
+                                                lamps_mode,
+                                            )
+                                        {
+                                            three_live_compiler::apply_lightmap_mood_to_scene(
+                                                &mut lit,
+                                                Some(m),
+                                                Some(&state),
+                                            );
+                                            s = lit;
+                                        }
+                                    }
+                                }
+                                if sample.overall_status
+                                    != cli_joints::CliReplayOverallStatus::Valid
+                                {
+                                    rec_gap_tag = Some(match sample.overall_status {
+                                        cli_joints::CliReplayOverallStatus::PartialGap => {
+                                            "PARTIAL GAP"
+                                        }
+                                        cli_joints::CliReplayOverallStatus::NoData => "NO DATA",
+                                        _ => "GAP",
+                                    });
+                                } else {
+                                    rec_gap_tag = None;
+                                }
+                                (sample.time_ns as f64 / 1e9, s)
+                            }
+                            Err(e) => {
+                                eprintln!("Error sampling recording at frame {k}: {e}");
+                                std::process::exit(1);
+                            }
+                        }
+                    } else if let Some(ref kf) = temporal_keyframes {
                         if let Some((t, mut s)) = kf.get(k).cloned() {
                             if let Some(ref dir) = asset_dir {
                                 let _ = three_live_compiler::asset_resolver::resolve_assets_from_dir(
@@ -2662,7 +2883,13 @@ fn run(command: Commands) {
                         });
                     }
                     let label = if turntable {
-                        format!("TURNTABLE {:03} DEG", ((k * 360) / frame_count.max(1)))
+                        if let Some(tag) = rec_gap_tag {
+                            format!("TURNTABLE {:03} DEG ({tag})", ((k * 360) / frame_count.max(1)))
+                        } else {
+                            format!("TURNTABLE {:03} DEG", ((k * 360) / frame_count.max(1)))
+                        }
+                    } else if let Some(tag) = rec_gap_tag {
+                        format!("T={:.2}S ({tag})", t_sec)
                     } else {
                         format!("T={:.2}S", t_sec)
                     };
@@ -2687,7 +2914,7 @@ fn run(command: Commands) {
 
                 let bytes = if is_gif {
                     let delay_cs =
-                        ((duration * 100.0 / (frame_count as f64)).round() as u16).max(4);
+                        ((effective_duration * 100.0 / (frame_count as f64)).round() as u16).max(4);
                     match encode_gif_frames(w, h, &captured, delay_cs) {
                         Ok(b) => b,
                         Err(e) => {
@@ -2722,7 +2949,7 @@ fn run(command: Commands) {
                     view: render_view,
                     show_grid: grid,
                     show_annotations: annotations,
-                    label_override: None,
+                    label_override: single_frame_label,
                     quality: quality_preset,
                     max_active_local_lights: quality_cfg.max_active_local_lights,
                     texture_anisotropy: quality_cfg
