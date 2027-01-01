@@ -371,6 +371,8 @@
 
     private var nodeByEntity: [ObjectIdentifier: Int] = [:]
     private var inverseBakedSceneByNode: [Int: simd_float4x4] = [:]
+    /// Nodes whose entities a system gesture is moving; the session must not write to them.
+    private var systemHeldNodes = Set<Int>()
     private var referenceEntity: Entity?
 
     /// The entity whose space is the session's scene space (the parent of the glTF scene roots):
@@ -1731,6 +1733,34 @@
       }
     }
 
+    /// Hands the entity of node `index` to a system gesture, or takes it back.
+    func setSystemHeld(_ index: Int, _ isHeld: Bool) {
+      if isHeld {
+        systemHeldNodes.insert(index)
+      } else {
+        systemHeldNodes.remove(index)
+      }
+      session.setGrabbed(index, isHeld)
+    }
+
+    /// Copies the transform a system gesture gave node `index`'s entity into the session.
+    func adoptEntityTransform(forNode index: Int) {
+      guard let entity = entitiesByNode[index] else { return }
+      var local = entity.transform.matrix
+      if let invW0 = inverseBakedSceneByNode[index] {
+        // This entity's transform is the scene-space change since loading.
+        let parent = session.parentIndex(of: index).map { session.sceneMatrix(of: $0) }
+        local = (parent?.inverse ?? matrix_identity_float4x4) * local * invW0.inverse
+      }
+      let trs = XRSpatialMath.decompose(local)
+      let transform = XRNodeTransform(
+        translation: trs.translation, rotation: trs.rotation, scale: trs.scale)
+      guard session.setNodeTransform(index, transform) else { return }
+      if !inverseBakedSceneByNode.isEmpty {
+        updateBakedDescendants(of: index)
+      }
+    }
+
     /// Sets a node's world-space position and orientation (through parent chains and
     /// `rootTransform`) in both the session and RealityKit.
     public func setNodeWorldPose(_ index: Int, position: SIMD3<Float>, rotation: simd_quatf) {
@@ -1916,7 +1946,7 @@
     }
 
     private func applyEntityTransform(forNode index: Int, fallback t: XRNodeTransform) {
-      guard let entity = entitiesByNode[index] else { return }
+      guard let entity = entitiesByNode[index], !systemHeldNodes.contains(index) else { return }
       if let invW0 = inverseBakedSceneByNode[index] {
         let delta = session.sceneMatrix(of: index) * invW0
         let trs = XRSpatialMath.decompose(delta)

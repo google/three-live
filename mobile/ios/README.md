@@ -165,6 +165,27 @@ func run(glb: Data) async throws -> XRLiveRealityKitSession? {
 // visionOS: SpatialTapGesture().targetedToAnyEntity().onEnded { live.handleTap(on: $0.entity) }
 ```
 
+On visionOS 26, `XRSystemManipulation` makes nodes with a `grab` trait movable with the system's own
+`ManipulationComponent`:
+
+```swift
+let grabs = XRSystemManipulation(live: live)
+RealityView { content in
+    content.add(root)
+    live.start()
+    grabs.onGrabEnd = { node in print("released", node) }
+    grabs.onGrabCancel = { node, reason in print("canceled", node, reason.rawValue) }
+    grabs.start(in: content)
+}
+.onChange(of: scenePhase) { _, phase in
+    if phase != .active { grabs.cancelGrabs(reason: .sessionHidden) }
+}
+```
+
+Every start gets exactly one end or cancel. Cancel reasons match `xr-select-cancel` on the web. The
+`scale` range is applied when the user lets go, because the system owns the entity until then. In a
+shared room, call `requestGrab(_:)` in `onGrabStart` and `cancelGrabs(reason:)` when it refuses.
+
 Shared spatial algorithms are exposed as pure helpers: `XRSpatialMath` (lazy follow
 spring, orbit), `ManipulationHandles`, `WorldUnderstanding.unprojectDetection`,
 `TubeStrokeBuilder`, `ParticleEmitter`, and `SplatParser` (`.splat`, `.spz` v2/v3).
