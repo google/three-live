@@ -38,6 +38,9 @@ import {generateUSDA, sceneToGLB} from '../src/three-convert';
 import {hydrateGLBDataToThree} from '../src/three-hydrate';
 import {applyTextureAnisotropyToRoot, ThreeJsView} from '../src/three-js-view';
 import {ThreeLiveElement} from '../src/three-live-element';
+import {createHeadlessFallbackRenderer} from '../src/three-renderer-backend';
+import {getSharedRegistry} from '../src/plugin';
+import {walkthroughPlugin} from '../src/plugins/walkthrough';
 import {validateXRTraits} from '../src/xr-trait-schema';
 
 // `ThreeJsView` routes MOZ_lightmap + nearest-N local shadows through the
@@ -824,6 +827,167 @@ async function run(): Promise<void> {
     desc.set!.call(fakeEl, 0);
     assertEq(forwarded, 0, 'forwarded 0');
     console.log('   [PASS] Nearest-N local shadow selection, hysteresis, ThreeJsView & <three-live> attr');
+  }
+
+  // Defer local shadow swaps only while camera is moving (`isCameraMoving`),
+  // never permanently freezing swaps during playing glTF/pointer/autoRotate animations.
+  {
+    const attrs = new Map<string, string>();
+    const fakeContainer: any = {
+      style: {},
+      clientWidth: 320,
+      clientHeight: 240,
+      getAttribute: (k: string) => attrs.get(k) ?? null,
+      hasAttribute: (k: string) => attrs.has(k),
+      setAttribute: (k: string, v: string) => { attrs.set(k, String(v)); },
+      removeAttribute: (k: string) => { attrs.delete(k); },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      querySelector: () => null,
+      prepend: () => {},
+      dispatchEvent: () => true,
+      getBoundingClientRect: () => ({left: 0, top: 0, width: 320, height: 240}),
+    };
+    const fakeCanvas: any = {
+      width: 320,
+      height: 240,
+      clientWidth: 320,
+      clientHeight: 240,
+      style: {cssText: ''},
+      getContext: () => null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      getBoundingClientRect: () => ({left: 0, top: 0, width: 320, height: 240}),
+    };
+    const view = new ThreeJsView(fakeContainer, fakeCanvas, {
+      shadowIntensity: 1,
+      backendFactory: (canvas: HTMLCanvasElement) => {
+        const renderer = createHeadlessFallbackRenderer(canvas, null);
+        return {
+          renderer,
+          ready: Promise.resolve(),
+          backendType: 'webgl2' as const,
+        };
+      },
+    } as any);
+    try {
+      view.setMaxLocalShadowLights(1);
+      const roomRoot = new THREE.Group();
+      const lightA = new THREE.PointLight(0xffffff, 10, 0);
+      lightA.position.set(0, 1, 0);
+      lightA.userData = {shadow: {cast: true}};
+      const lightB = new THREE.PointLight(0xffffff, 10, 0);
+      lightB.position.set(20, 1, 0);
+      lightB.userData = {shadow: {cast: true}};
+      roomRoot.add(lightA, lightB);
+      view.scene.add(roomRoot);
+      roomRoot.updateMatrixWorld(true);
+      (view as any).collectSceneLights(roomRoot);
+
+      // Start at Room A (x=0).
+      (view as any).customTarget = [0, 1, 0];
+      view.setCamera(0, 90, 2);
+      view.jumpCameraToGoal();
+      view.render();
+      assertEq(lightA.castShadow, true, 'initial render at Room A enables lightA');
+      assertEq(lightB.castShadow, false, 'initial render at Room A keeps lightB off');
+      assert((view as any).lastLocalShadowCamPos !== null, 'initial render caches lastLocalShadowCamPos');
+
+      // Start a real looping glTF mixer animation so syncPlay keeps playingAnimation === true
+      // across stepFrame(), keeping isCurrentlyInteracting() & shouldContinueLoop() permanently true.
+      const animMixer = new THREE.AnimationMixer(roomRoot);
+      const track = new THREE.VectorKeyframeTrack('.position', [0, 1], [0, 0, 0, 0, 1, 0]);
+      const clip = new THREE.AnimationClip('idle', 1, [track]);
+      const action = animMixer.clipAction(clip);
+      action.setLoop(THREE.LoopRepeat, Infinity);
+      action.play();
+      (view as any).mixer = animMixer;
+      (view as any).activeAction = action;
+      (view as any).playingAnimation = true;
+      assertEq((view as any).isCurrentlyInteracting(), true, 'glTF animation keeps isCurrentlyInteracting() true');
+      assertEq(view.shouldContinueLoop(), true, 'glTF animation keeps shouldContinueLoop() true');
+
+      // Move camera to Room B (x=20) while dragging -> swap is deferred until camera settles.
+      (view as any).dragging = true;
+      (view as any).customTarget = [20, 1, 0];
+      view.setCamera(0, 90, 2);
+      view.jumpCameraToGoal();
+      view.render();
+      assertEq(lightA.castShadow, true, 'mid-drag render defers swap away from lightA');
+      assertEq(lightB.castShadow, false, 'mid-drag render defers enabling lightB');
+
+      // Release drag, but keep orbit damping in flight (targetTheta !== currTheta) -> still deferred.
+      (view as any).dragging = false;
+      view.setCamera(45, 90, 2);
+      view.render();
+      assertEq(lightA.castShadow, true, 'mid-damping render defers swap away from lightA');
+      assertEq(lightB.castShadow, false, 'mid-damping render defers enabling lightB');
+
+      // Settle damping at Room B while glTF animation keeps playing -> MUST swap to lightB!
+      view.jumpCameraToGoal();
+      view.stepFrame(0.016);
+      assertEq((view as any).playingAnimation, true, 'glTF animation remains playing after stepFrame');
+      assertEq(view.shouldContinueLoop(), true, 'glTF animation keeps shouldContinueLoop() true after stepFrame');
+      assertEq(lightA.castShadow, false, 'settled render during glTF animation turns lightA off');
+      assertEq(lightB.castShadow, true, 'settled render during glTF animation swaps to lightB');
+
+      // Walkthrough standing stationary on static floor during glTF animation must NOT freeze swaps.
+      const floorMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(100, 0.2, 100),
+        new THREE.MeshBasicMaterial(),
+      );
+      floorMesh.position.set(0, 0, 0);
+      view.scene.add(floorMesh);
+      floorMesh.updateMatrixWorld(true);
+      const reg = getSharedRegistry();
+      const wtHost: any = {
+        viewer: view,
+        getAttribute: (k: string) => (k === 'navigation' ? 'walkthrough' : null),
+        hasAttribute: (k: string) => k === 'navigation',
+      };
+      const hadWt = reg.plugins.includes(walkthroughPlugin);
+      if (!hadWt) reg.plugins.push(walkthroughPlugin);
+      try {
+        walkthroughPlugin.onElementConnected!(wtHost);
+        const ctrl = wtHost.walkthroughController;
+        ctrl.footPos = [0, 0, 0];
+        ctrl.initializedPose = true;
+        ctrl.grounded = true;
+        ctrl.needsSettleStep = false;
+        ctrl.verticalSettling = false;
+        ctrl.standingMesh = floorMesh;
+        ctrl.standingLocalFoot = [0, 0, 0];
+        // One step settles pose & confirms stationary floor keeps needsContinuousFrame=true, isInteracting=false.
+        view.stepFrame(0.016);
+        assertEq(walkthroughPlugin.needsContinuousFrame!(view), true, 'stationary walkthrough on animated scene ticks for platform carry');
+        assertEq(walkthroughPlugin.isInteracting!(view), false, 'stationary walkthrough does not report isInteracting=true');
+        assertEq(lightA.castShadow, true, 'stationary walkthrough during glTF animation swaps back to lightA');
+        assertEq(lightB.castShadow, false, 'stationary walkthrough during glTF animation turns lightB off');
+      } finally {
+        walkthroughPlugin.onElementDisconnected?.(wtHost);
+        view.scene.remove(floorMesh);
+        if (!hadWt) {
+          const idx = reg.plugins.indexOf(walkthroughPlugin);
+          if (idx >= 0) reg.plugins.splice(idx, 1);
+        }
+      }
+
+      // Same check with pointerAnimPlayer + playingAnimation (without mixer) when moving back to Room B.
+      (view as any).mixer = null;
+      (view as any).activeAction = null;
+      (view as any).pointerAnimPlayer = {getClip: () => ({duration: 2}), apply: () => {}};
+      (view as any).playingAnimation = true;
+      (view as any).customTarget = [20, 1, 0];
+      view.setCamera(0, 90, 2);
+      view.jumpCameraToGoal();
+      view.stepFrame(0.016);
+      assertEq((view as any).playingAnimation, true, 'pointer animation remains playing after stepFrame');
+      assertEq(lightA.castShadow, false, 'settled render during pointer animation turns lightA off');
+      assertEq(lightB.castShadow, true, 'settled render during pointer animation swaps back to lightB');
+    } finally {
+      view.dispose();
+    }
+    console.log('   [PASS] Animated scenes swap local shadow lights once camera settles');
   }
 
   console.log('=== All P4-lite Tests Passed ===');

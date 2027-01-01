@@ -877,8 +877,8 @@ console.log('=== Testing PR 2 (F5c): Adaptive Quality Ladder & Debounced Crisp I
     );
     check(
       typeof walkthroughPlugin.isInteracting === 'function' &&
-        walkthroughPlugin.isInteracting === walkthroughPlugin.needsContinuousFrame,
-      'walkthroughPlugin exposes isInteracting sharing needsContinuousFrame',
+        typeof walkthroughPlugin.needsContinuousFrame === 'function',
+      'walkthroughPlugin exposes both isInteracting and needsContinuousFrame',
     );
 
     // (b2) Audit regressions: C1 (final moving frame sleeping arms settle), C3 (requestRender on DPR change & Tier->0),

@@ -2354,8 +2354,8 @@ export class WalkthroughController {
     );
   }
 
-  /** Returns `true` only while walk/fly has active input/motion/settling (0% idle GPU). */
-  public needsContinuousFrame(viewer?: any): boolean {
+  /** Returns `true` while walk/fly has active input/motion/settling (or passive platform tracking). */
+  public needsContinuousFrame(viewer?: any, includePassive = true): boolean {
     const v = viewer ?? this.host.viewer;
     if (this.disposed || this.mode === 'orbit' || v?.xrSessionActive) return false;
     if (
@@ -2378,7 +2378,7 @@ export class WalkthroughController {
       ((this.collision !== 'none' && !this.grounded && this.gravity > 0) ||
         this.autoDuckHold > 0 ||
         Math.abs(this.currentEyeHeight - this.lastTargetEyeHeight) > 1e-4 ||
-        Boolean(this.standingMesh && this.standingLocalFoot && isViewerAnimating(v)))
+        Boolean(includePassive && this.standingMesh && this.standingLocalFoot && isViewerAnimating(v)))
     );
   }
 
@@ -5063,6 +5063,9 @@ function controllerForViewer(viewer: any): WalkthroughController | null {
 const wtActive = (viewer: any): boolean =>
   Boolean(controllerForViewer(viewer)?.needsContinuousFrame(viewer));
 
+const wtInteracting = (viewer: any): boolean =>
+  Boolean(controllerForViewer(viewer)?.needsContinuousFrame(viewer, false));
+
 /**
  * Optional `<three-live>` / `<xr-live>` walkthrough navigation plugin.
  */
@@ -5135,7 +5138,7 @@ export const walkthroughPlugin: ThreeLivePlugin = {
     controllerForViewer(viewer)?.step(viewer, dt);
   },
   needsContinuousFrame: wtActive,
-  isInteracting: wtActive,
+  isInteracting: wtInteracting,
   onXRSessionEnd(viewer: unknown): void {
     controllerForViewer(viewer)?.onXRSessionEnd(viewer);
   },

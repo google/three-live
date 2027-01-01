@@ -4265,7 +4265,7 @@ export class ThreeJsView implements WebSceneRenderer {
     if (!xrOverride && this.camera) {
       this.updateCameraTransform();
     }
-    if (this.localShadowLights?.length && (!this.isCurrentlyInteracting?.() || !this.lastLocalShadowCamPos)) {
+    if (this.localShadowLights?.length && (!this.isCameraMoving?.() || !this.lastLocalShadowCamPos)) {
       this.updateLocalShadowLights(false, xrOverride?.eyePos);
     }
 
