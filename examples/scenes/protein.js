@@ -227,12 +227,12 @@ const centerA = [
 for (let i = 0; i < ca.length; i++) ca[i] = sub(ca[i], centerA);
 
 // --- Layer 1: Cartoon Ribbon ---
-// Rich teal/cyan helices, warm coral/amber sheets, cool satin slate coils.
-const COL_HELIX_A = hexLinear(0x06b6d4); // luminous cyan
-const COL_HELIX_B = hexLinear(0x0f766e); // deep oceanic teal
-const COL_SHEET_A = hexLinear(0xf59e0b); // rich amber-gold
-const COL_SHEET_B = hexLinear(0xf43f5e); // warm coral-rose
-const COL_COIL = hexLinear(0x94a3b8);    // cool slate-silver
+// Vivid luminous teal/cyan helices, bright amber/coral sheets, crisp silver coils.
+const COL_HELIX_A = hexLinear(0x38bdf8); // bright sky-cyan
+const COL_HELIX_B = hexLinear(0x2dd4bf); // luminous teal
+const COL_SHEET_A = hexLinear(0xfbbf24); // bright amber-gold
+const COL_SHEET_B = hexLinear(0xfb7185); // bright coral-rose
+const COL_COIL = hexLinear(0xe2e8f0);    // crisp light silver-slate
 
 const resColor = kinds.map((k, i) => {
   if (k === 'helix') {
@@ -449,7 +449,7 @@ const ligandGeom = new THREE.Science.MoleculeGeometry({
   sphereSegments: 14,
   vertexColors: true,
 });
-linearizeCpkColors(ligandGeom, 0.1);
+linearizeCpkColors(ligandGeom, 0.28);
 
 const ligand = new THREE.Mesh(ligandGeom, ligMat);
 ligand.name = 'BoundLigand';
@@ -658,23 +658,26 @@ Object.assign(trace.userData, { layer: 'Backbone Trace', representation: 'calpha
 scene.add(trace);
 
 // --- Studio Three-Point + Pocket Accent Lighting ---
-const keyLight = new THREE.DirectionalLight(0xf8fafc, 2.2);
+// Omit `mood: 'night'` below so neutral studio IBL and these three-point studio
+// lights stay active (daylight/night moods mute untagged directional lights and
+// drop ambient IBL to near-black).
+const keyLight = new THREE.DirectionalLight(0xf8fafc, 2.5);
 keyLight.name = 'KeyLight';
 keyLight.position.set(3.6, 4.6, 4.8);
 keyLight.castShadow = true;
 scene.add(keyLight);
 
-const rimLight = new THREE.DirectionalLight(0x38bdf8, 1.15);
+const rimLight = new THREE.DirectionalLight(0x7dd3fc, 1.45);
 rimLight.name = 'RimLight';
 rimLight.position.set(-4.2, 2.6, -3.8);
 scene.add(rimLight);
 
-const fillLight = new THREE.DirectionalLight(0xfdba74, 0.72);
+const fillLight = new THREE.DirectionalLight(0xfed7aa, 1.05);
 fillLight.name = 'FillLight';
 fillLight.position.set(3.0, -3.2, -2.4);
 scene.add(fillLight);
 
-const pocketLight = new THREE.PointLight(0x7dd3fc, 0.95, 3.2);
+const pocketLight = new THREE.PointLight(0xbae6fd, 1.15, 3.6);
 pocketLight.name = 'PocketLight';
 pocketLight.position.set(LIG_ORIGIN_M[0], LIG_ORIGIN_M[1] + 0.1, LIG_ORIGIN_M[2] + 0.45);
 scene.add(pocketLight);
@@ -707,12 +710,16 @@ scene.userData.threeLive = {
     rotationPerSecond: '10deg',
   },
   viewer: {
-    mood: 'night',
+    autoplay: true,
     toneMapping: 'aces',
+    exposure: 'auto',
+    iblNeutrality: 0.78,
+    shadowMaps: 'auto',
+    shadowIntensity: 0.65,
     ambientOcclusion: 'gtao',
-    ambientOcclusionIntensity: 0.65,
-    bloom: 0.28,
-    bloomThreshold: 0.85,
+    ambientOcclusionIntensity: 0.55,
+    bloom: 0.22,
+    bloomThreshold: 0.9,
   },
 };
 

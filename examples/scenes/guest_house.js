@@ -79,32 +79,26 @@ function stdMat(name, color, roughness, metalness = 0, extra = {}) {
   return m;
 }
 
-function procMat(name, preset, procOpts, matOpts = {}) {
+function procMat(name, preset, procOpts, matOpts = {}, withNormal = false) {
   const base = { roughness: 0.75, metalness: 0, ...matOpts };
   if (PT && typeof PT.create === 'function') {
     try {
-      const maps = PT.create(preset, { size: 128, seed: 7, ...procOpts });
+      const maps = PT.create(preset, { size: 64, seed: 7, ...procOpts });
       if (maps && typeof maps === 'object') {
         if (typeof procOpts.rotation === 'number' && procOpts.rotation !== 0) {
-          const texKeys = ['map', 'normalMap', 'roughnessMap', 'aoMap', 'metalnessMap'];
-          for (let i = 0; i < texKeys.length; i++) {
-            const t = maps[texKeys[i]];
-            if (t) t.rotation = procOpts.rotation;
-          }
+          if (maps.map) maps.map.rotation = procOpts.rotation;
+          if (withNormal && maps.normalMap) maps.normalMap.rotation = procOpts.rotation;
         }
         if (maps.map) {
           base.map = maps.map;
           base.color = 0xffffff;
         }
-        if (maps.normalMap) {
+        if (withNormal && maps.normalMap) {
           base.normalMap = maps.normalMap;
           if (typeof procOpts.normalScale === 'number' && THREE.Vector2) {
             base.normalScale = new THREE.Vector2(procOpts.normalScale, procOpts.normalScale);
           }
         }
-        if (maps.roughnessMap) base.roughnessMap = maps.roughnessMap;
-        if (maps.aoMap) base.aoMap = maps.aoMap;
-        if (maps.metalnessMap) base.metalnessMap = maps.metalnessMap;
       }
     } catch (_e) {
       // Fall back to solid PBR parameters below.
@@ -220,38 +214,25 @@ function makeLayer(name) {
 // 3. Semantic Procedural PBR Palette
 // ---------------------------------------------------------------------------
 const M = {
-  // Architectural envelope
+  // Architectural envelope (kept <= 14 total textures for strict/untrusted 16-texture sandbox)
   extStucco: procMat(
     'Ext_Cladding_Stucco',
     'stucco',
-    { color: 0xe9e2d6, color2: 0xd9d0c1, roughness: 0.88, scale: 5, normalStrength: 0.45, repeat: [2.5, 2.5], seed: 11 },
+    { color: 0xe9e2d6, color2: 0xd9d0c1, roughness: 0.88, scale: 5, normalStrength: 0.45, repeat: [2.5, 2.5], seed: 11, size: 128 },
     { color: 0xe9e2d6, roughness: 0.88 },
+    true,
   ),
   extCedar: procMat(
     'Ext_Cladding_Cedar',
     'shiplap',
-    { color: 0xa46f45, color2: 0x764b2b, roughness: 0.72, scale: 8, buttJoints: 0, normalStrength: 0.50, rotation: Math.PI / 2, repeat: [2.0, 2.0], seed: 17 },
+    { color: 0xa46f45, color2: 0x764b2b, roughness: 0.72, scale: 8, buttJoints: 0, normalStrength: 0.50, rotation: Math.PI / 2, repeat: [2.0, 2.0], seed: 17, size: 128 },
     { color: 0xa46f45, roughness: 0.72 },
+    true,
   ),
-  cedarSoffit: procMat(
-    'Ext_Roof_CedarSoffit',
-    'shiplap',
-    { color: 0xab774c, color2: 0x7e5130, roughness: 0.68, scale: 6, buttJoints: 0, normalStrength: 0.35, repeat: [4.0, 3.0], seed: 19 },
-    { color: 0xab774c, roughness: 0.68 },
-  ),
-  roofMetal: procMat(
-    'Ext_Roof_StandingSeam',
-    'brushedMetal',
-    { color: 0x2d3238, color2: 0x202429, roughness: 0.46, scale: 3, normalStrength: 0.2, repeat: [4.0, 4.0], seed: 23 },
-    { color: 0x2d3238, roughness: 0.46, metalness: 0.62 },
-  ),
+  cedarSoffit: stdMat('Ext_Roof_CedarSoffit', 0xab774c, 0.68),
+  roofMetal: stdMat('Ext_Roof_StandingSeam', 0x2d3238, 0.46, 0.62),
   fasciaMetal: stdMat('Ext_Roof_Fascia', 0x23272c, 0.44, 0.65),
-  intPlaster: procMat(
-    'Int_Wall_Plaster',
-    'stucco',
-    { color: 0xf4f0e8, color2: 0xebe6dc, roughness: 0.90, scale: 6, normalStrength: 0.15, repeat: [3.0, 2.0], seed: 29 },
-    { color: 0xf4f0e8, roughness: 0.90 },
-  ),
+  intPlaster: stdMat('Int_Wall_Plaster', 0xf4f0e8, 0.90),
   ceiling: stdMat('Int_Ceiling_Plaster', 0xf8f6f1, 0.92),
   baseboard: stdMat('Int_Trim_Baseboard', 0xfaf8f4, 0.56),
   floorOak: procMat(
@@ -278,12 +259,7 @@ const M = {
     { color: 0xa5a097, color2: 0x878279, roughness: 0.86, scale: 3, normalStrength: 0.4, repeat: [3.0, 1.0], seed: 43 },
     { color: 0xa5a097, roughness: 0.86 },
   ),
-  paver: procMat(
-    'Site_Paver_Stone',
-    'concrete',
-    { color: 0xc9c2b5, color2: 0xa79f91, roughness: 0.78, scale: 4, normalStrength: 0.35, repeat: [1.5, 1.0], seed: 47 },
-    { color: 0xc9c2b5, roughness: 0.78 },
-  ),
+  paver: stdMat('Site_Paver_Stone', 0xc9c2b5, 0.78),
   deckCedar: procMat(
     'Ext_Deck_Cedar',
     'wood',
@@ -293,29 +269,14 @@ const M = {
   fenceCedar: procMat(
     'Site_Fence_Cedar',
     'wood',
-    { color: 0x926440, color2: 0x674327, roughness: 0.74, scale: 5, normalStrength: 0.40, repeat: [2.5, 1.5], seed: 59 },
+    { color: 0x926440, color2: 0x674327, roughness: 0.74, scale: 5, normalStrength: 0.40, repeat: [2.5, 1.5], seed: 59, size: 128 },
     { color: 0x926440, roughness: 0.74 },
   ),
   fenceBacking: stdMat('Site_Fence_Backing', 0x2c231b, 0.90),
   frameDark: stdMat('Window_Frame_Black', 0x22252a, 0.38, 0.72),
-  doorOak: procMat(
-    'Door_Leaf_Oak',
-    'wood',
-    { color: 0xb58d62, color2: 0x8a653f, roughness: 0.54, scale: 3, normalStrength: 0.28, repeat: [1.2, 2.2], seed: 61 },
-    { color: 0xb58d62, roughness: 0.54 },
-  ),
-  walnut: procMat(
-    'Furn_Walnut',
-    'wood',
-    { color: 0x5d3e28, color2: 0x3b2415, roughness: 0.38, scale: 3, normalStrength: 0.25, repeat: [2.0, 2.0], seed: 67 },
-    { color: 0x5d3e28, roughness: 0.38 },
-  ),
-  whiteOak: procMat(
-    'Furn_WhiteOak',
-    'wood',
-    { color: 0xc29c72, color2: 0x96724c, roughness: 0.50, scale: 3, normalStrength: 0.22, repeat: [2.0, 2.0], seed: 71 },
-    { color: 0xc29c72, roughness: 0.50 },
-  ),
+  doorOak: stdMat('Door_Leaf_Oak', 0xb58d62, 0.54),
+  walnut: stdMat('Furn_Walnut', 0x5d3e28, 0.38),
+  whiteOak: stdMat('Furn_WhiteOak', 0xc29c72, 0.50),
   brass: stdMat('Hardware_BrushedBrass', 0xc9a55a, 0.28, 0.88),
   matteBlack: stdMat('Hardware_MatteBlack', 0x202226, 0.36, 0.78),
   glassClear: stdMat('Glazing_Clear', 0xc9e0ec, 0.06, 0.08, {
@@ -329,36 +290,16 @@ const M = {
     depthWrite: false,
   }),
   glassBacker: stdMat('Clerestory_ShadowBacker', 0x1e2228, 0.75, 0.1),
-  quartz: procMat(
-    'Countertop_Quartz',
-    'marble',
-    { color: 0xf1eee8, color2: 0xd9d4ca, roughness: 0.28, scale: 3, normalStrength: 0.08, repeat: [2.0, 1.0], seed: 73 },
-    { color: 0xf1eee8, roughness: 0.28 },
-  ),
+  quartz: stdMat('Countertop_Quartz', 0xf1eee8, 0.24, 0.02),
   linenOat: procMat(
     'Furn_Linen_Oat',
     'fabric',
     { color: 0xdfd7ca, color2: 0xc9bfb0, roughness: 0.90, scale: 8, normalStrength: 0.30, repeat: [3.0, 3.0], seed: 79 },
     { color: 0xdfd7ca, roughness: 0.90 },
   ),
-  linenCharcoal: procMat(
-    'Furn_Linen_Sage',
-    'fabric',
-    { color: 0x6f7e6f, color2: 0x566456, roughness: 0.88, scale: 8, normalStrength: 0.28, repeat: [2.0, 2.0], seed: 83 },
-    { color: 0x6f7e6f, roughness: 0.88 },
-  ),
-  terracottaFabric: procMat(
-    'Furn_Accent_Terracotta',
-    'fabric',
-    { color: 0xb66246, color2: 0x914932, roughness: 0.86, scale: 7, normalStrength: 0.25, repeat: [2.0, 2.0], seed: 89 },
-    { color: 0xb66246, roughness: 0.86 },
-  ),
-  cognacLeather: procMat(
-    'Furn_Leather_Cognac',
-    'leather',
-    { color: 0x96512b, color2: 0x6e381b, roughness: 0.44, scale: 5, normalStrength: 0.28, repeat: [2.0, 2.0], seed: 97 },
-    { color: 0x96512b, roughness: 0.44, metalness: 0.04 },
-  ),
+  linenCharcoal: stdMat('Furn_Linen_Sage', 0x6f7e6f, 0.88),
+  terracottaFabric: stdMat('Furn_Accent_Terracotta', 0xb66246, 0.86),
+  cognacLeather: stdMat('Furn_Leather_Cognac', 0x96512b, 0.44, 0.04),
   rugCream: procMat(
     'Furn_Rug_Cream',
     'fabric',
@@ -366,16 +307,11 @@ const M = {
     { color: 0xe4dcd0, roughness: 0.95 },
   ),
   rugBorder: stdMat('Furn_Rug_Border', 0xbdb19f, 0.94),
-  bedLinen: procMat(
-    'Furn_Bed_Linen',
-    'fabric',
-    { color: 0xede8df, color2: 0xd8d1c5, roughness: 0.90, scale: 8, normalStrength: 0.22, repeat: [3.0, 3.0], seed: 103 },
-    { color: 0xede8df, roughness: 0.90 },
-  ),
+  bedLinen: stdMat('Furn_Bed_Linen', 0xede8df, 0.90),
   lawn: procMat(
     'Site_Lawn_Turf',
     'turf',
-    { color: 0x637a4c, color2: 0x4b6037, roughness: 0.95, scale: 5, normalStrength: 0.35, repeat: [10.0, 8.0], seed: 107 },
+    { color: 0x637a4c, color2: 0x4b6037, roughness: 0.95, scale: 5, normalStrength: 0.35, repeat: [10.0, 8.0], seed: 107, size: 128 },
     { color: 0x637a4c, roughness: 0.95 },
   ),
   contextGround: stdMat('Site_Ground_Context', 0x707d60, 0.96),
@@ -385,12 +321,8 @@ const M = {
     { color: 0x403125, color2: 0x2b2017, roughness: 0.96, scale: 6, normalStrength: 0.45, repeat: [6.0, 2.0], seed: 109 },
     { color: 0x403125, roughness: 0.96 },
   ),
-  gravel: procMat(
-    'Site_Walk_Gravel',
-    'concrete',
-    { color: 0x6e6a63, color2: 0x4f4c46, roughness: 0.94, scale: 12, normalStrength: 0.55, repeat: [3.0, 4.0], seed: 113 },
-    { color: 0x6e6a63, roughness: 0.94 },
-  ),
+  gravel: stdMat('Site_Walk_Gravel', 0x6e6a63, 0.94),
+  treeBark: stdMat('Site_Tree_Bark', 0x5c4636, 0.90),
   steelEdging: stdMat('Site_Steel_Edging', 0x2b2d30, 0.52, 0.72),
   ceramicWhite: stdMat('Furn_Ceramic_White', 0xf3efe8, 0.24, 0.02),
   terracottaPot: stdMat('Furn_Terracotta_Pot', 0xb35d40, 0.72),
@@ -1209,7 +1141,7 @@ addFurnMesh(
     back: 'cushioned',
     legs: 'tapered',
     throwPillows: 3,
-    detail: 'medium',
+    detail: 'low',
   }),
   { upholstery: M.linenOat, accent_fabric: M.linenCharcoal, wood: M.walnut },
   -3.36,
@@ -1228,7 +1160,7 @@ addFurnMesh(
     topShape: 'oval',
     topEdge: 'beveled',
     base: 'tapered-leg',
-    detail: 'medium',
+    detail: 'low',
   }),
   { top: M.quartz, wood: M.walnut, metal: M.walnut },
   -2.12,
@@ -1249,7 +1181,7 @@ addFurnMesh(
     legs: 'tapered',
     reclineDeg: 14,
     throwPillow: true,
-    detail: 'medium',
+    detail: 'low',
   }),
   { upholstery: M.cognacLeather, accent_fabric: M.linenOat, wood: M.walnut },
   -1.15,
@@ -1270,7 +1202,7 @@ const credenza = Furn.createCredenzaGroup(
     base: 'tapered-legs',
     frontStyle: 'fluted',
     hardware: 'none',
-    detail: 'medium',
+    detail: 'low',
   },
   { wood: M.walnut, top: M.walnut, hardware: M.brass, metal: M.matteBlack },
 );
@@ -1344,7 +1276,7 @@ addFurnMesh(
     pillows: 4,
     bolster: true,
     throwBlanket: true,
-    detail: 'medium',
+    detail: 'low',
   }),
   { wood: M.whiteOak, upholstery: M.linenOat, bedding: M.bedLinen, accent_fabric: M.terracottaFabric },
   2.55,
@@ -1364,7 +1296,7 @@ const nsL = Furn.createNightstandGroup(
     base: 'tapered-legs',
     frontStyle: 'fluted',
     hardware: 'knob',
-    detail: 'medium',
+    detail: 'low',
   },
   { wood: M.whiteOak, top: M.whiteOak, hardware: M.brass },
 );
@@ -1382,7 +1314,7 @@ const nsR = Furn.createNightstandGroup(
     base: 'tapered-legs',
     frontStyle: 'fluted',
     hardware: 'knob',
-    detail: 'medium',
+    detail: 'low',
   },
   { wood: M.whiteOak, top: M.whiteOak, hardware: M.brass },
 );
@@ -1786,16 +1718,16 @@ for (let i = 0; i < fenceRuns.length; i++) {
     path: fr.path,
     style: 'shiplap',
     orientation: 'horizontal',
-    doubleSided: true,
+    doubleSided: false,
     height: FENCE_H,
-    postSpacing: 2.0,
+    postSpacing: 2.5,
     postSize: 0.10,
     postEmbedDepth: 0.08,
-    boardWidth: 0.14,
+    boardWidth: 0.18,
     boardGap: 0.014,
     topCap: true,
     detail: 'low',
-    maxTriangles: 14000,
+    maxTriangles: 8000,
   });
   const fMesh = new THREE.Mesh(fGeo, Land.materials(fGeo, fenceMatsSpec));
   fMesh.name = fr.name;
@@ -1881,7 +1813,10 @@ const treeSpecs = [
 ];
 for (let i = 0; i < treeSpecs.length; i++) {
   const ts = treeSpecs[i];
-  const tree = Land.createTree(ts.opts, ts.foliage ? { foliage: ts.foliage } : undefined);
+  const tree = Land.createTree(ts.opts, {
+    bark: M.treeBark,
+    ...(ts.foliage ? { foliage: ts.foliage } : {}),
+  });
   tree.name = ts.name;
   tree.position.set(ts.x, Y_GRADE, ts.z);
   setCastReceive(tree, true, true);
