@@ -190,7 +190,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Java 17
-        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f6f6c3 # v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -251,10 +251,11 @@ jobs:
           toolchain: stable
           targets: aarch64-apple-ios, aarch64-apple-ios-sim, x86_64-apple-ios, aarch64-apple-darwin, x86_64-apple-darwin
 
-      - name: Build ThreeLiveRobotics.xcframework, run SwiftPM tests, and compile for iOS
+      - name: Build ThreeLiveKernels.xcframework (required by ThreeLiveRuntime) and ThreeLiveRobotics.xcframework, then test & compile for iOS
         env:
           ROBOTICS_PROFILE: ci-release
         run: |
+          bash scripts/build_ios_xcframework.sh --kernels-only --ci-fast
           bash robotics/build.sh ios
           swift test --package-path robotics/ios
           (cd robotics/ios && xcodebuild -scheme ThreeLiveRobotics \

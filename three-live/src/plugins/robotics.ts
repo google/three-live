@@ -293,85 +293,470 @@ interface SubtreeNodeEntry {
   localScratch: Float64Array;
 }
 
+interface ControllerState {
+  host: RoboticsHostElement;
+  model: RobotModel | null;
+  loadedGltfRef: unknown;
+  jointValues: number[];
+  lastSolve: SolveResult | null;
+  jointIndexById: Map<string, number>;
+  frameIndexById: Map<string, number>;
+  nodeIndexByName: Map<string, number>;
+  subtreeNodes: SubtreeNodeEntry[];
+  subtreeEntryByNode: Map<number, SubtreeNodeEntry>;
+  uiRoot: HTMLElement | null;
+  uiModelRef: RobotModel | null;
+  uiSliders: Map<string, HTMLInputElement>;
+  uiValSpans: Map<string, HTMLElement>;
+  panelCollapsed: boolean;
+  uiPosition: RoboticsUiPosition;
+  showFrames: boolean;
+  suppressAttrSync: boolean;
+  frameMeshes: any[];
+  selectedLink: RobotLinkSelection | null;
+  observer: MutationObserver | null;
+  onMeshClickEvent: (e: Event) => void;
+}
+
+function buildSubtreeTable(s: ControllerState, nodes: any[], parsed: RobotModel): void {
+  const nodeCount = nodes.length;
+  const parentOf = new Int32Array(nodeCount).fill(-1);
+  const childrenOf: number[][] = Array.from({length: nodeCount}, () => []);
+  for (let i = 0; i < nodeCount; i++) {
+    const ch = nodes[i]?.children;
+    if (!Array.isArray(ch)) continue;
+    for (const c of ch) {
+      if (Number.isInteger(c) && c >= 0 && c < nodeCount && parentOf[c] === -1) {
+        parentOf[c] = i;
+        childrenOf[i].push(c);
+      }
+    }
+  }
+  const visited = new Uint8Array(nodeCount);
+  for (const robot of parsed.metadata.robots) {
+    const stack = [robot.nodeIndex];
+    while (stack.length > 0) {
+      const u = stack.pop()!;
+      if (u < 0 || u >= nodeCount || visited[u]) continue;
+      visited[u] = 1;
+      const {localMat, scale} = extractNodeLocalMat4(nodes[u]);
+      const entry: SubtreeNodeEntry = {
+        nodeIndex: u,
+        parentIndex: parentOf[u],
+        bindLocalMat: localMat,
+        bindScale: scale,
+        worldMat: new Float64Array(16),
+        localScratch: new Float64Array(16),
+      };
+      s.subtreeNodes.push(entry);
+      s.subtreeEntryByNode.set(u, entry);
+      const ch = childrenOf[u];
+      for (let k = ch.length - 1; k >= 0; k--) stack.push(ch[k]);
+    }
+  }
+}
+
+function emitHostEvent(s: ControllerState, name: string, detail: unknown): void {
+  if (typeof CustomEvent !== 'function' || typeof s.host.dispatchEvent !== 'function') return;
+  s.host.dispatchEvent(new CustomEvent(name, {bubbles: true, composed: true, detail}));
+}
+
+function removeUiPanel(s: ControllerState): void {
+  s.uiRoot?.remove();
+  s.uiRoot = null;
+  s.uiModelRef = null;
+  s.uiSliders.clear();
+  s.uiValSpans.clear();
+}
+
+function clearOverlays(s: ControllerState, viewer: any, triggerRender = true): void {
+  if (!s.frameMeshes.length) return;
+  const meshes: any[] = Array.isArray(viewer?.meshes) ? viewer.meshes : [];
+  for (const fm of s.frameMeshes) {
+    const idx = meshes.indexOf(fm);
+    if (idx >= 0) meshes.splice(idx, 1);
+  }
+  s.frameMeshes = [];
+  if (triggerRender) requestViewerRender(viewer);
+}
+
+function syncOverlays(s: ControllerState, viewer: any, triggerRender = true): void {
+  if (!s.showFrames || !s.model || !s.lastSolve || s.lastSolve.frameWorldTrs.length === 0) {
+    clearOverlays(s, viewer, triggerRender);
+    return;
+  }
+  if (!viewer || !Array.isArray(viewer.meshes)) return;
+  installSyntheticMeshHost();
+  const radius = Math.max(0.15, Number(viewer.bounds?.radius) || 0.6);
+  const axisLen = Math.min(0.15, Math.max(0.03, radius * 0.12));
+  const halfWidth = axisLen * 0.045;
+  const frames = s.lastSolve.frameWorldTrs;
+  const colors: Array<[number, number, number, number]> = [
+    [0.95, 0.22, 0.22, 1],
+    [0.2, 0.85, 0.35, 1],
+    [0.22, 0.55, 0.98, 1],
+  ];
+  const axisNames = ['__robotics_frame_x', '__robotics_frame_y', '__robotics_frame_z'];
+
+  if (s.frameMeshes.length !== 3) {
+    clearOverlays(s, viewer, false);
+    for (let a = 0 as 0 | 1 | 2; a < 3; a = (a + 1) as 0 | 1 | 2) {
+      const geo = buildFrameAxisGeometry(frames, a, axisLen, halfWidth);
+      const m = makePluginAxisMesh(axisNames[a], geo, colors[a]);
+      viewer.meshes.push(m);
+      s.frameMeshes.push(m);
+    }
+  } else {
+    for (let a = 0 as 0 | 1 | 2; a < 3; a = (a + 1) as 0 | 1 | 2) {
+      const geo = buildFrameAxisGeometry(frames, a, axisLen, halfWidth);
+      updatePluginAxisMesh(s.frameMeshes[a], geo);
+      if (!viewer.meshes.includes(s.frameMeshes[a])) {
+        viewer.meshes.push(s.frameMeshes[a]);
+      }
+    }
+  }
+  if (triggerRender) requestViewerRender(viewer);
+}
+
+function propagateToViewer(s: ControllerState, viewer: any, solved: SolveResult): void {
+  if (!viewer || s.subtreeNodes.length === 0) return;
+  const movableByNode = new Map<number, {translation: Vec3; rotation: Quat}>();
+  for (let i = 0; i < solved.movableLocalTrs.length; i++) {
+    const m = solved.movableLocalTrs[i];
+    movableByNode.set(m.nodeIndex, m);
+  }
+
+  const worldMatrices: Float32Array[] | undefined = Array.isArray(viewer.worldMatrices)
+    ? viewer.worldMatrices
+    : undefined;
+
+  for (let i = 0; i < s.subtreeNodes.length; i++) {
+    const entry = s.subtreeNodes[i];
+    const mov = movableByNode.get(entry.nodeIndex);
+    let local: Float64Array;
+    if (mov) {
+      composeTrsMat4(mov.translation, mov.rotation, entry.bindScale, entry.localScratch);
+      local = entry.localScratch;
+    } else {
+      local = entry.bindLocalMat;
+    }
+
+    if (entry.parentIndex >= 0) {
+      const pEntry = s.subtreeEntryByNode.get(entry.parentIndex);
+      if (pEntry) {
+        mulMat4(pEntry.worldMat, local, entry.worldMat);
+      } else {
+        const extParent = worldMatrices?.[entry.parentIndex];
+        if (extParent && extParent.length === 16) {
+          mulMat4(extParent, local, entry.worldMat);
+        } else {
+          entry.worldMat.set(local);
+        }
+      }
+    } else {
+      entry.worldMat.set(local);
+    }
+
+    if (worldMatrices) {
+      let dst = worldMatrices[entry.nodeIndex];
+      if (!dst || dst.length !== 16) {
+        dst = new Float32Array(16);
+        worldMatrices[entry.nodeIndex] = dst;
+      }
+      dst.set(entry.worldMat);
+    }
+  }
+
+  if (Array.isArray(viewer.meshes)) {
+    for (let i = 0; i < viewer.meshes.length; i++) {
+      const mesh = viewer.meshes[i];
+      if (!mesh || mesh.isPluginMesh) continue;
+      const ni = mesh.nodeIndex;
+      if (typeof ni !== 'number') continue;
+      const entry = s.subtreeEntryByNode.get(ni);
+      if (!entry) continue;
+      if (!mesh.transform || mesh.transform.length !== 16) {
+        mesh.transform = new Float32Array(16);
+      }
+      mesh.transform.set(entry.worldMat);
+    }
+  }
+}
+
+function renderUiPanel(ctrl: RoboticsController, s: ControllerState): void {
+  if (typeof document === 'undefined' || !s.model || !isAttrTruthy(s.host, 'robotics-ui')) {
+    removeUiPanel(s);
+    return;
+  }
+  const mount =
+    (s.host as unknown as {uiRoot?: HTMLElement}).uiRoot ?? s.host.shadowRoot ?? s.host;
+  let panel = s.uiRoot;
+  if (!panel || panel.parentNode !== mount) {
+    panel?.remove();
+    panel = document.createElement('div');
+    panel.setAttribute('part', 'robotics-ui');
+    mount.appendChild(panel);
+    s.uiRoot = panel;
+  }
+  s.uiModelRef = s.model;
+  s.uiSliders.clear();
+  s.uiValSpans.clear();
+  const posCss: Record<RoboticsUiPosition, string> = {
+    'top-left': 'top:12px;left:12px;',
+    'top-right': 'top:12px;right:12px;',
+    'bottom-left': 'bottom:12px;left:12px;',
+    'bottom-right': 'bottom:12px;right:12px;',
+  };
+  panel.style.cssText =
+    `position:absolute;${posCss[s.uiPosition]}z-index:20;pointer-events:auto;` +
+    'background:rgba(15,23,42,0.88);color:#f8fafc;border:1px solid rgba(148,163,184,0.28);' +
+    'border-radius:10px;padding:8px 10px;font:12px/1.35 system-ui,-apple-system,sans-serif;' +
+    'min-width:220px;max-width:280px;max-height:70%;overflow-y:auto;backdrop-filter:blur(8px);' +
+    'box-shadow:0 8px 24px rgba(0,0,0,0.35);';
+
+  panel.textContent = '';
+
+  const hdr = document.createElement('div');
+  hdr.style.cssText =
+    `display:flex;justify-content:space-between;align-items:center;gap:8px;font-weight:600;${s.panelCollapsed ? '' : 'margin-bottom:8px;'}`;
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.textContent = `${s.panelCollapsed ? '\u25B8' : '\u25BE'} Joints (${s.model.metadata.joints.length})`;
+  toggle.setAttribute('aria-expanded', String(!s.panelCollapsed));
+  toggle.style.cssText =
+    'background:none;border:0;color:inherit;font:inherit;padding:0;cursor:pointer;';
+  toggle.addEventListener('click', () => {
+    s.panelCollapsed = !s.panelCollapsed;
+    renderUiPanel(ctrl, s);
+  });
+  hdr.appendChild(toggle);
+
+  if (!s.panelCollapsed) {
+    const actions = document.createElement('div');
+    actions.style.cssText = 'display:flex;gap:4px;align-items:center;';
+    if (s.model.metadata.frames.length > 0) {
+      const fBtn = document.createElement('button');
+      fBtn.type = 'button';
+      fBtn.textContent = s.showFrames ? 'Frames: On' : 'Frames';
+      fBtn.style.cssText =
+        `background:${s.showFrames ? '#0284c7' : '#1e293b'};color:#f8fafc;border:1px solid #334155;` +
+        'border-radius:4px;padding:2px 6px;font-size:11px;cursor:pointer;';
+      fBtn.addEventListener('click', () => ctrl.setFramesVisible(!s.showFrames));
+      actions.appendChild(fBtn);
+    }
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.textContent = 'Reset';
+    resetBtn.style.cssText =
+      'background:#334155;color:#f8fafc;border:0;border-radius:4px;padding:2px 6px;font-size:11px;cursor:pointer;';
+    resetBtn.addEventListener('click', () => ctrl.resetPose());
+    actions.appendChild(resetBtn);
+    hdr.appendChild(actions);
+  }
+  panel.appendChild(hdr);
+  if (s.panelCollapsed) return;
+
+  if (s.selectedLink) {
+    const selBox = document.createElement('div');
+    selBox.style.cssText =
+      'background:rgba(56,189,248,0.14);border:1px solid rgba(56,189,248,0.35);' +
+      'border-radius:6px;padding:4px 6px;margin-bottom:8px;font-size:11px;';
+    const jPart = s.selectedLink.joint ? ` · joint: ${s.selectedLink.joint.id}` : '';
+    selBox.textContent = `Selected link: ${s.selectedLink.link.semanticId}${jPart}`;
+    panel.appendChild(selBox);
+  }
+
+  for (const j of ctrl.getJoints()) {
+    const row = document.createElement('div');
+    row.style.cssText = 'margin-bottom:6px;';
+    const top = document.createElement('div');
+    top.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:11px;';
+    const lbl = document.createElement('span');
+    lbl.textContent = j.id;
+    lbl.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+    const valSpan = document.createElement('span');
+    valSpan.textContent = j.mimic
+      ? `${formatJointValue(j.kind, j.value)} (mimic)`
+      : formatJointValue(j.kind, j.value);
+    valSpan.style.cssText = 'font-variant-numeric:tabular-nums;color:#cbd5e1;flex-shrink:0;';
+    const key = `${j.robotId}/${j.id}`;
+    s.uiValSpans.set(key, valSpan);
+    top.appendChild(lbl);
+    top.appendChild(valSpan);
+    row.appendChild(top);
+
+    if (!j.mimic) {
+      const lo = j.lower ?? -Math.PI;
+      const hi = j.upper ?? Math.PI;
+      if (Number.isFinite(lo) && Number.isFinite(hi) && hi > lo) {
+        const slider = document.createElement('input');
+        slider.type = 'range';
+        slider.min = String(lo);
+        slider.max = String(hi);
+        slider.step = 'any';
+        slider.value = String(j.value);
+        slider.style.cssText = 'width:100%;margin:2px 0 0;accent-color:#38bdf8;cursor:pointer;';
+        slider.addEventListener('input', () => {
+          const v = Number(slider.value);
+          if (Number.isFinite(v)) {
+            ctrl.setJoint(key, v);
+          }
+        });
+        s.uiSliders.set(key, slider);
+        row.appendChild(slider);
+      }
+    }
+    panel.appendChild(row);
+  }
+}
+
+function syncUiInPlace(ctrl: RoboticsController, s: ControllerState): void {
+  if (!s.uiRoot || s.uiModelRef !== s.model) {
+    renderUiPanel(ctrl, s);
+    return;
+  }
+  if (s.panelCollapsed) return;
+  for (const j of ctrl.getJoints()) {
+    const key = `${j.robotId}/${j.id}`;
+    const span = s.uiValSpans.get(key);
+    if (span) {
+      span.textContent = j.mimic
+        ? `${formatJointValue(j.kind, j.value)} (mimic)`
+        : formatJointValue(j.kind, j.value);
+    }
+    const slider = s.uiSliders.get(key);
+    if (slider && slider.value !== String(j.value)) {
+      slider.value = String(j.value);
+    }
+  }
+}
+
+function syncHostAttributes(ctrl: RoboticsController, s: ControllerState, viewer?: any, triggerRender = true): void {
+  const hasUi = isAttrTruthy(s.host, 'robotics-ui');
+  if (hasUi) {
+    const opts = parseRoboticsUiOptions(s.host.getAttribute('robotics-ui'));
+    s.uiPosition = opts.position;
+    if (!s.uiRoot) s.panelCollapsed = opts.collapsed;
+  }
+  s.showFrames = isAttrTruthy(s.host, 'robotics-frames');
+  const v = viewer ?? s.host.viewer;
+  if (s.model) {
+    syncOverlays(s, v, triggerRender);
+    if (hasUi) renderUiPanel(ctrl, s);
+    else removeUiPanel(s);
+  } else {
+    removeUiPanel(s);
+  }
+}
+
+function applyRobotPose(ctrl: RoboticsController, s: ControllerState, viewer: any, emitEvent: boolean): void {
+  if (!s.model) return;
+  const solved = s.model.solve(s.jointValues);
+  s.lastSolve = solved;
+  s.jointValues = [...solved.resolvedJoints];
+
+  propagateToViewer(s, viewer, solved);
+  syncOverlays(s, viewer, false);
+  requestViewerRender(viewer);
+  syncUiInPlace(ctrl, s);
+  if (emitEvent) {
+    emitHostEvent(s, 'robotics-pose-change', {
+      joints: ctrl.getJoints(),
+      frames: s.model.metadata.frames.map((f, i) => ({
+        id: f.id,
+        robotId: f.robotId,
+        worldSpace: solved.frameWorldTrs[i],
+      })),
+    });
+  }
+}
+
 /**
  * Per-element articulated robotics controller & optional joint-slider UI.
  */
 export class RoboticsController {
-  private model: RobotModel | null = null;
-  private loadedGltfRef: unknown = null;
-  private jointValues: number[] = [];
-  private lastSolve: SolveResult | null = null;
-  private jointIndexById = new Map<string, number>();
-  private frameIndexById = new Map<string, number>();
-  private nodeIndexByName = new Map<string, number>();
-  private subtreeNodes: SubtreeNodeEntry[] = [];
-  private subtreeEntryByNode = new Map<number, SubtreeNodeEntry>();
-  private uiRoot: HTMLElement | null = null;
-  private uiModelRef: RobotModel | null = null;
-  private uiSliders = new Map<string, HTMLInputElement>();
-  private uiValSpans = new Map<string, HTMLElement>();
-  private uiCollapsed = false;
-  private uiPosition: RoboticsUiPosition = 'top-right';
-  private showFrames = false;
-  private suppressAttrSync = false;
-  private frameMeshes: any[] = [];
-  private selectedLink: RobotLinkSelection | null = null;
-  private observer: MutationObserver | null = null;
-  private readonly onMeshClickEvent: (e: Event) => void;
+  // Single dunder-prefixed state field so `scripts/mangle-privates.js` adds zero names to
+  // the global private-mangling pool and keeps core bundles byte-for-byte untouched.
+  private readonly __c: ControllerState;
 
-  constructor(private readonly host: RoboticsHostElement) {
-    this.onMeshClickEvent = (e: Event) => {
-      const detail = (e as CustomEvent)?.detail;
-      const target = detail?.nodeIndex ?? detail?.meshName ?? detail?.name;
-      if (target !== undefined && target !== null) {
-        this.selectNode(target);
-      }
+  constructor(host: RoboticsHostElement) {
+    const s: ControllerState = {
+      host,
+      model: null,
+      loadedGltfRef: null,
+      jointValues: [],
+      lastSolve: null,
+      jointIndexById: new Map(),
+      frameIndexById: new Map(),
+      nodeIndexByName: new Map(),
+      subtreeNodes: [],
+      subtreeEntryByNode: new Map(),
+      uiRoot: null,
+      uiModelRef: null,
+      uiSliders: new Map(),
+      uiValSpans: new Map(),
+      panelCollapsed: false,
+      uiPosition: 'top-right',
+      showFrames: false,
+      suppressAttrSync: false,
+      frameMeshes: [],
+      selectedLink: null,
+      observer: null,
+      onMeshClickEvent: (e: Event) => {
+        const detail = (e as CustomEvent)?.detail;
+        const target = detail?.nodeIndex ?? detail?.meshName ?? detail?.name;
+        if (target !== undefined && target !== null) {
+          this.selectNode(target);
+        }
+      },
     };
+    this.__c = s;
     if (typeof host.addEventListener === 'function') {
-      host.addEventListener('meshclick', this.onMeshClickEvent);
+      host.addEventListener('meshclick', s.onMeshClickEvent);
     }
     if (typeof MutationObserver !== 'undefined' && typeof Node !== 'undefined' && host instanceof Node) {
-      this.observer = new MutationObserver(() => {
-        if (!this.suppressAttrSync) this.syncAttributes();
+      s.observer = new MutationObserver(() => {
+        if (!s.suppressAttrSync) syncHostAttributes(this, s);
       });
-      this.observer.observe(host, {attributes: true, attributeFilter: OBSERVED_ATTRS});
+      s.observer.observe(host, {attributes: true, attributeFilter: OBSERVED_ATTRS});
     }
     if (host.viewer?.gltf) {
       this.refresh(host.viewer);
     } else {
-      this.syncAttributes();
+      syncHostAttributes(this, s);
     }
   }
 
   /** Re-parses `extras.threeLive.robotics` from the loaded viewer scene. */
   public refresh(viewer: any): void {
-    this.clearFrameOverlays(viewer, false);
-    this.model = null;
-    this.loadedGltfRef = null;
-    this.jointValues = [];
-    this.lastSolve = null;
-    this.jointIndexById.clear();
-    this.frameIndexById.clear();
-    this.nodeIndexByName.clear();
-    this.subtreeNodes = [];
-    this.subtreeEntryByNode.clear();
-    this.selectedLink = null;
+    const s = this.__c;
+    clearOverlays(s, viewer, false);
+    s.model = null;
+    s.loadedGltfRef = null;
+    s.jointValues = [];
+    s.lastSolve = null;
+    s.jointIndexById.clear();
+    s.frameIndexById.clear();
+    s.nodeIndexByName.clear();
+    s.subtreeNodes = [];
+    s.subtreeEntryByNode.clear();
+    s.selectedLink = null;
 
     const gltf = viewer?.gltf;
     if (!gltf || !hasRoboticsMetadata(gltf)) {
-      this.removeUI();
+      removeUiPanel(s);
       return;
     }
 
     const nodes: any[] = Array.isArray(gltf.nodes) ? gltf.nodes : [];
     for (let i = 0; i < nodes.length; i++) {
       const n = nodes[i];
-      if (typeof n?.name === 'string' && n.name && !this.nodeIndexByName.has(n.name)) {
-        this.nodeIndexByName.set(n.name, i);
+      if (typeof n?.name === 'string' && n.name && !s.nodeIndexByName.has(n.name)) {
+        s.nodeIndexByName.set(n.name, i);
       }
       const sid = n?.extras?.semanticId;
-      if (typeof sid === 'string' && sid && !this.nodeIndexByName.has(sid)) {
-        this.nodeIndexByName.set(sid, i);
+      if (typeof sid === 'string' && sid && !s.nodeIndexByName.has(sid)) {
+        s.nodeIndexByName.set(sid, i);
       }
     }
 
@@ -380,103 +765,68 @@ export class RoboticsController {
       parsed = RobotModel.fromGltf(gltf);
     } catch (err) {
       console.warn('[three-live/robotics] failed to parse robotics metadata:', err);
-      this.removeUI();
+      removeUiPanel(s);
       return;
     }
 
-    this.model = parsed;
-    this.loadedGltfRef = gltf;
-    this.buildSubtreeTable(nodes, parsed);
+    s.model = parsed;
+    s.loadedGltfRef = gltf;
+    buildSubtreeTable(s, nodes, parsed);
     const meta = parsed.metadata;
     for (let i = 0; i < meta.joints.length; i++) {
       const j = meta.joints[i];
-      // Support both unqualified `id` (first robot wins) and qualified `robotId/id`.
-      if (!this.jointIndexById.has(j.id)) this.jointIndexById.set(j.id, i);
-      this.jointIndexById.set(`${j.robotId}/${j.id}`, i);
+      if (!s.jointIndexById.has(j.id)) s.jointIndexById.set(j.id, i);
+      s.jointIndexById.set(`${j.robotId}/${j.id}`, i);
     }
     for (let i = 0; i < meta.frames.length; i++) {
       const f = meta.frames[i];
-      if (!this.frameIndexById.has(f.id)) this.frameIndexById.set(f.id, i);
-      this.frameIndexById.set(`${f.robotId}/${f.id}`, i);
+      if (!s.frameIndexById.has(f.id)) s.frameIndexById.set(f.id, i);
+      s.frameIndexById.set(`${f.robotId}/${f.id}`, i);
     }
 
-    this.jointValues = parsed.defaultJointValues();
-    this.syncAttributes(viewer, false);
-    this.applyPose(viewer, true);
-    this.emit('robotics-ready', {
+    s.jointValues = parsed.defaultJointValues();
+    syncHostAttributes(this, s, viewer, false);
+    applyRobotPose(this, s, viewer, true);
+    emitHostEvent(s, 'robotics-ready', {
       robots: meta.robots,
       joints: this.getJoints(),
       frames: this.getFrames(),
     });
   }
 
-  private buildSubtreeTable(nodes: any[], parsed: RobotModel): void {
-    const nodeCount = nodes.length;
-    const parentOf = new Int32Array(nodeCount).fill(-1);
-    const childrenOf: number[][] = Array.from({length: nodeCount}, () => []);
-    for (let i = 0; i < nodeCount; i++) {
-      const ch = nodes[i]?.children;
-      if (!Array.isArray(ch)) continue;
-      for (const c of ch) {
-        if (Number.isInteger(c) && c >= 0 && c < nodeCount && parentOf[c] === -1) {
-          parentOf[c] = i;
-          childrenOf[i].push(c);
-        }
-      }
-    }
-    const visited = new Uint8Array(nodeCount);
-    for (const robot of parsed.metadata.robots) {
-      const stack = [robot.nodeIndex];
-      while (stack.length > 0) {
-        const u = stack.pop()!;
-        if (u < 0 || u >= nodeCount || visited[u]) continue;
-        visited[u] = 1;
-        const {localMat, scale} = extractNodeLocalMat4(nodes[u]);
-        const entry: SubtreeNodeEntry = {
-          nodeIndex: u,
-          parentIndex: parentOf[u],
-          bindLocalMat: localMat,
-          bindScale: scale,
-          worldMat: new Float64Array(16),
-          localScratch: new Float64Array(16),
-        };
-        this.subtreeNodes.push(entry);
-        this.subtreeEntryByNode.set(u, entry);
-        const ch = childrenOf[u];
-        for (let k = ch.length - 1; k >= 0; k--) stack.push(ch[k]);
-      }
-    }
-  }
-
   public hasLoadedGltf(gltf: unknown): boolean {
-    return this.model !== null && this.loadedGltfRef === gltf;
+    const s = this.__c;
+    return s.model !== null && s.loadedGltfRef === gltf;
   }
 
   public clear(viewer?: any): void {
-    this.clearFrameOverlays(viewer ?? this.host.viewer, true);
-    this.model = null;
-    this.loadedGltfRef = null;
-    this.jointValues = [];
-    this.lastSolve = null;
-    this.subtreeNodes = [];
-    this.subtreeEntryByNode.clear();
-    this.selectedLink = null;
-    this.removeUI();
+    const s = this.__c;
+    clearOverlays(s, viewer ?? s.host.viewer, true);
+    s.model = null;
+    s.loadedGltfRef = null;
+    s.jointValues = [];
+    s.lastSolve = null;
+    s.subtreeNodes = [];
+    s.subtreeEntryByNode.clear();
+    s.selectedLink = null;
+    removeUiPanel(s);
   }
 
   public dispose(): void {
-    this.observer?.disconnect();
-    this.observer = null;
-    if (typeof this.host.removeEventListener === 'function') {
-      this.host.removeEventListener('meshclick', this.onMeshClickEvent);
+    const s = this.__c;
+    s.observer?.disconnect();
+    s.observer = null;
+    if (typeof s.host.removeEventListener === 'function') {
+      s.host.removeEventListener('meshclick', s.onMeshClickEvent);
     }
     this.clear();
   }
 
   public getJoints(): RobotJointState[] {
-    if (!this.model) return [];
-    const resolved = this.lastSolve?.resolvedJoints ?? this.jointValues;
-    return this.model.metadata.joints.map((j, i) => ({
+    const s = this.__c;
+    if (!s.model) return [];
+    const resolved = s.lastSolve?.resolvedJoints ?? s.jointValues;
+    return s.model.metadata.joints.map((j, i) => ({
       id: j.id,
       robotId: j.robotId,
       linkSemanticId: j.linkSemanticId,
@@ -490,47 +840,51 @@ export class RoboticsController {
   }
 
   public setJoint(id: string, value: number): boolean {
-    if (!this.model || !Number.isFinite(value)) return false;
-    const idx = this.jointIndexById.get(id);
+    const s = this.__c;
+    if (!s.model || !Number.isFinite(value)) return false;
+    const idx = s.jointIndexById.get(id);
     if (idx === undefined) return false;
-    this.jointValues[idx] = value;
-    this.applyPose(this.host.viewer, true);
+    s.jointValues[idx] = value;
+    applyRobotPose(this, s, s.host.viewer, true);
     return true;
   }
 
   public setJoints(values: Record<string, number> | readonly number[]): boolean {
-    if (!this.model) return false;
+    const s = this.__c;
+    if (!s.model) return false;
     let changed = false;
     if (Array.isArray(values)) {
-      if (values.length !== this.jointValues.length) return false;
+      if (values.length !== s.jointValues.length) return false;
       for (let i = 0; i < values.length; i++) {
         if (!Number.isFinite(values[i])) return false;
       }
-      this.jointValues = [...values];
+      s.jointValues = [...values];
       changed = true;
     } else {
       for (const [k, v] of Object.entries(values)) {
         if (!Number.isFinite(v)) continue;
-        const idx = this.jointIndexById.get(k);
+        const idx = s.jointIndexById.get(k);
         if (idx !== undefined) {
-          this.jointValues[idx] = v;
+          s.jointValues[idx] = v;
           changed = true;
         }
       }
     }
-    if (changed) this.applyPose(this.host.viewer, true);
+    if (changed) applyRobotPose(this, s, s.host.viewer, true);
     return changed;
   }
 
   public resetPose(): void {
-    if (!this.model) return;
-    this.jointValues = this.model.defaultJointValues();
-    this.applyPose(this.host.viewer, true);
+    const s = this.__c;
+    if (!s.model) return;
+    s.jointValues = s.model.defaultJointValues();
+    applyRobotPose(this, s, s.host.viewer, true);
   }
 
   public getFrames(): RobotFrameState[] {
-    if (!this.model) return [];
-    return this.model.metadata.frames.map((f: RobotFrameMeta) => ({
+    const s = this.__c;
+    if (!s.model) return [];
+    return s.model.metadata.frames.map((f: RobotFrameMeta) => ({
       id: f.id,
       robotId: f.robotId,
       linkSemanticId: f.linkSemanticId,
@@ -539,12 +893,13 @@ export class RoboticsController {
   }
 
   public getFramePose(frameId: string): RobotFramePoseResult | null {
-    if (!this.model || !this.lastSolve) return null;
-    const idx = this.frameIndexById.get(frameId);
+    const s = this.__c;
+    if (!s.model || !s.lastSolve) return null;
+    const idx = s.frameIndexById.get(frameId);
     if (idx === undefined) return null;
-    const meta = this.model.metadata.frames[idx];
-    const worldSpace = this.lastSolve.frameWorldTrs[idx];
-    const robotSpace = this.model.worldPoseToRobotSpace(meta.robotId, worldSpace, this.lastSolve);
+    const meta = s.model.metadata.frames[idx];
+    const worldSpace = s.lastSolve.frameWorldTrs[idx];
+    const robotSpace = s.model.worldPoseToRobotSpace(meta.robotId, worldSpace, s.lastSolve);
     return {
       id: meta.id,
       robotId: meta.robotId,
@@ -555,23 +910,23 @@ export class RoboticsController {
   }
 
   public getLinkForNode(nodeIndexOrName: number | string): RobotLinkSelection | null {
-    if (!this.model) return null;
+    const s = this.__c;
+    if (!s.model) return null;
     let ni = -1;
     if (typeof nodeIndexOrName === 'number' && Number.isInteger(nodeIndexOrName)) {
       ni = nodeIndexOrName;
     } else if (typeof nodeIndexOrName === 'string') {
-      const hit = this.nodeIndexByName.get(nodeIndexOrName);
+      const hit = s.nodeIndexByName.get(nodeIndexOrName);
       if (hit !== undefined) {
         ni = hit;
       } else {
-        // Check viewer.meshes fallback by mesh name -> mesh.nodeIndex.
-        const meshes: any[] = Array.isArray(this.host.viewer?.meshes) ? this.host.viewer.meshes : [];
+        const meshes: any[] = Array.isArray(s.host.viewer?.meshes) ? s.host.viewer.meshes : [];
         const m = meshes.find((x) => x?.name === nodeIndexOrName);
         if (typeof m?.nodeIndex === 'number') ni = m.nodeIndex;
       }
     }
     if (ni < 0) return null;
-    const link = this.model.resolveLinkForNode(ni);
+    const link = s.model.resolveLinkForNode(ni);
     if (!link) return null;
     const joints = this.getJoints();
     const joint = link.jointIndex !== null ? joints[link.jointIndex] ?? null : null;
@@ -582,356 +937,35 @@ export class RoboticsController {
   }
 
   public selectNode(nodeIndexOrName: number | string): RobotLinkSelection | null {
+    const s = this.__c;
     const next = this.getLinkForNode(nodeIndexOrName);
     if (
-      this.selectedLink?.link.nodeIndex === next?.link.nodeIndex &&
-      this.selectedLink?.joint?.id === next?.joint?.id
+      s.selectedLink?.link.nodeIndex === next?.link.nodeIndex &&
+      s.selectedLink?.joint?.id === next?.joint?.id
     ) {
       return next;
     }
-    this.selectedLink = next;
-    if (this.uiRoot && !this.uiCollapsed) {
-      this.renderUI();
+    s.selectedLink = next;
+    if (s.uiRoot && !s.panelCollapsed) {
+      renderUiPanel(this, s);
     }
     return next;
   }
 
   public setFramesVisible(visible: boolean): void {
-    this.showFrames = visible;
-    if (typeof this.host.setAttribute === 'function' && typeof this.host.removeAttribute === 'function') {
-      this.suppressAttrSync = true;
+    const s = this.__c;
+    s.showFrames = visible;
+    if (typeof s.host.setAttribute === 'function' && typeof s.host.removeAttribute === 'function') {
+      s.suppressAttrSync = true;
       try {
-        if (visible) this.host.setAttribute('robotics-frames', '');
-        else this.host.removeAttribute('robotics-frames');
+        if (visible) s.host.setAttribute('robotics-frames', '');
+        else s.host.removeAttribute('robotics-frames');
       } finally {
-        this.suppressAttrSync = false;
+        s.suppressAttrSync = false;
       }
     }
-    this.syncFrameOverlays(this.host.viewer, true);
-    if (this.uiRoot) this.renderUI();
-  }
-
-  private applyPose(viewer: any, emitEvent: boolean): void {
-    if (!this.model) return;
-    const solved = this.model.solve(this.jointValues);
-    this.lastSolve = solved;
-    this.jointValues = [...solved.resolvedJoints];
-
-    this.propagateTransformsToViewer(viewer, solved);
-    this.syncFrameOverlays(viewer, false);
-    requestViewerRender(viewer);
-    this.syncUIValues();
-    if (emitEvent) {
-      this.emit('robotics-pose-change', {
-        joints: this.getJoints(),
-        frames: this.model.metadata.frames.map((f, i) => ({
-          id: f.id,
-          robotId: f.robotId,
-          worldSpace: solved.frameWorldTrs[i],
-        })),
-      });
-    }
-  }
-
-  /**
-   * Propagates solved FK transforms into `viewer.worldMatrices` and `viewer.meshes[i].transform`
-   * across every node in every robot subtree (including visual/collision descendants).
-   * `ThreeJsView.syncMeshesToThree()` consumes both in pre-order on desktop WebGL2, WebGPU, and
-   * WebXR AR, updating Three.js objects, normal matrices, and shadows in one pass with 0 B added
-   * to core viewer bundles.
-   */
-  private propagateTransformsToViewer(viewer: any, solved: SolveResult): void {
-    if (!viewer || this.subtreeNodes.length === 0) return;
-    const movableByNode = new Map<number, {translation: Vec3; rotation: Quat}>();
-    for (let i = 0; i < solved.movableLocalTrs.length; i++) {
-      const m = solved.movableLocalTrs[i];
-      movableByNode.set(m.nodeIndex, m);
-    }
-
-    const worldMatrices: Float32Array[] | undefined = Array.isArray(viewer.worldMatrices)
-      ? viewer.worldMatrices
-      : undefined;
-
-    for (let i = 0; i < this.subtreeNodes.length; i++) {
-      const entry = this.subtreeNodes[i];
-      const mov = movableByNode.get(entry.nodeIndex);
-      let local: Float64Array;
-      if (mov) {
-        composeTrsMat4(mov.translation, mov.rotation, entry.bindScale, entry.localScratch);
-        local = entry.localScratch;
-      } else {
-        local = entry.bindLocalMat;
-      }
-
-      if (entry.parentIndex >= 0) {
-        const pEntry = this.subtreeEntryByNode.get(entry.parentIndex);
-        if (pEntry) {
-          mulMat4(pEntry.worldMat, local, entry.worldMat);
-        } else {
-          const extParent = worldMatrices?.[entry.parentIndex];
-          if (extParent && extParent.length === 16) {
-            mulMat4(extParent, local, entry.worldMat);
-          } else {
-            entry.worldMat.set(local);
-          }
-        }
-      } else {
-        entry.worldMat.set(local);
-      }
-
-      if (worldMatrices) {
-        let dst = worldMatrices[entry.nodeIndex];
-        if (!dst || dst.length !== 16) {
-          dst = new Float32Array(16);
-          worldMatrices[entry.nodeIndex] = dst;
-        }
-        dst.set(entry.worldMat);
-      }
-    }
-
-    if (Array.isArray(viewer.meshes)) {
-      for (let i = 0; i < viewer.meshes.length; i++) {
-        const mesh = viewer.meshes[i];
-        if (!mesh || mesh.isPluginMesh) continue;
-        const ni = mesh.nodeIndex;
-        if (typeof ni !== 'number') continue;
-        const entry = this.subtreeEntryByNode.get(ni);
-        if (!entry) continue;
-        if (!mesh.transform || mesh.transform.length !== 16) {
-          mesh.transform = new Float32Array(16);
-        }
-        mesh.transform.set(entry.worldMat);
-      }
-    }
-  }
-
-  private syncAttributes(viewer?: any, triggerRender = true): void {
-    const hasUi = isAttrTruthy(this.host, 'robotics-ui');
-    if (hasUi) {
-      const opts = parseRoboticsUiOptions(this.host.getAttribute('robotics-ui'));
-      this.uiPosition = opts.position;
-      if (!this.uiRoot) this.uiCollapsed = opts.collapsed;
-    }
-    this.showFrames = isAttrTruthy(this.host, 'robotics-frames');
-    const v = viewer ?? this.host.viewer;
-    if (this.model) {
-      this.syncFrameOverlays(v, triggerRender);
-      if (hasUi) this.renderUI();
-      else this.removeUI();
-    } else {
-      this.removeUI();
-    }
-  }
-
-  private clearFrameOverlays(viewer: any, triggerRender = true): void {
-    if (!this.frameMeshes.length) return;
-    const meshes: any[] = Array.isArray(viewer?.meshes) ? viewer.meshes : [];
-    for (const fm of this.frameMeshes) {
-      const idx = meshes.indexOf(fm);
-      if (idx >= 0) meshes.splice(idx, 1);
-    }
-    this.frameMeshes = [];
-    if (triggerRender) requestViewerRender(viewer);
-  }
-
-  private syncFrameOverlays(viewer: any, triggerRender = true): void {
-    if (!this.showFrames || !this.model || !this.lastSolve || this.lastSolve.frameWorldTrs.length === 0) {
-      this.clearFrameOverlays(viewer, triggerRender);
-      return;
-    }
-    if (!viewer || !Array.isArray(viewer.meshes)) return;
-    installSyntheticMeshHost();
-    const radius = Math.max(0.15, Number(viewer.bounds?.radius) || 0.6);
-    const axisLen = Math.min(0.15, Math.max(0.03, radius * 0.12));
-    const halfWidth = axisLen * 0.045;
-    const frames = this.lastSolve.frameWorldTrs;
-    const colors: Array<[number, number, number, number]> = [
-      [0.95, 0.22, 0.22, 1],
-      [0.2, 0.85, 0.35, 1],
-      [0.22, 0.55, 0.98, 1],
-    ];
-    const axisNames = ['__robotics_frame_x', '__robotics_frame_y', '__robotics_frame_z'];
-
-    if (this.frameMeshes.length !== 3) {
-      this.clearFrameOverlays(viewer, false);
-      for (let a = 0 as 0 | 1 | 2; a < 3; a = (a + 1) as 0 | 1 | 2) {
-        const geo = buildFrameAxisGeometry(frames, a, axisLen, halfWidth);
-        const m = makePluginAxisMesh(axisNames[a], geo, colors[a]);
-        viewer.meshes.push(m);
-        this.frameMeshes.push(m);
-      }
-    } else {
-      for (let a = 0 as 0 | 1 | 2; a < 3; a = (a + 1) as 0 | 1 | 2) {
-        const geo = buildFrameAxisGeometry(frames, a, axisLen, halfWidth);
-        updatePluginAxisMesh(this.frameMeshes[a], geo);
-        if (!viewer.meshes.includes(this.frameMeshes[a])) {
-          viewer.meshes.push(this.frameMeshes[a]);
-        }
-      }
-    }
-    if (triggerRender) requestViewerRender(viewer);
-  }
-
-  private emit(name: string, detail: unknown): void {
-    if (typeof CustomEvent !== 'function' || typeof this.host.dispatchEvent !== 'function') return;
-    this.host.dispatchEvent(new CustomEvent(name, {bubbles: true, composed: true, detail}));
-  }
-
-  private removeUI(): void {
-    this.uiRoot?.remove();
-    this.uiRoot = null;
-    this.uiModelRef = null;
-    this.uiSliders.clear();
-    this.uiValSpans.clear();
-  }
-
-  /** Updates slider positions and numeric labels in-place without recreating DOM controls. */
-  private syncUIValues(): void {
-    if (!this.uiRoot || this.uiModelRef !== this.model) {
-      this.renderUI();
-      return;
-    }
-    if (this.uiCollapsed) return;
-    for (const j of this.getJoints()) {
-      const key = `${j.robotId}/${j.id}`;
-      const span = this.uiValSpans.get(key);
-      if (span) {
-        span.textContent = j.mimic
-          ? `${formatJointValue(j.kind, j.value)} (mimic)`
-          : formatJointValue(j.kind, j.value);
-      }
-      const slider = this.uiSliders.get(key);
-      if (slider && slider.value !== String(j.value)) {
-        slider.value = String(j.value);
-      }
-    }
-  }
-
-  private renderUI(): void {
-    if (typeof document === 'undefined' || !this.model || !isAttrTruthy(this.host, 'robotics-ui')) {
-      this.removeUI();
-      return;
-    }
-    const mount =
-      (this.host as unknown as {uiRoot?: HTMLElement}).uiRoot ?? this.host.shadowRoot ?? this.host;
-    let panel = this.uiRoot;
-    if (!panel || panel.parentNode !== mount) {
-      panel?.remove();
-      panel = document.createElement('div');
-      panel.setAttribute('part', 'robotics-ui');
-      mount.appendChild(panel);
-      this.uiRoot = panel;
-    }
-    this.uiModelRef = this.model;
-    this.uiSliders.clear();
-    this.uiValSpans.clear();
-    const posCss: Record<RoboticsUiPosition, string> = {
-      'top-left': 'top:12px;left:12px;',
-      'top-right': 'top:12px;right:12px;',
-      'bottom-left': 'bottom:12px;left:12px;',
-      'bottom-right': 'bottom:12px;right:12px;',
-    };
-    panel.style.cssText =
-      `position:absolute;${posCss[this.uiPosition]}z-index:20;pointer-events:auto;` +
-      'background:rgba(15,23,42,0.88);color:#f8fafc;border:1px solid rgba(148,163,184,0.28);' +
-      'border-radius:10px;padding:8px 10px;font:12px/1.35 system-ui,-apple-system,sans-serif;' +
-      'min-width:220px;max-width:280px;max-height:70%;overflow-y:auto;backdrop-filter:blur(8px);' +
-      'box-shadow:0 8px 24px rgba(0,0,0,0.35);';
-
-    panel.textContent = '';
-
-    const hdr = document.createElement('div');
-    hdr.style.cssText =
-      `display:flex;justify-content:space-between;align-items:center;gap:8px;font-weight:600;${this.uiCollapsed ? '' : 'margin-bottom:8px;'}`;
-    const toggle = document.createElement('button');
-    toggle.type = 'button';
-    toggle.textContent = `${this.uiCollapsed ? '\u25B8' : '\u25BE'} Joints (${this.model.metadata.joints.length})`;
-    toggle.setAttribute('aria-expanded', String(!this.uiCollapsed));
-    toggle.style.cssText =
-      'background:none;border:0;color:inherit;font:inherit;padding:0;cursor:pointer;';
-    toggle.addEventListener('click', () => {
-      this.uiCollapsed = !this.uiCollapsed;
-      this.renderUI();
-    });
-    hdr.appendChild(toggle);
-
-    if (!this.uiCollapsed) {
-      const actions = document.createElement('div');
-      actions.style.cssText = 'display:flex;gap:4px;align-items:center;';
-      if (this.model.metadata.frames.length > 0) {
-        const fBtn = document.createElement('button');
-        fBtn.type = 'button';
-        fBtn.textContent = this.showFrames ? 'Frames: On' : 'Frames';
-        fBtn.style.cssText =
-          `background:${this.showFrames ? '#0284c7' : '#1e293b'};color:#f8fafc;border:1px solid #334155;` +
-          'border-radius:4px;padding:2px 6px;font-size:11px;cursor:pointer;';
-        fBtn.addEventListener('click', () => this.setFramesVisible(!this.showFrames));
-        actions.appendChild(fBtn);
-      }
-      const resetBtn = document.createElement('button');
-      resetBtn.type = 'button';
-      resetBtn.textContent = 'Reset';
-      resetBtn.style.cssText =
-        'background:#334155;color:#f8fafc;border:0;border-radius:4px;padding:2px 6px;font-size:11px;cursor:pointer;';
-      resetBtn.addEventListener('click', () => this.resetPose());
-      actions.appendChild(resetBtn);
-      hdr.appendChild(actions);
-    }
-    panel.appendChild(hdr);
-    if (this.uiCollapsed) return;
-
-    if (this.selectedLink) {
-      const selBox = document.createElement('div');
-      selBox.style.cssText =
-        'background:rgba(56,189,248,0.14);border:1px solid rgba(56,189,248,0.35);' +
-        'border-radius:6px;padding:4px 6px;margin-bottom:8px;font-size:11px;';
-      const jPart = this.selectedLink.joint ? ` · joint: ${this.selectedLink.joint.id}` : '';
-      selBox.textContent = `Selected link: ${this.selectedLink.link.semanticId}${jPart}`;
-      panel.appendChild(selBox);
-    }
-
-    for (const j of this.getJoints()) {
-      const row = document.createElement('div');
-      row.style.cssText = 'margin-bottom:6px;';
-      const top = document.createElement('div');
-      top.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:11px;';
-      const lbl = document.createElement('span');
-      lbl.textContent = j.id;
-      lbl.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
-      const valSpan = document.createElement('span');
-      valSpan.textContent = j.mimic
-        ? `${formatJointValue(j.kind, j.value)} (mimic)`
-        : formatJointValue(j.kind, j.value);
-      valSpan.style.cssText = 'font-variant-numeric:tabular-nums;color:#cbd5e1;flex-shrink:0;';
-      const key = `${j.robotId}/${j.id}`;
-      this.uiValSpans.set(key, valSpan);
-      top.appendChild(lbl);
-      top.appendChild(valSpan);
-      row.appendChild(top);
-
-      if (!j.mimic) {
-        const lo = j.lower ?? -Math.PI;
-        const hi = j.upper ?? Math.PI;
-        if (Number.isFinite(lo) && Number.isFinite(hi) && hi > lo) {
-          const slider = document.createElement('input');
-          slider.type = 'range';
-          slider.min = String(lo);
-          slider.max = String(hi);
-          slider.step = 'any';
-          slider.value = String(j.value);
-          slider.style.cssText = 'width:100%;margin:2px 0 0;accent-color:#38bdf8;cursor:pointer;';
-          slider.addEventListener('input', () => {
-            const v = Number(slider.value);
-            if (Number.isFinite(v)) {
-              this.setJoint(key, v);
-            }
-          });
-          this.uiSliders.set(key, slider);
-          row.appendChild(slider);
-        }
-      }
-      panel.appendChild(row);
-    }
+    syncOverlays(s, s.host.viewer, true);
+    if (s.uiRoot) renderUiPanel(this, s);
   }
 }
 

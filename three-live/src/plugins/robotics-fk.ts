@@ -391,17 +391,23 @@ export function hasRoboticsMetadata(gltf: any): boolean {
   return false;
 }
 
+interface RobotModelState {
+  evalNodes: EvalNode[];
+  movableEvalIndices: number[];
+  linkEvalIndices: number[];
+  frameBindings: FrameBinding[];
+  mimicOrder: Array<[number, number]>;
+  rootEvalIndexByRobotId: Map<string, number>;
+  nodeParentOf: Int32Array;
+  linkIndexByNode: Map<number, number>;
+}
+
 /** Compiled articulated robot model ready for fast `f64` FK evaluation. */
 export class RobotModel {
   public readonly metadata: RobotMetadata;
-  private readonly evalNodes: EvalNode[];
-  private readonly movableEvalIndices: number[];
-  private readonly linkEvalIndices: number[];
-  private readonly frameBindings: FrameBinding[];
-  private readonly mimicOrder: Array<[number, number]>;
-  private readonly rootEvalIndexByRobotId: Map<string, number>;
-  private readonly nodeParentOf: Int32Array;
-  private readonly linkIndexByNode: Map<number, number>;
+  // Single dunder-prefixed state field so `scripts/mangle-privates.js` adds zero names to
+  // the global private-mangling pool and keeps core bundles byte-for-byte untouched.
+  private readonly __m: RobotModelState;
 
   private constructor(
     metadata: RobotMetadata,
@@ -414,17 +420,20 @@ export class RobotModel {
     nodeParentOf: Int32Array,
   ) {
     this.metadata = metadata;
-    this.evalNodes = evalNodes;
-    this.movableEvalIndices = movableEvalIndices;
-    this.linkEvalIndices = linkEvalIndices;
-    this.frameBindings = frameBindings;
-    this.mimicOrder = mimicOrder;
-    this.rootEvalIndexByRobotId = rootEvalIndexByRobotId;
-    this.nodeParentOf = nodeParentOf;
-    this.linkIndexByNode = new Map();
+    const linkIndexByNode = new Map<number, number>();
     for (let i = 0; i < metadata.links.length; i++) {
-      this.linkIndexByNode.set(metadata.links[i].nodeIndex, i);
+      linkIndexByNode.set(metadata.links[i].nodeIndex, i);
     }
+    this.__m = {
+      evalNodes,
+      movableEvalIndices,
+      linkEvalIndices,
+      frameBindings,
+      mimicOrder,
+      rootEvalIndexByRobotId,
+      nodeParentOf,
+      linkIndexByNode,
+    };
   }
 
   public static fromBytes(bytes: Uint8Array): RobotModel {
@@ -1013,18 +1022,20 @@ export class RobotModel {
 
   /** Walks the glTF node ancestor chain from `nodeIndex` up to the nearest `robotics.link`. */
   public resolveLinkForNode(nodeIndex: number): RobotLinkMeta | null {
+    const st = this.__m;
     let cur = nodeIndex;
     let guard = 0;
-    while (cur >= 0 && cur < this.nodeParentOf.length && guard++ < 256) {
-      const li = this.linkIndexByNode.get(cur);
+    while (cur >= 0 && cur < st.nodeParentOf.length && guard++ < 256) {
+      const li = st.linkIndexByNode.get(cur);
       if (li !== undefined) return this.metadata.links[li];
-      cur = this.nodeParentOf[cur];
+      cur = st.nodeParentOf[cur];
     }
     return null;
   }
 
   /** Evaluates forward kinematics for `jointValues` in metadata joint order. */
   public solve(jointValues: readonly number[]): SolveResult {
+    const st = this.__m;
     const joints = this.metadata.joints;
     if (jointValues.length !== joints.length) {
       throw new Error(`expected ${joints.length} joint values, got ${jointValues.length}`);
@@ -1041,8 +1052,8 @@ export class RobotModel {
           : v;
     }
 
-    for (let i = 0; i < this.mimicOrder.length; i++) {
-      const [dep, drv] = this.mimicOrder[i];
+    for (let i = 0; i < st.mimicOrder.length; i++) {
+      const [dep, drv] = st.mimicOrder[i];
       const j = joints[dep];
       const m = j.mimic!;
       let v = m.multiplier * resolved[drv] + m.offset;
@@ -1053,7 +1064,7 @@ export class RobotModel {
       resolved[dep] = v;
     }
 
-    const n = this.evalNodes.length;
+    const n = st.evalNodes.length;
     const localT: Vec3[] = new Array(n);
     const localQ: Quat[] = new Array(n);
     const worldT: Vec3[] = new Array(n);
@@ -1061,7 +1072,7 @@ export class RobotModel {
     const worldS = new Float64Array(n);
 
     for (let i = 0; i < n; i++) {
-      const en = this.evalNodes[i];
+      const en = st.evalNodes[i];
       let lt: Vec3 = [en.bindT[0], en.bindT[1], en.bindT[2]];
       let lq: Quat = [en.bindQ[0], en.bindQ[1], en.bindQ[2], en.bindQ[3]];
 
@@ -1101,18 +1112,18 @@ export class RobotModel {
       }
     }
 
-    const movableLocalTrs: LocalTrs[] = this.movableEvalIndices.map((ei, idx) => ({
+    const movableLocalTrs: LocalTrs[] = st.movableEvalIndices.map((ei, idx) => ({
       nodeIndex: this.metadata.movableNodes[idx].nodeIndex,
       translation: localT[ei],
       rotation: localQ[ei],
     }));
 
-    const linkWorldTrs: WorldTrs[] = this.linkEvalIndices.map((ei) => ({
+    const linkWorldTrs: WorldTrs[] = st.linkEvalIndices.map((ei) => ({
       translation: worldT[ei],
       rotation: worldQ[ei],
     }));
 
-    const frameWorldTrs: WorldTrs[] = this.frameBindings.map((fb) => {
+    const frameWorldTrs: WorldTrs[] = st.frameBindings.map((fb) => {
       if (fb.kind === 'node') {
         return {translation: worldT[fb.evalIdx], rotation: worldQ[fb.evalIdx]};
       }
@@ -1137,7 +1148,7 @@ export class RobotModel {
     });
 
     const robotRootWorldPoses: Record<string, {translation: Vec3; rotation: Quat; scale: number}> = {};
-    for (const [rid, rootEval] of this.rootEvalIndexByRobotId) {
+    for (const [rid, rootEval] of st.rootEvalIndexByRobotId) {
       robotRootWorldPoses[rid] = {
         translation: worldT[rootEval],
         rotation: worldQ[rootEval],
