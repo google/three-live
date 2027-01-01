@@ -35,9 +35,9 @@ internal object NativeLayerBenchmark {
         "fast: version string" to
           time(calls / 10) { sink += ThreeLiveNativeLayer.nativeVersion().length },
         "plain: 1 double" to
-          time(calls) { sink += ThreeLiveNativeLayer.nativeDoubleAll(buffer, 1) },
+          time(calls) { sink += ThreeLiveNativeLayer.doubleAll(buffer, 1) },
         "plain: $BUFFER_DOUBLES doubles" to
-          time(calls / 10) { sink += ThreeLiveNativeLayer.nativeDoubleAll(buffer, BUFFER_DOUBLES) },
+          time(calls / 10) { sink += ThreeLiveNativeLayer.doubleAll(buffer, BUFFER_DOUBLES) },
       )
     check(sink != 0L)
     return results

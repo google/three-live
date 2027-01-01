@@ -27,7 +27,7 @@ import org.junit.runner.RunWith
  * Checks the native call layer on a phone, where `@CriticalNative` and `@FastNative` take effect:
  *
  * ```
- * bash scripts/build_android_aar.sh
+ * THREE_LIVE_BUILD_RUST_FROM_SOURCE=1 bash scripts/build_android_aar.sh
  * ./gradlew :mobile:android-kernels:connectedDebugAndroidTest
  * adb logcat -d -s ThreeLiveBenchmark
  * ```
@@ -38,7 +38,7 @@ class ThreeLiveNativeLayerDeviceTest {
   fun callsWork() {
     assertTrue(ThreeLiveNativeLayer.isAvailable)
     val buffer = ThreeLiveNativeLayer.allocateDoubles(1).putDouble(0, 21.0)
-    assertEquals(1, ThreeLiveNativeLayer.nativeDoubleAll(buffer, 1))
+    assertEquals(1, ThreeLiveNativeLayer.doubleAll(buffer, 1))
     assertEquals(42.0, buffer.getDouble(0), 0.0)
   }
 

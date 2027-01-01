@@ -39,19 +39,25 @@ import java.nio.ByteOrder
 object ThreeLiveNativeLayer {
   /** The handle was never valid, or its object has been disposed. */
   const val ERR_HANDLE: Int = -1
-  /** A buffer that is missing, too small, or not direct, or malformed input. */
+  /** A buffer that is missing, too small, or not shareable, or malformed input. */
   const val ERR_ARGUMENT: Int = -2
   /** The native code failed, and the object it was working on is no longer usable. */
   const val ERR_PANIC: Int = -3
   /** Another thread is using the same object. */
   const val ERR_BUSY: Int = -4
 
+  /** Matches `LAYER_VERSION` in `compiler/src/native_jni.rs`. */
+  private const val LAYER_VERSION = 1
+
   /**
-   * Whether native modules can be used: the library is loaded and agrees with this code about how
-   * arguments are passed. Checked once, on first use.
+   * Whether native modules can be used: the library is loaded, has every function, and agrees with
+   * this code about how arguments are passed. Checked once, on first use. Call the functions below
+   * only when this is true.
    */
   @JvmStatic
-  val isAvailable: Boolean by lazy { ThreeLiveKernels.ensureLoaded() && argumentsMatch() }
+  val isAvailable: Boolean by lazy {
+    ThreeLiveKernels.ensureLoaded() && hasEveryFunction() && argumentsMatch()
+  }
 
   /** Version of the loaded native library, or `null` when it is unavailable. */
   @JvmStatic
@@ -63,22 +69,40 @@ object ThreeLiveNativeLayer {
     ByteBuffer.allocateDirect(Math.multiplyExact(count, Double.SIZE_BYTES))
       .order(ByteOrder.nativeOrder())
 
+  /**
+   * Whether native code can use [buffer]: direct, writable, and in the processor's byte order.
+   * Native code can't check the last two, and writing to read-only memory crashes the app.
+   */
+  @JvmStatic
+  fun canShare(buffer: ByteBuffer): Boolean =
+    buffer.isDirect && !buffer.isReadOnly && buffer.order() == ByteOrder.nativeOrder()
+
+  /** Doubles the first [count] numbers of [buffer] in place. For tests and timing. */
+  @JvmStatic
+  fun doubleAll(buffer: ByteBuffer, count: Int): Int =
+    if (canShare(buffer)) nativeDoubleAll(buffer, count) else ERR_ARGUMENT
+
+  /** Uses a plain JNI call, the only kind that is safe to try on a library that may lack it. */
+  private fun hasEveryFunction(): Boolean =
+    try {
+      nativeLayerVersion() == LAYER_VERSION
+    } catch (_: UnsatisfiedLinkError) {
+      false // An older library without these functions.
+    }
+
   private fun argumentsMatch(): Boolean {
     val a = 0x5AE7_4E12_1234_5678L
     val b = 0x1357_2468
     val c = 3.25f
-    return try {
-      nativeProbe(a, b, c) == (a xor b.toLong() xor c.toRawBits().toLong())
-    } catch (_: UnsatisfiedLinkError) {
-      false // An older library without these functions.
-    }
+    return nativeProbe(a, b, c) == (a xor b.toLong() xor c.toRawBits().toLong())
   }
+
+  @JvmStatic private external fun nativeLayerVersion(): Int
 
   /** Mixes its arguments into one number, for [isAvailable] and for timing. */
   @JvmStatic @CriticalNative external fun nativeProbe(a: Long, b: Int, c: Float): Long
 
   @JvmStatic @FastNative external fun nativeVersion(): String
 
-  /** Doubles the first [count] numbers of [buffer] in place. For tests and timing. */
-  @JvmStatic external fun nativeDoubleAll(buffer: ByteBuffer, count: Int): Int
+  @JvmStatic private external fun nativeDoubleAll(buffer: ByteBuffer, count: Int): Int
 }

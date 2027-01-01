@@ -43,7 +43,7 @@ class ThreeLiveNativeLayerTest {
   fun sharesADirectBufferWithoutCopying() {
     val buffer = ThreeLiveNativeLayer.allocateDoubles(3)
     buffer.putDouble(0, 1.5).putDouble(8, -2.0).putDouble(16, 1e300)
-    assertEquals(2, ThreeLiveNativeLayer.nativeDoubleAll(buffer, 2))
+    assertEquals(2, ThreeLiveNativeLayer.doubleAll(buffer, 2))
     assertEquals(3.0, buffer.getDouble(0), 0.0)
     assertEquals(-4.0, buffer.getDouble(8), 0.0)
     assertEquals("past the count, untouched", 1e300, buffer.getDouble(16), 0.0)
@@ -53,9 +53,11 @@ class ThreeLiveNativeLayerTest {
   fun refusesBuffersItCannotUse() {
     val small = ThreeLiveNativeLayer.allocateDoubles(2)
     val error = ThreeLiveNativeLayer.ERR_ARGUMENT
-    assertEquals(error, ThreeLiveNativeLayer.nativeDoubleAll(small, 3))
-    assertEquals(error, ThreeLiveNativeLayer.nativeDoubleAll(small, -1))
-    assertEquals(error, ThreeLiveNativeLayer.nativeDoubleAll(ByteBuffer.allocate(64), 1))
+    assertEquals(error, ThreeLiveNativeLayer.doubleAll(small, 3))
+    assertEquals(error, ThreeLiveNativeLayer.doubleAll(small, -1))
+    assertEquals(error, ThreeLiveNativeLayer.doubleAll(ByteBuffer.allocate(64), 1))
+    assertEquals(error, ThreeLiveNativeLayer.doubleAll(small.asReadOnlyBuffer(), 1))
+    assertEquals("Java's default order", error, ThreeLiveNativeLayer.doubleAll(small.slice(), 1))
   }
 
   @Test

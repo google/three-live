@@ -32,6 +32,14 @@ use jni::sys::{
     JNI_VERSION_1_6,
 };
 use std::ffi::{c_void, CStr};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Matches `ThreeLiveNativeLayer.LAYER_VERSION` in Kotlin. Increase both when adding or changing a
+/// function in this file.
+const LAYER_VERSION: jint = 1;
+
+/// Whether every function was registered for the classes that the app includes.
+static REGISTERED: AtomicBool = AtomicBool::new(false);
 
 /// Defines a function for a Kotlin `@CriticalNative` declaration.
 macro_rules! critical {
@@ -46,6 +54,22 @@ macro_rules! critical {
         #[no_mangle]
         pub extern "system" fn $name(_env: *mut JNIEnv, _class: jclass, $($arg: $ty),*) -> $ret $body
     };
+}
+
+/// The version of this layer, or 0 if Java refused to register its functions.
+///
+/// Plain JNI, because it is the first call made. Calling an annotated function that an older library
+/// doesn't have may crash on Android 8 to 11 instead of throwing an error.
+#[no_mangle]
+pub extern "system" fn Java_com_google_threelive_ThreeLiveNativeLayer_nativeLayerVersion(
+    _env: *mut JNIEnv,
+    _class: jclass,
+) -> jint {
+    if REGISTERED.load(Ordering::Acquire) {
+        LAYER_VERSION
+    } else {
+        0
+    }
 }
 
 critical! {
@@ -94,7 +118,8 @@ pub unsafe extern "system" fn Java_com_google_threelive_ThreeLiveNativeLayer_nat
     unsafe { native_probe::three_live_kernel_native_double_all(data, count as usize) }
 }
 
-/// Address of a direct `ByteBuffer` holding at least `count` doubles.
+/// Address of a direct `ByteBuffer` holding at least `count` doubles. JNI can't tell whether the
+/// buffer is read-only or in which byte order Java uses it, so Kotlin checks both.
 ///
 /// # Safety
 /// `env` must be valid and `buffer` must be null or a `java.nio.ByteBuffer`.
@@ -120,11 +145,11 @@ pub(crate) unsafe fn direct_doubles(
 /// Name, signature, and function for `RegisterNatives`.
 type Method = (&'static CStr, &'static CStr, *mut c_void);
 
-/// Binds `methods` to `class`. Does nothing if the app does not include the class.
+/// Binds `methods` to `class`. Returns whether that worked or the app does not include the class.
 ///
 /// # Safety
 /// `env` must be valid and every signature must match its function.
-unsafe fn register(env: *mut JNIEnv, class: &CStr, methods: &[Method]) {
+unsafe fn register(env: *mut JNIEnv, class: &CStr, methods: &[Method]) -> bool {
     let table: Vec<JNINativeMethod> = methods
         .iter()
         .map(|(name, signature, f)| JNINativeMethod {
@@ -136,21 +161,23 @@ unsafe fn register(env: *mut JNIEnv, class: &CStr, methods: &[Method]) {
     // SAFETY: `env` is valid; `table` outlives the call.
     unsafe {
         let class = ((**env).FindClass.unwrap_unchecked())(env, class.as_ptr());
-        let failed = class.is_null()
-            || ((**env).RegisterNatives.unwrap_unchecked())(
-                env,
-                class,
-                table.as_ptr(),
-                table.len() as jint,
-            ) != JNI_OK;
-        if failed {
+        if class.is_null() {
+            ((**env).ExceptionClear.unwrap_unchecked())(env);
+            return true;
+        }
+        let registered = ((**env).RegisterNatives.unwrap_unchecked())(
+            env,
+            class,
+            table.as_ptr(),
+            table.len() as jint,
+        ) == JNI_OK;
+        if !registered {
             // Leave the library usable for other callers. `ThreeLiveNativeLayer` finds out
             // through its startup check.
             ((**env).ExceptionClear.unwrap_unchecked())(env);
         }
-        if !class.is_null() {
-            ((**env).DeleteLocalRef.unwrap_unchecked())(env, class);
-        }
+        ((**env).DeleteLocalRef.unwrap_unchecked())(env, class);
+        registered
     }
 }
 
@@ -166,11 +193,17 @@ pub unsafe extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void
         return JNI_VERSION_1_6;
     }
     // SAFETY: `GetEnv` succeeded, and the signatures match the functions above.
-    unsafe {
+    let registered = unsafe {
         register(
             env.cast(),
             c"com/google/threelive/ThreeLiveNativeLayer",
             &[
+                (
+                    c"nativeLayerVersion",
+                    c"()I",
+                    Java_com_google_threelive_ThreeLiveNativeLayer_nativeLayerVersion
+                        as *mut c_void,
+                ),
                 (
                     c"nativeProbe",
                     c"(JIF)J",
@@ -187,7 +220,8 @@ pub unsafe extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void
                     Java_com_google_threelive_ThreeLiveNativeLayer_nativeDoubleAll as *mut c_void,
                 ),
             ],
-        );
-    }
+        )
+    };
+    REGISTERED.store(registered, Ordering::Release);
     JNI_VERSION_1_6
 }

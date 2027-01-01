@@ -14,11 +14,12 @@
 
 //! The call layer between Kotlin or Swift and native modules that keep state between calls.
 //!
-//! Stateful modules follow four rules, so that a mistake in the host cannot corrupt memory:
+//! Stateful modules follow four rules, so that common mistakes in the host cannot corrupt memory:
 //!
 //! - Hosts hold a [`HandleTable`] handle rather than a pointer. A handle stops working once its
 //!   object is disposed, even if the slot is used again.
 //! - The host owns the shared buffer and passes it on every call. Nothing here keeps its address.
+//!   The host must not use the buffer from another thread during a call.
 //! - [`guard`] turns a panic into an error code instead of letting it cross into the host.
 //! - Work happens in one call per frame, which reads inputs from and writes results to the buffer.
 //!
@@ -40,8 +41,15 @@ pub const ERR_BUSY: i32 = -4;
 
 /// Runs `f`, returning [`ERR_PANIC`] if it panics.
 pub fn guard(f: impl FnOnce() -> i32) -> i32 {
-    catch_unwind(AssertUnwindSafe(f)).unwrap_or(ERR_PANIC)
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|payload| {
+        // Freeing the panic's payload could panic again, outside of any handler.
+        std::mem::forget(payload);
+        ERR_PANIC
+    })
 }
+
+/// The last generation of a slot, kept below the sign bit so that handles are always positive.
+const MAX_GENERATION: u32 = 0x7fff_ffff;
 
 struct Slot<T> {
     generation: u32,
@@ -51,7 +59,8 @@ struct Slot<T> {
 /// Objects that hosts refer to by number.
 ///
 /// The low half of a handle is the slot number plus one and the high half is the slot's
-/// generation, which changes on every reuse. Zero is never a valid handle.
+/// generation, which goes up on every reuse. A slot that runs out of generations is retired, so no
+/// handle is ever given out twice. Zero is never a valid handle. Handles belong to one table.
 pub struct HandleTable<T> {
     slots: Mutex<Vec<Slot<T>>>,
 }
@@ -81,13 +90,13 @@ impl<T> HandleTable<T> {
     pub fn insert(&self, item: T) -> i64 {
         let item = Some(Arc::new(Mutex::new(item)));
         let mut slots = self.slots();
-        let i = slots.iter().position(|s| s.item.is_none()).unwrap_or_else(|| {
+        let i = slots.iter().position(|s| s.item.is_none() && s.generation < MAX_GENERATION);
+        let i = i.unwrap_or_else(|| {
             slots.push(Slot { generation: 0, item: None });
             slots.len() - 1
         });
         let slot = &mut slots[i];
-        // Stays below the sign bit so that handles are always positive.
-        slot.generation = (slot.generation + 1) & 0x7fff_ffff;
+        slot.generation += 1;
         slot.item = item;
         ((slot.generation as i64) << 32) | (i as i64 + 1)
     }
@@ -105,13 +114,25 @@ impl<T> HandleTable<T> {
     /// Runs `f` on the object, returning its result or an error code. An object whose earlier call
     /// panicked is disposed, because its contents can no longer be trusted.
     pub fn with(&self, handle: i64, f: impl FnOnce(&mut T) -> i32) -> i32 {
-        let Some(item) = self.find(handle) else { return ERR_HANDLE };
-        let Ok(mut item) = item.try_lock() else { return ERR_BUSY };
-        let result = catch_unwind(AssertUnwindSafe(|| f(&mut item)));
-        result.unwrap_or_else(|_| {
-            self.remove(handle);
-            ERR_PANIC
+        // The outer guard covers freeing the object, if it was disposed during the call.
+        guard(|| match self.find(handle) {
+            Some(item) => self.run(handle, &item, f),
+            None => ERR_HANDLE,
         })
+    }
+
+    fn run(&self, handle: i64, item: &Mutex<T>, f: impl FnOnce(&mut T) -> i32) -> i32 {
+        let Ok(mut item) = item.try_lock() else { return ERR_BUSY };
+        // Another thread may have disposed the object, or panicked while using it, since it was
+        // found. A call that panics removes its object before unlocking it.
+        if !self.is_alive(handle) {
+            return ERR_HANDLE;
+        }
+        let result = guard(|| f(&mut item));
+        if result == ERR_PANIC {
+            self.remove(handle);
+        }
+        result
     }
 
     /// Disposes the object. Returns whether it was still alive.
@@ -121,8 +142,13 @@ impl<T> HandleTable<T> {
             let mut slots = self.slots();
             slots.get_mut(i).filter(|s| s.generation == generation).and_then(|s| s.item.take())
         };
+        let was_alive = item.is_some();
         // Dropped here, after the table is unlocked, because freeing a large object takes time.
-        item.is_some()
+        guard(|| {
+            drop(item);
+            OK
+        });
+        was_alive
     }
 }
 
@@ -207,6 +233,54 @@ mod tests {
             }
         });
         assert!(table.slots().len() <= 8);
+    }
+
+    /// Another thread can find an object just before it is disposed or a call on it panics.
+    #[test]
+    fn no_call_runs_on_an_object_that_was_already_found_but_is_gone() {
+        let table = HandleTable::new();
+        let h = table.insert(1);
+        let found = table.find(h).unwrap();
+        assert_eq!(table.with(h, |_| panic!("on purpose")), ERR_PANIC);
+        assert_eq!(table.run(h, &found, |v| *v), ERR_HANDLE);
+
+        let h = table.insert(1);
+        let found = table.find(h).unwrap();
+        table.remove(h);
+        assert_eq!(table.run(h, &found, |v| *v), ERR_HANDLE);
+    }
+
+    #[test]
+    fn a_panic_while_freeing_does_not_escape() {
+        struct PanicsOnDrop;
+        impl Drop for PanicsOnDrop {
+            fn drop(&mut self) {
+                panic!("on purpose");
+            }
+        }
+        let table = HandleTable::new();
+        assert!(table.remove(table.insert(PanicsOnDrop)));
+        let h = table.insert(PanicsOnDrop);
+        assert_eq!(table.with(h, |_| i32::from(table.remove(h))), ERR_PANIC);
+        let h = table.insert(PanicsOnDrop);
+        assert_eq!(table.with(h, |_| panic!("on purpose")), ERR_PANIC);
+        assert!(!table.is_alive(h));
+        assert_eq!(guard(|| std::panic::panic_any(PanicsOnDrop)), ERR_PANIC);
+    }
+
+    #[test]
+    fn a_slot_is_retired_when_its_generations_run_out() {
+        let table = HandleTable::new();
+        let first = table.insert(1);
+        table.remove(first);
+        table.slots()[0].generation = MAX_GENERATION - 1;
+        let last = table.insert(2);
+        assert!(last > 0);
+        table.remove(last);
+        let next = table.insert(3);
+        assert_ne!(next as u32, last as u32);
+        assert_eq!(table.with(first, |v| *v), ERR_HANDLE);
+        assert_eq!(table.with(next, |v| *v), 3);
     }
 
     #[test]

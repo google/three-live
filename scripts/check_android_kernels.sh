@@ -38,7 +38,7 @@ for entry in arm64-v8a:aarch64-linux-android:aarch64-linux-android \
         --target "${target}" --target-dir "${TARGET_DIR}"
     lib="${TARGET_DIR}/${target}/release/libthree_live_compiler.so"
     symbols="$("${BIN}/llvm-nm" -D --defined-only "${lib}")"
-    for name in JNI_OnLoad Java_com_google_threelive_ThreeLiveNativeLayer_nativeProbe \
+    for name in JNI_OnLoad Java_com_google_threelive_ThreeLiveNativeLayer_nativeLayerVersion \
         Java_com_google_threelive_ThreeLiveKernels_nativeAbiVersion; do
         if ! grep -q " ${name}\$" <<<"${symbols}"; then
             echo "Error: ${abi} does not export ${name}." >&2
