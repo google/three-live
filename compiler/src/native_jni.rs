@@ -38,7 +38,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Matches `ThreeLiveNativeLayer.LAYER_VERSION` in Kotlin. Increase both when adding or changing a
 /// function in this file.
-const LAYER_VERSION: jint = 2;
+const LAYER_VERSION: jint = 3;
 
 /// Whether every function was registered for the classes that the app includes.
 static REGISTERED: AtomicBool = AtomicBool::new(false);
@@ -450,8 +450,7 @@ pub unsafe extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void
                 c"([BIIII)[B",
                 Java_com_google_threelive_ThreeLiveNativeMeshopt_nativeDecode as *mut c_void,
             )],
-        );
-        register(
+        ) & register(
             env.cast(),
             c"com/google/threelive/ThreeLiveNativeSim",
             &[

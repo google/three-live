@@ -47,7 +47,7 @@ object ThreeLiveNativeLayer {
   const val ERR_BUSY: Int = -4
 
   /** Matches `LAYER_VERSION` in `compiler/src/native_jni.rs`. */
-  private const val LAYER_VERSION = 2
+  private const val LAYER_VERSION = 3
 
   /**
    * Whether native modules can be used: the library is loaded, has every function, and agrees with
