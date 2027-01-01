@@ -56,6 +56,8 @@
     "Kernels": "Loads the Rust library.",
     "NativeThreeCompilerBackend": "Calls the Rust compiler.",
     "ThreeCompiler": "Public API for the Rust compiler.",
-    "Capabilities": "Asks the platform for permissions."
+    "Capabilities": "Asks the platform for permissions.",
+    "PrefabRenderer": "Wraps Filament and RealityKit for drawing pooled prefab copies.",
+    "PrefabPool": "Small renderer-handle pool calling create/setVisible/place directly per frame; moving across FFI would add more glue than code (deferred from Rust)."
   }
 }
