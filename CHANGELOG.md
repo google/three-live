@@ -39,6 +39,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Behaviors run in `RealityView` (iOS, visionOS):** `XRLiveRealityKitSession.start()` now steps every frame when it's called before the model joins a scene, as in a `RealityView` `make` closure. Before, it never stepped.
 - **Semantic IDs survive GLB reload:** Loading a GLB back into Three.js (`compileToThree` / the scene hydrator) no longer replaces an authored `userData.semanticId` with the node name. The name is still used when a node has no `semanticId`.
 - **Moving nested nodes (iOS, visionOS):** a node placed exactly at its parent's origin now moves in the right direction when the parent is rotated, and no longer moves twice when the parent moves.
 

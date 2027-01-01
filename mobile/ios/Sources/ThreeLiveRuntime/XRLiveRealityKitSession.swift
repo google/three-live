@@ -411,6 +411,9 @@
     private let collector = XRLiveChangeCollector()
     private var gestureTracker = XRHandGestureTracker()
     private var updateSubscription: Combine.Cancellable?
+    private var sceneWait: Task<Void, Never>?
+    private var startedAfterWait = false
+    var isUpdating: Bool { updateSubscription != nil }
     private var hostOutlineSpec: String = ""
     private var hostOutlineSelected: Bool = false
     private var hostOutlineColor: String = "#38bdf8"
@@ -1650,32 +1653,64 @@
     // MARK: Lifecycle
 
     /// Fires `event/onStart` and, once `root` is in a scene, steps every frame from
-    /// `SceneEvents.Update`.
+    /// `SceneEvents.Update`. `root` can join the scene after this call, unless you call `step(dt:)`
+    /// yourself.
     public func start() {
       session.start()
       applyPendingChanges()
       if let scene = root.scene {
         startUpdates(in: scene)
+      } else if updateSubscription == nil, sceneWait == nil {
+        // `RealityView` puts entities in a scene only after its `make` closure returns.
+        sceneWait = Task { @MainActor [weak self] in
+          while !Task.isCancelled {
+            if let scene = self?.root.scene {
+              self?.startUpdates(in: scene)
+              self?.startedAfterWait = true
+              return
+            }
+            guard self != nil else { return }
+            try? await Task.sleep(nanoseconds: 16_000_000)
+          }
+        }
       }
     }
 
     /// Steps the session from `scene`'s `SceneEvents.Update`.
     public func startUpdates(in scene: RealityKit.Scene) {
+      cancelSceneWait()
       guard updateSubscription == nil else { return }
       updateSubscription = scene.subscribe(to: SceneEvents.Update.self) { [weak self] event in
-        self?.step(dt: event.deltaTime)
+        self?.advance(dt: event.deltaTime)
       }
     }
 
     /// Stops per-frame updates.
     public func stop() {
+      cancelSceneWait()
       updateSubscription?.cancel()
       updateSubscription = nil
       clearSelectionHighlightMaterials()
     }
 
+    private func cancelSceneWait() {
+      sceneWait?.cancel()
+      sceneWait = nil
+      startedAfterWait = false
+    }
+
     /// Advances the session by `dt` seconds and applies the resulting changes.
     public func step(dt: TimeInterval) {
+      // The app steps by hand, so don't also step from the scene that `start()` waited for.
+      if startedAfterWait {
+        updateSubscription?.cancel()
+        updateSubscription = nil
+      }
+      cancelSceneWait()
+      advance(dt: dt)
+    }
+
+    private func advance(dt: TimeInterval) {
       let reference = referenceEntity ?? root
       session.rootTransform = reference.transformMatrix(relativeTo: nil)
       let hands =
