@@ -1,6 +1,6 @@
 {
   "name": "three-live-simulation",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "description": "Experimental: a fixed-step physics simulation for factories, robotics, training, and games, built on Rapier and compiled to WebAssembly",
   "author": "Google LLC",
   "license": "Apache-2.0",

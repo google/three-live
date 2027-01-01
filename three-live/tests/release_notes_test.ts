@@ -225,6 +225,29 @@ const changelogText = fs.readFileSync(findChangelogPath(), 'utf8');
   console.log('   [PASS] v2.3.0 extracts isolated 2.3.0 section cleanly');
 }
 
+// 8. Exact v2.3.1 extraction covers 2.3.1 entries without leaking [2.3.0].
+{
+  const notes231 = extractReleaseNotes(changelogText, 'v2.3.1');
+  assert(
+    notes231.startsWith('## [2.3.1] - 2027-01-01\n'),
+    'Expected [2.3.1] heading at start of v2.3.1 notes',
+  );
+  for (const expected of [
+    'three-live-simulation',
+    'ThreeLiveSimulation',
+    'XRSpatialPanel',
+    'ThreeLiveSceneCorePanel',
+    'three-live-robotics',
+  ]) {
+    assert(notes231.includes(expected), `Expected "${expected}" in [2.3.1] section`);
+  }
+  assert(
+    !notes231.includes('## [2.3.0]'),
+    '[2.3.1] extraction must stop before ## [2.3.0]',
+  );
+  console.log('   [PASS] v2.3.1 extracts isolated 2.3.1 section cleanly');
+}
+
 // 7. Unstamped tag falls back to [Unreleased] with rewritten version heading.
 {
   const syntheticChangelog = [

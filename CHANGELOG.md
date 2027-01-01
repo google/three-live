@@ -24,9 +24,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.3.1] - 2027-01-01
+
 ### Added
 
 - **Simulation package on npm, JitPack, and Swift Package Manager (experimental):** The optional Rapier package is now published as `three-live-simulation` on npm, `com.github.google.three-live:simulation` on JitPack, and the `ThreeLiveSimulation` Swift product. Its interfaces may change in any release. Apps that don't use it aren't any bigger, although Swift Package Manager downloads its framework along with the others. See [`simulation/README.md`](simulation/README.md).
+- **Cross-platform spatial panel host (Web, iOS/visionOS, Android XR):** Added `XRSpatialPanel` (iOS/visionOS), `ThreeLiveSceneCorePanel` (Android XR SceneCore), and WebXR spatial panel support, including stereoscopic DOM painting, pointer/slider/scroll bridging, multi-hand interaction, and anchored/movable transforms with cross-platform parity.
+- **Robotics Release 2 — recordings, replay & native Rust CLI:**
+  - Added the `.tlrec` v1 recording format and deterministic replay core (C ABI / JNI v2) with cross-platform playback across Web (`robotics-recording` attribute and gap-aware transport scrubber), Android, and iOS, plus the interactive SO-101 replay demo (`examples/robotics/so101-replay.html`).
+  - Replaced the Node `three-live-urdf` converter with the standalone native Rust `three-live-robotics` CLI (prebuilt static binaries published on GitHub Releases alongside `three-live-cli`) supporting `urdf convert`, `mcap convert` (ROS 2 CDR and Gemini Robotics SDK `safari_sdk` Protobuf / sharded MCAP directories, uncompressed/LZ4/Zstd, standalone `.tlrec` or `--embed-into` GLB), and `inspect`.
+  - Added `three-live-cli render --recording` for headless recorded renders. See [`docs/robotics.md`](docs/robotics.md).
+
+### Changed
+
+- **Studio XR and Project tabs:** Moved the phone QR code to the Project tab and upgraded the XR tab.
+
+### Fixed
+
+- **Mobile WebGPU defaults & Studio performance:** Fixed mobile walkthrough double-rendering, picking, bookmark scrolling, and WebGPU fallback; added mobile WebGPU baseline defaults, adaptive tier resume, shadow-churn deferral, and a recovery curtain; gated local shadow swaps on camera motion instead of animations.
+- **visionOS world anchor cleanup:** Added `ARKitSession` cancellation and cleanup guards to `XRWorldAnchorSource`.
+- **Showcase scenes:** Fixed protein lighting contrast and palette saturation, brought the guest house scene within the strict texture budget, and eliminated door frame z-fighting.
 
 ## [2.3.0] - 2027-01-01
 
