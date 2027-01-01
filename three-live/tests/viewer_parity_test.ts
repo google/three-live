@@ -32,6 +32,8 @@ import {
 import {sceneToGLB} from '../src/three-convert';
 import {
   computeDirectionalShadowNormalBias,
+  computeDirectionalShadowSlopeBias,
+  computeTightDirectionalShadowBounds,
   MAX_AUTO_SHADOW_NORMAL_BIAS,
   MAX_EXPLICIT_SHADOW_NORMAL_BIAS,
   MIN_AUTO_SHADOW_NORMAL_BIAS,
@@ -335,6 +337,56 @@ async function run(): Promise<void> {
         'resolveShadowFilterConfig disables VSM and widens PCF radius for auto/pcss',
       );
 
+      // Tight light-space AABB frustum fitting & hardware slope-scaled bias (grazing acne fix
+      // preserving PR #571 eave contact / 20 mm normalBias cap).
+      const orMin: [number, number, number] = [-12.02, -7.01, -18.0];
+      const orMax: [number, number, number] = [8.68, 16.29, 19.59];
+      const orCenter: [number, number, number] = [-1.67, 4.64, 0.795];
+      const winterDir: [number, number, number] = [-0.925, 0.358, 0.124];
+      const winterTight = computeTightDirectionalShadowBounds(orMin, orMax, winterDir, orCenter);
+      const oldSpan = 23.52 * 1.6;
+      assert(
+        winterTight.right - winterTight.left < oldSpan * 1.25 &&
+          winterTight.top - winterTight.bottom < oldSpan * 1.0 &&
+          winterTight.far - winterTight.near < oldSpan * 1.2 &&
+          Math.abs((winterTight.right - winterTight.left) - (winterTight.top - winterTight.bottom)) > 5 &&
+          winterTight.halfExtent < oldSpan * 0.65,
+        `tight light-space AABB shrinks open-reach winter frustum vs 75.3m square (W=${(winterTight.right - winterTight.left).toFixed(1)}m H=${(winterTight.top - winterTight.bottom).toFixed(1)}m D=${(winterTight.far - winterTight.near).toFixed(1)}m)`,
+      );
+      const zenithTight = computeTightDirectionalShadowBounds(orMin, orMax, [0, 1, 0], orCenter);
+      assert(
+        zenithTight.up[2] === 1 &&
+          Number.isFinite(zenithTight.left) &&
+          zenithTight.right > zenithTight.left &&
+          zenithTight.far > zenithTight.near,
+        'computeTightDirectionalShadowBounds handles zenith [0,1,0] non-degenerately',
+      );
+      const smallTight = computeTightDirectionalShadowBounds(
+        [-0.05, -0.05, -0.05],
+        [0.05, 0.05, 0.05],
+        [0, 1, 0],
+        [0, 0, 0],
+        0.5,
+      );
+      assert(
+        smallTight.halfExtent >= 0.5 && smallTight.far > smallTight.near,
+        'computeTightDirectionalShadowBounds enforces minHalf floor for tiny objects',
+      );
+      const slope1k = computeDirectionalShadowSlopeBias(2, 0.02, (2 * winterTight.halfExtent) / 1024);
+      const slope2k = computeDirectionalShadowSlopeBias(2, computeDirectionalShadowNormalBias(winterTight.halfExtent, 2048), (2 * winterTight.halfExtent) / 2048);
+      const slopePcf = computeDirectionalShadowSlopeBias(1, 0.015, 0.018);
+      const slopePcss = computeDirectionalShadowSlopeBias(3.5, 0.02, 0.04);
+      assert(
+        slope1k > slope2k &&
+          slope1k >= 2.0 &&
+          slope1k <= 3.5 &&
+          slope2k >= 1.5 &&
+          slopePcf < slope2k &&
+          slopePcss > slope1k &&
+          slopePcss <= 3.5,
+        `computeDirectionalShadowSlopeBias scales with filterRadius and residual texel deficit (1k=${slope1k.toFixed(2)}, 2k=${slope2k.toFixed(2)}, pcf=${slopePcf.toFixed(2)}, pcss=${slopePcss.toFixed(2)})`,
+      );
+
       // End-to-end ThreeJsView fitShadowCastingLight / fitStudioKeyShadowBounds / applyDaylight on r = 28 m
       (view as any).bounds = {
         center: [0, 3, 0],
@@ -356,23 +408,30 @@ async function run(): Promise<void> {
         },
       };
       view.setShadowMapSize(2048);
+      const sceneDirTightHalf =
+        Math.max(
+          sceneDir.shadow.camera.right - sceneDir.shadow.camera.left,
+          sceneDir.shadow.camera.top - sceneDir.shadow.camera.bottom,
+        ) * 0.5;
+      const expectedSceneDir4k = computeDirectionalShadowNormalBias(sceneDirTightHalf, 4096);
       assert(
-        sceneDir.shadow.normalBias === 0.02 &&
+        sceneDirTightHalf < 28 * 1.4 &&
+          sceneDir.shadow.normalBias === 0.02 &&
           sceneDir.shadow.radius === resolveShadowFilterConfig('pcss').radius,
-        `fitShadowCastingLight caps normalBias at 0.02m at r=28m/2048^2 (got ${sceneDir.shadow.normalBias})`,
+        `fitShadowCastingLight uses tight AABB (half=${sceneDirTightHalf.toFixed(2)}m) and caps normalBias at 0.02m at 2048^2 (got ${sceneDir.shadow.normalBias})`,
       );
       view.setShadowMapSize(4096);
       assert(
-        Math.abs(sceneDir.shadow.normalBias - bias4k) < 1e-6 &&
+        Math.abs(sceneDir.shadow.normalBias - expectedSceneDir4k) < 1e-6 &&
           sceneDir.shadow.normalBias <= 0.02,
-        `fitShadowCastingLight scales normalBias to ~0.0163m at r=28m/4096^2 (got ${sceneDir.shadow.normalBias})`,
+        `fitShadowCastingLight scales normalBias to tight 4096^2 texel size (got ${sceneDir.shadow.normalBias}, exp ${expectedSceneDir4k})`,
       );
       // Untouched Three.js default normalBias=0 serialized in extras.shadow falls back to
       // texel-scaled auto bias (prevents disabling normalBias on compiled GLBs).
       (view as any).gltf.extensions.KHR_lights_punctual.lights[0].extras.shadow.normalBias = 0;
       (view as any).fitShadowCastingLight();
       assert(
-        Math.abs(sceneDir.shadow.normalBias - bias4k) < 1e-6,
+        Math.abs(sceneDir.shadow.normalBias - expectedSceneDir4k) < 1e-6,
         `extras.shadow.normalBias=0 falls back to auto texel-scaled bias (got ${sceneDir.shadow.normalBias})`,
       );
       // Explicit authored normalBias > 0 is honored and clamped to 0.2; userData.shadow takes
@@ -393,7 +452,7 @@ async function run(): Promise<void> {
       sceneDir.userData = {shadow: {cast: true, normalBias: 0}};
       (view as any).fitShadowCastingLight();
       assert(
-        Math.abs(sceneDir.shadow.normalBias - bias4k) < 1e-6,
+        Math.abs(sceneDir.shadow.normalBias - expectedSceneDir4k) < 1e-6,
         'userData.shadow without explicit >0 normalBias uses auto bias instead of sibling name map',
       );
       // Daylight sun & studio key receive bounded normalBias on r = 28 m, and exiting daylight
@@ -404,7 +463,7 @@ async function run(): Promise<void> {
       view.setShadowMapSize(2048);
       const dayBias2k = (view as any).daylightSun.shadow.normalBias;
       assert(
-        dayBias4k > 0.001 && dayBias4k <= 0.02 && dayBias2k === 0.02,
+        dayBias4k > 0.001 && dayBias4k <= 0.02 && dayBias2k > dayBias4k && dayBias2k <= 0.02,
         `daylightSun normalBias is bounded and updates on setShadowMapSize (4k=${dayBias4k}, 2k=${dayBias2k})`,
       );
       // Exiting daylight must re-fit sceneDir to the new 2048 mapSize (0.02 m capped bias).
@@ -427,30 +486,43 @@ async function run(): Promise<void> {
           (view as any).studioKeyLight.shadow.bias === -0.0002,
         'daylightSun and studioKeyLight match fitShadowCastingLight bias (-0.0002)',
       );
-      (view as any).bounds.radius = 23.52;
+      (view as any).bounds = {
+        center: orCenter,
+        min: orMin,
+        max: orMax,
+        radius: 23.52,
+      };
       (view as any).timeOfDay = 13;
       (view as any).applyDaylight();
       const dayCam = (view as any).daylightSun.shadow.camera;
-      const expectedDist = 23.52 * 3;
-      const expectedSpan = 23.52 * 1.6;
       const depthShiftM =
         Math.abs((view as any).daylightSun.shadow.bias) * (dayCam.far - dayCam.near);
       assert(
-        Math.abs(dayCam.near - (expectedDist - expectedSpan)) < 1e-4 &&
-          Math.abs(dayCam.far - (expectedDist + expectedSpan)) < 1e-4 &&
-          depthShiftM < 0.02,
-        `daylight shadow camera brackets dist±span for r=23.52m (near=${dayCam.near.toFixed(2)}, far=${dayCam.far.toFixed(2)}, shift=${(depthShiftM * 100).toFixed(2)}cm)`,
+        dayCam.right - dayCam.left < 60 &&
+          dayCam.top - dayCam.bottom < 60 &&
+          dayCam.far - dayCam.near < 55 &&
+          dayCam.near >= 0.1 &&
+          depthShiftM < 0.015,
+        `daylight shadow camera tightly brackets open-reach AABB (W=${(dayCam.right - dayCam.left).toFixed(1)}, H=${(dayCam.top - dayCam.bottom).toFixed(1)}, D=${(dayCam.far - dayCam.near).toFixed(1)}, shift=${(depthShiftM * 100).toFixed(2)}cm)`,
       );
-      (view as any).bounds.radius = 1;
+      (view as any).bounds = {
+        center: [0, 0, 0],
+        min: [-1, -1, -1],
+        max: [1, 1, 1],
+        radius: 1,
+      };
       (view as any).applyDaylight();
       assert(
-        Math.abs(dayCam.near - 3) < 1e-4 && Math.abs(dayCam.far - 13) < 1e-4,
-        `daylight shadow camera stays centered for r=1m (near=${dayCam.near}, far=${dayCam.far})`,
+        dayCam.near >= 0.1 &&
+          dayCam.far - dayCam.near < 6 &&
+          dayCam.right - dayCam.left < 6,
+        `daylight shadow camera fits small r=1m scene tightly (W=${(dayCam.right - dayCam.left).toFixed(2)}, near=${dayCam.near.toFixed(2)}, far=${dayCam.far.toFixed(2)})`,
       );
       (view as any).timeOfDay = null;
       (view as any).applyDaylight();
       // Preserve material.side in the shadow pass instead of Three.js's FrontSide -> BackSide flip,
-      // while keeping explicit author shadowSide overrides intact.
+      // while keeping explicit author shadowSide overrides intact, and apply hardware slope-scaled
+      // polygonOffset on directional shadow passes (WebGL2 & WebGPU) without leaking onto spot/point.
       const frontMat = new THREE.MeshStandardMaterial({side: THREE.FrontSide});
       const doubleMat = new THREE.MeshStandardMaterial({side: THREE.DoubleSide});
       const customBackMat = new THREE.MeshStandardMaterial({
@@ -469,6 +541,26 @@ async function run(): Promise<void> {
           customBackMat.shadowSide === THREE.BackSide,
         'syncShadowState sets shadowSide=material.side when null and preserves explicit shadowSide',
       );
+      // WebGL2 shared MeshDepthMaterial: sets polygonOffset in onBeforeShadow & restores in onAfterShadow.
+      const glDepthMat = new THREE.MeshDepthMaterial();
+      frontMesh.onBeforeShadow(null as any, frontMesh, null as any, (view as any).studioKeyLight.shadow.camera, frontMesh.geometry, glDepthMat, null as any);
+      const appliedGl = glDepthMat.polygonOffset && glDepthMat.polygonOffsetFactor >= 1.0 && glDepthMat.polygonOffsetUnits === 1;
+      frontMesh.onAfterShadow(null as any, frontMesh, null as any, (view as any).studioKeyLight.shadow.camera, frontMesh.geometry, glDepthMat, null as any);
+      const restoredGl = !glDepthMat.polygonOffset && glDepthMat.polygonOffsetFactor === 0 && glDepthMat.polygonOffsetUnits === 0;
+      // Spot/Point PerspectiveCamera must NOT receive directional slope bias.
+      const spotCam = new THREE.PerspectiveCamera();
+      frontMesh.onBeforeShadow(null as any, frontMesh, null as any, spotCam, frontMesh.geometry, glDepthMat, null as any);
+      const spotUntouched = !glDepthMat.polygonOffset;
+      // WebGPU per-light shadow NodeMaterial (`isShadowPassMaterial === true`): sets polygonOffset directly.
+      const gpuShadowMat: any = {isShadowPassMaterial: true, polygonOffset: false, polygonOffsetFactor: 0, polygonOffsetUnits: 0};
+      frontMesh.onBeforeShadow(null as any, frontMesh, null as any, (view as any).studioKeyLight.shadow.camera, frontMesh.geometry, gpuShadowMat, null as any);
+      const appliedGpu = gpuShadowMat.polygonOffset && gpuShadowMat.polygonOffsetFactor >= 1.0 && gpuShadowMat.polygonOffsetUnits === 1;
+      frontMesh.onAfterShadow(null as any, frontMesh, null as any, (view as any).studioKeyLight.shadow.camera, frontMesh.geometry, gpuShadowMat, null as any);
+      assert(
+        appliedGl && restoredGl && spotUntouched && appliedGpu && gpuShadowMat.polygonOffset,
+        `directional slope-bias hook works across WebGL2 & WebGPU without leaking to spot/point (gl=${appliedGl}/${restoredGl}, spot=${spotUntouched}, gpu=${appliedGpu})`,
+      );
+      glDepthMat.dispose();
       (view as any).meshObjects = prevMeshes;
       frontMesh.geometry.dispose();
       doubleMesh.geometry.dispose();

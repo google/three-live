@@ -2299,36 +2299,15 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     ctx.setStudioVis(false);
     st.grp.visible = true;
 
-    const r = Math.max(viewer.bounds.radius, 1);
-    const dist = Math.max(8, r * 3);
-    const c = viewer.bounds.center;
+    const {center: c, min: bMin, max: bMax} = viewer.bounds;
     const sunActive = isDirectionalSunActive(state.sunIntensity);
-    st.sun.position.set(
-      c[0] + state.lightDirection[0] * dist,
-      c[1] + state.lightDirection[1] * dist,
-      c[2] + state.lightDirection[2] * dist,
-    );
-    st.sun.target.position.set(c[0], c[1], c[2]);
-    st.sun.target.updateMatrixWorld();
     st.sun.color.setRGB(state.sunColor[0], state.sunColor[1], state.sunColor[2]);
     const sunMapSize = viewer.getShadowMapSize();
     ctx.applySms(st.sun, sunMapSize);
-    const shadowCam = st.sun.shadow.camera;
-    const span = Math.max(5, r * 1.6);
     const sunFilter = T.resolveShadowFilterConfig(viewer.shadowMaps ?? 'auto');
-    st.sun.shadow.normalBias = T.computeDirectionalShadowNormalBias(
-      span,
-      sunMapSize,
-    );
     st.sun.shadow.radius = sunFilter.radius;
     st.sun.shadow.blurSamples = sunFilter.blurSamples;
-    shadowCam.left = -span;
-    shadowCam.right = span;
-    shadowCam.top = span;
-    shadowCam.bottom = -span;
-    shadowCam.near = Math.max(0.1, dist - span);
-    shadowCam.far = dist + span;
-    shadowCam.updateProjectionMatrix();
+    T.fitDirSh?.(st.sun, state.lightDirection, bMin, bMax, c, sunMapSize, sunFilter.radius, 0.5);
     syncSunShadow(st.sun, sunActive);
     if (sunActive) dirtyRendererShadows(viewer);
     invalidateMeter(st);
@@ -2593,12 +2572,9 @@ const lightingRuntimeHostImpl: LightingRuntimeHost = {
     const ctx = viewer.getLightingBridge();
     ctx.applySms(st.sun, size);
     const changed = Boolean(ms && (ms.width !== pw || ms.height !== ph));
-    if (isDaylightActive(viewer, st, ctx) && T?.computeDirectionalShadowNormalBias) {
-      const sunSpan = Math.max(5, Math.max(viewer.bounds.radius, 1) * 1.6);
-      st.sun.shadow.normalBias = T.computeDirectionalShadowNormalBias(
-        sunSpan,
-        size,
-      );
+    if (isDaylightActive(viewer, st, ctx) && st.lastState && T?.fitDirSh) {
+      const {center: c, min: bMin, max: bMax} = viewer.bounds;
+      T.fitDirSh(st.sun, st.lastState.lightDirection, bMin, bMax, c, size, st.sun.shadow.radius ?? 2, 0.5, null, false);
     }
     syncSunShadow(st.sun, !st.lastState || isDirectionalSunActive(st.lastState.sunIntensity), changed);
   },

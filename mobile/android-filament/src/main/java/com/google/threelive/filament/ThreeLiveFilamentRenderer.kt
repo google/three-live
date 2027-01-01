@@ -187,6 +187,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
 
   private var asset: FilamentAsset? = null
   private var sceneIndex: GltfSceneIndex? = null
+  private var sceneBoundsMin: FloatArray? = null
+  private var sceneBoundsMax: FloatArray? = null
   private var nodeEntities = IntArray(0)
   private val entityToNode = HashMap<Int, Int>()
   private var pointerTargets = PointerTargets(emptyList())
@@ -531,6 +533,18 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     if (!instancedAsset) loaded.releaseSourceData()
 
     applySceneLoadCamera(orbit, hostCameraOptions, index.sceneCameraOptions)
+    val customBox = index.computeSceneBoundingBox()
+    if (customBox != null) {
+      val (bMin, bMax) = customBox
+      sceneBoundsMin = floatArrayOf(bMin[0].toFloat(), bMin[1].toFloat(), bMin[2].toFloat())
+      sceneBoundsMax = floatArrayOf(bMax[0].toFloat(), bMax[1].toFloat(), bMax[2].toFloat())
+    } else {
+      val box = loaded.boundingBox
+      val c = box.center
+      val h = box.halfExtent
+      sceneBoundsMin = floatArrayOf(c[0] - h[0], c[1] - h[1], c[2] - h[2])
+      sceneBoundsMax = floatArrayOf(c[0] + h[0], c[1] + h[1], c[2] + h[2])
+    }
     val customBounds = if (index.nodeBoundsIgnore.any { it }) index.computeSceneBounds() else null
     if (customBounds != null) {
       orbit.setBounds(customBounds.first, customBounds.second)
@@ -2510,6 +2524,10 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     normalBias: Float,
     lightSize: Float,
     isDirectional: Boolean = false,
+    shadowCascades: Int = 1,
+    cascadeSplitPositions: FloatArray? = null,
+    shadowFar: Float = 0f,
+    stable: Boolean = false,
   ) {
     val csOn = isDirectional && isContactShadowsActive()
     val opts =
@@ -2521,6 +2539,10 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         screenSpaceContactShadows = csOn,
         contactShadowDistance = contactShadowDistance,
         contactShadowSteps = if (effectiveAoQuality() == "high") 12 else 8,
+        shadowCascades = if (isDirectional) shadowCascades else 1,
+        cascadeSplitPositions = if (isDirectional) cascadeSplitPositions else null,
+        shadowFar = if (isDirectional) shadowFar else 0f,
+        stable = isDirectional && stable,
       )
     runCatching {
       lm.javaClass
@@ -2684,14 +2706,27 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       lm.setShadowCaster(sunInstance, sunCasts)
       val sceneRadius =
         orbit.framingRadius.takeIf { it.isFinite() && it > 0.0 }?.toFloat() ?: 1f
+      val bMin = sceneBoundsMin ?: floatArrayOf(-sceneRadius, -sceneRadius, -sceneRadius)
+      val bMax = sceneBoundsMax ?: floatArrayOf(sceneRadius, sceneRadius, sceneRadius)
       if (sunCasts) {
         val sunMapSize = if (sceneRadius > 8f) 2048 else 1024
-        val sunHalfExtent =
-          if (timeOfDayActive) kotlin.math.max(5f, kotlin.math.max(1f, sceneRadius) * 1.6f)
-          else kotlin.math.max(0.5f, sceneRadius * 1.45f)
+        val sunToLight =
+          if (timeOfDayActive) {
+            daylightController.evaluate()?.lightDirection ?: floatArrayOf(0.5f, 1.0f, 0.8f)
+          } else {
+            floatArrayOf(0.5f, 1.0f, 0.8f)
+          }
+        val sunTight =
+          RenderScalePolicy.computeTightDirectionalShadowBounds(
+            boundsMin = bMin,
+            boundsMax = bMax,
+            lightDirection = sunToLight,
+            minHalfExtent = 0.5f,
+          )
+        val sunCascades = RenderScalePolicy.computeFilamentShadowCascades(sunTight.halfExtent)
         val sunNormalBiasTexels =
           RenderScalePolicy.computeFilamentTexelNormalBias(
-            frustumHalfExtent = sunHalfExtent,
+            frustumHalfExtent = sunTight.halfExtent,
             mapSize = sunMapSize,
             explicitNormalBias = null,
           )
@@ -2703,6 +2738,11 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
           normalBias = sunNormalBiasTexels,
           lightSize = 0.15f,
           isDirectional = true,
+          shadowCascades = sunCascades,
+          cascadeSplitPositions =
+            if (sunCascades > 1) floatArrayOf(RenderScalePolicy.FILAMENT_TWO_CASCADE_SPLIT) else null,
+          shadowFar = RenderScalePolicy.computeFilamentShadowFar(sunTight),
+          stable = sunCascades > 1,
         )
       }
     }
@@ -2780,13 +2820,35 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       lm.setShadowCaster(li, isCaster)
       if (isCaster && sh != null) {
         val clampedMapSize = sh.mapSize.coerceIn(256, 2048)
+        var dirCascades = 1
+        var dirShadowFar = 0f
         val normalBiasTexels =
           if (pl.type == "directional") {
             val sceneRadius =
               orbit.framingRadius.takeIf { it.isFinite() && it > 0.0 }?.toFloat() ?: 1f
-            val dirHalfExtent = kotlin.math.max(0.25f, sceneRadius) * 1.4f
+            val bMin = sceneBoundsMin ?: floatArrayOf(-sceneRadius, -sceneRadius, -sceneRadius)
+            val bMax = sceneBoundsMax ?: floatArrayOf(sceneRadius, sceneRadius, sceneRadius)
+            val tm = engine.transformManager
+            val ti = tm.getInstance(entity)
+            val toLight =
+              if (ti != 0) {
+                tm.getWorldTransform(ti, localShadowWorldXf)
+                // glTF KHR_lights_punctual directional lights shine along local -Z (+Z points toward light).
+                floatArrayOf(localShadowWorldXf[8], localShadowWorldXf[9], localShadowWorldXf[10])
+              } else {
+                floatArrayOf(0.5f, 0.7f, 0.5f)
+              }
+            val tight =
+              RenderScalePolicy.computeTightDirectionalShadowBounds(
+                boundsMin = bMin,
+                boundsMax = bMax,
+                lightDirection = toLight,
+                minHalfExtent = 0.25f,
+              )
+            dirCascades = RenderScalePolicy.computeFilamentShadowCascades(tight.halfExtent)
+            dirShadowFar = RenderScalePolicy.computeFilamentShadowFar(tight)
             RenderScalePolicy.computeFilamentTexelNormalBias(
-              frustumHalfExtent = dirHalfExtent,
+              frustumHalfExtent = tight.halfExtent,
               mapSize = clampedMapSize,
               explicitNormalBias = sh.explicitNormalBias,
             )
@@ -2801,6 +2863,11 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
           normalBias = normalBiasTexels,
           lightSize = sh.lightSize,
           isDirectional = pl.type == "directional",
+          shadowCascades = dirCascades,
+          cascadeSplitPositions =
+            if (dirCascades > 1) floatArrayOf(RenderScalePolicy.FILAMENT_TWO_CASCADE_SPLIT) else null,
+          shadowFar = dirShadowFar,
+          stable = dirCascades > 1,
         )
       }
     }
@@ -3345,6 +3412,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     }
     asset = null
     sceneIndex = null
+    sceneBoundsMin = null
+    sceneBoundsMax = null
     activeLocalShadowLightNodes.clear()
     lastLocalShadowCamPos = null
     boneMatricesDirty = false
@@ -4134,8 +4203,9 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       return if (m in SCREEN_SPACE_CONTACT_SHADOW_MODES) m else "off"
     }
 
-    /** Builds Filament `LightManager.ShadowOptions`, including optional screen-space contact shadows. */
+    /** Builds Filament `LightManager.ShadowOptions`, including optional CSM cascades and contact shadows. */
     @JvmStatic
+    @JvmOverloads
     fun buildLightShadowOptions(
       mapSize: Int,
       constantBias: Float,
@@ -4144,9 +4214,25 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       screenSpaceContactShadows: Boolean = false,
       contactShadowDistance: Float = 0.3f,
       contactShadowSteps: Int = 8,
+      shadowCascades: Int = 1,
+      cascadeSplitPositions: FloatArray? = null,
+      shadowFar: Float = 0f,
+      stable: Boolean = false,
     ): LightManager.ShadowOptions =
       LightManager.ShadowOptions().apply {
         this.mapSize = mapSize.coerceIn(256, 2048)
+        val clampedCascades = shadowCascades.coerceIn(1, 4)
+        this.shadowCascades = clampedCascades
+        if (clampedCascades > 1 && cascadeSplitPositions != null && cascadeSplitPositions.isNotEmpty()) {
+          // Filament JNI expects a 3-element cascadeSplitPositions array; overwrite in place.
+          for (i in 0 until minOf(this.cascadeSplitPositions.size, cascadeSplitPositions.size)) {
+            this.cascadeSplitPositions[i] = cascadeSplitPositions[i].coerceIn(0.01f, 0.99f)
+          }
+        }
+        if (shadowFar.isFinite() && shadowFar > 0f) {
+          this.shadowFar = shadowFar.coerceIn(1f, 500f)
+        }
+        this.stable = stable
         this.constantBias = kotlin.math.abs(constantBias).coerceIn(0.0001f, 0.05f)
         this.normalBias = normalBias.coerceIn(0f, 2f)
         this.shadowBulbRadius = shadowBulbRadiusFor(lightSize)

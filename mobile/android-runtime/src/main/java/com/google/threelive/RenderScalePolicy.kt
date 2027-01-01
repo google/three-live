@@ -83,6 +83,165 @@ object RenderScalePolicy {
     return (texelSize * 0.85f).coerceIn(MIN_AUTO_SHADOW_NORMAL_BIAS, MAX_AUTO_SHADOW_NORMAL_BIAS)
   }
 
+  /** Tight light-space orthographic bounds for a directional shadow frustum (Web & iOS parity). */
+  data class TightDirectionalShadowBounds(
+    val left: Float,
+    val right: Float,
+    val bottom: Float,
+    val top: Float,
+    val near: Float,
+    val far: Float,
+    val halfExtent: Float,
+    val depthSpan: Float,
+  )
+
+  /** Cascade split fraction for Filament 2-cascade CSM on large architectural directional scenes. */
+  const val FILAMENT_TWO_CASCADE_SPLIT: Float = 0.25f
+
+  /**
+   * Projects a world-space scene AABB ([boundsMin], [boundsMax]) into the directional light's
+   * orthonormal basis to compute tight asymmetric shadow bounds (parity with Web
+   * `computeTightDirectionalShadowBounds` and iOS).
+   */
+  @JvmStatic
+  @JvmOverloads
+  fun computeTightDirectionalShadowBounds(
+    boundsMin: FloatArray,
+    boundsMax: FloatArray,
+    lightDirection: FloatArray,
+    marginFraction: Float = 0.02f,
+    minMargin: Float = 0.1f,
+    minHalfExtent: Float = 0.25f,
+  ): TightDirectionalShadowBounds {
+    var zx = if (lightDirection.size > 0) lightDirection[0] else 0f
+    var zy = if (lightDirection.size > 1) lightDirection[1] else 1f
+    var zz = if (lightDirection.size > 2) lightDirection[2] else 0f
+    val zLen = kotlin.math.sqrt(zx * zx + zy * zy + zz * zz)
+    if (zLen.isFinite() && zLen > 1e-6f) {
+      zx /= zLen
+      zy /= zLen
+      zz /= zLen
+    } else {
+      zx = 0f
+      zy = 1f
+      zz = 0f
+    }
+    val upX = 0f
+    val upY = if (abs(zy) > 0.99f) 0f else 1f
+    val upZ = if (abs(zy) > 0.99f) 1f else 0f
+    var xx = upY * zz - upZ * zy
+    var xy = upZ * zx - upX * zz
+    var xz = upX * zy - upY * zx
+    val xLen = kotlin.math.sqrt(xx * xx + xy * xy + xz * xz).takeIf { it.isFinite() && it > 1e-6f } ?: 1f
+    xx /= xLen
+    xy /= xLen
+    xz /= xLen
+    val yx = zy * xz - zz * xy
+    val yy = zz * xx - zx * xz
+    val yz = zx * xy - zy * xx
+
+    val bMinX = if (boundsMin.size > 0) boundsMin[0] else -1f
+    val bMinY = if (boundsMin.size > 1) boundsMin[1] else -1f
+    val bMinZ = if (boundsMin.size > 2) boundsMin[2] else -1f
+    val bMaxX = if (boundsMax.size > 0) boundsMax[0] else 1f
+    val bMaxY = if (boundsMax.size > 1) boundsMax[1] else 1f
+    val bMaxZ = if (boundsMax.size > 2) boundsMax[2] else 1f
+    val cx = (bMinX + bMaxX) * 0.5f
+    val cy = (bMinY + bMaxY) * 0.5f
+    val cz = (bMinZ + bMaxZ) * 0.5f
+
+    var minX = Float.POSITIVE_INFINITY
+    var maxX = Float.NEGATIVE_INFINITY
+    var minY = Float.POSITIVE_INFINITY
+    var maxY = Float.NEGATIVE_INFINITY
+    var minZ = Float.POSITIVE_INFINITY
+    var maxZ = Float.NEGATIVE_INFINITY
+    for (c in 0 until 8) {
+      val px = (if ((c and 1) != 0) bMaxX else bMinX) - cx
+      val py = (if ((c and 2) != 0) bMaxY else bMinY) - cy
+      val pz = (if ((c and 4) != 0) bMaxZ else bMinZ) - cz
+      val lx = px * xx + py * xy + pz * xz
+      val ly = px * yx + py * yy + pz * yz
+      val lz = px * zx + py * zy + pz * zz
+      if (lx < minX) minX = lx
+      if (lx > maxX) maxX = lx
+      if (ly < minY) minY = ly
+      if (ly > maxY) maxY = ly
+      if (lz < minZ) minZ = lz
+      if (lz > maxZ) maxZ = lz
+    }
+    if (!minX.isFinite()) {
+      minX = -1f; maxX = 1f; minY = -1f; maxY = 1f; minZ = -1f; maxZ = 1f
+    }
+    val padX = max(minMargin, (maxX - minX) * marginFraction)
+    val padY = max(minMargin, (maxY - minY) * marginFraction)
+    val padZ = max(minMargin, (maxZ - minZ) * marginFraction)
+    var left = minX - padX
+    var right = maxX + padX
+    var bottom = minY - padY
+    var top = maxY + padY
+    if (right - left < minHalfExtent * 2f) {
+      val mid = (left + right) * 0.5f
+      left = mid - minHalfExtent
+      right = mid + minHalfExtent
+    }
+    if (top - bottom < minHalfExtent * 2f) {
+      val mid = (bottom + top) * 0.5f
+      bottom = mid - minHalfExtent
+      top = mid + minHalfExtent
+    }
+    val nearZ = maxZ + padZ
+    val farZ = minZ - padZ
+    val depthSpan = max(0.5f, nearZ - farZ)
+    val distance = max(nearZ + max(1f, depthSpan * 0.25f), 2f)
+    val near = max(0.1f, distance - nearZ)
+    val far = max(near + 0.5f, distance - farZ)
+    val halfExtent = max(right - left, top - bottom) * 0.5f
+    return TightDirectionalShadowBounds(
+      left = left,
+      right = right,
+      bottom = bottom,
+      top = top,
+      near = near,
+      far = far,
+      halfExtent = halfExtent,
+      depthSpan = depthSpan,
+    )
+  }
+
+  /**
+   * Computes hardware slope-scaled shadow depth bias (`polygonOffsetFactor`), matching Web & iOS.
+   */
+  @JvmStatic
+  fun computeDirectionalShadowSlopeBias(
+    filterRadius: Float,
+    normalBiasMeters: Float,
+    texelSizeMeters: Float,
+  ): Float {
+    val r = if (filterRadius.isFinite() && filterRadius > 0f) filterRadius else 2f
+    val nbTexels =
+      if (texelSizeMeters.isFinite() && texelSizeMeters > 1e-6f && normalBiasMeters.isFinite()) {
+        max(0f, normalBiasMeters / texelSizeMeters)
+      } else {
+        0.85f
+      }
+    return (r + 0.75f - nbTexels).coerceIn(1f, 3.5f)
+  }
+
+  /**
+   * Selects Filament CSM cascade count for a directional light: `2` cascades for large
+   * architectural/outdoor scenes (`halfExtent > 8 m`) to tighten near/mid facade texels, and `1`
+   * for object-scale scenes.
+   */
+  @JvmStatic
+  fun computeFilamentShadowCascades(halfExtent: Float): Int =
+    if (halfExtent.isFinite() && halfExtent > 8f) 2 else 1
+
+  /** Tight `shadowFar` distance for Filament directional lights from tight light-space bounds. */
+  @JvmStatic
+  fun computeFilamentShadowFar(tight: TightDirectionalShadowBounds): Float =
+    (tight.depthSpan * 1.5f + tight.halfExtent).coerceIn(12f, 250f)
+
   /**
    * Converts the bounded world-space directional shadow normal bias (meters) into Filament's
    * texel-space `LightManager.ShadowOptions.normalBias` so large outdoor lots cannot leak sunlight

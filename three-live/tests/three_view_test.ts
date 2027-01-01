@@ -909,11 +909,19 @@ async function runThreeViewTests() {
     const pad = Math.hypot(tgt[0] - freshCenter[0], tgt[2] - freshCenter[2]);
     const keyTgt = sv.studioKeyLight.target.position;
     const shadowCam = sv.studioKeyLight.shadow.camera;
+    const bMin = swinging.bounds.min;
+    const bMax = swinging.bounds.max;
+    const rSweep = Math.hypot(
+      Math.max(Math.abs(bMin[0] - tgt[0]), Math.abs(bMax[0] - tgt[0])),
+      Math.max(Math.abs(bMin[2] - tgt[2]), Math.abs(bMax[2] - tgt[2])),
+    );
+    const swingRight = shadowCam.right;
     assert(
       Math.abs(keyTgt.x - tgt[0]) < 1e-6 &&
         Math.abs(keyTgt.z - tgt[2]) < 1e-6 &&
-        Math.abs(shadowCam.right - (swinging.bounds.radius + pad) * 1.45) < 1e-6,
-      'studio key-light shadow frustum is centered on the turntable pivot and padded by its offset',
+        swingRight >= rSweep &&
+        swingRight < (swinging.bounds.radius + pad) * 1.45,
+      'studio key-light shadow frustum is centered on the turntable pivot and tightly covers its sweep',
     );
     const farEye: [number, number, number] = [tgt[0], freshCenter[1], tgt[2] + 7];
     const nearSwing = sv.computeNearPlane(...farEye);
@@ -922,8 +930,9 @@ async function runThreeViewTests() {
     const nearStill = sv.computeNearPlane(...farEye);
     assert(
       Math.abs(sv.studioKeyLight.target.position.x - freshCenter[0]) < 1e-6 &&
+        shadowCam.right < swingRight &&
         nearSwing < nearStill,
-      `without a turntable sweep the frustum returns to the bounds center and the swept near plane is closer (near ${nearSwing.toFixed(3)} < ${nearStill.toFixed(3)})`,
+      `without a turntable sweep the frustum returns to the bounds center, tightens (${shadowCam.right.toFixed(3)} < ${swingRight.toFixed(3)}), and the swept near plane is closer (near ${nearSwing.toFixed(3)} < ${nearStill.toFixed(3)})`,
     );
     swinging.dispose();
   }

@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - **Android 8 is now the minimum (API 26).** Android 7 can't use the faster native calls that Three-Live is moving to.
+- **`--batch-static` merges parts of tagged objects:** Objects with an `extras.semanticId` used to be skipped entirely. Their static parts now merge within each object, and the merged mesh keeps the `semanticId` and `semanticType`, so picking it still identifies the object. Parts never merge across two tagged objects. `--batch-static=preserve-ids` still leaves tagged objects alone.
 
 ## [2.2.2] - 2026-12-31
 

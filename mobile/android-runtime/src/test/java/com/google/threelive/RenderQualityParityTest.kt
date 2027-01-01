@@ -70,6 +70,44 @@ class RenderQualityParityTest {
     assertTrue(texels2k < 0.55f)
     assertEquals(0.85f, RenderScalePolicy.computeFilamentTexelNormalBias(39.2f, 4096, null), 1e-4f)
     assertTrue(RenderScalePolicy.computeFilamentTexelNormalBias(0.28f, 1024, null) <= 1.0f)
+
+    // Tight light-space AABB directional shadow fitting (Web & iOS parity) shrinks
+    // open-reach.glb's 75.3 m loose sphere frustum and selects 2-cascade CSM for large scenes.
+    val winterTight =
+      RenderScalePolicy.computeTightDirectionalShadowBounds(
+        boundsMin = floatArrayOf(-12.02f, -7.01f, -18.0f),
+        boundsMax = floatArrayOf(8.68f, 16.29f, 19.59f),
+        lightDirection = floatArrayOf(-0.925f, 0.358f, 0.124f),
+        minHalfExtent = 0.5f,
+      )
+    val oldSpan = 23.52f * 1.6f
+    assertTrue(winterTight.halfExtent < oldSpan * 0.65f)
+    assertTrue(winterTight.depthSpan < oldSpan * 1.2f)
+    assertEquals(2, RenderScalePolicy.computeFilamentShadowCascades(winterTight.halfExtent))
+    assertEquals(1, RenderScalePolicy.computeFilamentShadowCascades(2.5f))
+    assertTrue(RenderScalePolicy.computeFilamentShadowFar(winterTight) > winterTight.depthSpan)
+
+    val zenithTight =
+      RenderScalePolicy.computeTightDirectionalShadowBounds(
+        boundsMin = floatArrayOf(-5f, 0f, -5f),
+        boundsMax = floatArrayOf(5f, 8f, 5f),
+        lightDirection = floatArrayOf(0f, 1f, 0f),
+      )
+    assertTrue(zenithTight.halfExtent.isFinite() && zenithTight.halfExtent > 5f)
+
+    val slope1k =
+      RenderScalePolicy.computeDirectionalShadowSlopeBias(
+        2f,
+        0.02f,
+        (2f * winterTight.halfExtent) / 1024f,
+      )
+    val slope2k =
+      RenderScalePolicy.computeDirectionalShadowSlopeBias(
+        2f,
+        RenderScalePolicy.computeDirectionalShadowNormalBias(winterTight.halfExtent, 2048),
+        (2f * winterTight.halfExtent) / 2048f,
+      )
+    assertTrue(slope1k > slope2k && slope1k in 2.0f..3.5f)
   }
 
   @Test
