@@ -2381,6 +2381,25 @@
       }
     },
     {
+      "id": "bundle:three-live-robotics.min.js",
+      "category": "bundle",
+      "name": "three-live-robotics.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/robotics_plugin_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "robotics/ios/Tests/ThreeLiveRoboticsTests/ThreeLiveRoboticsTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "robotics/android/src/test/java/com/google/threelive/robotics/ThreeLiveRoboticsTest.kt"
+        }
+      }
+    },
+    {
       "id": "bundle:three-live-section.min.js",
       "category": "bundle",
       "name": "three-live-section.min.js",

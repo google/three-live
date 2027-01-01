@@ -48,8 +48,13 @@ fi
 
 if git grep --untracked -nIE \
   -e 'three_live_robotics|three-live-robotics-core|three-live-urdf|robotics/converter|ThreeLiveRobotics|com\.google\.threelive\.robotics' \
-  -- mobile/ three-live/ compiler/ bin/ package.json Package.swift settings.gradle.kts; then
-  echo "error: base three-live packages must not depend directly on three-live-robotics-core or three-live-urdf." >&2
+  -- mobile/ compiler/ bin/ Package.swift 'three-live/' ':!three-live/src/robotics.ts' ':!three-live/src/plugins/robotics*.ts' ':!three-live/tests/robotics_plugin_test.ts'; then
+  echo "error: base three-live packages must not depend directly on robotics." >&2
+  failed=1
+fi
+
+if ! diff -u robotics/core/include/three_live_robotics.h robotics/ios/Sources/ThreeLiveRoboticsC/include/three_live_robotics.h; then
+  echo "error: vendored SwiftPM header robotics/ios/Sources/ThreeLiveRoboticsC/include/three_live_robotics.h drifted from robotics/core/include/three_live_robotics.h." >&2
   failed=1
 fi
 

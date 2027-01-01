@@ -57,3 +57,5 @@ include(":mobile:android-hands-mediapipe")
 include(":mobile:examples:android_compose")
 
 include(":simulation:android")
+
+include(":robotics:android")

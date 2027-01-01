@@ -273,6 +273,11 @@
       "import": "./dist/three-live-layers.js",
       "require": "./dist/three-live-layers.cjs"
     },
+    "./robotics": {
+      "types": "./dist/three-live-robotics.d.ts",
+      "import": "./dist/three-live-robotics.js",
+      "require": "./dist/three-live-robotics.cjs"
+    },
     "./section": {
       "types": "./dist/three-live-section.d.ts",
       "import": "./dist/three-live-section.js",

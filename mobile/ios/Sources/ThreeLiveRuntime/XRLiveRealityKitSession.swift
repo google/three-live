@@ -373,6 +373,10 @@
     private var inverseBakedSceneByNode: [Int: simd_float4x4] = [:]
     /// Nodes whose entities a system gesture is moving; the session must not write to them.
     private var systemHeldNodes = Set<Int>()
+    /// Bound nodes whose RealityKit parent differs from their expected glTF parent entity
+    /// (e.g. an empty `robotics.link` Xform was stripped during USDZ export), so their transform
+    /// is computed relative to `entity.parent` from `session.sceneMatrix`.
+    private var sceneSpaceNodes: Set<Int> = []
     private var referenceEntity: Entity?
 
     /// The entity whose space is the session's scene space (the parent of the glTF scene roots):
@@ -623,6 +627,19 @@
       }
       for index in inverseBakedSceneByNode.keys.filter(isPlacedByHierarchy) {
         inverseBakedSceneByNode[index] = nil
+      }
+
+      // Detect non-baked bound entities whose RealityKit parent differs from their expected
+      // glTF parent entity (e.g. an empty `robotics.link` Xform stripped during USDZ export,
+      // or a child flattened onto `sceneRef`).
+      sceneSpaceNodes.removeAll()
+      let sceneRef = referenceEntity ?? root
+      for (nodeIndex, entity) in entitiesByNode where inverseBakedSceneByNode[nodeIndex] == nil {
+        let gltfParent = session.parentIndex(of: nodeIndex)
+        let expectedParent: Entity = gltfParent.flatMap { entitiesByNode[$0] } ?? sceneRef
+        if entity.parent !== expectedParent {
+          sceneSpaceNodes.insert(nodeIndex)
+        }
       }
 
       // Apply calibrated studio materials (sRGB tint + calibrated metallic factor) to all
@@ -1751,7 +1768,7 @@
     public func setNodeTransform(_ index: Int, _ transform: XRNodeTransform) {
       guard session.setNodeTransform(index, transform) else { return }
       applyEntityTransform(forNode: index, fallback: transform)
-      if !inverseBakedSceneByNode.isEmpty {
+      if !inverseBakedSceneByNode.isEmpty || !sceneSpaceNodes.isEmpty {
         updateBakedDescendants(of: index)
       }
     }
@@ -1779,9 +1796,27 @@
       let transform = XRNodeTransform(
         translation: trs.translation, rotation: trs.rotation, scale: trs.scale)
       guard session.setNodeTransform(index, transform) else { return }
-      if !inverseBakedSceneByNode.isEmpty {
+      if !inverseBakedSceneByNode.isEmpty || !sceneSpaceNodes.isEmpty {
         updateBakedDescendants(of: index)
       }
+    }
+
+    /// Batch-applies local TRS transforms (`[tx, ty, tz, qx, qy, qz, qw]` per entry) for the
+    /// given glTF `nodeIndices` in both the session and RealityKit (including empty parent links).
+    @discardableResult
+    public func applyNodeLocalTransforms(
+      nodeIndices: [Int],
+      localTrs: UnsafeBufferPointer<Double>,
+      offset: Int = 0,
+      count: Int? = nil
+    ) -> Int {
+      let applied = session.applyNodeLocalTransforms(
+        nodeIndices: nodeIndices,
+        localTrs: localTrs,
+        offset: offset,
+        count: count)
+      if applied > 0 { applyPendingChanges() }
+      return applied
     }
 
     /// Sets a node's world-space position and orientation (through parent chains and
@@ -1873,16 +1908,21 @@
       collector.variantDidChange = false
 
       var changedNodes = Set<Int>()
-      for (index, t) in transforms {
+      for (index, t) in transforms.sorted(by: { ancestorDepth($0.0) < ancestorDepth($1.0) }) {
         changedNodes.insert(index)
         applyEntityTransform(forNode: index, fallback: t)
       }
-      if !inverseBakedSceneByNode.isEmpty && !changedNodes.isEmpty {
-        for index in entitiesByNode.keys where !changedNodes.contains(index) {
-          if hasChangedAncestor(index, in: changedNodes) {
-            if let t = session.nodeTransform(at: index) {
-              applyEntityTransform(forNode: index, fallback: t)
-            }
+      if (!inverseBakedSceneByNode.isEmpty || !sceneSpaceNodes.isEmpty) && !changedNodes.isEmpty {
+        let descendants = entitiesByNode.keys
+          .filter {
+            !changedNodes.contains($0)
+              && (inverseBakedSceneByNode[$0] != nil || sceneSpaceNodes.contains($0))
+              && hasChangedAncestor($0, in: changedNodes)
+          }
+          .sorted { ancestorDepth($0) < ancestorDepth($1) }
+        for index in descendants {
+          if let t = session.nodeTransform(at: index) {
+            applyEntityTransform(forNode: index, fallback: t)
           }
         }
       }
@@ -1968,11 +2008,41 @@
       }
     }
 
+    private func ancestorDepth(_ index: Int) -> Int {
+      var depth = 0
+      var cur = session.parentIndex(of: index)
+      while let p = cur, depth < 128 {
+        depth += 1
+        cur = session.parentIndex(of: p)
+      }
+      return depth
+    }
+
     private func applyEntityTransform(forNode index: Int, fallback t: XRNodeTransform) {
       guard let entity = entitiesByNode[index], !systemHeldNodes.contains(index) else { return }
       if let invW0 = inverseBakedSceneByNode[index] {
         let delta = session.sceneMatrix(of: index) * invW0
         let trs = XRSpatialMath.decompose(delta)
+        entity.transform = Transform(
+          scale: trs.scale, rotation: trs.rotation, translation: trs.translation)
+      } else if sceneSpaceNodes.contains(index) {
+        let sceneRef = referenceEntity ?? root
+        let desiredInScene = session.sceneMatrix(of: index)
+        let relativeMatrix: simd_float4x4
+        if entity.parent === sceneRef || entity.parent == nil {
+          relativeMatrix = desiredInScene
+        } else if let parent = entity.parent, let parentNode = nodeByEntity[ObjectIdentifier(parent)] {
+          let pMat = session.sceneMatrix(of: parentNode)
+          let det = simd_determinant(pMat)
+          relativeMatrix = (det.isFinite && abs(det) > 1e-12) ? pMat.inverse * desiredInScene : desiredInScene
+        } else if let parent = entity.parent {
+          let pMat = parent.transformMatrix(relativeTo: sceneRef)
+          let det = simd_determinant(pMat)
+          relativeMatrix = (det.isFinite && abs(det) > 1e-12) ? pMat.inverse * desiredInScene : desiredInScene
+        } else {
+          relativeMatrix = desiredInScene
+        }
+        let trs = XRSpatialMath.decompose(relativeMatrix)
         entity.transform = Transform(
           scale: trs.scale, rotation: trs.rotation, translation: trs.translation)
       } else {
@@ -1994,8 +2064,15 @@
 
     private func updateBakedDescendants(of ancestor: Int) {
       let changed: Set<Int> = [ancestor]
-      for index in entitiesByNode.keys where index != ancestor {
-        if hasChangedAncestor(index, in: changed), let t = session.nodeTransform(at: index) {
+      let descendants = entitiesByNode.keys
+        .filter {
+          $0 != ancestor
+            && (inverseBakedSceneByNode[$0] != nil || sceneSpaceNodes.contains($0))
+            && hasChangedAncestor($0, in: changed)
+        }
+        .sorted { ancestorDepth($0) < ancestorDepth($1) }
+      for index in descendants {
+        if let t = session.nodeTransform(at: index) {
           applyEntityTransform(forNode: index, fallback: t)
         }
       }

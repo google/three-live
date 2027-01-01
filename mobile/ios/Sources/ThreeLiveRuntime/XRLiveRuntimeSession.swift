@@ -4225,6 +4225,47 @@ public final class XRLiveRuntimeSession {
     return true
   }
 
+  /// Batch-applies local translation + unit quaternion transforms (`[tx, ty, tz, qx, qy, qz, qw]`
+  /// per entry in `localTrs`) for the given glTF `nodeIndices`, marking each updated node dirty
+  /// and notifying `delegate` once via `flush()`. Returns the number of nodes updated.
+  @discardableResult
+  public func applyNodeLocalTransforms(
+    nodeIndices: [Int],
+    localTrs: UnsafeBufferPointer<Double>,
+    offset: Int = 0,
+    count: Int? = nil
+  ) -> Int {
+    let n = count ?? nodeIndices.count
+    guard n > 0, offset >= 0, n <= nodeIndices.count,
+      offset <= localTrs.count, n <= (localTrs.count - offset) / 7
+    else {
+      return 0
+    }
+    var applied = 0
+    for i in 0..<n {
+      let ni = nodeIndices[i]
+      guard ni >= 0, ni < nodes.count else { continue }
+      let base = offset + i * 7
+      let tx = localTrs[base]
+      let ty = localTrs[base + 1]
+      let tz = localTrs[base + 2]
+      let qx = localTrs[base + 3]
+      let qy = localTrs[base + 4]
+      let qz = localTrs[base + 5]
+      let qw = localTrs[base + 6]
+      guard tx.isFinite, ty.isFinite, tz.isFinite,
+        qx.isFinite, qy.isFinite, qz.isFinite, qw.isFinite
+      else { continue }
+      nodes[ni].translation = SIMD3<Double>(tx, ty, tz)
+      let r = Self.normalizedQuat([qx, qy, qz, qw])
+      nodes[ni].rotation = SIMD4<Double>(r[0], r[1], r[2], r[3])
+      dirtyTransforms.insert(ni)
+      applied += 1
+    }
+    if applied > 0 { flush() }
+    return applied
+  }
+
   /// Sets node `index`'s world-space position and orientation while preserving its world scale,
   /// converting cleanly through parent chains and `rootTransform` and notifying `delegate`.
   @discardableResult

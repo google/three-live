@@ -21,9 +21,13 @@ Optional robotics foundations for `three-live`. Base `three-live` never depends 
 ## Layout
 
 - `robotics/core/` (`three-live-robotics-core`): shared Rust library for Android (JNI), iOS/macOS (C ABI), CLI, and WASM. Parses and validates `extras.threeLive.robotics` v1 metadata in GLB/glTF, resolves joint limits and mimic dependencies, and evaluates `f64` forward kinematics for links and named frames.
+- `robotics/android/` (`:robotics:android`): optional Android Gradle module wrapping `libthree_live_robotics.so` (`ThreeLiveRoboticsNative`, `ThreeLiveRoboticsController`, and optional Jetpack Compose `RobotJointControls`).
+- `robotics/ios/` (`ThreeLiveRobotics`): optional SwiftPM package for iOS, visionOS, and macOS wrapping `ThreeLiveRobotics.xcframework` (`ThreeLiveRoboticsModel`, `ThreeLiveRoboticsController`, and optional SwiftUI `RobotJointControlsView`).
+- `three-live/robotics` (`three-live/src/robotics.ts`): optional Web `<three-live>` plugin (`< 15 KB gz`, 0 B in core bundles) with matching pure-TS `f64` FK, collapsible joint-slider overlay (`robotics-ui`), and named-frame axis triads (`robotics-frames`).
 - `robotics/converter/` (`three-live-urdf`): optional zero-runtime-dependency Node CLI/library that converts URDF (+ STL, OBJ/MTL, COLLADA `.dae`, GLB) into self-contained `threeLive.robotics` v1 GLB 2.0 files.
 - `robotics/converter/python/`: optional MuJoCo MJCF-to-GLB converter (`mjcf_to_glb.py`, using the official `mujoco` Python package) and MuJoCo `mj_forward()` golden generator (`generate_fk_goldens.py`).
 - `robotics/testdata/`: synthetic and MuJoCo Menagerie kinematic fixtures (`synthetic/`, `mujoco/`) and shared cross-platform forward-kinematics golden expectations (`fk_goldens.json`).
+- `robotics/build.sh`: builds native libraries for `host`, `android`, and `ios`.
 
 ## Metadata contract (`extras.threeLive.robotics` v1)
 

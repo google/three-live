@@ -1775,6 +1775,54 @@ class XRLiveRuntimeSession(gltfJson: String) {
   }
 
   /**
+   * Batch-applies local translation + unit quaternion transforms (`[tx, ty, tz, qx, qy, qz, qw]`
+   * per entry in [localTrs] starting at [offset]) for the given glTF [nodeIndices], marking dirty
+   * transforms and notifying [listener] once via [flush]. Returns the number of nodes updated.
+   */
+  @JvmOverloads
+  fun applyNodeLocalTransforms(
+    nodeIndices: IntArray,
+    localTrs: DoubleArray,
+    offset: Int = 0,
+    count: Int = nodeIndices.size,
+  ): Int {
+    if (count <= 0 || offset < 0 || count > nodeIndices.size) return 0
+    if (offset.toLong() + count.toLong() * 7L > localTrs.size.toLong()) return 0
+    var applied = 0
+    for (i in 0 until count) {
+      val ni = nodeIndices[i]
+      if (ni !in 0 until nodeCount) continue
+      val base = offset + i * 7
+      val tx = localTrs[base]
+      val ty = localTrs[base + 1]
+      val tz = localTrs[base + 2]
+      val qx = localTrs[base + 3]
+      val qy = localTrs[base + 4]
+      val qz = localTrs[base + 5]
+      val qw = localTrs[base + 6]
+      if (!tx.isFinite() || !ty.isFinite() || !tz.isFinite() ||
+        !qx.isFinite() || !qy.isFinite() || !qz.isFinite() || !qw.isFinite()
+      ) {
+        continue
+      }
+      this.translation[ni * 3] = tx
+      this.translation[ni * 3 + 1] = ty
+      this.translation[ni * 3 + 2] = tz
+      q4a[0] = qx
+      q4a[1] = qy
+      q4a[2] = qz
+      q4a[3] = qw
+      normalizeQuatInto(q4a)
+      for (k in 0 until 4) this.rotation[ni * 4 + k] = q4a[k]
+      dirtyTransform[ni] = true
+      anyDirty = true
+      applied++
+    }
+    if (applied > 0) flush()
+    return applied
+  }
+
+  /**
    * Sets a node's world-space (rootTransform-aware) position and optional unit quaternion,
    * converting through its parent chain and notifying [listener].
    */

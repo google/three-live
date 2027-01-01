@@ -42,6 +42,7 @@ const SUBPATHS = [
   'three-live/edits',
   'three-live/xr',
   'three-live/sim',
+  'three-live/robotics',
 ];
 
 const SAMPLE_SCENE = [

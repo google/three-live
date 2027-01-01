@@ -162,7 +162,7 @@ jobs:
               three-live/src/viewer.ts|three-live/src/full.ts|three-live/src/index.ts|three-live/src/core.ts|three-live/src/studio.ts|three-live/src/edits.ts)
                 JS=true
                 ;;
-              three-live/src/animation.ts|three-live/src/lighting.ts|three-live/src/layers.ts|three-live/src/section.ts|three-live/src/section-plane.ts|three-live/src/section-cap.ts)
+              three-live/src/animation.ts|three-live/src/lighting.ts|three-live/src/layers.ts|three-live/src/robotics.ts|three-live/src/section.ts|three-live/src/section-plane.ts|three-live/src/section-cap.ts)
                 JS=true
                 ;;
               three-live/src/walkthrough.ts|three-live/src/model-lights.ts|three-live/src/gl-program.ts|three-live/src/webgpu.ts|three-live/src/webgpu/*)
@@ -174,7 +174,7 @@ jobs:
               three-live/src/plugins/ai-select-chips.ts)
                 JS=true
                 ;;
-              three-live/src/plugins/edits.ts|three-live/src/plugins/envmap.ts|three-live/src/plugins/hotspots.ts|three-live/src/plugins/interactivity.ts|three-live/src/plugins/keyframes.ts|three-live/src/plugins/layers.ts)
+              three-live/src/plugins/edits.ts|three-live/src/plugins/envmap.ts|three-live/src/plugins/hotspots.ts|three-live/src/plugins/interactivity.ts|three-live/src/plugins/keyframes.ts|three-live/src/plugins/layers.ts|three-live/src/plugins/robotics.ts|three-live/src/plugins/robotics-fk.ts)
                 JS=true
                 ;;
               three-live/src/plugins/lighting.ts|three-live/src/plugins/materials.ts|three-live/src/plugins/meshopt.ts|three-live/src/plugins/morph.ts|three-live/src/plugins/postprocessing.ts|three-live/src/plugins/section.ts)
