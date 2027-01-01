@@ -142,6 +142,23 @@ export class Simulation {
     return new Float32Array(this.core.memory.buffer, s.poses, slots * POSE).slice();
   }
 
+  /**
+   * Packs what is needed to draw one frame into one block: the version, the bytes of text and the
+   * number of pose floats as `u32`, then the camera and the poses as `f32`, then the text.
+   */
+  frame(handle: number, camera: Float64Array, text: string): Uint8Array {
+    const poses = this.pose(handle);
+    const extra = new TextEncoder().encode(text);
+    const out = new ArrayBuffer(12 + (camera.length + poses.length) * 4 + extra.length);
+    new Uint32Array(out, 0, 3).set([API_VERSION, extra.length, poses.length]);
+    const numbers = new Float32Array(out, 12, camera.length + poses.length);
+    numbers.set(camera);
+    numbers.set(poses, camera.length);
+    const block = new Uint8Array(out);
+    block.set(extra, out.byteLength - extra.length);
+    return block;
+  }
+
   control(handle: number, action: SimulationAction): number {
     const s = this.session(handle);
     switch (action) {

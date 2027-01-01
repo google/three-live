@@ -72,7 +72,7 @@ const fn entry(
     }
 }
 
-static TABLE: [Descriptor; 8] = [
+static TABLE: [Descriptor; 9] = [
     entry(1, c"__three_live_sim_create", c"(s)->str", create),
     entry(2, c"__three_live_sim_advance", c"(f,f,f)->u32", advance),
     entry(3, c"__three_live_sim_tick", c"(f,b)->u8", tick),
@@ -81,6 +81,7 @@ static TABLE: [Descriptor; 8] = [
     entry(6, c"__three_live_sim_random", c"(f,f)->u8", random),
     entry(7, c"__three_live_sim_math", c"(f,f,f)->u8", math),
     entry(8, c"__three_live_sim_inspect", c"(f,s)->str", inspect),
+    entry(9, c"__three_live_sim_frame", c"(f,b,s)->u8", frame),
 ];
 
 /// Writes the number of entries to `count` and returns the table.
@@ -123,7 +124,7 @@ unsafe fn call(
     number_count: usize,
     slices: *const Slice,
     slice_count: usize,
-    f: impl FnOnce(&[f64], &[u8]) -> Result<Vec<u8>, i32>,
+    f: impl FnOnce(&[f64], &[&[u8]]) -> Result<Vec<u8>, i32>,
 ) -> Buffer {
     let run = || {
         let numbers = match number_count {
@@ -131,15 +132,20 @@ unsafe fn call(
             // SAFETY: promised by the caller.
             n => unsafe { std::slice::from_raw_parts(numbers, n) },
         };
-        let bytes = match slice_count {
-            0 => &[][..],
-            // SAFETY: promised by the caller, for the slice and what it points to.
-            _ => match unsafe { &*slices } {
-                Slice { len: 0, .. } => &[],
-                s => unsafe { std::slice::from_raw_parts(s.data, s.len) },
-            },
+        let slices = match slice_count {
+            0 => &[],
+            // SAFETY: promised by the caller.
+            n => unsafe { std::slice::from_raw_parts(slices, n) },
         };
-        f(numbers, bytes)
+        let bytes: Vec<&[u8]> = slices
+            .iter()
+            .map(|s| match s.len {
+                0 => &[][..],
+                // SAFETY: promised by the caller.
+                len => unsafe { std::slice::from_raw_parts(s.data, len) },
+            })
+            .collect();
+        f(numbers, &bytes)
     };
     match catch_unwind(AssertUnwindSafe(run)) {
         Ok(Ok(bytes)) => {
@@ -184,7 +190,7 @@ macro_rules! kernel {
         /// # Safety
         /// As the table format promises.
         unsafe extern "C" fn $name(n: *const f64, nc: usize, s: *const Slice, sc: usize) -> Buffer {
-            fn run(numbers: &[f64], bytes: &[u8]) -> Result<Vec<u8>, i32> {
+            fn run(numbers: &[f64], bytes: &[&[u8]]) -> Result<Vec<u8>, i32> {
                 #[allow(irrefutable_let_patterns)]
                 let ($numbers, $bytes) = (numbers, bytes) else { return Err(ERR_ARGUMENT) };
                 $body
@@ -197,7 +203,7 @@ macro_rules! kernel {
 
 kernel! {
     /// `create(sceneJson)` returns `{"handle": n}` or `{"error": "..."}`.
-    fn create(_, json) {
+    fn create(_, &[json]) {
         let mut message = [0u8; 1024];
         // SAFETY: both pointers come from live buffers of the lengths given.
         let handle = unsafe {
@@ -223,7 +229,7 @@ kernel! {
 kernel! {
     /// `tick(handle, request)`, where the request is the input, a count, and that many commands.
     /// Returns the header, one record per slot in use, and the events, with no gaps.
-    fn tick(&[handle], request) {
+    fn tick(&[handle], &[request]) {
         let request: Vec<f64> = request
             .chunks_exact(8)
             .map(|b| f64::from_ne_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
@@ -256,14 +262,34 @@ kernel! {
 kernel! {
     /// `pose(handle)` returns 12 floats per slot, as for `three_live_sim_pose`.
     fn pose(&[handle], _) {
-        let slots = with_session(handle, |s| Ok(s.world.slots().len()))?;
-        let mut out = vec![0.0f32; slots * POSE_LEN];
-        // SAFETY: `out` has the length given.
-        let status = unsafe { three_live_sim_pose(handle as i64, out.as_mut_ptr(), out.len()) };
-        if status < 0 {
-            return Err(status);
+        with_session(handle, |s| {
+            let mut out = vec![0.0f32; s.world.slots().len() * POSE_LEN];
+            write_poses(&s.world, &mut out);
+            Ok(out.iter().flat_map(|n| n.to_ne_bytes()).collect())
+        })
+    }
+}
+
+kernel! {
+    /// `frame(handle, camera, text)` packs what a host needs to draw one frame into one block:
+    /// the version, the bytes of text and the number of pose floats as `u32`, then the camera (any
+    /// number of doubles) and the poses as `f32`, then the text.
+    fn frame(&[handle], &[camera, text]) {
+        let poses = with_session(handle, |s| {
+            let mut out = vec![0.0f32; s.world.slots().len() * POSE_LEN];
+            write_poses(&s.world, &mut out);
+            Ok(out)
+        })?;
+        let camera = camera
+            .chunks_exact(8)
+            .map(|b| f64::from_ne_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]) as f32);
+        let mut out = Vec::with_capacity(64 + poses.len() * 4 + text.len());
+        for n in [API_VERSION, text.len() as u32, poses.len() as u32] {
+            out.extend_from_slice(&n.to_ne_bytes());
         }
-        Ok(out.iter().flat_map(|n| n.to_ne_bytes()).collect())
+        camera.chain(poses.iter().copied()).for_each(|n| out.extend_from_slice(&n.to_ne_bytes()));
+        out.extend_from_slice(text);
+        Ok(out)
     }
 }
 
@@ -308,7 +334,7 @@ kernel! {
 
 kernel! {
     /// `inspect(handle, requestJson)` returns JSON, as for `three_live_sim_inspect`.
-    fn inspect(&[handle], request) {
+    fn inspect(&[handle], &[request]) {
         with_session(handle, |s| Ok(crate::api::inspect(&s.world, request).to_string().into_bytes()))
     }
 }
@@ -318,15 +344,21 @@ mod tests {
     use super::*;
 
     fn run(name: &str, numbers: &[f64], text: &[u8]) -> Result<Vec<u8>, u32> {
+        run_all(name, numbers, &[text])
+    }
+
+    fn run_all(name: &str, numbers: &[f64], bytes: &[&[u8]]) -> Result<Vec<u8>, u32> {
         let wanted = |d: &&Descriptor| {
             // SAFETY: table names are constant C strings.
             unsafe { CStr::from_ptr(d.js_global_name) }.to_str() == Ok(name)
         };
         let kernel = TABLE.iter().find(wanted).unwrap();
-        let slice = Slice { data: text.as_ptr(), len: text.len() };
+        let slices: Vec<Slice> =
+            bytes.iter().map(|b| Slice { data: b.as_ptr(), len: b.len() }).collect();
         // SAFETY: the pointers and counts describe live arrays, and the buffer is freed once.
         unsafe {
-            let out = (kernel.invoke)(numbers.as_ptr(), numbers.len(), &slice, 1);
+            let out =
+                (kernel.invoke)(numbers.as_ptr(), numbers.len(), slices.as_ptr(), slices.len());
             if out.status != 0 {
                 return Err(out.status);
             }
@@ -353,6 +385,11 @@ mod tests {
         assert!((state[HEADER_LEN + 2] - 1.0).abs() < 1e-6);
         let pose = run("__three_live_sim_pose", &[handle], &[]).unwrap();
         assert_eq!(pose.len(), POSE_LEN * 4);
+        let camera = doubles(&[1.0, 2.0]);
+        let frame = run_all("__three_live_sim_frame", &[handle], &[&camera, b"{}"]).unwrap();
+        assert_eq!(frame.len(), 12 + 2 * 4 + pose.len() + 2);
+        assert_eq!(frame[4..12], [2, 0, 0, 0, POSE_LEN as u8, 0, 0, 0]);
+        assert!(frame.ends_with(b"{}"));
         let two = numbers(&run("__three_live_sim_random", &[handle, 2.0], &[]).unwrap());
         assert!(two.len() == 2 && two[0] != two[1]);
         let hash = run("__three_live_sim_inspect", &[handle], br#"{"get": "hash"}"#).unwrap();

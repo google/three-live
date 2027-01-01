@@ -266,19 +266,23 @@ pub unsafe extern "C" fn three_live_sim_pose(handle: i64, out: *mut f32, len: us
             return ERR_ARGUMENT;
         }
         // SAFETY: the caller promises `len` floats.
-        let out = unsafe { std::slice::from_raw_parts_mut(out, len) };
-        let blend = world.blend();
-        for (slot, (e, o)) in slots.iter().zip(out.chunks_exact_mut(POSE_LEN)).enumerate() {
-            let (p, r) = world.pose(slot, blend);
-            o[0] = if e.live { e.prefab as f32 + 1.0 } else { 0.0 };
-            o[1] = world.generation(slot) as f32;
-            o[2..5].copy_from_slice(&p);
-            o[5..9].copy_from_slice(&r);
-            o[9] = e.scale;
-            o[10..12].fill(0.0);
-        }
+        write_poses(world, unsafe { std::slice::from_raw_parts_mut(out, len) });
         slots.len() as i32
     })
+}
+
+/// Fills 12 floats per slot, as for [`three_live_sim_pose`].
+pub(crate) fn write_poses(world: &World, out: &mut [f32]) {
+    let blend = world.blend();
+    for (slot, (e, o)) in world.slots().iter().zip(out.chunks_exact_mut(POSE_LEN)).enumerate() {
+        let (p, r) = world.pose(slot, blend);
+        o[0] = if e.live { e.prefab as f32 + 1.0 } else { 0.0 };
+        o[1] = world.generation(slot) as f32;
+        o[2..5].copy_from_slice(&p);
+        o[5..9].copy_from_slice(&r);
+        o[9] = e.scale;
+        o[10..12].fill(0.0);
+    }
 }
 
 /// Puts everything back where it started. Also fills a new buffer.
