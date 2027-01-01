@@ -22,11 +22,14 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
- * Pure-Kotlin, spec-compliant decoder for glTF 2.0 `EXT_meshopt_compression` and
+ * Spec-compliant decoder for glTF 2.0 `EXT_meshopt_compression` and
  * `KHR_meshopt_compression`, ported from the reference meshoptimizer scalar implementation: vertex
  * codec v0/v1 (`ATTRIBUTES`), index buffer codec v0/v1 (`TRIANGLES`), index sequence codec
  * (`INDICES`), and the `OCTAHEDRAL`, `QUATERNION`, `EXPONENTIAL` and `COLOR` filters with
  * float32-exact rounding. Malformed input throws [IllegalArgumentException].
+ *
+ * [decodeBuffer] runs in Rust, which iOS shares, when `com.google.threelive:kernels` is loaded, and
+ * falls back to the Kotlin version here.
  *
  * [encodeBuffer] emits simple spec streams (vertex v0, index v1, sequence) for tests and interop;
  * use gltfpack for production assets.
@@ -34,6 +37,9 @@ import kotlin.math.sqrt
 object MeshoptDecoder {
   const val MAX_MESHOPT_BUFFER_BYTES: Int = 64 * 1024 * 1024
   const val MAX_MESHOPT_COUNT: Int = 16 * 1024 * 1024
+
+  /** Whether to decode with Rust when it is available. Only tests turn it off. */
+  internal var useRust = true
 
   private const val VERTEX_HEADER = 0xa0
   private const val INDEX_HEADER = 0xe0
@@ -68,6 +74,12 @@ object MeshoptDecoder {
       "SecurityError: EXT_meshopt_compression output exceeds 64 MiB limit ($byteLengthLong)"
     }
     checkFilter(filter)
+    if (useRust && count > 0) {
+      ThreeLiveNativeMeshopt.decode(src, count, byteStride, mode, filter)?.let {
+        return it
+      }
+      // Not available, or not valid. The code below also explains what is wrong with the input.
+    }
     val dst = ByteArray(byteLengthLong.toInt())
     if (count == 0) return dst
     when (mode) {

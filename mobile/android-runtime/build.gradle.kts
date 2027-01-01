@@ -48,6 +48,13 @@ android {
     targetCompatibility = JavaVersion.VERSION_17
   }
 
+  // Unit tests run on desktop Java with the library from scripts/build_host_kernels.sh, if built.
+  testOptions.unitTests.all {
+    val library = rootProject.file("target/host-kernels")
+    it.systemProperty("java.library.path", library.path)
+    it.inputs.dir(library).optional()
+  }
+
   publishing {
     singleVariant("release") {
       withSourcesJar()
@@ -64,6 +71,7 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach 
 }
 
 dependencies {
+  implementation(project(":mobile:android-kernels"))
   implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.0")
   implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.0")
 

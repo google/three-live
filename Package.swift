@@ -59,16 +59,19 @@ var products: [Product] = [
   )
 ]
 
+// Boa-free native kernels (`ThreeLiveKernels`), available whenever built locally or published on
+// the pinned release tag.
+let hasKernelsTarget = (localKernelsFrameworkPath != nil) || hasPinnedKernelsChecksum
+
 var targets: [Target] = [
   .target(
     name: "ThreeLiveRuntime",
+    // Decoding and simulation can run in Rust, which Android shares.
+    dependencies: hasKernelsTarget ? ["ThreeLiveKernelsC", "ThreeLiveKernelsBinary"] : [],
     path: "mobile/ios/Sources/ThreeLiveRuntime"
   )
 ]
 
-// Boa-free native kernels (`ThreeLiveKernels`), available whenever built locally or published on
-// the pinned release tag.
-let hasKernelsTarget = (localKernelsFrameworkPath != nil) || hasPinnedKernelsChecksum
 if hasKernelsTarget {
   targets.append(
     .target(

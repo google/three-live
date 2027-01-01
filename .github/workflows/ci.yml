@@ -115,7 +115,7 @@ jobs:
                 RUST=true; ANDROID=true; SWIFT=true
                 ;;
               # The small Rust library is called by the Android unit tests too.
-              compiler/src/native_*|compiler/src/sim_core/*|compiler/src/kernels.rs|compiler/exported_symbols_kernels.lds|scripts/*_kernels.sh)
+              compiler/src/native_*|compiler/src/sim_core/*|compiler/src/meshopt.rs|compiler/src/kernels.rs|compiler/exported_symbols_kernels.lds|scripts/*_kernels.sh)
                 RUST=true; ANDROID=true; SWIFT=true
                 ;;
               # Rust compiler & Cargo config affect Rust + Apple XCFramework.

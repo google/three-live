@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! JNI functions for `ThreeLiveNativeLayer` and `ThreeLiveNativeSim` in `:mobile:android-kernels`.
+//! JNI functions for `ThreeLiveNativeLayer`, `ThreeLiveNativeMeshopt`, and
+//! `ThreeLiveNativeSim` in `:mobile:android-kernels`.
 //!
 //! Three kinds of call are used:
 //!
@@ -318,6 +319,51 @@ pub extern "system" fn Java_com_google_threelive_ThreeLiveNativeSim_nativeDispos
     sim::three_live_kernel_sim_dispose(handle)
 }
 
+/// Plain JNI: decodes up to 64 MB. Returns null when the input is not valid.
+///
+/// # Safety
+/// Called by the Java runtime, which passes a valid `env` and `source`.
+#[no_mangle]
+pub unsafe extern "system" fn Java_com_google_threelive_ThreeLiveNativeMeshopt_nativeDecode(
+    env: *mut JNIEnv,
+    _class: jclass,
+    source: jbyteArray,
+    count: jint,
+    stride: jint,
+    mode: jint,
+    filter: jint,
+) -> jbyteArray {
+    let size = i64::from(count) * i64::from(stride);
+    if count <= 0 || stride <= 0 || size > crate::meshopt::MAX_MESHOPT_BUFFER_BYTES as i64 {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: `env` and `source` are valid; `out` holds `size` bytes, and so does the new array.
+    unsafe {
+        let source = bytes(env, source);
+        let mut out = vec![0u8; size as usize];
+        let status = crate::meshopt::three_live_kernel_meshopt_decode(
+            source.as_ptr(),
+            source.len(),
+            count as usize,
+            stride as usize,
+            mode,
+            filter,
+            out.as_mut_ptr(),
+            out.len(),
+        );
+        if status != native_layer::OK {
+            return std::ptr::null_mut();
+        }
+        // Null, with an OutOfMemoryError pending, when Java has no room for it.
+        let array = ((**env).NewByteArray.unwrap_unchecked())(env, size as jint);
+        if !array.is_null() {
+            let data = out.as_ptr().cast();
+            ((**env).SetByteArrayRegion.unwrap_unchecked())(env, array, 0, size as jint, data);
+        }
+        array
+    }
+}
+
 /// Name, signature, and function for `RegisterNatives`.
 type Method = (&'static CStr, &'static CStr, *mut c_void);
 
@@ -397,6 +443,15 @@ pub unsafe extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void
                 ),
             ],
         ) & register(
+            env.cast(),
+            c"com/google/threelive/ThreeLiveNativeMeshopt",
+            &[(
+                c"nativeDecode",
+                c"([BIIII)[B",
+                Java_com_google_threelive_ThreeLiveNativeMeshopt_nativeDecode as *mut c_void,
+            )],
+        );
+        register(
             env.cast(),
             c"com/google/threelive/ThreeLiveNativeSim",
             &[

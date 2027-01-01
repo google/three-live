@@ -655,11 +655,12 @@ pub fn apply_filter(data: &mut [u8], count: usize, byte_stride: usize, filter: &
                 let bl = yv - co - cg;
                 let a = ((a0 << 1) & a_s) | (a0 & 1);
                 let ss = if a_s == 0 { 0.0 } else { maxv / (a_s as f32) };
+                // Through i32, so that out-of-range colors wrap as in the Kotlin and Swift decoders.
                 let (ro, go, bo, ao) = (
-                    ((r as f32) * ss + 0.5) as u16,
-                    ((g as f32) * ss + 0.5) as u16,
-                    ((bl as f32) * ss + 0.5) as u16,
-                    ((a as f32) * ss + 0.5) as u16,
+                    ((r as f32) * ss + 0.5) as i32 as u16,
+                    ((g as f32) * ss + 0.5) as i32 as u16,
+                    ((bl as f32) * ss + 0.5) as i32 as u16,
+                    ((a as f32) * ss + 0.5) as i32 as u16,
                 );
                 if wide {
                     data[base..base + 2].copy_from_slice(&ro.to_le_bytes());
@@ -686,6 +687,13 @@ pub fn decode_buffer(
     mode: &str,
     filter: &str,
 ) -> Result<Vec<u8>, String> {
+    let mut out = vec![0u8; decoded_len(count, byte_stride, filter)?];
+    decode_into(src, count, byte_stride, mode, filter, &mut out)?;
+    Ok(out)
+}
+
+/// Checks a bufferView's limits and returns its decoded size in bytes.
+fn decoded_len(count: usize, byte_stride: usize, filter: &str) -> Result<usize, String> {
     if count > MAX_MESHOPT_COUNT {
         return Err(format!("SecurityError: EXT_meshopt_compression invalid count: {}", count));
     }
@@ -702,10 +710,21 @@ pub fn decode_buffer(
     if !matches!(filter, "" | "NONE" | "OCTAHEDRAL" | "QUATERNION" | "EXPONENTIAL" | "COLOR") {
         return Err(format!("EXT_meshopt_compression: unknown filter \"{}\"", filter));
     }
+    Ok(byte_length)
+}
+
+/// Decodes into `out`, which must be zeroed and `count * byte_stride` bytes long.
+fn decode_into(
+    src: &[u8],
+    count: usize,
+    byte_stride: usize,
+    mode: &str,
+    filter: &str,
+    out: &mut [u8],
+) -> Result<(), String> {
     if count == 0 {
-        return Ok(Vec::new());
+        return Ok(());
     }
-    let mut out = vec![0u8; byte_length];
     match mode {
         "ATTRIBUTES" => {
             match filter {
@@ -720,9 +739,9 @@ pub fn decode_buffer(
                     ));
                 }
             }
-            decode_vertex_buffer(src, count, byte_stride, &mut out)?;
-            apply_filter(&mut out, count, byte_stride, filter);
-            Ok(out)
+            decode_vertex_buffer(src, count, byte_stride, out)?;
+            apply_filter(out, count, byte_stride, filter);
+            Ok(())
         }
         "TRIANGLES" | "INDICES" => {
             if byte_stride != 2 && byte_stride != 4 {
@@ -750,10 +769,55 @@ pub fn decode_buffer(
                     out[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
                 }
             }
-            Ok(out)
+            Ok(())
         }
         _ => Err(format!("EXT_meshopt_compression: unknown mode \"{}\"", mode)),
     }
+}
+
+/// Decodes one `EXT_meshopt_compression` bufferView into `out`, for Android and iOS.
+///
+/// `mode` is 0 for `ATTRIBUTES`, 1 for `TRIANGLES`, and 2 for `INDICES`. `filter` is 0 for none, 1
+/// for `OCTAHEDRAL`, 2 for `QUATERNION`, 3 for `EXPONENTIAL`, and 4 for `COLOR`. Returns 0, or a
+/// negative code when the input is not valid, in which case `out` holds no useful data.
+///
+/// # Safety
+/// `src` must point to `src_len` readable bytes and `out` to `out_len` writable bytes, or be null.
+/// They must not overlap.
+#[cfg_attr(not(feature = "boa"), no_mangle)]
+pub unsafe extern "C" fn three_live_kernel_meshopt_decode(
+    src: *const u8,
+    src_len: usize,
+    count: usize,
+    byte_stride: usize,
+    mode: i32,
+    filter: i32,
+    out: *mut u8,
+    out_len: usize,
+) -> i32 {
+    use crate::native_layer::{guard, ERR_ARGUMENT, OK};
+    guard(|| {
+        let mode = ["ATTRIBUTES", "TRIANGLES", "INDICES"].get(mode as usize);
+        let filter =
+            ["NONE", "OCTAHEDRAL", "QUATERNION", "EXPONENTIAL", "COLOR"].get(filter as usize);
+        let (Some(mode), Some(filter)) = (mode, filter) else { return ERR_ARGUMENT };
+        let limit = isize::MAX as usize;
+        if src.is_null() || out.is_null() || src_len > limit || out_len > limit {
+            return ERR_ARGUMENT;
+        }
+        if decoded_len(count, byte_stride, filter) != Ok(out_len) {
+            return ERR_ARGUMENT;
+        }
+        // SAFETY: null and size were checked above; the caller guarantees the rest.
+        let (src, out) = unsafe {
+            (std::slice::from_raw_parts(src, src_len), std::slice::from_raw_parts_mut(out, out_len))
+        };
+        out.fill(0);
+        match decode_into(src, count, byte_stride, mode, filter, out) {
+            Ok(()) => OK,
+            Err(_) => ERR_ARGUMENT,
+        }
+    })
 }
 
 // =========================================================================
@@ -1239,6 +1303,13 @@ pub fn encode_index_sequence(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn out_of_range_colors_wrap_like_the_mobile_decoders() {
+        let mut data = [3, 0, 90, 5, 200, 120, 130, 255];
+        apply_filter(&mut data, 2, 4, "COLOR");
+        assert_eq!(data, [160, 60, 160, 109, 190, 74, 206, 255]);
+    }
 
     #[test]
     fn test_vertex_buffer_roundtrip_and_compression() {

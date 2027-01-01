@@ -248,6 +248,18 @@ int64_t three_live_kernel_native_probe(int64_t a, int32_t b, float c);
 int32_t three_live_kernel_native_double_all(double* data, size_t len);
 
 /**
+ * Decodes one `EXT_meshopt_compression` buffer view into `out`, which must hold
+ * exactly `count * byte_stride` bytes. `mode` is 0 for ATTRIBUTES, 1 for
+ * TRIANGLES, and 2 for INDICES. `filter` is 0 for none, 1 for OCTAHEDRAL, 2 for
+ * QUATERNION, 3 for EXPONENTIAL, and 4 for COLOR. Returns 0, or a negative error
+ * code when the input is not valid.
+ */
+int32_t three_live_kernel_meshopt_decode(const uint8_t* src, size_t src_len,
+                                         size_t count, size_t byte_stride,
+                                         int32_t mode, int32_t filter,
+                                         uint8_t* out, size_t out_len);
+
+/**
  * Simulation shared by Android, iOS, and the agent tools: rigid bodies, joints,
  * character movement, the follow camera, and trigger zones.
  *
