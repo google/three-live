@@ -49,7 +49,14 @@ import {sendEdit} from './direct_edit.mjs';
 import {submitCreateFromPrompt} from './create_files.mjs';
 import {photorealRender} from './photo_render.mjs';
 import {applyProject} from './project_lifecycle.mjs';
-import {loadDemoManifest, openFromHash, openFromUrl} from './scene_open.mjs';
+import {
+  hydrateDemoCatalogFromState,
+  loadDemoManifest,
+  normalizeDemoCatalogEntries,
+  openFromHash,
+  openFromUrl,
+  resolveStudioPlatform,
+} from './scene_open.mjs';
 import {
   closeScriptModal,
   notifyScriptModalDiskChange,
@@ -74,6 +81,17 @@ import {apiUrl} from './url_utils.mjs';
 
 const HOST_EVENT_CHANNEL = 'studio.event';
 
+function hydrateNativeDemoCatalog(bundledDemos) {
+  const fromInit = normalizeDemoCatalogEntries(bundledDemos);
+  if (fromInit.length > 0) {
+    sctx.demoCatalog = fromInit;
+    return;
+  }
+  if (sctx.demoCatalog.length === 0) {
+    hydrateDemoCatalogFromState();
+  }
+}
+
 export async function bootStudio() {
   if (sctx.initialized) {
     if (sctx.booted && !sctx.hostEventUnsub) subscribeHostEvents();
@@ -84,12 +102,14 @@ export async function bootStudio() {
   const info = await callHost('studio.host.init', {}).catch(() => null);
   if (bootGen !== sctx.hostEventGen) return;
   if (!info) {
+    sctx.platform = resolveStudioPlatform();
+    hydrateNativeDemoCatalog(null);
     write('appReady', true);
     return;
   }
   if (info.alreadyInitialized) {
     if (!sctx.booted) {
-      sctx.platform = asStr(info.platform, sctx.platform || 'web');
+      sctx.platform = asStr(info.platform, resolveStudioPlatform());
       sctx.origin = asStr(info.origin, '');
       sctx.href = asStr(info.href, '');
       sctx.baseHref = asStr(info.baseHref, sctx.href);
@@ -100,19 +120,18 @@ export async function bootStudio() {
       subscribeHostEvents();
       void refreshStoredKeyFlags().then(() => updateBackendStatus());
     }
+    hydrateNativeDemoCatalog(info.bundledDemos);
     write('appReady', true);
     return;
   }
-  sctx.platform = asStr(info.platform, 'web');
+  sctx.platform = asStr(info.platform, resolveStudioPlatform());
   sctx.origin = asStr(info.origin, '');
   sctx.href = asStr(info.href, '');
   sctx.baseHref = asStr(info.baseHref, sctx.href);
   sctx.isHostedCrossOrigin = Boolean(info.isHostedCrossOrigin);
   sctx.defaultBridgeUrl = asStr(info.defaultBridgeUrl, '');
 
-  if (Array.isArray(info.bundledDemos) && info.bundledDemos.length > 0) {
-    sctx.demoCatalog = info.bundledDemos;
-  }
+  hydrateNativeDemoCatalog(info.bundledDemos);
 
   const prefs = info.prefs && typeof info.prefs === 'object' ? info.prefs : {};
   const savedUrl = asStr(prefs.bridgeUrl, '');

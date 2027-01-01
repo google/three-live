@@ -1040,3 +1040,105 @@ test('S4b audit: studio.host.files.save sanitizes filenames and allowlists mimeT
     assert.ok(src.includes('decodeLegacyB64'), `${platform} missing decodeLegacyB64`);
   }
 });
+
+test('native demo catalog survives alreadyInitialized remount and falls back to demoScenes state', async () => {
+  const sampleDemos = [
+    {
+      id: 'espresso',
+      file: 'espresso.js',
+      thumb: 'thumb-espresso.jpg',
+      tag: 'PBR · Product',
+      name: 'Espresso',
+      description: 'Espresso machine',
+      aliases: ['artifact'],
+      featured: true,
+    },
+  ];
+  const openCalls = [];
+  const env = makeAdapter({
+    hostHandlers: {
+      'studio.host.init': () => ({
+        alreadyInitialized: true,
+        platform: 'ios',
+        origin: '',
+        href: '',
+        baseHref: '',
+        isHostedCrossOrigin: false,
+        defaultBridgeUrl: 'http://127.0.0.1:4310',
+        bundledDemos: sampleDemos,
+      }),
+      'studio.host.openScene': (args) => {
+        openCalls.push(args);
+        if (args.op === 'loadDemoSource') return {code: 'scene.add(new THREE.Mesh());'};
+        return {ok: true};
+      },
+    },
+  });
+  try {
+    // 1. alreadyInitialized carrying bundledDemos hydrates sctx.demoCatalog.
+    sctx.initialized = false;
+    await bootStudio();
+    assert.equal(sctx.platform, 'ios');
+    assert.equal(sctx.demoCatalog.length, 1);
+    assert.equal(await loadDemoById('espresso', false), true);
+    assert.equal(openCalls[0].op, 'loadDemoSource');
+    assert.equal(openCalls[0].id, 'espresso');
+
+    // 2. Empty sctx.demoCatalog on native falls back to StateStore demoScenes.
+    openCalls.length = 0;
+    sctx.demoCatalog = [];
+    env.state.set('demoScenes', JSON.stringify(sampleDemos));
+    assert.equal(await loadDemoById('espresso', false), true);
+    assert.equal(openCalls[0].op, 'loadDemoSource');
+    assert.equal(sctx.demoCatalog.length, 1);
+
+    // 3. Null studio.host.init infers platform from sys.platform and hydrates from demoScenes.
+    openCalls.length = 0;
+    stopHostEventListener();
+    sctx.initialized = false;
+    sctx.booted = false;
+    sctx.platform = 'web';
+    sctx.demoCatalog = [];
+    env.state.set('sys.platform', 'ios');
+    env.state.set('demoScenes', JSON.stringify(sampleDemos));
+    setStudioRuntimeAdapter({
+      read: (k) => env.state.get(k),
+      write: (k, v) => env.state.set(k, v),
+      host: async (name, args) => {
+        if (name === 'studio.host.init') return null;
+        if (name === 'studio.host.openScene') {
+          openCalls.push(args);
+          if (args.op === 'loadDemoSource') return {code: 'scene.add(new THREE.Mesh());'};
+          return {ok: true};
+        }
+        return {ok: true};
+      },
+    });
+    await bootStudio();
+    assert.equal(sctx.platform, 'ios');
+    assert.equal(await loadDemoById('espresso', false), true);
+    assert.equal(openCalls[0].op, 'loadDemoSource');
+
+    // 4. Early tap before bootStudio finishes still resolves native platform & demoScenes.
+    openCalls.length = 0;
+    sctx.platform = 'web';
+    sctx.demoCatalog = [];
+    env.state.set('sys.platform', 'ios');
+    env.state.set('demoScenes', JSON.stringify(sampleDemos));
+    assert.equal(await loadDemoById('espresso', false), true);
+    assert.equal(sctx.platform, 'ios');
+    assert.equal(openCalls[0].op, 'loadDemoSource');
+  } finally {
+    env.cleanup();
+  }
+
+  // 5. Both Android and iOS alreadyInitialized replies include bundledDemos.
+  for (const platform of ['android', 'ios']) {
+    const src = readHostSource(platform, STUDIO_ROOT);
+    const matches = src.match(/"bundledDemos"/g) || [];
+    assert.ok(
+      matches.length >= 2,
+      `${platform} host must include bundledDemos in both fresh and alreadyInitialized init replies (found ${matches.length})`,
+    );
+  }
+});

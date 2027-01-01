@@ -32,7 +32,19 @@ private let allowedNonSecretPrefs: Set<String> = [
 extension StudioHostRuntime {
   func registerHostPrimitives(_ reg: HostFunctionRegistry) {
     reg.registerAsync("studio.host.init") { [self] call in
-      let alreadyReply: () -> HostFunctionReply = { [self] in
+      let alreadyReply: (StoreBox?) async -> HostFunctionReply = { [self] storeBox in
+        let existing = self.lock.withLock { self.demoCatalog }
+        let demos = existing.isEmpty ? self.loadDemoManifest() : existing
+        let bundledMeta = self.serializeDemosMeta(demos)
+        if let storeBox {
+          let currentScenes = self.readStr(storeBox.store, "demoScenes", "").trimmingCharacters(in: .whitespacesAndNewlines)
+          if currentScenes.isEmpty || currentScenes == "[]" {
+            let featuredJson = self.serializeDemos(demos.filter { $0.featured })
+            await self.postStateAsync(storeBox) { s in
+              s.setState(key: "demoScenes", value: featuredJson)
+            }
+          }
+        }
         let payload: [String: Any] = [
           "alreadyInitialized": true,
           "platform": "ios",
@@ -41,10 +53,11 @@ extension StudioHostRuntime {
           "baseHref": "",
           "isHostedCrossOrigin": false,
           "defaultBridgeUrl": self.defaultBridgeUrl,
+          "bundledDemos": bundledMeta,
         ]
         return HostFunctionReply(resultJson: self.stringifyJson(payload))
       }
-      guard let rawStore = call.stateStore else { return alreadyReply() }
+      guard let rawStore = call.stateStore else { return await alreadyReply(nil) }
       let box = StoreBox(rawStore)
       let shouldInit = lock.withLock { () -> Bool in
         activeStateStore = rawStore
@@ -52,7 +65,7 @@ extension StudioHostRuntime {
         initialized = true
         return true
       }
-      guard shouldInit else { return alreadyReply() }
+      guard shouldInit else { return await alreadyReply(box) }
 
       let savedUrl = prefString("bridgeUrl", defaultBridgeUrl)
       let savedMode = prefString("backendMode", "bridge")

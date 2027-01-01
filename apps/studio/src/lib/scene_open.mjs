@@ -40,6 +40,7 @@ import {
   callHost,
   getFetch,
   nowMs,
+  readArray,
   readBool,
   readStr,
   sctx,
@@ -67,10 +68,67 @@ export function findDemo(rawId) {
   if (!id) return null;
   for (let i = 0; i < sctx.demoCatalog.length; i++) {
     const d = sctx.demoCatalog[i];
-    if (d.id.toLowerCase() === id) return d;
-    if (Array.isArray(d.aliases) && d.aliases.some((a) => String(a).toLowerCase() === id)) return d;
+    if (!d) continue;
+    if (asStr(d.id, '').trim().toLowerCase() === id) return d;
+    if (Array.isArray(d.aliases)) {
+      for (let j = 0; j < d.aliases.length; j++) {
+        if (asStr(d.aliases[j], '').trim().toLowerCase() === id) return d;
+      }
+    }
+    if (asStr(d.name, '').trim().toLowerCase() === id) return d;
   }
   return null;
+}
+
+export function normalizeDemoCatalogEntries(list) {
+  if (!Array.isArray(list) || list.length === 0) return [];
+  const out = [];
+  for (let i = 0; i < list.length; i++) {
+    const p = list[i];
+    if (!p || typeof p !== 'object') continue;
+    const id = asStr(p.id, '').trim();
+    const file = asStr(p.file, '').trim();
+    if (!id || !file) continue;
+    const rawAliases = Array.isArray(p.aliases) ? p.aliases : [];
+    const aliases = [];
+    for (let j = 0; j < rawAliases.length; j++) {
+      const a = asStr(rawAliases[j], '').trim();
+      if (a) aliases.push(a);
+    }
+    out.push({
+      id,
+      file,
+      thumb: asStr(p.thumb, ''),
+      thumbUrl: asStr(p.thumbUrl, ''),
+      tag: asStr(p.tag, ''),
+      name: asStr(p.name, '') || id,
+      description: asStr(p.description, ''),
+      aliases,
+      featured: p.featured !== false,
+    });
+  }
+  return out;
+}
+
+export function resolveStudioPlatform() {
+  if (sctx.platform && sctx.platform !== 'web') return sctx.platform;
+  const sysPlat = readStr('sys.platform', '').trim().toLowerCase();
+  if (sysPlat === 'ios' || sysPlat === 'macos') {
+    sctx.platform = 'ios';
+    return 'ios';
+  }
+  if (sysPlat === 'android') {
+    sctx.platform = 'android';
+    return 'android';
+  }
+  return sctx.platform || 'web';
+}
+
+export function hydrateDemoCatalogFromState() {
+  const out = normalizeDemoCatalogEntries(readArray('demoScenes'));
+  if (out.length === 0) return false;
+  sctx.demoCatalog = out;
+  return true;
 }
 
 export async function fetchModelSidecarConfig(sidecarUrl) {
@@ -151,16 +209,28 @@ export async function fetchModelSidecarConfig(sidecarUrl) {
 }
 
 export async function loadDemoManifest() {
-  if (sctx.platform !== 'web') {
+  if (resolveStudioPlatform() !== 'web') {
+    if (sctx.demoCatalog.length === 0) {
+      hydrateDemoCatalogFromState();
+    }
     return;
   }
   const fetchFn = getFetch();
-  if (!fetchFn) return;
+  if (!fetchFn) {
+    if (sctx.demoCatalog.length === 0) hydrateDemoCatalogFromState();
+    return;
+  }
   try {
     const res = await fetchFn(sceneAssetUrl('manifest.json'), {cache: 'no-store'});
-    if (!res || !res.ok) return;
+    if (!res || !res.ok) {
+      if (sctx.demoCatalog.length === 0) hydrateDemoCatalogFromState();
+      return;
+    }
     const list = await res.json();
-    if (!Array.isArray(list)) return;
+    if (!Array.isArray(list)) {
+      if (sctx.demoCatalog.length === 0) hydrateDemoCatalogFromState();
+      return;
+    }
     sctx.demoCatalog = list
       .filter((p) => p && typeof p.id === 'string' && typeof p.file === 'string')
       .map((p) => ({
@@ -176,6 +246,7 @@ export async function loadDemoManifest() {
       }));
     write('demoScenes', sctx.demoCatalog.filter((p) => p.featured));
   } catch {
+    if (sctx.demoCatalog.length === 0) hydrateDemoCatalogFromState();
     // Demos are optional when served without a scenes/ directory.
   }
 }
@@ -380,7 +451,7 @@ export async function openModelFromUrl(rawUrl, updateUrl, opts) {
 
 export async function loadDemoSource(preset) {
   if (!preset || !preset.file) throw new Error('Invalid demo preset');
-  if (sctx.platform === 'web') {
+  if (resolveStudioPlatform() === 'web') {
     const fetchFn = getFetch();
     if (!fetchFn) throw new Error('Fetch unavailable');
     const res = await fetchFn(sceneAssetUrl(preset.file), {cache: 'no-store'});

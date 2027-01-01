@@ -91,17 +91,31 @@ internal fun AppHostFunctions.registerHostPrimitives() {
       activeStateStore.set(WeakReference(store))
     }
     if (store == null || !initialized.compareAndSet(false, true)) {
-      completeJson(
-        cb,
-        JSONObject()
+      io.execute {
+        val demos = synchronized(demoCatalog) { demoCatalog.toList() }.ifEmpty { loadDemoManifest() }
+        val bundledMeta = serializeDemosMeta(demos)
+        val reply = JSONObject()
           .put("alreadyInitialized", true)
           .put("platform", "android")
           .put("origin", "")
           .put("href", "")
           .put("baseHref", "")
           .put("isHostedCrossOrigin", false)
-          .put("defaultBridgeUrl", DEFAULT_BRIDGE_URL),
-      )
+          .put("defaultBridgeUrl", DEFAULT_BRIDGE_URL)
+          .put("bundledDemos", bundledMeta)
+        if (store != null) {
+          val cur = readStr(store, "demoScenes", "").trim()
+          if (cur.isEmpty() || cur == "[]") {
+            val serializedFeatured = serializeDemos(demos.filter { it.featured })
+            postState(store) { s ->
+              s.setState("demoScenes", serializedFeatured)
+              completeJson(cb, reply)
+            }
+            return@execute
+          }
+        }
+        completeJson(cb, reply)
+      }
       return@registerAsync
     }
     val savedUrl = prefs.getString("bridgeUrl", DEFAULT_BRIDGE_URL) ?: DEFAULT_BRIDGE_URL
