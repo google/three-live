@@ -1698,7 +1698,7 @@ dependencies = [
 
 [[package]]
 name = "three-live-compiler"
-version = "2.2.2"
+version = "2.3.0"
 dependencies = [
  "boa_engine",
  "clap",

@@ -434,7 +434,7 @@ the same way without a network:
 
         ```kotlin
         dependencies {
-          implementation("com.github.google.three-live:compiler:v2.2.2")
+          implementation("com.github.google.three-live:compiler:v2.3.0")
           // Host-JS-engine apps (zero bundled Boa): use :runtime + :kernels instead of :compiler
           // Optional adapters: :filament, :arcore, :firebase-ai, :detect-mlkit, :hands-androidxr, :hands-mediapipe
         }
@@ -442,7 +442,7 @@ the same way without a network:
     *   **GitHub Packages Maven
         (`https://maven.pkg.github.com/google/three-live`):** Configure the
         repository in `settings.gradle.kts` and add
-        `implementation("com.google.threelive:compiler:2.2.2")` (plus optional
+        `implementation("com.google.threelive:compiler:2.3.0")` (plus optional
         `:filament`, `:arcore`, `:firebase-ai`, `:detect-mlkit`, `:hands-androidxr`,
         `:hands-mediapipe`).
     *   **Prebuilt AAR:** Download `three-live-compiler-release.aar` (includes
@@ -451,15 +451,15 @@ the same way without a network:
         **[GitHub Releases](https://github.com/google/three-live/releases)**
         into `app/libs/` and add
         `implementation(files("libs/three-live-compiler-release.aar"))`.
-    *   **Maven Local (`com.google.threelive:compiler:2.2.2`):** Run
+    *   **Maven Local (`com.google.threelive:compiler:2.3.0`):** Run
         `./gradlew :mobile:android:publishReleasePublicationToMavenLocal` and
-        add `implementation("com.google.threelive:compiler:2.2.2")`.
+        add `implementation("com.google.threelive:compiler:2.3.0")`.
     *   **From source:** Run `make android` (or
         `bash scripts/build_android_aar.sh`).
 *   **2. iOS, macOS, and visionOS (Swift Package Manager):**
 
     ```swift
-    .package(url: "https://github.com/google/three-live.git", from: "2.2.2")
+    .package(url: "https://github.com/google/three-live.git", from: "2.3.0")
     ```
 
     Swift Package Manager automatically resolves the prebuilt, checksum-pinned

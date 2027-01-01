@@ -1,7 +1,7 @@
 {
   "name": "three-live-monorepo",
   "private": true,
-  "version": "2.2.2",
+  "version": "2.3.0",
   "mcpName": "io.github.google/three-live",
   "description": "Sandboxed Three.js for AI, mobile, and CAD: MCP tools, parametric domain kits, and on-device native compilation to Filament, RealityKit, GLB, and USDZ",
   "author": "Google LLC",
