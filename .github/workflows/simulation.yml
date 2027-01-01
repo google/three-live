@@ -1,0 +1,78 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Simulation package
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  core:
+    # The replay test makes each platform prove that it reaches the same state as the others.
+    name: Core (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
+          rustup default stable
+          rustup target add wasm32-unknown-unknown
+
+      - name: Run tests
+        run: cargo test --locked -p three-live-sim-core
+
+      # Optimized code may combine or reorder arithmetic differently, so it needs its own check.
+      - name: Run tests (release profile)
+        run: cargo test --locked --profile ci-release -p three-live-sim-core
+
+      - name: Time 200 moving bodies
+        run: cargo run --locked --profile ci-release -p three-live-sim-core --example bench
+
+      - name: Check formatting, lints, layers, and the build without physics
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          cargo fmt -p three-live-sim-core --check
+          cargo clippy --locked -p three-live-sim-core --all-targets -- -D warnings
+          cargo clippy --locked -p three-live-sim-core --no-default-features -- -D warnings
+          scripts/check_simulation_layers.sh
+
+      - name: Run the same replay in WebAssembly
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          cargo build --locked --release -p three-live-sim-core --target wasm32-unknown-unknown
+          node simulation/web/tests/replay_test.mjs
