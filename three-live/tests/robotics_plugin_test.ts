@@ -173,6 +173,7 @@ function packGlb(jsonStr: string): Uint8Array {
 
   let requestRenderCalls = 0;
   let syncRenderCalls = 0;
+  let shadowInvalidateCalls = 0;
   const attrs = new Map<string, string>([['robotics-frames', 'true']]);
   const listeners = new Map<string, Array<(e: Event) => void>>();
   const events: Array<{type: string; detail: unknown}> = [];
@@ -189,6 +190,9 @@ function packGlb(jsonStr: string): Uint8Array {
     bounds: {radius: 1.0},
     requestRender() {
       requestRenderCalls++;
+    },
+    invalidateShadowMap() {
+      shadowInvalidateCalls++;
     },
     render() {
       syncRenderCalls++;
@@ -241,10 +245,12 @@ function packGlb(jsonStr: string): Uint8Array {
   const pluginMeshes = (fakeViewer.meshes as Array<{isPluginMesh?: boolean}>).filter((m) => m.isPluginMesh);
   assert.equal(pluginMeshes.length, 3);
 
-  // Drive shoulder +90 deg; verify SINGLE requestRender call and visual child moves to (+1.5, 0, 0) glTF!
+  // Drive shoulder +90 deg; verify SINGLE requestRender + shadow invalidation and visual child moves to (+1.5, 0, 0) glTF!
   const beforeCalls = requestRenderCalls;
+  const beforeShadows = shadowInvalidateCalls;
   assert.equal(fakeHost.setRobotJoint!('shoulder', Math.PI / 2), true);
   assert.equal(requestRenderCalls - beforeCalls, 1, 'setJoint must request exactly 1 render frame');
+  assert.equal(shadowInvalidateCalls - beforeShadows, 1, 'setJoint must invalidate cached shadow maps');
   assert.equal(syncRenderCalls, 0);
   assert.equal(fakeHost.setRobotJoint!('nonexistent', 0.5), false);
   assert.ok(

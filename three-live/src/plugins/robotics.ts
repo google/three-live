@@ -245,7 +245,7 @@ function buildFrameAxisGeo(frames: readonly WorldTrs[], axisIdx: 0 | 1 | 2, len:
 }
 
 function makeAxisMesh(name: string, g: AxisGeo, c: [number, number, number, number]): any {
-  return {
+  const m = {
     name,
     visible: true,
     isPluginMesh: true,
@@ -256,22 +256,17 @@ function makeAxisMesh(name: string, g: AxisGeo, c: [number, number, number, numb
       {
         vao: null,
         buffers: [],
-        positions: g.p,
-        normals: g.n,
-        indices: g.i,
-        indexCount: g.i.length,
-        indexType: g.i instanceof Uint32Array ? 5125 : 5123,
         baseColor: c,
         metallic: 0,
         roughness: 1,
-        emissiveFactor: [c[0], c[1], c[2]],
+        emissiveFactor: c.slice(0, 3),
         doubleSided: true,
         unlit: true,
-        alwaysOnTop: false,
-        _threeDirty: true,
       },
     ],
   };
+  updateAxisMesh(m, g);
+  return m;
 }
 
 function updateAxisMesh(mesh: any, g: AxisGeo): void {
@@ -286,9 +281,11 @@ function updateAxisMesh(mesh: any, g: AxisGeo): void {
   delete pr._boundingSphere;
 }
 
+const warn = (e: unknown) => console.warn('[three-live/robotics]', e);
+
 function requestRender(viewer: any): void {
-  if (typeof viewer?.requestRender === 'function') viewer.requestRender();
-  else if (typeof viewer?.render === 'function') viewer.render();
+  if (viewer?.requestRender) viewer.requestRender();
+  else viewer?.render?.();
 }
 
 function composeTrsMat4(t: readonly number[], q: readonly number[], s: readonly number[], o: Float64Array): void {
@@ -412,7 +409,7 @@ function detectEmbeddedRec(el: RoboticsHostElement, gltf: unknown, viewer: any):
             : null;
       if (found) return found;
     } catch (e) {
-      console.warn('[three-live/robotics]', e);
+      warn(e);
     }
   }
   return undefined;
@@ -634,9 +631,10 @@ const DARK_PANEL =
 const SMALL_BTN =
   'background:#1e293b;color:#f8fafc;border:1px solid #334155;border-radius:5px;padding:2px 7px;font-size:11px;cursor:pointer;';
 
+const isGapStatus = (t?: string) => t === 'gap' || t === 'no_data';
+
 function jointLabel(j: RobotJointState): string {
-  const g = j.trackStatus === 'gap' || j.trackStatus === 'no_data' ? ' (gap)' : '';
-  return `${formatJointValue(j.kind, j.value)}${j.mimic ? ' (mimic)' : ''}${g}`;
+  return `${formatJointValue(j.kind, j.value)}${j.mimic ? ' (mimic)' : ''}${isGapStatus(j.trackStatus) ? ' (gap)' : ''}`;
 }
 
 function renderUi(ctrl: RoboticsController, s: CtrlState): void {
@@ -710,8 +708,7 @@ function renderUi(ctrl: RoboticsController, s: CtrlState): void {
     const row = mkEl('div', 'margin-bottom:6px;');
     const top = mkEl('div', 'display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:11px;');
     const lbl = mkEl('span', 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', j.id);
-    const gap = j.trackStatus === 'gap' || j.trackStatus === 'no_data';
-    const vs = mkEl('span', `font-variant-numeric:tabular-nums;color:${gap ? '#fbbf24' : '#cbd5e1'};flex-shrink:0;`, jointLabel(j));
+    const vs = mkEl('span', `font-variant-numeric:tabular-nums;color:${isGapStatus(j.trackStatus) ? '#fbbf24' : '#cbd5e1'};flex-shrink:0;`, jointLabel(j));
     const key = `${j.robotId}/${j.id}`;
     s.vs.set(key, vs);
     top.append(lbl, vs);
@@ -752,7 +749,7 @@ function syncUi(ctrl: RoboticsController, s: CtrlState): void {
     const vs = s.vs.get(key);
     if (vs) {
       vs.textContent = jointLabel(j);
-      vs.style.color = j.trackStatus === 'gap' || j.trackStatus === 'no_data' ? '#fbbf24' : '#cbd5e1';
+      vs.style.color = isGapStatus(j.trackStatus) ? '#fbbf24' : '#cbd5e1';
     }
     const sl = s.sl.get(key);
     if (sl && sl.value !== String(j.value)) sl.value = String(j.value);
@@ -845,7 +842,7 @@ function renderReplayBar(ctrl: RoboticsController, s: CtrlState): void {
       const wp = Math.min(100 - lp, Math.max(0.5, ((g.endNs - g.startNs) / dur) * 100));
       const cut = mkEl(
         'div',
-        `position:absolute;left:${lp}%;width:${wp}%;top:0;bottom:0;background:repeating-linear-gradient(-45deg,${g.kind === 'all' ? 'rgba(15,23,42,0.92)' : 'rgba(56,189,248,0.25)'} 0 4px,rgba(245,158,11,0.55) 4px 8px);${g.kind === 'all' ? 'border-left:1px solid #f59e0b;border-right:1px solid #f59e0b;' : ''}`,
+        `position:absolute;left:${lp}%;width:${wp}%;top:0;bottom:0;background:repeating-linear-gradient(-45deg,${g.kind === 'all' ? 'rgba(15,23,42,0.92)' : 'rgba(56,189,248,0.25)'} 0 4px,rgba(245,158,11,0.55) 4px 8px);${g.kind === 'all' ? 'border-inline:1px solid #f59e0b;' : ''}`,
       );
       cut.setAttribute('data-gap-kind', g.kind);
       clip.appendChild(cut);
@@ -862,6 +859,7 @@ function renderReplayBar(ctrl: RoboticsController, s: CtrlState): void {
     }
   };
   let drag = false;
+  const endDrag = () => (drag = false);
   tb.addEventListener('pointerdown', (ev: PointerEvent) => {
     if (ev.button !== 0) return;
     drag = true;
@@ -874,8 +872,8 @@ function renderReplayBar(ctrl: RoboticsController, s: CtrlState): void {
   tb.addEventListener('pointermove', (ev: PointerEvent) => {
     if (drag) scrub(ev.clientX);
   });
-  tb.addEventListener('pointerup', () => (drag = false));
-  tb.addEventListener('pointercancel', () => (drag = false));
+  tb.addEventListener('pointerup', endDrag);
+  tb.addEventListener('pointercancel', endDrag);
   tb.addEventListener('keydown', (ev: KeyboardEvent) => {
     if (dur <= 0 || !s.ck) return;
     const step = Math.max(10_000_000, Math.round(dur / 50));
@@ -919,6 +917,7 @@ function applySolved(ctrl: RoboticsController, s: CtrlState, viewer: any, solved
   s.sv = solved;
   s.jv = [...solved.resolvedJoints];
   propagate(s, viewer, solved);
+  viewer?.invalidateShadowMap?.();
   syncOverlays(s, viewer, false);
   requestRender(viewer);
   syncUi(ctrl, s);
@@ -1024,6 +1023,14 @@ function syncAttrs(ctrl: RoboticsController, s: CtrlState, viewer?: any, render 
 }
 
 /** Per-element articulated robotics controller, joint-slider UI, and recording replay engine. */
+function resetModelState(s: CtrlState): void {
+  clearRec(s);
+  s.ra = s.md = s.gf = s.sv = s.lk = null;
+  s.jv = [];
+  s.sn = [];
+  s.se.clear();
+}
+
 export class RoboticsController {
   private readonly __c: CtrlState;
 
@@ -1079,18 +1086,10 @@ export class RoboticsController {
   public refresh(viewer: any): void {
     const s = this.__c;
     clearOverlays(s, viewer, false);
-    clearRec(s);
-    s.ra = null;
-    s.md = null;
-    s.gf = null;
-    s.jv = [];
-    s.sv = null;
+    resetModelState(s);
     s.jm.clear();
     s.fm.clear();
     s.nm.clear();
-    s.sn = [];
-    s.se.clear();
-    s.lk = null;
 
     const gltf = viewer?.gltf;
     if (!gltf || !hasRoboticsMetadata(gltf)) {
@@ -1109,7 +1108,7 @@ export class RoboticsController {
     try {
       parsed = RobotModel.fromGltf(gltf);
     } catch (e) {
-      console.warn('[three-live/robotics]', e);
+      warn(e);
       removeUi(s);
       return;
     }
@@ -1138,7 +1137,7 @@ export class RoboticsController {
         try {
           bindRec(this, s, RobotRecording.fromBytes(emb));
         } catch (e) {
-          console.warn('[three-live/robotics]', e);
+          warn(e);
         }
       }
     }
@@ -1151,15 +1150,7 @@ export class RoboticsController {
   public clear(viewer?: any): void {
     const s = this.__c;
     clearOverlays(s, viewer ?? s.el.viewer, true);
-    clearRec(s);
-    s.ra = null;
-    s.md = null;
-    s.gf = null;
-    s.jv = [];
-    s.sv = null;
-    s.sn = [];
-    s.se.clear();
-    s.lk = null;
+    resetModelState(s);
     removeUi(s);
   }
 
@@ -1453,7 +1444,7 @@ export const roboticsPlugin: ThreeLivePlugin = {
       const slice = extractEmbeddedRecordingFromGltfBin(glbData.gltf, glbData.bin);
       if (slice) embeddedByGltf.set(glbData.gltf, slice);
     } catch (e) {
-      console.warn('[three-live/robotics]', e);
+      warn(e);
     }
   },
   onElementConnected(host: unknown): void {
