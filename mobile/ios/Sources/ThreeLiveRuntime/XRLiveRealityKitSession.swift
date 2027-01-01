@@ -1104,7 +1104,9 @@
             let normalBias = RenderScalePolicy.computeDirectionalShadowNormalBias(
               frustumHalfExtent: tight.halfExtent, mapSize: mapSize)
             var shadow = sun.shadow ?? DirectionalLightComponent.Shadow()
-            shadow.maximumDistance = tight.maximumDistance
+            #if !os(tvOS)
+              shadow.maximumDistance = tight.maximumDistance
+            #endif
             shadow.depthBias = RenderScalePolicy.computeRealityKitDepthBias(
               normalBiasMeters: normalBias, isExplicit: false)
             sun.shadow = shadow
@@ -1188,7 +1190,9 @@
                   frustumHalfExtent: tight.halfExtent,
                   mapSize: mapSize,
                   explicitNormalBias: explicitBias)
-                shadow.maximumDistance = tight.maximumDistance
+                #if !os(tvOS)
+                  shadow.maximumDistance = tight.maximumDistance
+                #endif
                 shadow.depthBias = RenderScalePolicy.computeRealityKitDepthBias(
                   normalBiasMeters: normalBias,
                   isExplicit: explicitBias != nil)
@@ -1424,7 +1428,9 @@
             let normalBias = RenderScalePolicy.computeDirectionalShadowNormalBias(
               frustumHalfExtent: tight.halfExtent, mapSize: mapSize)
             var shadow = DirectionalLightComponent.Shadow()
-            shadow.maximumDistance = tight.maximumDistance
+            #if !os(tvOS)
+              shadow.maximumDistance = tight.maximumDistance
+            #endif
             shadow.depthBias = RenderScalePolicy.computeRealityKitDepthBias(
               normalBiasMeters: normalBias, isExplicit: false)
             keyLight.shadow = shadow
@@ -1501,7 +1507,9 @@
                   frustumHalfExtent: tight.halfExtent,
                   mapSize: mapSize,
                   explicitNormalBias: explicitBias)
-                shadow.maximumDistance = tight.maximumDistance
+                #if !os(tvOS)
+                  shadow.maximumDistance = tight.maximumDistance
+                #endif
                 shadow.depthBias = RenderScalePolicy.computeRealityKitDepthBias(
                   normalBiasMeters: normalBias,
                   isExplicit: explicitBias != nil)
