@@ -89,6 +89,19 @@
       set { defaults.set(newValue?.uuidString, forKey: storageKey) }
     }
 
+    /// Anchors that are no longer used but may still be in the system. They are removed when
+    /// ARKit next reports them.
+    private(set) var leftoverIDs: Set<UUID> {
+      get {
+        let stored = defaults.stringArray(forKey: storageKey + ":leftover") ?? []
+        return Set(stored.compactMap(UUID.init(uuidString:)))
+      }
+      set {
+        let strings = newValue.isEmpty ? nil : newValue.map(\.uuidString)
+        defaults.set(strings, forKey: storageKey + ":leftover")
+      }
+    }
+
     /// Starts looking for the saved place. Does nothing if it is already started.
     public func start() async throws {
       guard provider == nil else { return }
@@ -128,6 +141,10 @@
         }
         for await update in updates {
           guard let self, !Task.isCancelled, self.provider === next else { return }
+          if update.event == .added, self.leftoverIDs.contains(update.anchor.id) {
+            try? await self.remove(update.anchor.id, from: next)
+            continue
+          }
           self.update(
             update.anchor.id, pose: XRPose(matrix: update.anchor.originFromAnchorTransform),
             tracked: update.anchor.isTracked, removed: update.event == .removed)
@@ -152,7 +169,7 @@
       let previous = savedID
       savedID = anchor.id
       if self.provider === provider { self.pose = pose }
-      if let previous { try? await provider.removeAnchor(forID: previous) }
+      if let previous { try? await remove(previous, from: provider) }
     }
 
     /// Forgets the saved place.
@@ -161,11 +178,19 @@
       guard let id = savedID else { return }
       savedID = nil
       pose = nil
+      try await remove(id, from: provider)
+    }
+
+    /// Remembers the anchor until it is gone, because `stop()` or an error can prevent this.
+    private func remove(_ id: UUID, from provider: WorldTrackingProvider) async throws {
+      leftoverIDs.insert(id)
       try await provider.removeAnchor(forID: id)
+      leftoverIDs.remove(id)
     }
 
     /// Applies an anchor update from ARKit, which also reports the app's other anchors.
     func update(_ id: UUID, pose: XRPose, tracked: Bool, removed: Bool) {
+      if removed { leftoverIDs.remove(id) }
       guard id == savedID else { return }
       if removed {
         savedID = nil

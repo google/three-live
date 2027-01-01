@@ -97,6 +97,23 @@
         XCTAssertNil(place.pose)
         place.stop()
       }
+
+      func testAnAnchorThatCouldNotBeRemovedIsRemembered() async throws {
+        let place = XRWorldAnchorSource(name: "room", defaults: defaults)
+        place.capabilities = ThreeLiveCapabilities(sensors: true, storage: true)
+        try await place.start()
+        do {
+          // The simulator has no such anchor to remove.
+          try await place.clear()
+          XCTFail("clear() should throw")
+        } catch {}
+        place.stop()
+        XCTAssertFalse(place.hasSavedPlace)
+        let reopened = XRWorldAnchorSource(name: "room", defaults: defaults)
+        XCTAssertEqual(reopened.leftoverIDs, [id])
+        reopened.update(id, pose: at(0), tracked: false, removed: true)
+        XCTAssertEqual(reopened.leftoverIDs, [])
+      }
     #endif
 
     func testSaveAndClearNeedStart() async {
