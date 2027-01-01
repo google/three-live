@@ -30,10 +30,11 @@ pub const MAX_JOINTS: usize = 4_096;
 pub const MAX_LINKS: usize = 4_096;
 pub const MAX_FRAMES: usize = 4_096;
 
-/// GLB magic (`"glTF"`) and JSON chunk type (`"JSON"`).
+/// GLB magic (`"glTF"`), JSON chunk type (`"JSON"`), and BIN chunk type (`"BIN\0"`).
 pub(crate) const GLB_MAGIC: &[u8; 4] = b"glTF";
 const GLB_VERSION_2: u32 = 2;
-const GLB_CHUNK_JSON: u32 = 0x4E4F_534A;
+pub(crate) const GLB_CHUNK_JSON: u32 = 0x4E4F_534A;
+pub(crate) const GLB_CHUNK_BIN: u32 = 0x004E_4942;
 
 /// Structured validation or parsing error.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,6 +160,8 @@ pub(crate) struct ParsedScene {
     /// Full topological chain of all scene nodes needed to compute world poses of robots, links,
     /// and frames (ancestors of robots + all robot links + frame nodes).
     pub eval_nodes: Vec<EvalNode>,
+    /// Index into `eval_nodes` for each `metadata.robots[i]`.
+    pub robot_eval_indices: Vec<usize>,
     /// Index into `eval_nodes` for each `metadata.links[i]`.
     pub link_eval_indices: Vec<usize>,
     /// Index into `eval_nodes` for each `metadata.movable_nodes[i]`.
@@ -176,6 +179,8 @@ pub(crate) struct EvalNode {
     pub bind_t: [f64; 3],
     pub bind_q: [f64; 4],
     pub bind_scale: f64,
+    /// Optional robot root driven by a dynamic base pose (`index` into `metadata.robots`).
+    pub robot_index: Option<usize>,
     /// Optional movable joint driving this node (`index` into `metadata.joints`).
     pub joint_index: Option<usize>,
 }
@@ -235,6 +240,52 @@ pub(crate) fn parse_glb_header(
     Ok((total_len, chunk_len))
 }
 
+/// Extracts the UTF-8 JSON chunk and optional BIN chunk from a binary GLB 2.0 container.
+pub fn extract_glb_chunks(glb: &[u8]) -> Result<(&str, Option<&[u8]>), RobotError> {
+    if glb.len() < 20 {
+        return Err(RobotError::new("GLB is too short (minimum 20 bytes)"));
+    }
+    let hdr: &[u8; 20] = glb[0..20].try_into().expect("slice length checked >= 20");
+    let (total_len, chunk_len) = parse_glb_header(hdr, glb.len())?;
+    let json_str = std::str::from_utf8(&glb[20..20 + chunk_len])
+        .map_err(|e| RobotError::new(format!("GLB JSON chunk is not valid UTF-8: {e}")))?;
+
+    let mut pos = 20 + chunk_len;
+    let mut chunk_idx = 1usize;
+    let mut bin_chunk: Option<&[u8]> = None;
+    while pos < total_len {
+        let hdr_end =
+            pos.checked_add(8).ok_or_else(|| RobotError::new("GLB chunk offset overflow"))?;
+        if hdr_end > total_len {
+            return Err(RobotError::new(format!(
+                "truncated GLB chunk {chunk_idx} header at offset {pos}"
+            )));
+        }
+        let clen =
+            u32::from_le_bytes([glb[pos], glb[pos + 1], glb[pos + 2], glb[pos + 3]]) as usize;
+        let ctype = u32::from_le_bytes([glb[pos + 4], glb[pos + 5], glb[pos + 6], glb[pos + 7]]);
+        if !clen.is_multiple_of(4) {
+            return Err(RobotError::new(format!(
+                "GLB chunk {chunk_idx} length {clen} is not 4-byte aligned"
+            )));
+        }
+        let data_end = hdr_end
+            .checked_add(clen)
+            .ok_or_else(|| RobotError::new("GLB chunk length overflow"))?;
+        if data_end > total_len {
+            return Err(RobotError::new(format!(
+                "GLB chunk {chunk_idx} extends past declared GLB length"
+            )));
+        }
+        if chunk_idx == 1 && ctype == GLB_CHUNK_BIN {
+            bin_chunk = Some(&glb[hdr_end..data_end]);
+        }
+        pos = data_end;
+        chunk_idx += 1;
+    }
+    Ok((json_str, bin_chunk))
+}
+
 /// Extracts the UTF-8 JSON chunk from a binary GLB 2.0 container.
 pub fn extract_gltf_json_from_glb(glb: &[u8]) -> Result<&str, RobotError> {
     if glb.len() < 20 {
@@ -244,6 +295,151 @@ pub fn extract_gltf_json_from_glb(glb: &[u8]) -> Result<&str, RobotError> {
     let (_, chunk_len) = parse_glb_header(hdr, glb.len())?;
     std::str::from_utf8(&glb[20..20 + chunk_len])
         .map_err(|e| RobotError::new(format!("GLB JSON chunk is not valid UTF-8: {e}")))
+}
+
+/// Parses a GLB's JSON chunk to locate an optional embedded `.tlrec` slice `(byte_offset, byte_len)`
+/// inside GLB buffer 0 (the BIN chunk), without requiring the BIN chunk bytes in memory.
+pub(crate) fn parse_embedded_recording_slice_spec(
+    json_str: &str,
+) -> Result<Option<(usize, usize)>, RobotError> {
+    if json_str.len() > MAX_GLTF_JSON_BYTES {
+        return Err(RobotError::new(format!(
+            "glTF JSON ({} bytes) exceeds limit ({MAX_GLTF_JSON_BYTES} bytes)",
+            json_str.len()
+        )));
+    }
+    let root: Value = serde_json::from_str(json_str)
+        .map_err(|e| RobotError::new(format!("invalid glTF JSON: {e}")))?;
+
+    let Some(scenes) = root.get("scenes").and_then(Value::as_array) else {
+        return Ok(None);
+    };
+    if scenes.is_empty() {
+        return Ok(None);
+    }
+    let scene_idx = match root.get("scene") {
+        None | Some(Value::Null) => 0usize,
+        Some(v) => v.as_u64().and_then(|x| usize::try_from(x).ok()).ok_or_else(|| {
+            RobotError::new(format!("glTF `scene` index must be a non-negative integer, got {v}"))
+        })?,
+    };
+    let scene = scenes.get(scene_idx).ok_or_else(|| {
+        RobotError::new(format!(
+            "glTF active scene index {scene_idx} out of bounds (scenes={})",
+            scenes.len()
+        ))
+    })?;
+
+    let Some(rec_val) = scene
+        .get("extras")
+        .and_then(Value::as_object)
+        .and_then(|e| e.get("threeLive"))
+        .and_then(Value::as_object)
+        .and_then(|tl| tl.get("robotics"))
+        .and_then(Value::as_object)
+        .and_then(|r| r.get("recording"))
+    else {
+        return Ok(None);
+    };
+    if rec_val.is_null() {
+        return Ok(None);
+    }
+    let rec_obj = rec_val.as_object().ok_or_else(|| {
+        RobotError::new("scenes[*].extras.threeLive.robotics.recording must be an object")
+    })?;
+    let ver = rec_obj
+        .get("version")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| RobotError::new("embedded recording metadata missing integer `version`"))?;
+    if ver != ROBOTICS_SCHEMA_VERSION as u64 {
+        return Err(RobotError::new(format!(
+            "unsupported embedded recording version {ver} (expected {ROBOTICS_SCHEMA_VERSION})"
+        )));
+    }
+    let bv_idx = rec_obj
+        .get("bufferView")
+        .and_then(Value::as_u64)
+        .and_then(|x| usize::try_from(x).ok())
+        .ok_or_else(|| {
+            RobotError::new("embedded recording metadata missing non-negative integer `bufferView`")
+        })?;
+
+    let bvs = root.get("bufferViews").and_then(Value::as_array).ok_or_else(|| {
+        RobotError::new("GLB has embedded recording reference but no `bufferViews`")
+    })?;
+    let bv = bvs.get(bv_idx).and_then(Value::as_object).ok_or_else(|| {
+        RobotError::new(format!(
+            "embedded recording bufferView {bv_idx} out of bounds (bufferViews={})",
+            bvs.len()
+        ))
+    })?;
+    let buffer_val = bv.get("buffer").ok_or_else(|| {
+        RobotError::new(format!("embedded recording bufferView {bv_idx} missing required `buffer`"))
+    })?;
+    let buffer_idx = buffer_val.as_u64().ok_or_else(|| {
+        RobotError::new(format!(
+            "embedded recording bufferView {bv_idx} `buffer` must be integer 0, got {buffer_val}"
+        ))
+    })?;
+    if buffer_idx != 0 {
+        return Err(RobotError::new(format!(
+            "embedded recording bufferView {bv_idx} must reference GLB buffer 0 (got {buffer_idx})"
+        )));
+    }
+    let bv_offset = bv
+        .get("byteOffset")
+        .map(|v| {
+            v.as_u64()
+                .and_then(|x| usize::try_from(x).ok())
+                .ok_or_else(|| RobotError::new("invalid bufferView `byteOffset`"))
+        })
+        .transpose()?
+        .unwrap_or(0);
+    let bv_len = bv
+        .get("byteLength")
+        .and_then(Value::as_u64)
+        .and_then(|x| usize::try_from(x).ok())
+        .ok_or_else(|| RobotError::new("embedded recording bufferView missing `byteLength`"))?;
+
+    let rec_len = match rec_obj.get("byteLength") {
+        None | Some(Value::Null) => bv_len,
+        Some(v) => {
+            let n = v.as_u64().and_then(|x| usize::try_from(x).ok()).ok_or_else(|| {
+                RobotError::new("embedded recording `byteLength` must be a non-negative integer")
+            })?;
+            if n > bv_len {
+                return Err(RobotError::new(format!(
+                    "embedded recording byteLength ({n}) exceeds bufferView byteLength ({bv_len})"
+                )));
+            }
+            n
+        }
+    };
+    Ok(Some((bv_offset, rec_len)))
+}
+
+/// Extracts an optional embedded `.tlrec` binary slice referenced by
+/// `scenes[active].extras.threeLive.robotics.recording` from a binary GLB 2.0 container.
+///
+/// Returns `Ok(None)` when the GLB has no embedded recording reference.
+pub fn extract_embedded_recording_from_glb(glb: &[u8]) -> Result<Option<&[u8]>, RobotError> {
+    let (json_str, bin_chunk) = extract_glb_chunks(glb)?;
+    let Some((bv_offset, rec_len)) = parse_embedded_recording_slice_spec(json_str)? else {
+        return Ok(None);
+    };
+    let bin = bin_chunk.ok_or_else(|| {
+        RobotError::new("GLB declares an embedded recording bufferView but has no BIN chunk")
+    })?;
+    let end = bv_offset
+        .checked_add(rec_len)
+        .ok_or_else(|| RobotError::new("embedded recording byteOffset + byteLength overflow"))?;
+    if end > bin.len() {
+        return Err(RobotError::new(format!(
+            "embedded recording slice [{bv_offset}..{end}] exceeds GLB BIN chunk ({} bytes)",
+            bin.len()
+        )));
+    }
+    Ok(Some(&bin[bv_offset..end]))
 }
 
 /// Accepts either a binary GLB 2.0 or raw UTF-8 glTF JSON bytes and extracts the JSON string.
@@ -643,10 +839,23 @@ pub(crate) fn parse_gltf_json(json_str: &str) -> Result<ParsedScene, RobotError>
             }
         }
 
-        eval_nodes.push(EvalNode { eval_parent, bind_t, bind_q, bind_scale, joint_index });
+        let robot_index = robot_roots.iter().position(|r| r.node_index == ni);
+        eval_nodes.push(EvalNode {
+            eval_parent,
+            bind_t,
+            bind_q,
+            bind_scale,
+            robot_index,
+            joint_index,
+        });
         eval_cum_scale.push(cum_scale);
         node_to_eval[ni] = Some(eval_idx);
     }
+
+    let robot_eval_indices: Vec<usize> = robot_roots
+        .iter()
+        .map(|r| node_to_eval[r.node_index].expect("every robot root was marked needed"))
+        .collect();
 
     // 6. Collect named frames: dedicated `robotics.frame` nodes first, then `extras.frames`
     //    parsed ONLY on active robot links. A link `extras.frames` entry whose name matches a
@@ -756,6 +965,7 @@ pub(crate) fn parse_gltf_json(json_str: &str) -> Result<ParsedScene, RobotError>
     Ok(ParsedScene {
         metadata,
         eval_nodes,
+        robot_eval_indices,
         link_eval_indices,
         movable_eval_indices,
         frame_bindings,
@@ -821,6 +1031,12 @@ fn extract_active_scene_roots(
                     roots.push(ni);
                 }
                 return Ok(roots);
+            } else if let Some(v) = root.get("scene") {
+                if !v.is_null() {
+                    return Err(RobotError::new(
+                        "glTF specifies `scene` index with an empty `scenes` array",
+                    ));
+                }
             }
         }
     } else if let Some(v) = root.get("scene") {

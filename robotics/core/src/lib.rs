@@ -12,20 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Shared robotics kinematics core for Three-Live.
+//! Shared robotics kinematics and replay core for Three-Live.
 //!
 //! Parses and validates `extras.threeLive.robotics` (v1) metadata from binary GLB or glTF JSON
-//! scenes, resolves joint limits and mimic dependencies, and evaluates `f64` forward kinematics
-//! for articulated links and named frames.
+//! scenes, resolves joint limits and mimic dependencies, evaluates `f64` forward kinematics for
+//! articulated links, base poses, and named frames, and replays `.tlrec` v1 binary recordings
+//! deterministically with explicit gap semantics.
 //!
 //! Used directly in Rust (CLI / tests), via C ABI on iOS/macOS, and via JNI on Android.
 //! Base `three-live` does not depend on this crate, and this crate has no dependency on Boa,
-//! Rapier, `simulation`, or any renderer.
+//! Rapier, `simulation`, MCAP/ZSTD/LZ4, or any renderer.
 
 pub mod api;
 pub mod fk;
 #[cfg(feature = "jni")]
 pub mod jni;
+pub mod recording;
 pub mod schema;
 
 // Handles, panic guard, and shared buffer checks shared with Three-Live's stateful native modules.
@@ -33,9 +35,18 @@ pub mod schema;
 #[path = "../../../compiler/src/native_layer.rs"]
 mod native_layer;
 
-pub use fk::{BufferLayout, FramePose, LocalTrs, RobotModel, SolveResult, WorldTrs};
+pub use fk::{BufferLayout, FramePose, LocalTrs, RobotModel, SolveResult, WorldTrs, TRS_STRIDE};
+pub use recording::{
+    embed_tlrec_into_glb, encode_tlrec, slerp_shortest_arc, BasePoseTrackInput, BasePoseTrackSpec,
+    BoundRecording, BoundRecordingMetadata, DecodedBasePoseTrack, DecodedJointTrack,
+    DecodedTimeTable, JointTrackInput, JointTrackSpec, RecordingBuildInput, RecordingExtraMetadata,
+    RecordingHeader, ReplayClock, ReplayOverallStatus, ReplaySampleResult, RobotRecording,
+    TimeTableInput, TimeTableSpec, TimelineGap, TimelineGapKind, TrackInterpolation, TrackStatus,
+    ValueType, NO_GAP_SENTINEL_NS, TLREC_MAGIC, TLREC_SCHEMA_VERSION, TLREC_VERSION,
+};
 pub use schema::{
-    extract_gltf_json_from_glb, validate_robot_glb, validate_robot_gltf_json, JointKind, MimicSpec,
-    MovableNodeMeta, RobotError, RobotFrameMeta, RobotJointMeta, RobotLinkMeta, RobotMetadata,
-    RobotRootMeta, ROBOTICS_SCHEMA_VERSION,
+    extract_embedded_recording_from_glb, extract_glb_chunks, extract_gltf_json_from_glb,
+    validate_robot_glb, validate_robot_gltf_json, JointKind, MimicSpec, MovableNodeMeta,
+    RobotError, RobotFrameMeta, RobotJointMeta, RobotLinkMeta, RobotMetadata, RobotRootMeta,
+    ROBOTICS_SCHEMA_VERSION,
 };

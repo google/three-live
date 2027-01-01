@@ -29,6 +29,10 @@ pub struct LocalTrs {
     pub rotation: [f64; 4],
 }
 
+impl LocalTrs {
+    pub const IDENTITY: Self = Self { translation: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0] };
+}
+
 /// World-space (glTF scene-space) translation + unit quaternion.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WorldTrs {
@@ -73,6 +77,7 @@ impl BufferLayout {
 pub struct SolveResult {
     pub resolved_joints: Vec<f64>,
     pub movable_local_trs: Vec<LocalTrs>,
+    pub root_local_trs: Vec<LocalTrs>,
     pub link_world_trs: Vec<WorldTrs>,
     pub frame_world_trs: Vec<FramePose>,
 }
@@ -83,13 +88,17 @@ pub struct RobotModel {
     parsed: ParsedScene,
     layout: BufferLayout,
     metadata_json: String,
+    fingerprint: u64,
     // Reusable scratch buffers so `solve_into_buffer` performs zero heap allocations per call.
     scratch_joints: Vec<f64>,
+    scratch_base_t: Vec<[f64; 3]>,
+    scratch_base_q: Vec<[f64; 4]>,
     scratch_local_t: Vec<[f64; 3]>,
     scratch_local_q: Vec<[f64; 4]>,
     scratch_world_t: Vec<[f64; 3]>,
     scratch_world_q: Vec<[f64; 4]>,
     scratch_world_s: Vec<f64>,
+    scratch_frame_world: Vec<WorldTrs>,
 }
 
 impl RobotModel {
@@ -153,18 +162,30 @@ impl RobotModel {
 
         let metadata_json = serde_json::to_string(&parsed.metadata)
             .map_err(|e| RobotError::new(format!("failed to serialize robot metadata: {e}")))?;
+        let fingerprint = fnv1a_64(metadata_json.as_bytes());
 
+        let robot_count = parsed.metadata.robots.len();
         let eval_len = parsed.eval_nodes.len();
         Ok(Self {
             parsed,
             layout,
             metadata_json,
+            fingerprint,
             scratch_joints: vec![0.0; joint_count],
+            scratch_base_t: vec![[0.0; 3]; robot_count],
+            scratch_base_q: vec![[0.0, 0.0, 0.0, 1.0]; robot_count],
             scratch_local_t: vec![[0.0; 3]; eval_len],
             scratch_local_q: vec![[0.0, 0.0, 0.0, 1.0]; eval_len],
             scratch_world_t: vec![[0.0; 3]; eval_len],
             scratch_world_q: vec![[0.0, 0.0, 0.0, 1.0]; eval_len],
             scratch_world_s: vec![1.0; eval_len],
+            scratch_frame_world: vec![
+                WorldTrs {
+                    translation: [0.0; 3],
+                    rotation: [0.0, 0.0, 0.0, 1.0]
+                };
+                frame_count
+            ],
         })
     }
 
@@ -176,8 +197,24 @@ impl RobotModel {
         &self.metadata_json
     }
 
+    pub(crate) fn fingerprint(&self) -> u64 {
+        self.fingerprint
+    }
+
+    pub(crate) fn mimic_order(&self) -> &[(usize, usize)] {
+        &self.parsed.mimic_order
+    }
+
     pub fn layout(&self) -> BufferLayout {
         self.layout
+    }
+
+    /// Required shared `f64` buffer length for [`crate::recording::BoundRecording::sample_into_buffers`]:
+    /// standard [`BufferLayout::total_doubles`] followed by `robot_count * 7` root local TRS doubles.
+    pub fn recording_buffer_doubles(&self) -> usize {
+        self.layout
+            .total_doubles
+            .saturating_add(self.parsed.metadata.robots.len().saturating_mul(TRS_STRIDE))
     }
 
     /// Returns the default joint values vector (aligned with `metadata().joints`), already
@@ -186,13 +223,38 @@ impl RobotModel {
         self.parsed.metadata.joints.iter().map(|j| j.default_value).collect()
     }
 
-    /// Evaluates FK for `joint_values` and returns owned results.
+    /// Evaluates FK for `joint_values` (identity base pose per robot) and returns owned results.
     pub fn solve(&mut self, joint_values: &[f64]) -> Result<SolveResult, RobotError> {
+        self.reset_base_poses();
         self.evaluate_internal(joint_values)?;
+        self.collect_solve_result()
+    }
 
+    /// Evaluates FK for `joint_values` and per-robot ROS-space base poses (`base_poses.len() == robots.len()`).
+    pub fn solve_with_bases(
+        &mut self,
+        joint_values: &[f64],
+        base_poses: &[LocalTrs],
+    ) -> Result<SolveResult, RobotError> {
+        self.set_base_poses(base_poses)?;
+        self.evaluate_internal(joint_values)?;
+        self.collect_solve_result()
+    }
+
+    fn collect_solve_result(&self) -> Result<SolveResult, RobotError> {
         let movable_local_trs = self
             .parsed
             .movable_eval_indices
+            .iter()
+            .map(|&ei| LocalTrs {
+                translation: self.scratch_local_t[ei],
+                rotation: self.scratch_local_q[ei],
+            })
+            .collect();
+
+        let root_local_trs = self
+            .parsed
+            .robot_eval_indices
             .iter()
             .map(|&ei| LocalTrs {
                 translation: self.scratch_local_t[ei],
@@ -220,6 +282,7 @@ impl RobotModel {
         Ok(SolveResult {
             resolved_joints: self.scratch_joints.clone(),
             movable_local_trs,
+            root_local_trs,
             link_world_trs,
             frame_world_trs,
         })
@@ -227,6 +290,7 @@ impl RobotModel {
 
     /// Evaluates FK in-place on the single host-owned shared buffer with zero allocations.
     pub fn solve_into_buffer(&mut self, buf: &mut [f64]) -> Result<(), RobotError> {
+        self.reset_base_poses();
         let l = self.layout;
         if buf.len() < l.total_doubles {
             return Err(RobotError::new(format!(
@@ -246,15 +310,47 @@ impl RobotModel {
             *dst = src;
         }
         self.resolve_and_propagate()?;
+        self.write_outputs_to_buffer(buf, false, false)
+    }
 
-        // Validate frame world transforms before mutating outputs in `buf`.
+    /// Evaluates FK with explicit joint values and per-robot base poses directly into a
+    /// host-owned shared buffer (`buf.len() >= recording_buffer_doubles()`), writing standard
+    /// outputs plus `root_local_trs` at offset `layout.total_doubles`, with zero allocations.
+    pub(crate) fn solve_with_bases_into_buffer(
+        &mut self,
+        joint_values: &[f64],
+        base_poses: &[LocalTrs],
+        buf: &mut [f64],
+    ) -> Result<(), RobotError> {
+        let needed = self.recording_buffer_doubles();
+        if buf.len() < needed {
+            return Err(RobotError::new(format!(
+                "recording shared buffer too small: got {} doubles, need {needed}",
+                buf.len()
+            )));
+        }
+        if needed == 0 {
+            return Ok(());
+        }
+        self.set_base_poses(base_poses)?;
+        self.evaluate_internal(joint_values)?;
+        self.write_outputs_to_buffer(buf, true, true)
+    }
+
+    fn write_outputs_to_buffer(
+        &mut self,
+        buf: &mut [f64],
+        include_roots: bool,
+        write_inputs_from_resolved: bool,
+    ) -> Result<(), RobotError> {
+        let l = self.layout;
+        // Validate ALL frame world transforms into scratch BEFORE mutating any output in `buf`.
         for (i, fb) in self.parsed.frame_bindings.iter().enumerate() {
-            let pose = self.compute_frame_world(fb)?;
-            write_trs(
-                &mut buf[l.frame_world_trs_offset + i * TRS_STRIDE..],
-                pose.translation,
-                pose.rotation,
-            );
+            self.scratch_frame_world[i] = self.compute_frame_world(fb)?;
+        }
+
+        if write_inputs_from_resolved {
+            buf[..l.joint_count].copy_from_slice(&self.scratch_joints);
         }
 
         // 1. Resolved joint values (post-clamp + mimic).
@@ -279,6 +375,61 @@ impl RobotModel {
             );
         }
 
+        // 4. World TRS per frame.
+        for (i, pose) in self.scratch_frame_world.iter().enumerate() {
+            write_trs(
+                &mut buf[l.frame_world_trs_offset + i * TRS_STRIDE..],
+                pose.translation,
+                pose.rotation,
+            );
+        }
+
+        // 5. Optional local TRS per robot root node (immediately after `frame_world_trs`).
+        if include_roots {
+            let root_offset = l.total_doubles;
+            for (i, &ei) in self.parsed.robot_eval_indices.iter().enumerate() {
+                write_trs(
+                    &mut buf[root_offset + i * TRS_STRIDE..],
+                    self.scratch_local_t[ei],
+                    self.scratch_local_q[ei],
+                );
+            }
+        }
+
+        Ok(())
+    }
+
+    fn reset_base_poses(&mut self) {
+        for t in &mut self.scratch_base_t {
+            *t = [0.0; 3];
+        }
+        for q in &mut self.scratch_base_q {
+            *q = [0.0, 0.0, 0.0, 1.0];
+        }
+    }
+
+    fn set_base_poses(&mut self, base_poses: &[LocalTrs]) -> Result<(), RobotError> {
+        let rc = self.parsed.metadata.robots.len();
+        if base_poses.len() != rc {
+            return Err(RobotError::new(format!(
+                "expected {rc} robot base poses, got {}",
+                base_poses.len()
+            )));
+        }
+        for (i, pose) in base_poses.iter().enumerate() {
+            if !is_finite3(pose.translation) || !is_finite4(pose.rotation) {
+                return Err(RobotError::new(format!("robot {i} base pose must be finite")));
+            }
+            let q = pose.rotation;
+            let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+            if !len.is_finite() || len <= 1e-12 {
+                return Err(RobotError::new(format!(
+                    "robot {i} base pose quaternion has zero or non-finite length"
+                )));
+            }
+            self.scratch_base_t[i] = pose.translation;
+            self.scratch_base_q[i] = [q[0] / len, q[1] / len, q[2] / len, q[3] / len];
+        }
         Ok(())
     }
 
@@ -327,7 +478,13 @@ impl RobotModel {
 
         // 3. Compute local and scene-world transforms in topological order (always from bind pose).
         for (ei, node) in self.parsed.eval_nodes.iter().enumerate() {
-            let (lt, lq) = compute_local_trs(node, joints, &self.scratch_joints);
+            let (lt, lq) = compute_local_trs(
+                node,
+                joints,
+                &self.scratch_joints,
+                &self.scratch_base_t,
+                &self.scratch_base_q,
+            );
             if !is_finite3(lt) || !is_finite4(lq) {
                 return Err(RobotError::new("local joint transform overflowed to non-finite"));
             }
@@ -403,33 +560,50 @@ fn compute_local_trs(
     node: &EvalNode,
     joints: &[crate::schema::RobotJointMeta],
     resolved: &[f64],
+    base_t: &[[f64; 3]],
+    base_q: &[[f64; 4]],
 ) -> ([f64; 3], [f64; 4]) {
+    let (mut t, mut q) = (node.bind_t, node.bind_q);
+    if let Some(ri) = node.robot_index {
+        let bt = base_t[ri];
+        let bq = base_q[ri];
+        if bt != [0.0; 3] || bq != [0.0, 0.0, 0.0, 1.0] {
+            let scaled =
+                [bt[0] * node.bind_scale, bt[1] * node.bind_scale, bt[2] * node.bind_scale];
+            let rot_t = quat_rotate(q, scaled);
+            t = [t[0] + rot_t[0], t[1] + rot_t[1], t[2] + rot_t[2]];
+            q = quat_normalize(quat_mul(q, bq));
+        }
+    }
     let Some(ji) = node.joint_index else {
-        return (node.bind_t, node.bind_q);
+        return (t, q);
     };
     let j = &joints[ji];
     let q_val = resolved[ji];
     match j.kind {
-        JointKind::Fixed => (node.bind_t, node.bind_q),
+        JointKind::Fixed => (t, q),
         JointKind::Revolute | JointKind::Continuous => {
             let half = 0.5 * q_val;
             let (s, c) = half.sin_cos();
             let q_motion = [j.axis[0] * s, j.axis[1] * s, j.axis[2] * s, c];
-            (node.bind_t, quat_normalize(quat_mul(node.bind_q, q_motion)))
+            (t, quat_normalize(quat_mul(q, q_motion)))
         }
         JointKind::Prismatic => {
-            let delta_local = [j.axis[0] * q_val, j.axis[1] * q_val, j.axis[2] * q_val];
-            let delta_parent = quat_rotate(node.bind_q, delta_local);
-            (
-                [
-                    node.bind_t[0] + delta_parent[0],
-                    node.bind_t[1] + delta_parent[1],
-                    node.bind_t[2] + delta_parent[2],
-                ],
-                node.bind_q,
-            )
+            let scaled_q = q_val * node.bind_scale;
+            let delta_local = [j.axis[0] * scaled_q, j.axis[1] * scaled_q, j.axis[2] * scaled_q];
+            let delta_parent = quat_rotate(q, delta_local);
+            ([t[0] + delta_parent[0], t[1] + delta_parent[1], t[2] + delta_parent[2]], q)
         }
     }
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
 }
 
 #[inline]

@@ -25,7 +25,7 @@ extern "C" {
 #endif
 
 /** Matches `three_live_robotics_abi_version()`. */
-#define THREE_LIVE_ROBOTICS_ABI_VERSION 1u
+#define THREE_LIVE_ROBOTICS_ABI_VERSION 2u
 
 /** Status codes (matching Three-Live's `native_layer.rs`). */
 #define THREE_LIVE_ROBOTICS_OK 0
@@ -47,6 +47,22 @@ extern "C" {
 
 /** Doubles written per TRS pose: `[tx, ty, tz, qx, qy, qz, qw]`. */
 #define THREE_LIVE_ROBOTICS_TRS_STRIDE 7
+
+/** Per-track sampling status codes written to `out_track_status` during recording sampling. */
+#define THREE_LIVE_ROBOTICS_TRACK_VALID 0u
+#define THREE_LIVE_ROBOTICS_TRACK_GAP 1u
+#define THREE_LIVE_ROBOTICS_TRACK_NO_DATA 2u
+#define THREE_LIVE_ROBOTICS_TRACK_UNTRACKED 3u
+
+/** Overall recording sample status written to `out_gap_info[0]`. */
+#define THREE_LIVE_ROBOTICS_REPLAY_VALID 0u
+#define THREE_LIVE_ROBOTICS_REPLAY_PARTIAL_GAP 1u
+#define THREE_LIVE_ROBOTICS_REPLAY_ALL_GAP 2u
+#define THREE_LIVE_ROBOTICS_REPLAY_NO_DATA 3u
+
+/** Length of `out_gap_info`: `[overall_status, active_gap_start_ns, active_gap_end_ns]`. */
+#define THREE_LIVE_ROBOTICS_GAP_INFO_LEN 3
+#define THREE_LIVE_ROBOTICS_NO_GAP_SENTINEL UINT64_MAX
 
 /** Returns `THREE_LIVE_ROBOTICS_ABI_VERSION`. */
 uint32_t three_live_robotics_abi_version(void);
@@ -88,6 +104,60 @@ int32_t three_live_robotics_metadata_json(int64_t handle, uint8_t* out_buf, size
  *   - `buf[frame_offset .. +frame_count * 7]` holds glTF scene-space world TRS per named frame.
  */
 int32_t three_live_robotics_solve(int64_t handle, double* buf, size_t buf_len);
+
+/**
+ * Parses a `.tlrec` v1 binary recording, binds it to `model_handle`, and returns a positive
+ * recording handle (> 0), or a negative status code with a diagnostic in `err_buf`.
+ */
+int64_t three_live_robotics_recording_create(int64_t model_handle,
+                                             const uint8_t* data,
+                                             size_t len,
+                                             uint8_t* err_buf,
+                                             size_t err_cap);
+
+/**
+ * Extracts an optional embedded `.tlrec` recording from a binary GLB 2.0 buffer and binds it
+ * to `model_handle`. Returns:
+ *   - `> 0`: new recording handle
+ *   - `0`: valid GLB containing no embedded recording
+ *   - `< 0`: error code (diagnostic written to `err_buf`)
+ */
+int64_t three_live_robotics_recording_create_from_glb(int64_t model_handle,
+                                                      const uint8_t* glb_data,
+                                                      size_t glb_len,
+                                                      uint8_t* err_buf,
+                                                      size_t err_cap);
+
+/** Disposes a recording handle. */
+int32_t three_live_robotics_recording_destroy(int64_t rec_handle);
+
+/**
+ * Writes bound recording metadata JSON (duration, bound/unmatched tracks, timelineGaps) into
+ * `out_buf` (pass `out_buf == NULL` to query length) and returns the full byte length or error.
+ */
+int32_t three_live_robotics_recording_metadata_json(int64_t rec_handle,
+                                                    uint8_t* out_buf,
+                                                    size_t out_cap);
+
+/**
+ * Evaluates a bound recording deterministically at `t_ns` (nanoseconds from recording start)
+ * with zero heap allocations.
+ *
+ *   - `buf` (`buf_len >= total_doubles + robot_count * 7`): standard FK outputs followed by
+ *     `robot_count * 7` local TRS doubles for each `metadata.robots[i].nodeIndex`.
+ *   - `out_track_status` (`status_len >= joint_count + robot_count`): per-joint followed by
+ *     per-robot-base `THREE_LIVE_ROBOTICS_TRACK_*` status byte.
+ *   - `out_gap_info` (`gap_info_len >= 3`): `[overall_status, active_gap_start_ns, active_gap_end_ns]`.
+ */
+int32_t three_live_robotics_recording_sample(int64_t model_handle,
+                                             int64_t rec_handle,
+                                             uint64_t t_ns,
+                                             double* buf,
+                                             size_t buf_len,
+                                             uint8_t* out_track_status,
+                                             size_t status_len,
+                                             uint64_t* out_gap_info,
+                                             size_t gap_info_len);
 
 #ifdef __cplusplus
 }

@@ -27,7 +27,7 @@ import org.json.JSONObject
  * All kinematics, limit clamping, mimic resolution, and frame math execute in Rust.
  */
 object ThreeLiveRoboticsNative {
-  const val EXPECTED_ABI_VERSION: Int = 1
+  const val EXPECTED_ABI_VERSION: Int = 2
   const val OK: Int = 0
   const val TRS_STRIDE: Int = 7
 
@@ -67,6 +67,35 @@ object ThreeLiveRoboticsNative {
   @JvmStatic external fun nativeMetadataJson(handle: Long): String?
 
   @JvmStatic external fun nativeSolve(handle: Long, buffer: ByteBuffer, doubleCount: Int): Int
+
+  @JvmStatic
+  external fun nativeRecordingCreate(
+    modelHandle: Long,
+    data: ByteArray,
+    errOut: Array<String?>,
+  ): Long
+
+  @JvmStatic
+  external fun nativeRecordingCreateFromGlb(
+    modelHandle: Long,
+    glbData: ByteArray,
+    errOut: Array<String?>,
+  ): Long
+
+  @JvmStatic external fun nativeRecordingDestroy(recHandle: Long): Int
+
+  @JvmStatic external fun nativeRecordingMetadataJson(recHandle: Long): String?
+
+  @JvmStatic
+  external fun nativeRecordingSample(
+    modelHandle: Long,
+    recHandle: Long,
+    tNs: Long,
+    buffer: ByteBuffer?,
+    doubleCount: Int,
+    outTrackStatus: ByteArray?,
+    outGapInfo: LongArray,
+  ): Int
 }
 
 data class RobotMimicSpec(

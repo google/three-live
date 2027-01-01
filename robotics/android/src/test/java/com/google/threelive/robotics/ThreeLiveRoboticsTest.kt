@@ -234,4 +234,99 @@ class ThreeLiveRoboticsTest {
       assertEquals(0.0, resetRobotPose.translation[2], 1e-9)
     }
   }
+
+  @Test
+  fun replayGoldensAndEmbeddedGlbMatchViaJni() {
+    requireOrAssumeNative()
+    val td = testdataDir()
+    val goldens = JSONObject(File(td, "replay_goldens.json").readText())
+    val jTol = goldens.getDouble("jointTolerance")
+    val posTol = goldens.getDouble("positionToleranceMeters")
+    val rotTol = goldens.getDouble("rotationToleranceRadians")
+    val cases = goldens.getJSONArray("cases")
+
+    val statusCode = mapOf("valid" to 0, "gap" to 1, "no_data" to 2, "untracked" to 3)
+    val overallCode = mapOf("valid" to 0L, "partial_gap" to 1L, "all_gap" to 2L, "no_data" to 3L)
+
+    for (ci in 0 until cases.length()) {
+      val c = cases.getJSONObject(ci)
+      val name = c.getString("name")
+      val glbBytes = packGlb(File(td, c.getString("model")).readText())
+      val tlrecBytes = File(td, c.getString("recording")).readBytes()
+      val errOut = arrayOfNulls<String>(1)
+
+      val mHandle = ThreeLiveRoboticsNative.nativeCreate(glbBytes, errOut)
+      assertTrue("$name create model failed: ${errOut[0]}", mHandle > 0)
+      try {
+        // Unembedded GLB must return 0 (no recording) rather than an error.
+        assertEquals(0L, ThreeLiveRoboticsNative.nativeRecordingCreateFromGlb(mHandle, glbBytes, errOut))
+
+        val rHandle = ThreeLiveRoboticsNative.nativeRecordingCreate(mHandle, tlrecBytes, errOut)
+        assertTrue("$name create recording failed: ${errOut[0]}", rHandle > 0)
+        try {
+          val metaStr = ThreeLiveRoboticsNative.nativeRecordingMetadataJson(rHandle)
+          assertNotNull(metaStr)
+          val meta = JSONObject(metaStr!!)
+          assertEquals(c.getLong("durationNs"), meta.getLong("durationNs"))
+
+          val layout = IntArray(8)
+          val v1Doubles = ThreeLiveRoboticsNative.nativeLayout(mHandle, layout)
+          val modelMeta = JSONObject(ThreeLiveRoboticsNative.nativeMetadataJson(mHandle)!!)
+          val jc = layout[0]
+          val rc = modelMeta.getJSONArray("robots").length()
+          val totalDoubles = v1Doubles + rc * ThreeLiveRoboticsNative.TRS_STRIDE
+          val buf = ByteBuffer.allocateDirect(totalDoubles * 8).order(ByteOrder.nativeOrder())
+          val dbl = buf.asDoubleBuffer()
+          val trackStatus = ByteArray(jc + rc)
+          val gapInfo = LongArray(3)
+
+          val samples = c.getJSONArray("samples")
+          for (si in 0 until samples.length()) {
+            val s = samples.getJSONObject(si)
+            val tNs = s.getLong("queryTimeNs")
+            assertEquals(
+              ThreeLiveRoboticsNative.OK,
+              ThreeLiveRoboticsNative.nativeRecordingSample(
+                mHandle, rHandle, tNs, buf, totalDoubles, trackStatus, gapInfo,
+              ),
+            )
+            assertEquals("$name t=$tNs overall", overallCode[s.getString("overallStatus")], gapInfo[0])
+            if (s.isNull("activeGap")) {
+              assertEquals(-1L, gapInfo[1])
+              assertEquals(-1L, gapInfo[2])
+            } else {
+              val ag = s.getJSONArray("activeGap")
+              assertEquals(ag.getLong(0), gapInfo[1])
+              assertEquals(ag.getLong(1), gapInfo[2])
+            }
+
+            val expJs = s.getJSONArray("jointStatuses")
+            for (ji in 0 until jc) {
+              assertEquals("$name t=$tNs js[$ji]", statusCode[expJs.getString(ji)], trackStatus[ji].toInt())
+            }
+            val expResolved = s.getJSONArray("resolvedJoints")
+            val resOff = layout[4]
+            for (ji in 0 until jc) {
+              assertEquals(expResolved.getDouble(ji), dbl.get(resOff + ji), jTol)
+            }
+            val expRoots = s.getJSONArray("rootLocalTrs")
+            for (ri in 0 until rc) {
+              val off = v1Doubles + ri * 7
+              val tArr = doubleArrayOf(dbl.get(off), dbl.get(off + 1), dbl.get(off + 2))
+              val qArr = doubleArrayOf(dbl.get(off + 3), dbl.get(off + 4), dbl.get(off + 5), dbl.get(off + 6))
+              val expR = expRoots.getJSONObject(ri)
+              assertTrue(vec3Err(tArr, expR.getJSONArray("translation")) <= posTol)
+              assertTrue(quatAngleErr(qArr, expR.getJSONArray("rotation")) <= rotTol)
+            }
+          }
+        } finally {
+          assertEquals(ThreeLiveRoboticsNative.OK, ThreeLiveRoboticsNative.nativeRecordingDestroy(rHandle))
+        }
+      } finally {
+        assertEquals(ThreeLiveRoboticsNative.OK, ThreeLiveRoboticsNative.nativeDestroy(mHandle))
+      }
+      // Destroyed model handle must return negative error (not 0) on nativeRecordingCreateFromGlb.
+      assertTrue(ThreeLiveRoboticsNative.nativeRecordingCreateFromGlb(mHandle, glbBytes, errOut) < 0)
+    }
+  }
 }
