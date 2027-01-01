@@ -200,6 +200,19 @@ and Web), `rotation-per-second="auto"` (π/32 rad/s), and a turntable (`turntabl
 model about `camera-target` (else the bounds center). `distanceMode: "absolute"` frames at a
 fixed `3m` instead.
 
+On visionOS, `XRHeadTrackingSource` supplies the head pose for lazy follow, `faceUser`, and orbit
+target `"head"`:
+
+```swift
+let head = XRHeadTrackingSource()
+head.capabilities = ThreeLiveCapabilities(sensors: true)
+live.headPoseProvider = { head.headPose }
+try await head.start()
+```
+
+Start it once your `ImmersiveSpace` is open, and call `head.stop()` when the space closes. visionOS
+doesn't report a usable head pose without one.
+
 ## Building the XCFramework locally
 
 ```bash
