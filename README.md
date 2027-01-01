@@ -146,9 +146,14 @@ molecules, landscaping, and furniture. All 7 domain kits (`mechanical`,
 work directly in standard
 Three.js apps **and** inside the sandbox—browse all styles live in the
 **[Domain Kits Catalog](https://google.github.io/three-live/kits/)**. For
-domains better served by external tools (robotics, electronics, BIM, molecular
-structures, photo-real vegetation), export glTF 2.0 from that tool and place it
-via `userData.asset` + `AssetResolver` / `three-live-cli convert --asset-dir`
+articulated robots (URDF, MuJoCo MJCF) and robot recordings (ROS 2 & Gemini
+Robotics SDK `safari_sdk` MCAP), use the optional **`three-live/robotics`**
+package and `three-live-robotics` CLI (see [`docs/robotics.md`](docs/robotics.md)
+and the live [SO-101 posing](https://google.github.io/three-live/robotics/so101.html)
+& [recording replay](https://google.github.io/three-live/robotics/so101-replay.html)
+demos). For other external domains (electronics, BIM, molecular structures,
+photo-real vegetation), export glTF 2.0 from that tool and place it via
+`userData.asset` + `AssetResolver` / `three-live-cli convert --asset-dir`
 (see [`docs/third-party-plugins.md`](docs/third-party-plugins.md)):
 
 ```ts
@@ -832,6 +837,7 @@ components, and LLM authoring workflows:
 | :--------------------------------------------- | :------- | :------- |
 | **[`docs/why-three-live.md`](docs/why-three-live.md)** | All developers & evaluators | Architectural rationale, technical capabilities specific to Three-Live, comparison across 3D/XR approaches, and trade-offs. |
 | **[`docs/xr.md`](docs/xr.md)** | Android, iOS, and XR developers | Complete spatial and native SDK guide: Android (`Filament` + Jetpack XR `SceneCore`), iOS/visionOS (`RealityKit`), canonical `userData.xr` traits, all 15 spatial plugins, the six `three-live/sim` simulation plugins, depth and physics, 25-joint hands, and WebMCP. |
+| **[`docs/robotics.md`](docs/robotics.md)** | Robotics & embodied AI developers | Optional articulated robot display, AR, and deterministic `.tlrec` v1 recording replay across Web (`three-live/robotics`), Android (`:robotics:android`), iOS/visionOS (`ThreeLiveRobotics`), and standalone Rust CLI (`three-live-robotics` for URDF, ROS 2 MCAP, and `safari_sdk` MCAP). |
 | **[`docs/prefabs.md`](docs/prefabs.md)** | App and game developers | Experimental prefab renderers for web, Android, and iOS: many copies of a few models, positioned by your code every frame. |
 | **[`docs/three-live.md`](docs/three-live.md)** | Mobile and web developers | Complete 3D reference: Three.js authoring, `KHR_interactivity`, PBR Next and HDRI, CAD/CSG/Text, animations, 3D hotspots, and sandboxing. |
 | **[`docs/sandbox.md`](docs/sandbox.md)** | Three.js & R3F developers | Running untrusted or AI-generated Three.js inside your own Three.js or React Three Fiber `<Canvas>` via `three-live/sandbox` and `three-live/r3f`. |
@@ -840,7 +846,7 @@ components, and LLM authoring workflows:
 | **[`docs/llm-guide.md`](docs/llm-guide.md)** | LLMs and agents | Copy-paste system prompt snippet, canonical `userData.xr` and `userData.interactivity` schemas, strict `THREE.*` allowlist, scene quotas, and few-shot templates. |
 | **[`docs/third-party-plugins.md`](docs/third-party-plugins.md)** | Plugin & ecosystem authors | Third-party plugin and ecosystem integration contract: external glTF export + `AssetResolver`, in-sandbox `registerPlugin` extensions on Three.js `r171`, `boa_engine`/Worker serialization rules, Rust kernel purity, and cross-platform parity. |
 | **[`AGENTS.md`](AGENTS.md)** | Coding agents | Repository rules, three-target cross-platform parity contract, package entry points, build and test commands, and security invariants. |
-| **[`skills/`](skills/)** | Agent skills | Progressive-disclosure `SKILL.md` skills for authoring scenes ([`three-live-authoring`](skills/three-live-authoring/SKILL.md)), building verified architectural models from 2D drawings ([`three-live-architecture`](skills/three-live-architecture/SKILL.md)), and developing plugins ([`three-live-plugin-dev`](skills/three-live-plugin-dev/SKILL.md)). |
+| **[`skills/`](skills/)** | Agent skills | Progressive-disclosure `SKILL.md` skills for authoring scenes ([`three-live-authoring`](skills/three-live-authoring/SKILL.md)), building verified architectural models from 2D drawings ([`three-live-architecture`](skills/three-live-architecture/SKILL.md)), robotics URDF/MJCF & MCAP replay ([`three-live-robotics`](skills/three-live-robotics/SKILL.md)), and developing plugins ([`three-live-plugin-dev`](skills/three-live-plugin-dev/SKILL.md)). |
 | **[`llms.txt`](llms.txt) and [`llms-full.txt`](llms-full.txt)** | LLM context feeds | Single-file concise index (`llms.txt`) and complete concatenated reference (`llms-full.txt`) for LLM context windows. |
 | **[`CHANGELOG.md`](CHANGELOG.md)** | All users | Release notes and architectural summary for Three-Live releases. |
 <!-- mdformat on -->

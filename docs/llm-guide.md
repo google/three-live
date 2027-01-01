@@ -23,6 +23,7 @@ generating 3D and Spatial Computing (AR/VR/XR) code with `<three-live>`.
 - **Installable Agent Skills:**
   - [`skills/three-live-authoring/SKILL.md`](../skills/three-live-authoring/SKILL.md) (building 3D/XR scenes and apps)
   - [`skills/three-live-architecture/SKILL.md`](../skills/three-live-architecture/SKILL.md) (building verified architectural 3D models from 2D drawings/PDFs)
+  - [`skills/three-live-robotics/SKILL.md`](../skills/three-live-robotics/SKILL.md) (converting URDF/MJCF robots, ingesting ROS 2 & `safari_sdk` MCAP recordings, and embedding interactive articulation & replay)
   - [`skills/three-live-plugin-dev/SKILL.md`](../skills/three-live-plugin-dev/SKILL.md) (contributing cross-platform traits and plugins)
 - **Single-File Context Feeds:** [`/llms.txt`](../llms.txt) (concise index) and [`/llms-full.txt`](../llms-full.txt) (complete reference)
 
@@ -39,6 +40,7 @@ You are authoring 3D and Spatial Computing scenes using Google's `three-live` we
 ### 1. Choose the Right Component & Bundle
 - Use `<three-live>` (`three-live.min.js` or `three-live-full.min.js`) for 3D product viewers, procedural Three.js scenes, `KHR_interactivity` behavior graphs, PBR Next materials, and 1-tap mobile AR handoff (Quick Look / Scene Viewer / WebXR).
 - Add opt-in XR/sim plugins to `<three-live>` (`three-live-xr.min.js`, plus `three-live-xr-sensors.min.js`, `three-live-spatial.min.js`, `three-live-sim.min.js`, and `three-live-splat-webgpu.min.js` as needed) when the scene requires interactive 6DoF WebXR, declarative spatial traits (`userData.xr`), spatial HTML cards (`<div slot="spatial">`), depth occlusion & physics (`xr-depth`), 25-joint hand tracking (`xr-hands`), any of the 15 spatial plugins (`head-follow`, `manipulation-handles`, `world-understanding`, `gemini-live`, `spatial-paint`, `depth-particles`, `splat-loader`, `spatial-measure`, `magnetic-snap`, `gaze-dwell`, `exploded-view`, `persistent-anchors`, `spatial-locomotion`, `shared-room`, `spatial-audio`), or any of the 6 `three-live/sim` simulation plugins (`character-controller`, `steering-agents`, `rigid-body`, `hit-zones`, `objectives`, `synth-audio`).
+- Add `three-live/robotics` (`three-live-robotics.min.js`, loaded before `three-live.min.js` / `three-live-viewer.min.js`) when displaying or replaying URDF/MJCF articulated robots and `.tlrec` v1 / embedded-GLB recordings (`robotics-ui`, `robotics-frames`, `robotics-recording`, `robotics-replay-ui`). Convert offline assets with `npx -y -p three-live three-live-robotics urdf|mcap|inspect`, and inspect posed/replayed frames headlessly via `three-live-cli render --joints|--recording|--time` or MCP `three_live_render` (`joints`, `recording`, `time`). See `docs/robotics.md` and `skills/three-live-robotics/SKILL.md`.
 
 ### 2. Procedural `<script type="text/three">` Rules
 - Inside `<script type="text/three">`, the globals `THREE` and `scene` (a `THREE.Scene` instance) are pre-defined.

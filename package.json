@@ -40,7 +40,8 @@
   "module": "three-live/dist/three-live.js",
   "types": "three-live.d.ts",
   "bin": {
-    "three-live-cli": "./bin/three-live-cli.js"
+    "three-live-cli": "./bin/three-live-cli.js",
+    "three-live-robotics": "./robotics/bin/three-live-robotics.js"
   },
   "sideEffects": [
     "three-live/dist/*.js",

@@ -20,6 +20,7 @@ This file provides high-signal context, architectural invariants, and authoring 
 
 - **Building 3D / XR scenes or apps?** Read [`skills/three-live-authoring/SKILL.md`](skills/three-live-authoring/SKILL.md) and [`docs/llm-guide.md`](docs/llm-guide.md).
 - **Building dimension-accurate buildings from 2D architectural PDFs / CAD drawings?** Read [`skills/three-live-architecture/SKILL.md`](skills/three-live-architecture/SKILL.md).
+- **Converting URDF/MJCF robots or replaying ROS 2 / `safari_sdk` MCAP recordings?** Read [`skills/three-live-robotics/SKILL.md`](skills/three-live-robotics/SKILL.md) and [`docs/robotics.md`](docs/robotics.md).
 - **Adding or modifying engine features / plugins?** Read [`skills/three-live-plugin-dev/SKILL.md`](skills/three-live-plugin-dev/SKILL.md).
 
 ---
@@ -51,6 +52,7 @@ This file provides high-signal context, architectural invariants, and authoring 
 | Add-on (a la carte): cross-platform adaptive-subdivision vertex AO baking (`THREE.AOBaker`) | `<three-live>` | `three-live/lighting` | `three-live-lighting.min.js` |
 | Add-on: opt-in Loop-Free `THREE.TSL` & `MeshStandardNodeMaterial` compiler (`extras.tsl` -> GLSL/WGSL/USDZ) | `<three-live>` | `three-live/tsl` | `three-live-tsl.min.js` |
 | Add-on (a la carte): domain-agnostic named layer visibility & soloing (`layers-ui`, `hidden-layers`, `solo-layer`) | `<three-live>` | `three-live/layers` | `three-live-layers.min.js` |
+| Add-on (a la carte): articulated URDF/MJCF robot FK, sliders (`robotics-ui`), frames (`robotics-frames`), and deterministic `.tlrec` / embedded-GLB recording replay (`robotics-recording`, `robotics-replay-ui`; 0 B in core bundles) | `<three-live>` | `three-live/robotics` | `three-live-robotics.min.js` |
 | Add-on (a la carte): ergonomic section-plane controller & UI (`section-axis`, `section-offset`, `section-ui`) | `<three-live>` | `three-live/section` | `three-live-section.min.js` |
 | Experimental: many copies of a few GLB models at positions the host passes each frame (`PrefabRenderer` on Android and iOS; [`docs/prefabs.md`](docs/prefabs.md)) | `PrefabView` (not `<three-live>`) | `three-live/prefabs` | `three-live-prefabs.min.js` |
 | Full 3D viewer + real Three.js `r171` + studio + CAD/CSG/Text + procedural + animation + IK + AI + TSL (domain kits, edits, walkthrough, lighting, layers & section excluded) | `<three-live>` | `three-live/full` | `three-live-full.min.js` |
@@ -427,6 +429,12 @@ make test-rust         # or: cd compiler && cargo test
 
 # 5. Run full Web + Rust test suite
 make test
+
+# 6. Verify optional robotics isolation, core FK/replay goldens, and Rust CLI
+scripts/check_robotics_layers.sh
+cargo test --locked -p three-live-robotics-core
+cargo test --locked -p three-live-robotics-cli
+cargo test --locked -p three-live-compiler --bin three-live-cli cli_joints
 ```
 
 ### 4.1 AI Agent Verification Loop (Closed-Loop CLI & MCP Server)
@@ -453,6 +461,11 @@ three-live-cli from-image photo.jpg -o scene.js --visual-turns 2 --render compar
 
 # 3. Temporal & Interactive Verification (4-Frame Filmstrip PNG or Animated GIF89a)
 three-live-cli render scene.js -o anim.png --frames=4 --duration=2.0 --trigger-select=crystal
+
+# 3b. Robotics Posed & Recording Replay Verification (also via MCP `three_live_render` `joints`/`recording`/`time`)
+three-live-cli render examples/robotics/assets/so101.glb --view=iso --joints shoulder_pan=0.7,elbow_flex=0.9 -o reach.png
+three-live-cli render examples/robotics/assets/so101.glb --recording examples/robotics/assets/so101_pick_demo.tlrec --time=2.95 -o gap.png
+three-live-cli render examples/robotics/assets/so101.glb --recording examples/robotics/assets/so101_pick_demo.tlrec --frames=12 --view=iso -o replay.gif
 
 # 4. Headless 60Hz Scenario & KHR_interactivity Simulation
 three-live-cli sim scene.js --duration=5.0 --actions='[{"at":0.5,"type":"select","target":"crystal"}]' --json
@@ -501,3 +514,4 @@ three-live-cli mcp
 - **Permanent exceptions require maintainer approval:** A new `kind: "permanent"` exception is only allowed when a mobile version may never exist (for example, browser-only Pointer Lock or CLI flags), must state the reason in `docs/parity.json`, and must be explicitly called out in the PR description for maintainer approval.
 - **Closing a gap:** When closing an existing parity gap, flip its platform status from `"gap"` to `"supported"` with the new native test path, delete its `"debt"` entry from `docs/parity.json`, and run `node scripts/sync_parity_doc.mjs` in the same PR.
 - **Third-party plugins & ecosystem reuse:** Before adding custom domain constructors or horizontal geometry/physics helpers, follow [`docs/third-party-plugins.md`](docs/third-party-plugins.md) (prefer exporting glTF from the external tool + `AssetResolver`, or in-sandbox extensions on real Three.js `r171` over parallel reimplementations; keep `compiler/` pure Rust and `Apache-2.0`/`MIT`).
+- **Optional robotics isolation & parity:** Base `three-live` bundles (`three-live-viewer.min.js`, `three-live.min.js`), `:mobile:android-runtime`, `ThreeLiveRuntime`, and `libthree_live_compiler` must never depend on `robotics/core` or `robotics/cli`, and `robotics/core` must never depend on Boa, Rapier, `simulation`, `clap`, `lz4_flex`, or `ruzstd` (enforced by `scripts/check_robotics_layers.sh`). Keep FK and `.tlrec` replay parity across Web (`three-live/robotics`), Android (`:robotics:android`), iOS/visionOS (`ThreeLiveRobotics`), and `three-live-cli` (`cli_joints.rs`) verified against `robotics/testdata/fk_goldens.json` and `robotics/testdata/replay_goldens.json`.

@@ -16,12 +16,12 @@ No ROS or Node.js installation is required — `three-live-robotics` is a standa
 ### Step 1 — Convert a URDF to a self-contained GLB
 
 ```bash
-# Build from a checkout of this repository (or use a prebuilt `three-live-robotics` binary):
-cargo run --release -p three-live-robotics-cli -- urdf convert path/to/robot.urdf -o robot.glb \
+# Zero-install via npx (downloads the prebuilt static binary on first run):
+npx -y -p three-live three-live-robotics urdf convert path/to/robot.urdf -o robot.glb \
   --package-map my_robot_description=./my_robot_description
 
-# Or with `three-live-robotics` on PATH:
-three-live-robotics urdf convert path/to/robot.urdf -o robot.glb \
+# Or build from a checkout of this repository:
+cargo run --release -p three-live-robotics-cli -- urdf convert path/to/robot.urdf -o robot.glb \
   --package-map my_robot_description=./my_robot_description
 ```
 

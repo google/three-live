@@ -205,6 +205,245 @@ pub(crate) fn parse_joints_arg(spec: &str) -> Result<Vec<(String, f64)>, String>
     Ok(out)
 }
 
+/// Parses `joints` from an MCP JSON argument (either a comma-separated string or a JSON object
+/// mapping joint IDs to finite numeric radians/meters).
+fn parse_mcp_joints_value(val: &Value) -> Result<Vec<(String, f64)>, String> {
+    if let Some(s) = val.as_str() {
+        if s.trim().is_empty() {
+            return Err("`joints` string must specify at least one joint override".to_string());
+        }
+        return parse_joints_arg(s).map_err(|e| e.replace("--joints", "`joints`"));
+    }
+    let Some(obj) = val.as_object() else {
+        return Err("`joints` must be a JSON object or comma-separated string".to_string());
+    };
+    if obj.is_empty() {
+        return Err("`joints` object must specify at least one joint override".to_string());
+    }
+    let mut out = Vec::with_capacity(obj.len());
+    let mut seen = HashSet::with_capacity(obj.len());
+    for (raw_k, raw_v) in obj {
+        let k = raw_k.trim();
+        if k.is_empty() {
+            return Err("`joints` contains an empty joint ID".to_string());
+        }
+        if !seen.insert(k.to_string()) {
+            return Err(format!("`joints` specifies duplicate joint `{k}`"));
+        }
+        let v = raw_v
+            .as_f64()
+            .filter(|x| x.is_finite())
+            .ok_or_else(|| format!("`joints.{k}` must be a finite number"))?;
+        out.push((k.to_string(), v));
+    }
+    Ok(out)
+}
+
+/// Lenient pre-check matching `read_glb` for implicit embedded-recording auto-detection so valid
+/// non-robotics GLBs (e.g. unaligned `total_len` or out-of-range `scene`) are never rejected when
+/// no explicit robotics arguments (`joints`/`recording`/`time`) were provided.
+fn glb_declares_embedded_recording_lenient(bytes: &[u8]) -> bool {
+    if bytes.len() < 20 || &bytes[0..4] != b"glTF" {
+        return false;
+    }
+    let json_len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+    let chunk_type = u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    if chunk_type != 0x4E4F_534A || json_len == 0 || json_len > MAX_GLTF_JSON_BYTES {
+        return false;
+    }
+    let Some(json_end) = 20usize.checked_add(json_len).filter(|&e| e <= bytes.len()) else {
+        return false;
+    };
+    let Ok(gltf) = serde_json::from_slice::<Value>(&bytes[20..json_end]) else {
+        return false;
+    };
+    let Some(scenes) = gltf.get("scenes").and_then(Value::as_array) else {
+        return false;
+    };
+    if scenes.is_empty() {
+        return false;
+    }
+    let si = gltf
+        .get("scene")
+        .and_then(Value::as_u64)
+        .and_then(|x| usize::try_from(x).ok())
+        .filter(|&x| x < scenes.len())
+        .unwrap_or(0);
+    scenes[si]
+        .get("extras")
+        .and_then(|e| e.get("threeLive"))
+        .and_then(|t| t.get("robotics"))
+        .and_then(|r| r.get("recording"))
+        .is_some_and(|v| !v.is_null())
+}
+
+fn overrides_to_tuples(ovs: &[NodeLocalOverride]) -> Vec<(usize, [f32; 3], [f32; 4])> {
+    ovs.iter().map(|o| (o.node_index, o.translation, o.rotation)).collect()
+}
+
+fn status_str(status: CliReplayOverallStatus) -> &'static str {
+    match status {
+        CliReplayOverallStatus::Valid => "valid",
+        CliReplayOverallStatus::PartialGap => "partial_gap",
+        CliReplayOverallStatus::AllGap => "all_gap",
+        CliReplayOverallStatus::NoData => "no_data",
+    }
+}
+
+fn gap_tag_for_status(status: CliReplayOverallStatus) -> Option<&'static str> {
+    match status {
+        CliReplayOverallStatus::Valid => None,
+        CliReplayOverallStatus::PartialGap => Some("PARTIAL GAP"),
+        CliReplayOverallStatus::NoData => Some("NO DATA"),
+        CliReplayOverallStatus::AllGap => Some("GAP"),
+    }
+}
+
+/// CLI-private MCP `three_live_render` pose/recording hook registered by `three-live-cli mcp`.
+pub(crate) fn mcp_render_pose_hook(
+    req: &three_live_compiler::mcp::McpPoseRequest<'_>,
+) -> Result<Option<three_live_compiler::mcp::McpPosePlan>, String> {
+    use three_live_compiler::mcp::{McpPoseFrame, McpPosePlan};
+
+    if let Some(jv) = req.joints {
+        if !req.is_glb {
+            return Err("`joints` is only supported for binary `.glb` robot inputs.".to_string());
+        }
+        let parsed = parse_mcp_joints_value(jv)?;
+        let (gltf, _) = extract_glb_chunks(req.raw_bytes)?;
+        let robot = parse_cli_robot(&gltf, true).map_err(|e| e.replace("--joints", "`joints`"))?;
+        let ovs = robot
+            .solve_with_cli_overrides(&parsed)
+            .map_err(|e| e.replace("--joints", "`joints`"))?;
+        let count = ovs.len();
+        return Ok(Some(McpPosePlan {
+            duration_sec: None,
+            single_frame_label: None,
+            single_frame_gap_tag: None,
+            frames: vec![McpPoseFrame {
+                time_sec: 0.0,
+                overrides: overrides_to_tuples(&ovs),
+                gap_tag: None,
+            }],
+            metadata: serde_json::json!({
+                "mode": "joints",
+                "overriddenNodes": count,
+            }),
+        }));
+    }
+
+    let bound = if let Some(rec_path) = req.recording_path {
+        if !req.is_glb {
+            return Err("`recording` is only supported for binary `.glb` robot inputs.".to_string());
+        }
+        let rec_bytes = read_bounded_recording_file(std::path::Path::new(rec_path))?;
+        Some(bind_glb_recording(req.raw_bytes, &rec_bytes)?)
+    } else if req.is_glb {
+        if req.time_sec.is_none() && !glb_declares_embedded_recording_lenient(req.raw_bytes) {
+            None
+        } else {
+            match bind_embedded_glb_recording(req.raw_bytes)? {
+                Some(b) => Some(b),
+                None => {
+                    if req.time_sec.is_some() {
+                        return Err(
+                            "`time` requires `recording` (path to `.tlrec`) or a robot `.glb` with an embedded recording."
+                                .to_string(),
+                        );
+                    }
+                    None
+                }
+            }
+        }
+    } else {
+        if req.time_sec.is_some() {
+            return Err("`time` requires `recording` (path to `.tlrec`) or a binary robot `.glb`."
+                .to_string());
+        }
+        None
+    };
+
+    let Some(rec) = bound else {
+        return Ok(None);
+    };
+
+    if req.time_sec.is_some() && !req.turntable && req.is_multi_frame {
+        return Err(
+            "`time` selects a single frozen timestamp and cannot be combined with animated `frames` > 1 / `.gif` output (omit `time` to animate across the recording, or set `turntable: true` to orbit the frozen pose)."
+                .to_string(),
+        );
+    }
+
+    let dur_ns = rec.duration_ns();
+    let dur_sec = dur_ns as f64 / 1e9;
+
+    if !req.is_multi_frame || req.time_sec.is_some() {
+        let t_ns =
+            req.time_sec.map(|s| ((s * 1e9).round().clamp(0.0, dur_ns as f64)) as u64).unwrap_or(0);
+        let sample = rec.sample_at(t_ns)?;
+        let t_sec = sample.time_ns as f64 / 1e9;
+        let gap_tag = gap_tag_for_status(sample.overall_status);
+        let single_frame_label = if let Some(tag) = gap_tag {
+            Some(format!("T={:.2}S ({tag})", t_sec))
+        } else if req.time_sec.is_some() {
+            Some(format!("T={:.2}S", t_sec))
+        } else {
+            None
+        };
+        let active_gap_sec = sample.active_gap.map(|(a, b)| [a as f64 / 1e9, b as f64 / 1e9]);
+        return Ok(Some(McpPosePlan {
+            duration_sec: Some(dur_sec),
+            single_frame_label,
+            single_frame_gap_tag: gap_tag,
+            frames: vec![McpPoseFrame {
+                time_sec: t_sec,
+                overrides: overrides_to_tuples(&sample.overrides),
+                gap_tag,
+            }],
+            metadata: serde_json::json!({
+                "mode": "recording",
+                "durationSec": dur_sec,
+                "timeSec": t_sec,
+                "overallStatus": status_str(sample.overall_status),
+                "activeGapSec": active_gap_sec,
+            }),
+        }));
+    }
+
+    let mut frames = Vec::with_capacity(req.frame_count);
+    let mut gap_frames = 0usize;
+    for k in 0..req.frame_count {
+        let t_ns = if req.frame_count > 1 && dur_ns > 0 {
+            ((k as u128 * dur_ns as u128) / ((req.frame_count - 1) as u128)) as u64
+        } else {
+            0
+        };
+        let sample = rec.sample_at(t_ns)?;
+        let gap_tag = gap_tag_for_status(sample.overall_status);
+        if gap_tag.is_some() {
+            gap_frames += 1;
+        }
+        frames.push(McpPoseFrame {
+            time_sec: sample.time_ns as f64 / 1e9,
+            overrides: overrides_to_tuples(&sample.overrides),
+            gap_tag,
+        });
+    }
+
+    Ok(Some(McpPosePlan {
+        duration_sec: Some(dur_sec),
+        single_frame_label: None,
+        single_frame_gap_tag: None,
+        frames,
+        metadata: serde_json::json!({
+            "mode": "recording",
+            "durationSec": dur_sec,
+            "frames": req.frame_count,
+            "gapFrames": gap_frames,
+        }),
+    }))
+}
+
 /// Parses `extras.threeLive.robotics` v1 from a binary GLB and solves local TRS overrides
 /// for every movable joint node after applying `spec` (e.g. `"shoulder_pan=0.5,elbow_flex=-0.8"`).
 pub(crate) fn solve_glb_joints(
@@ -2510,5 +2749,172 @@ mod tests {
                 img0.chunks_exact(4).zip(img1.chunks_exact(4)).filter(|(a, b)| a != b).count();
             assert!(diff > 300, "expected SO-101 replay frames to differ (diff={diff})");
         }
+    }
+
+    #[test]
+    fn mcp_three_live_render_supports_robotics_joints_and_recordings() {
+        let so101 = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../examples/robotics/assets/so101.glb");
+        let rec_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../examples/robotics/assets/so101_pick_demo.tlrec");
+        if !so101.exists() || !rec_path.exists() {
+            return;
+        }
+        three_live_compiler::mcp::register_render_pose_hook(mcp_render_pose_hook);
+
+        let call = |args: Value| -> Value {
+            let req = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "three_live_render", "arguments": args }
+            });
+            three_live_compiler::mcp::handle_mcp_request(&req).unwrap()["result"].clone()
+        };
+
+        // 1. Default pose vs object `joints` vs string `joints`
+        let r_default = call(serde_json::json!({
+            "inputPath": so101.to_str().unwrap(),
+            "view": "iso",
+            "width": 96,
+            "height": 96
+        }));
+        assert_eq!(r_default["isError"], false);
+        let r_obj = call(serde_json::json!({
+            "inputPath": so101.to_str().unwrap(),
+            "joints": { "shoulder_pan": 0.7, "elbow_flex": 0.9, "gripper": 1.1 },
+            "view": "iso",
+            "width": 96,
+            "height": 96
+        }));
+        assert_eq!(r_obj["isError"], false);
+        let r_str = call(serde_json::json!({
+            "inputPath": so101.to_str().unwrap(),
+            "joints": "shoulder_pan=0.7,elbow_flex=0.9,gripper=1.1",
+            "view": "iso",
+            "width": 96,
+            "height": 96
+        }));
+        assert_eq!(r_str["isError"], false);
+        assert_ne!(r_default["content"][0]["data"], r_obj["content"][0]["data"]);
+        assert_eq!(r_obj["content"][0]["data"], r_str["content"][0]["data"]);
+        let meta_j: Value =
+            serde_json::from_str(r_obj["content"][1]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(meta_j["robotics"]["mode"], "joints");
+        assert!(meta_j["robotics"]["overriddenNodes"].as_u64().unwrap() >= 6);
+
+        // 2. Recording at interior gap timestamp (2.95s -> all_gap [2.2, 3.7])
+        let r_gap = call(serde_json::json!({
+            "inputPath": so101.to_str().unwrap(),
+            "recording": rec_path.to_str().unwrap(),
+            "time": 2.95,
+            "view": "quad",
+            "width": 128,
+            "height": 128
+        }));
+        assert_eq!(r_gap["isError"], false);
+        let meta_gap: Value =
+            serde_json::from_str(r_gap["content"][1]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(meta_gap["robotics"]["mode"], "recording");
+        assert_eq!(meta_gap["robotics"]["overallStatus"], "all_gap");
+        assert_eq!(meta_gap["robotics"]["activeGapSec"], serde_json::json!([2.2, 3.7]));
+
+        // 3. Multi-frame recording filmstrip (5 frames over 6.0s hits t=3.0s inside [2.2s, 3.7s] gap)
+        let r_strip = call(serde_json::json!({
+            "inputPath": so101.to_str().unwrap(),
+            "recording": rec_path.to_str().unwrap(),
+            "frames": 5,
+            "view": "iso",
+            "width": 64,
+            "height": 64
+        }));
+        assert_eq!(r_strip["isError"], false);
+        let meta_strip: Value =
+            serde_json::from_str(r_strip["content"][1]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(meta_strip["robotics"]["frames"], 5);
+        assert_eq!(meta_strip["robotics"]["gapFrames"], 1);
+
+        // 4. Error cases: joints+recording, time+frames without turntable, recording+triggerSelect,
+        // empty joints string, negative time, non-GLB
+        assert_eq!(
+            call(serde_json::json!({
+                "inputPath": so101.to_str().unwrap(),
+                "joints": { "shoulder_pan": 0.5 },
+                "recording": rec_path.to_str().unwrap()
+            }))["isError"],
+            true
+        );
+        assert_eq!(
+            call(serde_json::json!({
+                "inputPath": so101.to_str().unwrap(),
+                "recording": rec_path.to_str().unwrap(),
+                "time": 1.0,
+                "frames": 4
+            }))["isError"],
+            true
+        );
+        assert_eq!(
+            call(serde_json::json!({
+                "inputPath": so101.to_str().unwrap(),
+                "recording": rec_path.to_str().unwrap(),
+                "triggerSelect": "btn"
+            }))["isError"],
+            true
+        );
+        assert_eq!(
+            call(serde_json::json!({
+                "inputPath": so101.to_str().unwrap(),
+                "joints": "   "
+            }))["isError"],
+            true
+        );
+        assert_eq!(
+            call(serde_json::json!({
+                "inputPath": so101.to_str().unwrap(),
+                "recording": rec_path.to_str().unwrap(),
+                "time": -0.5
+            }))["isError"],
+            true
+        );
+        assert_eq!(
+            call(serde_json::json!({
+                "code": "scene.add(new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial()));",
+                "joints": { "shoulder_pan": 0.5 }
+            }))["isError"],
+            true
+        );
+
+        // 5. Audit regression (#4): non-robotics GLB with out-of-range `scene` (accepted by
+        // read_glb, rejected by strict bind_embedded_glb_recording) still renders cleanly when
+        // RENDER_POSE_HOOK is registered!
+        let non_rob_glb = pack_glb(
+            br#"{"asset":{"version":"2.0"},"scene":99,"scenes":[{"nodes":[0]}],"nodes":[{"name":"box"}]}"#,
+        );
+        assert!(bind_embedded_glb_recording(&non_rob_glb).is_err());
+        let tmp_glb = std::env::temp_dir().join("three_live_mcp_non_robotics_regression.glb");
+        std::fs::write(&tmp_glb, &non_rob_glb).unwrap();
+        let r_non_rob = call(serde_json::json!({
+            "inputPath": tmp_glb.to_str().unwrap(),
+            "view": "iso",
+            "width": 64,
+            "height": 64
+        }));
+        let _ = std::fs::remove_file(&tmp_glb);
+        assert_eq!(r_non_rob["isError"], false, "unexpected non-robotics GLB error: {r_non_rob}");
+
+        // 6. Audit regression (#6): `reference` + `joints` preserves `meta["robotics"]`.
+        let ref_png =
+            format!("data:image/png;base64,{}", r_default["content"][0]["data"].as_str().unwrap());
+        let r_ref = call(serde_json::json!({
+            "inputPath": so101.to_str().unwrap(),
+            "joints": { "shoulder_pan": 0.7 },
+            "reference": ref_png,
+            "view": "iso",
+            "height": 96
+        }));
+        assert_eq!(r_ref["isError"], false);
+        let meta_ref: Value =
+            serde_json::from_str(r_ref["content"][1]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(meta_ref["robotics"]["mode"], "joints");
     }
 }

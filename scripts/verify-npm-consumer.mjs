@@ -307,6 +307,8 @@ async function main() {
     delete env.GITHUB_TOKEN;
     delete env.GH_TOKEN;
     delete env.THREE_LIVE_CLI_BIN;
+    delete env.THREE_LIVE_ROBOTICS_BIN;
+    delete env.THREE_LIVE_ROBOTICS_SKIP_LOCAL;
 
     fs.writeFileSync(
       path.join(tmpDir, 'package.json'),
@@ -418,6 +420,25 @@ async function main() {
         throw new Error(`CLI launcher did not resolve a valid binary: ${JSON.stringify(locateJson)}`);
       }
       console.log(`[ok] CLI launcher resolved ${cliBin}.`);
+
+      const roboticsLauncher = path.join(pkgDir, 'dist', 'three-live-robotics-bin.js');
+      if (!fs.existsSync(roboticsLauncher)) {
+        throw new Error(`Missing packaged robotics CLI launcher: ${roboticsLauncher}`);
+      }
+      const roboticsLocate = JSON.parse(
+        execFileSync(process.execPath, [roboticsLauncher, '--locate-only'], {
+          cwd: tmpDir,
+          env,
+          encoding: 'utf8',
+        }),
+      );
+      if (
+        !roboticsLocate.artifactName?.startsWith('three-live-robotics-') ||
+        !roboticsLocate.releaseUrl?.includes(roboticsLocate.artifactName)
+      ) {
+        throw new Error(`Invalid robotics launcher locate payload: ${JSON.stringify(roboticsLocate)}`);
+      }
+      console.log(`[ok] Robotics CLI launcher metadata verified (${roboticsLocate.artifactName}).`);
 
       const scenePath = path.join(tmpDir, 'scene.js');
       fs.writeFileSync(scenePath, SAMPLE_SCENE + '\n');

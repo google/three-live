@@ -801,3 +801,57 @@ peer-to-peer spatialized voice chat:
   </script>
 </three-live>
 ```
+
+--------------------------------------------------------------------------------
+
+## 12. Articulated Robot & Recording Replay (`three-live/robotics` + `three-live-robotics`)
+
+Convert any **URDF** (or MuJoCo MJCF) robot and **ROS 2** / **Gemini Robotics SDK (`safari_sdk`) MCAP** recording into portable `.glb` + `.tlrec` v1 assets, inspect and verify them headlessly, and embed gap-aware deterministic replay on Web and AR with 0 B added to core bundles:
+
+```bash
+# 1. Convert URDF -> self-contained GLB (no ROS or Node.js required):
+npx -y -p three-live three-live-robotics urdf convert path/to/robot.urdf -o robot.glb \
+  --package-map my_robot_description=./my_robot_description
+
+# 2. Convert ROS 2 or safari_sdk MCAP -> compact `.tlrec` v1 sidecar (or `--embed-into robot_replay.glb`):
+npx -y -p three-live three-live-robotics inspect episode.mcap
+npx -y -p three-live three-live-robotics mcap convert episode.mcap \
+  --robot robot.glb --fixed-frame odom --zero-origin -o episode.tlrec
+
+# 3. Verify headlessly (single timestamp with gap badge, or animated GIF):
+npx -y -p three-live three-live-cli render robot.glb --recording episode.tlrec --time 2.95 -o gap.png
+npx -y -p three-live three-live-cli render robot.glb --recording episode.tlrec --frames 24 --view iso -o replay.gif
+```
+
+```html
+<!-- Load three-live-robotics BEFORE three-live so the plugin registers before upgrade. -->
+<script src="/dist/three-live-robotics.min.js"></script>
+<script src="/dist/three-live.min.js"></script>
+
+<three-live
+  id="robot"
+  src="robot.glb"
+  robotics-recording="episode.tlrec"
+  robotics-replay-ui
+  robotics-ui="top-right collapsed"
+  robotics-frames
+  ar
+  camera-controls
+  style="width: 100%; height: 540px; display: block;">
+</three-live>
+
+<script>
+  const el = document.getElementById('robot');
+  el.addEventListener('robotics-replay-ready', () => {
+    el.setRobotPlaybackLoop(true);
+    el.playRobotRecording();
+  });
+  el.addEventListener('robotics-replay-state', (e) => {
+    if (e.detail.overallStatus !== 'valid') {
+      console.log('Telemetry gap:', e.detail.overallStatus, e.detail.activeGap);
+    }
+  });
+</script>
+```
+
+For full CLI flags, sharded `safari_sdk` recipes, Android (`:robotics:android`), and iOS/visionOS (`ThreeLiveRobotics`), see [`docs/robotics.md`](robotics.md) and [`skills/three-live-robotics/SKILL.md`](../skills/three-live-robotics/SKILL.md).

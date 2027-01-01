@@ -68,6 +68,11 @@ description: >-
     `scenario-timer`, `target-score`, `attempts`), or procedural audio cues
     (`audioCues`, `synth-audio`). Use neutral names: `integrity` (not health),
     `group` (not team).
+-   **Add `three-live/robotics` (`three-live-robotics.min.js`)** when displaying
+    or replaying articulated URDF/MJCF robots and ROS 2 / `safari_sdk` MCAP
+    recordings (`robotics-ui`, `robotics-frames`, `robotics-recording`,
+    `robotics-replay-ui`; load before `three-live.min.js` / `three-live-viewer.min.js`).
+    Load the dedicated [`three-live-robotics`](../three-live-robotics/SKILL.md) skill for full CLI, MCAP, and cross-platform mobile workflows.
 
 ---
 

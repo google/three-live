@@ -30,7 +30,12 @@
     "cad",
     "csg",
     "mcp",
-    "pbr"
+    "pbr",
+    "robotics",
+    "urdf",
+    "mcap",
+    "ros2",
+    "mujoco"
   ],
   "files": [
     "dist",
@@ -42,7 +47,8 @@
   "bin": {
     "three-live": "./dist/three-live-cli.js",
     "three-live-cli": "./dist/three-live-cli.js",
-    "three-live-mcp": "./dist/three-live-cli.js"
+    "three-live-mcp": "./dist/three-live-cli.js",
+    "three-live-robotics": "./dist/three-live-robotics-bin.js"
   },
   "sideEffects": [
     "dist/*.js",

@@ -54,7 +54,62 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+
+/// Single solved pose frame produced by an optional CLI render pose hook.
+pub struct McpPoseFrame {
+    pub time_sec: f64,
+    pub overrides: Vec<(usize, [f32; 3], [f32; 4])>,
+    pub gap_tag: Option<&'static str>,
+}
+
+/// Planned pose overrides and metadata returned by an optional CLI render pose hook.
+pub struct McpPosePlan {
+    pub duration_sec: Option<f64>,
+    pub single_frame_label: Option<String>,
+    pub single_frame_gap_tag: Option<&'static str>,
+    pub frames: Vec<McpPoseFrame>,
+    pub metadata: Value,
+}
+
+/// Inputs passed to an optional CLI render pose hook during `three_live_render`.
+pub struct McpPoseRequest<'a> {
+    pub raw_bytes: &'a [u8],
+    pub is_glb: bool,
+    pub joints: Option<&'a Value>,
+    pub recording_path: Option<&'a str>,
+    pub time_sec: Option<f64>,
+    pub frame_count: usize,
+    pub turntable: bool,
+    pub is_multi_frame: bool,
+}
+
+/// Hook function type registered by `three-live-cli` so binary-private kinematics / recording
+/// posing integrates with `three_live_render` without adding bytes to `libthree_live_compiler`.
+pub type McpPoseHook = fn(&McpPoseRequest<'_>) -> Result<Option<McpPosePlan>, String>;
+
+static RENDER_POSE_HOOK: OnceLock<RwLock<Option<McpPoseHook>>> = OnceLock::new();
+
+/// Registers the optional CLI pose/recording hook used by `three_live_render`.
+pub fn register_render_pose_hook(hook: McpPoseHook) {
+    let lock = RENDER_POSE_HOOK.get_or_init(|| RwLock::new(None));
+    if let Ok(mut guard) = lock.write() {
+        *guard = Some(hook);
+    }
+}
+
+fn current_render_pose_hook() -> Option<McpPoseHook> {
+    RENDER_POSE_HOOK.get().and_then(|lock| lock.read().ok().and_then(|g| *g))
+}
+
+fn apply_mcp_pose_overrides(scene: &mut SceneGraph, overrides: &[(usize, [f32; 3], [f32; 4])]) {
+    for &(node_index, translation, rotation) in overrides {
+        if let Some(node) = scene.nodes.get_mut(node_index) {
+            node.translation = translation;
+            node.rotation = rotation;
+        }
+    }
+}
 
 /// Default MCP protocol version advertised by the server when the client does not specify one.
 pub const DEFAULT_MCP_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -778,6 +833,22 @@ fn mcp_tool_definitions_base() -> Value {
                             {"type": "string"},
                             {"type": "array", "items": {"type": "string"}}
                         ]
+                    },
+                    "joints": {
+                        "description": "Optional articulated robot joint pose overrides for binary .glb inputs carrying `extras.threeLive.robotics` v1 metadata: either an object (`{\"shoulder_pan\": 0.7, \"elbow_flex\": 0.9}`) or comma-separated string (`\"shoulder_pan=0.7,elbow_flex=0.9\"`, radians for revolute/continuous, meters for prismatic). Cannot be combined with `recording` or `time`.",
+                        "oneOf": [
+                            {"type": "string"},
+                            {"type": "object", "additionalProperties": {"type": "number"}}
+                        ]
+                    },
+                    "recording": {
+                        "type": "string",
+                        "description": "Optional local file path to a `.tlrec` v1 robotics recording sidecar to replay on a binary robot `.glb` (omit to auto-detect an embedded GLB recording when present). Cannot be combined with `joints`."
+                    },
+                    "time": {
+                        "type": "number",
+                        "minimum": 0,
+                        "description": "Optional timestamp in seconds at which to evaluate a robotics recording (`recording` or embedded GLB recording) for a single-frame (or `turntable`) render. Cannot be combined with `joints` or animated `frames` > 1 without `turntable`."
                     }
                 }
             },
@@ -2055,19 +2126,50 @@ fn call_tool_render(args: &Value) -> Value {
     let elapsed_ms = (sw.elapsed_ms() * 10.0).round() / 10.0;
     let validation =
         build_validation_report(&src.filename, elapsed_ms, scene_opt.as_ref(), base_diags);
-    let Some(scene) = scene_opt else {
+    let Some(mut scene) = scene_opt else {
         let diag_json =
             serde_json::to_string_pretty(&validation).unwrap_or_else(|_| "{}".to_string());
         return tool_error_result(format!("Scene failed to compile for rendering:\n{}", diag_json));
     };
-    if let Some(reference_spec) = args.get("reference").filter(|v| !v.is_null()) {
-        return call_tool_render_reference(
-            &scene,
-            &validation,
-            asset_report.as_ref(),
-            reference_spec,
-            args,
-            &slice_filter,
+
+    let joints_arg = args.get("joints").filter(|v| !v.is_null());
+    if joints_arg.is_some_and(|jv| !jv.is_string() && !jv.is_object()) {
+        return tool_error_result(
+            "`joints` must be an object mapping joint IDs to numbers or a comma-separated string (e.g. \"shoulder_pan=0.5,elbow_flex=-0.8\").".to_string(),
+        );
+    }
+    let recording_arg = match args.get("recording").filter(|v| !v.is_null()) {
+        None => None,
+        Some(v) => match v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => Some(s),
+            None => {
+                return tool_error_result(
+                    "`recording` must be a non-empty file path string to a `.tlrec` v1 file."
+                        .to_string(),
+                )
+            }
+        },
+    };
+    let time_arg = match args.get("time").filter(|v| !v.is_null()) {
+        None => None,
+        Some(v) => match v.as_f64() {
+            Some(t) if t.is_finite() && t >= 0.0 => Some(t),
+            _ => {
+                return tool_error_result(
+                    "`time` must be a finite non-negative number of seconds.".to_string(),
+                )
+            }
+        },
+    };
+    if joints_arg.is_some() && (recording_arg.is_some() || time_arg.is_some()) {
+        return tool_error_result(
+            "`joints` cannot be combined with `recording` or `time`.".to_string(),
+        );
+    }
+    let trigger_select_present = args.get("triggerSelect").and_then(Value::as_str).is_some();
+    if trigger_select_present && (recording_arg.is_some() || time_arg.is_some()) {
+        return tool_error_result(
+            "`recording` and `time` cannot be combined with `triggerSelect`.".to_string(),
         );
     }
 
@@ -2091,6 +2193,7 @@ fn call_tool_render(args: &Value) -> Value {
     let duration = args.get("duration").and_then(Value::as_f64).unwrap_or(2.0).clamp(0.1, 60.0);
     let trigger_select = args.get("triggerSelect").and_then(Value::as_str).map(str::to_string);
     let out_path_opt = args.get("outputPath").and_then(Value::as_str).map(str::to_string);
+    let reference_spec_opt = args.get("reference").filter(|v| !v.is_null());
 
     let is_gif = out_path_opt
         .as_deref()
@@ -2112,10 +2215,67 @@ fn call_tool_render(args: &Value) -> Value {
         })
         .clamp(1, 60);
 
-    let (img_bytes, mime_type, final_w, final_h) = if turntable
-        || frame_count > 1
-        || trigger_select.is_some()
-    {
+    let is_multi_frame =
+        reference_spec_opt.is_none() && (turntable || frame_count > 1 || trigger_select.is_some());
+    let has_explicit_pose_args =
+        joints_arg.is_some() || recording_arg.is_some() || time_arg.is_some();
+
+    let pose_plan = if has_explicit_pose_args || src.is_glb {
+        match current_render_pose_hook() {
+            Some(hook) => {
+                let req = McpPoseRequest {
+                    raw_bytes: &src.raw_bytes,
+                    is_glb: src.is_glb,
+                    joints: joints_arg,
+                    recording_path: recording_arg,
+                    time_sec: time_arg,
+                    frame_count,
+                    turntable,
+                    is_multi_frame,
+                };
+                match hook(&req) {
+                    Ok(plan) => plan,
+                    Err(e) => return tool_error_result(e),
+                }
+            }
+            None if has_explicit_pose_args => {
+                return tool_error_result(
+                    "`joints`, `recording`, and `time` require the `three-live-cli` robotics render hook."
+                        .to_string(),
+                );
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+
+    let animated_pose_frames = pose_plan.as_ref().is_some_and(|p| {
+        is_multi_frame
+            && p.frames.len() == frame_count
+            && time_arg.is_none()
+            && joints_arg.is_none()
+    });
+    let pose_base_scene = if animated_pose_frames { Some(scene.clone()) } else { None };
+    if !animated_pose_frames {
+        if let Some(frame) = pose_plan.as_ref().and_then(|p| p.frames.first()) {
+            apply_mcp_pose_overrides(&mut scene, &frame.overrides);
+        }
+    }
+
+    if let Some(reference_spec) = reference_spec_opt {
+        return call_tool_render_reference(
+            &scene,
+            &validation,
+            asset_report.as_ref(),
+            pose_plan.as_ref().map(|p| &p.metadata),
+            reference_spec,
+            args,
+            &slice_filter,
+        );
+    }
+
+    let (img_bytes, mime_type, final_w, final_h) = if is_multi_frame {
         let world_matrices = compute_node_world_matrices(&scene);
         let node_aabbs = compute_node_world_aabbs(&scene, &world_matrices);
         let mut bounds = WorldAABB::empty();
@@ -2143,7 +2303,13 @@ fn call_tool_render(args: &Value) -> Value {
         let frame_view =
             if render_view == RenderViewMode::Quad { RenderViewMode::Camera } else { render_view };
 
-        let temporal_keyframes = if !turntable {
+        let effective_duration = if animated_pose_frames {
+            pose_plan.as_ref().and_then(|p| p.duration_sec).filter(|&d| d > 0.0).unwrap_or(duration)
+        } else {
+            duration
+        };
+
+        let temporal_keyframes = if !turntable && !animated_pose_frames {
             evaluate_temporal_keyframes(
                 &src.raw_bytes,
                 src.is_glb,
@@ -2156,11 +2322,22 @@ fn call_tool_render(args: &Value) -> Value {
             None
         };
 
+        let single_gap_tag = pose_plan.as_ref().and_then(|p| p.single_frame_gap_tag);
         for k in 0..frame_count {
-            let (t_sec, mut frame_scene) = if let Some(ref kf) = temporal_keyframes {
+            let mut rec_gap_tag: Option<&'static str> = single_gap_tag;
+            let (t_sec, mut frame_scene) = if animated_pose_frames {
+                let pf = &pose_plan.as_ref().unwrap().frames[k];
+                let mut s = pose_base_scene.as_ref().cloned().unwrap_or_else(|| scene.clone());
+                apply_mcp_pose_overrides(&mut s, &pf.overrides);
+                rec_gap_tag = pf.gap_tag;
+                (pf.time_sec, s)
+            } else if let Some(ref kf) = temporal_keyframes {
                 if let Some((t, mut s)) = kf.get(k).cloned() {
                     let _ = maybe_resolve_scene_assets(&mut s);
                     apply_camera_overrides(&mut s, args);
+                    if let Some(frame) = pose_plan.as_ref().and_then(|p| p.frames.first()) {
+                        apply_mcp_pose_overrides(&mut s, &frame.overrides);
+                    }
                     (t, s)
                 } else {
                     (0.0, scene.clone())
@@ -2186,7 +2363,13 @@ fn call_tool_render(args: &Value) -> Value {
                 });
             }
             let label = if turntable {
-                format!("TURNTABLE {:03} DEG", ((k * 360) / frame_count.max(1)))
+                if let Some(tag) = rec_gap_tag {
+                    format!("TURNTABLE {:03} DEG ({tag})", ((k * 360) / frame_count.max(1)))
+                } else {
+                    format!("TURNTABLE {:03} DEG", ((k * 360) / frame_count.max(1)))
+                }
+            } else if let Some(tag) = rec_gap_tag {
+                format!("T={:.2}S ({tag})", t_sec)
             } else {
                 format!("T={:.2}S", t_sec)
             };
@@ -2205,7 +2388,8 @@ fn call_tool_render(args: &Value) -> Value {
         }
 
         if is_gif {
-            let delay_cs = ((duration * 100.0 / (frame_count as f64)).round() as u16).max(4);
+            let delay_cs =
+                ((effective_duration * 100.0 / (frame_count as f64)).round() as u16).max(4);
             match encode_gif_frames(w, h, &captured, delay_cs) {
                 Ok(bytes) => (bytes, "image/gif", w, h),
                 Err(e) => return tool_error_result(format!("GIF encoding error: {}", e)),
@@ -2224,7 +2408,7 @@ fn call_tool_render(args: &Value) -> Value {
             view: render_view,
             show_grid: grid,
             show_annotations: annotations,
-            label_override: None,
+            label_override: pose_plan.as_ref().and_then(|p| p.single_frame_label.clone()),
             ..Default::default()
         };
         let (out_w, out_h, rgba) = render_scene_rgba_filtered(&scene, &opts, &slice_filter);
@@ -2252,6 +2436,11 @@ fn call_tool_render(args: &Value) -> Value {
         "summary": validation.summary,
         "diagnostics": validation.diagnostics,
     });
+    if let (Some(plan), Some(obj)) =
+        (pose_plan.as_ref().filter(|p| !p.metadata.is_null()), meta.as_object_mut())
+    {
+        obj.insert("robotics".to_string(), plan.metadata.clone());
+    }
     attach_asset_report(&mut meta, asset_report.as_ref());
 
     json!({
@@ -2274,6 +2463,7 @@ fn call_tool_render_reference(
     scene: &SceneGraph,
     validation: &crate::spatial_lint::ValidationReport,
     asset_report: Option<&crate::asset_resolver::AssetResolveReport>,
+    robotics_meta: Option<&Value>,
     reference_spec: &Value,
     args: &Value,
     slice_filter: &RenderSliceFilter,
@@ -2354,6 +2544,9 @@ fn call_tool_render_reference(
         "summary": validation.summary,
         "diagnostics": validation.diagnostics,
     });
+    if let (Some(rm), Some(obj)) = (robotics_meta.filter(|v| !v.is_null()), meta.as_object_mut()) {
+        obj.insert("robotics".to_string(), rm.clone());
+    }
     attach_asset_report(&mut meta, asset_report);
     json!({
         "content": [

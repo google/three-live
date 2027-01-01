@@ -159,6 +159,14 @@ const PLUGIN_ATTR_SOURCES = [
     notes: 'Named layer discovery (`extras.xr.layers` / `extras.layer`), visibility toggling, soloing, and compact `layers-ui` panel.',
   },
   {
+    bundle: 'three-live-robotics.min.js',
+    importPath: 'three-live/robotics',
+    file: 'three-live/src/plugins/robotics.ts',
+    kind: 'const-array',
+    symbol: 'OBSERVED_ATTRS',
+    notes: 'Optional articulated URDF/MJCF robot FK, joint sliders (`robotics-ui`), named-frame triads (`robotics-frames`), and deterministic `.tlrec`/embedded-GLB recording replay (`robotics-recording`, `robotics-replay-ui`).',
+  },
+  {
     bundle: 'three-live-section.min.js',
     importPath: 'three-live/section',
     file: 'three-live/src/plugins/section.ts',
@@ -211,6 +219,7 @@ const SIDECAR_PLUGIN_DESCRIPTIONS = {
   'three-live-meshopt.min.js': 'Offline `EXT_meshopt_compression` decoder (`--compress=meshopt`).',
   'three-live-walkthrough.min.js': 'First-person walkthrough, free-flight, click-to-glide, collision, bookmarks, and remappable keyboard turning.',
   'three-live-layers.min.js': 'Named layer discovery, per-layer visibility/solo, part isolation, and collapsible `layers-ui` panel.',
+  'three-live-robotics.min.js': 'Optional URDF/MJCF articulated robot FK, joint sliders (`robotics-ui`), named-frame triads (`robotics-frames`), and stateless `.tlrec` v1 / embedded-GLB recording replay (`robotics-recording`, `robotics-replay-ui`; 0 B in core bundles; [guide](robotics.md)).',
   'three-live-section.min.js': 'Axis-aligned section-plane controller and optional interactive `section-ui` slider.',
   'three-live-explode.min.js': 'Standalone exploded-assembly controller (`explode`, `explode-mode`, `explode-scale`).',
   'three-live-measure.min.js': 'Standalone 3D measurement caliper (`spatial-measure`, `measure-unit`, `measure-scale`).',

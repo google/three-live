@@ -129,7 +129,7 @@ bundles and entry points.
 
 ### Complete `<three-live>` Attribute & Opt-In Plugin Index
 
-Extracted directly from `ThreeLiveElement.observedAttributes` (**94 core attributes**), plugin attribute observers (**49 plugin attributes**), and [`docs/parity.json`](parity.json).
+Extracted directly from `ThreeLiveElement.observedAttributes` (**94 core attributes**), plugin attribute observers (**53 plugin attributes**), and [`docs/parity.json`](parity.json).
 
 #### Opt-In Plugins & Sidecar Bundles
 
@@ -152,6 +152,7 @@ Extracted directly from `ThreeLiveElement.observedAttributes` (**94 core attribu
 | `three-live/interactivity` | `three-live-interactivity.min.js` | — | Khronos `KHR_interactivity` behavior-graph VM and pointer hover host (opt-in for `three-live-viewer` / `three-live`). |
 | `three-live/extra-model` | `three-live-extra-model.min.js` | — | `<extra-model>` multi-model composition and GLB merger (opt-in for `three-live-viewer`; bundled in `three-live`, `three-live/full`, `three-live/webgpu`, and `three-live/view`). |
 | `three-live/layers` | `three-live-layers.min.js` | `layers-ui`, `hidden-layers`, `solo-layer` | Named layer discovery, per-layer visibility/solo, part isolation, and collapsible `layers-ui` panel. |
+| `three-live/robotics` | `three-live-robotics.min.js` | `robotics-ui`, `robotics-frames`, `robotics-recording`, `robotics-replay-ui` | Optional URDF/MJCF articulated robot FK, joint sliders (`robotics-ui`), named-frame triads (`robotics-frames`), and stateless `.tlrec` v1 / embedded-GLB recording replay (`robotics-recording`, `robotics-replay-ui`; 0 B in core bundles; [guide](robotics.md)). |
 | `three-live/section` | `three-live-section.min.js` | `section-axis`, `section-offset`, `section-ui`, `section-plane` | Axis-aligned section-plane controller and optional interactive `section-ui` slider. |
 | `three-live/explode` | `three-live-explode.min.js` | `explode`, `explode-mode`, `explode-scale` | Standalone exploded-assembly controller (`explode`, `explode-mode`, `explode-scale`). |
 | `three-live/measure` | `three-live-measure.min.js` | `spatial-measure`, `measure-unit`, `measure-scale` | Standalone 3D measurement caliper (`spatial-measure`, `measure-unit`, `measure-scale`). |
@@ -289,6 +290,10 @@ Cross-platform columns (`✓` / `—`) reflect [`docs/parity.json`](parity.json)
 | `layers-ui` | `three-live/layers` (`three-live-layers.min.js`) | ✓ | — | — |
 | `hidden-layers` | `three-live/layers` (`three-live-layers.min.js`) | ✓ | — | — |
 | `solo-layer` | `three-live/layers` (`three-live-layers.min.js`) | ✓ | — | — |
+| `robotics-ui` | `three-live/robotics` (`three-live-robotics.min.js`) | ✓ | — | — |
+| `robotics-frames` | `three-live/robotics` (`three-live-robotics.min.js`) | ✓ | — | — |
+| `robotics-recording` | `three-live/robotics` (`three-live-robotics.min.js`) | ✓ | — | — |
+| `robotics-replay-ui` | `three-live/robotics` (`three-live-robotics.min.js`) | ✓ | — | — |
 | `section-axis` | `three-live/section` (`three-live-section.min.js`) | ✓ | — | — |
 | `section-offset` | `three-live/section` (`three-live-section.min.js`) | ✓ | — | — |
 | `section-ui` | `three-live/section` (`three-live-section.min.js`) | ✓ | — | — |

@@ -3103,6 +3103,7 @@ fn run(command: Commands) {
 
         Commands::Gym { command } => run_gym(command),
         Commands::Mcp => {
+            three_live_compiler::mcp::register_render_pose_hook(cli_joints::mcp_render_pose_hook);
             if let Err(e) = run_mcp_stdio_server() {
                 eprintln!("MCP server error: {}", e);
                 std::process::exit(1);

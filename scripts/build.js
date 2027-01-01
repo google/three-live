@@ -2951,6 +2951,15 @@ async function buildThreeLive() {
     } catch (_) {
     }
   }
+  const roboticsLauncherSrc = path.join(ROOT_DIR, 'robotics/bin/three-live-robotics.js');
+  if (fs.existsSync(roboticsLauncherSrc)) {
+    const roboticsLauncherDst = path.join(tlDist, 'three-live-robotics-bin.js');
+    fs.copyFileSync(roboticsLauncherSrc, roboticsLauncherDst);
+    try {
+      fs.chmodSync(roboticsLauncherDst, 0o755);
+    } catch (_) {
+    }
+  }
   fs.copyFileSync(
       path.join(tlDist, 'three-live.min.js'),
       path.join(DIST_DIR, 'three-live.min.js'));
