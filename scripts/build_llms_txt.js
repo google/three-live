@@ -32,8 +32,8 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 
 function stripLeadingLicenseComment(markdown) {
   return markdown
-    .replace(/^<!--[\s\S]*?-->\s*/m, '')
-    .replace(/^---\n[\s\S]*?\n---\n\s*/m, '')
+    .replace(/^\s*<!--[\s\S]*?-->\s*/, '')
+    .replace(/^\s*---\r?\n[\s\S]*?\r?\n---\r?\n\s*/, '')
     .replace(/^<!-- mdformat (?:off|on).*?-->\n?/gm, '')
     .trim();
 }

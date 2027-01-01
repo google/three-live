@@ -1086,6 +1086,203 @@ Attribute             | Values                                                  
 `webmcp-allow-depth`  | boolean attribute                                                                              | `false`     | Opt-in gate allowing `capture_xr_view` to include the 8×8 metric `depthGridMeters` array.
 `webmcp-omit-pose`    | boolean attribute                                                                              | `false`     | When present, `inspect_xr_scene` omits `headPosition` entirely.
 
+---
+
+## 2. Canonical `userData.xr` Normalization & Clamping Rules
+
+Defined in `three-live/src/xr-trait-schema.ts`:
+
+### `follow` (`LazyFollowOptions`)
+
+```ts
+mesh.userData.xr = {
+  follow: {
+    mode: 'head',        // 'head' | 'hand-left' | 'hand-right' (default: 'head')
+    lazy: true,          // false uses eager spring; true uses angular deadzone + critically damped spring
+    distance: 1.0,       // [0.1, 10.0] meters (default: 1.0 for 'head', 0.15 for hands)
+    deadzoneDeg: 15,     // [0, 90] degrees (default: 15 for 'head', 0 for hands)
+    stiffness: 6,        // [0.5, 40] angular frequency omega (default: 6)
+    height: -0.1,        // [-2.0, 2.0] vertical offset in meters (default: -0.1 for 'head', 0.12 for hands)
+    faceUser: true,      // boolean (default: true)
+    snapOnStart: true,   // boolean (default: true)
+  },
+};
+```
+
+### `orbit` (`OrbitOptions`)
+
+```ts
+mesh.userData.xr = {
+  orbit: {
+    target: 'sun',       // [x, y, z] finite tuple OR target mesh name (max 256 chars; default: [0, 0, 0])
+    radius: 0.5,         // [0.01, 50] meters (default: 0.5)
+    speed: 0.5,          // [-20, 20] radians/sec (default: 0.5)
+    height: 0.0,         // [-10, 10] meters vertical offset from target (default: 0)
+    phase: 0.0,          // [-1e6, 1e6] initial angle in radians (default: 0)
+    faceCenter: false,   // boolean (default: false)
+  },
+};
+```
+
+### `handles` (`HandlesOptions`)
+
+```ts
+mesh.userData.xr = {
+  handles: {
+    rotateAxis: 'y',     // 'y' | 'none' (default: 'y')
+    minScale: 0.1,       // [0.001, 1000] (default: 0.1)
+    maxScale: 10.0,      // [minScale, 1000] (default: max(minScale, 10))
+  },
+};
+```
+
+### `particles` (`ParticleOptions`)
+
+```ts
+mesh.userData.xr = {
+  particles: {
+    preset: 'rain',      // 'rain' | 'snow' | 'sparks' | 'confetti' (default: 'rain')
+    count: 600,          // [1, 2000] (defaults: rain=600, snow=400, sparks=300, confetti=300)
+    area: [2, 2, 2],     // number or [x, y, z], each axis clamped to [0.05, 50] meters (default: [2, 2, 2])
+    speed: 1.0,          // [0.05, 10] speed multiplier (default: 1.0)
+  },
+};
+```
+
+### `holdToAsk` (`HoldToAskOptions`)
+
+```ts
+mesh.userData.xr = {
+  holdToAsk: {
+    prompt: 'What is this?', // max 4000 chars (default: 'What is this?')
+    holdMs: 600,             // [100, 5000] ms press-and-hold threshold (default: 600)
+  },
+};
+```
+
+### `dimensions` (`DimensionsOptions`)
+
+```ts
+mesh.userData.xr = {
+  dimensions: {
+    enabled: true,           // false disables (default: true)
+    unit: 'auto',            // 'auto' | 'm' | 'cm' | 'mm' | 'in' | 'ft-in' (default: 'auto')
+    axes: ['x', 'y', 'z'],   // subset of ['x', 'y', 'z'] or string 'xyz' (default: ['x', 'y', 'z'])
+    color: '#38bdf8',        // sanitized #rgb / #rrggbb hex color (default: '#38bdf8')
+    showOnSelect: false,     // when true, only displays callouts while selected (default: false)
+  },
+};
+```
+
+### `snapTo` & `snapSocket` (`SnapToOptions` / `SnapSocketOptions`)
+
+```ts
+// On the movable / grabbable part:
+part.userData.xr = {
+  grab: '1-hand',
+  snapTo: {
+    grid: [0.05, 0.05, 0.05], // number or [gx, gy, gz] clamped to [0.001, 100] m (default: null)
+    angleDeg: 15,             // [0, 180] yaw snap increment in degrees (default: 0)
+    surface: 'floor',         // 'none' | 'floor' | 'wall' | 'ceiling' | 'any' (default: 'none')
+    socketTag: 'module-bay',  // max 128 chars matching a snapSocket.tag (default: '')
+    radius: 0.15,             // [0.01, 2.0] m capture radius; 1.25x breakaway hysteresis (default: 0.15)
+  },
+};
+
+// On the stationary target socket:
+dock.userData.xr = {
+  snapSocket: {
+    tag: 'module-bay',        // required non-empty tag (max 128 chars)
+    radius: 0.15,             // [0.01, 2.0] m capture radius; 1.5x pulsing preview ring (default: 0.15)
+    alignRotation: true,      // slerps snapped part to socket orientation (default: true)
+    highlightColor: '#22c55e',// sanitized hex color for preview ring (default: '#22c55e')
+  },
+};
+```
+
+### `gaze` (`GazeOptions`)
+
+```ts
+mesh.userData.xr = {
+  gaze: {
+    enabled: true,           // false disables (default: true)
+    dwellMs: 1200,           // [250, 10000] ms after 150ms grace delay (default: 1200)
+    repeat: false,           // when true, re-arms continuously while gazing (default: false)
+    action: 'select',        // 'select' (fires meshclick + KHR_interactivity) | 'ask' (queries Gemini Live)
+  },
+};
+```
+
+### `explode` (`ExplodeOptions`)
+
+```ts
+mesh.userData.xr = {
+  explode: {
+    enabled: true,           // false pins a base/chassis mesh at rest (default: true)
+    direction: [0, 1, 0],    // normalized [x, y, z] unit vector, or null to use explode-mode
+    distance: 0.35,          // [0, 10] meters at explode="1" (default: 0.35)
+    layer: 2,                // integer [1, 10] — outer layers separate earlier in staggered mode (default: 1)
+    leaderLine: true,        // renders dashed 3D leader line back to rest position (default: true)
+  },
+};
+```
+
+### `anchor` Persistence (`AnchorPersistOptions`), `navigable`, & `sync`
+
+```ts
+mesh.userData.xr = {
+  anchor: {
+    target: 'table',         // optional: 'floor' | 'wall' | 'ceiling' | 'table' | 'horizontal' | 'vertical'
+    id: 'turntable-1',       // sanitized key (max 128 chars; rejects __proto__/constructor/prototype)
+    persist: true,           // persists across #xr-state URL hash, localStorage, and WebXR XRAnchor
+  },
+  navigable: 'walkable',     // true | 'walkable' | false | 'blocked' (spatial-locomotion)
+  sync: true,                // boolean (shared-room; defaults to true on grabbable nodes)
+};
+```
+
+### `bloom`, `outline`, `ik`, `splat`, & `text` (`BloomTraitOptions` / `OutlineTraitOptions` / `IKTraitOptions` / `SplatTraitOptions` / `TextTraitOptions`)
+
+```ts
+mesh.userData.xr = {
+  bloom: {
+    strength: 1.2,           // [0, 5] HDR bloom intensity (default: 1.0)
+    threshold: 0.8,          // [0, 2] luminance threshold (default: 0.8)
+    radius: 0.5,             // [0, 1] blur radius (default: 0.5)
+  },
+  outline: {
+    color: '#38bdf8',        // sanitized #rgb / #rrggbb hex color (default: '#38bdf8')
+    thickness: 0.03,         // [0.002, 0.25] outline width (default: 0.03)
+  },
+  ik: {
+    root: 'Shoulder',        // required chain root node name
+    mid: 'Forearm',          // optional middle joint (enables the two-bone solver)
+    effector: 'WristEffector', // required end-effector node name
+    target: 'GripperTarget', // required node name, 'head' / 'hand-left' / 'hand-right', or [x, y, z]
+    pole: 'ElbowPole',       // optional pole node name or [x, y, z] (alias: poleTarget)
+    solver: 'two-bone',      // 'two-bone' | 'fabrik' (default: 'two-bone' with mid, else 'fabrik')
+    iterations: 8,           // integer [1, 32] for FABRIK (default: 8)
+    tolerance: 0.001,        // [1e-5, 0.1] convergence tolerance in meters (default: 0.001)
+    weight: 1,               // [0, 1] blend toward the solved pose (default: 1)
+  },
+  splat: {
+    url: '/assets/room.spz', // safe https:// or clean relative .splat/.spz URL
+    shDegree: 3,             // 0 | 1 | 2 | 3 Spherical Harmonics degree (default: 3)
+    maxSplats: 500000,       // [1, 1000000] splat cap
+  },
+  text: {
+    text: 'STAGE 1',         // max 256 chars
+    size: 0.2,               // [0.01, 20] glyph height in meters (default: 0.2)
+    depth: 0.04,             // [0.001, 10] extrusion depth in meters (default: 0.04)
+    bevelEnabled: true,
+    bevelThickness: 0.008,
+    bevelSize: 0.006,
+  },
+};
+```
+
+---
+
 ## 3. Declarative `KHR_interactivity` Authoring (`userData.interactivity`)
 
 Any mesh or group inside `<script type="text/three">` can declare interactive state machines compiled into standard Khronos `KHR_interactivity` graphs (`three-live/src/interactivity-compiler.ts`):
@@ -1254,6 +1451,75 @@ SOURCE: skills/three-live-authoring/references/recipes.md
 
 All 9 recipes below use features available in the repository today and work
 without external build steps.
+
+---
+
+## Recipe 1: Interactive 3D Product Configurator (`<three-live>` + `KHR_interactivity` + Hotspots)
+
+```html
+<script src="/dist/three-live-full.min.js"></script>
+
+<three-live
+  allow-client-scripts
+  camera-controls
+  auto-rotate
+  ar
+  shadow-intensity="0.8"
+  shadow-softness="0.6"
+  tone-mapping="neutral"
+  style="width: 100%; height: 520px; display: block;">
+
+  <script type="text/three">
+    const pedestal = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.55, 0.65, 0.14, 48),
+      new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.7, roughness: 0.25 })
+    );
+    pedestal.name = 'pedestal';
+    pedestal.position.set(0, -0.35, 0);
+    scene.add(pedestal);
+
+    const watchCase = new THREE.Mesh(
+      new THREE.TorusGeometry(0.32, 0.09, 32, 64),
+      new THREE.MeshStandardMaterial({ color: 0x38bdf8, metalness: 0.85, roughness: 0.15 })
+    );
+    watchCase.name = 'watch-case';
+    watchCase.position.set(0, 0.15, 0);
+    // Compile-to-GLB KHR_interactivity behavior on click/tap:
+    watchCase.userData.interactivity = {
+      onSelect: [
+        {
+          action: 'cycleMaterialColor',
+          colors: [
+            [0.22, 0.74, 0.97, 1.0],
+            [0.96, 0.62, 0.04, 1.0],
+            [0.66, 0.33, 0.97, 1.0]
+          ],
+          duration: 0.3
+        },
+        {
+          action: 'toggleTransform',
+          property: 'scale',
+          from: [1, 1, 1],
+          to: [1.18, 1.18, 1.18],
+          duration: 0.25
+        }
+      ]
+    };
+    scene.add(watchCase);
+
+    const keyLight = new THREE.DirectionalLight(0xffffff, 2.2);
+    keyLight.position.set(2, 4, 3);
+    scene.add(keyLight);
+    scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+  </script>
+
+  <button slot="hotspot-case" data-position="0 0.45 0.1" data-normal="0 1 0">
+    Tap Ring to Cycle Finish
+  </button>
+</three-live>
+```
+
+---
 
 ## Recipe 2: Spatial UI Card & Depth-Physics Ballpit (`three-live/xr-engine`)
 
@@ -1686,6 +1952,7 @@ Ordered task steps, a countdown, and an alarm zone around a robot cell. Load
 order; out-of-order taps play an `error` cue.
 
 ```html
+<!-- Load after three-live.min.js (and three-live-xr.min.js for WebXR). -->
 <script src="/dist/three-live-sim.min.js"></script>
 
 <three-live
@@ -1911,6 +2178,23 @@ SOURCE: skills/three-live-authoring/references/debugging-and-csp.md
 4. **Calling `new THREE.GLTFLoader()` or `fetch()` inside `<script type="text/three">`:**
    - **Symptom:** External model does not appear because `fetch` and `XMLHttpRequest` are permanently revoked inside the sandbox Worker.
    - **Fix:** Use `<three-live src="/path/to/model.glb">` or `<xr-anchor src="/path/to/model.glb">`.
+
+---
+
+## 2. Inspecting Permissive Fallback Warnings (`THREE.getAuthorWarnings()`)
+
+When an LLM-generated `<script type="text/three">` uses unsupported Three.js classes (`ShaderMaterial`, `SpotLight`, `IcosahedronGeometry`, `CapsuleGeometry`, or unknown `THREE.*` constructors), `three-author` downgrades them gracefully instead of crashing.
+
+To inspect which fallbacks were triggered during a scene compilation:
+
+```js
+// Inside <script type="text/three"> or unit tests:
+const warnings = THREE.getAuthorWarnings();
+console.log('Author warnings:', warnings);
+THREE.clearAuthorWarnings();
+```
+
+---
 
 ## 3. Enforced Sandbox Quotas & Trusted Local Overrides
 
@@ -4133,6 +4417,85 @@ Live interactive demos:
 
 - **Joint posing & AR:** [`examples/robotics/so101.html`](../examples/robotics/so101.html) (TheRobotStudio SO-101 6-DOF arm, Apache-2.0)
 - **Recording replay & gap handling:** [`examples/robotics/so101-replay.html`](../examples/robotics/so101-replay.html) (50 Hz pick-and-place `.tlrec` with a 1.50 s interior telemetry gap)
+
+---
+
+## 1. Quickstart (URDF + MCAP → interactive replay in 3 commands)
+
+No ROS or Node.js installation is required — `three-live-robotics` is a standalone native Rust CLI (prebuilt static binaries are published on GitHub Releases alongside `three-live-cli`).
+
+### Step 1 — Convert a URDF to a self-contained GLB
+
+```bash
+# Zero-install via npx (downloads the prebuilt static binary on first run):
+npx -y -p three-live three-live-robotics urdf convert path/to/robot.urdf -o robot.glb \
+  --package-map my_robot_description=./my_robot_description
+
+# Or build from a checkout of this repository:
+cargo run --release -p three-live-robotics-cli -- urdf convert path/to/robot.urdf -o robot.glb \
+  --package-map my_robot_description=./my_robot_description
+```
+
+### Step 2 — Convert an MCAP recording to `.tlrec` (or embed it into the GLB)
+
+```bash
+# Standalone `.tlrec` v1 sidecar (ROS 2 JointState + /tf, or Gemini Robotics SDK safari_sdk):
+three-live-robotics mcap convert episode.mcap --robot robot.glb -o episode.tlrec
+
+# Or embed the recording directly inside a single portable `.glb` file:
+three-live-robotics mcap convert episode.mcap --robot robot.glb --embed-into robot_with_replay.glb
+
+# Inspect any robot GLB, `.tlrec`, `.mcap` file, or sharded episode directory:
+three-live-robotics inspect robot.glb
+three-live-robotics inspect episode.tlrec
+three-live-cli validate robot.glb
+```
+
+### Step 3 — Drop it into `<three-live>`
+
+For lightweight desktop + static Quick Look/Scene Viewer (`~284 KB gz` + `<= 22 KB gz` robotics add-on):
+
+```html
+<script type="module">
+  import 'three-live/viewer';
+  import 'three-live/robotics';
+</script>
+
+<!-- Sidecar `.tlrec` recording with gap-aware transport scrubber: -->
+<three-live
+  src="robot.glb"
+  capabilities="viewer"
+  robotics-recording="episode.tlrec"
+  robotics-replay-ui
+  robotics-ui="top-right collapsed"
+  robotics-frames
+  camera-controls
+></three-live>
+
+<!-- Or a single `--embed-into` GLB (recording is auto-detected, no `robotics-recording` needed): -->
+<three-live src="robot_with_replay.glb" capabilities="viewer" robotics-replay-ui camera-controls></three-live>
+```
+
+For **live WebXR AR** (Android Chrome, Meta Quest), import the full `three-live` bundle (`three-live.min.js`), which includes `WebXRSessionManager`:
+
+```html
+<script src="dist/three-live-robotics.min.js"></script>
+<script src="dist/three-live.min.js"></script>
+<three-live
+  src="robot.glb"
+  capabilities="viewer"
+  robotics-recording="episode.tlrec"
+  robotics-replay-ui
+  robotics-ui="top-right collapsed"
+  robotics-frames
+  ar
+  camera-controls
+></three-live>
+```
+
+> **Determinism guarantee:** Recording evaluation is stateless (`f(recording, model, t_ns)`). Jumping (`seek`) to any timestamp yields the exact same joint angles, robot base pose, link/frame transforms, and gap status as playing to it on Web, Android, iOS/visionOS, and CLI. Gaps in telemetry are explicitly shown as gaps (holding the previous valid pose without interpolating across missing data).
+
+---
 
 ## 2. Converting MCAP recordings (`three-live-robotics mcap convert`)
 

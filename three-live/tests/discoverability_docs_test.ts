@@ -136,3 +136,17 @@ for (const pluginAttr of [
   assert(actualLlmsFull.includes(needle), `Plugin attribute "${pluginAttr}" missing from llms-full.txt`);
 }
 console.log(`   [PASS] All ${attrCatalog.coreAttributes.length} core attributes and plugin attributes verified`);
+
+// 6. Verify sections bracketed by Markdown horizontal rules (`---`) are preserved in llms-full.txt
+for (const preservedSection of [
+  '## 1. Quickstart (URDF + MCAP → interactive replay in 3 commands)',
+  'capabilities="viewer" robotics-replay-ui',
+  '## 2. Canonical `userData.xr` Normalization & Clamping Rules',
+  '## Recipe 1: Interactive 3D Product Configurator',
+]) {
+  assert(
+    actualLlmsFull.includes(preservedSection),
+    `Expected horizontal-rule-bracketed section "${preservedSection}" in llms-full.txt (check stripLeadingLicenseComment)`,
+  );
+}
+console.log('   [PASS] Horizontal-rule-bracketed doc sections preserved in llms-full.txt');
