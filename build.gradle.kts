@@ -18,3 +18,32 @@ plugins {
   id("org.jetbrains.kotlin.android") version "2.1.20" apply false
   id("org.jetbrains.kotlin.plugin.compose") version "2.1.20" apply false
 }
+
+// Kotlin compilers only read libraries built for their own version or the next one, so apps on
+// Kotlin 1.9 can't use libraries built for 2.1. These libraries keep targeting 1.9.
+// `android-scenecore` isn't listed because Jetpack SceneCore itself is built for 2.1.
+val kotlin19Libraries =
+  setOf(
+    "android-runtime",
+    "android-kernels",
+    "android",
+    "android-filament",
+    "android-arcore",
+    "android-firebase-ai",
+    "android-detect-mlkit",
+    "android-hands-androidxr",
+    "android-hands-mediapipe",
+  )
+
+subprojects {
+  if (parent?.name != "mobile" || name !in kotlin19Libraries) return@subprojects
+  plugins.withId("org.jetbrains.kotlin.android") {
+    extensions.configure<org.jetbrains.kotlin.gradle.dsl.KotlinAndroidProjectExtension> {
+      coreLibrariesVersion = "1.9.22"
+      compilerOptions {
+        languageVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_1_9)
+        apiVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_1_9)
+      }
+    }
+  }
+}
