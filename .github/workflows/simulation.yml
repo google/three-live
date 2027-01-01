@@ -101,9 +101,15 @@ jobs:
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
 
+      - name: Set up Node.js
+        if: matrix.platform == 'web'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '20.x'
+
       - name: Install JavaScript tools
         if: matrix.platform == 'web'
-        run: npm ci --ignore-scripts
+        run: npm install --no-audit --no-fund
 
       - name: Build
         env:
@@ -113,6 +119,13 @@ jobs:
       - name: Test the web wrapper
         if: matrix.platform == 'web'
         run: node simulation/web/tests/wrapper_test.mjs
+
+      - name: Set up Java 17
+        if: matrix.platform == 'android'
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
 
       - name: Pack the Android library
         if: matrix.platform == 'android'

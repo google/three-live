@@ -12,5 +12,5 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// The header lives with the Rust code it describes.
+// The header sits with the Rust code it describes.
 #include "../../../../core/include/three_live_sim.h"
