@@ -41,7 +41,6 @@ android {
   publishing {
     singleVariant("release") {
       withSourcesJar()
-      withJavadocJar()
     }
   }
 }
@@ -62,6 +61,10 @@ dependencies {
   testImplementation("org.robolectric:robolectric:4.16")
 }
 
+// The plugin's documentation tool can't read sealed classes from other modules that target Java 17,
+// such as `XRSpatialPanelAnchor`. Maven Central needs a Javadoc file, but accepts an empty one.
+val emptyJavadocJar by tasks.registering(Jar::class) { archiveClassifier.set("javadoc") }
+
 publishing {
   publications {
     register<MavenPublication>("release") {
@@ -69,6 +72,7 @@ publishing {
       artifactId = "scenecore"
       version = "2.3.1"
       afterEvaluate { from(components["release"]) }
+      artifact(emptyJavadocJar)
 
       pom {
         name.set("Three-Live Android XR SceneCore")

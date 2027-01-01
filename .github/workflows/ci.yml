@@ -516,9 +516,9 @@ jobs:
           bash scripts/check_android_kernels.sh | tee -a "${GITHUB_STEP_SUMMARY}"
 
       # Single Gradle invocation pays configuration/daemon startup once while running unit tests,
-      # assembling all release AARs, and compiling the Compose example app (which catches Filament
+      # publishing all release AARs locally as a release does, and compiling the Compose example app (which catches Filament
       # and public API surface regressions before they reach HEAD).
-      - name: Run Android unit tests, assemble release AARs, and build Compose example app
+      - name: Run Android unit tests, publish release AARs locally, and build Compose example app
         env:
           THREE_LIVE_REQUIRE_NATIVE: '1'
         run: >
@@ -533,18 +533,18 @@ jobs:
           :mobile:android-hands-androidxr:testReleaseUnitTest
           :mobile:android-hands-mediapipe:testReleaseUnitTest
           :mobile:android-scenecore:testReleaseUnitTest
-          :mobile:android-runtime:assembleRelease
-          :mobile:android-kernels:assembleRelease
+          :mobile:android-runtime:publishReleasePublicationToMavenLocal
+          :mobile:android-kernels:publishReleasePublicationToMavenLocal
           :mobile:android-kernels:assembleDebugAndroidTest
           :mobile:android-runtime:assembleDebugAndroidTest
-          :mobile:android:assembleRelease
-          :mobile:android-filament:assembleRelease
-          :mobile:android-arcore:assembleRelease
-          :mobile:android-firebase-ai:assembleRelease
-          :mobile:android-detect-mlkit:assembleRelease
-          :mobile:android-hands-androidxr:assembleRelease
-          :mobile:android-hands-mediapipe:assembleRelease
-          :mobile:android-scenecore:assembleRelease
+          :mobile:android:publishReleasePublicationToMavenLocal
+          :mobile:android-filament:publishReleasePublicationToMavenLocal
+          :mobile:android-arcore:publishReleasePublicationToMavenLocal
+          :mobile:android-firebase-ai:publishReleasePublicationToMavenLocal
+          :mobile:android-detect-mlkit:publishReleasePublicationToMavenLocal
+          :mobile:android-hands-androidxr:publishReleasePublicationToMavenLocal
+          :mobile:android-hands-mediapipe:publishReleasePublicationToMavenLocal
+          :mobile:android-scenecore:publishReleasePublicationToMavenLocal
           :mobile:examples:android_compose:assembleRelease
           --stacktrace
 
