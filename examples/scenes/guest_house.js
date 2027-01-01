@@ -546,7 +546,8 @@ placeOpening(
       trackPattern: 'OXO',
       width: 3.20,
       height: 2.35,
-      frameDepth: T_EXT,
+      // 12 mm proud of each wall face so the outer casing does not z-fight with the wall cladding.
+      frameDepth: T_EXT + 0.024,
       stileWidth: 0.065,
       railWidth: 0.065,
       bottomRailHeight: 0.10,
@@ -572,7 +573,8 @@ placeOpening(
       operation: 'swing',
       width: 0.90,
       height: 2.15,
-      frameDepth: T_INT,
+      // 10 mm proud of each wall face so the outer casing does not z-fight with the partition wall.
+      frameDepth: T_INT + 0.020,
       hinge: d2Orient.hinge,
       swingDirection: d2Orient.swingDirection,
       handle: 'lever',
@@ -608,7 +610,8 @@ placeOpening(
       pocketRecess: 'flush',
       width: 0.80,
       height: 2.15,
-      frameDepth: T_INT,
+      // 10 mm proud of each wall face so the outer casing does not z-fight with the partition wall.
+      frameDepth: T_INT + 0.020,
       slideSide: d3Orient.slideSide,
       handle: 'recessed-pull',
       grainDirection: 'vertical',

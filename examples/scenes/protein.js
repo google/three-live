@@ -227,12 +227,13 @@ const centerA = [
 for (let i = 0; i < ca.length; i++) ca[i] = sub(ca[i], centerA);
 
 // --- Layer 1: Cartoon Ribbon ---
-// Vivid luminous teal/cyan helices, bright amber/coral sheets, crisp silver coils.
-const COL_HELIX_A = hexLinear(0x38bdf8); // bright sky-cyan
-const COL_HELIX_B = hexLinear(0x2dd4bf); // luminous teal
-const COL_SHEET_A = hexLinear(0xfbbf24); // bright amber-gold
-const COL_SHEET_B = hexLinear(0xfb7185); // bright coral-rose
-const COL_COIL = hexLinear(0xe2e8f0);    // crisp light silver-slate
+// Deeply saturated jewel-toned helices, vivid amber/crimson sheets, cool silver coils
+// (kept slightly below peak value so ACES tone mapping preserves saturation).
+const COL_HELIX_A = hexLinear(0x0077ff); // vivid sapphire blue
+const COL_HELIX_B = hexLinear(0x00a88f); // rich emerald-teal
+const COL_SHEET_A = hexLinear(0xf59e0b); // rich amber-gold
+const COL_SHEET_B = hexLinear(0xe11d48); // vivid crimson-rose
+const COL_COIL = hexLinear(0x94a3b8);    // crisp cool silver-slate
 
 const resColor = kinds.map((k, i) => {
   if (k === 'helix') {
@@ -295,10 +296,10 @@ const ribbonMat = new THREE.MeshPhysicalMaterial({
   name: 'CartoonRibbonMat',
   color: 0xffffff,
   vertexColors: true,
-  roughness: 0.28,
-  metalness: 0.08,
-  clearcoat: 0.58,
-  clearcoatRoughness: 0.18,
+  roughness: 0.34,
+  metalness: 0.04,
+  clearcoat: 0.28,
+  clearcoatRoughness: 0.24,
 });
 const ribbon = new THREE.Mesh(ribbonGeom, ribbonMat);
 ribbon.name = 'ProteinRibbon';
@@ -449,7 +450,7 @@ const ligandGeom = new THREE.Science.MoleculeGeometry({
   sphereSegments: 14,
   vertexColors: true,
 });
-linearizeCpkColors(ligandGeom, 0.28);
+linearizeCpkColors(ligandGeom, 0.2);
 
 const ligand = new THREE.Mesh(ligandGeom, ligMat);
 ligand.name = 'BoundLigand';
@@ -661,23 +662,23 @@ scene.add(trace);
 // Omit `mood: 'night'` below so neutral studio IBL and these three-point studio
 // lights stay active (daylight/night moods mute untagged directional lights and
 // drop ambient IBL to near-black).
-const keyLight = new THREE.DirectionalLight(0xf8fafc, 2.5);
+const keyLight = new THREE.DirectionalLight(0xf8fafc, 1.85);
 keyLight.name = 'KeyLight';
 keyLight.position.set(3.6, 4.6, 4.8);
 keyLight.castShadow = true;
 scene.add(keyLight);
 
-const rimLight = new THREE.DirectionalLight(0x7dd3fc, 1.45);
+const rimLight = new THREE.DirectionalLight(0x38bdf8, 1.0);
 rimLight.name = 'RimLight';
 rimLight.position.set(-4.2, 2.6, -3.8);
 scene.add(rimLight);
 
-const fillLight = new THREE.DirectionalLight(0xfed7aa, 1.05);
+const fillLight = new THREE.DirectionalLight(0xfdba74, 0.65);
 fillLight.name = 'FillLight';
 fillLight.position.set(3.0, -3.2, -2.4);
 scene.add(fillLight);
 
-const pocketLight = new THREE.PointLight(0xbae6fd, 1.15, 3.6);
+const pocketLight = new THREE.PointLight(0x7dd3fc, 0.9, 3.4);
 pocketLight.name = 'PocketLight';
 pocketLight.position.set(LIG_ORIGIN_M[0], LIG_ORIGIN_M[1] + 0.1, LIG_ORIGIN_M[2] + 0.45);
 scene.add(pocketLight);
@@ -718,7 +719,7 @@ scene.userData.threeLive = {
     shadowIntensity: 0.65,
     ambientOcclusion: 'gtao',
     ambientOcclusionIntensity: 0.55,
-    bloom: 0.22,
+    bloom: 0.14,
     bloomThreshold: 0.9,
   },
 };
