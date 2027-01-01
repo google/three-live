@@ -2460,7 +2460,12 @@ check(
   );
   fireDown('KeyF', {metaKey: true});
   fireDown('KeyF', {ctrlKey: true});
-  check(ctrl.getMode() === 'walkthrough', 'Cmd+F and Ctrl+F never toggle flight mode');
+  fireDown('KeyF', {key: 'f'});
+  check(ctrl.getMode() === 'walkthrough', 'Cmd+F, Ctrl+F, and bare F never toggle flight mode');
+  fireDown('KeyF', {key: 'F', shiftKey: true});
+  check(ctrl.getMode() === 'fly', 'Shift+F toggles flight mode on');
+  fireDown('KeyF', {key: 'F', shiftKey: true});
+  check(ctrl.getMode() === 'walkthrough', 'Shift+F toggles flight mode back off');
   fireDown('KeyC', {ctrlKey: true});
   check(!ctrl.getPose().crouching, 'Ctrl+C never toggles crouch');
   fireDown('ControlLeft', {ctrlKey: true});
@@ -2469,8 +2474,8 @@ check(
   fireUp('ControlLeft', {ctrlKey: false});
   walkthroughPlugin.onUpdate!(viewer, 0.05);
 
-  // Ignore repeat on discrete toggle (KeyF)
-  fireDown('KeyF', {repeat: true});
+  // Ignore repeat on discrete toggle (Shift+F)
+  fireDown('KeyF', {shiftKey: true, repeat: true});
   check(ctrl.getMode() === 'walkthrough', 'e.repeat ignored on discrete flyToggle');
   // Form elements (INPUT, TEXTAREA, SELECT, contentEditable) ignored
   for (const tgt of [
@@ -2479,7 +2484,7 @@ check(
     {tagName: 'SELECT'},
     {tagName: 'DIV', isContentEditable: true},
   ]) {
-    fireDown('KeyF', {target: tgt});
+    fireDown('KeyF', {shiftKey: true, target: tgt});
   }
   check(ctrl.getMode() === 'walkthrough', 'INPUT/TEXTAREA/SELECT/contentEditable targets are ignored');
 
@@ -2703,7 +2708,7 @@ check(
     mockDialogs = [{tagName: 'DIALOG', style: {}, hasAttribute: () => false}];
     const spaceEv = makeKeyEv('Space', {key: ' ', target: {tagName: 'BUTTON'}});
     const crouchEv = makeKeyEv('KeyC', {key: 'c', target: {tagName: 'BUTTON'}});
-    const flyEv = makeKeyEv('KeyF', {key: 'f', target: {tagName: 'BUTTON'}});
+    const flyEv = makeKeyEv('KeyF', {key: 'F', shiftKey: true, target: {tagName: 'BUTTON'}});
     const lockEv = makeKeyEv('KeyP', {key: 'p', target: {tagName: 'BUTTON'}});
     const walkEv = makeKeyEv('KeyW', {key: 'w', target: {tagName: 'BUTTON'}});
     (focusedCtrl as any).onKeyDown(spaceEv);
@@ -2722,7 +2727,7 @@ check(
 
     // 2. Always-mounted hidden dialog (display: none) does NOT block Walkthrough keys
     mockDialogs = [{tagName: 'DIV', style: {display: 'none'}, hasAttribute: () => false}];
-    const flyEv2 = makeKeyEv('KeyF', {key: 'f', target: {tagName: 'BODY'}});
+    const flyEv2 = makeKeyEv('KeyF', {key: 'F', shiftKey: true, target: {tagName: 'BODY'}});
     (focusedCtrl as any).onKeyDown(flyEv2);
     check(
       focusedCtrl.getPose().flying === true,

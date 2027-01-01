@@ -679,6 +679,25 @@ function bruteForceRay(
       pHit !== null && pHit.meshName === 'VisibleFloor',
       `filter='pick' skips noHit/collider-only/hidden-ancestor meshes (hit=${pHit?.meshName})`,
     );
+
+    // filter: 'pick' skips FrontSide (side=0) backfaces (ray from below CCW floor).
+    const ccwFloor = new Float32Array([-5, 0, -5, -5, 0, 5, 5, 0, 5]); // normal = +Y
+    const frontMesh = {
+      name: 'FrontFloor',
+      object3d: {visible: true, material: {side: 0}},
+      primitives: [{positions: ccwFloor, indices: null}],
+    };
+    const dblMesh = {
+      name: 'DoubleFloor',
+      object3d: {visible: true, material: {side: 2}},
+      primitives: [{positions: ccwFloor, indices: null}],
+    };
+    check(
+      raycastWalkthroughScene([frontMesh], [0, 2, 0], [0, -1, 0], 10, 'pick') !== null &&
+        raycastWalkthroughScene([frontMesh], [0, -2, 0], [0, 1, 0], 10, 'pick') === null &&
+        raycastWalkthroughScene([dblMesh], [0, -2, 0], [0, 1, 0], 10, 'pick') !== null,
+      "filter='pick' culls FrontSide backfaces and hits DoubleSide",
+    );
   }
 
   ctrl.dispose();

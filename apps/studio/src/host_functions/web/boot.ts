@@ -468,6 +468,10 @@ export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
         tl.addEventListener('measureclear', () => {
           write('measureReadout', '');
         });
+        tl.addEventListener('flight-change', (ev) => {
+          const flying = Boolean(ev && ev.detail && ev.detail.flying);
+          showToast(flying ? 'Fly mode — press Shift+F or click Walk to walk' : 'Walk mode');
+        });
         tl.addEventListener('camera-change', () => {
           ctx.qualityRamp?.notifyInteraction();
           if (read('bridgeConnected', false)) {

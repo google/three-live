@@ -14,7 +14,7 @@
  * - Click-drag look (desktop & touch) + optional Pointer Lock (`P`)
  * - WASD / Arrow keys walking (`Shift` sprint), gravity & jumping (`Space`),
  *   crouching (`C` toggle or `Ctrl` hold with ceiling headroom check), and
- *   free-flight (`F` toggle or `navigation="fly"`, `Space`/`E` up, `Ctrl`/`Q` down)
+ *   free-flight (`Shift+F` toggle or `navigation="fly"`, `Space`/`E` up, `Ctrl`/`Q` down)
  * - Click / tap on walkable surfaces to smoothly glide to that location
  * - Integrated `KHR_interactivity` interaction (`E` key, click on interactive
  *   doors/drawers/windows/elevators, Pointer Lock reticle, and optional
@@ -1635,6 +1635,22 @@ function readBox3IfFinite(box: any): number[] | null {
   return WT_PRECHECK_BOX;
 }
 
+function isIdentityMat4(m: ArrayLike<number> | null | undefined): boolean {
+  if (!m || m.length < 16) return true;
+  for (let i = 0; i < 16; i++) {
+    if (Math.abs(m[i]! - (i % 5 === 0 ? 1 : 0)) > 1e-6) return false;
+  }
+  return true;
+}
+
+/** Returns Three.js material side for picking (`0`=FrontSide, `1`=BackSide, `2`=DoubleSide). */
+function pickMaterialSide(mesh: any): number {
+  const mat = mesh?.object3d?.material;
+  if (!mat) return 2;
+  if (Array.isArray(mat)) return mat.some((m) => m && m.side === 2) ? 2 : (mat[0]?.side ?? 0);
+  return typeof mat.side === 'number' ? mat.side : 2;
+}
+
 function isObject3dTreeVisible(obj: any): boolean {
   for (let cur = obj; cur; cur = cur.parent) {
     if (cur.visible === false) return false;
@@ -1873,6 +1889,7 @@ export function raycastWalkthroughScene(
     // Use local-space flat-array 8-bin SAH BVH for primitives >= WT_BVH_MIN_TRIS.
     // `bestT` only shrinks inside `considerHit` after `filter` accepts a hit, so
     // e.g. a closer vertical wall never prunes a farther walkable floor.
+    const pickSide = filter === 'pick' ? pickMaterialSide(mesh) : 2;
     if (triCount >= WT_BVH_MIN_TRIS) {
       const localRay = worldRayToLocal(wm, ox, oy, oz, dx, dy, dz);
       if (localRay) {
@@ -1894,6 +1911,8 @@ export function raycastWalkthroughScene(
             const det = e1x * px + e1y * py + e1z * pz;
             const absDet = det < 0 ? -det : det;
             if (!(absDet > 0)) continue;
+            if (pickSide === 0 && det < 0) continue;
+            if (pickSide === 1 && det > 0) continue;
             const sign = det < 0 ? -1 : 1;
             const bEps = 1e-7 * absDet;
             const sx = lox - tris[o]!, sy = loy - tris[o + 1]!, sz = loz - tris[o + 2]!;
@@ -1995,6 +2014,8 @@ export function raycastWalkthroughScene(
       const det = e1x * px + e1y * py + e1z * pz;
       const absDet = det < 0 ? -det : det;
       if (!(absDet > 1e-12)) continue;
+      if (pickSide === 0 && det < 0) continue;
+      if (pickSide === 1 && det > 0) continue;
       const sign = det < 0 ? -1 : 1;
       const bEps = 1e-7 * absDet;
       const sx = ox - ax, sy = oy - ay, sz = oz - az;
@@ -2645,6 +2666,7 @@ export class WalkthroughController {
       this.standingMesh = null;
       this.standingLocalFoot = null;
       this.glide = null;
+      this.clearHoverRing();
     }
     this.syncTargetEye();
     this.wakeViewer(undefined, true);
@@ -4763,6 +4785,8 @@ export class WalkthroughController {
       meshes.length > 0 &&
       !viewer.stereoSBS &&
       !viewer.clippingActive &&
+      !this.host.hasAttribute?.('section-plane') &&
+      isIdentityMat4(viewer.modelRootMatrix) &&
       viewer.cameraProjection !== 'orthographic' &&
       invP &&
       invP.length >= 16 &&
@@ -4932,7 +4956,7 @@ export class WalkthroughController {
       e.preventDefault?.();
     }
     if (!e.repeat) {
-      if (noAlt && b('flyToggle')) this.setFlightMode(!this.flying);
+      if (noAlt && e.shiftKey && b('flyToggle')) this.setFlightMode(!this.flying);
       if (noAlt && b('crouch') && !this.flying) {
         this.setCrouching(!this.crouchToggle);
       }

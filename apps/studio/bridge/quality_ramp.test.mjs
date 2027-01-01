@@ -575,3 +575,17 @@ test('mobile baseline defaults cap DPR/lights and keep loading curtain during We
   assert.match(viewport, /ctx\.isMobile \? '1' : ''/);
   assert.match(backend, /defaultAntialias\s*=[\s\S]*?!isMobileUa/);
 });
+
+test('Studio listens to flight-change for toast and exits fly mode when Walk is selected', () => {
+  const boot = fs.readFileSync(
+    path.join(REPO_ROOT, 'apps/studio/src/host_functions/web/boot.ts'),
+    'utf8',
+  );
+  const vh = fs.readFileSync(
+    path.join(REPO_ROOT, 'apps/studio/src/host_functions/web/viewport_handler.ts'),
+    'utf8',
+  );
+  assert.match(boot, /addEventListener\('flight-change'/);
+  assert.match(boot, /Fly mode — press Shift\+F or click Walk to walk/);
+  assert.match(vh, /a\.mode === 'walkthrough'[\s\S]*?setNavigationMode\(String\(a\.mode\)\)/);
+});

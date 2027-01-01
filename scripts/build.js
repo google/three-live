@@ -3127,7 +3127,8 @@ function reportSizes() {
     {name: 'three-live-sandbox-edits.min.js', budgetKb: '14'},
     {name: 'three-live-sandbox-ai.min.js', budgetKb: '8'},
     {name: 'three-live-sandbox-engine.min.js', budgetKb: '219', noTerserBudgetKb: '222'},
-    {name: 'three-live-walkthrough.min.js', budgetKb: '25', noMangleBudgetKb: '26', noTerserBudgetKb: '26'},
+    // +0.1 KB gz for pickScreenPoint modelRootMatrix identity guard & FrontSide backface culling (25.1 KB gz).
+    {name: 'three-live-walkthrough.min.js', budgetKb: '26', noMangleBudgetKb: '27', noTerserBudgetKb: '27'},
     {name: 'three-live-lighting.min.js', budgetKb: '50', noTerserBudgetKb: '52'},
     {name: 'three-live-meshopt.min.js', budgetKb: '12'},
     {name: 'three-live-mirrors.min.js', budgetKb: '17', noTerserBudgetKb: '19'},

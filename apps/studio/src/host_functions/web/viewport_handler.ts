@@ -19,7 +19,7 @@
 
 import {canWebNativeSharePhoto, syncPhotoStageLayout} from './photo.ts';
 import {browserHasLiveAr} from './qr.ts';
-import {aether, ctx, loadPref, read, rt, write} from './state.ts';
+import {aether, ctx, loadPref, read, rt, showToast, write} from './state.ts';
 import {ensurePngBlob} from './utils.ts';
 import {
   applyCameraAttrs,
@@ -319,7 +319,19 @@ export const viewportHandlers = {
         if (!a.preservePitch) ctx.lastWalkPitchDeg = NaN;
         if (tl) {
           if (a.mode === 'orbit') exitWalkthroughIfEnteringOrbit(tl, 'orbit');
-          else if (a.mode === 'walkthrough' || a.mode === 'fly') tl.setAttribute('navigation', String(a.mode));
+          else if (a.mode === 'walkthrough' || a.mode === 'fly') {
+            const wasFly =
+              a.mode === 'walkthrough' &&
+              tl.walkthroughController &&
+              typeof tl.walkthroughController.getMode === 'function' &&
+              tl.walkthroughController.getMode() === 'fly';
+            tl.setAttribute('navigation', String(a.mode));
+            if (typeof tl.setNavigationMode === 'function') tl.setNavigationMode(String(a.mode));
+            else if (tl.walkthroughController && typeof tl.walkthroughController.setNavigationMode === 'function') {
+              tl.walkthroughController.setNavigationMode(String(a.mode));
+            }
+            if (wasFly) showToast('Walk mode');
+          }
         }
         syncWebLensShiftAttr(tl, 0);
         return {ok: true};
