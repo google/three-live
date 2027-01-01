@@ -61,4 +61,47 @@ assert.equal(simulation.random(handle, 3).length, 3);
 assert.equal(simulation.math(0, 0, 0), 0);
 simulation.control(handle, 3);
 assert.throws(() => simulation.pose(handle), /disposed/);
+
+// Exercise the >4096-byte inspect retry path and verify every free matches its exact allocation size.
+const wasmBytes = readFileSync(new URL('three_live_sim.wasm', dist));
+const {instance: {exports: rawCore}} = await WebAssembly.instantiate(wasmBytes, {});
+const liveAllocs = new Map();
+let maxAlloc = 0;
+const trackedCore = new Proxy(
+  {},
+  {
+    get(_target, prop) {
+      if (prop === 'three_live_sim_alloc') {
+        return (bytes) => {
+          const ptr = rawCore.three_live_sim_alloc(bytes);
+          liveAllocs.set(ptr, bytes);
+          if (bytes > maxAlloc) maxAlloc = bytes;
+          return ptr;
+        };
+      }
+      if (prop === 'three_live_sim_free') {
+        return (ptr, bytes) => {
+          assert.equal(liveAllocs.get(ptr), bytes, `free size mismatch for ptr ${ptr}: expected ${liveAllocs.get(ptr)}, got ${bytes}`);
+          liveAllocs.delete(ptr);
+          return rawCore.three_live_sim_free(ptr, bytes);
+        };
+      }
+      return rawCore[prop];
+    },
+  },
+);
+const tracked = new ThreeLiveSimulation.Simulation(trackedCore);
+const manyEntities = [{prefab: 'ground'}];
+for (let i = 0; i < 80; i++) {
+  manyEntities.push({prefab: 'drone', name: `drone_${i}_long_identifier`, at: [i, 2, 0]});
+}
+const {handle: largeHandle} = tracked.create(JSON.stringify({seed: 2, prefabs: scene.prefabs, entities: manyEntities}));
+assert(largeHandle > 0);
+const inspected = tracked.inspect(largeHandle, {get: 'entities'});
+assert.equal(inspected.entities.length, 81);
+assert(JSON.stringify(inspected).length > 4096, 'expected inspect JSON to exceed initial 4096-byte buffer');
+assert(maxAlloc > 4096, 'expected inspect retry allocation > 4096 bytes');
+assert.equal(inspected.entities[80].name, 'drone_79_long_identifier');
+tracked.control(largeHandle, 3);
+assert.equal(liveAllocs.size, 0, 'expected all tracked WASM buffers to be freed');
 console.log('The web package works.');
