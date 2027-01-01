@@ -968,7 +968,8 @@ object AssetResolver {
     )
   }
 
-  private fun worldScaleMagnitudes(
+  /** Returns the column-major transform of [nodeIndex] in its glTF scene. */
+  internal fun sceneMatrix(
     nodes: List<Any?>,
     parentOf: Map<Int, Int>,
     nodeIndex: Int,
@@ -988,6 +989,15 @@ object AssetResolver {
         if (n != null) m = mat4Mul(m, mat4FromNode(n))
       }
     }
+    return m
+  }
+
+  private fun worldScaleMagnitudes(
+    nodes: List<Any?>,
+    parentOf: Map<Int, Int>,
+    nodeIndex: Int,
+  ): DoubleArray {
+    val m = sceneMatrix(nodes, parentOf, nodeIndex)
     fun safe(x: Double, y: Double, z: Double): Double {
       val l = hypot(hypot(x, y), z)
       return if (l.isFinite() && l > 1e-6) l else 1.0

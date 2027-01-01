@@ -193,12 +193,16 @@ internal constructor(
   private data class MountedPanel(
     var spec: XRSpatialPanelSpec,
     val entity: PanelEntity,
+    var target: PanelTarget?,
     var movable: MovableComponent? = null,
   )
 
+  /** The entity a panel hangs from, and the node's transform under it (`null` for no offset). */
+  private data class PanelTarget(val entity: Entity, val entityFromNode: List<Double>? = null)
+
   private val mounted = LinkedHashMap<String, MountedPanel>()
-  private val nodeEntities = LinkedHashMap<String, Entity>()
-  private val slotEntities = LinkedHashMap<String, Entity>()
+  private val nodeTargets = LinkedHashMap<String, PanelTarget>()
+  private val slotTargets = LinkedHashMap<String, PanelTarget>()
   private var lastHeadPosition: FloatArray? = null
   private var lastHeadOrientation: FloatArray? = null
   private var closed = false
@@ -218,7 +222,7 @@ internal constructor(
     check(!closed) { "ThreeLiveSceneCorePanel is closed" }
     val key = nodeName.trim()
     if (key.isEmpty()) return
-    nodeEntities[key] = entity
+    nodeTargets[key] = PanelTarget(entity)
     reparentMatchingPanels { it is XRSpatialPanelAnchor.Node && it.name == key }
   }
 
@@ -227,14 +231,14 @@ internal constructor(
     check(!closed) { "ThreeLiveSceneCorePanel is closed" }
     val key = slotName.trim()
     if (key.isEmpty()) return
-    slotEntities[key] = entity
+    slotTargets[key] = PanelTarget(entity)
     reparentMatchingPanels { it is XRSpatialPanelAnchor.Slot && it.name == key }
   }
 
   /**
    * Updates the viewer's head pose in `activitySpace` (`position` = `[x, y, z]`, optional
    * `orientation` = `[qx, qy, qz, qw]`) and refreshes any mounted `Head`-anchored or billboarded
-   * panels.
+   * panels. Movable panels stay where the user put them.
    */
   fun updateHeadPose(position: FloatArray, orientation: FloatArray? = null) {
     check(!closed) { "ThreeLiveSceneCorePanel is closed" }
@@ -246,11 +250,8 @@ internal constructor(
       val needsUpdate =
         entry.spec.anchor is XRSpatialPanelAnchor.Head ||
           entry.spec.billboard != XRSpatialPanelBillboard.NONE
-      if (!needsUpdate) continue
-      val (_, parentedToTarget) = resolveParent(entry.spec.anchor)
-      if (!parentedToTarget) {
-        entry.entity.setPose(toSceneCorePose(entry.spec, parentedToTarget = false))
-      }
+      if (!needsUpdate || entry.spec.movable || entry.target != null) continue
+      entry.entity.setPose(toSceneCorePose(entry.spec, target = null))
     }
   }
 
@@ -258,10 +259,11 @@ internal constructor(
     check(!closed) { "ThreeLiveSceneCorePanel is closed" }
     val slot = node.spatialSlot?.trim().orEmpty()
     if (slot.isEmpty()) return
-    slotEntities[slot] = entity
+    val target = PanelTarget(entity, node.entityFromNode)
+    slotTargets[slot] = target
     val nodeName = node.name.trim()
     if (nodeName.isNotEmpty()) {
-      nodeEntities[nodeName] = entity
+      nodeTargets[nodeName] = target
     }
     reparentMatchingPanels { anchor ->
       (anchor is XRSpatialPanelAnchor.Slot && anchor.name == slot) ||
@@ -297,8 +299,8 @@ internal constructor(
       unmountPanel(clamped.id)
     }
 
-    val (parent, parentedToTarget) = resolveParent(clamped.anchor)
-    val pose = toSceneCorePose(clamped, parentedToTarget)
+    val target = resolveTarget(clamped.anchor)
+    val pose = toSceneCorePose(clamped, target)
     val panel =
       PanelEntity.create(
         session = session,
@@ -306,10 +308,10 @@ internal constructor(
         dimensions = FloatSize2d(clamped.widthMeters, clamped.maxHeightMeters),
         name = "three_live_panel_${clamped.id}",
         pose = pose,
-        parent = parent,
+        parent = parentOf(target),
       )
 
-    val entry = MountedPanel(spec = clamped, entity = panel)
+    val entry = MountedPanel(spec = clamped, entity = panel, target = target)
     try {
       if (clamped.movable) {
         val movable = MovableComponent.createSystemMovable(session, scaleInZ = false)
@@ -327,7 +329,11 @@ internal constructor(
     return panel
   }
 
-  /** Updates an already-mounted panel's size, pose, parent, and movable state. */
+  /**
+   * Updates an already-mounted panel's size, pose, parent, and movable state.
+   *
+   * A movable panel keeps the place the user gave it unless its anchor changes.
+   */
   fun updatePanel(spec: XRSpatialPanelSpec): Boolean {
     check(!closed) { "ThreeLiveSceneCorePanel is closed" }
     val clamped = spec.clamped()
@@ -342,12 +348,22 @@ internal constructor(
       entry.movable = movable
     }
 
-    val (parent, parentedToTarget) = resolveParent(clamped.anchor)
-    if (panel.parent != parent) {
+    val target = resolveTarget(clamped.anchor)
+    val parent = parentOf(target)
+    val parentChanged = panel.parent != parent
+    if (parentChanged) {
       panel.parent = parent
     }
     panel.size = FloatSize2d(clamped.widthMeters, clamped.maxHeightMeters)
-    panel.setPose(toSceneCorePose(clamped, parentedToTarget))
+    if (
+      !clamped.movable ||
+        parentChanged ||
+        target != entry.target ||
+        clamped.anchor != entry.spec.anchor
+    ) {
+      panel.setPose(toSceneCorePose(clamped, target))
+    }
+    entry.target = target
 
     if (!clamped.movable && entry.movable != null) {
       panel.removeComponent(entry.movable!!)
@@ -398,8 +414,8 @@ internal constructor(
     lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
     val leaving = mounted.values.toList()
     mounted.clear()
-    nodeEntities.clear()
-    slotEntities.clear()
+    nodeTargets.clear()
+    slotTargets.clear()
     // Pass 1: dispose every PanelEntity before invoking user callbacks so a throwing listener
     // can never leak remaining native windows/entities.
     if (disposeEntities) {
@@ -419,27 +435,25 @@ internal constructor(
     if (firstError != null) throw firstError
   }
 
-  private fun resolveParent(anchor: XRSpatialPanelAnchor): Pair<Entity, Boolean> {
-    val target =
-      when (anchor) {
-        is XRSpatialPanelAnchor.Node -> nodeEntities[anchor.name]
-        is XRSpatialPanelAnchor.Slot -> slotEntities[anchor.name]
-        is XRSpatialPanelAnchor.Head,
-        is XRSpatialPanelAnchor.World -> null
-      }
-    return if (target != null) {
-      target to true
-    } else {
-      session.scene.activitySpace to false
+  private fun resolveTarget(anchor: XRSpatialPanelAnchor): PanelTarget? =
+    when (anchor) {
+      is XRSpatialPanelAnchor.Node -> nodeTargets[anchor.name]
+      is XRSpatialPanelAnchor.Slot -> slotTargets[anchor.name]
+      is XRSpatialPanelAnchor.Head,
+      is XRSpatialPanelAnchor.World -> null
     }
-  }
 
-  private fun toSceneCorePose(spec: XRSpatialPanelSpec, parentedToTarget: Boolean): Pose {
+  private fun parentOf(target: PanelTarget?): Entity = target?.entity ?: session.scene.activitySpace
+
+  private fun toSceneCorePose(spec: XRSpatialPanelSpec, target: PanelTarget?): Pose {
+    val entityFromNode = target?.entityFromNode?.let { m -> FloatArray(16) { m[it].toFloat() } }
     val pose =
       XRSpatialPanelMath.computeLocalPose(
         spec = spec,
-        headPosition = lastHeadPosition,
-        parentedToTarget = parentedToTarget,
+        targetWorldMatrix = entityFromNode,
+        // A panel under a node faces the way the node does, not toward the viewer.
+        headPosition = if (target == null) lastHeadPosition else null,
+        parentedToTarget = target != null && entityFromNode == null,
         headOrientation = lastHeadOrientation,
         // SceneCore's activitySpace origin is already at eye level (not floor-relative +1.5m).
         defaultHeadY = 0f,
@@ -453,10 +467,11 @@ internal constructor(
   private fun reparentMatchingPanels(predicate: (XRSpatialPanelAnchor) -> Boolean) {
     for (entry in mounted.values.toList()) {
       if (predicate(entry.spec.anchor)) {
-        val (parent, parentedToTarget) = resolveParent(entry.spec.anchor)
-        if (entry.entity.parent != parent) {
-          entry.entity.parent = parent
-          entry.entity.setPose(toSceneCorePose(entry.spec, parentedToTarget))
+        val target = resolveTarget(entry.spec.anchor)
+        if (entry.target != target) {
+          entry.target = target
+          entry.entity.parent = parentOf(target)
+          entry.entity.setPose(toSceneCorePose(entry.spec, target))
         }
       }
     }
