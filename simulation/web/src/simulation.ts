@@ -40,7 +40,7 @@ interface Exports {
 }
 
 /** What {@link Simulation.control} does. */
-export const enum SimulationAction {
+export enum SimulationAction {
   Reset = 0,
   Save = 1,
   Restore = 2,

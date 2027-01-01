@@ -15,12 +15,26 @@
 // Checks the built web package (`simulation/build.sh web`) the way a page or worker uses it.
 
 import assert from 'node:assert';
-import {readFileSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
 import vm from 'node:vm';
 
 const dist = new URL('../../dist/', import.meta.url);
 vm.runInThisContext(readFileSync(new URL('three-live-simulation.min.js', dist), 'utf8'));
 const simulation = await ThreeLiveSimulation.Simulation.load(readFileSync(new URL('three_live_sim.wasm', dist)));
+
+const module = await import(new URL('three-live-simulation.mjs', dist));
+assert.equal(typeof module.Simulation.load, 'function');
+assert.equal(module.SimulationAction.Save, 1);
+
+// Everything the npm package promises is there, and all packages have Three-Live's version.
+const root = new URL('../', dist);
+const npm = JSON.parse(readFileSync(new URL('package.json', root), 'utf8'));
+for (const entry of Object.values(npm.exports).flatMap((e) => (typeof e === 'string' ? e : Object.values(e)))) {
+  assert(existsSync(new URL(entry, root)), entry);
+}
+const {version} = JSON.parse(readFileSync(new URL('../package.json', root), 'utf8'));
+assert.equal(npm.version, version);
+assert(readFileSync(new URL('android/build.gradle.kts', root), 'utf8').includes(`version = "${version}"`));
 
 assert.match(simulation.create('{}').error, /prefabs/);
 

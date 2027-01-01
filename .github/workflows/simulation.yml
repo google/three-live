@@ -118,7 +118,9 @@ jobs:
 
       - name: Test the web wrapper
         if: matrix.platform == 'web'
-        run: node simulation/web/tests/wrapper_test.mjs
+        run: |
+          node simulation/web/tests/wrapper_test.mjs
+          npm pack ./simulation
 
       - name: Set up Java 17
         if: matrix.platform == 'android'
@@ -131,8 +133,8 @@ jobs:
         if: matrix.platform == 'android'
         run: |
           [[ -f gradle/wrapper/gradle-wrapper.jar ]] || bash scripts/bootstrap_gradle_wrapper.sh
-          ./gradlew :simulation:android:assembleRelease
-          unzip -l simulation/android/build/outputs/aar/*-release.aar | grep arm64-v8a/libthree_live_sim.so
+          ./gradlew :simulation:android:publishReleasePublicationToMavenLocal
+          unzip -l ~/.m2/repository/com/google/threelive/simulation/*/simulation-*.aar | grep arm64-v8a/libthree_live_sim.so
 
       - name: Test the Swift package, then build it for iOS
         if: matrix.platform == 'ios'
@@ -140,3 +142,8 @@ jobs:
         run: |
           swift test
           xcodebuild build -scheme ThreeLiveSimulation -destination 'generic/platform=iOS' -quiet
+
+      # Apps use the product in the package at the top of the repository.
+      - name: Build the published Swift product
+        if: matrix.platform == 'ios'
+        run: swift build --product ThreeLiveSimulation

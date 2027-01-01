@@ -16,7 +16,7 @@ limitations under the License.
 
 # Simulation package
 
-**Experimental.** Interfaces may change until the first release. Nothing here is published yet.
+**Experimental.** Interfaces may change in any release, so pin an exact version.
 
 An optional package for factories, robotics, training, and games. `core` is a Rust library with
 entities, a fixed 60 Hz clock, events, snapshots, seeded random numbers, and physics on
@@ -84,13 +84,24 @@ It doesn't look for walls or ceilings, so "reachable" still needs a run to prove
 
 ## Packages
 
-`simulation/build.sh web android ios host` builds them. None is published.
+Published with each Three-Live release after 2.3.0, under the same version number:
 
 | Platform | Package |
 | :--- | :--- |
-| Web | `simulation/dist/three-live-simulation.min.js` and `three_live_sim.wasm` |
-| Android | the `:simulation:android` Gradle module |
-| iOS, macOS | the Swift package in `simulation/ios` |
+| Web, Node | `three-live-simulation` on npm |
+| Android | `com.github.google.three-live:simulation:v<version>` on JitPack |
+| iOS, macOS | the `ThreeLiveSimulation` product of `https://github.com/google/three-live.git` |
+
+On the web, load the WebAssembly file that comes with it:
+
+```js
+import {Simulation} from 'three-live-simulation';
+import url from 'three-live-simulation/three_live_sim.wasm?url'; // Vite; others are similar
+
+const simulation = await Simulation.load(fetch(url));
+```
+
+`simulation/build.sh web android ios host` builds them from source.
 
 ## Working on it
 

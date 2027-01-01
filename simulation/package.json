@@ -1,0 +1,39 @@
+{
+  "name": "three-live-simulation",
+  "version": "2.3.0",
+  "description": "Experimental: a fixed-step physics simulation for factories, robotics, training, and games, built on Rapier and compiled to WebAssembly",
+  "author": "Google LLC",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/google/three-live.git",
+    "directory": "simulation"
+  },
+  "homepage": "https://github.com/google/three-live/tree/main/simulation#readme",
+  "bugs": {
+    "url": "https://github.com/google/three-live/issues"
+  },
+  "keywords": [
+    "simulation",
+    "physics",
+    "rapier",
+    "wasm",
+    "robotics",
+    "deterministic"
+  ],
+  "files": [
+    "dist/three-live-simulation.*",
+    "dist/three_live_sim.wasm",
+    "dist/LICENSE",
+    "dist/THIRD_PARTY_NOTICES.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/three-live-simulation.d.mts",
+      "import": "./dist/three-live-simulation.mjs"
+    },
+    "./three-live-simulation.min.js": "./dist/three-live-simulation.min.js",
+    "./three_live_sim.wasm": "./dist/three_live_sim.wasm",
+    "./package.json": "./package.json"
+  }
+}

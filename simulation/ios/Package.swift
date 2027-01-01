@@ -13,11 +13,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// The simulation package for iOS and macOS. Build its framework first:
+// For testing the simulation package on its own. Build its framework first:
 //
 //   simulation/build.sh ios
 //
-// It is separate from Three-Live's own package, so apps that don't use it never download it.
+// Apps use the `ThreeLiveSimulation` product of the package at the top of the repository.
 
 import PackageDescription
 

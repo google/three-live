@@ -24,6 +24,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Simulation package on npm, JitPack, and Swift Package Manager (experimental):** The optional Rapier package is now published as `three-live-simulation` on npm, `com.github.google.three-live:simulation` on JitPack, and the `ThreeLiveSimulation` Swift product. Its interfaces may change in any release. Apps that don't use it aren't any bigger, although Swift Package Manager downloads its framework along with the others. See [`simulation/README.md`](simulation/README.md).
+
 ## [2.3.0] - 2027-01-01
 
 ### Added

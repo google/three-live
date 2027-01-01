@@ -21,6 +21,8 @@
 plugins {
   id("com.android.library")
   id("org.jetbrains.kotlin.android")
+  `maven-publish`
+  signing
 }
 
 base { archivesName.set("three-live-simulation") }
@@ -38,8 +40,93 @@ android {
     sourceCompatibility = JavaVersion.VERSION_17
     targetCompatibility = JavaVersion.VERSION_17
   }
+
+  publishing {
+    singleVariant("release") {
+      withSourcesJar()
+      withJavadocJar()
+    }
+  }
 }
 
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
   compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
+}
+
+publishing {
+  publications {
+    register<MavenPublication>("release") {
+      groupId = "com.google.threelive"
+      artifactId = "simulation"
+      version = "2.3.0"
+
+      afterEvaluate { from(components["release"]) }
+
+      pom {
+        name.set("Three-Live Simulation")
+        description.set(
+          "Experimental: a fixed-step physics simulation on Rapier, separate from Three-Live"
+        )
+        url.set("https://github.com/google/three-live")
+        licenses {
+          license {
+            name.set("The Apache License, Version 2.0")
+            url.set("https://www.apache.org/licenses/LICENSE-2.0.txt")
+            distribution.set("repo")
+          }
+        }
+        developers {
+          developer {
+            id.set("google")
+            name.set("Google LLC")
+          }
+        }
+        scm {
+          connection.set("scm:git:git://github.com/google/three-live.git")
+          developerConnection.set("scm:git:ssh://github.com:google/three-live.git")
+          url.set("https://github.com/google/three-live")
+        }
+      }
+    }
+  }
+  repositories {
+    val ghToken = System.getenv("GITHUB_TOKEN")
+    if (!ghToken.isNullOrBlank()) {
+      maven {
+        name = "GitHubPackages"
+        url =
+          uri(
+            "https://maven.pkg.github.com/${System.getenv("GITHUB_REPOSITORY") ?: "google/three-live"}"
+          )
+        credentials {
+          username = System.getenv("GITHUB_ACTOR") ?: "github-actions"
+          password = ghToken
+        }
+      }
+    }
+    val centralUser = System.getenv("MAVEN_CENTRAL_USERNAME")
+    val centralPass = System.getenv("MAVEN_CENTRAL_PASSWORD")
+    if (!centralUser.isNullOrBlank() && !centralPass.isNullOrBlank()) {
+      maven {
+        name = "MavenCentral"
+        url =
+          uri(
+            System.getenv("MAVEN_CENTRAL_REPO_URL")
+              ?: "https://ossrh-staging-api.central.sonatype.com/service/local/staging/deploy/maven2/"
+          )
+        credentials {
+          username = centralUser
+          password = centralPass
+        }
+      }
+    }
+  }
+}
+
+signing {
+  val gpgKey = System.getenv("MAVEN_GPG_PRIVATE_KEY")
+  if (!gpgKey.isNullOrBlank()) {
+    useInMemoryPgpKeys(gpgKey, System.getenv("MAVEN_GPG_PASSPHRASE") ?: "")
+    sign(publishing.publications)
+  }
 }

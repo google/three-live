@@ -13,10 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Builds the simulation package for one or more platforms. Nothing is published.
+# Builds the simulation package for one or more platforms.
 #
-#   simulation/build.sh web       dist/three-live-simulation.min.js and dist/three_live_sim.wasm
+#   simulation/build.sh web       dist/, packed by `npm pack ./simulation`
 #   simulation/build.sh android   the libraries packed by simulation/android
+#   simulation/build.sh prebuilt-android   the same libraries, from the latest release
 #   simulation/build.sh ios       ios/ThreeLiveSimulation.xcframework (macOS with Xcode only)
 #   simulation/build.sh host      dist/host/, for tests and agent tools on this computer
 
@@ -36,9 +37,15 @@ web() {
   build cdylib wasm32-unknown-unknown
   mkdir -p simulation/dist
   cp "${target_dir}/wasm32-unknown-unknown/${profile}/three_live_sim.wasm" simulation/dist/
+  local name=simulation/dist/three-live-simulation
   node_modules/.bin/esbuild simulation/web/src/simulation.ts --bundle --minify --target=es2020 \
-    --format=iife --global-name=ThreeLiveSimulation \
-    --outfile=simulation/dist/three-live-simulation.min.js
+    --format=iife --global-name=ThreeLiveSimulation --outfile="${name}.min.js"
+  node_modules/.bin/esbuild simulation/web/src/simulation.ts --bundle --target=es2020 \
+    --format=esm --outfile="${name}.mjs"
+  node_modules/.bin/tsc simulation/web/src/simulation.ts --declaration --emitDeclarationOnly \
+    --strict --target es2020 --module es2020 --lib es2020,dom --outDir simulation/dist
+  mv simulation/dist/simulation.d.ts "${name}.d.mts"
+  cp LICENSE THIRD_PARTY_NOTICES.md simulation/dist/
   echo "WebAssembly: $(gzip -9 -c simulation/dist/three_live_sim.wasm | wc -c) bytes compressed"
 }
 
@@ -66,6 +73,20 @@ arm64-v8a aarch64-linux-android aarch64-linux-android26-clang
 armeabi-v7a armv7-linux-androideabi armv7a-linux-androideabi26-clang
 x86_64 x86_64-linux-android x86_64-linux-android26-clang
 ABIS
+}
+
+# For JitPack, which has no Rust. The version is set for all libraries in build_android_aar.sh.
+prebuilt-android() {
+  local version out="simulation/android/src/main/jniLibs" work
+  version="$(sed -n 's/^PREBUILT_JNI_VERSION="\(.*\)"$/\1/p' scripts/build_android_aar.sh)"
+  work="$(mktemp -d)"
+  curl -fsSL --retry 5 -o "${work}/simulation.aar" \
+    "https://github.com/google/three-live/releases/download/${version}/three-live-simulation-release.aar"
+  unzip -q "${work}/simulation.aar" 'jni/*' -d "${work}"
+  rm -rf "${out}"
+  mkdir -p "$(dirname "${out}")"
+  mv "${work}/jni" "${out}"
+  rm -rf "${work}"
 }
 
 ios() {
@@ -118,7 +139,7 @@ host() {
 [[ $# -gt 0 ]] || { sed -n 's/^# \{0,1\}//p' "simulation/build.sh" | sed -n '/^Builds/,$p' >&2; exit 2; }
 for platform in "$@"; do
   case "${platform}" in
-    web|android|ios|host) "${platform}" ;;
-    *) echo "error: unknown platform '${platform}'; use web, android, ios, or host." >&2; exit 2 ;;
+    web|android|prebuilt-android|ios|host) "${platform}" ;;
+    *) echo "error: unknown platform '${platform}'; use web, android, prebuilt-android, ios, or host." >&2; exit 2 ;;
   esac
 done

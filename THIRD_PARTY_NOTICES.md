@@ -57,3 +57,11 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 ```
+
+---
+
+## Rapier, Parry, Nalgebra, Simba, and Glamx
+
+- **Project:** https://rapier.rs / https://github.com/dimforge
+- **License:** Apache License 2.0
+- **Usage:** Compiled into the optional simulation package only (`simulation/`: `three-live-simulation` on npm, `simulation` on JitPack, and `ThreeLiveSimulation` in Swift). Its other Rust dependencies, listed in `Cargo.lock`, are available under the MIT, Apache 2.0, Zlib, or Unlicense licenses.

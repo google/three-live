@@ -25,11 +25,12 @@ import PackageDescription
 // Prebuilt XCFrameworks live in the working tree when `scripts/build_ios_xcframework.sh` has run;
 // otherwise release artifacts are downloaded from GitHub Releases.
 //
-// The three constants below are rewritten automatically at release time by
+// The constants below are rewritten automatically at release time by
 // `scripts/update_spm_binary_target.sh`. Do not edit them by hand.
 let releaseTag = "v2.3.0"
 let releaseChecksum = "f9145fa850ad42bf64525eb262df3a14e7789f1d92dde43d1b95892e0937c781"
 let releaseKernelsChecksum = "cb4867fc1addcc5e229e08101af6ddefb3cd940b84f723e234a12e94cbedeb72"
+let releaseSimulationChecksum = "0000000000000000000000000000000000000000000000000000000000000000"
 
 let packageDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 
@@ -197,6 +198,35 @@ if hasCompilerTarget {
       path: "mobile/ios/Tests/ThreeLiveCompilerTests"
     )
   )
+}
+
+// Experimental simulation package (`simulation/`), on Rapier. Nothing else here depends on it. It's
+// available once built with `simulation/build.sh ios` or published on the pinned release tag.
+let simulationFrameworkPath = "simulation/ios/ThreeLiveSimulation.xcframework"
+let hasLocalSimulation = FileManager.default.fileExists(
+  atPath: packageDir.appendingPathComponent(simulationFrameworkPath).path)
+if hasLocalSimulation || releaseSimulationChecksum.contains(where: { $0 != "0" }) {
+  targets += [
+    .target(
+      name: "ThreeLiveSimulationC",
+      path: "simulation/ios/Sources/ThreeLiveSimulationC",
+      publicHeadersPath: "include"
+    ),
+    hasLocalSimulation
+      ? .binaryTarget(name: "ThreeLiveSimulationBinary", path: simulationFrameworkPath)
+      : .binaryTarget(
+        name: "ThreeLiveSimulationBinary",
+        url: "https://github.com/google/three-live/releases/download/"
+          + "\(releaseTag)/ThreeLiveSimulation.xcframework.zip",
+        checksum: releaseSimulationChecksum
+      ),
+    .target(
+      name: "ThreeLiveSimulation",
+      dependencies: ["ThreeLiveSimulationC", "ThreeLiveSimulationBinary"],
+      path: "simulation/ios/Sources/ThreeLiveSimulation"
+    ),
+  ]
+  products.append(.library(name: "ThreeLiveSimulation", targets: ["ThreeLiveSimulation"]))
 }
 
 let package = Package(
