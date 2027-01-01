@@ -24,20 +24,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.3.0] - 2027-01-01
+
 ### Added
 
-- **Android XR grabs (`mobile/android-scenecore`):** `ThreeLiveSceneCoreGrab` makes nodes with a `grab` trait movable in Jetpack SceneCore, and tells the app when a grab starts, moves, ends or is canceled. It isn't published to Maven yet.
+- **Android XR grabs (`mobile/android-scenecore`):** `ThreeLiveSceneCoreGrab` makes nodes with a `grab` trait movable in Jetpack SceneCore, and tells the app when a grab starts, moves, ends or is canceled. Now folded into the main Gradle build and published via JitPack, GitHub Packages, Maven Central, and release AARs (requires Kotlin 2.1).
 - **visionOS grabs (`XRSystemManipulation`):** nodes with a `grab` trait can use visionOS 26's `ManipulationComponent`. The session follows the moved entity, and the app is told when a grab starts, moves, ends or is canceled.
 - **visionOS head pose (`XRHeadTrackingSource`):** supplies the head pose for lazy follow, `faceUser`, and orbit target `"head"` while the app has an open `ImmersiveSpace`.
 - **visionOS planes (`XRPlaneDetectionSource`):** supplies the floors, tables, and walls that visionOS detects as `TrackedPlane` values, for hit tests, detections, and AI scene context.
 - **Attachment frames in GLB for tagged objects:** Objects with a `userData.semanticId` now export their geometry's named attachment frames (for example a conveyor's `infeed` and `outfeed`) to `node.extras.frames`. Untagged objects are unchanged: their geometry frames stay author-time only.
 - **Prefab renderers (experimental):** `PrefabView` on web (`three-live/prefabs`) and `PrefabRenderer` on Android and iOS draw many copies of a few models at positions you pass each frame. They are separate from `<three-live>`, and their API may change. See [`docs/prefabs.md`](docs/prefabs.md).
+- **Robotics (`three-live/robotics`):**
+  - Opt-in web plugin (`three-live/robotics`, `three-live-robotics.min.js`) to display, inspect, and articulate URDF and MuJoCo MJCF robots in `<three-live>` (including live WebXR AR), with `robotics-ui`, `robotics-frames`, `setRobotJoint()` / `setRobotJoints()`, `getRobotFramePose()`, and zero bytes added to base bundles.
+  - Optional `three-live-urdf` (URDF → self-contained GLB, no ROS required) and `robotics/converter/python/mjcf_to_glb.py` (MuJoCo MJCF → GLB) converters, plus `three-live-cli render --joints` for headless posed renders and an interactive SO-101 6-DOF arm demo (`examples/robotics/so101.html`).
+  - Shared Rust kinematics core (`robotics/core`) with native `:robotics:android` (`ThreeLiveRoboticsController`) and `ThreeLiveRobotics` SwiftPM wrappers (built from source in this repository; not published separately yet). See [`docs/robotics.md`](docs/robotics.md).
+- **Opt-in shared Rust simulation core on mobile:** Android and iOS can run scene simulations on the shared Rust core via `XRSimWorld.useRustCore` (off by default; scenes with steering agents, spawners, or similar features stay on Kotlin/Swift automatically).
+- **Optional Rapier simulation package (experimental):** New standalone `simulation/` package (`three-live-sim-core` on Rapier) with a fixed 60 Hz clock, deterministic replay across platforms, and reachability inspection (`inspect`), packaged for web (WASM), Android, and iOS via `simulation/build.sh`. Separate from Three-Live and not published yet. See [`simulation/README.md`](simulation/README.md).
+- **Real AR in native Studio apps (Android, iOS):** "View in AR" starts ARCore or ARKit directly inside the Android and iOS Studio apps with a placement hint and Exit AR button.
+- **Edit demos and standalone scenes in Studio:** The local bridge can edit demo and standalone scenes in an isolated scratch copy.
+- **Studio Home navigation & examples polish:** Clicking the Studio logo returns to Studio Home with an unsaved-edit confirmation and a Resume chip (replaying Tier-1 patches and preserving mobile camera/FOV). The examples landing page adds a 3-way cycling light/dark/system theme button and three new unfeatured showcase scenes (`guest_house.js`, `robot_arm.js`, `protein.js`).
 
 ### Changed
 
 - **Android 8 is now the minimum (API 26).** Android 7 can't use the faster native calls that Three-Live is moving to.
+- **Android build toolchain & Kotlin 1.9 compatibility:** Upgraded to Gradle 8.14.3, AGP 8.13.0, and Kotlin 2.1.20. The nine existing Android libraries continue targeting Kotlin 1.9 so Kotlin 1.9 apps can keep using them (`android-scenecore` requires Kotlin 2.1).
 - **Agent gym and `three-live-cli sim` match phones:** rigid bodies, joints, characters, and trigger zones now run on the code that the mobile apps are moving to. Characters speed up and slow down smoothly, zones use their own `size` and `radius` instead of the mesh, and zones also report exits and bodies other than the character. Scenes with agents, health, spawners, or objectives work as before.
 - **`--batch-static` merges parts of tagged objects:** Objects with an `extras.semanticId` used to be skipped entirely. Their static parts now merge within each object, and the merged mesh keeps the `semanticId` and `semanticType`, so picking it still identifies the object. Parts never merge across two tagged objects. `--batch-static=preserve-ids` still leaves tagged objects alone.
+- **Meshopt decoding in Rust on mobile:** Android and iOS now decode `EXT_meshopt_compression` buffers in Rust by default (`MeshoptDecoder`).
+- **Progressive quality ramp & GPU efficiency (Web, Studio):** Studio uses a frame-time-gated progressive quality ramp with a fast Stage 0 reveal (preserving the Stage 0 local-light cap and ramping only shader-stable passes). Web and Studio disable MSAA on low/fallback tiers, pause auto-exposure in low/safe mode, and keep adaptive DPR active in safe mode.
 
 ### Fixed
 
@@ -45,6 +59,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **visionOS hand tracking can be restarted:** calling `start()` on `XRHandTrackingSource` after `stop()` no longer stops the app.
 - **Semantic IDs survive GLB reload:** Loading a GLB back into Three.js (`compileToThree` / the scene hydrator) no longer replaces an authored `userData.semanticId` with the node name. The name is still used when a node has no `semanticId`.
 - **Moving nested nodes (iOS, visionOS):** a node placed exactly at its parent's origin now moves in the right direction when the parent is rotated, and no longer moves twice when the parent moves.
+- **Published TypeScript declarations (`dist/types/`):** Emitted declaration files for published `.d.ts` entries, deduplicated `three-live-viewer.bundler.d.mts`, and removed stale or broken declarations (now verified with `skipLibCheck: false` by an external npm tarball consumer check in CI and release).
+- **Web component upgrade timing & section planes (Web):** Deferred static `<three-live>` ESM upgrade until `registerRenderer()` runs, and fixed an infinite `MutationObserver` loop in `SectionController`.
+- **WebGPU recovery & viewport sizing (Web, Studio):** Recovers from `GPUDevice` loss, handles WebGPU init/render errors on a locked canvas, steps down quality after context loss, resyncs stale viewport sizes, and clears the zero-state backdrop.
+- **Directional shadow accuracy (Web, Android, iOS):** Tightened directional shadow light-space AABB frustums and added hardware slope-scaled depth bias (plus 2-cascade stabilized CSM on large Android Filament scenes) to eliminate grazing-angle shadow acne while preserving under-eave contact shadows.
+- **Domain kit `boundingBox` & docs:** `architecture`, `industrial`, `mechanical`, and `science` kits now emit `THREE.Box3` `boundingBox` properties on their geometries. Updated Android Kotlin examples, documented the native visionOS and Android XR headset bridges, and corrected `gearMeshDistance`, `README.md` gear rotation axis, `meshclick` tuple, `nodesByName` / slider prelude, `canActivateAR`, and `ThreeLiveAssets` docs.
+- **iOS meshopt 16-bit colors:** Invalid 16-bit meshopt color buffers now decode the same way as web and Android.
+- **Studio UI & iOS touch gestures:** Unmounted the loading curtain once loaded so iOS 3D viewports receive touch gestures; inset the 3D viewport clear of the drawer and sheet; restored Leave dialog clicks and skipped the unsaved prompt on clean URL scripts; kept same-site Three-Live links in the same tab; scaled toast durations by length and refined the loading spinner and fade.
+- **XR input handling (Web):** Kept one primary input source per hand per frame, let visible occluders (not just colliders) block near-touch taps, stopped a second hand or pointer from stealing an active paint stroke, and expired touch look-back history in wall-clock time while stepping is paused.
 
 ## [2.2.2] - 2026-12-31
 
