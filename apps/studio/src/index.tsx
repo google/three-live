@@ -881,7 +881,6 @@ export default function StudioApp() {
           onRequestHome={handleRequestHome} onToggleLayer={handleToggleLayer}
           onSoloLayer={handleSoloLayer} onShowAllLayers={handleShowAllLayers}
           onHideAllLayers={handleHideAllLayers} onSetLayerFilter={handleSetLayerFilter}
-          onOpenUrl={handleOpenUrl}
         />
 
         {appReady && !hasModel && (

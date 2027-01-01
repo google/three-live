@@ -1447,7 +1447,7 @@ test('Studio Project tab & Zero-State UX: closeProject, deduplicated exports, de
   assert.ok(indexSrc.includes('studio_title_pill'), 'Studio JSX must render interactive #studio_title_pill');
   assert.match(
     topHudSrc,
-    /\{appReady && !photoMode && \(\s*<HStack\s+id="studio_top_left_hud"[\s\S]*?id="studio_brand_link"[\s\S]*?onOpenUrl\(\{url: 'https:\/\/google\.github\.io\/three-live\/'\}\)[\s\S]*?id="studio_title_pill"[\s\S]*?id="studio_layers_hud"/,
+    /\{appReady && !photoMode && \(\s*<HStack\s+id="studio_top_left_hud"[\s\S]*?id="studio_brand_link"[\s\S]*?href="https:\/\/google\.github\.io\/three-live\/"\s+target="_self"[\s\S]*?id="studio_title_pill"[\s\S]*?id="studio_layers_hud"/,
     'TopHud must render #studio_brand_link, #studio_title_pill, and #studio_layers_hud in one inline #studio_top_left_hud flex row',
   );
   assert.ok(!topHudSrc.includes('subtitle'), 'TopHud title pill must show only title (no subtitle)');
@@ -3264,8 +3264,12 @@ test('Studio Home navigation: context-aware logo, leave confirm, Resume snapshot
   const projectTabSrc = readStudioFile('components/ProjectTab.tsx', STUDIO_ROOT);
   assert.match(
     topHudSrc,
-    /id="studio_brand_link"[\s\S]*?if \(hasModel\) \{\s*onRequestHome\(\);\s*\} else \{\s*onOpenUrl\(\{url: 'https:\/\/google\.github\.io\/three-live\/'\}\);\s*\}/,
-    'TopHud brand logo must navigate to Studio Home when a model is open and open landing page on Home',
+    /\{hasModel \? \(\s*<Button\s+id="studio_brand_link"[\s\S]*?onClick=\{\(\) => onRequestHome\(\)\}[\s\S]*?:\s*\(\s*<a\s+id="studio_brand_link"\s+href="https:\/\/google\.github\.io\/three-live\/"\s+target="_self"/,
+    'TopHud brand logo must navigate to Studio Home when a model is open and open landing page in the same tab on Home',
+  );
+  assert.ok(
+    !topHudSrc.includes('onOpenUrl'),
+    'TopHud must not use onOpenUrl for the same-site brand link',
   );
   assert.ok(
     topHudSrc.includes('<Dialog open={leaveConfirmOpen}') &&
@@ -3278,14 +3282,16 @@ test('Studio Home navigation: context-aware logo, leave confirm, Resume snapshot
   assert.ok(
     emptySrc.includes('id="studio_resume_local_btn"') &&
       emptySrc.includes('id="studio_home_website_link"') &&
-      emptySrc.includes("https://google.github.io/three-live/") &&
-      emptySrc.includes("https://google.github.io/three-live/kits/") &&
-      emptySrc.includes("https://github.com/google/three-live"),
-    'EmptyGallery must render Resume chip and explicit Three-Live external links',
+      emptySrc.includes('href="https://google.github.io/three-live/"') &&
+      emptySrc.includes('href="https://google.github.io/three-live/kits/"') &&
+      (emptySrc.match(/target="_self"/g) || []).length >= 2 &&
+      emptySrc.includes("onOpenUrl({url: 'https://github.com/google/three-live'})"),
+    'EmptyGallery must render Resume chip, same-tab Three-Live/Kits links, and external GitHub link',
   );
-  assert.ok(
-    projectTabSrc.includes('Three-Live Home ↗') && projectTabSrc.includes("https://google.github.io/three-live/"),
-    'ProjectTab must include a quiet link back to Three-Live Home',
+  assert.match(
+    projectTabSrc,
+    /<a\s+href="https:\/\/google\.github\.io\/three-live\/"\s+target="_self"[\s\S]*?Three-Live Home\s*<\/a>/,
+    'ProjectTab must include a quiet same-tab link back to Three-Live Home',
   );
 
   // 2. Runtime behavior & Web beforeunload guard

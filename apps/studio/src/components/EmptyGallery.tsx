@@ -135,18 +135,20 @@ export function EmptyGallery({
           Powered by Three-Live
         </Text>
         <HStack className="studio-g-6 studio-items-center studio-wrap">
-          <Button
+          <a
             id="studio_home_website_link"
-            className="studio-text-action studio-text-action-muted"
-            onClick={() => onOpenUrl({url: 'https://google.github.io/three-live/'})}>
-            Three-Live Home ↗
-          </Button>
+            href="https://google.github.io/three-live/"
+            target="_self"
+            className="studio-text-action studio-text-action-muted">
+            Three-Live Home
+          </a>
           <Text className="studio-caption-slate">·</Text>
-          <Button
-            className="studio-text-action studio-text-action-muted"
-            onClick={() => onOpenUrl({url: 'https://google.github.io/three-live/kits/'})}>
-            Kits ↗
-          </Button>
+          <a
+            href="https://google.github.io/three-live/kits/"
+            target="_self"
+            className="studio-text-action studio-text-action-muted">
+            Kits
+          </a>
           <Text className="studio-caption-slate">·</Text>
           <Button
             className="studio-text-action studio-text-action-muted"

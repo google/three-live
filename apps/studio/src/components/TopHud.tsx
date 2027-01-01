@@ -17,7 +17,7 @@ export function TopHud({
   isEditing, isWide, layerFilter, layerNames, layerRows, layersOpen, leaveConfirmOpen, photoMode,
   selectDrawerTab, setDrawerOpen, setFrameOpen, setLayersOpen, setLeaveConfirmOpen, setSunOpen,
   showLayers, soloLayer, title, visibleLayerCount, onConfirmLeaveHome, onRequestHome,
-  onToggleLayer, onSoloLayer, onShowAllLayers, onHideAllLayers, onSetLayerFilter, onOpenUrl,
+  onToggleLayer, onSoloLayer, onShowAllLayers, onHideAllLayers, onSetLayerFilter,
 }) {
   const allLayersVisible = hiddenLayerCount === 0;
   const allLayersHidden = layerNames.length > 0 && visibleLayerCount === 0;
@@ -33,35 +33,56 @@ export function TopHud({
         <HStack
           id="studio_top_left_hud"
           className={drawerOpen && isWide ? 'studio-top-left-hud studio-top-bar-shifted' : 'studio-top-left-hud'}>
-          <Button
-            id="studio_brand_link"
-            className="studio-pill studio-interactive studio-btn studio-brand-btn studio-brand-circle"
-            aria-label={hasModel ? 'Back to Studio Home' : 'Three-Live homepage (opens in new tab)'}
-            onClick={() => {
-              if (hasModel) {
-                onRequestHome();
-              } else {
-                onOpenUrl({url: 'https://google.github.io/three-live/'});
-              }
-            }}>
-            <svg width={20} height={20} viewBox="0 0 64 64" fill="none">
-              <path
-                d="M32 10L52 21V43L32 54L12 43V21L32 10Z"
-                stroke="#38bdf8"
-                strokeWidth="3.5"
-                strokeLinejoin="round"
-              />
-              <path
-                d="M32 10V32M32 32L52 21M32 32L12 21M32 32V54"
-                stroke="#e2e8f0"
-                strokeWidth="2.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                opacity="0.88"
-              />
-              <circle cx="32" cy="32" r="4" fill="#38bdf8" />
-            </svg>
-          </Button>
+          {hasModel ? (
+            <Button
+              id="studio_brand_link"
+              className="studio-pill studio-interactive studio-btn studio-brand-btn studio-brand-circle"
+              aria-label="Back to Studio Home"
+              onClick={() => onRequestHome()}>
+              <svg width={20} height={20} viewBox="0 0 64 64" fill="none">
+                <path
+                  d="M32 10L52 21V43L32 54L12 43V21L32 10Z"
+                  stroke="#38bdf8"
+                  strokeWidth="3.5"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M32 10V32M32 32L52 21M32 32L12 21M32 32V54"
+                  stroke="#e2e8f0"
+                  strokeWidth="2.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  opacity="0.88"
+                />
+                <circle cx="32" cy="32" r="4" fill="#38bdf8" />
+              </svg>
+            </Button>
+          ) : (
+            <a
+              id="studio_brand_link"
+              href="https://google.github.io/three-live/"
+              target="_self"
+              className="studio-pill studio-interactive studio-btn studio-brand-btn studio-brand-circle"
+              aria-label="Three-Live homepage">
+              <svg width={20} height={20} viewBox="0 0 64 64" fill="none">
+                <path
+                  d="M32 10L52 21V43L32 54L12 43V21L32 10Z"
+                  stroke="#38bdf8"
+                  strokeWidth="3.5"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M32 10V32M32 32L52 21M32 32L12 21M32 32V54"
+                  stroke="#e2e8f0"
+                  strokeWidth="2.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  opacity="0.88"
+                />
+                <circle cx="32" cy="32" r="4" fill="#38bdf8" />
+              </svg>
+            </a>
+          )}
           {hasModel && (
             <Button
               id="studio_title_pill"

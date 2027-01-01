@@ -340,11 +340,12 @@ export function ProjectTab({
               Close project
             </Button>
             <HStack className="studio-justify-end studio-w-full">
-              <Button
-                className="studio-text-action studio-text-action-muted"
-                onClick={() => onOpenUrl({url: 'https://google.github.io/three-live/'})}>
-                Three-Live Home ↗
-              </Button>
+              <a
+                href="https://google.github.io/three-live/"
+                target="_self"
+                className="studio-text-action studio-text-action-muted">
+                Three-Live Home
+              </a>
             </HStack>
           </VStack>
         )}

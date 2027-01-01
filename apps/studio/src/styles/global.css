@@ -179,6 +179,7 @@
   font-weight: 500;
   color: #94a3b8;
   cursor: pointer;
+  text-decoration: none;
 }
 
 .studio-layer-solo {
@@ -1401,6 +1402,8 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  text-decoration: none;
+  box-sizing: border-box;
 }
 
 .studio-layers-hud {
