@@ -901,7 +901,7 @@ export default function StudioApp() {
             bridgeConnected={bridgeConnected} demoScenes={demoScenes}
             openBackendModal={openBackendModal} reopenBridgeTitle={reopenBridgeTitle}
             resumeLocalTitle={resumeLocalTitle} onLoadDemo={handleLoadDemo}
-            onOpenCreateDialog={handleOpenCreateDialog} onOpenUrl={handleOpenUrl}
+            onOpenCreateDialog={handleOpenCreateDialog}
             onReopenBridgeProject={handleReopenBridgeProject}
             onResumeLocalScene={handleResumeLocalScene}
           />

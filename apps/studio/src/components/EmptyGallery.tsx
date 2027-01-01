@@ -14,7 +14,7 @@
 
 export function EmptyGallery({
   backendDotColor, backendStatusLabel, bridgeConnected, demoScenes, openBackendModal,
-  reopenBridgeTitle, resumeLocalTitle, onLoadDemo, onOpenCreateDialog, onOpenUrl,
+  reopenBridgeTitle, resumeLocalTitle, onLoadDemo, onOpenCreateDialog,
   onReopenBridgeProject, onResumeLocalScene,
 }) {
   return (
@@ -160,11 +160,14 @@ export function EmptyGallery({
             Kits
           </a>
           <Text className="studio-caption-slate">·</Text>
-          <Button
-            className="studio-text-action studio-text-action-muted"
-            onClick={() => onOpenUrl({url: 'https://github.com/google/three-live'})}>
+          <a
+            id="studio_home_github_link"
+            href="https://github.com/google/three-live"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="studio-text-action studio-text-action-muted">
             GitHub ↗
-          </Button>
+          </a>
         </HStack>
       </HStack>
     </VStack>
