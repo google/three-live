@@ -172,8 +172,15 @@ export function raycastGpuMeshes(
     const traits = getMeshXRTraits(mesh);
     if (traits?.pointerEvents === 'none') continue;
 
-    const m = mesh.transform;
-    const meshScale = maxMatrixScale(m) * rootScale;
+    const effectiveRoot = mesh.worldSpace ? null : modelRootMatrix;
+    const effectiveRootScale = mesh.worldSpace ? 1.0 : rootScale;
+    const m =
+      mesh.worldSpace &&
+      mesh.worldMatrix instanceof Float32Array &&
+      mesh.worldMatrix.length === 16
+        ? mesh.worldMatrix
+        : mesh.transform;
+    const meshScale = maxMatrixScale(m) * effectiveRootScale;
 
     for (const prim of mesh.primitives || []) {
       const pos = prim.positions as Float32Array | undefined;
@@ -186,7 +193,7 @@ export function raycastGpuMeshes(
         sphere.cy,
         sphere.cz,
         m,
-        modelRootMatrix,
+        effectiveRoot,
       );
       const worldRadius = sphere.r * meshScale + 0.05;
       if (
@@ -218,9 +225,9 @@ export function raycastGpuMeshes(
         const i1 = indices ? indices[t * 3 + 1] : t * 3 + 1;
         const i2 = indices ? indices[t * 3 + 2] : t * 3 + 2;
 
-        transformPointOut(_v0, pos, i0, m, modelRootMatrix);
-        transformPointOut(_v1, pos, i1, m, modelRootMatrix);
-        transformPointOut(_v2, pos, i2, m, modelRootMatrix);
+        transformPointOut(_v0, pos, i0, m, effectiveRoot);
+        transformPointOut(_v1, pos, i1, m, effectiveRoot);
+        transformPointOut(_v2, pos, i2, m, effectiveRoot);
 
         const hit = rayIntersectsTriangle(
           origin[0],

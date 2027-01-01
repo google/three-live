@@ -25,10 +25,18 @@ import {
   mat3NormalFromMat4,
   mat4Create,
   mat4FromRotationTranslationScale,
+  mat4Invert,
+  mat4Multiply,
 } from '../math';
 import type {XRMeshTraits} from '../three-convert';
 import type {XRInputHit} from './xr-input';
-import {quatFromEulerYXZ, type XRPose6DoF} from './xr-traits';
+import {
+  extractPosition,
+  extractQuaternion,
+  extractScale,
+  quatFromEulerYXZ,
+  type XRPose6DoF,
+} from './xr-traits';
 
 export const MAX_SPATIAL_SLOT_DIMENSION = 2048;
 export const MIN_SPATIAL_PANEL_METERS = 0.05;
@@ -123,6 +131,8 @@ export interface SpatialSlotEntry {
   observer: MutationObserver | null;
   canvas?: HTMLCanvasElement | null;
   texAllocated?: boolean;
+  wasGrabbing?: boolean;
+  userLocalOffset?: [number, number, number];
 }
 
 function clampFinite(value: number | undefined, fallback: number, min: number, max: number): number {
@@ -264,6 +274,106 @@ function transformPointByMat4(
   ];
 }
 
+function rotateVec3ByQuat(
+  v: [number, number, number],
+  q: readonly number[],
+): [number, number, number] {
+  const qx = q[0], qy = q[1], qz = q[2], qw = q[3];
+  const tx = 2 * (qy * v[2] - qz * v[1]);
+  const ty = 2 * (qz * v[0] - qx * v[2]);
+  const tz = 2 * (qx * v[1] - qy * v[0]);
+  return [
+    v[0] + qw * tx + (qy * tz - qz * ty),
+    v[1] + qw * ty + (qz * tx - qx * tz),
+    v[2] + qw * tz + (qx * ty - qy * tx),
+  ];
+}
+
+function cloneSpatialPanelAnchor(anchor: SpatialPanelAnchor): SpatialPanelAnchor {
+  switch (anchor.kind) {
+    case 'head':
+      return {
+        kind: 'head',
+        distance: anchor.distance,
+        offset: anchor.offset ? ([...anchor.offset] as [number, number, number]) : undefined,
+        lazy: anchor.lazy,
+      };
+    case 'world':
+      return {
+        kind: 'world',
+        position: [...anchor.position] as [number, number, number],
+        rotation: anchor.rotation
+          ? ([...anchor.rotation] as [number, number, number])
+          : undefined,
+      };
+    case 'node':
+      return {
+        kind: 'node',
+        name: anchor.name,
+        offset: anchor.offset ? ([...anchor.offset] as [number, number, number]) : undefined,
+      };
+    case 'slot':
+      return {
+        kind: 'slot',
+        name: anchor.name,
+        offset: anchor.offset ? ([...anchor.offset] as [number, number, number]) : undefined,
+      };
+  }
+}
+
+function worldMatToModelLocal(
+  worldMat: ArrayLike<number>,
+  viewer?: any,
+): Float32Array {
+  const root = viewer?.modelRootMatrix as Float32Array | undefined;
+  if (root && root.length === 16) {
+    const invRoot = mat4Create();
+    if (mat4Invert(invRoot, root)) {
+      const out = mat4Create();
+      const wm =
+        worldMat instanceof Float32Array ? worldMat : new Float32Array(worldMat);
+      return mat4Multiply(out, invRoot, wm);
+    }
+  }
+  return worldMat instanceof Float32Array ? worldMat : new Float32Array(worldMat);
+}
+
+function resolveSpatialAnchorLocalMatrix(
+  anchor: Extract<SpatialPanelAnchor, {kind: 'node' | 'slot'}>,
+  meshes: readonly any[],
+  viewer?: any,
+): ArrayLike<number> | null {
+  const target = findSpatialAnchorMesh(anchor, meshes);
+  if (target) {
+    if (target.transform && target.transform.length === 16) {
+      return target.transform;
+    }
+    if (target.worldMatrix && target.worldMatrix.length === 16) {
+      return worldMatToModelLocal(target.worldMatrix, viewer);
+    }
+    return mat4Create();
+  }
+  // Fall back to empty glTF transform nodes stored in model-local space (`viewer.worldMatrices`).
+  const nodes: any[] | undefined = viewer?.gltf?.nodes;
+  const worldMatrices: ArrayLike<number>[] | undefined = viewer?.worldMatrices;
+  if (Array.isArray(nodes) && Array.isArray(worldMatrices) && anchor.name) {
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i];
+      if (!node) continue;
+      const matches =
+        anchor.kind === 'node'
+          ? node.name === anchor.name
+          : (node.extras?.xr?.spatialSlot ??
+              node.extensions?.ANDROID_xr_scenecore?.spatialPanel?.slot) ===
+            anchor.name;
+      if (matches && worldMatrices[i] && worldMatrices[i].length === 16) {
+        return worldMatrices[i];
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * Finds the scene mesh matching a `node` or `slot` anchor (ignoring spatial quads themselves).
  */
@@ -287,13 +397,14 @@ export function findSpatialAnchorMesh(
 }
 
 /**
- * Computes the anchor target position and Euler rotation (radians) for a panel spec.
- * Returns `null` when a `node` or `slot` anchor has not resolved to a loaded mesh yet.
+ * Computes the anchor target position (model-local space) and Euler rotation (radians)
+ * for a panel spec. Returns `null` when a `node` or `slot` anchor has not resolved yet.
  */
 export function resolveSpatialPanelAnchorPose(
   anchor: SpatialPanelAnchor,
   meshes: readonly any[],
   headPose?: XRPose6DoF,
+  viewer?: any,
 ): {position: [number, number, number]; rotation: [number, number, number]} | null {
   if (anchor.kind === 'world') {
     return {
@@ -305,24 +416,20 @@ export function resolveSpatialPanelAnchorPose(
     const dist = clampFinite(anchor.distance, 1.2, 0.25, 10.0);
     const offset = sanitizeVec3(anchor.offset, [0, 0, 0]);
     const hp = headPose?.position ?? [0, 1.5, 0];
+    const rel: [number, number, number] = [offset[0], offset[1], -dist + offset[2]];
+    const rotated =
+      headPose?.quaternion && headPose.quaternion.length >= 4
+        ? rotateVec3ByQuat(rel, headPose.quaternion)
+        : rel;
     return {
-      position: [hp[0] + offset[0], hp[1] + offset[1], hp[2] - dist + offset[2]],
+      position: [hp[0] + rotated[0], hp[1] + rotated[1], hp[2] + rotated[2]],
       rotation: [0, 0, 0],
     };
   }
-  const target = findSpatialAnchorMesh(anchor, meshes);
-  if (!target) return null;
-  const mat =
-    target.worldMatrix && target.worldMatrix.length === 16
-      ? target.worldMatrix
-      : target.transform && target.transform.length === 16
-        ? target.transform
-        : null;
+  const mat = resolveSpatialAnchorLocalMatrix(anchor, meshes, viewer);
+  if (!mat) return null;
   const offset = sanitizeVec3(anchor.offset, [0, 0, 0]);
-  const pos: [number, number, number] = mat
-    ? transformPointByMat4(mat, offset)
-    : offset;
-  return {position: pos, rotation: [0, 0, 0]};
+  return {position: transformPointByMat4(mat, offset), rotation: [0, 0, 0]};
 }
 
 /**
@@ -335,25 +442,34 @@ export function projectSceneNodeToScreen(
   offset: [number, number, number] = [0, 0, 0],
 ): ProjectedScreenPoint | null {
   if (!viewer || !nodeName) return null;
+  const trimmed = String(nodeName).trim();
+  if (!trimmed) return null;
   const safeOffset = sanitizeVec3(offset, [0, 0, 0]);
   let localPos: [number, number, number] | null = null;
 
-  const mesh = findSpatialAnchorMesh({kind: 'node', name: nodeName}, viewer.meshes || []);
-  if (mesh) {
-    const mat =
-      mesh.transform && mesh.transform.length === 16
-        ? mesh.transform
-        : mesh.worldMatrix && mesh.worldMatrix.length === 16
-          ? mesh.worldMatrix
-          : null;
-    localPos = mat ? transformPointByMat4(mat, safeOffset) : safeOffset;
+  const localMat = resolveSpatialAnchorLocalMatrix(
+    {kind: 'node', name: trimmed},
+    viewer.meshes || [],
+    viewer,
+  );
+  if (localMat) {
+    localPos = transformPointByMat4(localMat, safeOffset);
   } else if (typeof viewer.scene?.getObjectByName === 'function') {
-    const obj = viewer.scene.getObjectByName(nodeName);
+    const obj = viewer.scene.getObjectByName(trimmed);
     if (obj) {
       obj.updateWorldMatrix?.(true, false);
       const e = obj.matrixWorld?.elements;
       if (e && e.length === 16) {
-        localPos = transformPointByMat4(e, safeOffset);
+        const worldPos = transformPointByMat4(e, safeOffset);
+        const root = viewer.modelRootMatrix as Float32Array | undefined;
+        if (root && root.length === 16) {
+          const invRoot = mat4Create();
+          localPos = mat4Invert(invRoot, root)
+            ? transformPointByMat4(invRoot, worldPos)
+            : worldPos;
+        } else {
+          localPos = worldPos;
+        }
       }
     }
   }
@@ -508,21 +624,44 @@ function measureElementDimensions(
 export class XRSpatialSlotManager {
   private entries: SpatialSlotEntry[] = [];
   private lastViewer: any = null;
+  private nextAutoId = 0;
+  public onPanelTraitsChanged?: (mesh: any) => void;
 
   public get hasSlots(): boolean {
     return this.entries.length > 0;
   }
 
+  /** Returns `true` only when at least one slot needs per-frame updates or re-rasterization. */
+  public hasDynamicWork(): boolean {
+    for (let i = 0; i < this.entries.length; i++) {
+      const e = this.entries[i];
+      if (e.dirty) return true;
+      const spec = e.spec;
+      if (spec) {
+        if (spec.anchor.kind !== 'world') return true;
+        if (spec.billboard !== 'none' || spec.movable) return true;
+      }
+      const xr = e.meshGpu?.userData?.xr ?? e.meshGpu?.extras?.xr;
+      if (xr && (xr.billboard || xr.follow || xr.grab || xr.anchor)) return true;
+    }
+    return false;
+  }
+
   public getPanel(id: string): SpatialSlotEntry | undefined {
-    return this.entries.find((e) => e.id === id);
+    const key = String(id || '').trim();
+    if (!key) return undefined;
+    return this.entries.find((e) => e.id === key);
   }
 
   public listPanels(): NormalizedSpatialPanelSpec[] {
     return this.entries
       .filter((e): e is SpatialSlotEntry & {spec: NormalizedSpatialPanelSpec} =>
-        Boolean(e.spec),
+        Boolean(e.programmatic && e.spec),
       )
-      .map((e) => ({...e.spec, anchor: {...e.spec.anchor} as SpatialPanelAnchor}));
+      .map((e) => ({
+        ...e.spec,
+        anchor: cloneSpatialPanelAnchor(e.spec.anchor),
+      }));
   }
 
   /**
@@ -559,16 +698,16 @@ export class XRSpatialSlotManager {
       id: normalized.id,
       element,
       update: (patch) => {
+        if (!this.entries.includes(entry)) return;
         this.updatePanel(normalized.id, patch, activeViewer ?? this.lastViewer);
       },
       markDirty: () => {
-        const current = this.getPanel(normalized.id);
-        if (current) {
-          current.dirty = true;
-          (activeViewer ?? this.lastViewer)?.requestRender?.();
-        }
+        if (!this.entries.includes(entry)) return;
+        entry.dirty = true;
+        (activeViewer ?? this.lastViewer)?.requestRender?.();
       },
       unmount: () => {
+        if (!this.entries.includes(entry)) return;
         this.unmountPanel(normalized.id, activeViewer ?? this.lastViewer);
       },
     };
@@ -580,7 +719,8 @@ export class XRSpatialSlotManager {
     patch: Partial<Omit<SpatialPanelSpec, 'id'>>,
     viewer?: any,
   ): boolean {
-    const entry = this.entries.find((e) => e.id === id && e.programmatic && e.spec);
+    const key = String(id || '').trim();
+    const entry = this.entries.find((e) => e.id === key && e.programmatic && e.spec);
     if (!entry || !entry.spec) return false;
     const activeViewer = viewer ?? this.lastViewer;
     if (activeViewer) this.lastViewer = activeViewer;
@@ -592,10 +732,15 @@ export class XRSpatialSlotManager {
       anchor: patch.anchor ?? entry.spec.anchor,
     });
     entry.spec = next;
+    if (patch.anchor !== undefined) {
+      entry.userLocalOffset = undefined;
+      entry.wasGrabbing = false;
+    }
 
     const traits = buildTraitsForPanelSpec(next);
     entry.meshGpu.extras = {xr: traits};
     entry.meshGpu.userData = {xr: traits};
+    this.onPanelTraitsChanged?.(entry.meshGpu);
 
     const dims = measureElementDimensions(
       entry.element,
@@ -616,6 +761,7 @@ export class XRSpatialSlotManager {
       const prim = entry.meshGpu.primitives?.[0];
       if (prim) {
         prim.positions = buildQuadPositions(dims.widthMeters, dims.heightMeters);
+        prim._boundingSphere = undefined;
         prim._threeDirty = true;
         const gl = activeViewer?.gl as WebGL2RenderingContext | undefined;
         if (gl && prim.buffers?.[0]) {
@@ -629,19 +775,42 @@ export class XRSpatialSlotManager {
     }
 
     if (next.anchor.kind === 'world') {
+      entry.meshGpu.visible = true;
       this.applyPoseToMesh(
         entry.meshGpu,
         next.anchor.position,
         next.anchor.rotation ?? [0, 0, 0],
+        extractScale(entry.meshGpu.transform),
       );
+    } else if (next.anchor.kind === 'head') {
+      entry.meshGpu.visible = true;
+      const resolved = resolveSpatialPanelAnchorPose(
+        next.anchor,
+        activeViewer?.meshes || [],
+        undefined,
+        activeViewer,
+      );
+      if (resolved) {
+        this.applyPositionPreservingOrientation(entry.meshGpu, resolved.position);
+      }
     } else if (activeViewer) {
       const resolved = resolveSpatialPanelAnchorPose(
         next.anchor,
         activeViewer.meshes || [],
+        undefined,
+        activeViewer,
       );
       if (resolved) {
-        this.applyPoseToMesh(entry.meshGpu, resolved.position, resolved.rotation);
+        entry.meshGpu.visible = true;
+        this.applyPositionPreservingOrientation(entry.meshGpu, resolved.position);
+      } else {
+        entry.meshGpu.visible = false;
       }
+    }
+
+    if (entry.dirty && activeViewer) {
+      this.rasterizeSlotToTexture(entry, activeViewer.gl);
+      entry.dirty = false;
     }
 
     activeViewer?.requestRender?.();
@@ -650,7 +819,8 @@ export class XRSpatialSlotManager {
 
   /** Unmounts a programmatically mounted spatial panel and releases its GPU resources. */
   public unmountPanel(id: string, viewer?: any): boolean {
-    const idx = this.entries.findIndex((e) => e.id === id);
+    const key = String(id || '').trim();
+    const idx = this.entries.findIndex((e) => e.id === key && e.programmatic);
     if (idx === -1) return false;
     const activeViewer = viewer ?? this.lastViewer;
     const [entry] = this.entries.splice(idx, 1);
@@ -661,11 +831,12 @@ export class XRSpatialSlotManager {
 
   /**
    * Updates transforms of `node`- and `slot`-anchored panels from target scene nodes each frame.
-   * Skips panels currently being grabbed by the user so direct manipulation wins.
+   * Preserves rotation (so billboard slerp reaches target) and scale, and retains any user
+   * release offset when a `movable` panel is dragged and let go.
    */
   public updateAnchoredTransforms(
     viewer: any,
-    headPose?: XRPose6DoF,
+    _headPose?: XRPose6DoF,
     isGrabbing?: (mesh: any) => boolean,
   ): void {
     if (!viewer || this.entries.length === 0) return;
@@ -673,10 +844,32 @@ export class XRSpatialSlotManager {
     for (const entry of this.entries) {
       const anchor = entry.spec?.anchor;
       if (!anchor || (anchor.kind !== 'node' && anchor.kind !== 'slot')) continue;
-      if (isGrabbing?.(entry.meshGpu)) continue;
-      const resolved = resolveSpatialPanelAnchorPose(anchor, meshes, headPose);
-      if (!resolved) continue;
-      this.applyPoseToMesh(entry.meshGpu, resolved.position, resolved.rotation);
+      const mat = resolveSpatialAnchorLocalMatrix(anchor, meshes, viewer);
+      if (!mat) {
+        entry.meshGpu.visible = false;
+        continue;
+      }
+      entry.meshGpu.visible = true;
+
+      const nowGrabbing = Boolean(isGrabbing?.(entry.meshGpu));
+      if (nowGrabbing) {
+        entry.wasGrabbing = true;
+        continue;
+      }
+      if (entry.wasGrabbing) {
+        entry.wasGrabbing = false;
+        const curPos = extractPosition(entry.meshGpu.transform);
+        const invMat = mat4Create();
+        const matF32 = mat instanceof Float32Array ? mat : new Float32Array(mat);
+        if (mat4Invert(invMat, matF32)) {
+          entry.userLocalOffset = transformPointByMat4(invMat, curPos);
+        }
+      }
+
+      const effectiveOffset =
+        entry.userLocalOffset ?? sanitizeVec3(anchor.offset, [0, 0, 0]);
+      const pos = transformPointByMat4(mat, effectiveOffset);
+      this.applyPositionPreservingOrientation(entry.meshGpu, pos);
     }
   }
 
@@ -737,6 +930,16 @@ export class XRSpatialSlotManager {
     scale: [number, number, number] = [1, 1, 1],
   ): void {
     const quat = quatFromEulerYXZ(rotation[0], rotation[1], rotation[2]);
+    mat4FromRotationTranslationScale(meshGpu.transform, quat, position, scale);
+    mat3NormalFromMat4(meshGpu.normalMatrix, meshGpu.transform);
+  }
+
+  private applyPositionPreservingOrientation(
+    meshGpu: any,
+    position: [number, number, number],
+  ): void {
+    const quat = extractQuaternion(meshGpu.transform);
+    const scale = extractScale(meshGpu.transform);
     mat4FromRotationTranslationScale(meshGpu.transform, quat, position, scale);
     mat3NormalFromMat4(meshGpu.normalMatrix, meshGpu.transform);
   }
@@ -891,19 +1094,31 @@ export class XRSpatialSlotManager {
     const resolved = resolveSpatialPanelAnchorPose(
       spec.anchor,
       viewer?.meshes || [],
-    ) ?? {position: [0, 1.4, -0.8] as [number, number, number], rotation: [0, 0, 0] as [number, number, number]};
+      undefined,
+      viewer,
+    );
+    const initialPose = resolved ?? {
+      position: [0, 1.4, -0.8] as [number, number, number],
+      rotation: [0, 0, 0] as [number, number, number],
+    };
 
     const meshGpu = this.buildMeshGpu(
       `spatial_panel_${spec.id}`,
       el,
       dims.widthMeters,
       dims.heightMeters,
-      resolved.position,
-      resolved.rotation,
+      initialPose.position,
+      initialPose.rotation,
       [1, 1, 1],
       traits,
       viewer?.gl,
     );
+    if (
+      (spec.anchor.kind === 'node' || spec.anchor.kind === 'slot') &&
+      resolved === null
+    ) {
+      meshGpu.visible = false;
+    }
 
     const entry: SpatialSlotEntry = {
       id: spec.id,
@@ -934,18 +1149,25 @@ export class XRSpatialSlotManager {
       maxHeightMeters: maxHeightOverride,
     } = parseSlotAttributes(el);
     const dims = measureElementDimensions(el, dpi, widthOverride, maxHeightOverride);
-    const id = el.id || `spatial_slot_${this.entries.length}`;
-    const meshName = el.id
-      ? `spatial_slot_${el.id}`
-      : `spatial_slot_${this.entries.length}`;
+    const autoIdx = this.nextAutoId++;
+    const id = el.id || `spatial_slot_${autoIdx}`;
+    const meshName = el.id ? `spatial_slot_${el.id}` : `spatial_slot_${autoIdx}`;
 
     let initialPos = position;
     let initialRot = rotation;
+    let anchorResolved = true;
     if (anchor) {
-      const resolved = resolveSpatialPanelAnchorPose(anchor, viewer?.meshes || []);
+      const resolved = resolveSpatialPanelAnchorPose(
+        anchor,
+        viewer?.meshes || [],
+        undefined,
+        viewer,
+      );
       if (resolved) {
         initialPos = resolved.position;
         initialRot = resolved.rotation;
+      } else {
+        anchorResolved = false;
       }
     }
 
@@ -960,6 +1182,9 @@ export class XRSpatialSlotManager {
       traits,
       viewer?.gl,
     );
+    if (!anchorResolved) {
+      meshGpu.visible = false;
+    }
 
     if (Array.isArray(viewer?.meshes)) {
       viewer.meshes.push(meshGpu);
@@ -1009,14 +1234,13 @@ export class XRSpatialSlotManager {
 
     let canvas = entry.canvas;
     let sizeChanged = false;
-    if (!canvas) {
+    if (!canvas || canvas.width !== targetW || canvas.height !== targetH) {
+      // Allocate a fresh canvas on resize so ThreeJsView (WebGL2 & WebGPU) disposes
+      // and recreates its immutable GPU texture cleanly instead of uploading mismatched dimensions.
       canvas = document.createElement('canvas');
-      entry.canvas = canvas;
-      sizeChanged = true;
-    }
-    if (canvas.width !== targetW || canvas.height !== targetH) {
       canvas.width = targetW;
       canvas.height = targetH;
+      entry.canvas = canvas;
       sizeChanged = true;
     }
     const ctx = canvas.getContext('2d');
@@ -1089,8 +1313,14 @@ export class XRSpatialSlotManager {
     if (!entry) return null;
 
     const [u, v] = hit.uv;
-    const localX = u * entry.widthPx;
-    const localY = (1 - v) * entry.heightPx;
+    const parentRect =
+      typeof entry.element.getBoundingClientRect === 'function'
+        ? entry.element.getBoundingClientRect()
+        : {left: 0, top: 0, width: entry.widthPx, height: entry.heightPx};
+    const cssW = parentRect.width > 0 ? parentRect.width : entry.widthPx;
+    const cssH = parentRect.height > 0 ? parentRect.height : entry.heightPx;
+    const localX = u * cssW;
+    const localY = (1 - v) * cssH;
 
     const interactiveChildren = Array.from(
       entry.element.querySelectorAll?.(
@@ -1100,11 +1330,6 @@ export class XRSpatialSlotManager {
 
     let targetEl: HTMLElement = entry.element;
     if (interactiveChildren.length > 0) {
-      const parentRect =
-        typeof entry.element.getBoundingClientRect === 'function'
-          ? entry.element.getBoundingClientRect()
-          : {left: 0, top: 0, width: entry.widthPx, height: entry.heightPx};
-
       for (const child of interactiveChildren) {
         const r =
           typeof child.getBoundingClientRect === 'function'
@@ -1155,6 +1380,10 @@ export class XRSpatialSlotManager {
     entry.observer?.disconnect();
     entry.observer = null;
     entry.canvas = null;
+    if (entry.meshGpu) {
+      entry.meshGpu.spatialCanvas = null;
+      entry.meshGpu.spatialCanvasDirty = false;
+    }
     if (!gl) return;
     const prim = entry.meshGpu?.primitives?.[0];
     if (!prim) return;
@@ -1175,9 +1404,15 @@ export class XRSpatialSlotManager {
   }
 
   public dispose(gl?: WebGL2RenderingContext | null): void {
+    const meshes: any[] | undefined = this.lastViewer?.meshes;
     for (const entry of this.entries) {
-      this.deleteEntryGpuResources(entry, gl);
+      this.deleteEntryGpuResources(entry, gl ?? this.lastViewer?.gl);
+      if (Array.isArray(meshes)) {
+        const idx = meshes.indexOf(entry.meshGpu);
+        if (idx !== -1) meshes.splice(idx, 1);
+      }
     }
     this.entries = [];
+    this.lastViewer = null;
   }
 }

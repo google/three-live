@@ -58,7 +58,9 @@ import {
 import {
   computeBillboardQuaternion,
   extractPosition,
+  extractQuaternion,
   extractScale,
+  quatFromEulerYXZ,
   type XRPose6DoF,
   XRTraitSystem,
 } from '../src/xr/xr-traits';
@@ -437,26 +439,198 @@ async function runXRLiveTests() {
     progMgr.listPanels().length === 1 && progViewer.meshes.length === 2,
     'SpatialPanel: syncSlots preserves programmatically mounted panels',
   );
-  // Moving target node updates anchored panel transform unless actively grabbed.
+  // Moving target node updates anchored panel transform when not grabbed.
   targetNodeMesh.transform[12] = 5;
-  progMgr.updateAnchoredTransforms(progViewer, undefined, () => true);
-  assert(
-    Math.abs(progMgr.getPanel('engine-hud')!.meshGpu.transform[12] - 2) < 1e-4,
-    'SpatialPanel: updateAnchoredTransforms skips panels currently grabbed by user',
-  );
   progMgr.updateAnchoredTransforms(progViewer, undefined, () => false);
   assert(
     Math.abs(progMgr.getPanel('engine-hud')!.meshGpu.transform[12] - 5) < 1e-4,
     'SpatialPanel: updateAnchoredTransforms tracks moved target node',
   );
-  // Updating panel dimensions updates quad geometry and sets _threeDirty for WebGL2/WebGPU sync.
+  // Regression C5: billboard rotation & user scale survive updateAnchoredTransforms (never reset to identity)
+  {
+    const panelMesh = progMgr.getPanel('engine-hud')!.meshGpu;
+    const rot90Y = quatFromEulerYXZ(0, Math.PI / 2, 0);
+    mat4FromRotationTranslationScale(
+      panelMesh.transform,
+      rot90Y,
+      [5, 1.4, -3],
+      [1.25, 1.25, 1.25],
+    );
+    progMgr.updateAnchoredTransforms(progViewer, undefined, () => false);
+    const afterQ = extractQuaternion(panelMesh.transform);
+    const afterS = extractScale(panelMesh.transform);
+    assert(
+      Math.abs(afterQ[1] - rot90Y[1]) < 1e-4 &&
+        Math.abs(afterS[0] - 1.25) < 1e-4,
+      'Regression C5: updateAnchoredTransforms preserves billboard rotation and user scale',
+    );
+  }
+  // Regression C5: grabbing & releasing a movable anchored panel retains user offset relative to target node
+  {
+    const panelMesh = progMgr.getPanel('engine-hud')!.meshGpu;
+    progMgr.updateAnchoredTransforms(progViewer, undefined, () => true);
+    // Simulate user dragging panel +1.5m along X while held
+    panelMesh.transform[12] = 6.5;
+    progMgr.updateAnchoredTransforms(progViewer, undefined, () => true);
+    assert(
+      Math.abs(panelMesh.transform[12] - 6.5) < 1e-4,
+      'SpatialPanel: updateAnchoredTransforms skips panels currently grabbed by user',
+    );
+    // Release grab: panel must stay at 6.5 (not snap back to 5.0)
+    progMgr.updateAnchoredTransforms(progViewer, undefined, () => false);
+    assert(
+      Math.abs(panelMesh.transform[12] - 6.5) < 1e-4,
+      'Regression C5: releasing movable anchored panel retains user position (no snap-back)',
+    );
+    // Subsequent target node motion carries the user offset (+1.5m) with it
+    targetNodeMesh.transform[12] = 8;
+    progMgr.updateAnchoredTransforms(progViewer, undefined, () => false);
+    assert(
+      Math.abs(panelMesh.transform[12] - 9.5) < 1e-4,
+      'Regression C5: released movable panel tracks subsequent target node motion with retained offset',
+    );
+    targetNodeMesh.transform[12] = 5;
+  }
+  // Regression C3: resolveSpatialPanelAnchorPose prefers model-local transform over worldMatrix (no double-transform)
+  {
+    const localT = mat4Create();
+    localT[12] = 1;
+    const worldT = mat4Create();
+    worldT[12] = 11; // e.g. modelRootMatrix translated +10 on X
+    const modelRoot = mat4Create();
+    modelRoot[12] = 10;
+    const meshWithBoth = {name: 'AnchorBoth', transform: localT, worldMatrix: worldT};
+    const poseBoth = resolveSpatialPanelAnchorPose(
+      {kind: 'node', name: 'AnchorBoth', offset: [0.5, 0, 0]},
+      [meshWithBoth],
+      undefined,
+      {modelRootMatrix: modelRoot},
+    );
+    const meshWorldOnly = {name: 'AnchorWorldOnly', worldMatrix: worldT};
+    const poseWorldOnly = resolveSpatialPanelAnchorPose(
+      {kind: 'node', name: 'AnchorWorldOnly', offset: [0.5, 0, 0]},
+      [meshWorldOnly],
+      undefined,
+      {modelRootMatrix: modelRoot},
+    );
+    assert(
+      poseBoth !== null &&
+        Math.abs(poseBoth.position[0] - 1.5) < 1e-4 &&
+        poseWorldOnly !== null &&
+        Math.abs(poseWorldOnly.position[0] - 1.5) < 1e-4,
+      'Regression C3: resolveSpatialPanelAnchorPose stays in model-local space without double-applying modelRootMatrix',
+    );
+  }
+  // Regression C4 & M4: projectSceneNodeToScreen avoids double-transform on scene.getObjectByName & supports empty glTF nodes
+  {
+    const modelRoot = mat4Create();
+    modelRoot[12] = 10;
+    let receivedLocalPos: [number, number, number] | null = null;
+    const c4Viewer: any = {
+      meshes: [],
+      modelRootMatrix: modelRoot,
+      gltf: {nodes: [{name: 'EmptyNode'}]},
+      worldMatrices: [
+        new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 3, 2, -1, 1]),
+      ],
+      scene: {
+        getObjectByName: (name: string) =>
+          name === 'SceneObj'
+            ? {
+                matrixWorld: {
+                  elements: new Float32Array([
+                    1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 13, 2, -1, 1,
+                  ]),
+                },
+              }
+            : null,
+      },
+      projectPointToScreen: (pt: [number, number, number]) => {
+        receivedLocalPos = pt;
+        return {x: pt[0] * 10, y: pt[1] * 10, z: 0.2, visible: true};
+      },
+    };
+    const emptyProj = projectSceneNodeToScreen(c4Viewer, 'EmptyNode', [0, 1, 0]);
+    const sceneProj = projectSceneNodeToScreen(c4Viewer, 'SceneObj', [0, 1, 0]);
+    assert(
+      emptyProj !== null &&
+        Math.abs(emptyProj.x - 30) < 1e-4 &&
+        Math.abs(emptyProj.y - 30) < 1e-4 &&
+        sceneProj !== null &&
+        receivedLocalPos !== null &&
+        Math.abs((receivedLocalPos as [number, number, number])[0] - 3) < 1e-4 &&
+        Math.abs((receivedLocalPos as [number, number, number])[1] - 3) < 1e-4,
+      'Regression C4/M4: projectSceneNodeToScreen resolves empty glTF nodes and inverts modelRootMatrix on scene fallback',
+    );
+  }
+  // Updating panel dimensions updates quad geometry, clears cached _boundingSphere, and sets _threeDirty.
+  const preResizePrim = progMgr.getPanel('engine-hud')!.meshGpu.primitives[0];
+  preResizePrim._boundingSphere = {cx: 0, cy: 0, cz: 0, r: 0.25};
   handle.update({widthMeters: 0.8, maxHeightMeters: 0.6});
   const resizedPrim = progMgr.getPanel('engine-hud')!.meshGpu.primitives[0];
   assert(
     resizedPrim._threeDirty === true &&
+      resizedPrim._boundingSphere === undefined &&
       Math.abs(resizedPrim.positions[3] - 0.4) < 1e-4,
-    'SpatialPanel: updatePanel resizes quad and marks _threeDirty for ThreeJsView sync',
+    'SpatialPanel (H5): updatePanel resizes quad, clears _boundingSphere, and marks _threeDirty',
   );
+  // Regression H5: handleHit maps UV against CSS layout rect instead of texture pixel dimensions
+  {
+    let rightBtnClicked = false;
+    const hitBtn = {
+      getBoundingClientRect: () => ({left: 200, top: 0, width: 200, height: 240}),
+      click: () => {
+        rightBtnClicked = true;
+      },
+    };
+    const cssEl: any = {
+      style: {width: '400px', height: '240px'},
+      textContent: 'CSS vs Tex',
+      getBoundingClientRect: () => ({left: 0, top: 0, width: 400, height: 240}),
+      querySelectorAll: () => [hitBtn],
+      dispatchEvent: () => true,
+    };
+    const hitMgr = new XRSpatialSlotManager();
+    const hitViewer: any = {gl: progViewer.gl, meshes: [], requestRender() {}};
+    // widthMeters=0.8 * dpi=1000 => widthPx=800 (2x CSS width 400)
+    const hitHandle = hitMgr.mountPanel(
+      {id: 'css-hit', anchor: {kind: 'world', position: [0, 1.4, -1]}, widthMeters: 0.8, dpi: 1000},
+      cssEl,
+      hitViewer,
+    );
+    const entry = hitMgr.getPanel('css-hit')!;
+    hitMgr.handleHit(
+      {
+        mesh: entry.meshGpu,
+        distance: 1,
+        point: [0, 0, 0],
+        normal: [0, 0, 1],
+        uv: [0.75, 0.5], // 0.75 * 400px CSS = 300px (inside right button [200..400])
+      } as any,
+      'click',
+    );
+    assert(
+      rightBtnClicked === true,
+      'Regression H5: handleHit maps UV in CSS pixel space rather than texture pixel space',
+    );
+    // Regression M5: stale handle after same-id remount is a no-op, and dispose detaches meshes
+    const replacementHandle = hitMgr.mountPanel(
+      {id: 'css-hit', anchor: {kind: 'world', position: [0, 1.4, -1]}, widthMeters: 0.5},
+      cssEl,
+      hitViewer,
+    );
+    hitHandle.unmount(); // stale handle must NOT unmount replacement
+    assert(
+      hitMgr.listPanels().length === 1 && hitMgr.getPanel('css-hit') !== undefined,
+      'Regression M5: stale handle from replaced mount cannot unmount newer panel',
+    );
+    hitMgr.dispose(progViewer.gl);
+    assert(
+      hitMgr.listPanels().length === 0 && hitViewer.meshes.length === 0,
+      'Regression M5: dispose() removes spatial panel quads from viewer.meshes',
+    );
+    replacementHandle.unmount();
+  }
   // projectSceneNodeToScreen projects node + offset through viewer.projectPointToScreen.
   const proj = projectSceneNodeToScreen(progViewer, 'Engine', [0, 0.5, 0]);
   assert(

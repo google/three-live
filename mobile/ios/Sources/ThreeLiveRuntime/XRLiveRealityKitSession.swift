@@ -370,7 +370,8 @@
     }
 
     private var nodeByEntity: [ObjectIdentifier: Int] = [:]
-    private var inverseBakedSceneByNode: [Int: simd_float4x4] = [:]
+    var inverseBakedSceneByNode: [Int: simd_float4x4] = [:]
+    var managedSpatialPanels: [ObjectIdentifier: ManagedSpatialPanelState] = [:]
     /// Nodes whose entities a system gesture is moving; the session must not write to them.
     private var systemHeldNodes = Set<Int>()
     /// Bound nodes whose RealityKit parent differs from their expected glTF parent entity

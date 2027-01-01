@@ -259,14 +259,24 @@ public enum XRSpatialPanelMath {
     switch mode {
     case .none:
       return identity
-    case .y, .capsule:
+    case .y:
       let horizLen = hypot(delta.x, delta.z)
-      guard horizLen > 1e-5 else { return identity }
+      guard horizLen.isFinite, horizLen > 1e-5 else { return identity }
       let yaw = atan2(delta.x, delta.z)
       return simd_quatf(angle: yaw, axis: SIMD3<Float>(0, 1, 0))
+    case .capsule:
+      let horizLen = hypot(delta.x, delta.z)
+      let totalLen = simd_length(delta)
+      guard horizLen.isFinite, totalLen.isFinite, totalLen > 1e-5 else { return identity }
+      let yaw = atan2(delta.x, delta.z)
+      let maxPitch: Float = 30.0 * .pi / 180.0
+      let rawPitch = -atan2(delta.y, max(horizLen, 1e-5))
+      let pitch = min(maxPitch, max(-maxPitch, rawPitch))
+      return simd_quatf(angle: yaw, axis: SIMD3<Float>(0, 1, 0))
+        * simd_quatf(angle: pitch, axis: SIMD3<Float>(1, 0, 0))
     case .full:
       let len = simd_length(delta)
-      guard len > 1e-5 else { return identity }
+      guard len.isFinite, len > 1e-5 else { return identity }
       let zAxis = delta / len
       let worldUp = abs(zAxis.y) > 0.99 ? SIMD3<Float>(0, 0, 1) : SIMD3<Float>(0, 1, 0)
       let xAxis = simd_normalize(simd_cross(worldUp, zAxis))
@@ -277,10 +287,14 @@ public enum XRSpatialPanelMath {
   }
 
   /// Projects a 3D world-space point into 2D viewport pixel coordinates (top-left origin).
+  ///
+  /// Defaults to Metal/RealityKit's `[0, 1]` NDC depth range (`ndcDepthRange = 0...1`); pass
+  /// `-1...1` when supplying an OpenGL-style projection matrix.
   public static func projectWorldPoint(
     _ worldPoint: SIMD3<Float>,
     viewProjection: simd_float4x4,
-    viewportSize: SIMD2<Float>
+    viewportSize: SIMD2<Float>,
+    ndcDepthRange: ClosedRange<Float> = 0...1
   ) -> XRProjectedScreenPoint {
     guard viewportSize.x > 0, viewportSize.y > 0 else {
       return XRProjectedScreenPoint(x: 0, y: 0, z: 1, visible: false)
@@ -297,7 +311,8 @@ public enum XRSpatialPanelMath {
     }
     let x = (ndcX * 0.5 + 0.5) * viewportSize.x
     let y = (-ndcY * 0.5 + 0.5) * viewportSize.y
-    let visible = ndcZ >= -1.0 && ndcZ <= 1.0 && ndcX >= -1.0 && ndcX <= 1.0 && ndcY >= -1.0 && ndcY <= 1.0
+    let visible =
+      ndcDepthRange.contains(ndcZ) && ndcX >= -1.0 && ndcX <= 1.0 && ndcY >= -1.0 && ndcY <= 1.0
     return XRProjectedScreenPoint(x: x, y: y, z: ndcZ, visible: visible)
   }
 }
@@ -314,7 +329,7 @@ public enum XRSpatialPanelMath {
   public final class XRSpatialPanelStore: ObservableObject {
     @Published public private(set) var panels: [XRSpatialPanelSpec] = []
     #if canImport(SwiftUI)
-      private var builders: [String: () -> AnyView] = [:]
+      private var builders: [String: @MainActor () -> AnyView] = [:]
     #endif
 
     public init() {}
@@ -333,7 +348,7 @@ public enum XRSpatialPanelMath {
       /// Registers or replaces a spatial panel backed by an arbitrary SwiftUI view builder.
       public func mountPanel(
         _ spec: XRSpatialPanelSpec,
-        content: @escaping () -> AnyView
+        content: @escaping @MainActor () -> AnyView
       ) {
         let clamped = spec.clamped()
         builders[clamped.id] = content
@@ -342,7 +357,8 @@ public enum XRSpatialPanelMath {
 
       /// Builds the mounted SwiftUI content for `id`, or `nil` when not mounted.
       public func content(for id: String) -> AnyView? {
-        builders[id]?()
+        let key = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        return builders[key]?()
       }
     #endif
 
@@ -358,7 +374,8 @@ public enum XRSpatialPanelMath {
     /// Mutates an already-mounted panel spec in place. Returns `false` if `id` is not mounted.
     @discardableResult
     public func updatePanel(id: String, _ mutate: (inout XRSpatialPanelSpec) -> Void) -> Bool {
-      guard let idx = panels.firstIndex(where: { $0.id == id }) else { return false }
+      let key = id.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard let idx = panels.firstIndex(where: { $0.id == key }) else { return false }
       var copy = panels[idx]
       mutate(&copy)
       panels[idx] = copy.clamped()
@@ -368,17 +385,19 @@ public enum XRSpatialPanelMath {
     /// Unmounts the panel with `id`. Returns `true` if a panel was removed.
     @discardableResult
     public func unmountPanel(id: String) -> Bool {
+      let key = id.trimmingCharacters(in: .whitespacesAndNewlines)
       #if canImport(SwiftUI)
-        builders.removeValue(forKey: id)
+        builders.removeValue(forKey: key)
       #endif
-      guard let idx = panels.firstIndex(where: { $0.id == id }) else { return false }
+      guard let idx = panels.firstIndex(where: { $0.id == key }) else { return false }
       panels.remove(at: idx)
       return true
     }
 
     /// Returns the mounted panel spec for `id`, if present.
     public func panel(id: String) -> XRSpatialPanelSpec? {
-      panels.first(where: { $0.id == id })
+      let key = id.trimmingCharacters(in: .whitespacesAndNewlines)
+      return panels.first(where: { $0.id == key })
     }
 
     /// Removes all mounted panels.
@@ -392,6 +411,11 @@ public enum XRSpatialPanelMath {
 #endif
 
 #if canImport(RealityKit) && (!os(tvOS) || compiler(>=6.2))
+  struct ManagedSpatialPanelState {
+    var spec: XRSpatialPanelSpec
+    var collisionSize: SIMD2<Float>?
+  }
+
   @available(iOS 15.0, macOS 12.0, visionOS 1.0, tvOS 26.0, *)
   extension XRLiveRealityKitSession {
     /// Finds the first glTF node index whose name equals `nodeName`.
@@ -463,48 +487,105 @@ public enum XRSpatialPanelMath {
     /// Attaches a RealityKit entity (e.g. a visionOS `RealityView` `Attachment(id:)` entity)
     /// into this session's scene graph according to `spec`.
     ///
-    /// Parents `.node`/`.slot` panels to their resolved target entity (falling back to `rootEntity`
-    /// when unresolved), applies pose, billboard component (visionOS 2+ / iOS 18+ / macOS 15+),
-    /// and input/collision targets when `spec.movable` is true.
+    /// - Parents `.node`/`.slot` panels to their resolved target entity (falling back to
+    ///   `sceneSpaceEntity` when unresolved) and accounts for USDZ baked-vertex transforms
+    ///   (`inverseBakedSceneByNode`) so panels track the visual node origin accurately.
+    /// - Applies `.world`/`.head` poses in world space (`relativeTo: nil`) so `sceneSpaceEntity`'s
+    ///   AR/visionOS anchor transform is never double-applied.
+    /// - Preserves user-dragged poses across repeated `RealityView.update` passes when
+    ///   `spec.movable` is true unless the anchor changed or `forcePoseUpdate` is `true`.
+    /// - Attaches/removes `BillboardComponent` (on visionOS 2+ / iOS 18+ / macOS 15+; note that
+    ///   RealityKit's built-in `BillboardComponent` is spherical, while supplying `headPose` on
+    ///   older OS versions applies exact `.y`/`.capsule`/`.full` math), `CollisionComponent`, and
+    ///   `InputTargetComponent`.
     @discardableResult
     public func attachSpatialPanelEntity(
       _ attachmentEntity: Entity,
       for spec: XRSpatialPanelSpec,
-      headPose: XRPose? = nil
+      headPose: XRPose? = nil,
+      forcePoseUpdate: Bool = false
     ) -> Entity {
       let clamped = spec.clamped()
-      let targetEntity = entity(for: clamped.anchor)
-      let parent = targetEntity ?? rootEntity
-      if attachmentEntity.parent !== parent {
+      let entityId = ObjectIdentifier(attachmentEntity)
+      let prevState = managedSpatialPanels[entityId]
+
+      let nodeIdx = resolveNodeIndex(for: clamped.anchor)
+      let targetEntity = nodeIdx.flatMap { entity(forNode: $0) }
+      let parent = targetEntity ?? sceneSpaceEntity
+      let parentChanged = attachmentEntity.parent !== parent
+      if parentChanged {
         parent.addChild(attachmentEntity)
       }
 
-      let pose = XRSpatialPanelMath.computeLocalPose(
-        spec: clamped,
-        targetWorldMatrix: resolveNodeIndex(for: clamped.anchor).map { session.worldMatrix(of: $0) },
-        headPose: headPose,
-        parentedToTarget: targetEntity != nil
-      )
-      attachmentEntity.position = pose.position
-      attachmentEntity.orientation = pose.rotation
+      let shouldUpdatePose =
+        forcePoseUpdate || prevState == nil || !clamped.movable || parentChanged
+        || prevState?.spec.anchor != clamped.anchor
 
+      var usesNativeBillboard = false
       #if !os(tvOS) && compiler(>=6.0)
         if #available(iOS 18.0, macOS 15.0, visionOS 2.0, *) {
           if clamped.billboard != .none {
             attachmentEntity.components.set(BillboardComponent())
+            usesNativeBillboard = true
           } else {
             attachmentEntity.components.remove(BillboardComponent.self)
           }
         }
       #endif
 
+      if shouldUpdatePose {
+        if let target = targetEntity {
+          // If the USDZ loader baked the initial scene matrix w0 into mesh vertices,
+          // target.transform starts at identity and moves by M_t * w0^{-1}; placing the
+          // attachment at w0 * offset ensures its scene-space position is M_t * offset.
+          let bakedW0: simd_float4x4? = nodeIdx.flatMap { idx in
+            inverseBakedSceneByNode[idx].map { $0.inverse }
+          }
+          let pose = XRSpatialPanelMath.computeLocalPose(
+            spec: clamped,
+            targetWorldMatrix: bakedW0,
+            headPose: headPose,
+            parentedToTarget: bakedW0 == nil
+          )
+          attachmentEntity.position = pose.position
+          if !usesNativeBillboard && clamped.billboard != .none, let viewerPos = headPose?.position {
+            let worldPanelPos = target.convert(position: pose.position, to: nil)
+            let worldRot = XRSpatialPanelMath.computeBillboardRotation(
+              panelPosition: worldPanelPos,
+              viewerPosition: viewerPos,
+              mode: clamped.billboard
+            )
+            attachmentEntity.setOrientation(worldRot, relativeTo: nil)
+          } else {
+            attachmentEntity.orientation = pose.rotation
+          }
+        } else {
+          // `.world`, `.head`, or unresolved `.node`/`.slot`: compute in world space and apply
+          // with `relativeTo: nil` so `sceneSpaceEntity`'s rootTransform is never double-applied.
+          let targetWorld = nodeIdx.map { session.worldMatrix(of: $0) }
+          let pose = XRSpatialPanelMath.computeLocalPose(
+            spec: clamped,
+            targetWorldMatrix: targetWorld,
+            headPose: headPose,
+            parentedToTarget: false
+          )
+          attachmentEntity.setPosition(pose.position, relativeTo: nil)
+          attachmentEntity.setOrientation(pose.rotation, relativeTo: nil)
+        }
+      }
+
+      var managedCollisionSize = prevState?.collisionSize
       if clamped.movable {
-        let box = ShapeResource.generateBox(
-          width: clamped.widthMeters,
-          height: clamped.maxHeightMeters,
-          depth: 0.02
-        )
-        attachmentEntity.components.set(CollisionComponent(shapes: [box]))
+        let desiredSize = SIMD2<Float>(clamped.widthMeters, clamped.maxHeightMeters)
+        if managedCollisionSize != desiredSize || !attachmentEntity.components.has(CollisionComponent.self) {
+          let box = ShapeResource.generateBox(
+            width: clamped.widthMeters,
+            height: clamped.maxHeightMeters,
+            depth: 0.02
+          )
+          attachmentEntity.components.set(CollisionComponent(shapes: [box]))
+          managedCollisionSize = desiredSize
+        }
         #if os(visionOS)
           attachmentEntity.components.set(InputTargetComponent(allowedInputTypes: .all))
         #elseif os(iOS) && compiler(>=6.0)
@@ -513,6 +594,10 @@ public enum XRSpatialPanelMath {
           }
         #endif
       } else {
+        if managedCollisionSize != nil {
+          attachmentEntity.components.remove(CollisionComponent.self)
+          managedCollisionSize = nil
+        }
         #if os(visionOS)
           attachmentEntity.components.remove(InputTargetComponent.self)
         #elseif os(iOS) && compiler(>=6.0)
@@ -522,6 +607,10 @@ public enum XRSpatialPanelMath {
         #endif
       }
 
+      managedSpatialPanels[entityId] = ManagedSpatialPanelState(
+        spec: clamped,
+        collisionSize: managedCollisionSize
+      )
       return parent
     }
   }

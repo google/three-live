@@ -178,9 +178,10 @@ export class XRHostController {
   public hasActiveWork(viewer: any): boolean {
     if (this.simulator?.active) return true;
     if (this.transitionController?.active) return true;
-    if (this.slotManager.hasSlots) return true;
+    if (this.slotManager.hasDynamicWork()) return true;
     const meshes: any[] = viewer?.meshes || [];
     for (let i = 0; i < meshes.length; i++) {
+      if (meshes[i]?.isSpatialSlot) continue;
       if (getMeshXRTraits(meshes[i])) return true;
     }
     if (typeof this.host?.querySelector === 'function') {
@@ -682,6 +683,8 @@ export const xrEnginePlugin: ThreeLivePlugin = {
         customViewer?: any,
       ): SpatialPanelHandle {
         const ctrl = getXRHostController(this);
+        ctrl.slotManager.onPanelTraitsChanged = (mesh) =>
+          ctrl.traitSystem.clearFollowOffset(mesh);
         return ctrl.slotManager.mountPanel(
           spec,
           element,
@@ -698,6 +701,8 @@ export const xrEnginePlugin: ThreeLivePlugin = {
         customViewer?: any,
       ): boolean {
         const ctrl = getXRHostController(this);
+        ctrl.slotManager.onPanelTraitsChanged = (mesh) =>
+          ctrl.traitSystem.clearFollowOffset(mesh);
         return ctrl.slotManager.updatePanel(
           id,
           patch,

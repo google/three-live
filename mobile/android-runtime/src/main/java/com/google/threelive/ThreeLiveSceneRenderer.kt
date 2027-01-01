@@ -309,6 +309,17 @@ interface ThreeLiveSceneRenderer {
   /** Shows or hides an instance. */
   fun setInstanceVisible(instanceId: Int, visible: Boolean) {}
 
+  /**
+   * Projects a named glTF scene node (plus optional node-local offset in meters) onto 2D viewport
+   * pixel coordinates (top-left origin). Returns `null` when unsupported or unresolved.
+   */
+  fun projectNodeToScreen(
+    nodeName: String,
+    offsetX: Float = 0f,
+    offsetY: Float = 0f,
+    offsetZ: Float = 0f,
+  ): XRProjectedScreenPoint? = null
+
   /** Removes an instance. Unknown ids are ignored. */
   fun removeInstance(instanceId: Int) {}
 

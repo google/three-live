@@ -76,6 +76,25 @@ final class XRSpatialPanelTests: XCTestCase {
     XCTAssertEqual(forwardFull.x, 0, accuracy: 1e-4)
     XCTAssertEqual(forwardFull.y, invSqrt2, accuracy: 1e-4)
     XCTAssertEqual(forwardFull.z, invSqrt2, accuracy: 1e-4)
+
+    // Capsule billboard clamps pitch to +-30 deg (sin(30 deg) == 0.5) for steep viewers.
+    let qCapsule = XRSpatialPanelMath.computeBillboardRotation(
+      panelPosition: .zero,
+      viewerPosition: SIMD3<Float>(0, 10, 1),
+      mode: .capsule
+    )
+    let forwardCapsule = qCapsule.act(SIMD3<Float>(0, 0, 1))
+    XCTAssertEqual(forwardCapsule.x, 0, accuracy: 1e-4)
+    XCTAssertEqual(forwardCapsule.y, 0.5, accuracy: 1e-3)
+    XCTAssertEqual(forwardCapsule.z, sqrt(3) / 2, accuracy: 1e-3)
+
+    // Non-finite viewer positions never produce NaN quaternions.
+    let qInf = XRSpatialPanelMath.computeBillboardRotation(
+      panelPosition: .zero,
+      viewerPosition: SIMD3<Float>(.infinity, 0, 1),
+      mode: .full
+    )
+    XCTAssertTrue(qInf.vector.x.isFinite && qInf.vector.w.isFinite)
   }
 
   func testComputeLocalPoseForNodeAndWorldAnchors() {
@@ -127,6 +146,21 @@ final class XRSpatialPanelTests: XCTestCase {
     XCTAssertEqual(topRight.x, 800, accuracy: 1e-4)
     XCTAssertEqual(topRight.y, 0, accuracy: 1e-4)
 
+    // Metal [0, 1] default rejects ndcZ = -0.5; OpenGL [-1, 1] accepts it.
+    let nearPlaneMetal = XRSpatialPanelMath.projectWorldPoint(
+      SIMD3<Float>(0, 0, -0.5),
+      viewProjection: matrix_identity_float4x4,
+      viewportSize: SIMD2<Float>(800, 600)
+    )
+    XCTAssertFalse(nearPlaneMetal.visible)
+    let nearPlaneOpenGL = XRSpatialPanelMath.projectWorldPoint(
+      SIMD3<Float>(0, 0, -0.5),
+      viewProjection: matrix_identity_float4x4,
+      viewportSize: SIMD2<Float>(800, 600),
+      ndcDepthRange: -1...1
+    )
+    XCTAssertTrue(nearPlaneOpenGL.visible)
+
     // Behind camera (clip.w <= 0): build matrix where w = -z so z = +2 yields clip.w = -2.
     var behindVP = matrix_identity_float4x4
     behindVP.columns.2.w = -1
@@ -168,7 +202,7 @@ final class XRSpatialPanelTests: XCTestCase {
       XCTAssertEqual(store.panel(id: "hud")?.movable, true)
       XCTAssertFalse(store.updatePanel(id: "missing") { $0.movable = true })
 
-      XCTAssertTrue(store.unmountPanel(id: "hud"))
+      XCTAssertTrue(store.unmountPanel(id: " hud "))
       XCTAssertFalse(store.unmountPanel(id: "hud"))
       XCTAssertTrue(store.panels.isEmpty)
       #if canImport(SwiftUI)
@@ -180,6 +214,9 @@ final class XRSpatialPanelTests: XCTestCase {
   #if canImport(RealityKit) && (!os(tvOS) || compiler(>=6.2))
     @MainActor
     func testRealityKitSessionResolvesNodeAndSlotAnchorsAndParentsAttachment() throws {
+      guard #available(tvOS 26.0, *) else {
+        throw XCTSkip("RealityKit requires tvOS 26")
+      }
       let gltfJSON = """
       {
         "asset": {"version": "2.0"},
@@ -189,12 +226,14 @@ final class XRSpatialPanelTests: XCTestCase {
       }
       """
       let glb = Self.makeGLB(json: gltfJSON)
-      let runtime = try XRLiveRuntimeSession.fromGLB(glb)
+      let runtime = try XCTUnwrap(XRLiveRuntimeSession(glbData: glb))
       let root = Entity()
       let engineEntity = Entity()
       engineEntity.name = "Engine"
+      // Place engineEntity at its glTF translation so it is a live (non-baked) RealityKit entity.
+      engineEntity.position = SIMD3<Float>(1.0, 2.0, -3.0)
       root.addChild(engineEntity)
-      let rkSession = XRLiveRealityKitSession(session: runtime, rootEntity: root)
+      let rkSession = XRLiveRealityKitSession(session: runtime, root: root)
 
       XCTAssertEqual(rkSession.nodeIndex(named: "Engine"), 0)
       XCTAssertEqual(rkSession.nodeIndex(forSpatialSlot: "engine-inspector"), 0)
@@ -219,6 +258,66 @@ final class XRSpatialPanelTests: XCTestCase {
       XCTAssertTrue(attachment.parent === engineEntity)
       XCTAssertEqual(attachment.position.y, 0.4, accuracy: 1e-5)
       XCTAssertTrue(attachment.components.has(CollisionComponent.self))
+
+      // Movable panels preserve user-dragged pose across repeated update calls.
+      attachment.position = SIMD3<Float>(0.5, 0.9, 0.2)
+      _ = rkSession.attachSpatialPanelEntity(attachment, for: panelSpec)
+      XCTAssertEqual(attachment.position.x, 0.5, accuracy: 1e-5)
+
+      // Toggling movable -> false removes the managed CollisionComponent.
+      var staticSpec = panelSpec
+      staticSpec.movable = false
+      _ = rkSession.attachSpatialPanelEntity(attachment, for: staticSpec)
+      XCTAssertFalse(attachment.components.has(CollisionComponent.self))
+
+      // World-anchored panel under a translated root does not double-apply rootTransform.
+      root.position = SIMD3<Float>(10.0, 0.0, 0.0)
+      let worldCard = Entity()
+      let worldSpec = XRSpatialPanelSpec(
+        id: "world-card",
+        anchor: .world(position: SIMD3<Float>(1.0, 1.5, -2.0)),
+        billboard: .none
+      )
+      let worldParent = rkSession.attachSpatialPanelEntity(worldCard, for: worldSpec)
+      XCTAssertTrue(worldParent === rkSession.sceneSpaceEntity)
+      let resolvedWorldPos = worldCard.position(relativeTo: nil)
+      XCTAssertEqual(resolvedWorldPos.x, 1.0, accuracy: 1e-4)
+      XCTAssertEqual(resolvedWorldPos.y, 1.5, accuracy: 1e-4)
+      XCTAssertEqual(resolvedWorldPos.z, -2.0, accuracy: 1e-4)
+    }
+
+    @MainActor
+    func testRealityKitBakedUsdzNodeAppliesBakedOffset() throws {
+      guard #available(tvOS 26.0, *) else {
+        throw XCTSkip("RealityKit requires tvOS 26")
+      }
+      let gltfJSON = """
+      {
+        "asset": {"version": "2.0"},
+        "nodes": [
+          {"name": "BakedEngine", "translation": [2.0, 1.0, -4.0]}
+        ]
+      }
+      """
+      let glb = Self.makeGLB(json: gltfJSON)
+      let runtime = try XCTUnwrap(XRLiveRuntimeSession(glbData: glb))
+      let root = Entity()
+      // Identity entity mimics a USDZ-baked mesh whose initial glTF translation was baked into vertices.
+      let bakedEntity = Entity()
+      bakedEntity.name = "BakedEngine"
+      root.addChild(bakedEntity)
+      let rkSession = XRLiveRealityKitSession(session: runtime, root: root)
+
+      let attachment = Entity()
+      let spec = XRSpatialPanelSpec(
+        id: "baked-callout",
+        anchor: .node(name: "BakedEngine", offset: SIMD3<Float>(0, 0.5, 0)),
+        billboard: .none
+      )
+      _ = rkSession.attachSpatialPanelEntity(attachment, for: spec)
+      XCTAssertEqual(attachment.position.x, 2.0, accuracy: 1e-4)
+      XCTAssertEqual(attachment.position.y, 1.5, accuracy: 1e-4)
+      XCTAssertEqual(attachment.position.z, -4.0, accuracy: 1e-4)
     }
 
     private static func makeGLB(json: String) -> Data {

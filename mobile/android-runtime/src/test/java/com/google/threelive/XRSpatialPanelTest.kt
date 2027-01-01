@@ -69,6 +69,52 @@ class XRSpatialPanelTest {
     assertEquals(0f, fwdFull[0], 1e-4f)
     assertEquals(invSqrt2, fwdFull[1], 1e-4f)
     assertEquals(invSqrt2, fwdFull[2], 1e-4f)
+
+    // Capsule billboard clamps pitch to +-30 deg (sin(30 deg) == 0.5) for steep viewers.
+    val qCapsule =
+      XRSpatialPanelMath.computeBillboardQuaternion(
+        0f, 0f, 0f, 0f, 10f, 1f, XRSpatialPanelBillboard.CAPSULE,
+      )
+    val fwdCapsule = rotateZByQuat(qCapsule)
+    assertEquals(0f, fwdCapsule[0], 1e-4f)
+    assertEquals(0.5f, fwdCapsule[1], 1e-3f)
+    assertEquals(sqrt(3f) / 2f, fwdCapsule[2], 1e-3f)
+
+    // NaN / overflow inputs never produce NaN quaternions.
+    val qNan =
+      XRSpatialPanelMath.computeBillboardQuaternion(
+        0f, 0f, 0f, Float.NaN, 0f, 1f, XRSpatialPanelBillboard.Y,
+      )
+    assertTrue(qNan.all { it.isFinite() })
+    assertEquals(1f, qNan[3], 1e-6f)
+
+    val overflowWorld =
+      XRSpatialPanelSpec(
+        id = "overflow",
+        anchor = XRSpatialPanelAnchor.World(qx = 1e20f, qy = 1e20f, qz = 1e20f, qw = 1e20f),
+      ).clamped().anchor as XRSpatialPanelAnchor.World
+    assertEquals(1f, overflowWorld.qw, 1e-6f)
+  }
+
+  @Test
+  fun computeLocalPoseRotatesHeadOffsetByHeadOrientation() {
+    val spec =
+      XRSpatialPanelSpec(
+        id = "head-hud",
+        anchor = XRSpatialPanelAnchor.Head(distance = 2f),
+        billboard = XRSpatialPanelBillboard.NONE,
+      )
+    // +90 deg CCW around Y turns -Z forward into -X.
+    val s = sqrt(0.5f)
+    val pose =
+      XRSpatialPanelMath.computeLocalPose(
+        spec = spec,
+        headPosition = floatArrayOf(1f, 1.6f, 0f),
+        headOrientation = floatArrayOf(0f, s, 0f, s),
+      )
+    assertEquals(-1f, pose.x, 1e-4f)
+    assertEquals(1.6f, pose.y, 1e-4f)
+    assertEquals(0f, pose.z, 1e-4f)
   }
 
   @Test
@@ -162,7 +208,8 @@ class XRSpatialPanelTest {
     assertFalse(
       registry.updatePanel(XRSpatialPanelSpec("missing", XRSpatialPanelAnchor.Head()))
     )
-    assertTrue(registry.unmountPanel("hud"))
+    assertEquals(0.6f, registry.getPanel(" hud ")!!.widthMeters, 1e-6f)
+    assertTrue(registry.unmountPanel(" hud "))
     assertFalse(registry.unmountPanel("hud"))
     assertNull(registry.getPanel("hud"))
     assertEquals(listOf("mount:hud:0.45", "update:hud:0.6", "unmount:hud"), events)

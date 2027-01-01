@@ -112,6 +112,7 @@ data class XRSpatialPanelSpec(
               anchor.qy.isFinite() &&
               anchor.qz.isFinite() &&
               anchor.qw.isFinite() &&
+              qLen.isFinite() &&
               qLen > 1e-4f
           XRSpatialPanelAnchor.World(
             x = finiteOr(anchor.x, 0f),
@@ -187,12 +188,19 @@ object XRSpatialPanelMath {
    *
    * When [parentedToTarget] is `true` for a [XRSpatialPanelAnchor.Node] or
    * [XRSpatialPanelAnchor.Slot] anchor, the returned translation is the local offset.
+   *
+   * When [headOrientation] (unit quaternion `[qx, qy, qz, qw]`) is provided for a
+   * [XRSpatialPanelAnchor.Head] anchor, `(offsetX, offsetY, -distance + offsetZ)` is rotated into
+   * the viewer's heading frame (matching Swift `XRSpatialPanelMath.computeLocalPose`). Pass
+   * `defaultHeadY = 0f` in eye-level spaces such as Jetpack SceneCore `activitySpace`.
    */
   fun computeLocalPose(
     spec: XRSpatialPanelSpec,
     targetWorldMatrix: FloatArray? = null,
     headPosition: FloatArray? = null,
     parentedToTarget: Boolean = false,
+    headOrientation: FloatArray? = null,
+    defaultHeadY: Float = 1.5f,
   ): XRSpatialPanelPose {
     val c = spec.clamped()
     var px = 0f
@@ -215,11 +223,40 @@ object XRSpatialPanelMath {
       }
       is XRSpatialPanelAnchor.Head -> {
         val hx = if (headPosition != null && headPosition.size >= 3) headPosition[0] else 0f
-        val hy = if (headPosition != null && headPosition.size >= 3) headPosition[1] else 1.5f
+        val hy = if (headPosition != null && headPosition.size >= 3) headPosition[1] else defaultHeadY
         val hz = if (headPosition != null && headPosition.size >= 3) headPosition[2] else 0f
-        px = hx + a.offsetX
-        py = hy + a.offsetY
-        pz = hz - a.distance + a.offsetZ
+        val relX = a.offsetX
+        val relY = a.offsetY
+        val relZ = -a.distance + a.offsetZ
+        if (headOrientation != null && headOrientation.size >= 4) {
+          val qLen =
+            sqrt(
+              headOrientation[0] * headOrientation[0] +
+                headOrientation[1] * headOrientation[1] +
+                headOrientation[2] * headOrientation[2] +
+                headOrientation[3] * headOrientation[3]
+            )
+          if (qLen.isFinite() && qLen > 1e-4f) {
+            val hqx = headOrientation[0] / qLen
+            val hqy = headOrientation[1] / qLen
+            val hqz = headOrientation[2] / qLen
+            val hqw = headOrientation[3] / qLen
+            val tx = 2f * (hqy * relZ - hqz * relY)
+            val ty = 2f * (hqz * relX - hqx * relZ)
+            val tz = 2f * (hqx * relY - hqy * relX)
+            px = hx + relX + hqw * tx + (hqy * tz - hqz * ty)
+            py = hy + relY + hqw * ty + (hqz * tx - hqx * tz)
+            pz = hz + relZ + hqw * tz + (hqx * ty - hqy * tx)
+          } else {
+            px = hx + relX
+            py = hy + relY
+            pz = hz + relZ
+          }
+        } else {
+          px = hx + relX
+          py = hy + relY
+          pz = hz + relZ
+        }
       }
       is XRSpatialPanelAnchor.Node -> {
         if (parentedToTarget || targetWorldMatrix == null || targetWorldMatrix.size < 16) {
@@ -274,16 +311,31 @@ object XRSpatialPanelMath {
     val dz = viewerZ - panelZ
     return when (mode) {
       XRSpatialPanelBillboard.NONE -> floatArrayOf(0f, 0f, 0f, 1f)
-      XRSpatialPanelBillboard.Y,
-      XRSpatialPanelBillboard.CAPSULE -> {
+      XRSpatialPanelBillboard.Y -> {
         val h = hypot(dx.toDouble(), dz.toDouble()).toFloat()
-        if (h <= 1e-5f) return floatArrayOf(0f, 0f, 0f, 1f)
+        if (!h.isFinite() || !(h > 1e-5f)) return floatArrayOf(0f, 0f, 0f, 1f)
         val halfYaw = atan2(dx.toDouble(), dz.toDouble()) * 0.5
         floatArrayOf(0f, sin(halfYaw).toFloat(), 0f, cos(halfYaw).toFloat())
       }
+      XRSpatialPanelBillboard.CAPSULE -> {
+        val h = hypot(dx.toDouble(), dz.toDouble()).toFloat()
+        val totalLen = sqrt(dx * dx + dy * dy + dz * dz)
+        if (!h.isFinite() || !totalLen.isFinite() || !(totalLen > 1e-5f)) {
+          return floatArrayOf(0f, 0f, 0f, 1f)
+        }
+        val halfYaw = atan2(dx.toDouble(), dz.toDouble()) * 0.5
+        val maxPitch = Math.toRadians(30.0)
+        val rawPitch = -atan2(dy.toDouble(), maxOf(h.toDouble(), 1e-5))
+        val halfPitch = rawPitch.coerceIn(-maxPitch, maxPitch) * 0.5
+        val sy = sin(halfYaw).toFloat()
+        val cy = cos(halfYaw).toFloat()
+        val sp = sin(halfPitch).toFloat()
+        val cp = cos(halfPitch).toFloat()
+        floatArrayOf(cy * sp, sy * cp, -sy * sp, cy * cp)
+      }
       XRSpatialPanelBillboard.FULL -> {
         val len = sqrt(dx * dx + dy * dy + dz * dz)
-        if (len <= 1e-5f) return floatArrayOf(0f, 0f, 0f, 1f)
+        if (!len.isFinite() || !(len > 1e-5f)) return floatArrayOf(0f, 0f, 0f, 1f)
         val zx = dx / len
         val zy = dy / len
         val zz = dz / len
@@ -418,12 +470,13 @@ class XRSpatialPanelRegistry {
   }
 
   fun unmountPanel(id: String): Boolean {
-    if (entries.remove(id) == null) return false
-    for (l in listeners.toList()) l.onPanelUnmounted(id)
+    val key = id.trim()
+    if (entries.remove(key) == null) return false
+    for (l in listeners.toList()) l.onPanelUnmounted(key)
     return true
   }
 
-  fun getPanel(id: String): XRSpatialPanelSpec? = entries[id]
+  fun getPanel(id: String): XRSpatialPanelSpec? = entries[id.trim()]
 
   fun panels(): List<XRSpatialPanelSpec> = entries.values.toList()
 

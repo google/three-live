@@ -32,6 +32,7 @@ import androidx.xr.scenecore.scene
 import com.google.threelive.SceneCoreComponentApplier
 import com.google.threelive.XRLiveNodeTraits
 import com.google.threelive.XRSpatialPanelAnchor
+import com.google.threelive.XRSpatialPanelBillboard
 import com.google.threelive.XRSpatialPanelMath
 import com.google.threelive.XRSpatialPanelSpec
 import java.util.LinkedHashMap
@@ -59,20 +60,44 @@ object ThreeLiveSceneCoreAppliers {
         for (a in appliers) a.onAttachMovable(entity, node)
       }
 
-      override fun onAttachResizable(entity: EntityT, node: XRLiveNodeTraits) {
-        for (a in appliers) a.onAttachResizable(entity, node)
+      override fun onAttachAnchor(entity: EntityT, node: XRLiveNodeTraits) {
+        for (a in appliers) a.onAttachAnchor(entity, node)
       }
 
       override fun onAttachBillboard(entity: EntityT, node: XRLiveNodeTraits) {
         for (a in appliers) a.onAttachBillboard(entity, node)
       }
 
-      override fun onAttachAnchor(entity: EntityT, node: XRLiveNodeTraits) {
-        for (a in appliers) a.onAttachAnchor(entity, node)
-      }
-
       override fun onAttachPhysics(entity: EntityT, node: XRLiveNodeTraits) {
         for (a in appliers) a.onAttachPhysics(entity, node)
+      }
+
+      override fun onAttachResizable(entity: EntityT, node: XRLiveNodeTraits) {
+        for (a in appliers) a.onAttachResizable(entity, node)
+      }
+
+      override fun onAttachFollow(entity: EntityT, node: XRLiveNodeTraits) {
+        for (a in appliers) a.onAttachFollow(entity, node)
+      }
+
+      override fun onAttachOrbit(entity: EntityT, node: XRLiveNodeTraits) {
+        for (a in appliers) a.onAttachOrbit(entity, node)
+      }
+
+      override fun onAttachParticles(entity: EntityT, node: XRLiveNodeTraits) {
+        for (a in appliers) a.onAttachParticles(entity, node)
+      }
+
+      override fun onAttachHoldToAsk(entity: EntityT, node: XRLiveNodeTraits) {
+        for (a in appliers) a.onAttachHoldToAsk(entity, node)
+      }
+
+      override fun onAttachWorldUnderstanding(entity: EntityT, node: XRLiveNodeTraits) {
+        for (a in appliers) a.onAttachWorldUnderstanding(entity, node)
+      }
+
+      override fun onAttachSplat(entity: EntityT, node: XRLiveNodeTraits) {
+        for (a in appliers) a.onAttachSplat(entity, node)
       }
 
       override fun onAttachSpatialPanel(entity: EntityT, node: XRLiveNodeTraits) {
@@ -81,6 +106,58 @@ object ThreeLiveSceneCoreAppliers {
 
       override fun onAttachSpatialAudio(entity: EntityT, node: XRLiveNodeTraits) {
         for (a in appliers) a.onAttachSpatialAudio(entity, node)
+      }
+
+      override fun onAttachAudioEmitter(entity: EntityT, node: XRLiveNodeTraits) {
+        for (a in appliers) a.onAttachAudioEmitter(entity, node)
+      }
+
+      override fun onAttachDimensions(entity: EntityT, node: XRLiveNodeTraits) {
+        for (a in appliers) a.onAttachDimensions(entity, node)
+      }
+
+      override fun onAttachSnapTo(entity: EntityT, node: XRLiveNodeTraits) {
+        for (a in appliers) a.onAttachSnapTo(entity, node)
+      }
+
+      override fun onAttachSnapSocket(entity: EntityT, node: XRLiveNodeTraits) {
+        for (a in appliers) a.onAttachSnapSocket(entity, node)
+      }
+
+      override fun onAttachGaze(entity: EntityT, node: XRLiveNodeTraits) {
+        for (a in appliers) a.onAttachGaze(entity, node)
+      }
+
+      override fun onAttachExplode(entity: EntityT, node: XRLiveNodeTraits) {
+        for (a in appliers) a.onAttachExplode(entity, node)
+      }
+
+      override fun onAttachNavigable(entity: EntityT, node: XRLiveNodeTraits) {
+        for (a in appliers) a.onAttachNavigable(entity, node)
+      }
+
+      override fun onAttachBloom(entity: EntityT, node: XRLiveNodeTraits) {
+        for (a in appliers) a.onAttachBloom(entity, node)
+      }
+
+      override fun onAttachOutline(entity: EntityT, node: XRLiveNodeTraits) {
+        for (a in appliers) a.onAttachOutline(entity, node)
+      }
+
+      override fun onAttachIK(entity: EntityT, node: XRLiveNodeTraits) {
+        for (a in appliers) a.onAttachIK(entity, node)
+      }
+
+      override fun onAttachLod(entity: EntityT, node: XRLiveNodeTraits) {
+        for (a in appliers) a.onAttachLod(entity, node)
+      }
+
+      override fun onAttachPlanarMirror(entity: EntityT, node: XRLiveNodeTraits) {
+        for (a in appliers) a.onAttachPlanarMirror(entity, node)
+      }
+
+      override fun onAttachSync(entity: EntityT, node: XRLiveNodeTraits) {
+        for (a in appliers) a.onAttachSync(entity, node)
       }
     }
 }
@@ -122,6 +199,8 @@ internal constructor(
   private val mounted = LinkedHashMap<String, MountedPanel>()
   private val nodeEntities = LinkedHashMap<String, Entity>()
   private val slotEntities = LinkedHashMap<String, Entity>()
+  private var lastHeadPosition: FloatArray? = null
+  private var lastHeadOrientation: FloatArray? = null
   private var closed = false
 
   private val lifecycleObserver =
@@ -152,18 +231,48 @@ internal constructor(
     reparentMatchingPanels { it is XRSpatialPanelAnchor.Slot && it.name == key }
   }
 
+  /**
+   * Updates the viewer's head pose in `activitySpace` (`position` = `[x, y, z]`, optional
+   * `orientation` = `[qx, qy, qz, qw]`) and refreshes any mounted `Head`-anchored or billboarded
+   * panels.
+   */
+  fun updateHeadPose(position: FloatArray, orientation: FloatArray? = null) {
+    check(!closed) { "ThreeLiveSceneCorePanel is closed" }
+    if (position.size < 3) return
+    lastHeadPosition = position.copyOf(3)
+    lastHeadOrientation =
+      if (orientation != null && orientation.size >= 4) orientation.copyOf(4) else null
+    for (entry in mounted.values.toList()) {
+      val needsUpdate =
+        entry.spec.anchor is XRSpatialPanelAnchor.Head ||
+          entry.spec.billboard != XRSpatialPanelBillboard.NONE
+      if (!needsUpdate) continue
+      val (_, parentedToTarget) = resolveParent(entry.spec.anchor)
+      if (!parentedToTarget) {
+        entry.entity.setPose(toSceneCorePose(entry.spec, parentedToTarget = false))
+      }
+    }
+  }
+
   override fun onAttachSpatialPanel(entity: Entity, node: XRLiveNodeTraits) {
     check(!closed) { "ThreeLiveSceneCorePanel is closed" }
     val slot = node.spatialSlot?.trim().orEmpty()
     if (slot.isEmpty()) return
     slotEntities[slot] = entity
-    if (node.name.isNotBlank()) {
-      nodeEntities.putIfAbsent(node.name.trim(), entity)
+    val nodeName = node.name.trim()
+    if (nodeName.isNotEmpty()) {
+      nodeEntities[nodeName] = entity
     }
-    reparentMatchingPanels { it is XRSpatialPanelAnchor.Slot && it.name == slot }
+    reparentMatchingPanels { anchor ->
+      (anchor is XRSpatialPanelAnchor.Slot && anchor.name == slot) ||
+        (nodeName.isNotEmpty() && anchor is XRSpatialPanelAnchor.Node && anchor.name == nodeName)
+    }
 
     // If no panel is already mounted for this slot and a factory was supplied, mount automatically.
-    if (slot !in mounted && slotViewFactory != null) {
+    val alreadyMountedForSlot =
+      slot in mounted ||
+        mounted.values.any { (it.spec.anchor as? XRSpatialPanelAnchor.Slot)?.name == slot }
+    if (!alreadyMountedForSlot && slotViewFactory != null) {
       val spec =
         XRSpatialPanelSpec(
           id = slot,
@@ -225,6 +334,14 @@ internal constructor(
     val entry = mounted[clamped.id] ?: return false
     val panel = entry.entity
 
+    // Attach MovableComponent BEFORE mutating live entity parent/size/pose so a failed attach
+    // leaves the PanelEntity completely unchanged.
+    if (clamped.movable && entry.movable == null) {
+      val movable = MovableComponent.createSystemMovable(session, scaleInZ = false)
+      check(attachComponent(panel, movable)) { "Could not add MovableComponent to PanelEntity" }
+      entry.movable = movable
+    }
+
     val (parent, parentedToTarget) = resolveParent(clamped.anchor)
     if (panel.parent != parent) {
       panel.parent = parent
@@ -232,11 +349,7 @@ internal constructor(
     panel.size = FloatSize2d(clamped.widthMeters, clamped.maxHeightMeters)
     panel.setPose(toSceneCorePose(clamped, parentedToTarget))
 
-    if (clamped.movable && entry.movable == null) {
-      val movable = MovableComponent.createSystemMovable(session, scaleInZ = false)
-      check(attachComponent(panel, movable)) { "Could not add MovableComponent to PanelEntity" }
-      entry.movable = movable
-    } else if (!clamped.movable && entry.movable != null) {
+    if (!clamped.movable && entry.movable != null) {
       panel.removeComponent(entry.movable!!)
       entry.movable = null
     }
@@ -248,22 +361,36 @@ internal constructor(
 
   /** Unmounts and disposes the [PanelEntity] with [id]. */
   fun unmountPanel(id: String): Boolean {
-    val entry = mounted.remove(id) ?: return false
-    entry.movable?.let(entry.entity::removeComponent)
-    entry.movable = null
-    entry.entity.dispose()
-    listener?.onPanelUnmounted(id)
+    val key = id.trim()
+    val entry = mounted.remove(key) ?: return false
+    disposePanelSafely(entry)
+    listener?.onPanelUnmounted(key)
     return true
   }
 
   /** Returns the mounted [PanelEntity] for [id], or `null` if not mounted. */
-  fun panelEntity(id: String): PanelEntity? = mounted[id]?.entity
+  fun panelEntity(id: String): PanelEntity? = mounted[id.trim()]?.entity
 
   /** Returns a snapshot of all currently mounted panel specs. */
   fun mountedPanels(): List<XRSpatialPanelSpec> = mounted.values.map { it.spec }
 
   /** Unmounts and disposes all mounted panels and unregisters lifecycle observers. */
   override fun close() = shutDown(disposeEntities = true)
+
+  private fun disposePanelSafely(entry: MountedPanel) {
+    val movable = entry.movable
+    entry.movable = null
+    try {
+      movable?.let(entry.entity::removeComponent)
+    } catch (_: IllegalStateException) {
+      // Parent glTF entity may already have been disposed by the SceneCore session.
+    }
+    try {
+      entry.entity.dispose()
+    } catch (_: IllegalStateException) {
+      // Already disposed.
+    }
+  }
 
   private fun shutDown(disposeEntities: Boolean) {
     if (closed) return
@@ -273,13 +400,23 @@ internal constructor(
     mounted.clear()
     nodeEntities.clear()
     slotEntities.clear()
-    for (entry in leaving) {
-      if (disposeEntities) {
-        entry.movable?.let(entry.entity::removeComponent)
-        entry.entity.dispose()
+    // Pass 1: dispose every PanelEntity before invoking user callbacks so a throwing listener
+    // can never leak remaining native windows/entities.
+    if (disposeEntities) {
+      for (entry in leaving) {
+        disposePanelSafely(entry)
       }
-      listener?.onPanelUnmounted(entry.spec.id)
     }
+    // Pass 2: notify listener of unmounted panel ids.
+    var firstError: Throwable? = null
+    for (entry in leaving) {
+      try {
+        listener?.onPanelUnmounted(entry.spec.id)
+      } catch (t: Throwable) {
+        if (firstError == null) firstError = t else firstError.addSuppressed(t)
+      }
+    }
+    if (firstError != null) throw firstError
   }
 
   private fun resolveParent(anchor: XRSpatialPanelAnchor): Pair<Entity, Boolean> {
@@ -298,7 +435,15 @@ internal constructor(
   }
 
   private fun toSceneCorePose(spec: XRSpatialPanelSpec, parentedToTarget: Boolean): Pose {
-    val pose = XRSpatialPanelMath.computeLocalPose(spec, parentedToTarget = parentedToTarget)
+    val pose =
+      XRSpatialPanelMath.computeLocalPose(
+        spec = spec,
+        headPosition = lastHeadPosition,
+        parentedToTarget = parentedToTarget,
+        headOrientation = lastHeadOrientation,
+        // SceneCore's activitySpace origin is already at eye level (not floor-relative +1.5m).
+        defaultHeadY = 0f,
+      )
     return Pose(
       Vector3(pose.x, pose.y, pose.z),
       Quaternion(pose.qx, pose.qy, pose.qz, pose.qw),

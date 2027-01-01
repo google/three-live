@@ -287,6 +287,11 @@ export class XRTraitSystem {
     return this.activeGrabs.has(mesh);
   }
 
+  /** Drops any cached follow offset for `mesh` so an updated head anchor takes effect immediately. */
+  public clearFollowOffset(mesh: object): void {
+    this.followOffsets.delete(mesh);
+  }
+
   /** Returns all meshes currently held by an active grab. */
   public getGrabbedMeshes(): any[] {
     return Array.from(this.activeGrabs.keys());

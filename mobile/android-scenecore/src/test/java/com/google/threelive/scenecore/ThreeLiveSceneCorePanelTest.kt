@@ -27,8 +27,11 @@ import androidx.xr.scenecore.MovableComponent
 import androidx.xr.scenecore.PanelEntity
 import androidx.xr.scenecore.scene
 import androidx.xr.scenecore.testing.SceneCoreTestRule
+import com.google.threelive.SceneCoreComponentApplier
+import com.google.threelive.XRLiveNodeTraits
 import com.google.threelive.XRLiveSceneCoreHelper
 import com.google.threelive.XRSpatialPanelAnchor
+import com.google.threelive.XRSpatialPanelBillboard
 import com.google.threelive.XRSpatialPanelSpec
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -126,10 +129,107 @@ class ThreeLiveSceneCorePanelTest {
     assertTrue(panels.updatePanel(spec.copy(movable = false)))
     assertEquals(0, entity.getComponentsOfType(MovableComponent::class.java).size)
 
-    assertTrue(panels.unmountPanel("controls"))
+    assertTrue(panels.unmountPanel(" controls "))
     assertFalse(panels.unmountPanel("controls"))
     assertNull(panels.panelEntity("controls"))
     assertEquals(listOf("mount:controls", "update:controls", "update:controls", "unmount:controls"), events)
+  }
+
+  @Test
+  fun failedMovableAttachOnUpdateLeavesLivePanelUntouched() {
+    var allowAttach = true
+    val flaky =
+      ThreeLiveSceneCorePanel(
+        session = session,
+        lifecycleOwner = activity,
+        slotViewFactory = null,
+        listener = listener,
+      ) { entity, comp -> if (allowAttach) entity.addComponent(comp) else false }
+    try {
+      val initial =
+        XRSpatialPanelSpec(
+          id = "atomic",
+          anchor = XRSpatialPanelAnchor.World(x = 0.2f, y = 1.0f, z = -1.0f),
+          widthMeters = 0.4f,
+          maxHeightMeters = 0.3f,
+          movable = false,
+        )
+      val entity = flaky.mountPanel(initial, View(activity))
+      allowAttach = false
+      assertThrows(IllegalStateException::class.java) {
+        flaky.updatePanel(
+          initial.copy(
+            anchor = XRSpatialPanelAnchor.World(x = 9.0f, y = 9.0f, z = -9.0f),
+            widthMeters = 1.2f,
+            movable = true,
+          )
+        )
+      }
+      // Live PanelEntity size and pose must remain untouched after failed attach.
+      assertEquals(0.4f, entity.size.width, 1e-4f)
+      assertEquals(0.2f, entity.getPose().translation.x, 1e-4f)
+      assertEquals(0, entity.getComponentsOfType(MovableComponent::class.java).size)
+    } finally {
+      flaky.close()
+    }
+  }
+
+  @Test
+  fun headAnchorUsesEyeLevelOriginAndUpdateHeadPoseDrivesBillboard() {
+    val entity =
+      panels.mountPanel(
+        XRSpatialPanelSpec(
+          id = "hud",
+          anchor = XRSpatialPanelAnchor.Head(distance = 1.2f),
+          billboard = XRSpatialPanelBillboard.Y,
+        ),
+        View(activity),
+      )
+    // activitySpace origin is eye-level (y == 0), NOT floor-relative +1.5m.
+    assertEquals(0f, entity.getPose().translation.y, 1e-4f)
+    assertEquals(-1.2f, entity.getPose().translation.z, 1e-4f)
+
+    // Moving viewer head updates Head anchor & Y-billboard orientation.
+    panels.updateHeadPose(position = floatArrayOf(1.0f, 0.2f, 0.0f))
+    assertEquals(1.0f, entity.getPose().translation.x, 1e-4f)
+    assertEquals(0.2f, entity.getPose().translation.y, 1e-4f)
+  }
+
+  @Test
+  fun onAttachSpatialPanelReparentsNodePanelsAndAvoidsDuplicateSlotAutoMount() {
+    var factoryCalls = 0
+    val autoPanels =
+      ThreeLiveSceneCorePanel(
+        session = session,
+        lifecycleOwner = activity,
+        slotViewFactory = {
+          factoryCalls++
+          View(activity)
+        },
+      )
+    try {
+      // Mount a custom-id panel on slot "info-card" AND a Node-anchored panel on "Engine" BEFORE GLB load.
+      val customSlotPanel =
+        autoPanels.mountPanel(
+          XRSpatialPanelSpec(id = "custom-info", anchor = XRSpatialPanelAnchor.Slot("info-card")),
+          View(activity),
+        )
+      val nodePanel =
+        autoPanels.mountPanel(
+          XRSpatialPanelSpec(id = "engine-node", anchor = XRSpatialPanelAnchor.Node("Engine")),
+          View(activity),
+        )
+      val glb = glb("""{"name":"Engine","extras":{"xr":{"spatialSlot":"info-card"}}}""")
+      XRLiveSceneCoreHelper.applyTraitsFromGlb(glb, root, autoPanels)
+      idle()
+
+      assertSame(root, customSlotPanel.parent)
+      assertSame(root, nodePanel.parent)
+      assertEquals(0, factoryCalls)
+      assertEquals(2, autoPanels.mountedPanels().size)
+    } finally {
+      autoPanels.close()
+    }
   }
 
   @Test
@@ -205,7 +305,7 @@ class ThreeLiveSceneCorePanelTest {
   }
 
   @Test
-  fun combineAppliersWiresGrabAndPanelTogether() {
+  fun combineAppliersWiresGrabPanelAndExtraTraitHooksTogether() {
     val grab = ThreeLiveSceneCoreGrab(session, activity, object : ThreeLiveGrabListener {})
     val autoPanels =
       ThreeLiveSceneCorePanel(
@@ -213,18 +313,55 @@ class ThreeLiveSceneCorePanelTest {
         lifecycleOwner = activity,
         slotViewFactory = { View(activity) },
       )
+    val forwardedHooks = mutableListOf<String>()
+    val observer =
+      object : SceneCoreComponentApplier<Entity> {
+        override fun onAttachFollow(entity: Entity, node: XRLiveNodeTraits) {
+          forwardedHooks += "follow:${node.name}"
+        }
+
+        override fun onAttachOutline(entity: Entity, node: XRLiveNodeTraits) {
+          forwardedHooks += "outline:${node.name}"
+        }
+      }
     try {
-      val combined = ThreeLiveSceneCoreAppliers.combine(grab, autoPanels)
+      val combined = ThreeLiveSceneCoreAppliers.combine(grab, autoPanels, observer)
       val glb =
-        glb("""{"name":"Part","extras":{"xr":{"grab":"1-hand","spatialSlot":"part-hud"}}}""")
+        glb(
+          """{"name":"Part","extras":{"xr":{"grab":"1-hand","spatialSlot":"part-hud","follow":"head","outline":{"color":"#ff0000"}}}}"""
+        )
       XRLiveSceneCoreHelper.applyTraitsFromGlb(glb, root, combined)
       idle()
       assertEquals(1, root.getComponentsOfType(MovableComponent::class.java).size)
       assertNotNull(autoPanels.panelEntity("part-hud"))
+      assertTrue("follow:Part" in forwardedHooks)
+      assertTrue("outline:Part" in forwardedHooks)
     } finally {
       autoPanels.close()
       grab.close()
     }
+  }
+
+  @Test
+  fun closeDisposesAllPanelsEvenIfListenerThrows() {
+    var notified = 0
+    val throwingPanels =
+      ThreeLiveSceneCorePanel(
+        session = session,
+        lifecycleOwner = activity,
+        listener =
+          object : ThreeLivePanelListener {
+            override fun onPanelUnmounted(id: String) {
+              notified++
+              throw IllegalStateException("boom:$id")
+            }
+          },
+      )
+    throwingPanels.mountPanel(XRSpatialPanelSpec("p1", XRSpatialPanelAnchor.Head()), View(activity))
+    throwingPanels.mountPanel(XRSpatialPanelSpec("p2", XRSpatialPanelAnchor.Head()), View(activity))
+    assertThrows(IllegalStateException::class.java) { throwingPanels.close() }
+    assertEquals(2, notified)
+    assertTrue(throwingPanels.mountedPanels().isEmpty())
   }
 
   @Test

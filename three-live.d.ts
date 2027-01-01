@@ -89,6 +89,31 @@ import type {
   XRProfile,
   XRSimulatorRoom,
 } from './three-live/src/xr';
+import type {
+  NormalizedSpatialPanelSpec,
+  ProjectedScreenPoint,
+  SpatialPanelAnchor,
+  SpatialPanelBillboard,
+  SpatialPanelHandle,
+  SpatialPanelSpec,
+} from './three-live/src/xr/xr-spatial-slot';
+export {
+  DEFAULT_SPATIAL_PANEL_DPI,
+  DEFAULT_SPATIAL_PANEL_MAX_HEIGHT_METERS,
+  DEFAULT_SPATIAL_PANEL_WIDTH_METERS,
+  MAX_SPATIAL_PANEL_METERS,
+  MIN_SPATIAL_PANEL_METERS,
+  findSpatialAnchorMesh,
+  normalizeSpatialPanelSpec,
+  projectSceneNodeToScreen,
+  resolveSpatialPanelAnchorPose,
+  type NormalizedSpatialPanelSpec,
+  type ProjectedScreenPoint,
+  type SpatialPanelAnchor,
+  type SpatialPanelBillboard,
+  type SpatialPanelHandle,
+  type SpatialPanelSpec,
+} from './three-live/src/xr/xr-spatial-slot';
 
 export {
   type MoodCatalog,
@@ -1450,5 +1475,27 @@ declare module './three-live/src/three-live-element' {
   interface ThreeLiveElement {
     /** Drops this element's procedural preset pixel cache (installed with script support). */
     clearProceduralCache?(): void;
+    /** Programmatically mounts a DOM element as an interactive 3D spatial panel (`three-live/xr-engine`). */
+    mountSpatialPanel?(
+      spec: SpatialPanelSpec,
+      element: HTMLElement,
+      customViewer?: unknown,
+    ): SpatialPanelHandle;
+    /** Updates an existing spatial panel's spec in place (`three-live/xr-engine`). */
+    updateSpatialPanel?(
+      id: string,
+      patch: Partial<Omit<SpatialPanelSpec, 'id'>>,
+      customViewer?: unknown,
+    ): boolean;
+    /** Unmounts a programmatically mounted spatial panel (`three-live/xr-engine`). */
+    unmountSpatialPanel?(id: string, customViewer?: unknown): boolean;
+    /** Returns normalized copies of all programmatically mounted spatial panels (`three-live/xr-engine`). */
+    getSpatialPanels?(): NormalizedSpatialPanelSpec[];
+    /** Projects a named glTF scene node onto 2D viewport coordinates (`three-live/xr-engine`). */
+    projectNodeToScreen?(
+      nodeName: string,
+      offset?: [number, number, number],
+      customViewer?: unknown,
+    ): ProjectedScreenPoint | null;
   }
 }

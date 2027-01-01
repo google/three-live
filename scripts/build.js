@@ -3006,7 +3006,10 @@ function reportSizes() {
     // +0.1 KB gz for antialias opt-out on low quality/fallback & pausing adaptive exposure on low quality (778.0 KB gz).
     {name: 'three-live-full-webgpu.min.js', budgetKb: '779', noMangleBudgetKb: '784', noTerserBudgetKb: '804'},
     {name: 'three-live-compiler-bundle.min.js', budgetKb: '407'},
-    {name: 'three-live-xr.min.js', budgetKb: '50', noTerserBudgetKb: '51'},
+    // +~2.5 KB gz for framework-agnostic SpatialPanel host (`mountSpatialPanel`, `updateSpatialPanel`,
+    // `unmountSpatialPanel`, `projectSceneNodeToScreen`, `node`/`slot`/`head`/`world` anchors,
+    // model-local transform safety, movable offset retention, and WebGPU/WebGL2 resize hygiene).
+    {name: 'three-live-xr.min.js', budgetKb: '51', noTerserBudgetKb: '52'},
     // +0.7 KB gz: XRHeightfieldPhysics extends XRPhysics, which now collides with scene meshes and tosses on tap.
     // Main sits at ~10.98 KB gz, so the near-touch occluder / look-back expiry
     // fixes have no headroom left under 11; 12 is the next integer budget.
