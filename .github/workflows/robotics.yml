@@ -155,7 +155,8 @@ jobs:
           toolchain: stable
 
       - name: Install MuJoCo Python package
-        run: python -m pip install --no-cache-dir --only-binary=:all: 'mujoco>=3.2,<5'
+        run: |
+          python -m pip install --no-cache-dir --only-binary=:all: 'mujoco>=3.2,<5'
 
       - name: Test mjcf_to_glb.py against MuJoCo mj_forward() and three-live-robotics-core
         run: |
