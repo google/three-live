@@ -362,6 +362,7 @@ export async function openModelFromUrl(rawUrl, updateUrl, opts) {
     sctx.loadedDemoId = '';
     sctx.activeModelConfigUrl = resolvedConfigUrl;
     sctx.scriptCompileStartedAt = 0;
+    write('urlBackedScript', false);
 
     await callHost('studio.host.openScene', {
       op: 'openModel',
@@ -419,6 +420,7 @@ export async function openModelFromUrl(rawUrl, updateUrl, opts) {
     sctx.loadedDemoId = '';
     sctx.activeModelConfigUrl = '';
     sctx.scriptCompileStartedAt = nowMs();
+    write('urlBackedScript', true);
 
     await callHost('studio.host.openScene', {
       op: 'openScript',
@@ -493,6 +495,7 @@ export async function loadDemoById(id, updateHash) {
     sctx.loadedDemoId = preset.id;
     sctx.activeModelConfigUrl = '';
     sctx.scriptCompileStartedAt = nowMs();
+    write('urlBackedScript', false);
 
     await callHost('studio.host.openScene', {
       op: 'openScript',
@@ -572,6 +575,7 @@ export async function openFromUrl(rawArg) {
         sctx.explicitLayersFromBridge = false;
         sctx.loadedDemoId = '';
         sctx.scriptCompileStartedAt = nowMs();
+        write('urlBackedScript', true);
         await callHost('studio.host.openScene', {
           op: 'openScript',
           name: 'shared.js',
@@ -667,6 +671,7 @@ export async function openFromHash() {
       sctx.explicitLayersFromBridge = false;
       sctx.loadedDemoId = '';
       sctx.scriptCompileStartedAt = nowMs();
+      write('urlBackedScript', true);
       await callHost('studio.host.openScene', {
         op: 'openScript',
         name: 'shared.js',

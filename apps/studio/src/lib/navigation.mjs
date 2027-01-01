@@ -168,7 +168,8 @@ export function hasUnsavedStudioWork() {
   if (readBool('canUndo', false) || sctx.localPatchUndoDepth > 0) return true;
   const demoId = readStr('activeDemoId', '').trim();
   const inlineCode = readStr('inlineCode', '').trim();
-  return Boolean(inlineCode && !demoId);
+  const urlBacked = readBool('urlBackedScript', false);
+  return Boolean(inlineCode && !demoId && !urlBacked);
 }
 
 function pruneNavSessionCache() {

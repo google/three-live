@@ -3269,9 +3269,11 @@ test('Studio Home navigation: context-aware logo, leave confirm, Resume snapshot
   );
   assert.ok(
     topHudSrc.includes('<Dialog open={leaveConfirmOpen}') &&
+      topHudSrc.includes('className="studio-interactive"') &&
+      topHudSrc.includes('className="studio-glass studio-leave-panel studio-interactive"') &&
       topHudSrc.includes('id="studio_leave_stay_btn"') &&
       topHudSrc.includes('id="studio_leave_confirm_btn"'),
-    'TopHud must render cross-platform leave confirmation Dialog',
+    'TopHud must render cross-platform leave confirmation Dialog with pointer-events: auto override',
   );
   assert.ok(
     emptySrc.includes('id="studio_resume_local_btn"') &&
@@ -3338,6 +3340,7 @@ test('Studio Home navigation: context-aware logo, leave confirm, Resume snapshot
 
     // 2c. Unsaved pasted/generated script (no demoId) -> beforeunload & confirm modal trigger even when canUndo is false
     h.state.set('activeDemoId', '');
+    h.state.set('urlBackedScript', false);
     h.state.set('inlineCode', 'const custom = 3;');
     h.state.set('canUndo', false);
     h.store.sctx.localPatchUndoDepth = 0;
@@ -3345,6 +3348,26 @@ test('Studio Home navigation: context-aware logo, leave confirm, Resume snapshot
     assert.equal(h.runtime.requestGoHome(), false, 'unsaved local script must prompt before leaving');
     assert.equal(h.state.get('leaveConfirmOpen'), true);
     h.state.set('leaveConfirmOpen', false);
+
+    // 2c2. Clean URL-loaded .js / #s= shared script -> no prompt until edited
+    h.state.set('hasModel', true);
+    h.state.set('activeDemoId', '');
+    h.state.set('urlBackedScript', true);
+    h.state.set('inlineCode', 'const fromUrl = 4;');
+    h.state.set('canUndo', false);
+    h.store.sctx.localPatchUndoDepth = 0;
+    assert.equal(fireBeforeUnload(), false, 'clean URL-loaded script must not trigger beforeunload');
+    assert.equal(h.runtime.requestGoHome(), true, 'clean URL-loaded script returns straight to Home');
+    await waitFor(() => h.state.get('hasModel') === false);
+    assert.equal(Boolean(h.state.get('leaveConfirmOpen')), false);
+    h.state.set('hasModel', true);
+    h.state.set('urlBackedScript', true);
+    h.state.set('canUndo', true);
+    assert.equal(fireBeforeUnload(), true, 'edited URL-loaded script must trigger beforeunload');
+    assert.equal(h.runtime.requestGoHome(), false, 'edited URL-loaded script must prompt before leaving');
+    assert.equal(h.state.get('leaveConfirmOpen'), true);
+    h.state.set('leaveConfirmOpen', false);
+    h.state.set('urlBackedScript', false);
 
     // 2d. Saved Bridge project -> clean return without confirm unless an AI op is running
     h.state.set('bridgeConnected', true);

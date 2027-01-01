@@ -179,6 +179,7 @@ export async function applyProject(project, base, preserveView, navOpts) {
     write('subtitle', project.subtitle || '');
     write('reopenBridgeTitle', project.title || 'Bridge Project');
     write('activeDemoId', '');
+    write('urlBackedScript', false);
     write('entryFile', project.entryFile || '');
     write('modelFile', project.modelFile || '');
     write('modelBytesLabel', formatBytes(project.modelBytes || 0));
@@ -360,6 +361,7 @@ export async function onSceneLoaded(rawEv) {
   if (meta && typeof meta.hostActiveExplicitSubtitle === 'boolean') {
     sctx.activeExplicitSubtitle = meta.hostActiveExplicitSubtitle;
   }
+  if (meta && meta.hostOpenedScene) write('urlBackedScript', false);
   if (meta && meta.hostLastViewerConfig !== undefined && (meta.hostOpenedScene || !sctx.lastViewerConfig)) {
     sctx.lastViewerConfig = meta.hostLastViewerConfig;
   }
@@ -689,6 +691,7 @@ export async function closeProjectToHome(opts) {
     write('modelUrl', '');
     write('inlineCode', '');
     write('activeDemoId', '');
+    write('urlBackedScript', false);
     write('title', 'Three-Live Studio');
     write('subtitle', '');
     write('entryFile', '');

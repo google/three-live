@@ -230,8 +230,8 @@ export function TopHud({
         </HStack>
       )}
 
-      <Dialog open={leaveConfirmOpen} onClose={() => setLeaveConfirmOpen(false)}>
-        <VStack className="studio-glass studio-leave-panel">
+      <Dialog open={leaveConfirmOpen} onClose={() => setLeaveConfirmOpen(false)} className="studio-interactive">
+        <VStack className="studio-glass studio-leave-panel studio-interactive">
           <HStack className="studio-modal-header studio-p-16-18-12">
             <Text className="studio-modal-title-inherit">
               Leave this scene?

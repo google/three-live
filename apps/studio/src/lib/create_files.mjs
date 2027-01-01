@@ -263,6 +263,7 @@ export async function submitCreateFromPrompt(args) {
       sctx.loadedDemoId = '';
       batch(() => {
         write('activeDemoId', '');
+        write('urlBackedScript', false);
         write('createPromptText', '');
         write('createPromptWorkflow', 'general');
         write('createPromptBusy', false);
@@ -339,6 +340,7 @@ export async function submitCreateFromMedia(args) {
       sctx.loadedDemoId = '';
       batch(() => {
         write('activeDemoId', '');
+        write('urlBackedScript', false);
         write('createMediaFiles', []);
         write('createMediaCanSubmit', false);
         write('createMediaPrompt', '');

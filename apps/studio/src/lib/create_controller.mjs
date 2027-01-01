@@ -220,6 +220,7 @@ export async function compilePastedScript(args) {
     return;
   }
 
+  write('urlBackedScript', false);
   const openPayload = {
     op: 'openScript',
     name: filename,

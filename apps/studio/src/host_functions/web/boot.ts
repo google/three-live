@@ -63,7 +63,8 @@ export function attachWebDomListeners(isMobileUa, isHeadsetUa) {
           !isBridgeProjectActive() &&
           (Boolean(read('canUndo', false)) ||
             (Boolean(String(read('inlineCode', '') || '').trim()) &&
-              !String(read('activeDemoId', '') || '').trim()));
+              !String(read('activeDemoId', '') || '').trim() &&
+              !Boolean(read('urlBackedScript', false))));
         if (busy || hasLocalEdits) {
           e.preventDefault();
           e.returnValue = '';
