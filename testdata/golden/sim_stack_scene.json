@@ -1,0 +1,31 @@
+{
+  "description": "A stack of four boxes settling. Where stacked bodies come to rest depends on the last bit of the arithmetic, so platforms agree to about a millimeter here rather than to six decimals.",
+  "gltf": {
+    "asset": {"version": "2.0"},
+    "scene": 0,
+    "scenes": [{"nodes": [0, 1, 2, 3, 4]}],
+    "nodes": [
+      {"name": "Slab", "translation": [0, 0.125, 0], "mesh": 0, "extras": {"xr": {"collidable": true}}},
+      {"name": "Box1", "translation": [0, 0.55, 0], "mesh": 1, "extras": {"xr": {"rigidBody": {"mass": 4, "restitution": 0.2, "friction": 0.7}}}},
+      {"name": "Box2", "translation": [0, 1.1, 0], "mesh": 1, "extras": {"xr": {"rigidBody": {"mass": 2, "restitution": 0.2, "friction": 0.7}}}},
+      {"name": "Box3", "translation": [0, 1.65, 0], "mesh": 1, "extras": {"xr": {"rigidBody": {"mass": 1, "restitution": 0.2, "friction": 0.7}}}},
+      {"name": "Box4", "translation": [0, 2.2, 0], "mesh": 1, "extras": {"xr": {"rigidBody": {"mass": 0.5, "restitution": 0.2, "friction": 0.7}}}}
+    ],
+    "meshes": [
+      {"name": "Box0", "primitives": [{"attributes": {"POSITION": 0}}]},
+      {"name": "Box1", "primitives": [{"attributes": {"POSITION": 1}}]}
+    ],
+    "accessors": [
+      {"componentType": 5126, "count": 24, "type": "VEC3", "min": [-1, -0.125, -1], "max": [1, 0.125, 1]},
+      {"componentType": 5126, "count": 24, "type": "VEC3", "min": [-0.25, -0.25, -0.25], "max": [0.25, 0.25, 0.25]}
+    ]
+  },
+  "headPose": {"position": [0, 1.6, 4], "quaternion": [0, 0, 0, 1]},
+  "config": {"hitMode": "off", "objectives": false},
+  "details": false,
+  "tolerance": 0.002,
+  "frames": 1200,
+  "inputs": [],
+  "checkpoints": [300, 600, 1200],
+  "events": []
+}

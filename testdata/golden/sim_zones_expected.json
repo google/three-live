@@ -1,0 +1,513 @@
+{
+  "checkpoints": [
+    {
+      "frame": 1,
+      "bodies": {
+        "Hero": [0, 0, 2, 0],
+        "BoxZone": [0, 0.5, 0, 0],
+        "SphereZone": [0, 0.5, -1, 0],
+        "PhysicsZone": [2, 0.5, 0, 0],
+        "EveryZone": [2, 1.5, 0, 0],
+        "Dropped": [2.25, 2.997277, 0.125, 0],
+        "Roller": [-2.933333, 0.25, -1, 0],
+        "Scanner": [-1.991667, 0.5, -0.004167, 0.025]
+      },
+      "visuals": {
+        "flashing": [],
+        "projectiles": [],
+        "fragments": [],
+        "bars": [],
+        "zones": [{"name": "BoxZone", "center": [0, 0.5, 0], "yaw": 0, "size": [1.5, 1, 1], "color": [0.2, 0.4, 1, 1]}]
+      },
+      "camera": {
+        "mode": "third-person",
+        "target": [0, 0.84, 2],
+        "phiDeg": 62.783888,
+        "distance": 3.935734
+      },
+      "rot": {
+        "Hero": [0, 0, 0, 1],
+        "BoxZone": [0, 0, 0, 1],
+        "SphereZone": [0, 0, 0, 1],
+        "PhysicsZone": [0, 0, 0, 1],
+        "EveryZone": [0, 0, 0, 1],
+        "Dropped": [0, 0, 0, 1],
+        "Roller": [0, 0, 0, 1],
+        "Scanner": [0, 0, 0, 1]
+      },
+      "vel": {
+        "Hero": [0, 0, 0],
+        "BoxZone": [0, 0, 0],
+        "SphereZone": [0, 0, 0],
+        "PhysicsZone": [0, 0, 0],
+        "EveryZone": [0, 0, 0],
+        "Dropped": [0, -0.163364, 0],
+        "Roller": [3.991825, 0, 0],
+        "Scanner": [0.5, 0, -0.25]
+      }
+    },
+    {
+      "frame": 60,
+      "bodies": {
+        "Hero": [0, 0, -0.291667, 3.141593],
+        "BoxZone": [0, 0.5, 0, 0],
+        "SphereZone": [0, 0.5, -1, 0],
+        "PhysicsZone": [2, 0.5, 0, 0],
+        "EveryZone": [2, 1.5, 0, 0],
+        "Dropped": [2.25, 1.037312, 0.125, 0],
+        "Roller": [0.758837, 0.25, -1, 0],
+        "Scanner": [-1.5, 0.5, -0.25, 1.5]
+      },
+      "visuals": {
+        "flashing": [],
+        "projectiles": [],
+        "fragments": [],
+        "bars": [],
+        "zones": [{"name": "BoxZone", "center": [0, 0.5, 0], "yaw": 0, "size": [1.5, 1, 1], "color": [0.2, 0.4, 1, 1]}]
+      },
+      "camera": {
+        "mode": "third-person",
+        "target": [0, 0.84, -0.291667],
+        "phiDeg": 62.783888,
+        "distance": 3.935734
+      },
+      "rot": {
+        "Hero": [0, 0, 0, 1],
+        "BoxZone": [0, 0, 0, 1],
+        "SphereZone": [0, 0, 0, 1],
+        "PhysicsZone": [0, 0, 0, 1],
+        "EveryZone": [0, 0, 0, 1],
+        "Dropped": [0, 0, 0, 1],
+        "Roller": [0, 0, 0, 1],
+        "Scanner": [0, 0, 0, 1]
+      },
+      "vel": {
+        "Hero": [0, 0, -2.499995],
+        "BoxZone": [0, 0, 0],
+        "SphereZone": [0, 0, 0],
+        "PhysicsZone": [0, 0, 0],
+        "EveryZone": [0, 0, 0],
+        "Dropped": [0, 2.828223, 0],
+        "Roller": [3.5095, 0, 0],
+        "Scanner": [0.5, 0, -0.25]
+      }
+    },
+    {
+      "frame": 130,
+      "bodies": {
+        "Hero": [0, 0, -3.208333, 3.141593],
+        "BoxZone": [0, 0.5, 0, 0],
+        "SphereZone": [0, 0.5, -1, 0],
+        "PhysicsZone": [2, 0.5, 0, 0],
+        "EveryZone": [2, 1.5, 0, 0],
+        "Dropped": [2.25, 0.704282, 0.125, 0],
+        "Roller": [4.52421, 0.25, -1, 0],
+        "Scanner": [-0.916667, 0.5, -0.541667, -3.033185]
+      },
+      "visuals": {
+        "flashing": [],
+        "projectiles": [],
+        "fragments": [],
+        "bars": [],
+        "zones": [{"name": "BoxZone", "center": [0, 0.5, 0], "yaw": 0, "size": [1.5, 1, 1], "color": [0.2, 0.4, 1, 1]}]
+      },
+      "camera": {
+        "mode": "third-person",
+        "target": [0, 0.84, -3.208333],
+        "phiDeg": 62.783888,
+        "distance": 3.935734
+      },
+      "rot": {
+        "Hero": [0, 0, 0, 1],
+        "BoxZone": [0, 0, 0, 1],
+        "SphereZone": [0, 0, 0, 1],
+        "PhysicsZone": [0, 0, 0, 1],
+        "EveryZone": [0, 0, 0, 1],
+        "Dropped": [0, 0, 0, 1],
+        "Roller": [0, 0, 0, 1],
+        "Scanner": [0, 0, 0, 1]
+      },
+      "vel": {
+        "Hero": [0, 0, -2.5],
+        "BoxZone": [0, 0, 0],
+        "SphereZone": [0, 0, 0],
+        "PhysicsZone": [0, 0, 0],
+        "EveryZone": [0, 0, 0],
+        "Dropped": [0, -0.145196, 0],
+        "Roller": [2.93725, 0, 0],
+        "Scanner": [0.5, 0, -0.25]
+      }
+    },
+    {
+      "frame": 200,
+      "bodies": {
+        "Hero": [-2.75, 0, -3.375, -1.570796],
+        "BoxZone": [0, 0.5, 0, 0],
+        "SphereZone": [0, 0.5, -1, 0],
+        "PhysicsZone": [2, 0.5, 0, 0],
+        "EveryZone": [2, 1.5, 0, 0],
+        "Dropped": [2.25, 0.162841, 0.125, 0],
+        "Roller": [7.621958, 0.25, -1, 0],
+        "Scanner": [-0.333333, 0.5, -0.833333, -1.283185]
+      },
+      "visuals": {
+        "flashing": [],
+        "projectiles": [],
+        "fragments": [],
+        "bars": [],
+        "zones": [{"name": "BoxZone", "center": [0, 0.5, 0], "yaw": 0, "size": [1.5, 1, 1], "color": [0.2, 0.4, 1, 1]}]
+      },
+      "camera": {
+        "mode": "third-person",
+        "target": [-2.75, 0.84, -3.375],
+        "phiDeg": 62.783888,
+        "distance": 3.935734
+      },
+      "rot": {
+        "Hero": [0, 0, 0, 1],
+        "BoxZone": [0, 0, 0, 1],
+        "SphereZone": [0, 0, 0, 1],
+        "PhysicsZone": [0, 0, 0, 1],
+        "EveryZone": [0, 0, 0, 1],
+        "Dropped": [0, 0, 0, 1],
+        "Roller": [0, 0, 0, 1],
+        "Scanner": [0, 0, 0, 1]
+      },
+      "vel": {
+        "Hero": [-2.5, 0, 0],
+        "BoxZone": [0, 0, 0],
+        "SphereZone": [0, 0, 0],
+        "PhysicsZone": [0, 0, 0],
+        "EveryZone": [0, 0, 0],
+        "Dropped": [0, 0.32182, 0],
+        "Roller": [2.365, 0, 0],
+        "Scanner": [0.5, 0, -0.25]
+      }
+    },
+    {
+      "frame": 260,
+      "bodies": {
+        "Hero": [-2.916666, 0, -3.375, -1.570796],
+        "BoxZone": [0, 0.5, 0, 0],
+        "SphereZone": [0, 0.5, -1, 0],
+        "PhysicsZone": [2, 0.5, 0, 0],
+        "EveryZone": [2, 1.5, 0, 0],
+        "Dropped": [2.25, 0.125, 0.125, 0],
+        "Roller": [9.745796, 0.25, -1, 0],
+        "Scanner": [0.166667, 0.5, -1.083333, 0.216815]
+      },
+      "visuals": {
+        "flashing": [],
+        "projectiles": [],
+        "fragments": [],
+        "bars": [],
+        "zones": [{"name": "BoxZone", "center": [0, 0.5, 0], "yaw": 0, "size": [1.5, 1, 1], "color": [0.2, 0.4, 1, 1]}]
+      },
+      "camera": {
+        "mode": "third-person",
+        "target": [-2.916666, 0.84, -3.375],
+        "phiDeg": 62.783888,
+        "distance": 3.935734
+      },
+      "rot": {
+        "Hero": [0, 0, 0, 1],
+        "BoxZone": [0, 0, 0, 1],
+        "SphereZone": [0, 0, 0, 1],
+        "PhysicsZone": [0, 0, 0, 1],
+        "EveryZone": [0, 0, 0, 1],
+        "Dropped": [0, 0, 0, 1],
+        "Roller": [0, 0, 0, 1],
+        "Scanner": [0, 0, 0, 1]
+      },
+      "vel": {
+        "Hero": [-4e-06, 0, 0],
+        "BoxZone": [0, 0, 0],
+        "SphereZone": [0, 0, 0],
+        "PhysicsZone": [0, 0, 0],
+        "EveryZone": [0, 0, 0],
+        "Dropped": [0, 0, 0],
+        "Roller": [1.8745, 0, 0],
+        "Scanner": [0.5, 0, -0.25]
+      }
+    },
+    {
+      "frame": 315,
+      "bodies": {
+        "Hero": [-2.916667, 0, -5.403721, 3.141593],
+        "BoxZone": [0, 0.5, 0, 0],
+        "SphereZone": [0, 0.5, -1, 0],
+        "PhysicsZone": [2, 0.5, 0, 0],
+        "EveryZone": [2, 1.5, 0, 0],
+        "Dropped": [2.25, 0.125, 0.125, 0],
+        "Roller": [11.261756, 0.25, -1, 0],
+        "Scanner": [0.625, 0.5, -1.3125, 1.591815]
+      },
+      "visuals": {
+        "flashing": [],
+        "projectiles": [],
+        "fragments": [],
+        "bars": [],
+        "zones": [{"name": "BoxZone", "center": [0, 0.5, 0], "yaw": 0, "size": [1.5, 1, 1], "color": [0.2, 0.4, 1, 1]}]
+      },
+      "camera": {
+        "mode": "third-person",
+        "target": [-2.916667, 0.84, -5.403721],
+        "phiDeg": 62.783888,
+        "distance": 3.935734
+      },
+      "rot": {
+        "Hero": [0, 0, 0, 1],
+        "BoxZone": [0, 0, 0, 1],
+        "SphereZone": [0, 0, 0, 1],
+        "PhysicsZone": [0, 0, 0, 1],
+        "EveryZone": [0, 0, 0, 1],
+        "Dropped": [0, 0, 0, 1],
+        "Roller": [0, 0, 0, 1],
+        "Scanner": [0, 0, 0, 1]
+      },
+      "vel": {
+        "Hero": [0, 0, -0.819188],
+        "BoxZone": [0, 0, 0],
+        "SphereZone": [0, 0, 0],
+        "PhysicsZone": [0, 0, 0],
+        "EveryZone": [0, 0, 0],
+        "Dropped": [0, 0, 0],
+        "Roller": [1.424875, 0, 0],
+        "Scanner": [0.5, 0, -0.25]
+      }
+    },
+    {
+      "frame": 316,
+      "bodies": {
+        "Hero": [0, 0, 2, 0],
+        "BoxZone": [0, 0.5, 0, 0],
+        "SphereZone": [0, 0.5, -1, 0],
+        "PhysicsZone": [2, 0.5, 0, 0],
+        "EveryZone": [2, 1.5, 0, 0],
+        "Dropped": [2.25, 2.997277, 0.125, 0],
+        "Roller": [-2.933333, 0.25, -1, 0],
+        "Scanner": [-1.991667, 0.5, -0.004167, 0.025]
+      },
+      "visuals": {
+        "flashing": [],
+        "projectiles": [],
+        "fragments": [],
+        "bars": [],
+        "zones": [{"name": "BoxZone", "center": [0, 0.5, 0], "yaw": 0, "size": [1.5, 1, 1], "color": [0.2, 0.4, 1, 1]}]
+      },
+      "camera": {
+        "mode": "third-person",
+        "target": [0, 0.84, 2],
+        "phiDeg": 62.783888,
+        "distance": 3.935734
+      },
+      "rot": {
+        "Hero": [0, 0, 0, 1],
+        "BoxZone": [0, 0, 0, 1],
+        "SphereZone": [0, 0, 0, 1],
+        "PhysicsZone": [0, 0, 0, 1],
+        "EveryZone": [0, 0, 0, 1],
+        "Dropped": [0, 0, 0, 1],
+        "Roller": [0, 0, 0, 1],
+        "Scanner": [0, 0, 0, 1]
+      },
+      "vel": {
+        "Hero": [0, 0, 0],
+        "BoxZone": [0, 0, 0],
+        "SphereZone": [0, 0, 0],
+        "PhysicsZone": [0, 0, 0],
+        "EveryZone": [0, 0, 0],
+        "Dropped": [0, -0.163364, 0],
+        "Roller": [3.991825, 0, 0],
+        "Scanner": [0.5, 0, -0.25]
+      }
+    },
+    {
+      "frame": 420,
+      "bodies": {
+        "Hero": [3.583333, 0, 2, 1.570796],
+        "BoxZone": [0, 0.5, 0, 0],
+        "SphereZone": [0, 0.5, -1, 0],
+        "PhysicsZone": [2, 0.5, 0, 0],
+        "EveryZone": [2, 1.5, 0, 0],
+        "Dropped": [2.25, 0.334428, 0.125, 0],
+        "Roller": [3.256075, 0.25, -1, 0],
+        "Scanner": [-1.125, 0.5, -0.4375, 2.625]
+      },
+      "visuals": {
+        "flashing": [],
+        "projectiles": [],
+        "fragments": [],
+        "bars": [],
+        "zones": [{"name": "BoxZone", "center": [0, 0.5, 0], "yaw": 0, "size": [1.5, 1, 1], "color": [0.2, 0.4, 1, 1]}]
+      },
+      "camera": {
+        "mode": "third-person",
+        "target": [3.583333, 0.84, 2],
+        "phiDeg": 62.783888,
+        "distance": 3.935734
+      },
+      "rot": {
+        "Hero": [0, 0, 0, 1],
+        "BoxZone": [0, 0, 0, 1],
+        "SphereZone": [0, 0, 0, 1],
+        "PhysicsZone": [0, 0, 0, 1],
+        "EveryZone": [0, 0, 0, 1],
+        "Dropped": [0, 0, 0, 1],
+        "Roller": [0, 0, 0, 1],
+        "Scanner": [0, 0, 0, 1]
+      },
+      "vel": {
+        "Hero": [2.5, 0, 0],
+        "BoxZone": [0, 0, 0],
+        "SphereZone": [0, 0, 0],
+        "PhysicsZone": [0, 0, 0],
+        "EveryZone": [0, 0, 0],
+        "Dropped": [0, -4.494103, 0],
+        "Roller": [3.141625, 0, 0],
+        "Scanner": [0.5, 0, -0.25]
+      }
+    }
+  ],
+  "events": {"xrzoneenter": 10, "xrzoneexit": 8, "xrcollision": 8, "xrsleep": 1},
+  "eventLog": [
+    {
+      "frame": 28,
+      "type": "xrzoneenter",
+      "detail": {"zoneId": "EveryZone", "nodeId": "Dropped", "group": "physics"}
+    },
+    {
+      "frame": 38,
+      "type": "xrzoneenter",
+      "detail": {"zoneId": "PhysicsZone", "nodeId": "Dropped", "group": "physics"}
+    },
+    {
+      "frame": 38,
+      "type": "xrzoneexit",
+      "detail": {"zoneId": "EveryZone", "nodeId": "Dropped", "group": "physics"}
+    },
+    {
+      "frame": 41,
+      "type": "xrzoneenter",
+      "detail": {"zoneId": "BoxZone", "nodeId": "Hero", "group": "character"}
+    },
+    {
+      "frame": 46,
+      "type": "xrcollision",
+      "detail": {"nodeId": "Dropped", "otherId": "ground", "speed": 7.376, "normal": [0, 1, 0]}
+    },
+    {
+      "frame": 59,
+      "type": "xrzoneenter",
+      "detail": {"zoneId": "SphereZone", "nodeId": "Hero", "group": "character"}
+    },
+    {
+      "frame": 60,
+      "type": "xrzoneexit",
+      "detail": {"zoneId": "PhysicsZone", "nodeId": "Dropped", "group": "physics"}
+    },
+    {
+      "frame": 62,
+      "type": "xrzoneenter",
+      "detail": {"zoneId": "EveryZone", "nodeId": "Dropped", "group": "physics"}
+    },
+    {
+      "frame": 65,
+      "type": "xrzoneexit",
+      "detail": {"zoneId": "BoxZone", "nodeId": "Hero", "group": "character"}
+    },
+    {
+      "frame": 93,
+      "type": "xrzoneexit",
+      "detail": {"zoneId": "EveryZone", "nodeId": "Dropped", "group": "physics"}
+    },
+    {
+      "frame": 94,
+      "type": "xrzoneenter",
+      "detail": {"zoneId": "PhysicsZone", "nodeId": "Dropped", "group": "physics"}
+    },
+    {
+      "frame": 96,
+      "type": "xrzoneexit",
+      "detail": {"zoneId": "SphereZone", "nodeId": "Hero", "group": "character"}
+    },
+    {
+      "frame": 108,
+      "type": "xrcollision",
+      "detail": {"nodeId": "Dropped", "otherId": "ground", "speed": 4.973, "normal": [0, 1, 0]}
+    },
+    {
+      "frame": 150,
+      "type": "xrcollision",
+      "detail": {"nodeId": "Dropped", "otherId": "ground", "speed": 3.384, "normal": [0, 1, 0]}
+    },
+    {
+      "frame": 178,
+      "type": "xrcollision",
+      "detail": {"nodeId": "Dropped", "otherId": "ground", "speed": 2.209, "normal": [0, 1, 0]}
+    },
+    {
+      "frame": 196,
+      "type": "xrcollision",
+      "detail": {"nodeId": "Dropped", "otherId": "ground", "speed": 1.397, "normal": [0, 1, 0]}
+    },
+    {
+      "frame": 207,
+      "type": "xrcollision",
+      "detail": {"nodeId": "Dropped", "otherId": "ground", "speed": 0.821, "normal": [0, 1, 0]}
+    },
+    {
+      "frame": 214,
+      "type": "xrcollision",
+      "detail": {"nodeId": "Dropped", "otherId": "ground", "speed": 0.57, "normal": [0, 1, 0]}
+    },
+    {
+      "frame": 248,
+      "type": "xrsleep",
+      "detail": {"nodeId": "Dropped", "position": [2.25, 0.125, 0.125]}
+    },
+    {
+      "frame": 343,
+      "type": "xrzoneenter",
+      "detail": {"zoneId": "EveryZone", "nodeId": "Dropped", "group": "physics"}
+    },
+    {
+      "frame": 353,
+      "type": "xrzoneenter",
+      "detail": {"zoneId": "PhysicsZone", "nodeId": "Dropped", "group": "physics"}
+    },
+    {
+      "frame": 353,
+      "type": "xrzoneexit",
+      "detail": {"zoneId": "EveryZone", "nodeId": "Dropped", "group": "physics"}
+    },
+    {
+      "frame": 361,
+      "type": "xrcollision",
+      "detail": {"nodeId": "Dropped", "otherId": "ground", "speed": 7.376, "normal": [0, 1, 0]}
+    },
+    {
+      "frame": 375,
+      "type": "xrzoneexit",
+      "detail": {"zoneId": "PhysicsZone", "nodeId": "Dropped", "group": "physics"}
+    },
+    {
+      "frame": 377,
+      "type": "xrzoneenter",
+      "detail": {"zoneId": "EveryZone", "nodeId": "Dropped", "group": "physics"}
+    },
+    {
+      "frame": 408,
+      "type": "xrzoneexit",
+      "detail": {"zoneId": "EveryZone", "nodeId": "Dropped", "group": "physics"}
+    },
+    {
+      "frame": 409,
+      "type": "xrzoneenter",
+      "detail": {"zoneId": "PhysicsZone", "nodeId": "Dropped", "group": "physics"}
+    }
+  ],
+  "score": 0,
+  "attemptsLeft": null,
+  "integrity": {}
+}

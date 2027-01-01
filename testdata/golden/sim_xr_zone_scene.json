@@ -1,0 +1,29 @@
+{
+  "description": "An immersive session: the viewer inside a zone counts as the user, and the follow camera stays off.",
+  "gltf": {
+    "asset": {"version": "2.0"},
+    "scene": 0,
+    "scenes": [{"nodes": [0, 1, 2]}],
+    "nodes": [
+      {"name": "UserZone", "translation": [0, 1.5, 1], "extras": {"xr": {"zone": {"size": [1, 2, 1], "watchGroups": ["user"]}}}},
+      {"name": "AnyZone", "translation": [0, 1.5, 1], "rotation": [0, 0.3826834323650898, 0, 0.9238795325112867], "extras": {"xr": {"zone": {"size": [4, 4, 4]}}}},
+      {"name": "Hero", "translation": [0.5, 0, 0], "extras": {"xr": {"character": true}}, "children": [3]},
+      {"name": "HeroMesh", "mesh": 0, "translation": [0, 0.5, 0]}
+    ],
+    "meshes": [{"name": "Box0", "primitives": [{"attributes": {"POSITION": 0}}]}],
+    "accessors": [
+      {"componentType": 5126, "count": 24, "type": "VEC3", "min": [-0.25, -0.5, -0.25], "max": [0.25, 0.5, 0.25]}
+    ]
+  },
+  "headPose": {
+    "position": [0.25, 1.5, 1.25],
+    "quaternion": [0, 0.25881904510252074, 0, 0.9659258262890683]
+  },
+  "config": {"hitMode": "off", "objectives": false, "inXRSession": true},
+  "details": true,
+  "tolerance": 1.5e-06,
+  "frames": 60,
+  "inputs": [{"frame": 0, "moveX": 0, "moveZ": 1}, {"frame": 40, "reset": true}],
+  "checkpoints": [1, 30, 40, 41, 60],
+  "events": ["xrzoneenter", "xrzoneexit"]
+}
