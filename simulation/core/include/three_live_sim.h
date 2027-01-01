@@ -101,7 +101,7 @@ int32_t three_live_sim_tick(int64_t handle, double* data, size_t len);
 /**
  * Writes where to draw each slot now, between the last two ticks, and returns the number of
  * slots. Each is 12 floats: prefab index + 1 (0 if empty), a number that changes when the slot is
- * reused, position xyz, rotation xyzw, scale, two unused.
+ * reused, position xyz, rotation xyzw, scale xyz.
  */
 int32_t three_live_sim_pose(int64_t handle, float* out, size_t len);
 

@@ -55,6 +55,8 @@ pub struct Gap {
 #[derive(Debug, Clone)]
 struct Bounds {
     name: String,
+    /// The name in quotes, and where it was written if known.
+    label: String,
     min: [f32; 3],
     max: [f32; 3],
 }
@@ -86,8 +88,11 @@ impl Bounds {
 fn bounds(world: &World, slot: usize) -> Option<Bounds> {
     let e = &world.slots()[slot];
     let collider = world.scene().prefabs[e.prefab as usize].collider.as_ref()?;
-    let half = collider.half_extents().map(|h| h * e.scale);
-    let center = collider.center().map(|c| c * e.scale);
+    let (mut half, mut center) = (collider.half_extents(), collider.center());
+    for axis in 0..3 {
+        half[axis] *= e.scale[axis];
+        center[axis] *= e.scale[axis];
+    }
     // Columns of the rotation matrix, whose sizes give the box around the turned shape.
     let [x, y, z, w] = e.rotation;
     let m = [
@@ -105,7 +110,11 @@ fn bounds(world: &World, slot: usize) -> Option<Bounds> {
         min[axis] = middle - size;
         max[axis] = middle + size;
     }
-    Some(Bounds { name: e.name.clone(), min, max })
+    let label = match &e.source {
+        Some(source) => format!("'{}' ({source})", e.name),
+        None => format!("'{}'", e.name),
+    };
+    Some(Bounds { name: e.name.clone(), label, min, max })
 }
 
 struct Jumper {
@@ -210,8 +219,8 @@ pub fn reach(world: &World, target: &str) -> Result<Reach, String> {
         .max_by(|&a, &b| surfaces[a].max[1].total_cmp(&surfaces[b].max[1]));
     let Some(start) = start else {
         result.explanation = format!(
-            "Nothing static is under '{}', so it falls. Add ground below it or move it.",
-            player.name
+            "Nothing static is under {}, so it falls. Add ground below it or move it.",
+            player.label
         );
         return Ok(result);
     };
@@ -239,8 +248,9 @@ pub fn reach(world: &World, target: &str) -> Result<Reach, String> {
         }
         result.reachable = true;
         result.explanation = format!(
-            "'{target}' is within jumping height and distance by way of: {}. Walls and ceilings \
+            "{} is within jumping height and distance by way of: {}. Walls and ceilings \
              aren't checked; play it through to be sure.",
+            goal.label,
             result.route.join(", ")
         );
         return Ok(result);
@@ -267,36 +277,35 @@ pub fn reach(world: &World, target: &str) -> Result<Reach, String> {
         visited.iter().copied().min_by(|&a, &b| miss(a).total_cmp(&miss(b))).unwrap_or(start);
     let from = &surfaces[from];
     let (rise, across) = (rise_to(from), across_to(from));
-    let to = support.map_or(target, |s| &surfaces[s].name);
+    let to = support.map_or(&goal, |s| &surfaces[s]);
     let gap = Gap {
         from: from.name.clone(),
-        to: to.to_string(),
+        to: to.name.clone(),
         rise: round(rise),
         distance: round(across),
     };
-    let lead = if to == target {
-        format!("'{target}' can't be reached: ")
-    } else {
-        format!("'{target}' can't be reached because '{to}' can't be: ")
+    let lead = match support {
+        None => format!("{} can't be reached: ", goal.label),
+        Some(_) => format!("{} can't be reached because {} can't be: ", goal.label, to.label),
     };
     let why = if rise > me.jump + SLACK {
-        let above = if to == target {
-            format!("it is {:.2} m above the head of '{}' standing on", rise, player.name)
+        let above = if support.is_none() {
+            format!("it is {rise:.2} m above the head of {} standing on", player.label)
         } else {
             format!("its top is {rise:.2} m above")
         };
         format!(
-            "{above} '{}', and the highest jump is {:.2} m. Lower it by at least {:.2} m, raise \
+            "{above} {}, and the highest jump is {:.2} m. Lower it by at least {:.2} m, raise \
              jumpHeight, or add a step in between.",
-            from.name,
+            from.label,
             me.jump,
             rise - me.jump
         )
     } else {
         format!(
-            "it is {across:.2} m across from '{}', and a jump {} covers {:.2} m. Move it closer, \
+            "it is {across:.2} m across from {}, and a jump {} covers {:.2} m. Move it closer, \
              raise speed or jumpHeight, or add something to stand on in between.",
-            from.name,
+            from.label,
             if rise > SLACK { format!("that rises {rise:.2} m") } else { "there".into() },
             me.distance(rise)
         )

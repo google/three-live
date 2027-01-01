@@ -93,7 +93,9 @@ pub struct Entity {
     pub live: bool,
     pub name: String,
     pub prefab: u32,
-    pub scale: f32,
+    pub scale: [f32; 3],
+    /// Where its author wrote it, if known.
+    pub source: Option<String>,
     pub position: [f32; 3],
     pub rotation: [f32; 4],
     pub velocity: [f32; 3],
@@ -145,7 +147,11 @@ impl World {
             let prefab = world.scene.prefabs.iter().position(|p| p.name == placement.prefab);
             let Some(prefab) = prefab else { continue };
             let name = placement.name.unwrap_or_default();
-            world.add(prefab as u32, name, placement.at, yaw(placement.turn), placement.scale);
+            let slot =
+                world.add(prefab as u32, name, placement.at, placement.rotation, placement.scale);
+            if let Some(slot) = slot {
+                world.entities[slot].source = placement.source;
+            }
         }
         world
     }
@@ -329,7 +335,9 @@ impl World {
                     return false;
                 }
                 let name = format!("{}#{}", p.name, self.tick);
-                let Some(slot) = self.add(prefab, name, at, yaw(0.0), 1.0) else { return false };
+                let Some(slot) = self.add(prefab, name, at, [0.0, 0.0, 0.0, 1.0], [1.0; 3]) else {
+                    return false;
+                };
                 let a = self.id(slot);
                 self.emit(Event { kind: EventKind::Spawned, a, b: 0, at, amount: token });
                 true
@@ -377,7 +385,7 @@ impl World {
         name: String,
         at: [f32; 3],
         rotation: [f32; 4],
-        scale: f32,
+        scale: [f32; 3],
     ) -> Option<usize> {
         let slot = match self.entities.iter().position(|e| !e.live) {
             Some(slot) => slot,
@@ -391,6 +399,7 @@ impl World {
             name,
             prefab,
             scale,
+            source: None,
             position: at,
             rotation,
             velocity: [0.0; 3],
@@ -441,12 +450,6 @@ impl World {
         }
         hash
     }
-}
-
-/// Rotation of `degrees` about the vertical axis.
-fn yaw(degrees: f32) -> [f32; 4] {
-    let half = degrees * (std::f32::consts::PI / 360.0);
-    [0.0, libm::sinf(half), 0.0, libm::cosf(half)]
 }
 
 /// Shortest blend between two rotations. Uses only operations that round the same everywhere.

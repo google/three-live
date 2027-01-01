@@ -39,7 +39,7 @@ for (let i = 0; i < 200; i++) {
   entities.push({
     prefab: ['box', 'ball', 'pill'][i % 3],
     at: [(i % 10) * 1.25 - 6, Math.floor(i / 50) * 1.5 + 0.5, (Math.floor(i / 10) % 5) * 1.25 - 3],
-    turn: i * 7,
+    rotation: [0, sim.three_live_sim_math(0, i * 0.05, 0), 0, sim.three_live_sim_math(1, i * 0.05, 0)],
   });
 }
 const prefabs = [

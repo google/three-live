@@ -26,12 +26,14 @@ pub fn scene() -> String {
     for i in 0..200 {
         let prefab = ["box", "ball", "pill"][i % 3];
         let (x, y, z) = (i % 10, i / 50, (i / 10) % 5);
+        let half = i as f64 * 0.05;
         entities.push(format!(
-            r#"{{"prefab": "{prefab}", "at": [{}, {}, {}], "turn": {}}}"#,
+            r#"{{"prefab": "{prefab}", "at": [{}, {}, {}], "rotation": [0, {}, 0, {}]}}"#,
             x as f64 * 1.25 - 6.0,
             y as f64 * 1.5 + 0.5,
             z as f64 * 1.25 - 3.0,
-            i * 7
+            three_live_sim_math(0, half, 0.0),
+            three_live_sim_math(1, half, 0.0)
         ));
     }
     format!(

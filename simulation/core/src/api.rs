@@ -253,7 +253,7 @@ pub unsafe extern "C" fn three_live_sim_tick(handle: i64, data: *mut f64, len: u
 
 /// Writes where to draw each entity now, between the last two ticks, and returns how many slots
 /// there are. Each slot is 12 floats: prefab index plus one (0 if empty), generation, position,
-/// rotation, scale, and two unused.
+/// rotation, and scale along each axis.
 ///
 /// # Safety
 /// `out` must point to `len` floats.
@@ -280,8 +280,7 @@ pub(crate) fn write_poses(world: &World, out: &mut [f32]) {
         o[1] = world.generation(slot) as f32;
         o[2..5].copy_from_slice(&p);
         o[5..9].copy_from_slice(&r);
-        o[9] = e.scale;
-        o[10..12].fill(0.0);
+        o[9..12].copy_from_slice(&e.scale);
     }
 }
 
@@ -398,6 +397,9 @@ pub(crate) fn inspect(world: &World, request: &[u8]) -> serde_json::Value {
                         "at": e.position,
                         "velocity": e.velocity,
                     });
+                    if let Some(source) = &e.source {
+                        item["source"] = source.as_str().into();
+                    }
                     if world.character == Some(slot) {
                         item["grounded"] = world.grounded().into();
                     }

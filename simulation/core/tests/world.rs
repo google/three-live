@@ -34,7 +34,7 @@ fn level(platform_height: f32) -> String {
             {{"name": "crate", "body": "dynamic", "collider": {{"shape": "box", "size": [0.5, 0.5, 0.5]}}}}],
         "entities": [
             {{"prefab": "ground"}},
-            {{"prefab": "platform", "at": [4, 0, 0]}},
+            {{"prefab": "platform", "at": [4, 0, 0], "source": "arena.ts:14"}},
             {{"prefab": "gem", "at": [4, {}, 0]}},
             {{"prefab": "hero", "at": [0, 0, 0]}}]}}"#,
         platform_height + 0.3
@@ -110,11 +110,30 @@ fn reach_agrees_with_playing() {
 }
 
 #[test]
+fn uneven_scale_changes_a_box() {
+    let scene = level(1.0)
+        .replace(r#""at": [4, 0, 0],"#, r#""at": [4, 0, 0], "scale": [2, 2.2, 0.5],"#)
+        .replace("[4, 1.3, 0]", "[4, 2.5, 0]");
+    let mut w = world(&scene);
+    let gap = three_live_sim::reach::reach(&w, "gem").unwrap().blocked_by.unwrap();
+    assert_eq!(gap.rise, 2.2);
+    for _ in 0..120 {
+        w.tick(RIGHT, &[]);
+    }
+    // The platform is now 6 m wide, so its near side is at x = 1, where the hero stops.
+    let x = w.slots()[w.find("hero").unwrap()].position[0];
+    assert!((x - 0.7).abs() < 0.02, "{x}");
+}
+
+#[test]
 fn reach_names_the_obstacle_and_the_numbers() {
     let w = world(&level(2.2));
     let reach = three_live_sim::reach::reach(&w, "gem").unwrap();
     let text = &reach.explanation;
-    assert!(text.contains("'platform'") && text.contains("2.20 m above 'ground'"), "{text}");
+    assert!(
+        text.contains("'platform' (arena.ts:14)") && text.contains("2.20 m above 'ground'"),
+        "{text}"
+    );
     assert!(text.contains("highest jump is 1.20 m"), "{text}");
     let gap = reach.blocked_by.unwrap();
     assert_eq!((gap.from.as_str(), gap.to.as_str(), gap.rise), ("ground", "platform", 2.2));
@@ -211,6 +230,10 @@ fn bad_scenes_say_what_is_wrong() {
     assert!(error("jumpHeight", "jumpheight").contains("expected one of"));
     assert!(error(r#""height": 1.4"#, r#""height": 0.4"#).contains("twice its radius"));
     assert!(error(r#"{"prefab": "ground"}"#, r#"{"prefab": "hero"}"#).contains("one character"));
+    let uneven = r#""at": [0, 0, 0], "scale": [1, 2, 1]"#;
+    assert!(error(r#""at": [0, 0, 0]"#, uneven).contains("only box colliders"));
+    let tilted = r#""at": [0, 0, 0], "rotation": [0.3, 0, 0, 0.95]"#;
+    assert!(error(r#""at": [0, 0, 0]"#, tilted).contains("not tilt"));
 }
 
 #[test]

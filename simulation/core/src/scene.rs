@@ -96,7 +96,7 @@ pub enum Collider {
 }
 
 impl Collider {
-    /// Half the size of the box around the shape.
+    /// Half the size of the box around the shape, before scaling.
     pub fn half_extents(&self) -> [f32; 3] {
         match *self {
             Collider::Box { size, .. } => size.map(|s| s * 0.5),
@@ -142,11 +142,15 @@ pub struct Placement {
     pub name: Option<String>,
     #[serde(default)]
     pub at: [f32; 3],
-    /// Turn about the vertical axis, in degrees.
+    /// Quaternion, x y z w.
+    #[serde(default = "upright")]
+    pub rotation: [f32; 4],
+    /// Along the entity's own axes. Only boxes can be scaled unevenly.
+    #[serde(default = "full_size")]
+    pub scale: [f32; 3],
+    /// Where its author wrote it, such as `arena.ts:14`. Shown in explanations.
     #[serde(default)]
-    pub turn: f32,
-    #[serde(default = "one")]
-    pub scale: f32,
+    pub source: Option<String>,
 }
 
 fn default_gravity() -> f32 {
@@ -164,8 +168,11 @@ fn default_speed() -> f32 {
 fn default_jump_height() -> f32 {
     1.2
 }
-fn one() -> f32 {
-    1.0
+fn upright() -> [f32; 4] {
+    [0.0, 0.0, 0.0, 1.0]
+}
+fn full_size() -> [f32; 3] {
+    [1.0; 3]
 }
 
 impl Scene {
@@ -235,9 +242,28 @@ impl Scene {
                 names.push(name.clone());
                 name
             });
-            let numbers = [entity.at[0], entity.at[1], entity.at[2], entity.turn, entity.scale];
-            if !numbers.iter().all(|n| n.is_finite()) || entity.scale <= 0.0 {
-                return Err(format!("entity '{name}': positions must be finite and scale above 0"));
+            let problem = |text: &str| Err(format!("entity '{name}': {text}"));
+            let length = entity.rotation.iter().map(|r| r * r).sum::<f32>().sqrt();
+            if !entity.at.iter().all(|n| n.is_finite()) || !(0.5..2.0).contains(&length) {
+                return problem("needs a finite position and a rotation of length 1");
+            }
+            entity.rotation = entity.rotation.map(|r| r / length);
+            let [x, y, z] = entity.scale;
+            if !entity.scale.iter().all(|s| s.is_finite() && *s > 0.0) {
+                return problem("scale must be above 0 on every axis");
+            }
+            let uneven = (x - y).abs() > 1e-3 * x || (x - z).abs() > 1e-3 * x;
+            let round = matches!(
+                prefab.collider,
+                Some(Collider::Sphere { .. }) | Some(Collider::Capsule { .. })
+            );
+            if uneven && round {
+                return problem("only box colliders can be scaled unevenly");
+            }
+            if prefab.body == BodyKind::Character
+                && entity.rotation[0].abs() + entity.rotation[2].abs() > 1e-3
+            {
+                return problem("a character can turn but not tilt");
             }
         }
         if characters > 1 {

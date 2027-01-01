@@ -51,6 +51,8 @@ rules.
   an `offset` stands on the origin.
 - `body` is `static`, `dynamic`, `character` (at most one), `trigger`, or `none`, which skips
   physics altogether. Entities with `none` move at their velocity.
+- An entity can also have a `rotation` (quaternion), a `scale` per axis, and a `source`, such as a
+  file and line, which explanations mention.
 - Scene options: `gravity` (9.81), `seed`, `capacity` (256), and `fallHeight` (-20).
 - Mistakes are reported with what to change. See `core/src/scene.rs` for every field.
 

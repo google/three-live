@@ -102,12 +102,18 @@ impl Overlaps {
     }
 }
 
-fn shape(collider: &Collider, scale: f32) -> SharedShape {
+/// Half the size of the box around the shape.
+fn half_size(collider: &Collider, scale: [f32; 3]) -> [f32; 3] {
+    let half = collider.half_extents();
+    [half[0] * scale[0], half[1] * scale[1], half[2] * scale[2]]
+}
+
+fn shape(collider: &Collider, scale: [f32; 3]) -> SharedShape {
+    let [x, y, z] = half_size(collider, scale);
+    // Round shapes are scaled evenly, which `Scene` checks.
+    let scale = scale[0];
     match *collider {
-        Collider::Box { size, .. } => {
-            let [x, y, z] = size.map(|s| s * 0.5 * scale);
-            SharedShape::cuboid(x, y, z)
-        }
+        Collider::Box { .. } => SharedShape::cuboid(x, y, z),
         Collider::Sphere { radius, .. } => SharedShape::ball(radius * scale),
         Collider::Capsule { radius, height, .. } => {
             // Rapier rejects an exactly flat middle section.
@@ -121,8 +127,9 @@ fn vector(v: [f32; 3]) -> Vector {
     Vector::new(v[0], v[1], v[2])
 }
 
-fn center(collider: &Collider, scale: f32) -> Vector {
-    vector(collider.center()) * scale
+fn center(collider: &Collider, scale: [f32; 3]) -> Vector {
+    let c = collider.center();
+    Vector::new(c[0] * scale[0], c[1] * scale[1], c[2] * scale[2])
 }
 
 impl Physics {
@@ -243,7 +250,7 @@ impl Physics {
         let queries = self.world.query_pipeline().with_filter(solid);
         let at = vector(entity.position) + center(collider, entity.scale);
         // Smaller by the gap, so that feet rest on the ground rather than above it.
-        let half = collider.half_extents().map(|h| h * entity.scale);
+        let half = half_size(collider, entity.scale);
         let (radius, tall) = ((half[0] - SKIN).max(SKIN), half[1] - half[0]);
         let moved = controller.move_shape(
             STEP,
