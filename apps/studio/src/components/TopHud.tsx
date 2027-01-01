@@ -35,7 +35,7 @@ export function TopHud({
           className={drawerOpen && isWide ? 'studio-top-left-hud studio-top-bar-shifted' : 'studio-top-left-hud'}>
           {hasModel ? (
             <Button
-              id="studio_brand_link"
+              id="studio_brand_home_btn"
               className="studio-pill studio-interactive studio-btn studio-brand-btn studio-brand-circle"
               aria-label="Back to Studio Home"
               onClick={() => onRequestHome()}>

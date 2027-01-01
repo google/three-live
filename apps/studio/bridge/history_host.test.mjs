@@ -3284,9 +3284,12 @@ test('Studio Home navigation: context-aware logo, leave confirm, Resume snapshot
   const projectTabSrc = readStudioFile('components/ProjectTab.tsx', STUDIO_ROOT);
   assert.match(
     topHudSrc,
-    /\{hasModel \? \(\s*<Button\s+id="studio_brand_link"[\s\S]*?onClick=\{\(\) => onRequestHome\(\)\}[\s\S]*?:\s*\(\s*<a\s+id="studio_brand_link"\s+href="https:\/\/google\.github\.io\/three-live\/"\s+target="_self"/,
-    'TopHud brand logo must navigate to Studio Home when a model is open and open landing page in the same tab on Home',
+    /\{hasModel \? \(\s*<Button\s+id="studio_brand_home_btn"[\s\S]*?onClick=\{\(\) => onRequestHome\(\)\}[\s\S]*?:\s*\(\s*<a\s+id="studio_brand_link"\s+href="https:\/\/google\.github\.io\/three-live\/"\s+target="_self"/,
+    'TopHud brand logo must use distinct IDs per conditional branch so Aether web does not leave both visible',
   );
+  const allStaticIds = [...readStudioJsx(STUDIO_ROOT).matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
+  const dupIds = allStaticIds.filter((id, i) => allStaticIds.indexOf(id) !== i);
+  assert.deepEqual(dupIds, [], 'Studio JSX must not reuse static id attributes across elements');
   assert.ok(
     !topHudSrc.includes('onOpenUrl'),
     'TopHud must not use onOpenUrl for the same-site brand link',
