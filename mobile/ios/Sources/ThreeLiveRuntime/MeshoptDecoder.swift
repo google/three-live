@@ -711,6 +711,10 @@ public enum MeshoptDecoder {
       func setU(_ o: Int, _ v: Int) {
         if wide { put16(o, v) } else { b[o] = UInt8(truncatingIfNeeded: v) }
       }
+      // Limited to 32 bits first, so that invalid colors decode as on web and Android.
+      func scaled(_ v: Int, _ scale: Float) -> Int {
+        Int(Int32(clamping: Int(Float(v) * scale + 0.5)))
+      }
       for i in 0..<count {
         let base = i * byteStride
         var aS = getU(base + 3 * cs)
@@ -727,10 +731,10 @@ public enum MeshoptDecoder {
         var a = getU(base + 3 * cs)
         a = ((a << 1) & aS) | (a & 1)
         let ss: Float = aS == 0 ? 0 : maxv / Float(aS)
-        setU(base, Int(Float(r) * ss + 0.5))
-        setU(base + cs, Int(Float(g) * ss + 0.5))
-        setU(base + 2 * cs, Int(Float(bl) * ss + 0.5))
-        setU(base + 3 * cs, Int(Float(a) * ss + 0.5))
+        setU(base, scaled(r, ss))
+        setU(base + cs, scaled(g, ss))
+        setU(base + 2 * cs, scaled(bl, ss))
+        setU(base + 3 * cs, scaled(a, ss))
       }
     default:
       return
