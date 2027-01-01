@@ -46,19 +46,24 @@ BACKUP_DIR="$(mktemp -d)"
 trap 'rm -rf "${BACKUP_DIR}"' EXIT
 
 # Fast, JVM-free extraction: every Gradle distribution bundles the standalone `gradle-wrapper.jar`
-# inside `lib/plugins/gradle-wrapper-<version>.jar`. Extracting it directly via `unzip` avoids
-# invoking a system/Homebrew `gradle` binary (which may run against an incompatible Java version
-# such as JDK 25 before `./gradlew` is even bootstrapped).
-PLUGIN_JAR="$(ls "${HOME}/.gradle/wrapper/dists/gradle-${GRADLE_VERSION}"-*/*/gradle-"${GRADLE_VERSION}"/lib/plugins/gradle-wrapper-"${GRADLE_VERSION}".jar 2>/dev/null | head -n 1 || true)"
+# inside `lib/plugins/gradle-wrapper-main-<version>.jar` (Gradle 8.10+) or
+# `lib/plugins/gradle-wrapper-<version>.jar` (older Gradle). Extracting it directly via `unzip`
+# avoids invoking a system/Homebrew `gradle` binary (which may run against an incompatible Java
+# version such as JDK 25 before `./gradlew` is even bootstrapped).
+PLUGIN_JAR="$(ls "${HOME}/.gradle/wrapper/dists/gradle-${GRADLE_VERSION}"-*/*/gradle-"${GRADLE_VERSION}"/lib/plugins/gradle-wrapper-main-"${GRADLE_VERSION}".jar "${HOME}/.gradle/wrapper/dists/gradle-${GRADLE_VERSION}"-*/*/gradle-"${GRADLE_VERSION}"/lib/plugins/gradle-wrapper-"${GRADLE_VERSION}".jar 2>/dev/null | head -n 1 || true)"
 if [ -z "${PLUGIN_JAR}" ]; then
-    PLUGIN_JAR="$(ls "${HOME}/.gradle/wrapper/dists"/gradle-*-*/*/gradle-*/lib/plugins/gradle-wrapper-*.jar 2>/dev/null | tail -n 1 || true)"
+    PLUGIN_JAR="$(ls "${HOME}/.gradle/wrapper/dists"/gradle-*-*/*/gradle-*/lib/plugins/gradle-wrapper-main-*.jar "${HOME}/.gradle/wrapper/dists"/gradle-*-*/*/gradle-*/lib/plugins/gradle-wrapper-*.jar 2>/dev/null | tail -n 1 || true)"
 fi
 
 if [ -z "${PLUGIN_JAR}" ] || [ ! -f "${PLUGIN_JAR}" ]; then
     echo "--> Downloading Gradle ${GRADLE_VERSION} distribution to extract gradle-wrapper.jar..."
     curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o "${BACKUP_DIR}/gradle.zip"
-    unzip -qo "${BACKUP_DIR}/gradle.zip" "gradle-${GRADLE_VERSION}/lib/plugins/gradle-wrapper-${GRADLE_VERSION}.jar" -d "${BACKUP_DIR}"
-    PLUGIN_JAR="${BACKUP_DIR}/gradle-${GRADLE_VERSION}/lib/plugins/gradle-wrapper-${GRADLE_VERSION}.jar"
+    if unzip -qo "${BACKUP_DIR}/gradle.zip" "gradle-${GRADLE_VERSION}/lib/plugins/gradle-wrapper-main-${GRADLE_VERSION}.jar" -d "${BACKUP_DIR}" 2>/dev/null; then
+        PLUGIN_JAR="${BACKUP_DIR}/gradle-${GRADLE_VERSION}/lib/plugins/gradle-wrapper-main-${GRADLE_VERSION}.jar"
+    else
+        unzip -qo "${BACKUP_DIR}/gradle.zip" "gradle-${GRADLE_VERSION}/lib/plugins/gradle-wrapper-${GRADLE_VERSION}.jar" -d "${BACKUP_DIR}"
+        PLUGIN_JAR="${BACKUP_DIR}/gradle-${GRADLE_VERSION}/lib/plugins/gradle-wrapper-${GRADLE_VERSION}.jar"
+    fi
 fi
 
 mkdir -p "${WRAPPER_DIR}"
