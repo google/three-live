@@ -316,7 +316,9 @@ export function applyViewerAttrs(viewer, el, includeHeavy, opts) {
   }
   if (!ctx.userTouchedMood) {
     const nextMood = cfg && typeof cfg.mood === 'string' ? cfg.mood.trim() : '';
-    write('viewMood', nextMood);
+    if (String(read('viewMood', '') || '').trim() !== nextMood) {
+      write('viewMood', nextMood);
+    }
   }
   if (!o.preserveSolar) {
     const s = cfg && cfg.solar && typeof cfg.solar === 'object' ? cfg.solar : null;

@@ -219,6 +219,9 @@ test('S2 solar invariants: merge viewer.solar over GLB, northYawDeg-only, option
     assert.equal(state.get('solarLongitude'), '139.76');
     assert.equal(state.get('solarTz'), 9, 'Tokyo longitude should derive UTC+9 when tzOffsetHours is omitted');
     assert.equal(state.get('northYaw'), '45');
+    // Unchanged empty `viewMood` must not be re-written (avoids mood="" -> setMood(null) wiping timeOfDay on Web).
+    const moodWrites = writeLog.filter(([k]) => k === 'viewMood');
+    assert.equal(moodWrites.length, 0, 'redundant empty viewMood writes should be skipped');
 
     // 4. Plain scene clears solar coords to '' (never 0).
     sctx.lastViewerConfig = null;

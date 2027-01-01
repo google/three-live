@@ -250,7 +250,9 @@ export function applyViewerState(viewer, includeHeavy, opts) {
   batch(() => {
     if (!sctx.userTouchedMood && !o.skipMood) {
       const nextMood = cfg && typeof cfg.mood === 'string' ? cfg.mood.trim() : '';
-      write('viewMood', nextMood);
+      if (readStr('viewMood', '').trim() !== nextMood) {
+        write('viewMood', nextMood);
+      }
     }
     if (!o.skipSolarCoords) {
       if (cfg && cfg.solar && typeof cfg.solar === 'object') {

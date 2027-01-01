@@ -2339,6 +2339,10 @@ export class ThreeLiveElement extends BaseElement {
         break;
 
       case 'mood':
+        // Ignore no-op empty/null attribute churn (`null <-> ''`) caused by
+        // frameworks normalizing an unset `mood=""` via `removeAttribute`, so
+        // an active `time-of-day` is not wiped out (matches Android/iOS).
+        if ((newVal === null || newVal === '') && (oldVal === null || oldVal === '')) break;
         v?.setMood?.(newVal);
         needsRender = true;
         break;
