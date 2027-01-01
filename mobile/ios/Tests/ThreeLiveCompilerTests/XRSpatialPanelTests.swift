@@ -329,21 +329,19 @@ final class XRSpatialPanelTests: XCTestCase {
       XCTAssertEqual(queriedPose.position.y, 1.5, accuracy: 1e-4)
       XCTAssertEqual(queriedPose.position.z, -4.0, accuracy: 1e-4)
       XCTAssertNil(rkSession.spatialPanelPose(for: "missing"))
-    }
 
-    func testFitPanelHeightMetersMatchesAspectAndClamps() {
-      let half = XRSpatialPanelMath.fitPanelHeightMeters(
-        widthMeters: 0.48, maxHeightMeters: 0.60, contentWidthPx: 480, contentHeightPx: 240)
-      XCTAssertEqual(half, 0.24, accuracy: 1e-5)
-      let clampedMax = XRSpatialPanelMath.fitPanelHeightMeters(
-        widthMeters: 0.48, maxHeightMeters: 0.60, contentWidthPx: 400, contentHeightPx: 1200)
-      XCTAssertEqual(clampedMax, 0.60, accuracy: 1e-5)
-      let clampedMin = XRSpatialPanelMath.fitPanelHeightMeters(
-        widthMeters: 0.48, maxHeightMeters: 0.60, contentWidthPx: 480, contentHeightPx: 10)
-      XCTAssertEqual(clampedMin, XRSpatialPanelSpec.minDimensionMeters, accuracy: 1e-5)
-      let invalidFallback = XRSpatialPanelMath.fitPanelHeightMeters(
-        widthMeters: 0.48, maxHeightMeters: 0.60, contentWidthPx: 0, contentHeightPx: 200)
-      XCTAssertEqual(invalidFallback, 0.60, accuracy: 1e-5)
+      // Remounting the same panel id on a replacement entity prunes the old mapping deterministically.
+      let replacement = Entity()
+      let relocated = XRSpatialPanelSpec(
+        id: "baked-callout",
+        anchor: .world(position: SIMD3<Float>(5, 2, -1)),
+        billboard: .none
+      )
+      _ = rkSession.attachSpatialPanelEntity(replacement, for: relocated)
+      let newPose = try XCTUnwrap(rkSession.spatialPanelPose(for: "baked-callout"))
+      XCTAssertEqual(newPose.position.x, 5.0, accuracy: 1e-4)
+      replacement.removeFromParent()
+      XCTAssertNil(rkSession.spatialPanelPose(for: "baked-callout"))
     }
 
     private static func makeGLB(json: String) -> Data {
@@ -365,4 +363,19 @@ final class XRSpatialPanelTests: XCTestCase {
       return data
     }
   #endif
+
+  func testFitPanelHeightMetersMatchesAspectAndClamps() {
+    let half = XRSpatialPanelMath.fitPanelHeightMeters(
+      widthMeters: 0.48, maxHeightMeters: 0.60, contentWidthPx: 480, contentHeightPx: 240)
+    XCTAssertEqual(half, 0.24, accuracy: 1e-5)
+    let clampedMax = XRSpatialPanelMath.fitPanelHeightMeters(
+      widthMeters: 0.48, maxHeightMeters: 0.60, contentWidthPx: 400, contentHeightPx: 1200)
+    XCTAssertEqual(clampedMax, 0.60, accuracy: 1e-5)
+    let clampedMin = XRSpatialPanelMath.fitPanelHeightMeters(
+      widthMeters: 0.48, maxHeightMeters: 0.60, contentWidthPx: 480, contentHeightPx: 10)
+    XCTAssertEqual(clampedMin, XRSpatialPanelSpec.minDimensionMeters, accuracy: 1e-5)
+    let invalidFallback = XRSpatialPanelMath.fitPanelHeightMeters(
+      widthMeters: 0.48, maxHeightMeters: 0.60, contentWidthPx: 0, contentHeightPx: 200)
+    XCTAssertEqual(invalidFallback, 0.60, accuracy: 1e-5)
+  }
 }

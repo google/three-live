@@ -95,7 +95,10 @@ function makeMockEl(opts: {
   scrollTop?: number;
   complete?: boolean;
   naturalWidth?: number;
+  naturalHeight?: number;
   outerHTML?: string;
+  options?: Array<{value: string; text: string}>;
+  selectedIndex?: number;
   children?: any[];
   text?: string;
 }) {
@@ -127,10 +130,21 @@ function makeMockEl(opts: {
     scrollTop: opts.scrollTop ?? 0,
     complete: opts.complete ?? false,
     naturalWidth: opts.naturalWidth ?? 0,
+    naturalHeight: opts.naturalHeight ?? opts.naturalWidth ?? 0,
     outerHTML: opts.outerHTML ?? '',
+    options: opts.options,
+    selectedIndex: opts.selectedIndex ?? 0,
     hidden: false,
     disabled: false,
+    parentElement: null as any,
     childNodes,
+    contains: (node: any): boolean => {
+      if (node === el) return true;
+      for (const c of childNodes) {
+        if (c === node || (typeof c.contains === 'function' && c.contains(node))) return true;
+      }
+      return false;
+    },
     get children() {
       return childNodes.filter((n) => n.nodeType === 1);
     },
@@ -206,6 +220,9 @@ function makeMockEl(opts: {
       return out;
     },
   };
+  for (const c of opts.children || []) {
+    c.parentElement = el;
+  }
   return el;
 }
 
@@ -564,6 +581,7 @@ console.log('=== Running Milestone 3 WebXR SpatialPanel Tests ===');
   const createdLayers: any[] = [];
   const renderStateUpdates: any[] = [];
   const pixelStoreOps: Array<[number, boolean]> = [];
+  const boundTextures: any[] = [];
   let texSubImageCalls = 0;
 
   class MockRigidTransform {
@@ -601,25 +619,38 @@ console.log('=== Running Milestone 3 WebXR SpatialPanel Tests ===');
   try {
     const gl: any = {
       TEXTURE_2D: 0x0de1,
+      TEXTURE_BINDING_2D: 0x8069,
       RGBA: 0x1908,
       UNSIGNED_BYTE: 0x1401,
       UNPACK_FLIP_Y_WEBGL: 0x9240,
-      getParameter: () => false,
+      UNPACK_PREMULTIPLY_ALPHA_WEBGL: 0x9241,
+      getParameter: (p: number) => (p === 0x8069 ? {id: 'prev-tex'} : false),
       pixelStorei: (pname: number, val: boolean) => pixelStoreOps.push([pname, val]),
-      bindTexture: () => {},
+      bindTexture: (_target: number, tex: any) => boundTextures.push(tex),
       texSubImage2D: () => {
         texSubImageCalls++;
       },
     };
     const baseLayer = {name: 'projection-base'};
     const session: any = {
-      renderState: {baseLayer, layers: [baseLayer]},
+      renderState: {layers: [baseLayer]},
       updateRenderState(patch: any) {
         renderStateUpdates.push(patch);
         if (patch.layers) this.renderState.layers = patch.layers;
       },
     };
-    const viewer: any = {meshes: [], gl, isWebGPURenderer: false, requestRender() {}};
+    let resetStateCalls = 0;
+    const viewer: any = {
+      meshes: [],
+      gl,
+      isWebGPURenderer: false,
+      renderer: {
+        resetState() {
+          resetStateCalls++;
+        },
+      },
+      requestRender() {},
+    };
     const root = makeMockEl({
       tagName: 'div',
       rect: {left: 0, top: 0, width: 400, height: 200},
@@ -640,26 +671,47 @@ console.log('=== Running Milestone 3 WebXR SpatialPanel Tests ===');
     );
     const entry = mgr.getPanel('sharp')!;
 
+    // Frame 1 registers the quad layer in renderState.layers while keeping the Three.js
+    // mesh visible so getSubImage is never called before the layer is active.
     const active1 = mgr.syncQuadLayers(viewer, session, {}, {name: 'local'});
-    const quadRaycastHit = raycastGpuMeshes(viewer.meshes, [0.5, 1.4, 0], [0, 0, -1]);
     assert(
-      active1 === true &&
+      active1 === false &&
         createdLayers.length === 1 &&
         Math.abs(createdLayers[0].width - 0.3) < 1e-4 && // W3C half-width = 0.5 * 0.6m
         Math.abs(createdLayers[0].height - 0.15) < 1e-4 && // W3C half-height = 0.5 * 0.3m
-        entry.meshGpu.renderViaQuadLayer === true &&
-        entry.meshGpu.visible === false && // hides duplicate Three.js quad cleanly
-        quadRaycastHit?.mesh === entry.meshGpu && // still raycastable for XR pointer interaction!
+        entry.meshGpu.renderViaQuadLayer === false &&
+        entry.meshGpu.visible === true &&
         renderStateUpdates.length === 1 &&
         session.renderState.layers.length === 2 &&
-        texSubImageCalls === 1 &&
-        pixelStoreOps.length === 2 &&
-        pixelStoreOps[0][1] === true &&
-        pixelStoreOps[1][1] === false,
-      'XRQuadLayer creates half-extent compositor layer, uploads with flipY save/restore, hides duplicate quad, and stays raycastable',
+        texSubImageCalls === 0,
+      'XRQuadLayer frame 1 registers half-extent compositor layer without premature getSubImage or blank flicker',
     );
 
-    // Second frame with no dirty/layer changes avoids redundant updateRenderState and texture uploads.
+    // Frame 2 sees the layer active in renderState.layers, uploads with flipY + premultiply + texture restore,
+    // resets Three.js GL state, hides duplicate mesh, and remains raycastable.
+    const active2 = mgr.syncQuadLayers(viewer, session, {}, {name: 'local'});
+    const quadRaycastHit = raycastGpuMeshes(viewer.meshes, [0.5, 1.4, 0], [0, 0, -1]);
+    const flipOps = pixelStoreOps.filter(([p]) => p === gl.UNPACK_FLIP_Y_WEBGL);
+    const premulOps = pixelStoreOps.filter(([p]) => p === gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL);
+    assert(
+      active2 === true &&
+        entry.meshGpu.renderViaQuadLayer === true &&
+        entry.meshGpu.visible === false &&
+        quadRaycastHit?.mesh === entry.meshGpu &&
+        renderStateUpdates.length === 1 &&
+        texSubImageCalls === 1 &&
+        flipOps.length === 2 &&
+        flipOps[0][1] === true &&
+        flipOps[1][1] === false &&
+        premulOps.length === 2 &&
+        premulOps[0][1] === true &&
+        premulOps[1][1] === false &&
+        boundTextures[boundTextures.length - 1]?.id === 'prev-tex' &&
+        resetStateCalls === 1,
+      'XRQuadLayer frame 2 uploads with flipY/premultiply/TEXTURE_BINDING_2D restore, hides duplicate quad, and stays raycastable',
+    );
+
+    // Frame 3 with no dirty/layer changes avoids redundant updateRenderState and texture uploads.
     createdLayers[0].needsRedraw = false;
     mgr.syncQuadLayers(viewer, session, {}, {name: 'local'});
     assert(
@@ -675,6 +727,65 @@ console.log('=== Running Milestone 3 WebXR SpatialPanel Tests ===');
         session.renderState.layers[0] === baseLayer,
       'Unmounting XRQuadLayer panel destroys layer and restores base renderState layers',
     );
+
+    // Legacy XRWebGLLayer sessions must NOT call updateRenderState({layers}) (spec violation).
+    const prevWebGLLayer = (globalThis as any).XRWebGLLayer;
+    class MockXRWebGLLayer {}
+    (globalThis as any).XRWebGLLayer = MockXRWebGLLayer;
+    try {
+      let legacyUpdateCalls = 0;
+      const legacySession: any = {
+        renderState: {baseLayer: new MockXRWebGLLayer(), layers: [new MockXRWebGLLayer()]},
+        updateRenderState() {
+          legacyUpdateCalls++;
+        },
+      };
+      const legacyMgr = new XRSpatialSlotManager();
+      const legacyViewer = {...viewer, meshes: [] as any[]};
+      legacyMgr.mountPanel(
+        {id: 'legacy', anchor: {kind: 'world', position: [0, 1.4, -1]}, widthMeters: 0.4},
+        root,
+        legacyViewer,
+      );
+      const legacyActive = legacyMgr.syncQuadLayers(legacyViewer, legacySession, {}, {name: 'local'});
+      assert(
+        legacyActive === false && legacyUpdateCalls === 0,
+        'Legacy XRWebGLLayer sessions never attempt updateRenderState({layers})',
+      );
+      legacyMgr.dispose();
+    } finally {
+      (globalThis as any).XRWebGLLayer = prevWebGLLayer;
+    }
+
+    // Unsupported/failing createQuadLayer latches per session without thrashing every frame.
+    let failingCreateAttempts = 0;
+    class FailingBinding {
+      createQuadLayer() {
+        failingCreateAttempts++;
+        throw new Error('NotSupportedError');
+      }
+    }
+    (globalThis as any).XRWebGLBinding = FailingBinding;
+    const failSession: any = {
+      renderState: {layers: [{name: 'proj'}]},
+      updateRenderState() {},
+    };
+    const failMgr = new XRSpatialSlotManager();
+    const failViewer = {...viewer, meshes: [] as any[]};
+    failMgr.mountPanel(
+      {id: 'fail', anchor: {kind: 'world', position: [0, 1.4, -1]}, widthMeters: 0.4},
+      root,
+      failViewer,
+    );
+    failMgr.syncQuadLayers(failViewer, failSession, {}, {name: 'local'});
+    failMgr.syncQuadLayers(failViewer, failSession, {}, {name: 'local'});
+    failMgr.syncQuadLayers(failViewer, failSession, {}, {name: 'local'});
+    assert(
+      failingCreateAttempts === 1,
+      'Failed createQuadLayer latches unsupported per session without per-frame thrashing',
+    );
+    failMgr.dispose();
+    (globalThis as any).XRWebGLBinding = MockXRWebGLBinding;
 
     // WebGPU viewer gracefully skips XRQuadLayer and keeps Three.js quad active.
     const webgpuViewer = {...viewer, isWebGPURenderer: true, meshes: [] as any[]};
@@ -693,6 +804,259 @@ console.log('=== Running Milestone 3 WebXR SpatialPanel Tests ===');
     (globalThis as any).XRWebGLBinding = prevBinding;
     (globalThis as any).XRRigidTransform = prevRigid;
     (globalThis as any).document = prevDoc;
+  }
+}
+
+// 6. Adversarial audit regressions: multi-hand isolation, release target check, clipped hit-testing,
+// declarative slot un-hide, painter save/restore exception safety, slider formatting, select cycling, screen tap
+{
+  // 6a. Releasing outside button does NOT fire click; simultaneous two-hand hover/drag stays isolated.
+  const traits = new XRTraitSystem();
+  const mgr = new XRSpatialSlotManager();
+  const inputMgr = new XRInputManager(
+    {dispatchEvent() {}},
+    traits,
+    (hit, type, ctx) => mgr.handlePointerInteraction(hit, type, ctx).captured,
+  );
+  const btn = makeMockEl({
+    tagName: 'button',
+    rect: {left: 20, top: 20, width: 140, height: 60}, // u in [0.05..0.40], v in [0.6..0.9]
+    text: 'Action',
+  });
+  const selectEl = makeMockEl({
+    tagName: 'select',
+    rect: {left: 200, top: 20, width: 160, height: 60}, // u in [0.50..0.90], v in [0.6..0.9]
+    options: [
+      {value: 'day', text: 'Day'},
+      {value: 'sunset', text: 'Sunset'},
+      {value: 'night', text: 'Night'},
+    ],
+    selectedIndex: 0,
+    value: 'day',
+  });
+  const sliderNeg = makeMockEl({
+    tagName: 'input',
+    type: 'range',
+    min: '-1',
+    max: '1',
+    step: '0.1',
+    value: '-0.5',
+    rect: {left: 40, top: 100, width: 320, height: 40}, // midpoint x=200 => u=0.5, v=0.4
+  });
+  const clippedBtn = makeMockEl({
+    tagName: 'button',
+    rect: {left: 20, top: 150, width: 140, height: 30}, // outside scrollClip (which ends at y=145!)
+    text: 'Clipped',
+  });
+  const scrollClip = makeMockEl({
+    tagName: 'div',
+    rect: {left: 20, top: 140, width: 360, height: 5},
+    style: {overflowY: 'hidden'},
+    children: [clippedBtn],
+  });
+  const root = makeMockEl({
+    tagName: 'div',
+    rect: {left: 0, top: 0, width: 400, height: 200},
+    children: [btn, selectEl, sliderNeg, scrollClip],
+  });
+  const viewer: any = {meshes: [], gl: undefined, requestRender() {}};
+  mgr.mountPanel(
+    {
+      id: 'audit',
+      anchor: {kind: 'world', position: [0, 1.5, -1]},
+      widthMeters: 0.8,
+      maxHeightMeters: 0.4,
+      billboard: 'none',
+    },
+    root,
+    viewer,
+  );
+  const entry = mgr.getPanel('audit')!;
+
+  // Press button, drag off to selectEl, then release -> button MUST NOT click!
+  inputMgr.triggerSyntheticSelect('start', 'right', viewer, [-0.22, 1.6, 0], [0, 0, -1]);
+  inputMgr.triggerSyntheticSelect('end', 'right', viewer, [0.16, 1.6, 0], [0, 0, -1]);
+  assert(
+    btn._clicks === 0,
+    'Releasing trigger outside pressed button suppresses click()',
+  );
+
+  // Clicking <select> cycles options and emits input + change.
+  inputMgr.triggerSyntheticSelect('start', 'right', viewer, [0.16, 1.6, 0], [0, 0, -1]);
+  inputMgr.triggerSyntheticSelect('end', 'right', viewer, [0.16, 1.6, 0], [0, 0, -1]);
+  assert(
+    selectEl.selectedIndex === 1 &&
+      selectEl.value === 'sunset' &&
+      selectEl._events.includes('change'),
+    'Clicking <select> in WebXR cycles options cleanly',
+  );
+
+  // Negative-to-positive slider midpoint formats cleanly as "0" (no floating-point "5.55e-17").
+  inputMgr.triggerSyntheticSelect('start', 'left', viewer, [0, 1.46, 0], [0, 0, -1]);
+  assert(
+    sliderNeg.value === '0',
+    'Negative-to-positive range slider midpoint formats cleanly as "0"',
+  );
+
+  // While left hand holds sliderNeg, right hand hovers & clicks btn with zero cross-hand clobbering.
+  const btnEntersBefore = btn._events.filter((e: string) => e === 'pointerenter').length;
+  inputMgr.triggerSyntheticHover('right', viewer, [-0.22, 1.6, 0], [0, 0, -1]);
+  inputMgr.triggerSyntheticHover('right', viewer, [-0.22, 1.6, 0], [0, 0, -1]);
+  const btnEntersAfter = btn._events.filter((e: string) => e === 'pointerenter').length;
+  inputMgr.triggerSyntheticSelect('start', 'right', viewer, [-0.22, 1.6, 0], [0, 0, -1]);
+  inputMgr.triggerSyntheticSelect('end', 'right', viewer, [-0.22, 1.6, 0], [0, 0, -1]);
+  assert(
+    btnEntersAfter === btnEntersBefore + 1 &&
+      btn._clicks === 1 &&
+      entry.activeByHand?.get('left') === sliderNeg,
+    'Two-hand simultaneous interaction isolates hover/active state per hand without pointerenter ping-pong',
+  );
+  inputMgr.triggerSyntheticSelect('end', 'left', viewer, [0, 1.46, 0], [0, 0, -1]);
+
+  // Steady hold without movement does not re-dirty the panel every frame.
+  inputMgr.triggerSyntheticSelect('start', 'right', viewer, [-0.22, 1.6, 0], [0, 0, -1]);
+  entry.dirty = false;
+  inputMgr.triggerSyntheticSelect('move', 'right', viewer, [-0.22, 1.6, 0], [0, 0, -1]);
+  assert(
+    entry.dirty === false,
+    'Steady pointer press with no movement does not re-dirty panel every frame',
+  );
+  inputMgr.triggerSyntheticSelect('end', 'right', viewer, [-0.22, 1.6, 0], [0, 0, -1]);
+
+  // Clipped button outside ancestor overflow:hidden does not steal clicks.
+  // localX=80 (u=0.2 => worldX=-0.24), localY=165 (v=0.175 => worldY=1.5+(0.175-0.5)*0.4=1.37)
+  inputMgr.triggerSyntheticSelect('start', 'right', viewer, [-0.24, 1.37, 0], [0, 0, -1]);
+  inputMgr.triggerSyntheticSelect('end', 'right', viewer, [-0.24, 1.37, 0], [0, 0, -1]);
+  assert(
+    clippedBtn._clicks === 0,
+    'Button clipped outside ancestor overflow:hidden does not steal clicks',
+  );
+
+  // Handheld AR screen tap forwards click to spatial panel control.
+  const clicksBeforeScreen = btn._clicks;
+  const screenMat = new Float32Array([
+    1, 0, 0, 0,
+    0, 1, 0, 0,
+    0, 0, 1, 0,
+    -0.22, 1.6, 0, 1,
+  ]);
+  inputMgr.handleScreenSelect(
+    viewer,
+    {
+      inputSource: {targetRayMode: 'screen', targetRaySpace: {}},
+      frame: {getPose: () => ({transform: {matrix: screenMat}})},
+    },
+    {},
+  );
+  assert(
+    btn._clicks === clicksBeforeScreen + 1,
+    'handleScreenSelect forwards handheld AR taps to spatial panel controls',
+  );
+
+  // Declarative <slot name="spatial" hidden> is styled off-screen during syncSlots so children lay out.
+  const slotHost = {
+    shadowRoot: {
+      querySelector: () => mockSlot,
+    },
+    querySelectorAll: () => [
+      makeMockEl({
+        tagName: 'div',
+        rect: {left: 0, top: 0, width: 200, height: 100},
+        text: 'Declarative Slot',
+      }),
+    ],
+  };
+  const mockSlot: any = {hidden: true, style: {}};
+  mgr.syncSlots(slotHost, viewer);
+  assert(
+    mockSlot.hidden === false && mockSlot.style.left === '-100000px' && mockSlot.style.opacity === '0',
+    'syncSlots un-hides declarative <slot name="spatial"> off-screen so child boxes have live layout',
+  );
+  mgr.dispose();
+
+  // Painter restores ctx.save() stack even when drawImage throws, and falls back to textContent on 0x0 children.
+  const throwingCtx = makeMockCtx();
+  throwingCtx.drawImage = () => {
+    throw new Error('broken image');
+  };
+  const brokenImg = makeMockEl({
+    tagName: 'img',
+    complete: true,
+    naturalWidth: 32,
+    naturalHeight: 32,
+    rect: {left: 10, top: 10, width: 32, height: 32},
+    style: {borderRadius: '6px'},
+  });
+  const zeroBox = makeMockEl({
+    tagName: 'div',
+    rect: {left: 0, top: 0, width: 0, height: 0},
+    text: 'Fallback text',
+  });
+  const brokenRoot = makeMockEl({
+    tagName: 'div',
+    rect: {left: 0, top: 0, width: 200, height: 100},
+    children: [brokenImg],
+  });
+  paintSpatialPanelDOM(throwingCtx, brokenRoot, 200, 100);
+  const saves = throwingCtx._calls.filter((c: RecordedCall) => c.op === 'save').length;
+  const restores = throwingCtx._calls.filter((c: RecordedCall) => c.op === 'restore').length;
+  const fallbackCtx = makeMockCtx();
+  paintSpatialPanelDOM(fallbackCtx, zeroBox, 200, 100);
+  assert(
+    saves === restores &&
+      fallbackCtx._calls.some((c: RecordedCall) => c.op === 'fillText' && String(c.args[0]).includes('Fallback text')),
+    'Painter balances ctx.save()/restore() on drawImage errors and falls back cleanly on 0x0 child rects',
+  );
+  // Off-screen hidden panel root (`opacity: 0` + inherited `pointer-events: none` from host shell)
+  // still paints at full alpha and hit-tests buttons accurately in real browsers!
+  const prevGetCS = (globalThis as any).getComputedStyle;
+  try {
+    const offscreenBtn = makeMockEl({
+      tagName: 'button',
+      rect: {left: 20, top: 20, width: 160, height: 60},
+      text: 'Offscreen Clickable',
+    });
+    const offscreenRoot = makeMockEl({
+      tagName: 'div',
+      rect: {left: 0, top: 0, width: 400, height: 200},
+      style: {opacity: '0'},
+      children: [offscreenBtn],
+    });
+    (globalThis as any).getComputedStyle = (node: any) => ({
+      ...(node?.style || {}),
+      // Simulate CSS inheritance of `pointer-events: none` from an off-screen parent shell.
+      pointerEvents: 'none',
+    });
+    const offscreenCtx = makeMockCtx();
+    paintSpatialPanelDOM(offscreenCtx, offscreenRoot, 400, 200);
+    const offscreenMgr = new XRSpatialSlotManager();
+    const offscreenViewer: any = {meshes: [], gl: undefined, requestRender() {}};
+    const offscreenInput = new XRInputManager(
+      {dispatchEvent() {}},
+      new XRTraitSystem(),
+      (hit, type, ctx) => offscreenMgr.handlePointerInteraction(hit, type, ctx).captured,
+    );
+    offscreenMgr.mountPanel(
+      {
+        id: 'offscreen',
+        anchor: {kind: 'world', position: [0, 1.5, -1]},
+        widthMeters: 0.8,
+        maxHeightMeters: 0.4,
+        billboard: 'none',
+      },
+      offscreenRoot,
+      offscreenViewer,
+    );
+    offscreenInput.triggerSyntheticSelect('start', 'right', offscreenViewer, [-0.2, 1.6, 0], [0, 0, -1]);
+    offscreenInput.triggerSyntheticSelect('end', 'right', offscreenViewer, [-0.2, 1.6, 0], [0, 0, -1]);
+    assert(
+      offscreenBtn._clicks === 1 &&
+        offscreenCtx._calls.some((c: RecordedCall) => c.op === 'fillText' && String(c.args[0]).includes('Offscreen')),
+      'Off-screen root with opacity:0 and inherited pointer-events:none still paints and hit-tests buttons',
+    );
+    offscreenMgr.dispose();
+  } finally {
+    (globalThis as any).getComputedStyle = prevGetCS;
   }
 }
 

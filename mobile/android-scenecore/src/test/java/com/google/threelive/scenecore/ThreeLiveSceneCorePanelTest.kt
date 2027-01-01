@@ -451,6 +451,22 @@ class ThreeLiveSceneCorePanelTest {
     assertEquals(1.1f, queriedPose.y, 1e-4f)
     assertEquals(-1.5f, queriedPose.z, 1e-4f)
     assertNull(panels.getPanelPose("missing"))
+
+    // Slot-anchored panel pose is returned in Space.ACTIVITY (parent world + local offset).
+    val slotParent = Entity.create(session, "slotParent", Pose(Vector3(2f, 0.5f, -3f)), root)
+    panels.registerSlotEntity("card", slotParent)
+    panels.mountPanel(
+      XRSpatialPanelSpec(
+        id = "slot-card",
+        anchor = XRSpatialPanelAnchor.Slot("card", offsetX = 0.5f, offsetY = 0.25f),
+      ),
+      View(activity),
+    )
+    val slotPose = panels.getPanelPose("slot-card")
+    assertNotNull(slotPose)
+    assertEquals(2.5f, slotPose!!.x, 1e-4f)
+    assertEquals(0.75f, slotPose.y, 1e-4f)
+    assertEquals(-3f, slotPose.z, 1e-4f)
   }
 
   @Test

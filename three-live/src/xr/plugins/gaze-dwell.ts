@@ -445,7 +445,8 @@ export class XRGazeDwellController {
       nextMesh !== this.activeMesh &&
       Array.isArray(viewer.meshes) &&
       viewer.meshes.includes(this.activeMesh) &&
-      this.activeMesh.visible !== false
+      (this.activeMesh.visible !== false ||
+        this.activeMesh.renderViaQuadLayer === true)
     ) {
       const toPrev = vSub(this.activePoint, origin);
       if (
@@ -517,6 +518,8 @@ export class XRGazeDwellController {
           this.activeNormal,
           this.activeDistance,
           opts,
+          origin,
+          this.smoothedDir,
         );
         if (opts.repeat) {
           this.elapsedMs = 0;
@@ -550,6 +553,8 @@ export class XRGazeDwellController {
     normal: Vec3,
     distance: number,
     opts: GazeOptions,
+    rayOrigin?: Vec3,
+    rayDir?: Vec3,
   ): void {
     emitPluginEvent(element, 'gazedwell', {
       node: mesh,
@@ -609,12 +614,28 @@ export class XRGazeDwellController {
       mesh?.isSpatialSlot &&
       typeof element?.inputManager?.onSpatialSlotHit === 'function'
     ) {
+      const slotEntry = element?.slotManager?.getPanel?.(
+        String(mesh.name || '').replace(/^spatial_(?:panel|slot)_/, ''),
+      );
+      const uv =
+        slotEntry &&
+        typeof element?.slotManager?.projectRayToPanelUV === 'function' &&
+        rayOrigin &&
+        rayDir
+          ? (element.slotManager.projectRayToPanelUV(
+              slotEntry,
+              rayOrigin,
+              rayDir,
+              viewer,
+            ) ?? [0.5, 0.5])
+          : [0.5, 0.5];
       element.inputManager.onSpatialSlotHit(
         {
           mesh,
           distance,
           point: [...point] as Vec3,
           normal: [...normal] as Vec3,
+          uv,
         },
         'click',
       );

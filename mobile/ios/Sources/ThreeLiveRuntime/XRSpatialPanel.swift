@@ -569,7 +569,17 @@ public enum XRSpatialPanelMath {
     ) -> Entity {
       let clamped = spec.clamped()
       let entityId = ObjectIdentifier(attachmentEntity)
-      let prevState = managedSpatialPanels[entityId]
+      var managedSpatialKeysToPrune: [ObjectIdentifier] = []
+      for (key, state) in managedSpatialPanels {
+        if state.entity == nil || (state.spec.id == clamped.id && key != entityId) {
+          managedSpatialKeysToPrune.append(key)
+        }
+      }
+      for key in managedSpatialKeysToPrune {
+        managedSpatialPanels.removeValue(forKey: key)
+      }
+      let rawPrev = managedSpatialPanels[entityId]
+      let prevState = (rawPrev?.entity === attachmentEntity) ? rawPrev : nil
 
       let nodeIdx = resolveNodeIndex(for: clamped.anchor)
       let targetEntity = nodeIdx.flatMap { entity(forNode: $0) }
@@ -686,7 +696,7 @@ public enum XRSpatialPanelMath {
       let key = id.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !key.isEmpty else { return nil }
       for state in managedSpatialPanels.values where state.spec.id == key {
-        if let entity = state.entity {
+        if let entity = state.entity, entity.parent != nil {
           return (
             position: entity.position(relativeTo: sceneSpaceEntity),
             rotation: entity.orientation(relativeTo: sceneSpaceEntity)

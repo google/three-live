@@ -149,12 +149,19 @@ export interface SpatialSlotEntry {
   hoveredElement?: HTMLElement | null;
   activeElement?: HTMLElement | null;
   hoverUV?: [number, number] | null;
+  hoverByHand?: Map<string, {el: HTMLElement | null; uv: [number, number]}>;
+  activeByHand?: Map<string, HTMLElement>;
   lastControlFingerprint?: string;
+  lastFingerprintCheckMs?: number;
   quadLayer?: any | null;
   quadLayerW?: number;
   quadLayerH?: number;
   quadLayerDirty?: boolean;
+  quadLayerReady?: boolean;
   logicalVisible?: boolean;
+  declarativeDpi?: number;
+  declarativeWidthOverride?: number;
+  declarativeMaxHeightOverride?: number;
 }
 
 /**
@@ -704,7 +711,9 @@ interface PointerCaptureState {
 const INTERACTIVE_SELECTOR =
   'button, input, select, textarea, a, [role="button"], [role="slider"], [role="switch"], [data-xr-action]';
 const SCROLL_DRAG_THRESHOLD_PX = 6;
+const INTERACTIVE_SCROLL_DRAG_THRESHOLD_PX = 14;
 const THUMBSTICK_SCROLL_PX_PER_SEC = 360;
+const FINGERPRINT_POLL_INTERVAL_MS = 100;
 
 function isRangeInput(el: any): boolean {
   return (
@@ -761,6 +770,21 @@ function dispatchSyntheticDOMEvent(target: any, type: string): void {
   }
 }
 
+function formatSliderNumber(val: number, step: number): string {
+  if (step > 0 && Math.abs(val) < step * 1e-6) return '0';
+  if (Math.abs(val) < 1e-12) return '0';
+  if (step > 0) {
+    const stepStr = String(step);
+    const dot = stepStr.indexOf('.');
+    const decimals = dot >= 0 ? Math.min(10, stepStr.length - dot - 1) : 0;
+    if (decimals > 0) {
+      return String(parseFloat(val.toFixed(decimals)));
+    }
+    return String(Math.round(val));
+  }
+  return String(parseFloat(val.toPrecision(12)));
+}
+
 function updateRangeSliderValue(
   slider: any,
   localX: number,
@@ -772,24 +796,57 @@ function updateRangeSliderValue(
       : null;
   const sx = r && r.width > 0 ? r.left - parentRect.left : 0;
   const sw = r && r.width > 0 ? r.width : Math.max(1, parentRect.width);
-  const t = Math.max(0, Math.min(1, (localX - sx) / sw));
+  const sh = r && r.height > 0 ? r.height : 20;
+  // Align horizontal track endpoints with paintSlider's thumb radius inset.
+  const thumbR = Math.max(5, Math.min(10, sh * 0.42));
+  const trackX = sw > thumbR * 2 + 4 ? sx + thumbR : sx;
+  const trackW = sw > thumbR * 2 + 4 ? sw - thumbR * 2 : sw;
+  const t = Math.max(0, Math.min(1, (localX - trackX) / Math.max(1, trackW)));
+
   const min = Number.isFinite(parseFloat(slider.min)) ? parseFloat(slider.min) : 0;
   const max = Number.isFinite(parseFloat(slider.max)) ? parseFloat(slider.max) : 100;
   const span = max > min ? max - min : 1;
   let nextVal = min + t * span;
   const rawStep = String(slider.step ?? '').trim().toLowerCase();
+  let effectiveStep = 0;
   if (rawStep !== 'any') {
-    const step = rawStep ? parseFloat(rawStep) : 1;
-    if (Number.isFinite(step) && step > 0) {
-      nextVal = min + Math.round((nextVal - min) / step) * step;
-    }
+    const parsed = rawStep ? parseFloat(rawStep) : 1;
+    effectiveStep = Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+    const maxStepped = min + Math.floor((max - min + 1e-9) / effectiveStep) * effectiveStep;
+    nextVal = min + Math.round((nextVal - min) / effectiveStep) * effectiveStep;
+    nextVal = Math.min(maxStepped >= min ? maxStepped : max, Math.max(min, nextVal));
+  } else {
+    nextVal = Math.min(max, Math.max(min, nextVal));
   }
-  nextVal = Math.min(max, Math.max(min, nextVal));
-  const formatted = String(Number(nextVal.toPrecision(7)));
+  const formatted = formatSliderNumber(nextVal, effectiveStep);
   if (String(slider.value) === formatted) return false;
   slider.value = formatted;
   dispatchSyntheticDOMEvent(slider, 'input');
   return true;
+}
+
+function activateInteractiveControl(targetEl: any): void {
+  if (!targetEl) return;
+  // Native `<select>` popups cannot open inside immersive WebXR; cycle options cleanly.
+  if (String(targetEl.tagName || '').toUpperCase() === 'SELECT') {
+    const opts = targetEl.options;
+    const len = opts?.length ?? 0;
+    if (len > 0) {
+      const cur = typeof targetEl.selectedIndex === 'number' ? targetEl.selectedIndex : 0;
+      targetEl.selectedIndex = (cur + 1) % len;
+      if (opts[targetEl.selectedIndex]?.value !== undefined) {
+        targetEl.value = opts[targetEl.selectedIndex].value;
+      }
+      dispatchSyntheticDOMEvent(targetEl, 'input');
+      dispatchSyntheticDOMEvent(targetEl, 'change');
+      return;
+    }
+  }
+  if (typeof targetEl.click === 'function') {
+    targetEl.click();
+  } else {
+    dispatchSyntheticDOMEvent(targetEl, 'click');
+  }
 }
 
 interface SlotManagerRuntime {
@@ -799,6 +856,7 @@ interface SlotManagerRuntime {
   quadBinding: any;
   quadLayersUnsupported: boolean;
   activeQuadLayers: any[];
+  quadScratchCanvas: HTMLCanvasElement | null;
 }
 
 const slotRuntimeState = new WeakMap<XRSpatialSlotManager, SlotManagerRuntime>();
@@ -813,6 +871,7 @@ function getSlotRuntime(mgr: XRSpatialSlotManager): SlotManagerRuntime {
       quadBinding: null,
       quadLayersUnsupported: false,
       activeQuadLayers: [],
+      quadScratchCanvas: null,
     };
     slotRuntimeState.set(mgr, st);
   }
@@ -829,7 +888,9 @@ function getPanelCssMetrics(entry: SpatialSlotEntry): {
       ? entry.element.getBoundingClientRect()
       : {left: 0, top: 0, width: entry.cssWidthPx || entry.widthPx, height: entry.cssHeightPx || entry.heightPx};
   const cssW = raw.width > 0 ? raw.width : entry.cssWidthPx || entry.widthPx;
-  const cssH = raw.height > 0 ? raw.height : entry.cssHeightPx || entry.heightPx;
+  const rawH = raw.height > 0 ? raw.height : entry.cssHeightPx || entry.heightPx;
+  const aspectMaxH = cssW * (entry.heightMeters / Math.max(1e-4, entry.widthMeters));
+  const cssH = Math.max(48, Math.min(rawH, aspectMaxH > 1 ? aspectMaxH + 0.5 : rawH));
   return {
     parentRect: {
       left: Number.isFinite(raw.left) ? raw.left : 0,
@@ -840,6 +901,63 @@ function getPanelCssMetrics(entry: SpatialSlotEntry): {
     cssW,
     cssH,
   };
+}
+
+function readElementStyle(el: any): Record<string, string> {
+  if (typeof getComputedStyle === 'function') {
+    try {
+      return getComputedStyle(el) as unknown as Record<string, string>;
+    } catch (_) {}
+  }
+  return (el?.style as Record<string, string>) || {};
+}
+
+function isPointVisibleInAncestors(
+  el: any,
+  rootEl: any,
+  localX: number,
+  localY: number,
+  parentRect: {left: number; top: number; width: number; height: number},
+): boolean {
+  const rootCs = readElementStyle(rootEl);
+  const rootInheritedPeNone = rootCs.pointerEvents === 'none';
+  let cur = el;
+  let depth = 0;
+  while (cur && depth < 48) {
+    if (cur.hidden) return false;
+    const cs = readElementStyle(cur);
+    if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+    if (
+      (!rootInheritedPeNone && cs.pointerEvents === 'none') ||
+      (cur !== rootEl && cur.style?.pointerEvents === 'none')
+    ) {
+      return false;
+    }
+    if (cur !== rootEl) {
+      const op = parseFloat(cs.opacity);
+      if (Number.isFinite(op) && op <= 0.001) return false;
+    }
+
+    if (cur !== el && typeof cur.getBoundingClientRect === 'function') {
+      const ox = cs.overflowX || cs.overflow || '';
+      const oy = cs.overflowY || cs.overflow || '';
+      const clipX = ox === 'hidden' || ox === 'clip' || ox === 'auto' || ox === 'scroll' || ox === 'overlay';
+      const clipY = oy === 'hidden' || oy === 'clip' || oy === 'auto' || oy === 'scroll' || oy === 'overlay';
+      if (clipX || clipY) {
+        const cr = cur.getBoundingClientRect();
+        if (cr && cr.width > 0 && cr.height > 0) {
+          const cx = cr.left - parentRect.left;
+          const cy = cr.top - parentRect.top;
+          if (clipX && (localX < cx || localX > cx + cr.width)) return false;
+          if (clipY && (localY < cy || localY > cy + cr.height)) return false;
+        }
+      }
+    }
+    if (cur === rootEl) break;
+    cur = cur.parentElement ?? cur.parentNode;
+    depth++;
+  }
+  return true;
 }
 
 function hitTestInteractive(
@@ -854,11 +972,10 @@ function hitTestInteractive(
   ) as HTMLElement[];
   if (interactiveChildren.length === 0) return entry.element;
 
-  let bestMatch: HTMLElement | null = null;
-  let bestArea = Infinity;
   let anyHasRect = false;
-
-  for (const child of interactiveChildren) {
+  // Walk in reverse DOM (paint) order so topmost/deepest visible control wins.
+  for (let i = interactiveChildren.length - 1; i >= 0; i--) {
+    const child = interactiveChildren[i];
     if ((child as any).disabled || (child as any).hidden) continue;
     const r =
       typeof child.getBoundingClientRect === 'function'
@@ -872,17 +989,13 @@ function hitTestInteractive(
         localX >= cx &&
         localX <= cx + r.width &&
         localY >= cy &&
-        localY <= cy + r.height
+        localY <= cy + r.height &&
+        isPointVisibleInAncestors(child, entry.element, localX, localY, parentRect)
       ) {
-        const area = r.width * r.height;
-        if (area <= bestArea) {
-          bestArea = area;
-          bestMatch = child;
-        }
+        return child;
       }
     }
   }
-  if (bestMatch) return bestMatch;
   if (anyHasRect) return entry.element;
 
   const idx = Math.min(
@@ -899,9 +1012,8 @@ function findScrollableAt(
   parentRect: {left: number; top: number; width: number; height: number},
 ): HTMLElement | null {
   const all = Array.from(entry.element.querySelectorAll?.('*') || []) as HTMLElement[];
-  let best: HTMLElement | null = null;
-  let bestArea = Infinity;
-  for (const el of all) {
+  for (let i = all.length - 1; i >= 0; i--) {
+    const el = all[i];
     if (!isScrollableElement(el)) continue;
     const r =
       typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
@@ -912,23 +1024,20 @@ function findScrollableAt(
         localX >= cx &&
         localX <= cx + r.width &&
         localY >= cy &&
-        localY <= cy + r.height
+        localY <= cy + r.height &&
+        isPointVisibleInAncestors(el, entry.element, localX, localY, parentRect)
       ) {
-        const area = r.width * r.height;
-        if (area <= bestArea) {
-          bestArea = area;
-          best = el;
-        }
+        return el;
       }
     }
   }
-  if (best) return best;
   return isScrollableElement(entry.element) ? entry.element : null;
 }
 
 function setEntryLogicalVisible(entry: SpatialSlotEntry, visible: boolean): void {
   entry.logicalVisible = visible;
   if (entry.meshGpu) {
+    if (!visible) entry.meshGpu.renderViaQuadLayer = false;
     entry.meshGpu.visible = visible && !entry.meshGpu.renderViaQuadLayer;
   }
 }
@@ -942,7 +1051,79 @@ function destroyEntryQuadLayer(entry: SpatialSlotEntry): void {
     entry.quadLayerW = undefined;
     entry.quadLayerH = undefined;
     entry.quadLayerDirty = false;
+    entry.quadLayerReady = false;
   }
+}
+
+function syncDerivedPointerFields(entry: SpatialSlotEntry): void {
+  let latestHoverEl: HTMLElement | null = null;
+  let latestHoverUV: [number, number] | null = null;
+  if (entry.hoverByHand) {
+    for (const h of entry.hoverByHand.values()) {
+      latestHoverEl = h.el;
+      latestHoverUV = h.uv;
+    }
+  }
+  entry.hoveredElement = latestHoverEl;
+  entry.hoverUV = latestHoverUV;
+
+  let latestActiveEl: HTMLElement | null = null;
+  if (entry.activeByHand) {
+    for (const a of entry.activeByHand.values()) {
+      latestActiveEl = a;
+    }
+  }
+  entry.activeElement = latestActiveEl;
+}
+
+function isElementHoveredByAnyHand(entry: SpatialSlotEntry, el: HTMLElement | null): boolean {
+  if (!el || !entry.hoverByHand) return false;
+  for (const h of entry.hoverByHand.values()) {
+    if (h.el === el) return true;
+  }
+  return false;
+}
+
+function clearHandActive(entry: SpatialSlotEntry, hand: string): void {
+  if (entry.activeByHand?.delete(hand)) {
+    syncDerivedPointerFields(entry);
+  }
+}
+
+function setHandActive(entry: SpatialSlotEntry, hand: string, el: HTMLElement): void {
+  if (!entry.activeByHand) entry.activeByHand = new Map();
+  entry.activeByHand.set(hand, el);
+  syncDerivedPointerFields(entry);
+}
+
+function updateHandHover(
+  entry: SpatialSlotEntry,
+  hand: string,
+  el: HTMLElement | null,
+  uv: [number, number],
+): boolean {
+  if (!entry.hoverByHand) entry.hoverByHand = new Map();
+  const prev = entry.hoverByHand.get(hand);
+  const prevEl = prev?.el ?? null;
+  const wasNextHovered = isElementHoveredByAnyHand(entry, el);
+  const uvMoved =
+    !prev ||
+    Math.abs(prev.uv[0] - uv[0]) > 0.004 ||
+    Math.abs(prev.uv[1] - uv[1]) > 0.004;
+
+  entry.hoverByHand.set(hand, {el, uv});
+  let changed = uvMoved;
+  if (prevEl !== el) {
+    if (prevEl && !isElementHoveredByAnyHand(entry, prevEl)) {
+      dispatchSyntheticDOMEvent(prevEl, 'pointerleave');
+    }
+    if (el && !wasNextHovered) {
+      dispatchSyntheticDOMEvent(el, 'pointerenter');
+    }
+    changed = true;
+  }
+  syncDerivedPointerFields(entry);
+  return changed;
 }
 
 function applyEntryResize(
@@ -987,16 +1168,126 @@ function clearHoverForHand(
   const prevEntry = rt.hoverHands.get(hand);
   if (!prevEntry) return;
   rt.hoverHands.delete(hand);
-  for (const other of rt.hoverHands.values()) {
-    if (other === prevEntry) return;
+  const prev = prevEntry.hoverByHand?.get(hand);
+  prevEntry.hoverByHand?.delete(hand);
+  const prevEl = prev?.el ?? null;
+  if (prevEl && !isElementHoveredByAnyHand(prevEntry, prevEl)) {
+    dispatchSyntheticDOMEvent(prevEl, 'pointerleave');
   }
-  const prevEl = prevEntry.hoveredElement;
-  if (prevEl || prevEntry.hoverUV) {
-    prevEntry.hoveredElement = null;
-    prevEntry.hoverUV = null;
-    if (prevEl) dispatchSyntheticDOMEvent(prevEl, 'pointerleave');
+  syncDerivedPointerFields(prevEntry);
+  if (prev) {
     prevEntry.dirty = true;
     viewer?.requestRender?.();
+  }
+}
+
+function ensureDeclarativeSpatialSlotLayout(hostElement: any): void {
+  const slot = hostElement?.shadowRoot?.querySelector?.('slot[name="spatial"]') as
+    | HTMLElement
+    | null
+    | undefined;
+  if (slot && slot.hidden) {
+    slot.hidden = false;
+    if (slot.style) {
+      slot.style.position = 'fixed';
+      slot.style.left = '-100000px';
+      slot.style.top = '0';
+      slot.style.opacity = '0';
+      slot.style.pointerEvents = 'none';
+      slot.style.visibility = 'visible';
+    }
+  }
+}
+
+function isCompositionBaseLayer(layer: any): boolean {
+  if (!layer) return false;
+  const WebGLLayerCtor = (globalThis as any)?.XRWebGLLayer;
+  if (typeof WebGLLayerCtor === 'function' && layer instanceof WebGLLayerCtor) {
+    return false;
+  }
+  return true;
+}
+
+function uploadCanvasToQuadSubImage(
+  gl: any,
+  subImage: any,
+  canvas: HTMLCanvasElement,
+  rt: SlotManagerRuntime,
+  viewer: any,
+): boolean {
+  if (!subImage?.colorTexture) return false;
+  const vpX = subImage.viewport?.x ?? 0;
+  const vpY = subImage.viewport?.y ?? 0;
+  const vpW = subImage.viewport?.width ?? canvas.width;
+  const vpH = subImage.viewport?.height ?? canvas.height;
+  if (!(vpW > 0 && vpH > 0)) return false;
+
+  let uploadSource: HTMLCanvasElement = canvas;
+  if (vpW !== canvas.width || vpH !== canvas.height) {
+    if (typeof document === 'undefined') return false;
+    if (
+      !rt.quadScratchCanvas ||
+      rt.quadScratchCanvas.width !== vpW ||
+      rt.quadScratchCanvas.height !== vpH
+    ) {
+      rt.quadScratchCanvas = document.createElement('canvas');
+      rt.quadScratchCanvas.width = vpW;
+      rt.quadScratchCanvas.height = vpH;
+    }
+    const sctx = rt.quadScratchCanvas.getContext('2d');
+    if (!sctx) return false;
+    sctx.clearRect(0, 0, vpW, vpH);
+    sctx.drawImage(canvas, 0, 0, vpW, vpH);
+    uploadSource = rt.quadScratchCanvas;
+  }
+
+  const getP = typeof gl.getParameter === 'function' ? (p: number) => gl.getParameter(p) : null;
+  const prevTex = getP && gl.TEXTURE_BINDING_2D ? getP(gl.TEXTURE_BINDING_2D) : undefined;
+  const prevFlip = getP && gl.UNPACK_FLIP_Y_WEBGL ? getP(gl.UNPACK_FLIP_Y_WEBGL) : false;
+  const prevPremul =
+    getP && gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL ? getP(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL) : false;
+  const prevAlign = getP && gl.UNPACK_ALIGNMENT ? getP(gl.UNPACK_ALIGNMENT) : 4;
+  const prevRowLen = getP && gl.UNPACK_ROW_LENGTH ? getP(gl.UNPACK_ROW_LENGTH) : 0;
+  const prevSkipPix = getP && gl.UNPACK_SKIP_PIXELS ? getP(gl.UNPACK_SKIP_PIXELS) : 0;
+  const prevSkipRows = getP && gl.UNPACK_SKIP_ROWS ? getP(gl.UNPACK_SKIP_ROWS) : 0;
+  const prevPbo =
+    getP && gl.PIXEL_UNPACK_BUFFER_BINDING ? getP(gl.PIXEL_UNPACK_BUFFER_BINDING) : null;
+
+  try {
+    if (gl.PIXEL_UNPACK_BUFFER && prevPbo) gl.bindBuffer?.(gl.PIXEL_UNPACK_BUFFER, null);
+    if (gl.UNPACK_ALIGNMENT) gl.pixelStorei?.(gl.UNPACK_ALIGNMENT, 4);
+    if (gl.UNPACK_ROW_LENGTH) gl.pixelStorei?.(gl.UNPACK_ROW_LENGTH, 0);
+    if (gl.UNPACK_SKIP_PIXELS) gl.pixelStorei?.(gl.UNPACK_SKIP_PIXELS, 0);
+    if (gl.UNPACK_SKIP_ROWS) gl.pixelStorei?.(gl.UNPACK_SKIP_ROWS, 0);
+    if (gl.UNPACK_FLIP_Y_WEBGL) gl.pixelStorei?.(gl.UNPACK_FLIP_Y_WEBGL, true);
+    if (gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL) {
+      gl.pixelStorei?.(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    }
+    gl.bindTexture(gl.TEXTURE_2D, subImage.colorTexture);
+    gl.texSubImage2D(
+      gl.TEXTURE_2D,
+      0,
+      vpX,
+      vpY,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      uploadSource,
+    );
+    return true;
+  } finally {
+    try {
+      if (gl.UNPACK_FLIP_Y_WEBGL) gl.pixelStorei?.(gl.UNPACK_FLIP_Y_WEBGL, Boolean(prevFlip));
+      if (gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL) {
+        gl.pixelStorei?.(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, Boolean(prevPremul));
+      }
+      if (gl.UNPACK_ALIGNMENT) gl.pixelStorei?.(gl.UNPACK_ALIGNMENT, prevAlign);
+      if (gl.UNPACK_ROW_LENGTH) gl.pixelStorei?.(gl.UNPACK_ROW_LENGTH, prevRowLen);
+      if (gl.UNPACK_SKIP_PIXELS) gl.pixelStorei?.(gl.UNPACK_SKIP_PIXELS, prevSkipPix);
+      if (gl.UNPACK_SKIP_ROWS) gl.pixelStorei?.(gl.UNPACK_SKIP_ROWS, prevSkipRows);
+      if (gl.PIXEL_UNPACK_BUFFER && prevPbo) gl.bindBuffer?.(gl.PIXEL_UNPACK_BUFFER, prevPbo);
+      if (prevTex !== undefined) gl.bindTexture(gl.TEXTURE_2D, prevTex);
+      viewer?.renderer?.resetState?.();
+    } catch (_) {}
   }
 }
 
@@ -1012,13 +1303,20 @@ export class XRSpatialSlotManager {
 
   /** Returns `true` only when at least one slot needs per-frame updates or re-rasterization. */
   public hasDynamicWork(): boolean {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     for (let i = 0; i < this.entries.length; i++) {
       const e = this.entries[i];
       if (e.dirty) return true;
-      const fp = computeControlFingerprint(e.element);
-      if (fp !== e.lastControlFingerprint) {
-        e.dirty = true;
-        return true;
+      if (
+        e.lastFingerprintCheckMs === undefined ||
+        now - e.lastFingerprintCheckMs >= FINGERPRINT_POLL_INTERVAL_MS
+      ) {
+        e.lastFingerprintCheckMs = now;
+        const fp = computeControlFingerprint(e.element);
+        if (fp !== e.lastControlFingerprint) {
+          e.dirty = true;
+          return true;
+        }
       }
       const spec = e.spec;
       if (spec) {
@@ -1085,6 +1383,7 @@ export class XRSpatialSlotManager {
     if (activeViewer) {
       this.attachEntryToViewer(entry, activeViewer);
       this.rasterizeSlotToTexture(entry, activeViewer.gl);
+      entry.lastControlFingerprint = computeControlFingerprint(entry.element);
       entry.dirty = false;
       activeViewer.requestRender?.();
     }
@@ -1190,6 +1489,7 @@ export class XRSpatialSlotManager {
 
     if (entry.dirty && activeViewer) {
       this.rasterizeSlotToTexture(entry, activeViewer.gl);
+      entry.lastControlFingerprint = computeControlFingerprint(entry.element);
       entry.dirty = false;
     }
 
@@ -1259,6 +1559,9 @@ export class XRSpatialSlotManager {
     const slotElements: HTMLElement[] = Array.from(
       hostElement?.querySelectorAll?.('[slot="spatial"]') || [],
     );
+    if (slotElements.length > 0) {
+      ensureDeclarativeSpatialSlotLayout(hostElement);
+    }
 
     // Clean up removed declarative DOM slots (keep programmatically mounted panels intact).
     this.entries = this.entries.filter((entry) => {
@@ -1287,21 +1590,26 @@ export class XRSpatialSlotManager {
         entry.dirty = true;
       }
       if (entry.dirty) {
-        if (entry.spec) {
-          const dims = measureElementDimensions(
-            entry.element,
-            entry.spec.dpi,
-            entry.spec.widthMeters,
-            entry.spec.maxHeightMeters,
-          );
-          if (
-            Math.abs(dims.widthMeters - entry.widthMeters) > 1e-3 ||
-            Math.abs(dims.heightMeters - entry.heightMeters) > 1e-3 ||
-            Math.abs(dims.cssWidthPx - entry.cssWidthPx) > 1 ||
-            Math.abs(dims.cssHeightPx - entry.cssHeightPx) > 1
-          ) {
-            applyEntryResize(entry, dims, viewer);
-          }
+        const dims = entry.spec
+          ? measureElementDimensions(
+              entry.element,
+              entry.spec.dpi,
+              entry.spec.widthMeters,
+              entry.spec.maxHeightMeters,
+            )
+          : measureElementDimensions(
+              entry.element,
+              entry.declarativeDpi ?? DEFAULT_SPATIAL_PANEL_DPI,
+              entry.declarativeWidthOverride,
+              entry.declarativeMaxHeightOverride,
+            );
+        if (
+          Math.abs(dims.widthMeters - entry.widthMeters) > 1e-3 ||
+          Math.abs(dims.heightMeters - entry.heightMeters) > 1e-3 ||
+          Math.abs(dims.cssWidthPx - entry.cssWidthPx) > 1 ||
+          Math.abs(dims.cssHeightPx - entry.cssHeightPx) > 1
+        ) {
+          applyEntryResize(entry, dims, viewer);
         }
         this.rasterizeSlotToTexture(entry, viewer.gl);
         entry.lastControlFingerprint = computeControlFingerprint(entry.element);
@@ -1637,6 +1945,9 @@ export class XRSpatialSlotManager {
       dirty: true,
       observer: null,
       logicalVisible: anchorResolved,
+      declarativeDpi: dpi,
+      declarativeWidthOverride: widthOverride,
+      declarativeMaxHeightOverride: maxHeightOverride,
     };
     this.attachMutationObserver(entry);
     return entry;
@@ -1649,18 +1960,17 @@ export class XRSpatialSlotManager {
     if (typeof document === 'undefined') return;
     const tex = entry.meshGpu.primitives?.[0]?.texture;
 
-    const rect =
-      typeof entry.element.getBoundingClientRect === 'function'
-        ? entry.element.getBoundingClientRect()
-        : null;
-    const cssW = Math.max(64, rect && rect.width > 0 ? rect.width : entry.cssWidthPx || entry.widthPx);
-    const cssH = Math.max(48, rect && rect.height > 0 ? rect.height : entry.cssHeightPx || entry.heightPx);
+    const {cssW, cssH} = getPanelCssMetrics(entry);
     entry.cssWidthPx = cssW;
     entry.cssHeightPx = cssH;
 
-    // 2x HiDPI backing scale for crisp VR/AR text, capped at MAX_SPATIAL_SLOT_DIMENSION (2048).
+    // 2x HiDPI backing scale (honoring spec.dpi when higher), capped at MAX_SPATIAL_SLOT_DIMENSION (2048).
+    const dpiScale = entry.spec
+      ? (entry.widthMeters * entry.spec.dpi) / Math.max(1, cssW)
+      : 2;
+    const desiredScale = Math.max(2, Number.isFinite(dpiScale) ? dpiScale : 2);
     const hiDpiScale = Math.min(
-      2,
+      desiredScale,
       MAX_SPATIAL_SLOT_DIMENSION / Math.max(1, cssW),
       MAX_SPATIAL_SLOT_DIMENSION / Math.max(1, cssH),
     );
@@ -1696,10 +2006,31 @@ export class XRSpatialSlotManager {
       ctx.scale(sx, sy);
     }
 
+    const hoveredElements = new Set<HTMLElement>();
+    const hoverUVs: Array<[number, number]> = [];
+    if (entry.hoverByHand && entry.hoverByHand.size > 0) {
+      for (const h of entry.hoverByHand.values()) {
+        if (h.el) hoveredElements.add(h.el);
+        hoverUVs.push(h.uv);
+      }
+    } else if (entry.hoveredElement || entry.hoverUV) {
+      if (entry.hoveredElement) hoveredElements.add(entry.hoveredElement);
+      if (entry.hoverUV) hoverUVs.push(entry.hoverUV);
+    }
+    const activeElements = new Set<HTMLElement>();
+    if (entry.activeByHand && entry.activeByHand.size > 0) {
+      for (const a of entry.activeByHand.values()) activeElements.add(a);
+    } else if (entry.activeElement) {
+      activeElements.add(entry.activeElement);
+    }
+
     paintSpatialPanelDOM(ctx, entry.element, cssW, cssH, {
       hoveredElement: entry.hoveredElement,
       activeElement: entry.activeElement,
       hoverUV: entry.hoverUV,
+      hoveredElements,
+      activeElements,
+      hoverUVs,
       onAsyncAssetReady: () => {
         if (!this.entries.includes(entry)) return;
         entry.dirty = true;
@@ -1718,7 +2049,11 @@ export class XRSpatialSlotManager {
     entry.meshGpu.spatialCanvasDirty = true;
     entry.quadLayerDirty = true;
 
-    if (!gl || !tex) return;
+    // Skip raw WebGL2 uploads when ThreeJsView (`viewer.renderer`) manages THREE.CanvasTexture
+    // so we avoid duplicate 2048px GPU uploads and Three.js WebGLState texture clobbering.
+    if (!gl || !tex || this.lastViewer?.renderer) return;
+    const prevTex =
+      typeof gl.getParameter === 'function' ? gl.getParameter(gl.TEXTURE_BINDING_2D) : undefined;
     try {
       gl.bindTexture(gl.TEXTURE_2D, tex);
       if (
@@ -1746,7 +2081,14 @@ export class XRSpatialSlotManager {
           canvas,
         );
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      if (prevTex !== undefined) {
+        try {
+          gl.bindTexture(gl.TEXTURE_2D, prevTex);
+        } catch (_) {}
+      }
+    }
   }
 
   /**
@@ -1803,17 +2145,17 @@ export class XRSpatialSlotManager {
   ): {target: HTMLElement | null; captured: boolean} {
     const rt = getSlotRuntime(this);
     const hand = ctx?.hand ?? 'screen';
+    const viewer = this.lastViewer;
 
     if (eventType === 'pointercancel') {
       const cap = rt.pointerCaptures.get(hand);
       rt.pointerCaptures.delete(hand);
-      clearHoverForHand(rt, hand, this.lastViewer);
+      clearHoverForHand(rt, hand, viewer);
       if (cap) {
-        cap.entry.activeElement = null;
-        cap.entry.hoverUV = null;
+        clearHandActive(cap.entry, hand);
         dispatchSyntheticDOMEvent(cap.targetEl, 'pointercancel');
         cap.entry.dirty = true;
-        this.lastViewer?.requestRender?.();
+        viewer?.requestRender?.();
         return {target: cap.targetEl, captured: false};
       }
       return {target: null, captured: false};
@@ -1823,7 +2165,10 @@ export class XRSpatialSlotManager {
       const cap = rt.pointerCaptures.get(hand);
       rt.pointerCaptures.delete(hand);
       if (!cap) {
-        if (!hit) return {target: null, captured: false};
+        if (!hit) {
+          clearHoverForHand(rt, hand, viewer);
+          return {target: null, captured: false};
+        }
         const entry = this.entries.find((e) => e.meshGpu === hit.mesh);
         if (!entry) return {target: null, captured: false};
         const [u, v] = Array.isArray(hit.uv) ? hit.uv : [0.5, 0.5];
@@ -1835,22 +2180,31 @@ export class XRSpatialSlotManager {
       }
 
       const {entry, targetEl, isInteractive, isSlider, initialSliderValue, scrolled} = cap;
-      entry.activeElement = null;
+      clearHandActive(entry, hand);
       dispatchSyntheticDOMEvent(targetEl, 'pointerup');
+
+      const releasedOnPanel = Boolean(hit && hit.mesh === entry.meshGpu);
+      if (!releasedOnPanel) {
+        clearHoverForHand(rt, hand, viewer);
+      }
 
       if (isSlider) {
         if (String((targetEl as any).value) !== initialSliderValue) {
           dispatchSyntheticDOMEvent(targetEl, 'change');
         }
-      } else if (!scrolled && isInteractive) {
-        if (typeof targetEl.click === 'function') {
-          targetEl.click();
-        } else {
-          dispatchSyntheticDOMEvent(targetEl, 'click');
+      } else if (!scrolled && isInteractive && releasedOnPanel) {
+        const [ru, rv] = Array.isArray(hit!.uv) ? hit!.uv : [0.5, 0.5];
+        const {parentRect, cssW, cssH} = getPanelCssMetrics(entry);
+        const releaseTarget = hitTestInteractive(entry, ru * cssW, (1 - rv) * cssH, parentRect, rv);
+        const stillInside =
+          releaseTarget === targetEl ||
+          (typeof targetEl.contains === 'function' && targetEl.contains(releaseTarget));
+        if (stillInside) {
+          activateInteractiveControl(targetEl);
         }
       }
       entry.dirty = true;
-      this.lastViewer?.requestRender?.();
+      viewer?.requestRender?.();
       return {target: targetEl, captured: false};
     }
 
@@ -1869,31 +2223,40 @@ export class XRSpatialSlotManager {
           const {parentRect, cssW, cssH} = getPanelCssMetrics(entry);
           const localX = uv[0] * cssW;
           const localY = (1 - uv[1]) * cssH;
-          entry.hoverUV = uv;
+          const hoverChanged = updateHandHover(entry, hand, cap.isInteractive ? cap.targetEl : null, uv);
+          let mutated = hoverChanged;
 
           if (cap.isSlider) {
             if (updateRangeSliderValue(cap.targetEl, localX, parentRect)) {
-              entry.dirty = true;
+              mutated = true;
             }
           } else if (cap.scrollContainer) {
+            const threshold = cap.isInteractive
+              ? INTERACTIVE_SCROLL_DRAG_THRESHOLD_PX
+              : SCROLL_DRAG_THRESHOLD_PX;
             const totalTravel = Math.abs(localY - cap.startLocalY);
-            if (!cap.scrolled && totalTravel >= SCROLL_DRAG_THRESHOLD_PX) {
-              cap.scrolled = true;
-            }
-            if (cap.scrolled) {
+            if (cap.scrolled || totalTravel >= threshold) {
               const sc = cap.scrollContainer as any;
               const maxScroll = Math.max(0, (sc.scrollHeight || 0) - (sc.clientHeight || 0));
               const dy = localY - cap.lastLocalY;
               const nextTop = Math.max(0, Math.min(maxScroll, (sc.scrollTop || 0) - dy));
               if (Math.abs(nextTop - (sc.scrollTop || 0)) > 0.25) {
+                if (!cap.scrolled && cap.isInteractive) {
+                  clearHandActive(entry, hand);
+                  dispatchSyntheticDOMEvent(cap.targetEl, 'pointercancel');
+                }
+                cap.scrolled = true;
                 sc.scrollTop = nextTop;
                 dispatchSyntheticDOMEvent(sc, 'scroll');
+                mutated = true;
               }
             }
           }
           cap.lastLocalY = localY;
-          entry.dirty = true;
-          this.lastViewer?.requestRender?.();
+          if (mutated) {
+            entry.dirty = true;
+            viewer?.requestRender?.();
+          }
         }
         dispatchSyntheticDOMEvent(cap.targetEl, 'pointermove');
         return {target: cap.targetEl, captured: true};
@@ -1903,14 +2266,14 @@ export class XRSpatialSlotManager {
     // Hover leave (`hit == null` on `pointermove` with no buttons pressed)
     if (!hit) {
       if (eventType === 'pointermove') {
-        clearHoverForHand(rt, hand, this.lastViewer);
+        clearHoverForHand(rt, hand, viewer);
       }
       return {target: null, captured: false};
     }
 
     const entry = this.entries.find((e) => e.meshGpu === hit.mesh);
     if (!entry) {
-      if (eventType === 'pointermove') clearHoverForHand(rt, hand, this.lastViewer);
+      if (eventType === 'pointermove') clearHoverForHand(rt, hand, viewer);
       return {target: null, captured: false};
     }
 
@@ -1924,25 +2287,11 @@ export class XRSpatialSlotManager {
     if (eventType === 'pointermove') {
       const prevEntry = rt.hoverHands.get(hand);
       if (prevEntry && prevEntry !== entry) {
-        clearHoverForHand(rt, hand, this.lastViewer);
+        clearHoverForHand(rt, hand, viewer);
       }
       rt.hoverHands.set(hand, entry);
 
-      const prevHoverEl = entry.hoveredElement ?? null;
-      const prevUV = entry.hoverUV;
-      const nextHoverEl = isInteractive ? targetEl : null;
-      if (prevHoverEl !== nextHoverEl) {
-        if (prevHoverEl) dispatchSyntheticDOMEvent(prevHoverEl, 'pointerleave');
-        entry.hoveredElement = nextHoverEl;
-        if (nextHoverEl) dispatchSyntheticDOMEvent(nextHoverEl, 'pointerenter');
-        entry.dirty = true;
-      }
-      const uvMoved =
-        !prevUV ||
-        Math.abs(prevUV[0] - u) > 0.004 ||
-        Math.abs(prevUV[1] - v) > 0.004;
-      entry.hoverUV = [u, v];
-      if (uvMoved) {
+      if (updateHandHover(entry, hand, isInteractive ? targetEl : null, [u, v])) {
         entry.dirty = true;
       }
 
@@ -1969,22 +2318,30 @@ export class XRSpatialSlotManager {
       }
 
       dispatchSyntheticDOMEvent(targetEl, 'pointermove');
-      if (entry.dirty) this.lastViewer?.requestRender?.();
+      if (entry.dirty) viewer?.requestRender?.();
       return {target: targetEl, captured: false};
     }
 
     if (eventType === 'pointerdown') {
-      entry.hoverUV = [u, v];
-      entry.hoveredElement = isInteractive ? targetEl : null;
+      const prevEntry = rt.hoverHands.get(hand);
+      if (prevEntry && prevEntry !== entry) {
+        clearHoverForHand(rt, hand, viewer);
+      }
+      rt.hoverHands.set(hand, entry);
+      updateHandHover(entry, hand, isInteractive ? targetEl : null, [u, v]);
+
       const scrollEl = findScrollableAt(entry, localX, localY, parentRect);
       const slider = isInteractive && isRangeInput(targetEl);
+      const isMovablePanel = Boolean(
+        entry.spec?.movable || entry.meshGpu?.userData?.xr?.grab || entry.meshGpu?.extras?.xr?.grab,
+      );
       const captureScroll =
         !isInteractive &&
         scrollEl !== null &&
-        (!entry.spec?.movable || scrollEl !== entry.element);
+        (!isMovablePanel || scrollEl !== entry.element);
 
       if (isInteractive || captureScroll) {
-        if (isInteractive) entry.activeElement = targetEl;
+        if (isInteractive) setHandActive(entry, hand, targetEl);
         const initialSliderValue = slider ? String((targetEl as any).value ?? '') : '';
         rt.pointerCaptures.set(hand, {
           entry,
@@ -2002,7 +2359,7 @@ export class XRSpatialSlotManager {
           updateRangeSliderValue(targetEl, localX, parentRect);
         }
         entry.dirty = true;
-        this.lastViewer?.requestRender?.();
+        viewer?.requestRender?.();
         return {target: targetEl, captured: true};
       }
 
@@ -2011,14 +2368,10 @@ export class XRSpatialSlotManager {
       return {target: entry.element, captured: false};
     }
 
-    // Direct `'click'` (legacy callers & gaze-dwell)
-    if (typeof targetEl.click === 'function') {
-      targetEl.click();
-    } else {
-      dispatchSyntheticDOMEvent(targetEl, 'click');
-    }
+    // Direct `'click'` (legacy callers, gaze-dwell, and handheld AR screen taps)
+    activateInteractiveControl(targetEl);
     entry.dirty = true;
-    this.lastViewer?.requestRender?.();
+    viewer?.requestRender?.();
     return {target: targetEl, captured: isInteractive};
   }
 
@@ -2035,10 +2388,10 @@ export class XRSpatialSlotManager {
   }
 
   /**
-   * Upgrades visible spatial panels to WebXR compositor `XRQuadLayer`s when
-   * `XRWebGLBinding.prototype.createQuadLayer` is available (Meta Quest Browser,
-   * Android XR Chrome), falling back automatically to the Three.js textured quad
-   * on WebGPU, `xr-simulator`, or browsers without WebXR Layers support.
+   * Upgrades visible spatial panels to WebXR compositor `XRQuadLayer`s when the session
+   * is running in WebXR Layers mode (`session.renderState.layers[0]` is an `XRProjectionLayer`,
+   * never mixing a legacy `XRWebGLLayer` into `layers`) and `XRWebGLBinding.prototype.createQuadLayer`
+   * is supported. Automatically falls back to the Three.js textured quad otherwise.
    */
   public syncQuadLayers(
     viewer: any,
@@ -2061,6 +2414,13 @@ export class XRSpatialSlotManager {
       return false;
     }
 
+    const renderState = session.renderState;
+    const existingLayers = Array.isArray(renderState?.layers) ? renderState.layers : null;
+    const baseLayer = existingLayers && existingLayers.length > 0 ? existingLayers[0] : null;
+    // Per W3C WebXR Layers spec, never place an XRWebGLLayer into `renderState.layers`
+    // (mixing throws NotSupportedError and blanks legacy baseLayer rendering).
+    if (!isCompositionBaseLayer(baseLayer)) return false;
+
     const rt = getSlotRuntime(this);
     if (rt.quadBindingSession !== session) {
       this.clearQuadLayers(rt.quadBindingSession);
@@ -2079,10 +2439,6 @@ export class XRSpatialSlotManager {
         return false;
       }
     }
-
-    const renderState = session.renderState;
-    const baseLayer = renderState?.layers?.[0] ?? renderState?.baseLayer;
-    if (!baseLayer) return false;
 
     const nextQuadLayers: any[] = [];
     const tmpWorld = mat4Create();
@@ -2139,10 +2495,10 @@ export class XRSpatialSlotManager {
           entry.quadLayerW = canvas.width;
           entry.quadLayerH = canvas.height;
           entry.quadLayerDirty = true;
+          entry.quadLayerReady = false;
         } catch (_) {
           // Graceful per-session fallback if `layers` feature was not granted.
-          rt.quadLayersUnsupported = true;
-          this.clearQuadLayers(session);
+          this.clearQuadLayers(session, true);
           return false;
         }
       }
@@ -2157,35 +2513,21 @@ export class XRSpatialSlotManager {
         if (Math.abs((layer.height ?? 0) - halfH) > 1e-4) layer.height = halfH;
       } catch (_) {}
 
-      if (entry.quadLayerDirty || layer.needsRedraw) {
+      const layerActiveInRenderState = existingLayers.includes(layer);
+      if (layerActiveInRenderState && (entry.quadLayerDirty || layer.needsRedraw)) {
         try {
           const subImage = rt.quadBinding.getSubImage?.(layer, frame);
-          if (subImage?.colorTexture) {
-            const prevFlip =
-              typeof gl.getParameter === 'function'
-                ? gl.getParameter(gl.UNPACK_FLIP_Y_WEBGL)
-                : false;
-            const vpX = subImage.viewport?.x ?? 0;
-            const vpY = subImage.viewport?.y ?? 0;
-            gl.pixelStorei?.(gl.UNPACK_FLIP_Y_WEBGL, true);
-            gl.bindTexture(gl.TEXTURE_2D, subImage.colorTexture);
-            gl.texSubImage2D(
-              gl.TEXTURE_2D,
-              0,
-              vpX,
-              vpY,
-              gl.RGBA,
-              gl.UNSIGNED_BYTE,
-              canvas,
-            );
-            gl.pixelStorei?.(gl.UNPACK_FLIP_Y_WEBGL, Boolean(prevFlip));
+          if (uploadCanvasToQuadSubImage(gl, subImage, canvas, rt, viewer)) {
             entry.quadLayerDirty = false;
+            entry.quadLayerReady = true;
           }
         } catch (_) {}
       }
 
-      mesh.renderViaQuadLayer = true;
-      mesh.visible = false;
+      // Keep Three.js mesh visible until the quad layer is active in renderState AND uploaded at least once.
+      const readyToComposite = Boolean(layerActiveInRenderState && entry.quadLayerReady);
+      mesh.renderViaQuadLayer = readyToComposite;
+      mesh.visible = logicalVis && !readyToComposite;
       nextQuadLayers.push(layer);
     }
 
@@ -2197,17 +2539,16 @@ export class XRSpatialSlotManager {
       try {
         session.updateRenderState({layers: [baseLayer, ...nextQuadLayers]});
       } catch (_) {
-        rt.quadLayersUnsupported = true;
-        this.clearQuadLayers(session);
+        this.clearQuadLayers(session, true);
         return false;
       }
     }
 
-    return nextQuadLayers.length > 0;
+    return nextQuadLayers.some((l) => existingLayers.includes(l));
   }
 
   /** Destroys active `XRQuadLayer`s and restores Three.js quad rendering cleanly. */
-  public clearQuadLayers(session?: any): void {
+  public clearQuadLayers(session?: any, keepUnsupported = false): void {
     const rt = getSlotRuntime(this);
     const activeSession = session ?? rt.quadBindingSession;
     for (const entry of this.entries) {
@@ -2218,16 +2559,23 @@ export class XRSpatialSlotManager {
       }
     }
     if (rt.activeQuadLayers.length > 0 && activeSession?.updateRenderState) {
-      const baseLayer =
-        activeSession.renderState?.layers?.[0] ?? activeSession.renderState?.baseLayer;
-      if (baseLayer) {
+      const existingLayers = Array.isArray(activeSession.renderState?.layers)
+        ? activeSession.renderState.layers
+        : null;
+      const baseLayer = existingLayers && existingLayers.length > 0 ? existingLayers[0] : null;
+      if (isCompositionBaseLayer(baseLayer)) {
         try {
           activeSession.updateRenderState({layers: [baseLayer]});
         } catch (_) {}
       }
     }
     rt.activeQuadLayers = [];
-    if (!session || session === rt.quadBindingSession) {
+    rt.quadScratchCanvas = null;
+    if (keepUnsupported && activeSession) {
+      rt.quadBindingSession = activeSession;
+      rt.quadBinding = null;
+      rt.quadLayersUnsupported = true;
+    } else if (!session || session === rt.quadBindingSession) {
       rt.quadBindingSession = null;
       rt.quadBinding = null;
       rt.quadLayersUnsupported = false;
@@ -2245,6 +2593,8 @@ export class XRSpatialSlotManager {
     for (const [hand, hovered] of rt.hoverHands.entries()) {
       if (hovered === entry) rt.hoverHands.delete(hand);
     }
+    entry.hoverByHand?.clear();
+    entry.activeByHand?.clear();
     entry.hoveredElement = null;
     entry.activeElement = null;
     entry.hoverUV = null;
@@ -2257,9 +2607,11 @@ export class XRSpatialSlotManager {
       if (next.length !== rt.activeQuadLayers.length) {
         rt.activeQuadLayers = next;
         const activeSession = rt.quadBindingSession;
-        const baseLayer =
-          activeSession?.renderState?.layers?.[0] ?? activeSession?.renderState?.baseLayer;
-        if (baseLayer && typeof activeSession?.updateRenderState === 'function') {
+        const existingLayers = Array.isArray(activeSession?.renderState?.layers)
+          ? activeSession.renderState.layers
+          : null;
+        const baseLayer = existingLayers && existingLayers.length > 0 ? existingLayers[0] : null;
+        if (isCompositionBaseLayer(baseLayer) && typeof activeSession?.updateRenderState === 'function') {
           try {
             activeSession.updateRenderState({layers: [baseLayer, ...next]});
           } catch (_) {}
@@ -2301,9 +2653,10 @@ export class XRSpatialSlotManager {
     this.clearQuadLayers();
     rt.pointerCaptures.clear();
     rt.hoverHands.clear();
-    const meshes: any[] | undefined = this.lastViewer?.meshes;
+    const viewer = this.lastViewer;
+    const meshes: any[] | undefined = viewer?.meshes;
     for (const entry of this.entries) {
-      this.deleteEntryGpuResources(entry, gl ?? this.lastViewer?.gl);
+      this.deleteEntryGpuResources(entry, gl ?? viewer?.gl);
       if (Array.isArray(meshes)) {
         const idx = meshes.indexOf(entry.meshGpu);
         if (idx !== -1) meshes.splice(idx, 1);

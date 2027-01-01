@@ -28,6 +28,7 @@ import androidx.xr.scenecore.Component
 import androidx.xr.scenecore.Entity
 import androidx.xr.scenecore.MovableComponent
 import androidx.xr.scenecore.PanelEntity
+import androidx.xr.scenecore.Space
 import androidx.xr.scenecore.scene
 import com.google.threelive.SceneCoreComponentApplier
 import com.google.threelive.XRLiveNodeTraits
@@ -392,13 +393,13 @@ internal constructor(
   fun panelEntity(id: String): PanelEntity? = mounted[id.trim()]?.entity
 
   /**
-   * Returns the current pose of the mounted [PanelEntity] for [id] in its parent space,
-   * or `null` if not mounted (parity with Web `getSpatialPanelPose(id)` and iOS
-   * `XRLiveRealityKitSession.spatialPanelPose(for:)`).
+   * Returns the current pose of the mounted [PanelEntity] for [id] in activity space
+   * (`Space.ACTIVITY`), or `null` if not mounted (parity with Web `getSpatialPanelPose(id)`
+   * and iOS `XRLiveRealityKitSession.spatialPanelPose(for:)`).
    */
   fun getPanelPose(id: String): XRSpatialPanelPose? {
     val entity = mounted[id.trim()]?.entity ?: return null
-    val pose = entity.getPose()
+    val pose = entity.getPose(Space.ACTIVITY)
     val t = pose.translation
     val r = pose.rotation
     return XRSpatialPanelPose(t.x, t.y, t.z, r.x, r.y, r.z, r.w)
@@ -463,6 +464,24 @@ internal constructor(
   private fun parentOf(target: PanelTarget?): Entity = target?.entity ?: session.scene.activitySpace
 
   private fun measurePanelHeightMeters(spec: XRSpatialPanelSpec, view: View): Float {
+    // Never invoke view.measure() on an already window-attached view (which would desync
+    // SurfaceControlViewHost / ViewRootImpl) or on an unattached ComposeView lacking a recomposer.
+    if (view.isAttachedToWindow) {
+      val vw = view.width
+      val vh = view.height
+      if (vw > 0 && vh > 0) {
+        return XRSpatialPanelMath.fitPanelHeightMeters(
+          widthMeters = spec.widthMeters,
+          maxHeightMeters = spec.maxHeightMeters,
+          contentWidthPx = vw.toFloat(),
+          contentHeightPx = vh.toFloat(),
+        )
+      }
+      return spec.maxHeightMeters
+    }
+    if (view.javaClass.name.contains("ComposeView")) {
+      return spec.maxHeightMeters
+    }
     val rawW = spec.widthMeters * spec.dpi
     val rawH = spec.maxHeightMeters * spec.dpi
     val scale = minOf(1f, 2048f / maxOf(1f, rawW, rawH))

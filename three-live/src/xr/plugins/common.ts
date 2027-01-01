@@ -846,7 +846,12 @@ export function raycastSceneMeshes(
 
   for (let i = 0; i < meshes.length; i++) {
     const mesh = meshes[i];
-    if (!mesh || mesh.visible === false || mesh.isPluginMesh) continue;
+    if (
+      !mesh ||
+      (mesh.visible === false && !mesh.renderViaQuadLayer) ||
+      mesh.isPluginMesh
+    )
+      continue;
     const pe =
       mesh.extras?.xr?.pointerEvents ?? mesh.userData?.xr?.pointerEvents;
     if (pe === 'none' && !filter) continue;
