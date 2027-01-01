@@ -589,6 +589,12 @@ public final class XRSimWorld {
   // MARK: Parity
 
   private static func r6(_ v: Double) -> Double { (v * 1e6).rounded() / 1e6 }
+  /// Rounds every number in an event detail to 1e-6.
+  private static func r6Deep(_ v: Any) -> Any {
+    if let d = v as? Double { return r6(d) }
+    if let list = v as? [Double] { return list.map { r6($0) } }
+    return v
+  }
   private static func r6(_ v: SIMD3<Double>) -> [Double] { [r6(v.x), r6(v.y), r6(v.z)] }
   private static func r6(_ v: SIMD4<Float>) -> [Double] {
     [r6(Double(v.x)), r6(Double(v.y)), r6(Double(v.z)), r6(Double(v.w))]
@@ -636,10 +642,20 @@ public final class XRSimWorld {
     if let a = XRJSON.number(cfg["attempts"]) { world.attempts = Int(a) }
     if let t = XRJSON.number(cfg["scenarioTimer"]) { world.scenarioTimerSec = t }
     if let t = XRJSON.number(cfg["targetScore"]) { world.targetScore = t }
+    world.characterMode = XRJSON.string(cfg["characterMode"])
+    world.characterCamera = XRJSON.string(cfg["characterCamera"])
+    world.characterSpeed = XRJSON.number(cfg["characterSpeed"])
+    world.characterJump = XRJSON.number(cfg["characterJump"])
+    let inXRSession = XRJSON.bool(cfg["inXRSession"]) == true
+    let details = XRJSON.bool(scene["details"]) == true
     final class Counter: XRSimWorldDelegate {
       var counts: [String: Int] = [:]
+      var frame = 0
+      var log: [[String: Any]] = []
       func simEvent(_ type: String, detail: [String: Any]) {
-        if let c = counts[type] { counts[type] = c + 1 }
+        guard let c = counts[type] else { return }
+        counts[type] = c + 1
+        log.append(["frame": frame, "type": type, "detail": detail.mapValues(XRSimWorld.r6Deep)])
       }
     }
     let counter = Counter()
@@ -661,16 +677,28 @@ public final class XRSimWorld {
       (XRJSON.array(scene["checkpoints"]) ?? []).compactMap { XRJSON.number($0) }.map { Int($0) })
     let frameOf = { (i: [String: Any]) in Int(XRJSON.number(i["frame"]) ?? -1) }
     let inputAtZero = inputs.contains { frameOf($0) == 0 }
+    let frameTimes =
+      (XRJSON.array(scene["frameTimes"]) ?? []).compactMap { XRJSON.number($0) }
     var out: [[String: Any]] = []
     for f in 0..<frames {
+      counter.frame = f + 1
+      let dt = frameTimes.isEmpty ? Self.step : frameTimes[f % frameTimes.count]
       for inp in inputs where frameOf(inp) == f {
-        if f == 0 { world.step(dt: Self.step, headPose: head) }
+        if f == 0 { world.step(dt: dt, headPose: head, inXRSession: inXRSession) }
+        if XRJSON.bool(inp["reset"]) == true { world.reset() }
         world.moveX = XRJSON.number(inp["moveX"]) ?? 0
         world.moveZ = XRJSON.number(inp["moveZ"]) ?? 0
         if XRJSON.bool(inp["jump"]) == true { world.jump() }
         if XRJSON.bool(inp["fire"]) == true { world.fire() }
+        world.sprint = XRJSON.bool(inp["sprint"]) == true
+        for p in (XRJSON.array(inp["impulses"]) ?? []).compactMap({ XRJSON.object($0) }) {
+          let v = (XRJSON.array(p["impulse"]) ?? []).compactMap { XRJSON.number($0) }
+          if let name = XRJSON.string(p["node"]), let b = world.body(named: name), v.count == 3 {
+            _ = RigidBodyPhysics.applyImpulse(world, b, SIMD3(v[0], v[1], v[2]))
+          }
+        }
       }
-      if f != 0 || !inputAtZero { world.step(dt: Self.step, headPose: head) }
+      if f != 0 || !inputAtZero { world.step(dt: dt, headPose: head, inXRSession: inXRSession) }
       if checkpoints.contains(f + 1) {
         var bodies: [String: [Double]] = [:]
         for b in world.bodies {
@@ -681,15 +709,32 @@ public final class XRSimWorld {
           cp["visuals"] = visualsSummary(world)
           cp["camera"] = cameraSummary(world) ?? NSNull()
         }
+        if details {
+          var rot: [String: [Double]] = [:]
+          var vel: [String: [Double]] = [:]
+          for b in world.bodies {
+            rot[b.name] = [b.rot.imag.x, b.rot.imag.y, b.rot.imag.z, b.rot.real].map { r6($0) }
+            vel[b.name] = r6(b.vel)
+          }
+          cp["rot"] = rot
+          cp["vel"] = vel
+          var camera = cameraSummary(world)
+          if let theta = CharacterController.cameraRig(world)?.thetaDeg {
+            camera?["thetaDeg"] = r6(theta)
+          }
+          cp["camera"] = camera ?? NSNull()
+        }
         out.append(cp)
       }
     }
     let sc = Objectives.scenario(world)
     var integrity: [String: Double] = [:]
     for b in world.bodies where b.traits.integrity != nil { integrity[b.name] = b.integrity }
-    return [
+    var result: [String: Any] = [
       "checkpoints": out, "events": counter.counts, "score": sc?.score ?? 0,
       "attemptsLeft": sc?.attemptsLeft as Any, "integrity": integrity,
     ]
+    if details { result["eventLog"] = counter.log }
+    return result
   }
 }

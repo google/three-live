@@ -1,0 +1,212 @@
+{
+  "checkpoints": [
+    {
+      "frame": 1,
+      "bodies": {"Hero": [0.5, 0, 0.5, 0], "Pillar": [0.5, 1, -2, 0], "Ball": [-1, 1, -1, 0]},
+      "rot": {"Hero": [0, 0, 0, 1], "Pillar": [0, 0, 0, 1], "Ball": [0, 0, 0, 1]},
+      "vel": {"Hero": [0, 0, 0], "Pillar": [0, 0, 0], "Ball": [0, 0, 0]},
+      "camera": null
+    },
+    {
+      "frame": 2,
+      "bodies": {"Hero": [0.5, 0, 0.5, 0], "Pillar": [0.5, 1, -2, 0], "Ball": [-1, 0.991834, -1, 0]},
+      "rot": {"Hero": [0, 0, 0, 1], "Pillar": [0, 0, 0, 1], "Ball": [0, 0, 0, 1]},
+      "vel": {"Hero": [0, 0, 0], "Pillar": [0, 0, 0], "Ball": [0, -0.326591, 0]},
+      "camera": {
+        "mode": "first-person",
+        "target": [0.5, 1.26, 0.5],
+        "phiDeg": 90,
+        "distance": 0.05,
+        "thetaDeg": 135
+      }
+    },
+    {
+      "frame": 3,
+      "bodies": {"Hero": [0.5, 0, 0.5, 0], "Pillar": [0.5, 1, -2, 0], "Ball": [-1, 0.983673, -1, 0]},
+      "rot": {"Hero": [0, 0, 0, 1], "Pillar": [0, 0, 0, 1], "Ball": [0, 0, 0, 1]},
+      "vel": {"Hero": [0, 0, 0], "Pillar": [0, 0, 0], "Ball": [0, -0.489683, 0]},
+      "camera": {
+        "mode": "first-person",
+        "target": [0.5, 1.26, 0.5],
+        "phiDeg": 90,
+        "distance": 0.05,
+        "thetaDeg": 135
+      }
+    },
+    {
+      "frame": 5,
+      "bodies": {"Hero": [0.5, 0, 0.5, 0], "Pillar": [0.5, 1, -2, 0], "Ball": [-1, 0.877749, -1, 0]},
+      "rot": {"Hero": [0, 0, 0, 1], "Pillar": [0, 0, 0, 1], "Ball": [0, 0, 0, 1]},
+      "vel": {"Hero": [0, 0, 0], "Pillar": [0, 0, 0], "Ball": [0, -1.465382, 0]},
+      "camera": {
+        "mode": "first-person",
+        "target": [0.5, 1.26, 0.5],
+        "phiDeg": 90,
+        "distance": 0.05,
+        "thetaDeg": 135
+      }
+    },
+    {
+      "frame": 6,
+      "bodies": {"Hero": [0.5, 0, 0.5, 0], "Pillar": [0.5, 1, -2, 0], "Ball": [-1, 0.877749, -1, 0]},
+      "rot": {"Hero": [0, 0, 0, 1], "Pillar": [0, 0, 0, 1], "Ball": [0, 0, 0, 1]},
+      "vel": {"Hero": [0, 0, 0], "Pillar": [0, 0, 0], "Ball": [0, -1.465382, 0]},
+      "camera": {
+        "mode": "first-person",
+        "target": [0.5, 1.26, 0.5],
+        "phiDeg": 90,
+        "distance": 0.05,
+        "thetaDeg": 135
+      }
+    },
+    {
+      "frame": 10,
+      "bodies": {"Hero": [0.5, 0, 0.5, 0], "Pillar": [0.5, 1, -2, 0], "Ball": [-1, 0.753056, -1, 0]},
+      "rot": {"Hero": [0, 0, 0, 1], "Pillar": [0, 0, 0, 1], "Ball": [0, 0, 0, 1]},
+      "vel": {"Hero": [0, 0, 0], "Pillar": [0, 0, 0], "Ball": [0, -2.113142, 0]},
+      "camera": {
+        "mode": "first-person",
+        "target": [0.5, 1.26, 0.5],
+        "phiDeg": 90,
+        "distance": 0.05,
+        "thetaDeg": 135
+      }
+    },
+    {
+      "frame": 41,
+      "bodies": {
+        "Hero": [0.952935, 0, -1.190376, -2.617994],
+        "Pillar": [0.5, 1, -2, 0],
+        "Ball": [-1, 0.25, -1, 0]
+      },
+      "rot": {"Hero": [0, 0, 0, 1], "Pillar": [0, 0, 0, 1], "Ball": [0, 0, 0, 1]},
+      "vel": {"Hero": [0.647025, 0, -2.41473], "Pillar": [0, 0, 0], "Ball": [0, 2.106514, 0]},
+      "camera": {
+        "mode": "first-person",
+        "target": [0.952935, 1.26, -1.190376],
+        "phiDeg": 90,
+        "distance": 0.05,
+        "thetaDeg": -15
+      }
+    },
+    {
+      "frame": 45,
+      "bodies": {
+        "Hero": [1.044342, 0.225, -1.267751, 2.865191],
+        "Pillar": [0.5, 1, -2, 0],
+        "Ball": [-1, 0.362937, -1, 0]
+      },
+      "rot": {"Hero": [0, 0, 0, 1], "Pillar": [0, 0, 0, 1], "Ball": [0, 0, 0, 1]},
+      "vel": {"Hero": [1.690728, 0, -0.607057], "Pillar": [0, 0, 0], "Ball": [0, 1.446863, 0]},
+      "camera": {
+        "mode": "first-person",
+        "target": [1.044342, 1.485, -1.267751],
+        "phiDeg": 90,
+        "distance": 0.05,
+        "thetaDeg": -60.836624
+      }
+    },
+    {
+      "frame": 60,
+      "bodies": {
+        "Hero": [1.8417, 0.3125, -1.12412, 2.094395],
+        "Pillar": [0.5, 1, -2, 0],
+        "Ball": [-1, 0.25, -1, 0]
+      },
+      "rot": {"Hero": [0, 0, 0, 1], "Pillar": [0, 0, 0, 1], "Ball": [0, 0, 0, 1]},
+      "vel": {"Hero": [2.408136, 0, 0.635481], "Pillar": [0, 0, 0], "Ball": [0, 1.485336, 0]},
+      "camera": {
+        "mode": "first-person",
+        "target": [1.8417, 1.5725, -1.12412],
+        "phiDeg": 90,
+        "distance": 0.05,
+        "thetaDeg": -105
+      }
+    },
+    {
+      "frame": 90,
+      "bodies": {
+        "Hero": [3.652366, 0, -0.639605, 2.094395],
+        "Pillar": [0.5, 1, -2, 0],
+        "Ball": [-1, 0.252647, -1, 0]
+      },
+      "rot": {"Hero": [0, 0, 0, 1], "Pillar": [0, 0, 0, 1], "Ball": [0, 0, 0, 1]},
+      "vel": {"Hero": [2.414814, 0, 0.647047], "Pillar": [0, 0, 0], "Ball": [0, -0.295019, 0]},
+      "camera": {
+        "mode": "first-person",
+        "target": [3.652366, 1.26, -0.639605],
+        "phiDeg": 90,
+        "distance": 0.05,
+        "thetaDeg": -105
+      }
+    },
+    {
+      "frame": 140,
+      "bodies": {
+        "Hero": [3.813353, 0, -0.596469, 2.094395],
+        "Pillar": [0.5, 1, -2, 0],
+        "Ball": [-1, 0.25, -1, 0]
+      },
+      "rot": {"Hero": [0, 0, 0, 1], "Pillar": [0, 0, 0, 1], "Ball": [0, 0, 0, 1]},
+      "vel": {"Hero": [0, 0, 0], "Pillar": [0, 0, 0], "Ball": [0, 0, 0]},
+      "camera": {
+        "mode": "first-person",
+        "target": [3.813353, 1.26, -0.596469],
+        "phiDeg": 90,
+        "distance": 0.05,
+        "thetaDeg": -105
+      }
+    }
+  ],
+  "events": {"characterjump": 1, "characterland": 1, "xrcollision": 6, "xrsleep": 1},
+  "eventLog": [
+    {
+      "frame": 18,
+      "type": "xrcollision",
+      "detail": {"nodeId": "Ball", "otherId": "ground", "speed": 3.883, "normal": [0, 1, 0]}
+    },
+    {
+      "frame": 40,
+      "type": "xrcollision",
+      "detail": {"nodeId": "Ball", "otherId": "ground", "speed": 2.809, "normal": [0, 1, 0]}
+    },
+    {
+      "frame": 42,
+      "type": "characterjump",
+      "detail": {"nodeId": "Hero", "position": [0.952935, 0, -1.190376]}
+    },
+    {
+      "frame": 60,
+      "type": "xrcollision",
+      "detail": {"nodeId": "Ball", "otherId": "ground", "speed": 1.98, "normal": [0, 1, 0]}
+    },
+    {
+      "frame": 63,
+      "type": "characterland",
+      "detail": {"nodeId": "Hero", "position": [2.082853, 0, -1.059984], "fallSpeed": 3.75}
+    },
+    {
+      "frame": 72,
+      "type": "xrcollision",
+      "detail": {"nodeId": "Ball", "otherId": "ground", "speed": 1.457, "normal": [0, 1, 0]}
+    },
+    {
+      "frame": 82,
+      "type": "xrcollision",
+      "detail": {"nodeId": "Ball", "otherId": "ground", "speed": 1.032, "normal": [0, 1, 0]}
+    },
+    {
+      "frame": 88,
+      "type": "xrcollision",
+      "detail": {"nodeId": "Ball", "otherId": "ground", "speed": 0.697, "normal": [0, 1, 0]}
+    },
+    {
+      "frame": 117,
+      "type": "xrsleep",
+      "detail": {"nodeId": "Ball", "position": [-1, 0.25, -1]}
+    }
+  ],
+  "score": 0,
+  "attemptsLeft": null,
+  "integrity": {}
+}

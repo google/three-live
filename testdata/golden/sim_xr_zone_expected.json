@@ -1,0 +1,88 @@
+{
+  "checkpoints": [
+    {
+      "frame": 1,
+      "bodies": {"UserZone": [0, 1.5, 1, 0], "AnyZone": [0, 1.5, 1, 0], "Hero": [0.5, 0, 0, 0]},
+      "rot": {"UserZone": [0, 0, 0, 1], "AnyZone": [0, 0, 0, 1], "Hero": [0, 0, 0, 1]},
+      "vel": {"UserZone": [0, 0, 0], "AnyZone": [0, 0, 0], "Hero": [0, 0, 0]},
+      "camera": null
+    },
+    {
+      "frame": 30,
+      "bodies": {
+        "UserZone": [0, 1.5, 1, 0],
+        "AnyZone": [0, 1.5, 1, 0],
+        "Hero": [-0.33354, 0, -1.443733, -2.617994]
+      },
+      "rot": {"UserZone": [0, 0, 0, 1], "AnyZone": [0, 0, 0, 1], "Hero": [0, 0, 0, 1]},
+      "vel": {"UserZone": [0, 0, 0], "AnyZone": [0, 0, 0], "Hero": [-1.996905, 0, -3.458741]},
+      "camera": null
+    },
+    {
+      "frame": 40,
+      "bodies": {
+        "UserZone": [0, 1.5, 1, 0],
+        "AnyZone": [0, 1.5, 1, 0],
+        "Hero": [-0.666689, 0, -2.020764, -2.617994]
+      },
+      "rot": {"UserZone": [0, 0, 0, 1], "AnyZone": [0, 0, 0, 1], "Hero": [0, 0, 0, 1]},
+      "vel": {"UserZone": [0, 0, 0], "AnyZone": [0, 0, 0], "Hero": [-1.999668, 0, -3.463526]},
+      "camera": null
+    },
+    {
+      "frame": 41,
+      "bodies": {"UserZone": [0, 1.5, 1, 0], "AnyZone": [0, 1.5, 1, 0], "Hero": [0.5, 0, 0, 0]},
+      "rot": {"UserZone": [0, 0, 0, 1], "AnyZone": [0, 0, 0, 1], "Hero": [0, 0, 0, 1]},
+      "vel": {"UserZone": [0, 0, 0], "AnyZone": [0, 0, 0], "Hero": [0, 0, 0]},
+      "camera": null
+    },
+    {
+      "frame": 60,
+      "bodies": {"UserZone": [0, 1.5, 1, 0], "AnyZone": [0, 1.5, 1, 0], "Hero": [0.5, 0, 0, 0]},
+      "rot": {"UserZone": [0, 0, 0, 1], "AnyZone": [0, 0, 0, 1], "Hero": [0, 0, 0, 1]},
+      "vel": {"UserZone": [0, 0, 0], "AnyZone": [0, 0, 0], "Hero": [0, 0, 0]},
+      "camera": null
+    }
+  ],
+  "events": {"xrzoneenter": 6, "xrzoneexit": 1},
+  "eventLog": [
+    {
+      "frame": 1,
+      "type": "xrzoneenter",
+      "detail": {"zoneId": "UserZone", "nodeId": "user", "group": "user"}
+    },
+    {
+      "frame": 1,
+      "type": "xrzoneenter",
+      "detail": {"zoneId": "AnyZone", "nodeId": "Hero", "group": "character"}
+    },
+    {
+      "frame": 1,
+      "type": "xrzoneenter",
+      "detail": {"zoneId": "AnyZone", "nodeId": "user", "group": "user"}
+    },
+    {
+      "frame": 23,
+      "type": "xrzoneexit",
+      "detail": {"zoneId": "AnyZone", "nodeId": "Hero", "group": "character"}
+    },
+    {
+      "frame": 41,
+      "type": "xrzoneenter",
+      "detail": {"zoneId": "UserZone", "nodeId": "user", "group": "user"}
+    },
+    {
+      "frame": 41,
+      "type": "xrzoneenter",
+      "detail": {"zoneId": "AnyZone", "nodeId": "Hero", "group": "character"}
+    },
+    {
+      "frame": 41,
+      "type": "xrzoneenter",
+      "detail": {"zoneId": "AnyZone", "nodeId": "user", "group": "user"}
+    }
+  ],
+  "score": 0,
+  "attemptsLeft": null,
+  "integrity": {}
+}

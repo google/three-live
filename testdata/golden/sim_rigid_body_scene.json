@@ -1,0 +1,48 @@
+{
+  "description": "Rigid bodies over a 30 second run: mixed shapes and masses, a bounce on a fixed slab, glancing contacts, spin, damping, gravity scale, a kinematic pusher, sleeping, and waking.",
+  "gltf": {
+    "asset": {"version": "2.0"},
+    "scene": 0,
+    "scenes": [{"nodes": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]}],
+    "nodes": [
+      {"name": "Slab", "translation": [0, 0.125, 0], "mesh": 0, "extras": {"xr": {"collidable": true}}},
+      {"name": "Box", "translation": [0.03125, 1.5, 0.0625], "mesh": 1, "extras": {"xr": {"rigidBody": {"mass": 2, "restitution": 0.5, "velocity": [0.25, 0, -0.125]}}}},
+      {"name": "BallA", "translation": [-3, 0.25, 0], "mesh": 1, "extras": {"xr": {"rigidBody": {"mass": 1, "velocity": [2.5, 0, 0], "restitution": 0.8, "friction": 0.1}}}},
+      {"name": "BallB", "translation": [-1.75, 0.25, 0.125], "mesh": 1, "extras": {"xr": {"rigidBody": {"mass": 3, "restitution": 0.6, "friction": 0.1}}}},
+      {"name": "Drum", "translation": [2.5, 1.5, -1], "mesh": 2, "extras": {"xr": {"rigidBody": {"shape": "cylinder", "mass": 5, "angularVelocity": [0, 6, 0], "angularDamping": 0.5}}}},
+      {"name": "LockedDrum", "translation": [2.5, 3, -1], "mesh": 1, "extras": {"xr": {"rigidBody": {"shape": "cylinder", "mass": 1, "angularVelocity": [0, 6, 0], "lockRotation": true}}}},
+      {"name": "Floater", "translation": [-2, 1, -2], "mesh": 3, "extras": {"xr": {"rigidBody": {"gravityScale": -0.05, "velocity": [0.25, 0, 0.125], "linearDamping": 1}}}},
+      {"name": "Weightless", "translation": [-3, 2, -2], "mesh": 4, "extras": {"xr": {"rigidBody": {"gravityScale": 0, "velocity": [1, 0, 0], "angularVelocity": [0, 1.5, 0], "damping": 0.25}}}},
+      {"name": "Bumper", "translation": [-1, 2, -2], "mesh": 5, "extras": {"xr": {"rigidBody": {"body": "static", "restitution": 0.9}}}},
+      {"name": "Pusher", "translation": [4, 0.25, 2], "mesh": 1, "extras": {"xr": {"physics": {"body": "kinematic", "velocity": [-0.25, 0, 0]}}}},
+      {"name": "Pushed", "translation": [2, 0.25, 2.0625], "mesh": 1, "extras": {"xr": {"physics": {"mass": 1.5, "friction": 0.7}}}},
+      {"name": "Slider", "translation": [-3, 0.25, 3], "mesh": 1, "extras": {"xr": {"rigidBody": {"velocity": [3, 0, -1], "friction": 1, "restitution": 0}}}}
+    ],
+    "meshes": [
+      {"name": "Box0", "primitives": [{"attributes": {"POSITION": 0}}]},
+      {"name": "Box1", "primitives": [{"attributes": {"POSITION": 1}}]},
+      {"name": "Box2", "primitives": [{"attributes": {"POSITION": 2}}]},
+      {"name": "Box3", "primitives": [{"attributes": {"POSITION": 3}}]},
+      {"name": "Box4", "primitives": [{"attributes": {"POSITION": 4}}]},
+      {"name": "Box5", "primitives": [{"attributes": {"POSITION": 5}}]}
+    ],
+    "accessors": [
+      {"componentType": 5126, "count": 24, "type": "VEC3", "min": [-1, -0.125, -1], "max": [1, 0.125, 1]},
+      {"componentType": 5126, "count": 24, "type": "VEC3", "min": [-0.25, -0.25, -0.25], "max": [0.25, 0.25, 0.25]},
+      {"componentType": 5126, "count": 24, "type": "VEC3", "min": [-0.25, -0.5, -0.25], "max": [0.25, 0.5, 0.25]},
+      {"componentType": 5126, "count": 24, "type": "VEC3", "min": [-0.125, -0.125, -0.125], "max": [0.125, 0.125, 0.125]},
+      {"componentType": 5126, "count": 24, "type": "VEC3", "min": [-0.125, -0.25, -0.125], "max": [0.125, 0.25, 0.125]},
+      {"componentType": 5126, "count": 24, "type": "VEC3", "min": [-0.0625, -0.5, -0.5], "max": [0.0625, 0.5, 0.5]}
+    ]
+  },
+  "headPose": {"position": [0, 1.6, 4], "quaternion": [0, 0, 0, 1]},
+  "config": {"hitMode": "off", "objectives": false},
+  "details": true,
+  "tolerance": 1.5e-06,
+  "frames": 1800,
+  "inputs": [
+    {"frame": 600, "impulses": [{"node": "Box", "impulse": [3, 4, 0]}, {"node": "BallB", "impulse": [0, 6, 3]}]}
+  ],
+  "checkpoints": [1, 15, 60, 120, 300, 599, 615, 660, 900, 1200, 1800],
+  "events": ["xrcollision", "xrsleep"]
+}

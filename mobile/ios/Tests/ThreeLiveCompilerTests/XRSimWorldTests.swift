@@ -327,7 +327,9 @@ final class XRSimWorldTests: XCTestCase {
   }
 
   /// Deep comparison with a numeric tolerance (goldens round to 1e-6).
-  private func assertNear(_ path: String, _ expected: Any?, _ actual: Any?) {
+  private func assertNear(
+    _ path: String, _ expected: Any?, _ actual: Any?, _ eps: Double = 1e-4
+  ) {
     if isNull(expected) {
       XCTAssertTrue(isNull(actual), "\(path): expected null, got \(String(describing: actual))")
     } else if let e = expected as? String {
@@ -339,25 +341,25 @@ final class XRSimWorldTests: XCTestCase {
       else {
         return XCTFail("\(path): expected number, got \(String(describing: actual))")
       }
-      XCTAssertEqual(a, e.doubleValue, accuracy: 1e-4, path)
+      XCTAssertEqual(a, e.doubleValue, accuracy: eps, path)
     } else if let e = expected as? [Any] {
       guard let a = actual as? [Any] else {
         return XCTFail("\(path): expected list, got \(String(describing: actual))")
       }
       XCTAssertEqual(a.count, e.count, "\(path) count")
-      for (i, x) in e.enumerated() where i < a.count { assertNear("\(path)[\(i)]", x, a[i]) }
+      for (i, x) in e.enumerated() where i < a.count { assertNear("\(path)[\(i)]", x, a[i], eps) }
     } else if let e = expected as? [String: Any] {
       guard let a = actual as? [String: Any] else {
         return XCTFail("\(path): expected object, got \(String(describing: actual))")
       }
       XCTAssertEqual(a.keys.sorted(), e.keys.sorted(), "\(path) keys")
-      for (k, x) in e { assertNear("\(path).\(k)", x, a[k]) }
+      for (k, x) in e { assertNear("\(path).\(k)", x, a[k], eps) }
     } else {
       XCTFail("\(path): unsupported golden value \(String(describing: expected))")
     }
   }
 
-  func testMatchesWebParityGoldens() throws {
+  private func goldenDir() -> URL {
     let spm = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
       .deletingLastPathComponent().deletingLastPathComponent()
@@ -376,14 +378,74 @@ final class XRSimWorldTests: XCTestCase {
       candidates.append(res.appendingPathComponent("testdata/golden"))
       candidates.append(res)
     }
-    let dir =
-      candidates.first {
-        FileManager.default.fileExists(atPath: $0.appendingPathComponent("sim_scene.json").path)
-      } ?? spm
+    return candidates.first {
+      FileManager.default.fileExists(atPath: $0.appendingPathComponent("sim_scene.json").path)
+    } ?? spm
+  }
+
+  func testMatchesSharedTraitGoldens() throws {
+    let url = goldenDir().appendingPathComponent("sim_traits.json")
+    let cases = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
+    func list(_ v: SIMD3<Double>) -> [Double] { [v.x, v.y, v.z] }
+    for c in cases {
+      let t = XRSimTraits.parse(c["xr"])
+      var actual: [String: Any] = [
+        "character": NSNull(), "zone": NSNull(), "rigidBody": NSNull(), "joint": NSNull(),
+        "collidable": t?.collidable == true,
+      ]
+      if let v = t?.character {
+        actual["character"] =
+          [
+            "speed": v.speed, "runMultiplier": v.runMultiplier, "jumpVelocity": v.jumpVelocity,
+            "gravity": v.gravity, "radius": v.radius, "height": v.height,
+            "cameraMode": v.cameraMode, "cameraDistance": v.cameraDistance,
+            "cameraHeight": v.cameraHeight, "cameraEngage": v.cameraEngage, "clips": v.clips,
+          ] as [String: Any]
+      }
+      if let v = t?.zone {
+        actual["zone"] =
+          [
+            "shape": v.shape, "size": list(v.size), "radius": v.radius,
+            "watchGroups": v.watchGroups, "color": v.color ?? NSNull(),
+          ] as [String: Any]
+      }
+      if let v = t?.rigidBody {
+        actual["rigidBody"] =
+          [
+            "body": v.body, "shape": v.shape, "mass": v.mass, "restitution": v.restitution,
+            "friction": v.friction, "linearDamping": v.linearDamping,
+            "angularDamping": v.angularDamping, "gravityScale": v.gravityScale,
+            "velocity": list(v.velocity), "angularVelocity": list(v.angularVelocity),
+            "lockRotation": v.lockRotation,
+          ] as [String: Any]
+      }
+      if let v = t?.joint {
+        actual["joint"] =
+          [
+            "type": v.type, "target": v.target, "anchor": list(v.anchor), "axis": list(v.axis),
+            "limits": v.limits.map { [$0.x, $0.y] as Any } ?? NSNull(), "stiffness": v.stiffness,
+            "damping": v.damping, "restLength": v.restLength, "motorSpeed": v.motorSpeed,
+            "motorMaxForce": v.motorMaxForce,
+          ] as [String: Any]
+      }
+      assertNear("traits of \(String(describing: c["xr"]))", c["expected"], actual, 1e-9)
+    }
+  }
+
+  func testMatchesWebParityGoldens() throws {
+    let dir = goldenDir()
     for (sceneFile, expectedFile) in [
       ("sim_scene.json", "sim_expected.json"),
       ("sim_visuals_scene.json", "sim_visuals_expected.json"),
       ("sim_physics_scene.json", "sim_physics_expected.json"),
+      ("sim_joints_scene.json", "sim_joints_expected.json"),
+      ("sim_rigid_body_scene.json", "sim_rigid_body_expected.json"),
+      ("sim_stack_scene.json", "sim_stack_expected.json"),
+      ("sim_character_scene.json", "sim_character_expected.json"),
+      ("sim_first_person_scene.json", "sim_first_person_expected.json"),
+      ("sim_zones_scene.json", "sim_zones_expected.json"),
+      ("sim_xr_zone_scene.json", "sim_xr_zone_expected.json"),
     ] {
       let scene = try XCTUnwrap(
         JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent(sceneFile)))
@@ -391,7 +453,8 @@ final class XRSimWorldTests: XCTestCase {
       let expected = try XCTUnwrap(
         JSONSerialization.jsonObject(
           with: Data(contentsOf: dir.appendingPathComponent(expectedFile))) as? [String: Any])
-      assertNear(sceneFile, expected, XRSimWorld.runParityScene(scene))
+      let eps = (scene["tolerance"] as? NSNumber)?.doubleValue ?? 1e-4
+      assertNear(sceneFile, expected, XRSimWorld.runParityScene(scene), eps)
     }
   }
 

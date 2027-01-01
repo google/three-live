@@ -1,0 +1,272 @@
+/*
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.google.threelive.scenecore
+
+import android.os.Looper
+import androidx.activity.ComponentActivity
+import androidx.xr.runtime.Session
+import androidx.xr.runtime.SessionCreateSuccess
+import androidx.xr.runtime.math.Pose
+import androidx.xr.runtime.math.Quaternion
+import androidx.xr.runtime.math.Ray
+import androidx.xr.runtime.math.Vector3
+import androidx.xr.scenecore.Entity
+import androidx.xr.scenecore.InputEvent
+import androidx.xr.scenecore.InteractableComponent
+import androidx.xr.scenecore.MovableComponent
+import androidx.xr.scenecore.scene
+import androidx.xr.scenecore.testing.InteractableComponentTester
+import androidx.xr.scenecore.testing.MovableComponentTester
+import androidx.xr.scenecore.testing.SceneCoreTestRule
+import com.google.threelive.XRLiveNodeTraits
+import com.google.threelive.XRLiveSceneCoreHelper
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class ThreeLiveSceneCoreGrabTest {
+  @get:Rule val rule = SceneCoreTestRule()
+
+  private val controller = Robolectric.buildActivity(ComponentActivity::class.java)
+  private val events = mutableListOf<String>()
+  private val ray = Ray(Vector3.Zero, Vector3.Forward)
+  private lateinit var session: Session
+  private lateinit var root: Entity
+  private lateinit var grab: ThreeLiveSceneCoreGrab
+  private var onCancel: () -> Unit = {}
+
+  private val listener =
+    object : ThreeLiveGrabListener {
+      override fun onGrabStart(entity: Entity, node: XRLiveNodeTraits) {
+        events += "start ${node.name}"
+      }
+
+      override fun onGrabMove(entity: Entity, node: XRLiveNodeTraits, pose: Pose) {
+        events += "move ${pose.translation.x}"
+      }
+
+      override fun onGrabEnd(entity: Entity, node: XRLiveNodeTraits) {
+        events += "end"
+      }
+
+      override fun onGrabCancel(
+        entity: Entity,
+        node: XRLiveNodeTraits,
+        reason: ThreeLiveGrabCancelReason,
+      ) {
+        events += "cancel ${reason.value}"
+        onCancel()
+      }
+    }
+
+  @Before
+  fun setUp() {
+    controller.setup()
+    val activity = controller.get()
+    val created = runBlocking { Session.create(activity, lifecycleOwner = activity) }
+    session = (created as SessionCreateSuccess).session
+    root = Entity.create(session, "root", Pose.Identity, session.scene.activitySpace)
+    grab = ThreeLiveSceneCoreGrab(session, activity, listener)
+  }
+
+  @Test
+  fun releaseEndsTheGrab() {
+    bind("""{"name":"Box","extras":{"xr":{"grab":"1-hand"}}}""")
+    hand().run {
+      start()
+      triggerOnMoveUpdate(ray, at(0.5f), Vector3.One)
+      triggerOnMoveEnd(ray, at(0.5f), Vector3.One)
+    }
+    idle()
+    assertEquals(listOf("start Box", "move 0.5", "end"), events)
+  }
+
+  @Test
+  fun onlyGrabbableNodesAreBoundAndTheRootIsBoundOnce() {
+    bind("""{"name":"Label","extras":{"xr":{"billboard":"spherical"}}}""")
+    assertEquals(0, root.getComponentsOfType(MovableComponent::class.java).size)
+
+    bind(
+      """{"name":"A","extras":{"xr":{"grab":"1-hand"}}},{"name":"B","extras":{"xr":{"grab":"1-hand"}}}"""
+    )
+    assertEquals(1, root.getComponentsOfType(MovableComponent::class.java).size)
+    hand().start()
+    assertEquals(listOf("start A"), events)
+  }
+
+  @Test
+  fun scaleInZFollowsTheScaleTrait() {
+    bind(BOX)
+    assertTrue(hand().isSystemMovable)
+    assertFalse(hand().isScaleInZ)
+    grab.close()
+
+    grab = ThreeLiveSceneCoreGrab(session, controller.get(), listener)
+    bind("""{"name":"Box","extras":{"xr":{"grab":"2-hand","scale":{"min":0.5,"max":2}}}}""")
+    assertTrue(hand().isScaleInZ)
+  }
+
+  @Test
+  fun aSecondHandDoesNotStartAnotherGrab() {
+    bind(BOX)
+    val hands = listOf(hand(), hand())
+    hands.forEach { it.start() }
+    hands.forEach { it.triggerOnMoveEnd(ray, at(0f), Vector3.One) }
+    idle()
+    assertEquals(listOf("start Box", "end"), events)
+  }
+
+  @Test
+  fun canceledInputCancelsOnceAndTheEntityCanBeGrabbedAgain() {
+    bind(BOX)
+    hand().start()
+    val interrupted = root.getComponentsOfType(MovableComponent::class.java).single()
+    input(InputEvent.Action.CANCEL)
+    input(InputEvent.Action.CANCEL)
+    assertEquals(listOf("start Box", "cancel input-lost"), events)
+    // A new component, so that SceneCore stops the move it still considers in progress.
+    assertNotSame(interrupted, root.getComponentsOfType(MovableComponent::class.java).single())
+
+    hand().run {
+      start()
+      triggerOnMoveEnd(ray, at(0f), Vector3.One)
+    }
+    idle()
+    assertEquals(listOf("start Box", "end"), events.drop(2))
+  }
+
+  @Test
+  fun canceledInputWithoutAGrabIsNotReported() {
+    bind(BOX)
+    input(InputEvent.Action.CANCEL)
+    assertEquals(emptyList<String>(), events)
+  }
+
+  @Test
+  fun pausingCancelsAndTheEntityCanBeGrabbedAfterResuming() {
+    bind(BOX)
+    hand().start()
+    controller.pause()
+    idle()
+    assertEquals(listOf("start Box", "cancel session-hidden"), events)
+    controller.resume()
+    hand().start()
+    assertEquals("start Box", events.last())
+  }
+
+  @Test
+  fun leavingFullSpaceCancels() {
+    bind(BOX)
+    hand().start()
+    session.scene.requestHomeSpace()
+    idle()
+    assertEquals(listOf("start Box", "cancel session-hidden"), events)
+  }
+
+  @Test
+  fun closingCancelsAndRemovesTheComponents() {
+    bind(BOX)
+    hand().start()
+    grab.close()
+    grab.close()
+    assertEquals(listOf("start Box", "cancel session-end"), events)
+    assertEquals(0, root.getComponentsOfType(MovableComponent::class.java).size)
+    assertEquals(0, root.getComponentsOfType(InteractableComponent::class.java).size)
+  }
+
+  @Test
+  fun closingFromTheListenerIsSafe() {
+    bind(BOX)
+    hand().start()
+    onCancel = grab::close
+    input(InputEvent.Action.CANCEL)
+    assertEquals(listOf("start Box", "cancel input-lost"), events)
+    assertEquals(0, root.getComponentsOfType(MovableComponent::class.java).size)
+  }
+
+  @Test
+  fun destroyingTheActivityReportsOneCancel() {
+    bind(BOX)
+    hand().start()
+    controller.pause().stop().destroy()
+    idle()
+    assertEquals(listOf("start Box", "cancel session-hidden"), events)
+  }
+
+  private fun bind(nodes: String) {
+    XRLiveSceneCoreHelper.applyTraitsFromGlb(glb(nodes), root, grab)
+    idle()
+  }
+
+  private fun hand(): MovableComponentTester =
+    rule.createTester(root.getComponentsOfType(MovableComponent::class.java).single())
+
+  private fun MovableComponentTester.start() {
+    triggerOnMoveStart(ray, root.getPose(), Vector3.One, checkNotNull(root.parent))
+    idle()
+  }
+
+  private fun input(action: InputEvent.Action) {
+    val component = root.getComponentsOfType(InteractableComponent::class.java).single()
+    rule
+      .createTester<InteractableComponentTester>(component)
+      .triggerOnInputEvent(
+        InputEvent(
+          source = InputEvent.Source.HANDS,
+          pointerType = InputEvent.Pointer.RIGHT,
+          timestamp = 0,
+          origin = Vector3.Zero,
+          direction = Vector3.Forward,
+          action = action,
+        )
+      )
+    idle()
+  }
+
+  private fun at(x: Float) = Pose(Vector3(x, 0f, 0f), Quaternion.Identity)
+
+  private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+  private fun glb(nodes: String): ByteBuffer {
+    val json = """{"asset":{"version":"2.0"},"nodes":[$nodes]}""".toByteArray()
+    val padded = (json.size + 3) and -4
+    val out = ByteBuffer.allocateDirect(20 + padded).order(ByteOrder.LITTLE_ENDIAN)
+    out.putInt(0x46546C67).putInt(2).putInt(20 + padded)
+    out.putInt(padded).putInt(0x4E4F534A).put(json)
+    while (out.hasRemaining()) out.put(0x20)
+    out.rewind()
+    return out
+  }
+
+  private companion object {
+    const val BOX = """{"name":"Box","extras":{"xr":{"grab":"1-hand"}}}"""
+  }
+}
