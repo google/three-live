@@ -272,14 +272,14 @@ Samples:
 
 ## 6. iOS & visionOS (`ThreeLiveRobotics` SwiftPM)
 
-The optional Swift package at `robotics/ios/Package.swift` wraps the exact same Rust `robotics/core` C ABI (`ThreeLiveRobotics.xcframework`) with **0 KB** added to `ThreeLiveRuntime`.
+The optional `ThreeLiveRobotics` SwiftPM product (exposed conditionally from the root `Package.swift` once built locally or published on a release tag) wraps the exact same Rust `robotics/core` C ABI (`ThreeLiveRobotics.xcframework`) with **0 KB** added to `ThreeLiveRuntime`.
 
 ```bash
 # Build ThreeLiveRobotics.xcframework (iOS, iOS Simulator, macOS, optional visionOS):
 bash robotics/build.sh ios
 
 # Run SwiftPM tests (including shared MuJoCo FK goldens, replay seek-vs-play goldens & RealityKit tests):
-swift test --package-path robotics/ios
+swift test --filter ThreeLiveRoboticsTests
 ```
 
 Samples:

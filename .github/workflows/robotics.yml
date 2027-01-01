@@ -28,6 +28,8 @@ on:
       - 'package.json'
       - 'three-live/package.json'
       - 'settings.gradle.kts'
+      - 'Package.swift'
+      - 'scripts/update_spm_binary_target.sh'
       - 'mobile/android-runtime/src/main/java/com/google/threelive/XRLiveRuntimeSession.kt'
       - 'mobile/ios/Sources/ThreeLiveRuntime/XRLiveRuntimeSession.swift'
       - 'mobile/ios/Sources/ThreeLiveRuntime/XRLiveRealityKitSession.swift'
@@ -47,6 +49,8 @@ on:
       - 'package.json'
       - 'three-live/package.json'
       - 'settings.gradle.kts'
+      - 'Package.swift'
+      - 'scripts/update_spm_binary_target.sh'
       - 'mobile/android-runtime/src/main/java/com/google/threelive/XRLiveRuntimeSession.kt'
       - 'mobile/ios/Sources/ThreeLiveRuntime/XRLiveRuntimeSession.swift'
       - 'mobile/ios/Sources/ThreeLiveRuntime/XRLiveRealityKitSession.swift'
@@ -254,7 +258,7 @@ jobs:
           THREE_LIVE_REQUIRE_ROBOTICS_NATIVE: '1'
         run: |
           bash robotics/build.sh host android
-          gradle :robotics:android:testReleaseUnitTest :robotics:android:assembleRelease --stacktrace
+          gradle :robotics:android:testReleaseUnitTest :robotics:android:assembleRelease :robotics:android:publishReleasePublicationToMavenLocal --stacktrace
 
   web:
     name: Robotics Web plugin & FK goldens (Ubuntu)
@@ -299,8 +303,8 @@ jobs:
         run: |
           bash scripts/build_ios_xcframework.sh --kernels-only --ci-fast
           bash robotics/build.sh ios
-          swift test --package-path robotics/ios
-          (cd robotics/ios && xcodebuild -scheme ThreeLiveRobotics \
+          swift test --filter ThreeLiveRoboticsTests
+          xcodebuild -scheme ThreeLiveRobotics \
             -destination 'generic/platform=iOS' \
             -derivedDataPath .build/xcodebuild-ios \
-            build)
+            build

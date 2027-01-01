@@ -19,7 +19,7 @@
 # manifest committed on a tag is necessarily stale until this runs. The release workflow
 # invokes this after publishing the release and then moves the tag.
 #
-# Usage: update_spm_binary_target.sh <tag> <compiler-sha256> [kernels-sha256] [simulation-sha256]
+# Usage: update_spm_binary_target.sh <tag> <compiler-sha256> [kernels-sha256] [simulation-sha256] [robotics-sha256]
 #
 # Written for bash 3.2, which is what macOS ships as /bin/bash.
 
@@ -29,13 +29,14 @@ TAG="${1:-}"
 CHECKSUM="${2:-}"
 KERNELS_CHECKSUM="${3:-}"
 SIMULATION_CHECKSUM="${4:-}"
+ROBOTICS_CHECKSUM="${5:-}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 MANIFEST="${ROOT_DIR}/Package.swift"
 
 if [[ -z "${TAG}" || -z "${CHECKSUM}" ]]; then
-    echo "Error: usage: $(basename "$0") <tag> <compiler-sha256> [kernels-sha256] [simulation-sha256]" >&2
+    echo "Error: usage: $(basename "$0") <tag> <compiler-sha256> [kernels-sha256] [simulation-sha256] [robotics-sha256]" >&2
     exit 1
 fi
 
@@ -64,11 +65,15 @@ fi
 if [[ -n "${SIMULATION_CHECKSUM}" ]]; then
     validate_sha256 "${SIMULATION_CHECKSUM}" "simulation-sha256"
 fi
+if [[ -n "${ROBOTICS_CHECKSUM}" ]]; then
+    validate_sha256 "${ROBOTICS_CHECKSUM}" "robotics-sha256"
+fi
 
 if [[ ! -f "${MANIFEST}" ]]; then
     echo "Error: ${MANIFEST} not found." >&2
     exit 1
 fi
+trap 'rm -f "${MANIFEST}.bak"' EXIT
 
 # Constants are declared on single lines in Package.swift specifically so that this
 # rewrite stays a simple, reviewable substitution.
@@ -88,10 +93,18 @@ rm -f "${MANIFEST}.bak"
 
 # Without a checksum for this tag, the old one would point at a file that the release doesn't have.
 SIMULATION_PIN="${SIMULATION_CHECKSUM:-$(printf '0%.0s' {1..64})}"
-sed -i.bak -E "s|^let releaseSimulationChecksum = \"[0-9a-f]{64}\"$|let releaseSimulationChecksum = \"${SIMULATION_PIN}\"|" "${MANIFEST}"
+sed -i.bak -E "s|^let releaseSimulationChecksum = \"[0-9a-fA-F]{64}\"$|let releaseSimulationChecksum = \"${SIMULATION_PIN}\"|" "${MANIFEST}"
 rm -f "${MANIFEST}.bak"
 if ! grep -Fqx "let releaseSimulationChecksum = \"${SIMULATION_PIN}\"" "${MANIFEST}"; then
     echo "Error: failed to pin simulation release checksum in ${MANIFEST}." >&2
+    exit 1
+fi
+
+ROBOTICS_PIN="${ROBOTICS_CHECKSUM:-$(printf '0%.0s' {1..64})}"
+sed -i.bak -E "s|^let releaseRoboticsChecksum = \"[0-9a-fA-F]{64}\"$|let releaseRoboticsChecksum = \"${ROBOTICS_PIN}\"|" "${MANIFEST}"
+rm -f "${MANIFEST}.bak"
+if ! grep -Fqx "let releaseRoboticsChecksum = \"${ROBOTICS_PIN}\"" "${MANIFEST}"; then
+    echo "Error: failed to pin robotics release checksum in ${MANIFEST}." >&2
     exit 1
 fi
 
@@ -114,4 +127,10 @@ if [[ -n "${KERNELS_CHECKSUM}" ]]; then
     echo "Pinned ThreeLiveCompiler.xcframework (${CHECKSUM}) and ThreeLiveKernels.xcframework (${KERNELS_CHECKSUM}) for ${TAG}."
 else
     echo "Pinned ThreeLiveCompiler.xcframework for ${TAG} (sha256 ${CHECKSUM})."
+fi
+if [[ -n "${SIMULATION_CHECKSUM}" ]]; then
+    echo "Pinned ThreeLiveSimulation.xcframework (${SIMULATION_CHECKSUM}) for ${TAG}."
+fi
+if [[ -n "${ROBOTICS_CHECKSUM}" ]]; then
+    echo "Pinned ThreeLiveRobotics.xcframework (${ROBOTICS_CHECKSUM}) for ${TAG}."
 fi

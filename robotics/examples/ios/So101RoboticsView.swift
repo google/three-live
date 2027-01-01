@@ -30,8 +30,8 @@
   /// `RealityView`): dragging sliders evaluates FK in the shared Rust core and drives RealityKit
   /// entities live. (Safari iOS AR Quick Look displays a static bind-pose USDZ preview.)
   ///
-  /// Build the optional XCFramework first: `bash robotics/build.sh ios`, then add the local Swift
-  /// package at `robotics/ios` to your Xcode project.
+  /// Build the optional XCFramework first: `bash robotics/build.sh ios`, then add the
+  /// `ThreeLiveRobotics` product from the root `Package.swift` to your Xcode project.
   @available(iOS 15.0, macOS 12.0, visionOS 1.0, *)
   @MainActor
   public struct So101RoboticsView<Viewport: View>: View {

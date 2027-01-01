@@ -54,8 +54,59 @@ fi
 
 if git grep --untracked -nIE \
   -e 'three_live_robotics|three-live-robotics-core|three-live-robotics-cli|robotics/cli|robotics/converter|ThreeLiveRobotics|com\.google\.threelive\.robotics' \
-  -- mobile/ compiler/ bin/ Package.swift 'three-live/' ':!three-live/src/robotics.ts' ':!three-live/src/plugins/robotics*.ts' ':!three-live/tests/robotics_plugin_test.ts'; then
+  -- mobile/ compiler/ bin/ 'three-live/' ':!three-live/src/robotics.ts' ':!three-live/src/plugins/robotics*.ts' ':!three-live/tests/robotics_plugin_test.ts'; then
   echo "error: base three-live packages must not depend directly on robotics." >&2
+  failed=1
+fi
+
+# Verify root Package.swift only exposes ThreeLiveRobotics as an optional conditional product
+# and never links it into ThreeLiveRuntime / ThreeLiveKernels / ThreeLiveCompiler*.
+if ! python3 - <<'PY'
+import re, sys
+src = open("Package.swift", encoding="utf-8").read()
+marker = re.compile(r'^let roboticsFrameworkPath = "robotics/ios/ThreeLiveRobotics\.xcframework"$', re.M)
+matches = list(marker.finditer(src))
+if len(matches) != 1:
+    print(f"error: expected exactly 1 roboticsFrameworkPath marker in Package.swift, found {len(matches)}", file=sys.stderr)
+    sys.exit(1)
+
+base_part = src[:matches[0].start()]
+pkg_re = re.compile(r'^let package = Package\(', re.M)
+pkg_matches = list(pkg_re.finditer(src, matches[0].start()))
+if len(pkg_matches) != 1:
+    print(f"error: expected exactly 1 `let package = Package(` after robotics block, found {len(pkg_matches)}", file=sys.stderr)
+    sys.exit(1)
+tail_part = src[matches[0].start():pkg_matches[0].start()]
+footer_part = src[pkg_matches[0].start():]
+
+# Base section may only contain the single placeholder checksum constant line and nothing else referencing robotics.
+base_no_comments = re.sub(r'//.*', '', base_part)
+checksum_re = re.compile(r'^let releaseRoboticsChecksum = "[0-9a-fA-F]{64}"$', re.M)
+checksum_matches = list(checksum_re.finditer(base_no_comments))
+if len(checksum_matches) != 1:
+    print(f"error: expected exactly 1 releaseRoboticsChecksum declaration in Package.swift, found {len(checksum_matches)}", file=sys.stderr)
+    sys.exit(1)
+base_cleaned = checksum_re.sub("", base_no_comments)
+if re.search(r'robotics', base_cleaned, re.I):
+    print("error: base Package.swift targets must not reference robotics.", file=sys.stderr)
+    sys.exit(1)
+
+# Tail robotics section must stay behind the conditional local/checksum guard and never mutate base targets/products.
+tail_no_comments = re.sub(r'//.*', '', tail_part)
+if 'if hasLocalRobotics || releaseRoboticsChecksum.contains(where: { $0 != "0" }) {' not in tail_no_comments:
+    print("error: ThreeLiveRobotics in Package.swift must stay gated on hasLocalRobotics || releaseRoboticsChecksum.", file=sys.stderr)
+    sys.exit(1)
+if re.search(r'\b(targets|products)\s*\[', tail_no_comments):
+    print("error: Package.swift robotics section must not mutate existing targets/products.", file=sys.stderr)
+    sys.exit(1)
+if re.search(r'\bThreeLive(Compiler|Kernels)\b', tail_no_comments):
+    print("error: Package.swift robotics section must not reference ThreeLiveCompiler or ThreeLiveKernels.", file=sys.stderr)
+    sys.exit(1)
+if re.search(r'robotics', re.sub(r'//.*', '', footer_part), re.I):
+    print("error: Package.swift Package(...) footer must not reference robotics directly.", file=sys.stderr)
+    sys.exit(1)
+PY
+then
   failed=1
 fi
 
