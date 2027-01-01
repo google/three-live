@@ -1,0 +1,258 @@
+<!--
+Copyright 2026 Google LLC
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SO-101 Robot Arm — Three-Live Robotics Demo</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b101b;
+      --panel: rgba(15, 23, 42, 0.88);
+      --border: rgba(148, 163, 184, 0.24);
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 35%, #162238 0%, var(--bg) 75%);
+      color: var(--text);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    three-live {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    .hud {
+      position: fixed;
+      left: 14px;
+      top: 14px;
+      z-index: 30;
+      max-width: 310px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(10px);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4);
+      font-size: 12px;
+      line-height: 1.45;
+    }
+    .hud h1 {
+      margin: 0 0 4px;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+    .hud p {
+      margin: 0 0 10px;
+      color: var(--muted);
+    }
+    .presets {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+    .presets button {
+      background: #1e293b;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 9px;
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .presets button:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .readout {
+      padding: 7px 9px;
+      border-radius: 8px;
+      background: rgba(2, 6, 23, 0.55);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11px;
+      margin-bottom: 8px;
+    }
+    .readout strong {
+      display: block;
+      font-family: system-ui, sans-serif;
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--accent);
+      margin-bottom: 2px;
+    }
+    .readout span {
+      display: block;
+    }
+    .note {
+      font-size: 11px;
+      color: var(--muted);
+      margin: 0;
+    }
+    .note a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+    .note a:hover { text-decoration: underline; }
+    @media (max-width: 640px) {
+      .hud {
+        top: auto;
+        bottom: 12px;
+        left: 12px;
+        right: 12px;
+        max-width: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <three-live
+    id="robot"
+    src="assets/so101.glb"
+    robotics-ui="top-right"
+    robotics-frames
+    ar
+    camera-controls
+    exposure="1.2"
+    shadow-intensity="0.8"
+    camera-orbit="38deg 68deg 0.65m"
+    camera-target="0m 0.14m 0.12m"
+  ></three-live>
+
+  <aside class="hud" aria-label="SO-101 Robot Controls">
+    <h1>SO-101 6-DOF Arm</h1>
+    <p>
+      Self-contained glTF 2.0 (<code>extras.threeLive.robotics</code> v1) driven by the optional
+      <code>three-live/robotics</code> plugin (0&nbsp;B added to core bundles). Click any link to
+      inspect it.
+    </p>
+
+    <div class="presets">
+      <button type="button" data-pose="home">Home</button>
+      <button type="button" data-pose="reach">Reach</button>
+      <button type="button" data-pose="pick">Pick</button>
+      <button type="button" data-pose="stow">Stow</button>
+    </div>
+
+    <div class="readout" id="frame-readout">
+      <strong>gripperframe</strong>
+      <span id="frame-ros">Loading model…</span>
+      <span id="frame-gltf"></span>
+    </div>
+
+    <div class="readout" id="selection-readout">
+      <strong>Selected link</strong>
+      <span id="selection-text">Click any part of the arm</span>
+    </div>
+
+    <p class="note">
+      <strong>AR note:</strong> WebXR AR (Android Chrome, Quest via <code>three-live.min.js</code>)
+      and native Android ARCore / iOS RealityKit apps pose joints live. Safari iOS AR Quick Look
+      launches a static bind-pose USDZ preview; use the native <code>ThreeLiveRobotics</code>
+      SwiftPM package for live iOS/visionOS AR articulation. Model:
+      <a href="https://github.com/TheRobotStudio/SO-ARM100" target="_blank" rel="noopener">TheRobotStudio/SO-ARM100</a>
+      (Apache-2.0).
+    </p>
+  </aside>
+
+  <script>
+    // Attach listeners before loading scripts, and load `three-live-robotics.min.js` before
+    // `three-live.min.js` so the plugin is registered before `<three-live>` upgrades and starts
+    // parsing `assets/so101.glb` (eliminating upgrade/load race windows).
+    (async () => {
+      const viewer = document.getElementById('robot');
+      const frameRos = document.getElementById('frame-ros');
+      const frameGltf = document.getElementById('frame-gltf');
+      const selText = document.getElementById('selection-text');
+
+      const POSES = {
+        home: { shoulder_pan: 0, shoulder_lift: 0, elbow_flex: 0, wrist_flex: 0, wrist_roll: 0, gripper: 0.2 },
+        reach: { shoulder_pan: 0.65, shoulder_lift: -0.55, elbow_flex: 0.85, wrist_flex: -0.45, wrist_roll: 0.4, gripper: 1.05 },
+        pick: { shoulder_pan: -0.4, shoulder_lift: 0.45, elbow_flex: 0.95, wrist_flex: 0.55, wrist_roll: 0.0, gripper: 0.05 },
+        stow: { shoulder_pan: 0, shoulder_lift: -1.4, elbow_flex: 1.5, wrist_flex: 1.1, wrist_roll: 0, gripper: 0 },
+      };
+
+      function updateFrameReadout() {
+        const pose = viewer.getRobotFramePose?.('gripperframe');
+        if (!pose) return;
+        const [rx, ry, rz] = pose.robotSpace.translation;
+        const [wx, wy, wz] = pose.worldSpace.translation;
+        frameRos.textContent = `ROS base: [${rx.toFixed(3)}, ${ry.toFixed(3)}, ${rz.toFixed(3)}] m`;
+        frameGltf.textContent = `glTF Y-up: [${wx.toFixed(3)}, ${wy.toFixed(3)}, ${wz.toFixed(3)}] m`;
+      }
+
+      viewer.addEventListener('robotics-ready', updateFrameReadout);
+      viewer.addEventListener('robotics-pose-change', updateFrameReadout);
+      viewer.addEventListener('meshclick', (e) => {
+        const ni = e.detail?.nodeIndex ?? e.detail?.meshName;
+        const sel = ni !== undefined ? viewer.getRobotLinkForNode?.(ni) : null;
+        if (!sel) return;
+        const jStr = sel.joint ? `joint: ${sel.joint.id} (${sel.joint.kind})` : 'fixed link';
+        const fStr = sel.frames.length ? ` · frames: ${sel.frames.map((f) => f.id).join(', ')}` : '';
+        selText.textContent = `${sel.link.semanticId} · ${jStr}${fStr}`;
+      });
+
+      document.querySelectorAll('[data-pose]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const preset = POSES[btn.getAttribute('data-pose')];
+          if (preset) viewer.setRobotJoints?.(preset);
+        });
+      });
+
+      async function loadScript(primary, fallback) {
+        for (const src of [primary, fallback]) {
+          try {
+            await new Promise((resolve, reject) => {
+              const s = document.createElement('script');
+              s.src = src;
+              s.onload = resolve;
+              s.onerror = () => {
+                s.remove();
+                reject(new Error(`Failed to load ${src}`));
+              };
+              document.head.appendChild(s);
+            });
+            return;
+          } catch (_) {}
+        }
+        throw new Error(`Could not load ${primary} or ${fallback}`);
+      }
+
+      try {
+        await loadScript('../dist/three-live-robotics.min.js', '../../three-live/dist/three-live-robotics.min.js');
+        await loadScript('../dist/three-live.min.js', '../../three-live/dist/three-live.min.js');
+        if (viewer.getRobotJoints?.().length) updateFrameReadout();
+      } catch (err) {
+        frameRos.textContent = 'Run `npm run build` and serve from repo root or GitHub Pages.';
+        frameGltf.textContent = String(err?.message ?? err);
+      }
+    })();
+  </script>
+</body>
+</html>

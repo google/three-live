@@ -14,6 +14,8 @@
 
 //! Standalone CLI for Three.js / GLB / USDZ compilation and inspection.
 
+mod cli_joints;
+
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::fs;
 use std::io::{BufRead, Write};
@@ -644,6 +646,12 @@ enum Commands {
         /// Explode assembly parts by factor in 0.0..=1.0 (matches `<three-live explode="...">`)
         #[arg(long)]
         explode: Option<f32>,
+
+        /// Pose articulated robotics GLB joints before rendering, as comma-separated
+        /// `joint_id=value` pairs (radians for revolute/continuous, meters for prismatic;
+        /// e.g. `--joints shoulder_pan=0.5,elbow_flex=-0.8`)
+        #[arg(long)]
+        joints: Option<String>,
 
         /// Time-of-day mood preset (dawn, morning, noon, golden-hour, dusk, night) or hour (0..24)
         #[arg(long, alias = "time-of-day")]
@@ -2283,6 +2291,7 @@ fn run(command: Commands) {
             section_box,
             layers,
             explode,
+            joints,
             explode_mode,
             explode_scale,
             mood,
@@ -2383,6 +2392,24 @@ fn run(command: Commands) {
                 for diag in &report.diagnostics {
                     eprintln!("[{}] ({}) {}", diag.code, diag.node_name, diag.message);
                 }
+            }
+            let joint_overrides = if let Some(ref spec) = joints {
+                if !is_input_glb {
+                    eprintln!("Error: --joints is only supported for binary .glb robot inputs");
+                    std::process::exit(1);
+                }
+                match cli_joints::solve_glb_joints(&input_bytes, spec) {
+                    Ok(ov) => Some(ov),
+                    Err(e) => {
+                        eprintln!("Error applying --joints: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            } else {
+                None
+            };
+            if let Some(ref ov) = joint_overrides {
+                cli_joints::apply_joint_overrides(&mut scene, ov);
             }
             if let Some(factor) = explode {
                 apply_explode(&mut scene, factor, &explode_mode, explode_scale);
@@ -2586,6 +2613,9 @@ fn run(command: Commands) {
                                     dir,
                                     &three_live_compiler::asset_resolver::AssetResolverLimits::default(),
                                 );
+                            }
+                            if let Some(ref ov) = joint_overrides {
+                                cli_joints::apply_joint_overrides(&mut s, ov);
                             }
                             if let Some(factor) = explode {
                                 apply_explode(&mut s, factor, &explode_mode, explode_scale);

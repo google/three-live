@@ -33,3 +33,27 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
+
+---
+
+## TheRobotStudio SO-ARM100 / SO-101 Robot Model
+
+- **Project:** https://github.com/TheRobotStudio/SO-ARM100
+- **License:** Apache License 2.0
+- **Usage:** The interactive robotics demo asset at `examples/robotics/assets/so101.glb` is derived from `Simulation/SO101/so101_new_calib.xml` and its STL meshes in `TheRobotStudio/SO-ARM100`, converted to glTF 2.0 with `extras.threeLive.robotics` v1 metadata and lightly simplified for web/mobile streaming.
+
+```text
+Copyright TheRobotStudio
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+```
