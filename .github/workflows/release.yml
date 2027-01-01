@@ -678,17 +678,9 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          registry="https://registry.npmjs.org/three-live-simulation"
           package="three-live-simulation-${TAG#v}.tgz"
           test -s "${package}"
-          status="$(curl -sS -o /dev/null -w '%{http_code}' "${registry}")"
-          if [[ "${status}" == 404 ]]; then
-            # npm accepts a trusted publisher only for a package that already exists.
-            echo "::warning::three-live-simulation isn't on npm yet, so its owner has to publish it once: download ${package} from the GitHub release, run 'npm publish ${package} --access public', then add release.yml as a trusted publisher on npmjs.com. Later releases publish by themselves."
-            exit 0
-          fi
-          [[ "${status}" == 200 ]] || { echo "::error::npm returned HTTP ${status}"; exit 1; }
-          if [[ "$(curl -sS -o /dev/null -w '%{http_code}' "${registry}/${TAG#v}")" == 200 ]]; then
+          if npm view "three-live-simulation@${TAG#v}" version >/dev/null 2>&1; then
             echo "::notice::${package} is already published on npm; skipping."
             exit 0
           fi
