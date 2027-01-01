@@ -21,10 +21,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use three_live_robotics::ValueType;
 use three_live_robotics_cli::inspect::{
-    inspect_bytes_to_json, inspect_mcap_path, peek_is_mcap_or_sqlite,
+    inspect_bytes_to_json, inspect_mcap_dir, inspect_mcap_path, peek_is_mcap_or_sqlite,
 };
 use three_live_robotics_cli::mcap::{
-    convert_ros2_mcap, GapPolicy, McapConvertOptions, TimestampSource,
+    convert_mcap, parse_joint_map_file, parse_joint_map_spec, GapPolicy, JointMapEntry,
+    McapConvertOptions, TimestampSource,
 };
 use three_live_robotics_cli::urdf::{
     convert_urdf_file_to_glb, normalize_lexical, read_bounded_file, ConvertUrdfOptions, FrontAxis,
@@ -55,9 +56,9 @@ enum Commands {
         #[command(subcommand)]
         command: McapCommands,
     },
-    /// Inspect a robot GLB (`threeLive.robotics` v1), `.tlrec` v1 recording, or `.mcap` file.
+    /// Inspect a robot GLB (`threeLive.robotics` v1), `.tlrec` v1 recording, `.mcap` file, or sharded episode directory.
     Inspect {
-        /// Path to a `.glb`, `.tlrec`, or `.mcap` file.
+        /// Path to a `.glb`, `.tlrec`, `.mcap` file, or sharded MCAP episode directory.
         path: PathBuf,
     },
 }
@@ -65,7 +66,7 @@ enum Commands {
 #[derive(Subcommand, Debug)]
 enum McapCommands {
     /// Convert an MCAP file into a `.tlrec` v1 recording (or embed it into a robot GLB).
-    Convert(McapConvertArgs),
+    Convert(Box<McapConvertArgs>),
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
@@ -87,7 +88,7 @@ impl From<TimestampSourceArg> for TimestampSource {
 
 #[derive(Parser, Debug)]
 struct McapConvertArgs {
-    /// Input `.mcap` recording path.
+    /// Input `.mcap` file or sharded Gemini Robotics SDK (`safari_sdk`) episode directory.
     input: PathBuf,
 
     /// Output `.tlrec` path (required unless `--embed-into` is specified).
@@ -102,7 +103,7 @@ struct McapConvertArgs {
     #[arg(long = "robot", value_name = "ROBOT_GLB")]
     robot: Option<PathBuf>,
 
-    /// Specific ROS 2 `JointState` topic(s) to read (repeatable; default: auto-discover all).
+    /// Specific joint/timestep topic(s) to read (ROS 2 `JointState` or Safari `/timestep`/`/action`; repeatable).
     #[arg(long = "joint-topic", value_name = "TOPIC")]
     joint_topics: Vec<String>,
 
@@ -141,6 +142,22 @@ struct McapConvertArgs {
     /// Optional task instruction to store in `.tlrec` metadata.
     #[arg(long = "task-instruction")]
     task_instruction: Option<String>,
+
+    /// Episode prefix or UUID when the input path is a sharded `safari_sdk` episode directory.
+    #[arg(long = "episode", value_name = "EPISODE_ID")]
+    episode: Option<String>,
+
+    /// Explicit `tensorflow.Example` feature key for proprioceptive joints (e.g. `joints_pos`).
+    #[arg(long = "proprio-key", value_name = "KEY")]
+    proprio_key: Option<String>,
+
+    /// Map positional vector index to joint ID (`<index>=<joint>[:<scale>[:<offset>]]`, repeatable).
+    #[arg(long = "joint-map", value_name = "SPEC")]
+    joint_map: Vec<String>,
+
+    /// JSON file mapping positional indices to joint IDs (with optional `scale` and `offset`).
+    #[arg(long = "joint-map-file", value_name = "PATH")]
+    joint_map_file: Option<PathBuf>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -245,7 +262,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 return Ok(ExitCode::from(2));
             }
             let abs = normalize_lexical(&path);
-            let val = if peek_is_mcap_or_sqlite(&abs)? {
+            let val = if fs::metadata(&abs).is_ok_and(|m| m.is_dir()) {
+                let info = inspect_mcap_dir(&abs)?;
+                serde_json::to_value(&info).map_err(|e| format!("JSON serialize error: {e}"))?
+            } else if peek_is_mcap_or_sqlite(&abs)? {
                 let info = inspect_mcap_path(&abs)?;
                 serde_json::to_value(&info).map_err(|e| format!("JSON serialize error: {e}"))?
             } else {
@@ -258,6 +278,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Commands::Mcap { command: McapCommands::Convert(args) } => {
+            let args = *args;
             if args.input.as_os_str().is_empty() {
                 eprintln!("error: mcap convert requires a non-empty input path");
                 return Ok(ExitCode::from(2));
@@ -283,10 +304,28 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     return Ok(ExitCode::from(2));
                 }
             };
-            if args.fixed_frame.is_none() && (args.zero_origin || args.base_frame.is_some()) {
-                eprintln!(
-                    "warning: --base-frame / --zero-origin have no effect without --fixed-frame"
-                );
+            let mut joint_map: Vec<JointMapEntry> = Vec::new();
+            if let Some(ref map_file) = args.joint_map_file {
+                if map_file.as_os_str().is_empty() {
+                    eprintln!("error: --joint-map-file requires a non-empty path");
+                    return Ok(ExitCode::from(2));
+                }
+                match parse_joint_map_file(map_file) {
+                    Ok(entries) => joint_map.extend(entries),
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return Ok(ExitCode::from(2));
+                    }
+                }
+            }
+            for spec in &args.joint_map {
+                match parse_joint_map_spec(spec) {
+                    Ok(entry) => joint_map.push(entry),
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return Ok(ExitCode::from(2));
+                    }
+                }
             }
             let opts = McapConvertOptions {
                 robot_glb: args.robot,
@@ -300,8 +339,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 value_type: if args.use_f64 { ValueType::F64 } else { ValueType::F32 },
                 task_id: args.task_id,
                 task_instruction: args.task_instruction,
+                episode: args.episode,
+                proprio_key: args.proprio_key,
+                joint_map,
             };
-            let res = convert_ros2_mcap(&args.input, &opts, args.embed_into.is_some())?;
+            let res = convert_mcap(&args.input, &opts, args.embed_into.is_some())?;
 
             if let Some(ref out_path) = args.output {
                 let abs_out = normalize_lexical(out_path);
@@ -329,7 +371,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let dur_s = s.duration_ns as f64 / 1e9;
             let kb = s.tlrec_bytes as f64 / 1024.0;
             println!(
-                "Converted MCAP ({dur_s:.2} s, {kb:.1} KB .tlrec)\n  Joint tracks: {} | Base pose tracks: {} | Time tables: {} | Gaps: {}\n  Chunks read: {} | Chunks skipped: {}",
+                "Converted MCAP [{}] ({dur_s:.2} s, {kb:.1} KB .tlrec)\n  Joint tracks: {} | Base pose tracks: {} | Time tables: {} | Gaps: {}\n  Chunks read: {} | Chunks skipped: {}",
+                s.source_format,
                 s.joint_track_count,
                 s.base_pose_track_count,
                 s.time_table_count,
@@ -337,6 +380,12 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 s.chunks_read,
                 s.chunks_skipped,
             );
+            if s.shards_read > 1 {
+                println!("  Shards read: {}", s.shards_read);
+            }
+            if s.skipped_bytes_features > 0 {
+                println!("  Skipped binary/camera features: {}", s.skipped_bytes_features);
+            }
             if let Some(matched) = s.matched_joint_count {
                 println!("  Matched robot joints: {matched}");
             }

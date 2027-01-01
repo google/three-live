@@ -1113,6 +1113,24 @@ pub fn read_mcap_summary(path: &Path) -> Result<McapSummary, String> {
 pub fn stream_mcap_messages<P, F>(
     path: &Path,
     channel_pred: P,
+    on_message: F,
+) -> Result<(McapSummary, McapStreamStats), String>
+where
+    P: Fn(&McapChannel, Option<&McapSchema>) -> bool,
+    F: FnMut(&McapChannel, Option<&McapSchema>, McapMessageRef<'_>) -> Result<(), String>,
+{
+    let mut total_decompressed = 0u64;
+    stream_mcap_messages_with_budget(path, &mut total_decompressed, false, channel_pred, on_message)
+}
+
+/// Streams messages with a caller-owned cumulative decompression budget (shared across shards).
+/// When `indexed_only` is `true`, returns immediately with zero chunk reads if the file has no
+/// Summary/ChunkIndex or no channels match `channel_pred` (preventing double-decompression).
+pub fn stream_mcap_messages_with_budget<P, F>(
+    path: &Path,
+    total_decompressed: &mut u64,
+    indexed_only: bool,
+    channel_pred: P,
     mut on_message: F,
 ) -> Result<(McapSummary, McapStreamStats), String>
 where
@@ -1121,10 +1139,24 @@ where
 {
     let mut opened = open_verified_mcap(path)?;
     let mut stats = McapStreamStats::default();
-    let mut total_decompressed = 0u64;
 
     // Single-pass scan for unindexed MCAPs (`summary_start == 0`).
     if opened.summary_start == 0 {
+        if indexed_only {
+            let summary = McapSummary {
+                profile: opened.profile,
+                library: opened.library,
+                schemas: BTreeMap::new(),
+                channels: BTreeMap::new(),
+                chunk_indexes: Vec::new(),
+                compressions: Vec::new(),
+                statistics: None,
+                has_summary: false,
+                summary_start: 0,
+                footer_offset: opened.footer_offset,
+            };
+            return Ok((summary, stats));
+        }
         let mut schemas = BTreeMap::new();
         let mut channels = BTreeMap::new();
         let footer_offset = opened.footer_offset;
@@ -1134,7 +1166,7 @@ where
             &mut schemas,
             &mut channels,
             false,
-            &mut total_decompressed,
+            total_decompressed,
             &channel_pred,
             &mut on_message,
             &mut stats,
@@ -1167,7 +1199,20 @@ where
             .as_ref()
             .is_none_or(|st| (st.chunk_count as usize) <= summary.chunk_indexes.len());
 
+    if indexed_only && !can_use_chunk_index {
+        return Ok((summary, stats));
+    }
+
     if can_use_chunk_index {
+        let selected: HashSet<u16> = channels
+            .values()
+            .filter(|ch| channel_pred(ch, schemas.get(&ch.schema_id)))
+            .map(|ch| ch.id)
+            .collect();
+        if indexed_only && selected.is_empty() {
+            return Ok((summary, stats));
+        }
+
         // Validate ALL chunk index ranges are within [header_end, data_limit] and strictly non-overlapping!
         let mut by_offset: Vec<&McapChunkIndex> = summary.chunk_indexes.iter().collect();
         by_offset.sort_by_key(|ci| ci.chunk_start_offset);
@@ -1201,11 +1246,6 @@ where
         }
 
         stats.used_chunk_index = true;
-        let selected: HashSet<u16> = channels
-            .values()
-            .filter(|ch| channel_pred(ch, schemas.get(&ch.schema_id)))
-            .map(|ch| ch.id)
-            .collect();
 
         let expected_selected_msgs: Option<u64> = summary.statistics.as_ref().map(|st| {
             selected
@@ -1245,7 +1285,7 @@ where
                 ));
             }
             let body = read_record_body(&mut opened.file, len, MAX_COMPRESSED_CHUNK_BYTES)?;
-            let (_comp, raw) = decompress_chunk_body(&body, &mut total_decompressed)?;
+            let (_comp, raw) = decompress_chunk_body(&body, total_decompressed)?;
             stats.chunks_read += 1;
             dispatch_chunk_records(
                 &raw,
@@ -1274,7 +1314,7 @@ where
                 &mut schemas,
                 &mut channels,
                 true,
-                &mut total_decompressed,
+                total_decompressed,
                 &channel_pred,
                 &mut on_message,
                 &mut stats,
@@ -1291,7 +1331,7 @@ where
         &mut schemas,
         &mut channels,
         false,
-        &mut total_decompressed,
+        total_decompressed,
         &channel_pred,
         &mut on_message,
         &mut stats,

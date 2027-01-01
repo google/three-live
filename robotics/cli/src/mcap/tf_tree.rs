@@ -301,6 +301,16 @@ impl TfTree {
         Ok(())
     }
 
+    pub fn has_frame(&self, frame: &str) -> bool {
+        let norm = normalize_frame_id(frame);
+        !norm.is_empty()
+            && self
+                .static_edges
+                .keys()
+                .chain(self.dynamic_edges.keys())
+                .any(|(p, c)| p == norm || c == norm)
+    }
+
     pub fn available_frames(&self) -> Vec<String> {
         let mut set = BTreeSet::new();
         for (p, c) in self.static_edges.keys().chain(self.dynamic_edges.keys()) {

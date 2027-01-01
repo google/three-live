@@ -14,7 +14,7 @@
 
 //! Inspection helpers for robot GLB (`threeLive.robotics` v1) and `.tlrec` v1 binary recordings.
 
-use crate::mcap::{check_not_sqlite_bag, read_mcap_summary, MCAP_MAGIC};
+use crate::mcap::{check_not_sqlite_bag, list_mcap_episodes_in_dir, read_mcap_summary, MCAP_MAGIC};
 use serde::Serialize;
 use std::fs::{self, File};
 use std::io::Read;
@@ -289,6 +289,47 @@ pub fn inspect_mcap_path(path: &Path) -> Result<InspectedMcap, String> {
         duration_sec,
         topics,
     })
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectedMcapEpisode {
+    pub episode_id: String,
+    pub shard_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_shard: Option<InspectedMcap>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectedMcapDirectory {
+    pub format: &'static str,
+    pub episodes: Vec<InspectedMcapEpisode>,
+}
+
+/// Inspects a directory of MCAP files / sharded `safari_sdk` episodes.
+pub fn inspect_mcap_dir(path: &Path) -> Result<InspectedMcapDirectory, String> {
+    let groups = list_mcap_episodes_in_dir(path)?;
+    let mut episodes = Vec::with_capacity(groups.len());
+    for (episode_id, shards) in groups {
+        match inspect_mcap_path(&shards[0]) {
+            Ok(first_shard) => episodes.push(InspectedMcapEpisode {
+                episode_id,
+                shard_count: shards.len(),
+                first_shard: Some(first_shard),
+                error: None,
+            }),
+            Err(err) => episodes.push(InspectedMcapEpisode {
+                episode_id,
+                shard_count: shards.len(),
+                first_shard: None,
+                error: Some(err),
+            }),
+        }
+    }
+    Ok(InspectedMcapDirectory { format: "mcap-directory", episodes })
 }
 
 /// Returns `true` if `path` starts with MCAP v0 magic (or is a `.db3` bag that should be guarded).

@@ -177,14 +177,15 @@ jobs:
         with:
           toolchain: stable
 
-      - name: Install official Apache-2.0 MCAP, ZSTD, and LZ4 Python packages
+      - name: Install official MCAP, Protobuf, ZSTD, and LZ4 Python packages
         run: |
-          python -m pip install --no-cache-dir --only-binary=:all: 'mcap>=1.1,<2' 'zstandard>=0.22,<1' 'lz4>=4.3,<5'
+          python -m pip install --no-cache-dir --only-binary=:all: 'mcap>=1.1,<2' 'mcap-protobuf-support>=0.5,<1' 'protobuf>=4.25,<7' 'zstandard>=0.22,<1' 'lz4>=4.3,<5'
 
-      - name: Build three-live-robotics and run ROS 2 MCAP interop tests (none/lz4/zstd)
+      - name: Build three-live-robotics and run ROS 2 & Gemini Robotics SDK MCAP interop tests
         run: |
           cargo build --locked --profile ci-release -p three-live-robotics-cli
           python robotics/cli/tests/test_mcap_ros2_interop.py
+          python robotics/cli/tests/test_mcap_safari_interop.py
 
   mjcf-converter:
     name: MJCF converter (${{ matrix.os }})

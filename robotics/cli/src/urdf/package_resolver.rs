@@ -26,6 +26,11 @@ const MAX_PACKAGE_XML_BYTES: u64 = 1024 * 1024;
 
 /// Reads a regular file up to `max_bytes` using a bounded `Take` reader (blocks FIFOs/devices/OOM).
 pub fn read_bounded_file(path: &Path, max_bytes: u64, kind: &str) -> Result<Vec<u8>, String> {
+    let pre_meta = fs::metadata(path)
+        .map_err(|e| format!("failed to stat {kind} \"{}\": {e}", path.display()))?;
+    if !pre_meta.is_file() {
+        return Err(format!("{kind} path \"{}\" is not a regular file", path.display()));
+    }
     let file = File::open(path)
         .map_err(|e| format!("failed to open {kind} \"{}\": {e}", path.display()))?;
     let meta = file
