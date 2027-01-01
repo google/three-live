@@ -104,7 +104,7 @@ limitations under the License.
     }
 
     /* Shared micro-transitions */
-    .nav-link, .theme-select, .btn, .btn .glyph, .spec-link, .vp-btn, .seg-label, a.env-card, .card-arrow, .footer-links a {
+    .nav-link, .theme-toggle, .btn, .btn .glyph, .spec-link, .vp-btn, .seg-label, a.env-card, .card-arrow, .footer-links a {
       transition: color 0.14s ease, background-color 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
     }
 
@@ -127,27 +127,33 @@ limitations under the License.
     }
     .nav-link:hover { color: var(--text); background: var(--surface); }
 
-    .theme-select {
+    .theme-toggle {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 30px;
+      height: 30px;
       margin-left: 6px;
-      padding: 6px 8px;
+      padding: 0;
       border: 1px solid var(--border);
       border-radius: 4px;
       background: transparent;
       color: var(--text-muted);
-      font: 500 13px/1.2 var(--font-sans);
       cursor: pointer;
+      flex-shrink: 0;
     }
 
-    .theme-select:hover {
+    .theme-toggle:hover {
       color: var(--text);
       background: var(--surface);
       border-color: var(--border-hover);
     }
 
-    .theme-select option {
-      background: var(--surface);
-      color: var(--text);
-    }
+    .theme-toggle svg { display: none; width: 15px; height: 15px; }
+    :root:not([data-theme]) .theme-icon-system,
+    :root[data-theme="system"] .theme-icon-system,
+    :root[data-theme="dark"] .theme-icon-dark,
+    :root[data-theme="light"] .theme-icon-light { display: block; }
 
     /* Page Shell & Asymmetric Split Hero */
     .page { max-width: var(--container); margin: 0 auto; padding: 28px var(--gutter) 0; }
@@ -323,7 +329,7 @@ limitations under the License.
       .llm-bar { margin-top: 32px; padding-bottom: 28px; }
     }
     @media (prefers-reduced-motion: reduce) {
-      .carousel-track, .nav-link, .theme-select, .btn, .btn .glyph, .spec-link, .vp-btn, .seg-label, a.env-card, .card-arrow, .footer-links a {
+      .carousel-track, .nav-link, .theme-toggle, .btn, .btn .glyph, .spec-link, .vp-btn, .seg-label, a.env-card, .card-arrow, .footer-links a {
         transition: none;
       }
       .segment-list.is-playing .seg-btn.active .seg-fill { animation: none; transform: scaleX(1); }
@@ -351,11 +357,20 @@ limitations under the License.
         <a class="nav-link nav-optional" href="https://github.com/google/three-live/blob/main/docs/cookbook.md" target="_blank" rel="noopener">Cookbook</a>
         <a class="nav-link" href="./kits/index.html">Kits</a>
         <a class="nav-link" href="https://github.com/google/three-live" target="_blank" rel="noopener">GitHub</a>
-        <select id="themeSelect" class="theme-select" aria-label="Color theme">
-          <option value="system">System</option>
-          <option value="light">Light</option>
-          <option value="dark">Dark</option>
-        </select>
+        <button id="themeToggle" type="button" class="theme-toggle" aria-label="Theme: System (switch to Dark)" title="Theme: System (switch to Dark)">
+          <svg class="theme-icon-system" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="3" width="20" height="14" rx="2"/>
+            <line x1="8" y1="21" x2="16" y2="21"/>
+            <line x1="12" y1="17" x2="12" y2="21"/>
+          </svg>
+          <svg class="theme-icon-dark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+          <svg class="theme-icon-light" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+          </svg>
+        </button>
       </nav>
     </div>
   </header>
@@ -588,13 +603,29 @@ limitations under the License.
   </script>
   <script>
     (() => {
-      const themeSelect = document.getElementById('themeSelect');
+      const ORDER = ['system', 'dark', 'light'];
+      const LABELS = { system: 'System', dark: 'Dark', light: 'Light' };
+      const btn = document.getElementById('themeToggle');
 
-      themeSelect.value = document.documentElement.dataset.theme || 'system';
+      const syncLabel = (theme) => {
+        const next = ORDER[(ORDER.indexOf(theme) + 1) % ORDER.length];
+        const label = `Theme: ${LABELS[theme]} (switch to ${LABELS[next]})`;
+        btn.setAttribute('aria-label', label);
+        btn.title = label;
+      };
 
-      themeSelect.addEventListener('change', () => {
-        const theme = themeSelect.value;
+      const current = ORDER.includes(document.documentElement.dataset.theme)
+        ? document.documentElement.dataset.theme
+        : 'system';
+      syncLabel(current);
+
+      btn.addEventListener('click', () => {
+        const prev = ORDER.includes(document.documentElement.dataset.theme)
+          ? document.documentElement.dataset.theme
+          : 'system';
+        const theme = ORDER[(ORDER.indexOf(prev) + 1) % ORDER.length];
         document.documentElement.dataset.theme = theme;
+        syncLabel(theme);
 
         try {
           localStorage.setItem('three-live-theme', theme);
