@@ -139,7 +139,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@d9c87d481d55275bb5441eef3fe0e46805f9ef70 # v3
         with:
-          gradle-version: '8.7'
+          gradle-version: '8.14.3'
 
       - name: Set up Android NDK
         id: setup-ndk
@@ -225,6 +225,7 @@ jobs:
           :mobile:android-detect-mlkit:assembleRelease
           :mobile:android-hands-androidxr:assembleRelease
           :mobile:android-hands-mediapipe:assembleRelease
+          :mobile:android-scenecore:assembleRelease
           --stacktrace
 
       - name: Upload Filament renderer AAR Artifact
@@ -269,6 +270,13 @@ jobs:
           path: mobile/android-hands-mediapipe/build/outputs/aar/*-release.aar
           if-no-files-found: error
 
+      - name: Upload Android XR SceneCore AAR Artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: three-live-scenecore-release-aar
+          path: mobile/android-scenecore/build/outputs/aar/*-release.aar
+          if-no-files-found: error
+
       # Always validate POMs and publication wiring against mavenLocal, publish to GitHub Packages
       # Maven using GITHUB_TOKEN, and publish to Maven Central if Sonatype credentials are set.
       - name: Publish Android AARs to Maven Local
@@ -283,6 +291,7 @@ jobs:
           :mobile:android-detect-mlkit:publishReleasePublicationToMavenLocal
           :mobile:android-hands-androidxr:publishReleasePublicationToMavenLocal
           :mobile:android-hands-mediapipe:publishReleasePublicationToMavenLocal
+          :mobile:android-scenecore:publishReleasePublicationToMavenLocal
           --stacktrace
 
       - name: Publish Android AARs to GitHub Packages Maven
@@ -301,6 +310,7 @@ jobs:
             :mobile:android-detect-mlkit:publishReleasePublicationToGitHubPackagesRepository \
             :mobile:android-hands-androidxr:publishReleasePublicationToGitHubPackagesRepository \
             :mobile:android-hands-mediapipe:publishReleasePublicationToGitHubPackagesRepository \
+            :mobile:android-scenecore:publishReleasePublicationToGitHubPackagesRepository \
             --stacktrace || echo "::notice::GitHub Packages Maven publish skipped or version already exists."
 
       - name: Publish Android AARs to Maven Central
@@ -325,6 +335,7 @@ jobs:
             :mobile:android-detect-mlkit:publishReleasePublicationToMavenCentralRepository \
             :mobile:android-hands-androidxr:publishReleasePublicationToMavenCentralRepository \
             :mobile:android-hands-mediapipe:publishReleasePublicationToMavenCentralRepository \
+            :mobile:android-scenecore:publishReleasePublicationToMavenCentralRepository \
             --stacktrace
 
   build-ios:

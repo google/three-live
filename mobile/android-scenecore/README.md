@@ -47,13 +47,11 @@ The reasons match `xr-select-cancel` on the web.
 - The model moves as a whole, because `applyTraitsFromGlb` passes the same root entity for every
   node.
 - Only the `grab` trait is handled. `scale` limits are not applied.
-- It is not published to Maven yet.
 
 ## Build
 
-This is a standalone Gradle build, because SceneCore 1.0.1 needs `compileSdk` 36 and AGP 8.9.1 or
-newer. It needs Gradle 8.13 or newer and does not affect the other Android modules.
+This module is part of the root Gradle build (`:mobile:android-scenecore`, `compileSdk` 36, requires Gradle 8.14+ / AGP 8.13+):
 
 ```bash
-gradle -p mobile/android-scenecore testReleaseUnitTest assembleRelease
+./gradlew :mobile:android-scenecore:testReleaseUnitTest :mobile:android-scenecore:assembleRelease
 ```

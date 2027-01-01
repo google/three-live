@@ -54,6 +54,8 @@ include(":mobile:android-hands-androidxr")
 
 include(":mobile:android-hands-mediapipe")
 
+include(":mobile:android-scenecore")
+
 include(":mobile:examples:android_compose")
 
 include(":simulation:android")

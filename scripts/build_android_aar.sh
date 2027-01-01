@@ -27,7 +27,7 @@ TARGET_ROOT="${CARGO_TARGET_DIR:-${ROOT_DIR}/target}"
 
 echo "=== Three-Live: Building Android AARs (runtime, kernels, compiler) ==="
 
-# Ensure JAVA_HOME points to a Gradle 8.7 / AGP 8.5 compatible JDK (17 through 21).
+# Ensure JAVA_HOME points to a Gradle 8.14 / AGP 8.13 compatible JDK (17 through 24).
 java_major_version() {
     local java_bin="$1"
     if [ ! -x "${java_bin}" ] && ! command -v "${java_bin}" >/dev/null 2>&1; then
