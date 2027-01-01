@@ -194,13 +194,14 @@ export class Simulation {
     const s = this.session(handle);
     return this.withText(JSON.stringify(request), (at, length) => {
       for (let room = 4096; ; ) {
-        const out = this.core.three_live_sim_alloc(room);
+        const allocated = room;
+        const out = this.core.three_live_sim_alloc(allocated);
         try {
-          const needed = this.check(this.core.three_live_sim_inspect(s.handle, at, length, out, room));
-          if (needed <= room) return JSON.parse(new TextDecoder().decode(this.bytes(out, needed).slice()));
+          const needed = this.check(this.core.three_live_sim_inspect(s.handle, at, length, out, allocated));
+          if (needed <= allocated) return JSON.parse(new TextDecoder().decode(this.bytes(out, needed).slice()));
           room = needed;
         } finally {
-          this.core.three_live_sim_free(out, room);
+          this.core.three_live_sim_free(out, allocated);
         }
       }
     });
