@@ -417,6 +417,7 @@ public final class XRMediaPipeHandJointSource: XRHandJointSource, @unchecked Sen
     public private(set) var handPoses: [XRHand: XRPose] = [:]
 
     private let arSession = ARKitSession()
+    private var provider: HandTrackingProvider?
     private var tracker = XRHandGestureTracker()
     private var updatesTask: Task<Void, Never>?
     private let jointsLock = NSLock()
@@ -479,20 +480,42 @@ public final class XRMediaPipeHandJointSource: XRHandJointSource, @unchecked Sen
 
     /// Starts hand tracking (prompts for authorization on first use).
     public func start() async throws {
-      guard updatesTask == nil else { return }
+      guard provider == nil else { return }
       let policy = capabilities ?? ThreeLiveCapabilities.defaultPolicy
       guard policy.check(.sensors, feature: "handTracking", onDenied: onCapabilityDenied) else {
         throw XRHandTrackingError.capabilityDenied(
           "Capability 'sensors' is disabled in ThreeLiveCapabilities.")
       }
       // ARKit can't run a stopped provider again, so each start needs a new one.
-      let provider = HandTrackingProvider()
-      try await arSession.run([provider])
-      let updates = provider.anchorUpdates
+      let next = HandTrackingProvider()
+      provider = next
+      do {
+        try await arSession.run([next])
+      } catch {
+        if provider === next { provider = nil }
+        throw error
+      }
+      // stop() or task cancellation may have run while ARKit was starting.
+      guard provider === next, !Task.isCancelled else {
+        if provider === next {
+          provider = nil
+          arSession.stop()
+        } else if provider == nil {
+          arSession.stop()
+        }
+        return
+      }
+      let updates = next.anchorUpdates
       updatesTask = Task { @MainActor [weak self] in
+        defer {
+          if let self, self.provider === next {
+            self.updatesTask = nil
+            self.provider = nil
+          }
+        }
         for await update in updates {
           guard let self = self else { return }
-          if Task.isCancelled { return }
+          if Task.isCancelled || self.provider !== next { return }
           self.process(update.anchor, removed: update.event == .removed)
         }
       }
@@ -502,6 +525,7 @@ public final class XRMediaPipeHandJointSource: XRHandJointSource, @unchecked Sen
     public func stop() {
       updatesTask?.cancel()
       updatesTask = nil
+      provider = nil
       arSession.stop()
       handPoses.removeAll()
       jointsLock.lock()

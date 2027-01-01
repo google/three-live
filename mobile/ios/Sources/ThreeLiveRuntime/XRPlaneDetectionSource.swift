@@ -82,12 +82,26 @@
         if provider === next { provider = nil }
         throw error
       }
-      // stop() may have been called while ARKit was starting.
-      guard provider === next else { return }
+      // stop() or task cancellation may have run while ARKit was starting.
+      guard provider === next, !Task.isCancelled else {
+        if provider === next {
+          provider = nil
+          arSession.stop()
+        } else if provider == nil {
+          arSession.stop()
+        }
+        return
+      }
       let updates = next.anchorUpdates
       updatesTask = Task { @MainActor [weak self] in
+        defer {
+          if let self, self.provider === next {
+            self.updatesTask = nil
+            self.provider = nil
+          }
+        }
         for await update in updates {
-          guard let self, !Task.isCancelled else { return }
+          guard let self, !Task.isCancelled, self.provider === next else { return }
           let anchor = update.anchor
           let extent = anchor.geometry.extent
           self.update(
