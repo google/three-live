@@ -213,14 +213,11 @@ fn shared_fk_goldens_match_rust_api_and_c_abi_and_glb() {
                     assert!(quat_angle_err(res.movable_local_trs[i].rotation, eq) <= case_rot_tol);
                 }
             }
-            for i in 0..mc {
+            for (i, got_mov) in res.movable_local_trs.iter().enumerate() {
                 let base = mov_off + i * 7;
+                assert_eq!(got_mov.translation, [shared[base], shared[base + 1], shared[base + 2]]);
                 assert_eq!(
-                    res.movable_local_trs[i].translation,
-                    [shared[base], shared[base + 1], shared[base + 2]]
-                );
-                assert_eq!(
-                    res.movable_local_trs[i].rotation,
+                    got_mov.rotation,
                     [shared[base + 3], shared[base + 4], shared[base + 5], shared[base + 6]]
                 );
             }
@@ -251,8 +248,7 @@ fn shared_fk_goldens_match_rust_api_and_c_abi_and_glb() {
                     eq
                 );
             }
-            for li in 0..lc {
-                let got = res.link_world_trs[li];
+            for (li, got) in res.link_world_trs.iter().enumerate() {
                 let base = lnk_off + li * 7;
                 assert_eq!(got.translation, [shared[base], shared[base + 1], shared[base + 2]]);
                 assert_eq!(
