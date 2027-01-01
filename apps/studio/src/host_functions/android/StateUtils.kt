@@ -62,6 +62,13 @@ internal fun AppHostFunctions.parseStringArray(raw: String?): List<String> {
     .getOrDefault(emptyList())
 }
 
+internal fun toastDurationMs(msg: String): Long {
+  val trimmed = msg.trim()
+  if (trimmed.isEmpty()) return 0L
+  val words = trimmed.split(Regex("\\s+")).size
+  return (2200L + words * 380L).coerceIn(3600L, 10000L)
+}
+
 internal fun AppHostFunctions.showToast(store: StateStore, msg: String) {
   mainHandler.post {
     toastRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -75,7 +82,7 @@ internal fun AppHostFunctions.showToast(store: StateStore, msg: String) {
         }
       }
       toastRunnable = r
-      mainHandler.postDelayed(r, 3600L)
+      mainHandler.postDelayed(r, toastDurationMs(msg))
     }
   }
 }

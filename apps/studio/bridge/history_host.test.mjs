@@ -1773,11 +1773,15 @@ test('Closed Bridge + active Demo isolates Edit, Direct Edit, Restore, Undo, Con
     assert.equal(h.state.get('bridgeConnected'), true);
     outboundBridgeCalls.length = 0;
 
-    // 1. studio.sendEdit in bridge mode must NOT POST /edit to closed bridge
+    // 1. studio.sendEdit in bridge mode must NOT POST /edit to closed bridge, and must surface notice inside BackendModal (not a toast hidden behind it)
+    h.state.set('toastMessage', '');
     h.state.set('backendMode', 'bridge');
     h.state.set('promptText', 'paint cup red');
     await h.hosts['studio.sendEdit'].run({});
     assert.equal(h.state.get('backendModalOpen'), true);
+    assert.equal(h.state.get('backendModalContext'), 'edit-local-scene');
+    assert.match(String(h.state.get('backendModalNotice') || ''), /reopen your Bridge project/i);
+    assert.equal(h.state.get('toastMessage'), '', 'must not hide explanation in a toast behind BackendModal');
     assert.equal(outboundBridgeCalls.length, 0, 'bridge mode sendEdit on Demo must not call closed bridge');
 
     // 2a. Direct mode Tier-1 fast patch on Demo must stay local and NEVER POST /project/patches to closed bridge

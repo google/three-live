@@ -434,12 +434,18 @@ export async function sendEdit() {
     return;
   }
   if (mode !== 'bridge' || !bridgeActive) {
-    write('backendModalOpen', true);
-    showToast(
-      connected && !bridgeActive
-        ? 'Demo scenes are local — switch to Direct API to edit, or reopen your Bridge project.'
-        : 'Connect a bridge, configure Direct API, or use Copy Prompt.',
-    );
+    const isDetachedBridge = connected && !bridgeActive;
+    batch(() => {
+      write(
+        'backendModalNotice',
+        isDetachedBridge
+          ? 'Demo and standalone scenes are local — switch to Direct API to edit this scene, or reopen your Bridge project.'
+          : 'Connect a bridge, configure Direct API, or use Copy Prompt.',
+      );
+      write('backendModalContext', isDetachedBridge ? 'edit-local-scene' : 'edit');
+      write('backendModalTab', isDetachedBridge ? 'bridge' : '');
+      write('backendModalOpen', true);
+    });
     return;
   }
   await startBridgeEdit(prompt, selections, speedMode === 'fast' ? 'patch' : speedMode);

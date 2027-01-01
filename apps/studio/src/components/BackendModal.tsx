@@ -13,16 +13,17 @@
 // limitations under the License.
 
 export function BackendModal({
-  backendModalNotice, backendModalOpen, backendModalTab, backendMode, bridgeAgent,
+  backendModalContext, backendModalNotice, backendModalOpen, backendModalTab, backendMode, bridgeAgent,
   bridgeConnected, bridgeError, bridgeHasAgent, bridgeHasAutoFrame, bridgeHasCycles,
   bridgeHasPhotoreal, bridgeLiveWatch, bridgeMcpCmd, bridgeOriginHint, bridgeSetupCmd,
   bridgeSetupOpen, bridgeSetupRunner, bridgeUrl, closeBackendModal, directApiKey,
   directEndpoint, directHasKey, directImageModel, directModel, directProvider, photoApiKey,
   photoBackendLabel, photoCanPhotoreal, photoHasKey, photoImageModel, photoProvider,
-  photoSettingsOpen, setBridgeSetupOpen, setDirectApiKey, setDirectEndpoint, setDirectImageModel,
-  setDirectModel, setPhotoApiKey, setPhotoImageModel, setPhotoSettingsOpen, onCopyBridgeCommand,
-  onConnectBridge, onSaveDirectSettings, onSavePhotoAiSettings, onSelectBridgeRunner,
-  onSelectDirectProvider, onSelectPhotoProvider, onSetBackendMode, onSetBridgeUrl,
+  photoSettingsOpen, reopenBridgeTitle, setBridgeSetupOpen, setDirectApiKey, setDirectEndpoint,
+  setDirectImageModel, setDirectModel, setPhotoApiKey, setPhotoImageModel, setPhotoSettingsOpen,
+  onCopyBridgeCommand, onConnectBridge, onReopenBridgeProject, onSaveDirectSettings,
+  onSavePhotoAiSettings, onSelectBridgeRunner, onSelectDirectProvider, onSelectPhotoProvider,
+  onSetBackendMode, onSetBridgeUrl,
 }) {
   const activeBackendTab = backendModalTab || backendMode;
   const effectivePhotoProviderUi = photoProvider || (directProvider === 'openai' ? 'openai' : 'gemini');
@@ -49,13 +50,36 @@ export function BackendModal({
           className="studio-scroll studio-modal-body studio-p-14-18"
          >
         {backendModalNotice && (
-          <Box
+          <VStack
             id="studio_backend_modal_notice"
-            className="studio-banner-notice">
+            className="studio-banner-notice studio-g-8">
             <Text className="studio-body-warn">
               {backendModalNotice}
             </Text>
-          </Box>
+            {bridgeConnected && backendModalContext === 'edit-local-scene' && (
+              <HStack className="studio-g-8 studio-wrap">
+                {reopenBridgeTitle && (
+                  <Button
+                    id="studio_backend_reopen_bridge_btn"
+                    className="studio-btn studio-chip-btn-active"
+                    onClick={() => {
+                      closeBackendModal();
+                      onReopenBridgeProject();
+                    }}>
+                    {'Reopen ' + reopenBridgeTitle}
+                  </Button>
+                )}
+                {activeBackendTab !== 'direct' && (
+                  <Button
+                    id="studio_backend_switch_direct_btn"
+                    className="studio-btn studio-chip-btn"
+                    onClick={() => onSetBackendMode('direct')}>
+                    Switch to Direct API
+                  </Button>
+                )}
+              </HStack>
+            )}
+          </VStack>
         )}
 
         <Text className="studio-caption-strong">

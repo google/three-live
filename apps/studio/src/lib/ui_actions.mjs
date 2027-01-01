@@ -18,6 +18,14 @@
  */
 
 export const DEFAULT_TOAST_MS = 3600;
+export const MAX_TOAST_MS = 10000;
+
+export function computeToastDurationMs(msg) {
+  const text = msg == null ? '' : String(msg).trim();
+  if (!text) return 0;
+  const words = text.split(/\s+/).length;
+  return Math.max(DEFAULT_TOAST_MS, Math.min(MAX_TOAST_MS, 2200 + words * 380));
+}
 
 let toastTimerId = null;
 
@@ -32,7 +40,7 @@ export function scheduleToast(msg, ms, getToast, setToast) {
   const text = msg == null ? '' : String(msg);
   clearScheduledToast();
   setToast(text);
-  const delay = typeof ms === 'number' && ms > 0 ? ms : DEFAULT_TOAST_MS;
+  const delay = typeof ms === 'number' && ms > 0 ? ms : computeToastDurationMs(text);
   if (text && delay > 0 && typeof setTimeout === 'function') {
     toastTimerId = setTimeout(() => {
       toastTimerId = null;

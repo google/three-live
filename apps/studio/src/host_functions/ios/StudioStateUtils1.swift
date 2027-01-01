@@ -181,6 +181,13 @@ extension StudioHostRuntime {
     return str
   }
 
+  func toastDurationSeconds(_ msg: String) -> Double {
+    let trimmed = msg.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { return 0.0 }
+    let words = trimmed.split(whereSeparator: { $0.isWhitespace }).count
+    return min(10.0, max(3.6, 2.2 + Double(words) * 0.38))
+  }
+
   func showToast(_ box: StoreBox, _ msg: String) {
     DispatchQueue.main.async { [self] in
       let prev = lock.withLock { () -> DispatchWorkItem? in
@@ -199,7 +206,7 @@ extension StudioHostRuntime {
           }
         }
         lock.withLock { toastWorkItem = item }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.6, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + toastDurationSeconds(msg), execute: item)
       }
     }
   }

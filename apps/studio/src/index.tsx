@@ -110,6 +110,7 @@ import {
   setRoomPreview as runSetRoomPreview,
 } from './lib/studio_runtime.mjs';
 import {
+  clearScheduledToast,
   computeBridgeCommandCopy,
   computeCreateAiSettingsState,
   computeRevertScriptState,
@@ -1104,11 +1105,18 @@ export default function StudioApp() {
 
       {/* Toast feedback (rendered at root above Photo Preview overlay across Web, Android, and iOS) */}
       {toastMessage && (
-        <Box id="studio_toast" className="studio-pill studio-interactive studio-toast">
+        <Button
+          id="studio_toast"
+          className="studio-pill studio-interactive studio-toast"
+          aria-label="Dismiss notification"
+          onClick={() => {
+            clearScheduledToast();
+            setToastMessage('');
+          }}>
           <Text className="studio-body-bright">
             {toastMessage}
           </Text>
-        </Box>
+        </Button>
       )}
 
       {createModalOpen && (
@@ -1160,7 +1168,8 @@ export default function StudioApp() {
 
       {backendModalOpen && (
         <BackendModal
-          backendModalNotice={backendModalNotice} backendModalOpen={backendModalOpen}
+          backendModalContext={backendModalContext} backendModalNotice={backendModalNotice}
+          backendModalOpen={backendModalOpen}
           backendModalTab={backendModalTab} backendMode={backendMode} bridgeAgent={bridgeAgent}
           bridgeConnected={bridgeConnected} bridgeError={bridgeError}
           bridgeHasAgent={bridgeHasAgent} bridgeHasAutoFrame={bridgeHasAutoFrame}
@@ -1174,13 +1183,15 @@ export default function StudioApp() {
           directProvider={directProvider} photoApiKey={photoApiKey}
           photoBackendLabel={photoBackendLabel} photoCanPhotoreal={photoCanPhotoreal}
           photoHasKey={photoHasKey} photoImageModel={photoImageModel} photoProvider={photoProvider}
-          photoSettingsOpen={photoSettingsOpen} setBridgeSetupOpen={setBridgeSetupOpen}
+          photoSettingsOpen={photoSettingsOpen} reopenBridgeTitle={reopenBridgeTitle}
+          setBridgeSetupOpen={setBridgeSetupOpen}
           setDirectApiKey={setDirectApiKey} setDirectEndpoint={setDirectEndpoint}
           setDirectImageModel={setDirectImageModel} setDirectModel={setDirectModel}
           setPhotoApiKey={setPhotoApiKey} setPhotoImageModel={setPhotoImageModel}
           setPhotoSettingsOpen={setPhotoSettingsOpen}
           onCopyBridgeCommand={handleCopyBridgeCommand}
-          onConnectBridge={handleConnectBridge} onSaveDirectSettings={handleSaveDirectSettings}
+          onConnectBridge={handleConnectBridge} onReopenBridgeProject={handleReopenBridgeProject}
+          onSaveDirectSettings={handleSaveDirectSettings}
           onSavePhotoAiSettings={handleSavePhotoAiSettings}
           onSelectBridgeRunner={handleSelectBridgeRunner}
           onSelectDirectProvider={handleSelectDirectProvider}

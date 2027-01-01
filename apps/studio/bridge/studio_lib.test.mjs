@@ -29,7 +29,10 @@ import {
   computeBridgeCommandCopy,
   computeCreateAiSettingsState,
   computeRevertScriptState,
+  computeToastDurationMs,
   copyTextWithToast,
+  DEFAULT_TOAST_MS,
+  MAX_TOAST_MS,
   scheduleToast,
 } from '../src/lib/ui_actions.mjs';
 import {
@@ -262,4 +265,15 @@ test('scheduleToast auto-clears matching text without clearing a newer host toas
   await new Promise((r) => setTimeout(r, 40));
   assert.equal(cur, 'From host');
   clearScheduledToast();
+});
+
+test('computeToastDurationMs scales with word count between DEFAULT_TOAST_MS and MAX_TOAST_MS', () => {
+  assert.equal(computeToastDurationMs(''), 0);
+  assert.equal(computeToastDurationMs('   '), 0);
+  assert.equal(computeToastDurationMs('Copied'), DEFAULT_TOAST_MS);
+  assert.equal(computeToastDurationMs('One two three'), DEFAULT_TOAST_MS);
+  const sentence = 'Demo scenes are local — switch to Direct API to edit, or reopen your Bridge project.';
+  const sentenceMs = computeToastDurationMs(sentence);
+  assert.ok(sentenceMs > DEFAULT_TOAST_MS && sentenceMs < MAX_TOAST_MS, `expected ${sentenceMs} in (3600, 10000)`);
+  assert.equal(computeToastDurationMs('word '.repeat(50)), MAX_TOAST_MS);
 });

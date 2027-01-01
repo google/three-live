@@ -1727,6 +1727,7 @@
   transform: translateX(-50%);
   max-width: 90vw;
   padding: 6px 14px;
+  cursor: pointer;
   z-index: 60;
 }
 

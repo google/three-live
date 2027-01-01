@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {computeToastDurationMs} from '../../lib/ui_actions.mjs';
 import {isLoopbackUrl, utf8ByteLength} from '../../lib/url_utils.mjs';
 import {STORAGE_PREFIX} from './constants.ts';
 
@@ -91,16 +92,17 @@ export function batch(fn) {
   else fn();
 }
 
-export function showToast(msg, durationMs = 3600) {
+export function showToast(msg, durationMs) {
   const text = String(msg || '');
   write('toastMessage', text);
   if (ctx.toastTimer) clearTimeout(ctx.toastTimer);
   ctx.toastTimer = null;
   if (text) {
+    const delay = typeof durationMs === 'number' && durationMs > 0 ? durationMs : computeToastDurationMs(text);
     ctx.toastTimer = setTimeout(() => {
       if (String(read('toastMessage', '') ?? '') === text) write('toastMessage', '');
       ctx.toastTimer = null;
-    }, durationMs);
+    }, delay);
   }
 }
 
