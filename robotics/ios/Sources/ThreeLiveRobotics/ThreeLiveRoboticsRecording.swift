@@ -46,6 +46,12 @@ public struct RobotTimelineGap: Codable, Equatable, Sendable {
   public let startNs: UInt64
   public let endNs: UInt64
   public let kind: RobotTimelineGapKind
+
+  public init(startNs: UInt64, endNs: UInt64, kind: RobotTimelineGapKind) {
+    self.startNs = startNs
+    self.endNs = endNs
+    self.kind = kind
+  }
 }
 
 public struct RobotRecordingExtraMetadata: Codable, Equatable, Sendable {

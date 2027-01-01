@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import Foundation
-import ThreeLiveRobotics
+@testable import ThreeLiveRobotics
 import ThreeLiveRuntime
 import XCTest
 import simd
