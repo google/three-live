@@ -4590,7 +4590,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     }
 
     @Suppress("DEPRECATION")
-    private fun createStudioReflectionCubemap(engine: Engine): Texture {
+    internal fun createStudioReflectionCubemap(engine: Engine): Texture {
       val baseSize = STUDIO_CUBEMAP_SIZE
       val levels = STUDIO_CUBEMAP_LEVELS
       val texture =

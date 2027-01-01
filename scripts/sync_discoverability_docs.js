@@ -214,6 +214,7 @@ const SIDECAR_PLUGIN_DESCRIPTIONS = {
   'three-live-section.min.js': 'Axis-aligned section-plane controller and optional interactive `section-ui` slider.',
   'three-live-explode.min.js': 'Standalone exploded-assembly controller (`explode`, `explode-mode`, `explode-scale`).',
   'three-live-measure.min.js': 'Standalone 3D measurement caliper (`spatial-measure`, `measure-unit`, `measure-scale`).',
+  'three-live-prefabs.min.js': 'Experimental `PrefabView`: draws many copies of a few GLB models at given positions. Separate from `<three-live>` ([guide](prefabs.md)).',
   'three-live-tsl.min.js': 'Loop-free `THREE.TSL` / `MeshStandardNodeMaterial` procedural shaders (`extras.tsl`).',
   'three-live-assets.min.js': 'Host-side GLB asset resolver (`userData.asset = { id, fit, anchor, variant, materialOverrides }`).',
   'three-live-edits.min.js': 'Host-side non-destructive scene edit stack (`three-live/edits`): `replace` / index-preserving `append` (`parent` + `transform`) / detach-only `remove` ops with preview/accept/reject/undo.',

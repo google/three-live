@@ -283,6 +283,11 @@
       "import": "./dist/three-live-explode.js",
       "require": "./dist/three-live-explode.cjs"
     },
+    "./prefabs": {
+      "types": "./dist/three-live-prefabs.d.ts",
+      "import": "./dist/three-live-prefabs.js",
+      "require": "./dist/three-live-prefabs.cjs"
+    },
     "./measure": {
       "types": "./dist/three-live-measure.d.ts",
       "import": "./dist/three-live-measure.js",

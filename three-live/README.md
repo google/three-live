@@ -65,6 +65,7 @@ viewer-only build with `capabilities="viewer"`:
 | `three-live/lighting` | `dist/three-live-lighting.min.js` | A la carte add-on: cross-platform vertex AO baking (`THREE.AOBaker`), procedural daylight/moods/fog, adaptive exposure, per-room reflection probes (`extras.xr.reflectionProbes`), and `MOZ_lightmap` |
 | `three-live/layers` | `dist/three-live-layers.min.js` | A la carte host add-on: named layer discovery, visibility toggling, and soloing |
 | `three-live/section` | `dist/three-live-section.min.js` | A la carte host add-on: section-plane controller and UI overlay |
+| `three-live/prefabs` | `dist/three-live-prefabs.min.js` | Experimental, separate from `<three-live>`: `PrefabView` draws many copies of a few GLB models |
 | `three-live/tsl` | `dist/three-live-tsl.min.js` | Add-on: loop-free `THREE.TSL` & `MeshStandardNodeMaterial` shader compiler (`extras.tsl` → GLSL/WGSL/USDZ) |
 | `three-live/full` | `dist/three-live-full.min.js` | Standard + engine plugins (`studio`, `cad`, `procedural`, `animation`, `ai`, `tsl`; domain kits and a la carte host add-ons loaded separately) |
 | `three-live/compiler-bundle` | `dist/three-live-compiler-bundle.min.js` | Self-contained host-JS compiler bundle (`ThreeEngine.{compileToGLB, compileToUSDZ, glbToUSDZ}`) for apps embedding their own JS engine |

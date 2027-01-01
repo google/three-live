@@ -1227,6 +1227,8 @@ async function buildThreeLive() {
     ['src/section.ts', 'three-live-section', 'ThreeLiveSection'],
     ['src/explode.ts', 'three-live-explode', 'ThreeLiveExplode'],
     ['src/measure.ts', 'three-live-measure', 'ThreeLiveMeasure'],
+    // Experimental, standalone prefab renderer. Bundles its own three.js.
+    ['src/prefabs.ts', 'three-live-prefabs', 'ThreeLivePrefabs'],
   ]) {
     for (const [format, ext, globalName] of [
       ['esm', 'js', undefined],
@@ -1858,6 +1860,9 @@ async function buildThreeLive() {
   fs.writeFileSync(path.join(tlDist, 'three-live-layers.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-section.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-explode.d.ts'), rootDts);
+  fs.writeFileSync(
+      path.join(tlDist, 'three-live-prefabs.d.ts'),
+      "export * from './types/prefabs';\n");
   fs.writeFileSync(path.join(tlDist, 'three-live-measure.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-tsl.d.ts'), rootDts);
   fs.writeFileSync(
@@ -2698,6 +2703,9 @@ async function buildThreeLive() {
       path.join(tlDist, 'three-live-explode.min.js'),
       path.join(DIST_DIR, 'three-live-explode.min.js'));
   fs.copyFileSync(
+      path.join(tlDist, 'three-live-prefabs.min.js'),
+      path.join(DIST_DIR, 'three-live-prefabs.min.js'));
+  fs.copyFileSync(
       path.join(tlDist, 'three-live-measure.min.js'),
       path.join(DIST_DIR, 'three-live-measure.min.js'));
   fs.copyFileSync(
@@ -2794,6 +2802,8 @@ function reportSizes() {
     {name: 'three-live-layers.min.js', budgetKb: '9'},
     {name: 'three-live-section.min.js', budgetKb: '4'},
     {name: 'three-live-explode.min.js', budgetKb: '12'},
+    // Experimental prefab renderer. Nearly all of this is its own copy of three.js.
+    {name: 'three-live-prefabs.min.js', budgetKb: '154', noTerserBudgetKb: '160'},
     {name: 'three-live-measure.min.js', budgetKb: '16'},
     {name: 'three-live-tsl.min.js', budgetKb: '40'},
     // Viewer Slim Tier 3: +0.35 KB gz for the 5 shared-registry host wrappers

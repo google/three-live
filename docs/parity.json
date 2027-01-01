@@ -2438,6 +2438,25 @@
       }
     },
     {
+      "id": "bundle:three-live-prefabs.min.js",
+      "category": "bundle",
+      "name": "three-live-prefabs.min.js (experimental PrefabView / PrefabRenderer)",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/prefabs_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/PrefabRendererTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-filament/src/test/java/com/google/threelive/filament/PrefabPoolTest.kt"
+        }
+      }
+    },
+    {
       "id": "bundle:three-live-webgpu.min.js",
       "category": "bundle",
       "name": "three-live-webgpu.min.js",
