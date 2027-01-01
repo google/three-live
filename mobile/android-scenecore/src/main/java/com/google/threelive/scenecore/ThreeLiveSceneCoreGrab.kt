@@ -23,7 +23,6 @@ import androidx.xr.runtime.math.Pose
 import androidx.xr.runtime.math.Ray
 import androidx.xr.scenecore.Component
 import androidx.xr.scenecore.Entity
-import androidx.xr.scenecore.Component
 import androidx.xr.scenecore.EntityMoveListener
 import androidx.xr.scenecore.InputEvent
 import androidx.xr.scenecore.InteractableComponent
