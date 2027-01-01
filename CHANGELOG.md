@@ -24,6 +24,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Semantic IDs survive GLB reload:** Loading a GLB back into Three.js (`compileToThree` / the scene hydrator) no longer replaces an authored `userData.semanticId` with the node name. The name is still used when a node has no `semanticId`.
+
 ## [2.2.2] - 2026-12-31
 
 ### Fixed

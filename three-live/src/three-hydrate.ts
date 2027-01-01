@@ -976,11 +976,18 @@ export function hydrateGLBDataToThree(
       gn.extensions?.KHR_node_visibility?.visible ?? gn.visible ?? true;
     obj.visible = Boolean(vis);
 
-    // Preserve semantic identities and safe structured metadata.
+    // Preserve semantic identities and safe structured metadata. An authored
+    // `extras.semanticId` wins; the node name is only a fallback.
+    const extras = gn.extras && typeof gn.extras === 'object' ? gn.extras : {};
+    const authoredId =
+      typeof extras.semanticId === 'string' && extras.semanticId.trim()
+        ? extras.semanticId
+        : '';
+    const semanticId = authoredId || obj.name;
     obj.userData = {
-      ...(gn.extras && typeof gn.extras === 'object' ? gn.extras : {}),
+      ...extras,
       gltfNodeIndex: i,
-      ...(obj.name ? {semanticId: obj.name} : {}),
+      ...(semanticId ? {semanticId} : {}),
     };
 
     nodes.push(obj);

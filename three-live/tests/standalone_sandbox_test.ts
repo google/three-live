@@ -268,6 +268,28 @@ async function run() {
     assert.ok(cornerPins instanceof THREE.InstancedMesh);
     assert.equal(cornerPins.count, 4);
     assert.equal(tableTop.userData.semanticId, 'TableTop');
+
+    // An authored semanticId survives reload; blank or non-string IDs fall back to the name.
+    for (const [authored, expected] of [
+      ['table-7', 'table-7'],
+      ['  ', 'TableTop'],
+      [7, 'TableTop'],
+    ]) {
+      const {gltf, bin} = structuredRes.glbData;
+      const tagged = {
+        bin,
+        gltf: {
+          ...gltf,
+          // tslint:disable-next-line:no-any Raw glTF node JSON.
+          nodes: gltf.nodes.map((n: any) =>
+            n.name === 'TableTop' ? {...n, extras: {...n.extras, semanticId: authored}} : n,
+          ),
+        },
+      };
+      const reloaded = hydrateGLBDataToThree(tagged, THREE).nodesByName.get('TableTop');
+      assert.equal(reloaded?.userData.semanticId, expected);
+      assert.equal(reloaded?.name, 'TableTop');
+    }
     assert.equal(tableTop.userData.xr.anchor, 'floor');
     assert.equal(Object.getPrototypeOf(tableTop.userData.xr), null);
     assert.ok(deskLamp.material instanceof THREE.MeshPhysicalMaterial);

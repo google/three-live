@@ -70,8 +70,9 @@ generated.dispose();
 
 - `scene`: a `THREE.Group`.
 - `nodes`: `readonly THREE.Object3D[]`, indexed 1:1 with `glbData.gltf.nodes`.
-  Each one has `userData.gltfNodeIndex` and `userData.semanticId` (the node
-  name), plus the script's `userData` (for example `userData.xr`).
+  Each one has `userData.gltfNodeIndex` and `userData.semanticId` (the
+  authored `semanticId` if the node has one, otherwise the node name), plus the
+  script's `userData` (for example `userData.xr`).
 - `nodesByName`: `ReadonlyMap<string, THREE.Object3D>` (a `Map`, not a plain
   object—use `.get('MyNode')` or `[...nodesByName.keys()]` rather than
   `Object.keys()` or bracket indexing; if multiple nodes share a name, the first
