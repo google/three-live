@@ -89,13 +89,17 @@ class MeshoptDecoderRustTest {
       for (c in cases) {
         val src = MeshoptDecoder.encodeBuffer(data(c, 60), 60, c.stride, c.mode)
         val bad =
-          if (round % 3 == 0) src.copyOf(random.nextInt(src.size))
-          else src.copyOf().also { b -> repeat(3) { b[random.nextInt(b.size)] = random.nextInt().toByte() } }
+          if (round % 3 == 0) {
+            src.copyOf(random.nextInt(src.size))
+          } else {
+            src.copyOf().also { b -> repeat(3) { b[random.nextInt(b.size)] = random.nextInt().toByte() } }
+          }
         val kotlin = decode(false, bad, 60, c)
         val rust = decode(true, bad, 60, c)
         assertEquals("$c", kotlin.exceptionOrNull()?.message, rust.exceptionOrNull()?.message)
-        if (kotlin.isSuccess) assertArrayEquals("$c", kotlin.getOrThrow(), rust.getOrThrow())
-        else {
+        if (kotlin.isSuccess) {
+          assertArrayEquals("$c", kotlin.getOrThrow(), rust.getOrThrow())
+        } else {
           refused++
           assertNull(ThreeLiveNativeMeshopt.decode(bad, 60, c.stride, c.mode, c.filter))
         }

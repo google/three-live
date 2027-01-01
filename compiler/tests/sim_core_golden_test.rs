@@ -147,8 +147,8 @@ fn run(scene: &Value, nudge: f64) -> Value {
     let desc = describe(&scene["gltf"]).to_string();
     let mut w = World::from_json(&Json::parse(&desc).unwrap()).unwrap();
     for (i, b) in w.bodies.iter_mut().enumerate() {
-        for k in 0..3 {
-            b.init_pos[k] += nudge * ((i * 7 + k * 5) % 11) as f64 - nudge * 5.0;
+        for (k, p) in b.init_pos.iter_mut().enumerate() {
+            *p += nudge * ((i * 7 + k * 5) % 11) as f64 - nudge * 5.0;
         }
         b.pos = b.init_pos;
     }

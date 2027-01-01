@@ -189,10 +189,10 @@ fn write_all(w: &World, buf: &mut [f64]) {
     buf[H_CAMERA_ENGAGED] = flag(st.is_some_and(|s| s.camera_engaged));
     write_camera(w, buf);
     let (bodies, events) = buf[HEADER_LEN..].split_at_mut(w.bodies.len() * BODY_LEN);
-    for (b, r) in w.bodies.iter().zip(bodies.chunks_exact_mut(BODY_LEN)) {
+    for (b, r) in w.bodies.iter().zip(bodies.as_chunks_mut::<BODY_LEN>().0) {
         write_body(b, r);
     }
-    for (e, r) in w.events.iter().zip(events.chunks_exact_mut(EVENT_LEN)) {
+    for (e, r) in w.events.iter().zip(events.as_chunks_mut::<EVENT_LEN>().0) {
         write_event(e, r);
     }
 }
@@ -213,7 +213,7 @@ unsafe fn with_buffer(
         if buf.len() < buffer_len(w) {
             return ERR_ARGUMENT;
         }
-        for (b, r) in w.bodies.iter_mut().zip(buf[HEADER_LEN..].chunks_exact(BODY_LEN)) {
+        for (b, r) in w.bodies.iter_mut().zip(buf[HEADER_LEN..].as_chunks::<BODY_LEN>().0) {
             read_body(b, r);
         }
         f(w, buf)

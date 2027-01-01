@@ -1032,11 +1032,7 @@ fn parse_safe_meta_object(val: &Value, is_xr_scope: bool, out: &mut SafeMeta) ->
         }
     }
     // `semanticType` / `frames` describe a tagged object; without an ID they stay unsafe to merge.
-    if !is_xr_scope && out.semantic_id.is_none() && (out.semantic_type.is_some() || out.has_frames)
-    {
-        return false;
-    }
-    true
+    is_xr_scope || out.semantic_id.is_some() || (out.semantic_type.is_none() && !out.has_frames)
 }
 
 /// Parses a `node.extras` or `mesh.extras` object against the strict safe batching whitelist.

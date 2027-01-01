@@ -70,8 +70,9 @@ private constructor(private val world: XRSimWorld, private val sim: Sim, bodies:
         camera == world.characterCamera &&
         speed == world.characterSpeed &&
         jump == world.characterJump
-    )
+    ) {
       return false
+    }
     mode = world.characterMode
     camera = world.characterCamera
     speed = world.characterSpeed

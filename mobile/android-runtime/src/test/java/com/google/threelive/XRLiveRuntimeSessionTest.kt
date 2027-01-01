@@ -2171,9 +2171,11 @@ class XRLiveRuntimeSessionTest {
     // collider; it still hides the ball behind it from a finger tap.
     fun scene(withWall: Boolean): XRLiveRuntimeSession {
       val wall =
-        if (withWall)
+        if (withWall) {
           """,{"name": "Wall", "mesh": 1, "translation": [0, 0.4, 1], "extras": {"xr": {"collider": "none"}}}"""
-        else ""
+        } else {
+          ""
+        }
       val json =
         """{
           "nodes": [
