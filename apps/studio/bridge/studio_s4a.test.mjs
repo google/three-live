@@ -195,6 +195,7 @@ test('S2 solar invariants: merge viewer.solar over GLB, northYawDeg-only, option
     writeLog.length = 0;
     assert.equal(applySolarMeta({latitude: 37.8, longitude: -122.25}, false), true);
     assert.equal(state.get('northYaw'), '');
+    assert.equal(state.get('solarTz'), -8, 'omitted tzOffsetHours should derive from site longitude');
     const latIdx = writeLog.findIndex(([k]) => k === 'solarLatitude');
     const hsIdx = writeLog.findIndex(([k]) => k === 'hasSolar');
     assert.ok(latIdx >= 0 && hsIdx > latIdx, 'hasSolar must be written after solarLatitude');
@@ -216,6 +217,7 @@ test('S2 solar invariants: merge viewer.solar over GLB, northYawDeg-only, option
     assert.equal(state.get('hasSolar'), true);
     assert.equal(state.get('solarLatitude'), '35.68');
     assert.equal(state.get('solarLongitude'), '139.76');
+    assert.equal(state.get('solarTz'), 9, 'Tokyo longitude should derive UTC+9 when tzOffsetHours is omitted');
     assert.equal(state.get('northYaw'), '45');
 
     // 4. Plain scene clears solar coords to '' (never 0).

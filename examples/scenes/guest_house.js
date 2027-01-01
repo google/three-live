@@ -1857,7 +1857,7 @@ if (typeof camera !== 'undefined' && camera && camera.position) {
 }
 
 scene.userData.xr = {
-  solar: { latitude: 37.77, longitude: -122.42, northYawDeg: 0 },
+  solar: { latitude: 37.77, longitude: -122.42, tzOffsetHours: -8, northYawDeg: 0 },
 };
 
 scene.userData.threeLive = {
@@ -1877,7 +1877,7 @@ scene.userData.threeLive = {
     shadowMaps: 'auto',
     ambientOcclusion: 'gtao',
     bloom: 0.22,
-    solar: { latitude: 37.77, longitude: -122.42, northYawDeg: 0 },
+    solar: { latitude: 37.77, longitude: -122.42, tzOffsetHours: -8, northYawDeg: 0 },
   },
 };
 

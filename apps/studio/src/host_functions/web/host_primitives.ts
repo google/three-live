@@ -426,12 +426,14 @@ export const hostPrimitiveHandlers = {
         const lat = read('solarLatitude', '');
         const lon = read('solarLongitude', '');
         const ny = read('northYaw', '');
+        const tz = read('solarTz', '');
         if (lat !== '' && lat !== null && lat !== undefined) tl.setAttribute('solar-latitude', String(lat));
         else if (tl.hasAttribute('solar-latitude')) tl.removeAttribute('solar-latitude');
         if (lon !== '' && lon !== null && lon !== undefined) tl.setAttribute('solar-longitude', String(lon));
         else if (tl.hasAttribute('solar-longitude')) tl.removeAttribute('solar-longitude');
         if (ny !== '' && ny !== null && ny !== undefined) tl.setAttribute('north-yaw', String(ny));
         else if (tl.hasAttribute('north-yaw')) tl.removeAttribute('north-yaw');
+        if (tz !== '' && tz !== null && tz !== undefined) tl.setAttribute('solar-tz', String(tz));
       }
       if (a.applyRoomPreview) void applyRoomPreview();
       const completed = completePendingCompile(String(a.elapsedLabel || ''));

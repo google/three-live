@@ -132,7 +132,17 @@ export function applySolarMeta(solar, preserveUserTime) {
   const lonVal = finiteNumOrNull(solar.longitude);
   const lon = lonVal !== null ? lonVal : 0;
   const tzCandidate = finiteNumOrNull(solar.tzOffsetHours !== undefined ? solar.tzOffsetHours : solar.tz);
-  const fallbackTz = tzCandidate !== null ? tzCandidate : localTzOffsetHours();
+  // When a scene specifies solar coordinates without an explicit timezone,
+  // derive the offset from the site longitude (matching `daylight.ts`'s
+  // `lon / 15` default) instead of the viewer's local browser timezone so
+  // 12:00 stays solar noon at the building regardless of where it is opened.
+  const lonTz = lonVal !== null ? Math.round(lonVal / 15) : null;
+  const fallbackTz =
+    tzCandidate !== null
+      ? tzCandidate
+      : lonTz !== null
+        ? (lonTz === 0 ? 0 : lonTz)
+        : localTzOffsetHours();
   const tz = preserveUserTime ? readNum('solarTz', fallbackTz) : fallbackTz;
   const fallbackDate = typeof solar.date === 'string' && solar.date.trim() ? solar.date.trim() : localIsoDate();
   const curDate = preserveUserTime ? readStr('solarDate', '').trim() : '';
