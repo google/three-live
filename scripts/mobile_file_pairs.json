@@ -54,7 +54,6 @@
   ],
   "wrappers": {
     "Kernels": "Loads the Rust library.",
-    "NativeLayer": "Checks that Rust can be called.",
     "NativeThreeCompilerBackend": "Calls the Rust compiler.",
     "ThreeCompiler": "Public API for the Rust compiler.",
     "Capabilities": "Asks the platform for permissions."
