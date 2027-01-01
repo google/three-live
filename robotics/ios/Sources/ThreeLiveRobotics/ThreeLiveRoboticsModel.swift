@@ -83,6 +83,7 @@ public enum ThreeLiveRoboticsError: Error, LocalizedError {
   case createFailed(code: Int64, message: String)
   case nativeCallFailed(name: String, code: Int32)
   case invalidJointCount(expected: Int, actual: Int)
+  case invalidArgument(String)
 
   public var errorDescription: String? {
     switch self {
@@ -94,6 +95,8 @@ public enum ThreeLiveRoboticsError: Error, LocalizedError {
       return "\(name) failed with status \(code)"
     case .invalidJointCount(let expected, let actual):
       return "Expected \(expected) joint values, got \(actual)"
+    case .invalidArgument(let message):
+      return message
     }
   }
 }
@@ -120,7 +123,11 @@ public final class ThreeLiveRoboticsModel {
   public let linkWorldTrsOffset: Int
   public let frameWorldTrsOffset: Int
   public let totalDoubles: Int
+  public let robotCount: Int
+  public let rootLocalTrsOffset: Int
+  public let recordingBufferDoubles: Int
   public let movableNodeIndices: [Int]
+  public let robotRootNodeIndices: [Int]
 
   private var sharedBuffer: [Double]
 
@@ -183,8 +190,12 @@ public final class ThreeLiveRoboticsModel {
       self.linkWorldTrsOffset = Int(layout[Int(THREE_LIVE_ROBOTICS_LAYOUT_LINK_WORLD_TRS_OFFSET)])
       self.frameWorldTrsOffset = Int(layout[Int(THREE_LIVE_ROBOTICS_LAYOUT_FRAME_WORLD_TRS_OFFSET)])
       self.totalDoubles = Int(total)
+      self.robotCount = decoded.robots.count
+      self.rootLocalTrsOffset = Int(total)
+      self.recordingBufferDoubles = Int(total) + decoded.robots.count * Self.trsStride
       self.movableNodeIndices = decoded.movableNodes.map { $0.nodeIndex }
-      self.sharedBuffer = [Double](repeating: 0.0, count: Int(total))
+      self.robotRootNodeIndices = decoded.robots.map { $0.nodeIndex }
+      self.sharedBuffer = [Double](repeating: 0.0, count: max(self.recordingBufferDoubles, 1))
     } catch {
       three_live_robotics_destroy(createdHandle)
       throw error
@@ -214,10 +225,154 @@ public final class ThreeLiveRoboticsModel {
       sharedBuffer[i] = jointValues[i]
     }
     let status: Int32 = sharedBuffer.withUnsafeMutableBufferPointer { buf in
-      three_live_robotics_solve(handle, buf.baseAddress, buf.count)
+      three_live_robotics_solve(handle, buf.baseAddress, totalDoubles)
     }
     guard status == Int32(THREE_LIVE_ROBOTICS_OK) else {
       throw ThreeLiveRoboticsError.nativeCallFailed(name: "three_live_robotics_solve", code: status)
+    }
+  }
+
+  internal func createRecordingHandle(data: Data) throws -> Int64 {
+    lock.lock()
+    defer { lock.unlock() }
+    var errBuf = [UInt8](repeating: 0, count: 512)
+    let recHandle: Int64 = data.withUnsafeBytes { raw in
+      let ptr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self)
+      return errBuf.withUnsafeMutableBufferPointer { errPtr in
+        three_live_robotics_recording_create(handle, ptr, raw.count, errPtr.baseAddress, errPtr.count)
+      }
+    }
+    guard recHandle > 0 else {
+      let msg = String(cString: errBuf)
+      throw ThreeLiveRoboticsError.createFailed(
+        code: recHandle,
+        message: msg.isEmpty ? "unknown recording error" : msg)
+    }
+    return recHandle
+  }
+
+  internal func createEmbeddedRecordingHandleOrNil(glbData: Data) throws -> Int64? {
+    lock.lock()
+    defer { lock.unlock() }
+    var errBuf = [UInt8](repeating: 0, count: 512)
+    let recHandle: Int64 = glbData.withUnsafeBytes { raw in
+      let ptr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self)
+      return errBuf.withUnsafeMutableBufferPointer { errPtr in
+        three_live_robotics_recording_create_from_glb(
+          handle, ptr, raw.count, errPtr.baseAddress, errPtr.count)
+      }
+    }
+    if recHandle == 0 { return nil }
+    guard recHandle > 0 else {
+      let msg = String(cString: errBuf)
+      throw ThreeLiveRoboticsError.createFailed(
+        code: recHandle,
+        message: msg.isEmpty ? "unknown embedded recording error" : msg)
+    }
+    return recHandle
+  }
+
+  internal func sampleRecordingIntoSharedBuffer(
+    recordingHandle: Int64,
+    timeNs: UInt64,
+    trackStatuses: inout [UInt8],
+    gapInfo: inout [UInt64]
+  ) throws {
+    lock.lock()
+    defer { lock.unlock() }
+    let status: Int32 = sharedBuffer.withUnsafeMutableBufferPointer { buf in
+      trackStatuses.withUnsafeMutableBufferPointer { stPtr in
+        gapInfo.withUnsafeMutableBufferPointer { gapPtr in
+          three_live_robotics_recording_sample(
+            handle,
+            recordingHandle,
+            timeNs,
+            buf.baseAddress,
+            recordingBufferDoubles,
+            stPtr.baseAddress,
+            stPtr.count,
+            gapPtr.baseAddress,
+            gapPtr.count)
+        }
+      }
+    }
+    guard status == Int32(THREE_LIVE_ROBOTICS_OK) else {
+      throw ThreeLiveRoboticsError.nativeCallFailed(
+        name: "three_live_robotics_recording_sample", code: status)
+    }
+  }
+
+  /// Samples `recordingHandle` at `timeNs` and copies root + movable local TRS and resolved joints
+  /// atomically under a single `lock` acquisition, releasing `lock` before returning so callers
+  /// never hold `model.lock` across `session` / `RealityKit` callbacks.
+  internal func sampleRecordingAtomic(
+    recordingHandle: Int64,
+    timeNs: UInt64,
+    trackStatuses: inout [UInt8],
+    gapInfo: inout [UInt64],
+    combinedLocalTrs: inout [Double],
+    resolvedJoints: inout [Double]
+  ) throws {
+    lock.lock()
+    defer { lock.unlock() }
+    let status: Int32 = sharedBuffer.withUnsafeMutableBufferPointer { buf in
+      trackStatuses.withUnsafeMutableBufferPointer { stPtr in
+        gapInfo.withUnsafeMutableBufferPointer { gapPtr in
+          three_live_robotics_recording_sample(
+            handle,
+            recordingHandle,
+            timeNs,
+            buf.baseAddress,
+            recordingBufferDoubles,
+            stPtr.baseAddress,
+            stPtr.count,
+            gapPtr.baseAddress,
+            gapPtr.count)
+        }
+      }
+    }
+    guard status == Int32(THREE_LIVE_ROBOTICS_OK) else {
+      throw ThreeLiveRoboticsError.nativeCallFailed(
+        name: "three_live_robotics_recording_sample", code: status)
+    }
+    let rootDoubles = robotCount * Self.trsStride
+    let movableDoubles = movableNodeCount * Self.trsStride
+    if combinedLocalTrs.count < rootDoubles + movableDoubles {
+      combinedLocalTrs = [Double](repeating: 0.0, count: rootDoubles + movableDoubles)
+    }
+    for i in 0..<rootDoubles {
+      combinedLocalTrs[i] = sharedBuffer[rootLocalTrsOffset + i]
+    }
+    for i in 0..<movableDoubles {
+      combinedLocalTrs[rootDoubles + i] = sharedBuffer[movableLocalTrsOffset + i]
+    }
+    if resolvedJoints.count != jointCount {
+      resolvedJoints = [Double](repeating: 0.0, count: jointCount)
+    }
+    for i in 0..<jointCount {
+      resolvedJoints[i] = sharedBuffer[resolvedJointsOffset + i]
+    }
+  }
+
+  public func resolvedJointsCopy() -> [Double] {
+    lock.lock()
+    defer { lock.unlock() }
+    return Array(sharedBuffer[resolvedJointsOffset..<(resolvedJointsOffset + jointCount)])
+  }
+
+  public func withRootLocalTrs<R>(_ body: (UnsafeBufferPointer<Double>, Int) -> R) -> R {
+    lock.lock()
+    defer { lock.unlock() }
+    return sharedBuffer.withUnsafeBufferPointer { buf in
+      body(buf, rootLocalTrsOffset)
+    }
+  }
+
+  public func withSharedBuffer<R>(_ body: (UnsafeBufferPointer<Double>) -> R) -> R {
+    lock.lock()
+    defer { lock.unlock() }
+    return sharedBuffer.withUnsafeBufferPointer { buf in
+      body(buf)
     }
   }
 

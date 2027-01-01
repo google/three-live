@@ -329,4 +329,179 @@ class ThreeLiveRoboticsTest {
       assertTrue(ThreeLiveRoboticsNative.nativeRecordingCreateFromGlb(mHandle, glbBytes, errOut) < 0)
     }
   }
+
+  private fun packGlbWithEmbeddedRecording(jsonStr: String, tlrecBytes: ByteArray): ByteArray {
+    val root = JSONObject(jsonStr)
+    val binPad = (8 - (tlrecBytes.size % 8)) % 8
+    val bin = ByteArray(tlrecBytes.size + binPad)
+    tlrecBytes.copyInto(bin)
+    root.put("buffers", JSONArray().put(JSONObject().put("byteLength", bin.size)))
+    root.put(
+      "bufferViews",
+      JSONArray().put(
+        JSONObject()
+          .put("buffer", 0)
+          .put("byteOffset", 0)
+          .put("byteLength", tlrecBytes.size),
+      ),
+    )
+    val scenes = root.optJSONArray("scenes")
+    val sc = if (scenes != null && scenes.length() > 0) {
+      scenes.getJSONObject(root.optInt("scene", 0))
+    } else {
+      val newSc = JSONObject().put("nodes", JSONArray().put(0))
+      root.put("scene", 0)
+      root.put("scenes", JSONArray().put(newSc))
+      newSc
+    }
+    val ex = sc.optJSONObject("extras") ?: JSONObject().also { sc.put("extras", it) }
+    val tl = ex.optJSONObject("threeLive") ?: JSONObject().also { ex.put("threeLive", it) }
+    val rob = tl.optJSONObject("robotics") ?: JSONObject().also { tl.put("robotics", it) }
+    rob.put(
+      "recording",
+      JSONObject().put("version", 1).put("bufferView", 0).put("byteLength", tlrecBytes.size),
+    )
+
+    val rawJson = root.toString().toByteArray(Charsets.UTF_8)
+    var jsonLen = rawJson.size
+    while (jsonLen % 8 != 4) jsonLen++
+    val total = 20 + jsonLen + 8 + bin.size
+    val bb = ByteBuffer.allocate(total).order(ByteOrder.LITTLE_ENDIAN)
+    bb.put('g'.code.toByte()).put('l'.code.toByte()).put('T'.code.toByte()).put('F'.code.toByte())
+    bb.putInt(2)
+    bb.putInt(total)
+    bb.putInt(jsonLen)
+    bb.putInt(0x4E4F534A)
+    bb.put(rawJson)
+    repeat(jsonLen - rawJson.size) { bb.put(0x20.toByte()) }
+    bb.putInt(bin.size)
+    bb.putInt(0x004E4942)
+    bb.put(bin)
+    return bb.array()
+  }
+
+  @Test
+  fun replayControllerSeekVsPlayEquivalenceAndEmbeddedGlb() {
+    requireOrAssumeNative()
+    val td = testdataDir()
+    val goldens = JSONObject(File(td, "replay_goldens.json").readText())
+    val jTol = goldens.getDouble("jointTolerance")
+    val posTol = goldens.getDouble("positionToleranceMeters")
+    val rotTol = goldens.getDouble("rotationToleranceRadians")
+    val cases = goldens.getJSONArray("cases")
+
+    val expectedOverall = mapOf(
+      "valid" to RobotReplayOverallStatus.VALID,
+      "partial_gap" to RobotReplayOverallStatus.PARTIAL_GAP,
+      "all_gap" to RobotReplayOverallStatus.ALL_GAP,
+      "no_data" to RobotReplayOverallStatus.NO_DATA,
+    )
+
+    for (ci in 0 until cases.length()) {
+      val c = cases.getJSONObject(ci)
+      val name = c.getString("name")
+      val modelJson = File(td, c.getString("model")).readText()
+      val tlrecBytes = File(td, c.getString("recording")).readBytes()
+      val embGlbBytes = packGlbWithEmbeddedRecording(modelJson, tlrecBytes)
+
+      val session = XRLiveRuntimeSession.fromGlb(ByteBuffer.wrap(embGlbBytes))
+      val ctrl = ThreeLiveRoboticsReplayController.fromEmbeddedGlbOrNull(session, embGlbBytes)
+      assertNotNull("$name: expected embedded recording controller", ctrl)
+
+      ctrl!!.use { replay ->
+        assertEquals(c.getLong("durationNs"), replay.state.durationNs)
+
+        // Collect all probe timestamps in ascending order and play forward to each.
+        val samplesJson = c.getJSONArray("samples")
+        val samplesList = List(samplesJson.length()) { samplesJson.getJSONObject(it) }
+        val sorted = samplesList.sortedBy { it.getLong("queryTimeNs") }
+
+        val playedStateByQuery = HashMap<Long, RobotReplayState>()
+        val playedRootMatByQuery = HashMap<Long, DoubleArray>()
+        val rootNodeIdx = replay.model.metadata.robots[0].nodeIndex
+
+        replay.play()
+        var prevT = 0L
+        for (s in sorted) {
+          val qT = s.getLong("queryTimeNs")
+          val target = qT.coerceAtMost(replay.state.durationNs)
+          val dt = (target - prevT).coerceAtLeast(0L)
+          if (dt > 0L) {
+            replay.advance(dt)
+          }
+          prevT = replay.state.currentTimeNs
+          playedStateByQuery[qT] = replay.state
+          val m = DoubleArray(16)
+          assertTrue(session.nodeSceneMatrix(rootNodeIdx, m))
+          playedRootMatByQuery[qT] = m
+        }
+
+        // Pause and seek in reverse order; assert exact equivalence with played state + goldens!
+        replay.pause()
+        for (s in samplesList.reversed()) {
+          val qT = s.getLong("queryTimeNs")
+          val sought = replay.seekTo(qT)
+          val played = playedStateByQuery[qT]!!
+          assertEquals("$name t=$qT overall", expectedOverall[s.getString("overallStatus")], sought.overallStatus)
+          assertEquals("$name t=$qT seek vs play overall", played.overallStatus, sought.overallStatus)
+          assertEquals("$name t=$qT seek vs play gapStart", played.activeGapStartNs, sought.activeGapStartNs)
+          assertEquals("$name t=$qT seek vs play gapEnd", played.activeGapEndNs, sought.activeGapEndNs)
+          assertEquals("$name t=$qT seek vs play jointStatuses", played.jointStatuses, sought.jointStatuses)
+          assertEquals("$name t=$qT seek vs play baseStatuses", played.robotBaseStatuses, sought.robotBaseStatuses)
+
+          val expResolved = s.getJSONArray("resolvedJoints")
+          for (ji in 0 until expResolved.length()) {
+            assertEquals(played.resolvedJoints[ji], sought.resolvedJoints[ji], 0.0)
+            assertEquals(expResolved.getDouble(ji), sought.resolvedJoints[ji], jTol)
+          }
+
+          // Verify root scene matrix in XRLiveRuntimeSession matches played matrix bit-for-bit!
+          val curMat = DoubleArray(16)
+          assertTrue(session.nodeSceneMatrix(rootNodeIdx, curMat))
+          val playMat = playedRootMatByQuery[qT]!!
+          for (k in 0 until 16) {
+            assertEquals("$name t=$qT rootMat[$k]", playMat[k], curMat[k], 1e-12)
+          }
+
+          // Verify frame world poses against golden!
+          val expFrames = s.getJSONArray("frameWorldTrs")
+          for (fi in 0 until expFrames.length()) {
+            val ef = expFrames.getJSONObject(fi)
+            val gf = replay.model.frameWorldPose(fi)
+            assertTrue(vec3Err(gf.translation, ef.getJSONArray("translation")) <= posTol)
+            assertTrue(quatAngleErr(gf.rotation, ef.getJSONArray("rotation")) <= rotTol)
+          }
+        }
+
+        // Verify robot-space frame pose & close()-while-playing listener notification!
+        if (replay.model.metadata.frames.isNotEmpty()) {
+          val fid = replay.model.metadata.frames[0].id
+          assertNotNull(replay.getFramePose(fid))
+          assertNotNull(replay.getFramePoseInRobotSpace(fid))
+        }
+        var stoppedOnClose = false
+        replay.addStateListener { st -> if (!st.playing) stoppedOnClose = true }
+        replay.play()
+        assertTrue(replay.state.playing)
+        replay.close()
+        assertTrue(replay.isClosed)
+        assertTrue("close() while playing must notify listeners playing=false", stoppedOnClose)
+      }
+    }
+
+    // Verify formatReplayTime centisecond rounding & gap bucketing DoS cap.
+    assertEquals("00:10.00", formatReplayTime(9_999_000_000L))
+    assertEquals("01:00.00", formatReplayTime(59_999_000_000L))
+    val manyGaps = List(50_000) { i ->
+      val start = i.toLong() * 20_000L
+      RobotTimelineGap(
+        startNs = start,
+        endNs = start + 10_000L,
+        kind = if (i == 25_000) RobotTimelineGapKind.ALL else RobotTimelineGapKind.PARTIAL,
+      )
+    }
+    val bucketed = bucketTimelineGaps(manyGaps, 1_000_000_000L)
+    assertTrue("bucketed gaps ${bucketed.size} must be <= 256", bucketed.size <= 256)
+    assertTrue("ALL kind must be preserved when merged", bucketed.any { it.kind == RobotTimelineGapKind.ALL })
+  }
 }

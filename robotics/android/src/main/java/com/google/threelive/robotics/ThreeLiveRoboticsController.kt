@@ -225,7 +225,7 @@ class ThreeLiveRoboticsController(
   }
 
   companion object {
-    private fun transformWorldPoseToNodeSpace(rootMatColMajor: DoubleArray, world: RobotPose): RobotPose {
+    internal fun transformWorldPoseToNodeSpace(rootMatColMajor: DoubleArray, world: RobotPose): RobotPose {
       val sx = kotlin.math.hypot(kotlin.math.hypot(rootMatColMajor[0], rootMatColMajor[1]), rootMatColMajor[2])
       val sy = kotlin.math.hypot(kotlin.math.hypot(rootMatColMajor[4], rootMatColMajor[5]), rootMatColMajor[6])
       val sz = kotlin.math.hypot(kotlin.math.hypot(rootMatColMajor[8], rootMatColMajor[9]), rootMatColMajor[10])

@@ -151,7 +151,16 @@ public final class ThreeLiveRoboticsController: ObservableObject {
     let meta = model.metadata.frames[idx]
     let world = model.frameWorldPose(at: idx)
     guard let rootNi = robotRootNodeById[meta.robotId] else { return world }
-    let m = session.sceneMatrix(of: rootNi)
+    return Self.transformWorldPoseToRobotSpace(
+      session: session, rootNodeIndex: rootNi, world: world)
+  }
+
+  internal static func transformWorldPoseToRobotSpace(
+    session: XRLiveRuntimeSession,
+    rootNodeIndex: Int,
+    world: RobotPose
+  ) -> RobotPose {
+    let m = session.sceneMatrix(of: rootNodeIndex)
     let trs = XRSpatialMath.decompose(m)
     let scale = Double(trs.scale.x + trs.scale.y + trs.scale.z) / 3.0
     guard scale.isFinite, scale > 1e-12 else { return world }
@@ -160,8 +169,8 @@ public final class ThreeLiveRoboticsController: ObservableObject {
     let dx = (world.translation[0] - Double(trs.translation.x)) / scale
     let dy = (world.translation[1] - Double(trs.translation.y)) / scale
     let dz = (world.translation[2] - Double(trs.translation.z)) / scale
-    let t = Self.quatRotate(invQ, dx, dy, dz)
-    let q = Self.quatNormalize(Self.quatMul(invQ, world.rotation))
+    let t = quatRotate(invQ, dx, dy, dz)
+    let q = quatNormalize(quatMul(invQ, world.rotation))
     return RobotPose(translation: t, rotation: q)
   }
 

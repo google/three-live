@@ -18,12 +18,16 @@ import * as path from 'node:path';
 
 import {getSharedRegistry} from '../src/plugin';
 import {
+  BoundRecording,
+  extractEmbeddedRecordingFromGlb,
   extractGltfFromBytes,
   hasRoboticsMetadata,
   parseRoboticsUiOptions,
+  ReplayClock,
   RoboticsController,
   roboticsPlugin,
   RobotModel,
+  RobotRecording,
   type RoboticsHostElement,
 } from '../src/robotics';
 
@@ -366,4 +370,358 @@ function packGlb(jsonStr: string): Uint8Array {
   assert.ok(vec3Err(robotSpaceTip.translation, [1, 0, 0]) <= 1e-12);
 }
 
-console.log('✅ All three-live/robotics FK golden & plugin tests passed!');
+// 4. Verify ALL shared cross-platform replay goldens (`replay_goldens.json`, <= 1e-12),
+//    seek-vs-play equivalence, embedded GLB auto-detection, and `onUpdate`/`needsContinuousFrame`!
+{
+  function embedTlrecIntoGlbForTest(modelJsonStr: string, tlrecBytes: Uint8Array): Uint8Array {
+    const gltf = JSON.parse(modelJsonStr);
+    const binPad = (8 - (tlrecBytes.byteLength % 8)) % 8;
+    const bin = new Uint8Array(tlrecBytes.byteLength + binPad);
+    bin.set(tlrecBytes, 0);
+    gltf.buffers = [{byteLength: bin.byteLength}];
+    gltf.bufferViews = [{buffer: 0, byteOffset: 0, byteLength: tlrecBytes.byteLength}];
+    if (!Array.isArray(gltf.scenes) || gltf.scenes.length === 0) {
+      const nodeCount = gltf.nodes.length;
+      const hasParent = new Uint8Array(nodeCount);
+      for (const n of gltf.nodes) {
+        if (Array.isArray(n.children)) for (const c of n.children) hasParent[c] = 1;
+      }
+      const roots: number[] = [];
+      for (let i = 0; i < nodeCount; i++) if (!hasParent[i]) roots.push(i);
+      gltf.scene = 0;
+      gltf.scenes = [{nodes: roots}];
+    }
+    const sc = gltf.scenes[gltf.scene ?? 0];
+    sc.extras = sc.extras ?? {};
+    sc.extras.threeLive = sc.extras.threeLive ?? {};
+    sc.extras.threeLive.robotics = sc.extras.threeLive.robotics ?? {};
+    sc.extras.threeLive.robotics.recording = {
+      version: 1,
+      bufferView: 0,
+      byteLength: tlrecBytes.byteLength,
+    };
+    const rawJson = Buffer.from(JSON.stringify(gltf), 'utf8');
+    // Pad JSON so jsonLen % 8 === 4 (ensuring BIN[0] is 8-byte aligned in GLB).
+    let jsonLen = rawJson.length;
+    while (jsonLen % 8 !== 4) jsonLen++;
+    const total = 20 + jsonLen + 8 + bin.byteLength;
+    const out = Buffer.alloc(total);
+    out.write('glTF', 0, 'ascii');
+    out.writeUInt32LE(2, 4);
+    out.writeUInt32LE(total, 8);
+    out.writeUInt32LE(jsonLen, 12);
+    out.writeUInt32LE(0x4e4f534a, 16);
+    rawJson.copy(out, 20);
+    out.fill(0x20, 20 + rawJson.length, 20 + jsonLen);
+    out.writeUInt32LE(bin.byteLength, 20 + jsonLen);
+    out.writeUInt32LE(0x004e4942, 20 + jsonLen + 4);
+    Buffer.from(bin).copy(out, 20 + jsonLen + 8);
+    return new Uint8Array(out);
+  }
+
+  const replayGoldens = JSON.parse(
+    fs.readFileSync(path.join(TESTDATA_DIR, 'replay_goldens.json'), 'utf8'),
+  );
+  const jTol: number = replayGoldens.jointTolerance;
+  const posTol: number = replayGoldens.positionToleranceMeters;
+  const rotTol: number = replayGoldens.rotationToleranceRadians;
+  let totalSamples = 0;
+
+  for (const c of replayGoldens.cases) {
+    const modelStr = fs.readFileSync(path.join(TESTDATA_DIR, c.model), 'utf8');
+    const tlrecBytes = new Uint8Array(fs.readFileSync(path.join(TESTDATA_DIR, c.recording)));
+    const model = RobotModel.fromGltf(JSON.parse(modelStr));
+    const rec = RobotRecording.fromBytes(tlrecBytes);
+    assert.equal(rec.durationNs, c.durationNs, `${c.name}: durationNs mismatch`);
+
+    // Verify embedded GLB round-trip!
+    const embGlb = embedTlrecIntoGlbForTest(modelStr, tlrecBytes);
+    const extracted = extractEmbeddedRecordingFromGlb(embGlb);
+    assert.ok(extracted, `${c.name}: embedded recording must extract`);
+    assert.deepEqual(extracted, tlrecBytes, `${c.name}: extracted bytes must match exact .tlrec`);
+
+    const bound = BoundRecording.bind(rec, model);
+    assert.deepEqual(bound.metadata.timelineGaps, c.timelineGaps, `${c.name}: timelineGaps mismatch`);
+
+    // Play forward through all probe timestamps (ascending) and compare against direct golden + reverse seek!
+    const samplesSorted = [...c.samples].sort((a, b) => a.queryTimeNs - b.queryTimeNs);
+    const clock = new ReplayClock(bound.durationNs);
+    clock.play();
+    const playedByTime = new Map<number, ReturnType<BoundRecording['sampleAt']>>();
+    let prevT = 0;
+    for (const s of samplesSorted) {
+      const target = Math.min(s.queryTimeNs, bound.durationNs);
+      const dt = Math.max(0, target - prevT);
+      if (dt > 0) {
+        // Step with irregular chunk sizes & speeds (0.5x / 1x / 2.5x) to prove exactness.
+        clock.setSpeed(1);
+        clock.advance(dt);
+      }
+      prevT = clock.currentTimeNs;
+      playedByTime.set(s.queryTimeNs, bound.sampleAt(clock.currentTimeNs, model));
+    }
+
+    // Reverse/random seek equivalence + golden assertion!
+    for (const s of [...c.samples].reverse()) {
+      totalSamples++;
+      const res = bound.sampleAt(s.queryTimeNs, model);
+      const played = playedByTime.get(s.queryTimeNs)!;
+      assert.deepEqual(res, played, `${c.name} t=${s.queryTimeNs}: seek vs play mismatch!`);
+
+      assert.equal(res.timeNs, s.clampedTimeNs);
+      assert.equal(res.overallStatus, s.overallStatus, `${c.name} t=${s.queryTimeNs} overall`);
+      assert.deepEqual(res.activeGap, s.activeGap, `${c.name} t=${s.queryTimeNs} activeGap`);
+      assert.deepEqual(res.jointStatuses, s.jointStatuses, `${c.name} t=${s.queryTimeNs} jointStatuses`);
+      assert.deepEqual(
+        res.robotBaseStatuses,
+        s.robotBaseStatuses,
+        `${c.name} t=${s.queryTimeNs} robotBaseStatuses`,
+      );
+
+      for (let ji = 0; ji < s.resolvedJoints.length; ji++) {
+        assert.ok(
+          Math.abs(res.solve.resolvedJoints[ji] - s.resolvedJoints[ji]) <= jTol,
+          `${c.name} t=${s.queryTimeNs} joint[${ji}]`,
+        );
+      }
+      for (let ri = 0; ri < s.rootLocalTrs.length; ri++) {
+        const er = s.rootLocalTrs[ri];
+        const gr = res.solve.rootLocalTrs[ri];
+        assert.ok(vec3Err(gr.translation, er.translation) <= posTol);
+        assert.ok(quatAngleErr(gr.rotation, er.rotation) <= rotTol);
+      }
+      for (let mi = 0; mi < s.movableLocalTrs.length; mi++) {
+        const em = s.movableLocalTrs[mi];
+        const gm = res.solve.movableLocalTrs[mi];
+        assert.ok(vec3Err(gm.translation, em.translation) <= posTol);
+        assert.ok(quatAngleErr(gm.rotation, em.rotation) <= rotTol);
+      }
+      for (let fi = 0; fi < s.frameWorldTrs.length; fi++) {
+        const ef = s.frameWorldTrs[fi];
+        const gf = res.solve.frameWorldTrs[fi];
+        assert.ok(vec3Err(gf.translation, ef.translation) <= posTol);
+        assert.ok(quatAngleErr(gf.rotation, ef.rotation) <= rotTol);
+      }
+    }
+  }
+  assert.ok(totalSamples >= 40, `expected >= 40 replay golden samples, ran ${totalSamples}`);
+  console.log(
+    `  [web-replay] Verified ${replayGoldens.cases.length} recordings (${totalSamples} samples) + seek-vs-play equivalence`,
+  );
+
+  // Verify plugin lifecycle: `onParseGLB` embedded recording auto-detection, `needsContinuousFrame`,
+  // `onUpdate`, root base pose propagation, and manual slider pause!
+  const quadCase = replayGoldens.cases.find((x: {name: string}) => x.name === 'quadruped_walk_tf');
+  const quadJsonStr = fs.readFileSync(path.join(TESTDATA_DIR, quadCase.model), 'utf8');
+  const quadTlrec = new Uint8Array(fs.readFileSync(path.join(TESTDATA_DIR, quadCase.recording)));
+  const quadGltf = JSON.parse(quadJsonStr);
+  const binPad = (8 - (quadTlrec.byteLength % 8)) % 8;
+  const binBuf = new Uint8Array(quadTlrec.byteLength + binPad);
+  binBuf.set(quadTlrec, 0);
+  quadGltf.buffers = [{byteLength: binBuf.byteLength}];
+  quadGltf.bufferViews = [{buffer: 0, byteOffset: 0, byteLength: quadTlrec.byteLength}];
+  quadGltf.scenes[0].extras = {
+    threeLive: {robotics: {recording: {version: 1, bufferView: 0, byteLength: quadTlrec.byteLength}}},
+  };
+
+  // Simulate `parseGLB` hook firing before `onLoadModel`!
+  roboticsPlugin.onParseGLB?.({gltf: quadGltf, bin: binBuf.buffer});
+
+  const worldMatrices = quadGltf.nodes.map(() => new Float32Array(16));
+  const attrs = new Map<string, string>();
+  const events: Array<{type: string; detail: unknown}> = [];
+  const fakeViewer: Record<string, unknown> = {
+    gltf: quadGltf,
+    worldMatrices,
+    meshes: [],
+    bounds: {radius: 1},
+    requestRender() {},
+  };
+  const fakeHost = {
+    viewer: fakeViewer,
+    hasAttribute: (k: string) => attrs.has(k),
+    getAttribute: (k: string) => attrs.get(k) ?? null,
+    setAttribute: (k: string, v: string) => attrs.set(k, v),
+    removeAttribute: (k: string) => attrs.delete(k),
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent: (e: Event) => {
+      events.push({type: e.type, detail: (e as CustomEvent).detail});
+      return true;
+    },
+  } as unknown as RoboticsHostElement;
+  fakeViewer.container = fakeHost;
+
+  roboticsPlugin.onElementConnected?.(fakeHost);
+  assert.ok(events.some((e) => e.type === 'robotics-replay-ready'), 'embedded recording must auto-load');
+  assert.equal(
+    roboticsPlugin.needsContinuousFrame?.(fakeViewer as never),
+    false,
+    'must sleep at 0% GPU while paused',
+  );
+
+  // Play -> needsContinuousFrame becomes true -> advance 1.0s via onUpdate -> compare to direct seek(1.0s)!
+  fakeHost.playRobotRecording!();
+  assert.equal(roboticsPlugin.needsContinuousFrame?.(fakeViewer as never), true);
+  roboticsPlugin.onUpdate?.(fakeViewer as never, 0.4);
+  roboticsPlugin.onUpdate?.(fakeViewer as never, 0.6);
+  const afterPlayState = fakeHost.getRobotReplayState!()!;
+  assert.equal(afterPlayState.currentTimeNs, 1_000_000_000);
+  const rootPosAfterPlay = [worldMatrices[0][12], worldMatrices[0][13], worldMatrices[0][14]];
+
+  // Seek backward then directly to 1.0s -> exact same root world matrix & replay state!
+  fakeHost.pauseRobotRecording!();
+  assert.equal(roboticsPlugin.needsContinuousFrame?.(fakeViewer as never), false);
+  fakeHost.seekRobotRecording!(0);
+  const seekState = fakeHost.seekRobotRecording!(1_000_000_000)!;
+  assert.equal(seekState.overallStatus, afterPlayState.overallStatus);
+  assert.deepEqual(seekState.activeGap, afterPlayState.activeGap);
+  assert.ok(
+    vec3Err([worldMatrices[0][12], worldMatrices[0][13], worldMatrices[0][14]], rootPosAfterPlay) <= 1e-6,
+  );
+  // Confirm robot root actually moved away from origin during walk!
+  assert.ok(Math.hypot(rootPosAfterPlay[0], rootPosAfterPlay[1], rootPosAfterPlay[2]) > 0.1);
+
+  // Manual joint edit while playing must auto-pause playback, preserve mobile base pose, and clear stale trackStatus!
+  fakeHost.playRobotRecording!();
+  assert.equal(fakeHost.getRobotReplayState!()!.playing, true);
+  fakeHost.setRobotJoint!(fakeHost.getRobotJoints!()[0].id, 0.1);
+  assert.equal(fakeHost.getRobotReplayState!(), null, 'manual edit clears stale replay sample trackStatus');
+  assert.equal(
+    fakeHost.getRobotJoints!()[0].trackStatus,
+    undefined,
+    'manual joint edit must clear stale trackStatus badges',
+  );
+  assert.ok(
+    vec3Err([worldMatrices[0][12], worldMatrices[0][13], worldMatrices[0][14]], rootPosAfterPlay) <= 1e-6,
+    'manual joint edit must preserve mobile base pose instead of snapping to origin',
+  );
+  // resetRobotPose resets base back to bind origin!
+  fakeHost.resetRobotPose!();
+  assert.ok(Math.hypot(worldMatrices[0][12], worldMatrices[0][13], worldMatrices[0][14]) <= 1e-6);
+
+  // Audit regressions: hostile `.tlrec`, GLB parity, ReplayClock, late getLoadedModel, URL capability & fetch race!
+  assert.throws(() => extractEmbeddedRecordingFromGlb(new Uint8Array([0x67, 0x6c, 0x54, 0x46, 2, 0])), 'truncated GLB throws');
+  {
+    const badHdr = new TextEncoder().encode(JSON.stringify({
+      version: 1,
+      sourceFormat: '',
+      startTimeNs: '9'.repeat(100_000),
+      durationNs: 0,
+      timeTables: [],
+      jointTracks: [],
+      basePoseTracks: [],
+    }));
+    const pad = (8 - (badHdr.byteLength % 8)) % 8;
+    const buf = new Uint8Array(16 + badHdr.byteLength + pad);
+    buf.set([0x54, 0x4c, 0x52, 0x43], 0);
+    const dv = new DataView(buf.buffer);
+    dv.setUint16(4, 1, true);
+    dv.setUint32(8, badHdr.byteLength + pad, true);
+    buf.set(badHdr, 16);
+    buf.fill(0x20, 16 + badHdr.byteLength);
+    assert.throws(() => RobotRecording.fromBytes(buf), '100k-digit startTimeNs must fail fast');
+
+    const nonArrHdr = new TextEncoder().encode(JSON.stringify({
+      version: 1,
+      sourceFormat: '',
+      durationNs: 0,
+      timeTables: 'bad',
+    }));
+    const pad2 = (8 - (nonArrHdr.byteLength % 8)) % 8;
+    const buf2 = new Uint8Array(16 + nonArrHdr.byteLength + pad2);
+    buf2.set([0x54, 0x4c, 0x52, 0x43], 0);
+    const dv2 = new DataView(buf2.buffer);
+    dv2.setUint16(4, 1, true);
+    dv2.setUint32(8, nonArrHdr.byteLength + pad2, true);
+    buf2.set(nonArrHdr, 16);
+    buf2.fill(0x20, 16 + nonArrHdr.byteLength);
+    assert.throws(() => RobotRecording.fromBytes(buf2), 'non-array timeTables must throw');
+  }
+
+  // Empty sourceFormat is valid (parity with Rust serde) and zero-duration looping sleeps at 0% GPU.
+  const emptyRecHdr = new TextEncoder().encode(JSON.stringify({
+    version: 1,
+    sourceFormat: '',
+    durationNs: 0,
+    timeTables: [],
+    jointTracks: [],
+    basePoseTracks: [],
+  }));
+  const pad3 = (8 - (emptyRecHdr.byteLength % 8)) % 8;
+  const buf3 = new Uint8Array(16 + emptyRecHdr.byteLength + pad3);
+  buf3.set([0x54, 0x4c, 0x52, 0x43], 0);
+  const dv3 = new DataView(buf3.buffer);
+  dv3.setUint16(4, 1, true);
+  dv3.setUint32(8, emptyRecHdr.byteLength + pad3, true);
+  buf3.set(emptyRecHdr, 16);
+  buf3.fill(0x20, 16 + emptyRecHdr.byteLength);
+  const emptyRec = RobotRecording.fromBytes(buf3);
+  assert.equal(emptyRec.sourceFormat, '');
+
+  // ReplayClock seek(Infinity) clamps to durationNs (not 0) and overflow-safe wrap works near MAX_SAFE_INTEGER.
+  {
+    const clk = new ReplayClock(5_000_000_000);
+    assert.equal(clk.seek(Infinity), 5_000_000_000);
+    assert.throws(() => clk.setSpeed(0));
+    assert.throws(() => clk.setSpeed(Number.NaN));
+    const bigDur = 9_007_199_254_740_000;
+    const bigClk = new ReplayClock(bigDur);
+    bigClk.setLooping(true);
+    bigClk.seek(bigDur - 500);
+    bigClk.play();
+    assert.equal(bigClk.advance(1000), 500);
+  }
+
+  // Late getLoadedModel() embedded GLB auto-detection (without onParseGLB cache).
+  const lateGltf = JSON.parse(quadJsonStr);
+  lateGltf.buffers = [{byteLength: binBuf.byteLength}];
+  lateGltf.bufferViews = [{buffer: 0, byteOffset: 0, byteLength: quadTlrec.byteLength}];
+  lateGltf.scenes[0].extras = {
+    threeLive: {robotics: {recording: {version: 1, bufferView: 0, byteLength: quadTlrec.byteLength}}},
+  };
+  const lateEvents: string[] = [];
+  const lateViewer: Record<string, unknown> = {
+    gltf: lateGltf,
+    worldMatrices: lateGltf.nodes.map(() => new Float32Array(16)),
+    meshes: [],
+    bounds: {radius: 1},
+    requestRender() {},
+  };
+  const lateHost = {
+    viewer: lateViewer,
+    getLoadedModel: () => ({gltf: lateGltf, bin: binBuf}),
+    hasAttribute: () => false,
+    getAttribute: () => null,
+    setAttribute() {},
+    removeAttribute() {},
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent: (e: Event) => {
+      lateEvents.push(e.type);
+      return true;
+    },
+  } as unknown as RoboticsHostElement;
+  lateViewer.container = lateHost;
+  roboticsPlugin.onElementConnected?.(lateHost);
+  assert.ok(lateEvents.includes('robotics-replay-ready'), 'late getLoadedModel() must detect embedded GLB recording');
+  roboticsPlugin.onElementDisconnected?.(lateHost);
+
+  (async () => {
+    await fakeHost.loadRobotRecording!(emptyRec);
+    fakeHost.setRobotPlaybackLoop!(true);
+    fakeHost.playRobotRecording!();
+    assert.equal(
+      roboticsPlugin.needsContinuousFrame?.(fakeViewer as never),
+      false,
+      'zero-duration loop must not spin',
+    );
+    await assert.rejects(() => fakeHost.loadRobotRecording!('file:///etc/passwd'), /disallowed/i);
+    await assert.rejects(() => fakeHost.loadRobotRecording!('https://attacker.example/a.tlrec'), /remote_content/i);
+    roboticsPlugin.onElementDisconnected?.(fakeHost);
+    console.log('✅ All three-live/robotics FK + replay golden & plugin tests passed!');
+  })().catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });
+}

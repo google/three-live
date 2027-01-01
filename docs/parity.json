@@ -2400,6 +2400,25 @@
       }
     },
     {
+      "id": "runtime:robotics-recording-replay",
+      "category": "runtime",
+      "name": "Robotics .tlrec v1 and embedded GLB recording replay with gap-aware scrubber and seek-vs-play equivalence",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/robotics_plugin_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "robotics/ios/Tests/ThreeLiveRoboticsTests/ThreeLiveRoboticsTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "robotics/android/src/test/java/com/google/threelive/robotics/ThreeLiveRoboticsTest.kt"
+        }
+      }
+    },
+    {
       "id": "bundle:three-live-section.min.js",
       "category": "bundle",
       "name": "three-live-section.min.js",

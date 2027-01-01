@@ -274,5 +274,211 @@ final class ThreeLiveRoboticsTests: XCTestCase {
         XCTAssertEqual(Double(offPos.z), 0.0, accuracy: 1e-4)
       }
     }
+
+    @MainActor
+    func testRealityKitReplayMovesRobotRootAndJointsIdenticallyOnSeekVsPlay() throws {
+      let td = testdataURL()
+      let raw = try Data(contentsOf: td.appendingPathComponent("mujoco/go2_mjcf.gltf.json"))
+      let tlrec = try Data(contentsOf: td.appendingPathComponent("recordings/quadruped_walk_tf.tlrec"))
+      let glb = packGlb(raw)
+      let session = try XCTUnwrap(XRLiveRuntimeSession(glbData: glb))
+
+      let root = Entity()
+      let robotRoot = Entity(); robotRoot.name = "go2"
+      robotRoot.transform.rotation = simd_quatf(ix: -0.5, iy: -0.5, iz: -0.5, r: 0.5)
+      let baseLink = Entity(); baseLink.name = "base"
+      root.addChild(robotRoot)
+      robotRoot.addChild(baseLink)
+
+      let rk = XRLiveRealityKitSession(session: session, root: root)
+      let replay = try ThreeLiveRoboticsReplayController(realityKit: rk, glbData: glb, tlrecData: tlrec)
+
+      replay.play()
+      replay.advance(dtNanos: 400_000_000)
+      replay.advance(dtNanos: 600_000_000)
+      let playedPos = robotRoot.transformMatrix(relativeTo: root).columns.3
+      let playedState = replay.state
+
+      replay.pause()
+      replay.seek(toNs: 0)
+      let soughtState = replay.seek(toNs: 1_000_000_000)
+      let soughtPos = robotRoot.transformMatrix(relativeTo: root).columns.3
+
+      XCTAssertEqual(soughtState.overallStatus, playedState.overallStatus)
+      XCTAssertEqual(soughtState.resolvedJoints, playedState.resolvedJoints)
+      XCTAssertEqual(Double(soughtPos.x), Double(playedPos.x), accuracy: 1e-5)
+      XCTAssertEqual(Double(soughtPos.y), Double(playedPos.y), accuracy: 1e-5)
+      XCTAssertEqual(Double(soughtPos.z), Double(playedPos.z), accuracy: 1e-5)
+      // Verify the quadruped root actually translated away from the origin during the walk.
+      let dist = sqrt(Double(soughtPos.x * soughtPos.x + soughtPos.y * soughtPos.y + soughtPos.z * soughtPos.z))
+      XCTAssertGreaterThan(dist, 0.1)
+    }
   #endif
+
+  private func packGlbWithEmbeddedRecording(_ modelJsonData: Data, tlrec: Data) throws -> Data {
+    var root = try XCTUnwrap(JSONSerialization.jsonObject(with: modelJsonData) as? [String: Any])
+    let binPad = (8 - (tlrec.count % 8)) % 8
+    var bin = tlrec
+    if binPad > 0 { bin.append(Data(repeating: 0, count: binPad)) }
+    root["buffers"] = [["byteLength": bin.count]]
+    root["bufferViews"] = [["buffer": 0, "byteOffset": 0, "byteLength": tlrec.count]]
+
+    var scenes = (root["scenes"] as? [[String: Any]]) ?? []
+    let sceneIdx = (root["scene"] as? Int) ?? 0
+    if scenes.isEmpty {
+      scenes = [["nodes": [0]]]
+      root["scene"] = 0
+    }
+    var sc = scenes[sceneIdx]
+    var ex = (sc["extras"] as? [String: Any]) ?? [:]
+    var tl = (ex["threeLive"] as? [String: Any]) ?? [:]
+    var rob = (tl["robotics"] as? [String: Any]) ?? [:]
+    rob["recording"] = ["version": 1, "bufferView": 0, "byteLength": tlrec.count]
+    tl["robotics"] = rob
+    ex["threeLive"] = tl
+    sc["extras"] = ex
+    scenes[sceneIdx] = sc
+    root["scenes"] = scenes
+
+    let rawJson = try JSONSerialization.data(withJSONObject: root)
+    var jsonLen = rawJson.count
+    while jsonLen % 8 != 4 { jsonLen += 1 }
+    let totalLen = UInt32(20 + jsonLen + 8 + bin.count)
+
+    var out = Data()
+    out.append(contentsOf: [0x67, 0x6C, 0x54, 0x46])
+    var v: UInt32 = UInt32(2).littleEndian
+    withUnsafeBytes(of: &v) { out.append(contentsOf: $0) }
+    var tlLe = totalLen.littleEndian
+    withUnsafeBytes(of: &tlLe) { out.append(contentsOf: $0) }
+    var jlLe = UInt32(jsonLen).littleEndian
+    withUnsafeBytes(of: &jlLe) { out.append(contentsOf: $0) }
+    var jtLe = UInt32(0x4E4F_534A).littleEndian
+    withUnsafeBytes(of: &jtLe) { out.append(contentsOf: $0) }
+    out.append(rawJson)
+    if jsonLen > rawJson.count { out.append(Data(repeating: 0x20, count: jsonLen - rawJson.count)) }
+    var blLe = UInt32(bin.count).littleEndian
+    withUnsafeBytes(of: &blLe) { out.append(contentsOf: $0) }
+    var btLe = UInt32(0x004E_4942).littleEndian
+    withUnsafeBytes(of: &btLe) { out.append(contentsOf: $0) }
+    out.append(bin)
+    return out
+  }
+
+  @MainActor
+  func testReplayGoldensSeekVsPlayEquivalenceAndEmbeddedGlb() throws {
+    let td = testdataURL()
+    let raw = try Data(contentsOf: td.appendingPathComponent("replay_goldens.json"))
+    let goldens = try XCTUnwrap(JSONSerialization.jsonObject(with: raw) as? [String: Any])
+    let jTol = try XCTUnwrap(goldens["jointTolerance"] as? Double)
+    let posTol = try XCTUnwrap(goldens["positionToleranceMeters"] as? Double)
+    let rotTol = try XCTUnwrap(goldens["rotationToleranceRadians"] as? Double)
+    let cases = try XCTUnwrap(goldens["cases"] as? [[String: Any]])
+
+    let overallMap: [String: RobotReplayOverallStatus] = [
+      "valid": .valid,
+      "partial_gap": .partialGap,
+      "all_gap": .allGap,
+      "no_data": .noData,
+    ]
+
+    for c in cases {
+      let name = try XCTUnwrap(c["name"] as? String)
+      let modelData = try Data(contentsOf: td.appendingPathComponent(try XCTUnwrap(c["model"] as? String)))
+      let tlrecData = try Data(contentsOf: td.appendingPathComponent(try XCTUnwrap(c["recording"] as? String)))
+      let embGlb = try packGlbWithEmbeddedRecording(modelData, tlrec: tlrecData)
+
+      // Unembedded GLB must return nil (not throw).
+      let unembGlb = packGlb(modelData)
+      let unembSession = try XCTUnwrap(XRLiveRuntimeSession(glbData: unembGlb))
+      XCTAssertNil(try ThreeLiveRoboticsReplayController.fromEmbeddedGlb(session: unembSession, glbData: unembGlb))
+
+      let session = try XCTUnwrap(XRLiveRuntimeSession(glbData: embGlb))
+      let replay = try XCTUnwrap(
+        ThreeLiveRoboticsReplayController.fromEmbeddedGlb(session: session, glbData: embGlb),
+        "\(name): expected embedded recording controller")
+      let expDuration = try XCTUnwrap(c["durationNs"] as? UInt64)
+      XCTAssertEqual(replay.state.durationNs, expDuration)
+
+      let samples = try XCTUnwrap(c["samples"] as? [[String: Any]])
+      let sorted = samples.sorted {
+        (($0["queryTimeNs"] as? UInt64) ?? 0) < (($1["queryTimeNs"] as? UInt64) ?? 0)
+      }
+
+      var playedByQuery: [UInt64: RobotReplayState] = [:]
+      var playedRootMat: [UInt64: simd_float4x4] = [:]
+      let rootNodeIdx = replay.model.metadata.robots[0].nodeIndex
+
+      replay.play()
+      var prevT: UInt64 = 0
+      for s in sorted {
+        let qT = try XCTUnwrap(s["queryTimeNs"] as? UInt64)
+        let target = min(qT, expDuration)
+        if target > prevT {
+          replay.advance(dtNanos: target - prevT)
+        }
+        prevT = replay.state.currentTimeNs
+        playedByQuery[qT] = replay.state
+        playedRootMat[qT] = session.sceneMatrix(of: rootNodeIdx)
+      }
+
+      replay.pause()
+      for s in samples.reversed() {
+        let qT = try XCTUnwrap(s["queryTimeNs"] as? UInt64)
+        let sought = replay.seek(toNs: qT)
+        let played = try XCTUnwrap(playedByQuery[qT])
+        let expOverall = try XCTUnwrap(overallMap[try XCTUnwrap(s["overallStatus"] as? String)])
+
+        XCTAssertEqual(sought.overallStatus, expOverall, "\(name) t=\(qT)")
+        XCTAssertEqual(sought.overallStatus, played.overallStatus)
+        XCTAssertEqual(sought.activeGapStartNs, played.activeGapStartNs)
+        XCTAssertEqual(sought.activeGapEndNs, played.activeGapEndNs)
+        XCTAssertEqual(sought.jointStatuses, played.jointStatuses)
+        XCTAssertEqual(sought.robotBaseStatuses, played.robotBaseStatuses)
+        XCTAssertEqual(sought.resolvedJoints, played.resolvedJoints)
+
+        let expResolved = try XCTUnwrap(s["resolvedJoints"] as? [Double])
+        for ji in 0..<expResolved.count {
+          XCTAssertEqual(sought.resolvedJoints[ji], expResolved[ji], accuracy: jTol)
+        }
+
+        let curMat = session.sceneMatrix(of: rootNodeIdx)
+        let prevMat = try XCTUnwrap(playedRootMat[qT])
+        for col in 0..<4 {
+          XCTAssertEqual(Double(curMat[col].x), Double(prevMat[col].x), accuracy: 1e-6)
+          XCTAssertEqual(Double(curMat[col].y), Double(prevMat[col].y), accuracy: 1e-6)
+          XCTAssertEqual(Double(curMat[col].z), Double(prevMat[col].z), accuracy: 1e-6)
+          XCTAssertEqual(Double(curMat[col].w), Double(prevMat[col].w), accuracy: 1e-6)
+        }
+
+        let expFrames = try XCTUnwrap(s["frameWorldTrs"] as? [[String: [Double]]])
+        for (fi, ef) in expFrames.enumerated() {
+          let gf = replay.model.frameWorldPose(at: fi)
+          XCTAssertLessThanOrEqual(vec3Err(gf.translation, try XCTUnwrap(ef["translation"])), posTol)
+          XCTAssertLessThanOrEqual(quatAngleErr(gf.rotation, try XCTUnwrap(ef["rotation"])), rotTol)
+        }
+      }
+
+      if let firstFrame = replay.model.metadata.frames.first {
+        XCTAssertNotNil(replay.getFramePose(firstFrame.id))
+        XCTAssertNotNil(replay.getFramePoseInRobotSpace(firstFrame.id))
+      }
+    }
+
+    // Verify RobotReplayClock.setSpeed throws on invalid speeds & SwiftUI helpers round/bucket cleanly.
+    var clk = RobotReplayClock(durationNs: 1_000_000_000)
+    XCTAssertThrowsError(try clk.setSpeed(0.0))
+    XCTAssertThrowsError(try clk.setSpeed(.nan))
+    #if canImport(SwiftUI)
+      XCTAssertEqual(RobotReplayControlsView.formatTime(9_999_000_000), "00:10.00")
+      XCTAssertEqual(RobotReplayControlsView.formatTime(59_999_000_000), "01:00.00")
+      let manyGaps: [RobotTimelineGap] = (0..<50_000).map { i in
+        let s = UInt64(i) * 20_000
+        return RobotTimelineGap(startNs: s, endNs: s + 10_000, kind: i == 25_000 ? .all : .partial)
+      }
+      let bucketed = RobotReplayControlsView.bucketGaps(manyGaps, durationNs: 1_000_000_000)
+      XCTAssertLessThanOrEqual(bucketed.count, 256)
+      XCTAssertTrue(bucketed.contains(where: { $0.kind == .all }))
+    #endif
+  }
 }

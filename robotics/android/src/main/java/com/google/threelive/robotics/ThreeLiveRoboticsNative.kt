@@ -220,12 +220,143 @@ class ThreeLiveRoboticsModel private constructor(
   val frameWorldTrsOffset: Int,
   val totalDoubles: Int,
 ) : AutoCloseable {
+  val robotCount: Int = metadata.robots.size
+  val rootLocalTrsOffset: Int = totalDoubles
+  val recordingBufferDoubles: Int = totalDoubles + robotCount * ThreeLiveRoboticsNative.TRS_STRIDE
+
   private val directBytes: ByteBuffer =
-    ByteBuffer.allocateDirect(maxOf(totalDoubles, 1) * 8).order(ByteOrder.nativeOrder())
+    ByteBuffer.allocateDirect(maxOf(recordingBufferDoubles, 1) * 8).order(ByteOrder.nativeOrder())
   private val doubles: DoubleBuffer = directBytes.asDoubleBuffer()
   @Volatile private var closed = false
 
   val movableNodeIndices: IntArray = IntArray(movableNodeCount) { metadata.movableNodes[it].nodeIndex }
+  val robotRootNodeIndices: IntArray = IntArray(robotCount) { metadata.robots[it].nodeIndex }
+
+  internal val isClosed: Boolean
+    get() = closed
+
+  @Synchronized
+  internal fun createRecordingHandle(tlrecBytes: ByteArray): Long {
+    check(!closed) { "ThreeLiveRoboticsModel is closed" }
+    val errOut = arrayOfNulls<String>(1)
+    val recHandle = ThreeLiveRoboticsNative.nativeRecordingCreate(handle, tlrecBytes, errOut)
+    if (recHandle <= 0L) {
+      throw IllegalArgumentException(
+        "Failed to load robotics recording (code $recHandle): ${errOut[0] ?: "unknown error"}"
+      )
+    }
+    return recHandle
+  }
+
+  @Synchronized
+  internal fun createEmbeddedRecordingHandleOrNull(glbBytes: ByteArray): Long? {
+    check(!closed) { "ThreeLiveRoboticsModel is closed" }
+    val errOut = arrayOfNulls<String>(1)
+    val recHandle = ThreeLiveRoboticsNative.nativeRecordingCreateFromGlb(handle, glbBytes, errOut)
+    if (recHandle == 0L) return null
+    if (recHandle < 0L) {
+      throw IllegalArgumentException(
+        "Failed to load embedded robotics recording (code $recHandle): ${errOut[0] ?: "unknown error"}"
+      )
+    }
+    return recHandle
+  }
+
+  @Synchronized
+  internal fun sampleRecordingIntoDirectBuffer(
+    recHandle: Long,
+    timeNs: Long,
+    outTrackStatus: ByteArray,
+    outGapInfo: LongArray,
+  ) {
+    check(!closed) { "ThreeLiveRoboticsModel is closed" }
+    val status = ThreeLiveRoboticsNative.nativeRecordingSample(
+      handle,
+      recHandle,
+      timeNs,
+      directBytes,
+      recordingBufferDoubles,
+      outTrackStatus,
+      outGapInfo,
+    )
+    if (status != ThreeLiveRoboticsNative.OK) {
+      throw IllegalStateException("three_live_robotics_recording_sample failed with status $status")
+    }
+  }
+
+  @Synchronized
+  internal fun sampleRecordingAtomic(
+    recHandle: Long,
+    timeNs: Long,
+    outTrackStatus: ByteArray,
+    outGapInfo: LongArray,
+    outCombinedLocalTrs: DoubleArray,
+    outResolvedJoints: DoubleArray,
+  ) {
+    check(!closed) { "ThreeLiveRoboticsModel is closed" }
+    val status = ThreeLiveRoboticsNative.nativeRecordingSample(
+      handle,
+      recHandle,
+      timeNs,
+      directBytes,
+      recordingBufferDoubles,
+      outTrackStatus,
+      outGapInfo,
+    )
+    if (status != ThreeLiveRoboticsNative.OK) {
+      throw IllegalStateException("three_live_robotics_recording_sample failed with status $status")
+    }
+    val rootDoubles = robotCount * ThreeLiveRoboticsNative.TRS_STRIDE
+    val movableDoubles = movableNodeCount * ThreeLiveRoboticsNative.TRS_STRIDE
+    require(outCombinedLocalTrs.size >= rootDoubles + movableDoubles) {
+      "outCombinedLocalTrs length ${outCombinedLocalTrs.size} < ${rootDoubles + movableDoubles}"
+    }
+    require(outResolvedJoints.size >= jointCount) {
+      "outResolvedJoints length ${outResolvedJoints.size} < $jointCount"
+    }
+    for (i in 0 until rootDoubles) {
+      outCombinedLocalTrs[i] = doubles.get(rootLocalTrsOffset + i)
+    }
+    for (i in 0 until movableDoubles) {
+      outCombinedLocalTrs[rootDoubles + i] = doubles.get(movableLocalTrsOffset + i)
+    }
+    for (i in 0 until jointCount) {
+      outResolvedJoints[i] = doubles.get(resolvedJointsOffset + i)
+    }
+  }
+
+  @Synchronized
+  fun copyRootLocalTrsInto(dest: DoubleArray, destOffset: Int = 0): Int {
+    check(!closed) { "ThreeLiveRoboticsModel is closed" }
+    val count = robotCount * ThreeLiveRoboticsNative.TRS_STRIDE
+    require(destOffset >= 0 && destOffset <= dest.size && count <= dest.size - destOffset) {
+      "dest range [$destOffset, +$count) out of bounds (${dest.size})"
+    }
+    for (i in 0 until count) {
+      dest[destOffset + i] = doubles.get(rootLocalTrsOffset + i)
+    }
+    return count
+  }
+
+  @Synchronized
+  fun copyRootLocalTrs(): DoubleArray {
+    val out = DoubleArray(robotCount * ThreeLiveRoboticsNative.TRS_STRIDE)
+    copyRootLocalTrsInto(out)
+    return out
+  }
+
+  @Synchronized
+  fun copyMovableLocalTrsInto(dest: DoubleArray, destOffset: Int): Int {
+    check(!closed) { "ThreeLiveRoboticsModel is closed" }
+    val count = movableNodeCount * ThreeLiveRoboticsNative.TRS_STRIDE
+    require(destOffset >= 0 && destOffset <= dest.size && count <= dest.size - destOffset) {
+      "dest range [$destOffset, +$count) out of bounds (${dest.size})"
+    }
+    for (i in 0 until count) {
+      dest[destOffset + i] = doubles.get(movableLocalTrsOffset + i)
+    }
+    return count
+  }
 
   fun defaultJointValues(): DoubleArray = DoubleArray(jointCount) { metadata.joints[it].defaultValue }
 

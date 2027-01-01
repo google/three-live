@@ -21,6 +21,18 @@ import {
   ROBOTICS_SCHEMA_VERSION,
   RobotModel,
 } from './plugins/robotics-fk';
+import {
+  BoundRecording,
+  extractEmbeddedRecordingFromGlb,
+  extractEmbeddedRecordingFromGltfBin,
+  MAX_RECORDING_BYTES,
+  MAX_SAFE_TIME_NS,
+  ReplayClock,
+  RobotRecording,
+  slerpShortestArc,
+  TLREC_SCHEMA_VERSION,
+  TLREC_VERSION,
+} from './plugins/robotics-replay';
 
 export type {
   JointKind,
@@ -38,10 +50,25 @@ export type {
   WorldTrs,
 } from './plugins/robotics-fk';
 export type {
+  BoundRecordingMetadata,
+  DecodedBasePoseTrack,
+  DecodedJointTrack,
+  DecodedTimeTable,
+  RecordingExtraMetadata,
+  ReplayOverallStatus,
+  ReplaySampleResult,
+  TimelineGap,
+  TimelineGapKind,
+  TrackInterpolation,
+  TrackStatus,
+} from './plugins/robotics-replay';
+export type {
   RobotFramePoseResult,
   RobotFrameState,
   RobotJointState,
   RobotLinkSelection,
+  RobotRecordingSource,
+  RobotReplayState,
   RoboticsHostElement,
   RoboticsUiPosition,
 } from './plugins/robotics';
@@ -49,11 +76,21 @@ export type {
 registerPlugin(roboticsPlugin);
 
 export {
+  BoundRecording,
+  extractEmbeddedRecordingFromGlb,
+  extractEmbeddedRecordingFromGltfBin,
   extractGltfFromBytes,
   hasRoboticsMetadata,
+  MAX_RECORDING_BYTES,
+  MAX_SAFE_TIME_NS,
   parseRoboticsUiOptions,
+  ReplayClock,
   ROBOTICS_SCHEMA_VERSION,
   RoboticsController,
   RobotModel,
+  RobotRecording,
   roboticsPlugin,
+  slerpShortestArc,
+  TLREC_SCHEMA_VERSION,
+  TLREC_VERSION,
 };

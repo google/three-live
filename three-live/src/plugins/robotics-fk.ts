@@ -92,6 +92,7 @@ export interface WorldTrs {
 export interface SolveResult {
   readonly resolvedJoints: number[];
   readonly movableLocalTrs: LocalTrs[];
+  readonly rootLocalTrs: LocalTrs[];
   readonly linkWorldTrs: WorldTrs[];
   readonly frameWorldTrs: WorldTrs[];
   readonly robotRootWorldPoses: Record<string, {translation: Vec3; rotation: Quat; scale: number}>;
@@ -231,16 +232,21 @@ function basisToQuat(normal: Vec3, upHint?: Vec3): Quat | null {
 // ---------------------------------------------------------------------------
 
 interface EvalNode {
-  evalParent: number | null;
-  bindT: Vec3;
-  bindQ: Quat;
-  bindScale: number;
-  jointIndex: number | null;
+  p: number | null;
+  bt: Vec3;
+  bq: Quat;
+  bs: number;
+  ji: number | null;
+  ri: number | null;
 }
 
 type FrameBinding =
-  | {kind: 'node'; evalIdx: number}
-  | {kind: 'linkOffset'; evalIdx: number; offsetT: Vec3; offsetQ: Quat};
+  | {k: 0; e: number}
+  | {k: 1; e: number; ot: Vec3; oq: Quat};
+
+function fail(m: string): never {
+  throw new Error(m);
+}
 
 function isNum(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v);
@@ -248,27 +254,27 @@ function isNum(v: unknown): v is number {
 
 function parseVec3(v: unknown, label: string): Vec3 {
   if (!Array.isArray(v) || v.length !== 3 || !isNum(v[0]) || !isNum(v[1]) || !isNum(v[2])) {
-    throw new Error(`${label} must be an array of 3 finite numbers`);
+    fail(`${label}: vec3`);
   }
   return [v[0], v[1], v[2]];
 }
 
 function parseRigidTransform(ni: number, node: any): {t: Vec3; q: Quat; s: number} {
-  const hasMat = node?.matrix !== undefined && node.matrix !== null;
-  const hasTrs =
-    (node?.translation !== undefined && node.translation !== null) ||
-    (node?.rotation !== undefined && node.rotation !== null) ||
-    (node?.scale !== undefined && node.scale !== null);
-  if (hasMat && hasTrs) {
-    throw new Error(`node ${ni}: cannot specify both matrix and TRS`);
-  }
+  const hasMat = node?.matrix != null;
+  const hasTrs = node?.translation != null || node?.rotation != null || node?.scale != null;
+  if (hasMat && hasTrs) fail(`node ${ni}: matrix+TRS`);
   if (hasMat) {
     const m = node.matrix;
-    if (!Array.isArray(m) || m.length !== 16 || !m.every(isNum)) {
-      throw new Error(`node ${ni}: matrix must have 16 finite numbers`);
-    }
-    if (Math.abs(m[3]) > 1e-5 || Math.abs(m[7]) > 1e-5 || Math.abs(m[11]) > 1e-5 || Math.abs(m[15] - 1) > 1e-5) {
-      throw new Error(`node ${ni}: matrix must be affine`);
+    if (
+      !Array.isArray(m) ||
+      m.length !== 16 ||
+      !m.every(isNum) ||
+      Math.abs(m[3]) > 1e-5 ||
+      Math.abs(m[7]) > 1e-5 ||
+      Math.abs(m[11]) > 1e-5 ||
+      Math.abs(m[15] - 1) > 1e-5
+    ) {
+      fail(`node ${ni}: affine matrix`);
     }
     const c0: Vec3 = [m[0], m[1], m[2]];
     const c1: Vec3 = [m[4], m[5], m[6]];
@@ -276,74 +282,87 @@ function parseRigidTransform(ni: number, node: any): {t: Vec3; q: Quat; s: numbe
     const sx = len3(c0), sy = len3(c1), sz = len3(c2);
     const minS = Math.min(sx, sy, sz);
     const maxS = Math.max(sx, sy, sz);
-    if (!Number.isFinite(minS) || !Number.isFinite(maxS) || minS <= 1e-6) {
-      throw new Error(`node ${ni}: degenerate matrix scale`);
+    if (!Number.isFinite(minS) || !Number.isFinite(maxS) || minS <= 1e-6 || (maxS - minS) / maxS > 1e-4) {
+      fail(`node ${ni}: matrix scale`);
     }
     const u0: Vec3 = [c0[0] / sx, c0[1] / sx, c0[2] / sx];
     const u1: Vec3 = [c1[0] / sy, c1[1] / sy, c1[2] / sy];
     const u2: Vec3 = [c2[0] / sz, c2[1] / sz, c2[2] / sz];
-    if (dot3(u0, cross3(u1, u2)) <= 0) {
-      throw new Error(`node ${ni}: matrix has negative determinant (reflection)`);
+    if (
+      dot3(u0, cross3(u1, u2)) <= 0 ||
+      Math.abs(dot3(u0, u1)) > 1e-4 ||
+      Math.abs(dot3(u0, u2)) > 1e-4 ||
+      Math.abs(dot3(u1, u2)) > 1e-4
+    ) {
+      fail(`node ${ni}: matrix shear/reflection`);
     }
-    if (Math.abs(dot3(u0, u1)) > 1e-4 || Math.abs(dot3(u0, u2)) > 1e-4 || Math.abs(dot3(u1, u2)) > 1e-4) {
-      throw new Error(`node ${ni}: matrix contains shear`);
-    }
-    if ((maxS - minS) / maxS > 1e-4) {
-      throw new Error(`node ${ni}: non-uniform matrix scale is not supported`);
-    }
-    const sAvg = sx / 3 + sy / 3 + sz / 3;
-    return {t: [m[12], m[13], m[14]], q: mat3ColsToQuat(u0, u1, u2), s: sAvg};
+    return {t: [m[12], m[13], m[14]], q: mat3ColsToQuat(u0, u1, u2), s: sx / 3 + sy / 3 + sz / 3};
   }
 
-  const t: Vec3 = node?.translation != null ? parseVec3(node.translation, `node ${ni} translation`) : [0, 0, 0];
+  const t: Vec3 = node?.translation != null ? parseVec3(node.translation, `n${ni}.t`) : [0, 0, 0];
   let q: Quat = [0, 0, 0, 1];
   if (node?.rotation != null) {
     const r = node.rotation;
-    if (!Array.isArray(r) || r.length !== 4 || !r.every(isNum)) {
-      throw new Error(`node ${ni}: rotation must have 4 finite numbers`);
-    }
+    if (!Array.isArray(r) || r.length !== 4 || !r.every(isNum)) fail(`n${ni}.q`);
     const nq = normalize4(r);
-    if (!nq) throw new Error(`node ${ni}: zero-length quaternion`);
+    if (!nq) fail(`n${ni}.q0`);
     q = nq;
   }
   let s = 1;
   if (node?.scale != null) {
-    const sv = parseVec3(node.scale, `node ${ni} scale`);
-    if (sv[0] <= 1e-6 || sv[1] <= 1e-6 || sv[2] <= 1e-6) {
-      throw new Error(`node ${ni}: scale must be positive`);
-    }
+    const sv = parseVec3(node.scale, `n${ni}.s`);
     const minS = Math.min(sv[0], sv[1], sv[2]);
     const maxS = Math.max(sv[0], sv[1], sv[2]);
-    if ((maxS - minS) / maxS > 1e-4) {
-      throw new Error(`node ${ni}: non-uniform scale is not supported`);
-    }
+    if (minS <= 1e-6 || (maxS - minS) / maxS > 1e-4) fail(`n${ni}.scale`);
     s = sv[0] / 3 + sv[1] / 3 + sv[2] / 3;
   }
   return {t, q, s};
 }
 
+const UTF8_FATAL = new TextDecoder('utf-8', {fatal: true});
+
+/** Parses binary GLB 2.0 chunks (`{gltf, bin}`), or UTF-8 glTF JSON (`bin = null`). */
+export function parseGlbOrGltfBytes(bytes: Uint8Array): {gltf: any; bin: Uint8Array | null} {
+  if (bytes.byteLength >= 4 && bytes[0] === 0x67 && bytes[1] === 0x6c && bytes[2] === 0x54 && bytes[3] === 0x46) {
+    if (bytes.byteLength < 20) fail('invalid GLB');
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const totalLen = dv.getUint32(8, true);
+    const jsonLen = dv.getUint32(12, true);
+    if (
+      dv.getUint32(4, true) !== 2 ||
+      totalLen < 20 ||
+      totalLen > bytes.byteLength ||
+      totalLen % 4 !== 0 ||
+      jsonLen > MAX_GLTF_JSON_BYTES ||
+      jsonLen % 4 !== 0 ||
+      dv.getUint32(16, true) !== 0x4e4f534a ||
+      20 + jsonLen > totalLen
+    ) {
+      fail('invalid GLB');
+    }
+    const afterJson = 20 + jsonLen;
+    const gltf = JSON.parse(UTF8_FATAL.decode(bytes.subarray(20, afterJson)));
+    let bin: Uint8Array | null = null;
+    let off = afterJson;
+    while (off < totalLen) {
+      if (off + 8 > totalLen) fail('truncated GLB chunk');
+      const chunkLen = dv.getUint32(off, true);
+      const chunkType = dv.getUint32(off + 4, true);
+      if (chunkLen % 4 !== 0 || off + 8 + chunkLen > totalLen) fail('GLB chunk out of bounds');
+      if (chunkType === 0x004e4942 && bin === null) {
+        bin = bytes.subarray(off + 8, off + 8 + chunkLen);
+      }
+      off += 8 + chunkLen;
+    }
+    return {gltf, bin};
+  }
+  if (bytes.byteLength > MAX_GLTF_JSON_BYTES) fail('glTF JSON exceeds limit');
+  return {gltf: JSON.parse(UTF8_FATAL.decode(bytes)), bin: null};
+}
+
 /** Extracts glTF JSON object from a binary GLB 2.0 buffer or UTF-8 JSON string/bytes. */
 export function extractGltfFromBytes(bytes: Uint8Array): any {
-  if (bytes.byteLength >= 20 && bytes[0] === 0x67 && bytes[1] === 0x6c && bytes[2] === 0x54 && bytes[3] === 0x46) {
-    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    if (dv.getUint32(4, true) !== 2) throw new Error('unsupported GLB version');
-    const totalLen = dv.getUint32(8, true);
-    if (totalLen < 20 || totalLen > bytes.byteLength || totalLen % 4 !== 0) {
-      throw new Error('invalid GLB length');
-    }
-    const jsonLen = dv.getUint32(12, true);
-    if (jsonLen > MAX_GLTF_JSON_BYTES) {
-      throw new Error(`GLB JSON chunk (${jsonLen} bytes) exceeds limit (${MAX_GLTF_JSON_BYTES})`);
-    }
-    if (dv.getUint32(16, true) !== 0x4e4f534a || jsonLen % 4 !== 0 || 20 + jsonLen > totalLen) {
-      throw new Error('invalid GLB JSON chunk');
-    }
-    return JSON.parse(new TextDecoder('utf-8').decode(bytes.subarray(20, 20 + jsonLen)));
-  }
-  if (bytes.byteLength > MAX_GLTF_JSON_BYTES) {
-    throw new Error(`glTF JSON (${bytes.byteLength} bytes) exceeds limit (${MAX_GLTF_JSON_BYTES})`);
-  }
-  return JSON.parse(new TextDecoder('utf-8').decode(bytes));
+  return parseGlbOrGltfBytes(bytes).gltf;
 }
 
 /**
@@ -392,14 +411,15 @@ export function hasRoboticsMetadata(gltf: any): boolean {
 }
 
 interface RobotModelState {
-  evalNodes: EvalNode[];
-  movableEvalIndices: number[];
-  linkEvalIndices: number[];
-  frameBindings: FrameBinding[];
-  mimicOrder: Array<[number, number]>;
-  rootEvalIndexByRobotId: Map<string, number>;
-  nodeParentOf: Int32Array;
-  linkIndexByNode: Map<number, number>;
+  en: EvalNode[];
+  me: number[];
+  re: number[];
+  le: number[];
+  fb: FrameBinding[];
+  mo: Array<[number, number]>;
+  rr: Map<string, number>;
+  np: Int32Array;
+  ln: Map<number, number>;
 }
 
 /** Compiled articulated robot model ready for fast `f64` FK evaluation. */
@@ -411,29 +431,21 @@ export class RobotModel {
 
   private constructor(
     metadata: RobotMetadata,
-    evalNodes: EvalNode[],
-    movableEvalIndices: number[],
-    linkEvalIndices: number[],
-    frameBindings: FrameBinding[],
-    mimicOrder: Array<[number, number]>,
-    rootEvalIndexByRobotId: Map<string, number>,
-    nodeParentOf: Int32Array,
+    en: EvalNode[],
+    me: number[],
+    re: number[],
+    le: number[],
+    fb: FrameBinding[],
+    mo: Array<[number, number]>,
+    rr: Map<string, number>,
+    np: Int32Array,
   ) {
     this.metadata = metadata;
-    const linkIndexByNode = new Map<number, number>();
+    const ln = new Map<number, number>();
     for (let i = 0; i < metadata.links.length; i++) {
-      linkIndexByNode.set(metadata.links[i].nodeIndex, i);
+      ln.set(metadata.links[i].nodeIndex, i);
     }
-    this.__m = {
-      evalNodes,
-      movableEvalIndices,
-      linkEvalIndices,
-      frameBindings,
-      mimicOrder,
-      rootEvalIndexByRobotId,
-      nodeParentOf,
-      linkIndexByNode,
-    };
+    this.__m = {en, me, re, le, fb, mo, rr, np, ln};
   }
 
   public static fromBytes(bytes: Uint8Array): RobotModel {
@@ -441,25 +453,21 @@ export class RobotModel {
   }
 
   public static fromGltf(root: any): RobotModel {
-    if (!root || !Array.isArray(root.nodes)) {
-      throw new Error('glTF JSON has no nodes array');
-    }
+    if (!root || !Array.isArray(root.nodes)) fail('no nodes');
     const nodes: any[] = root.nodes;
     const nodeCount = nodes.length;
-    if (nodeCount > MAX_NODES) throw new Error(`glTF node count (${nodeCount}) exceeds limit`);
+    if (nodeCount > MAX_NODES) fail('node limit');
 
     const parentOf = new Int32Array(nodeCount).fill(-1);
     const childrenOf: number[][] = Array.from({length: nodeCount}, () => []);
     for (let ni = 0; ni < nodeCount; ni++) {
       const ch = nodes[ni]?.children;
       if (ch == null) continue;
-      if (!Array.isArray(ch)) throw new Error(`node ${ni}: children must be an array`);
+      if (!Array.isArray(ch)) fail(`n${ni}: children`);
       for (const c of ch) {
-        if (!Number.isInteger(c) || c < 0 || c >= nodeCount) {
-          throw new Error(`node ${ni}: child index ${c} out of bounds`);
+        if (!Number.isInteger(c) || c < 0 || c >= nodeCount || c === ni || parentOf[c] !== -1) {
+          fail(`n${ni}: child ${c}`);
         }
-        if (c === ni) throw new Error(`node ${ni}: cannot be its own child`);
-        if (parentOf[c] !== -1) throw new Error(`node ${c}: multiple parents`);
         parentOf[c] = ni;
         childrenOf[ni].push(c);
       }
@@ -476,7 +484,7 @@ export class RobotModel {
         const u = top[0];
         if (top[1] < childrenOf[u].length) {
           const v = childrenOf[u][top[1]++];
-          if (color[v] === 1) throw new Error(`cycle detected in glTF nodes involving ${v}`);
+          if (color[v] === 1) fail(`cycle ${v}`);
           if (color[v] === 0) {
             color[v] = 1;
             stack.push([v, 0]);
@@ -490,48 +498,37 @@ export class RobotModel {
 
     // Active scene roots (matches schema.rs:resolve_active_scene_roots).
     let sceneRoots: number[];
-    if (root.scenes !== undefined && root.scenes !== null) {
-      if (!Array.isArray(root.scenes)) throw new Error('glTF scenes must be an array');
+    const allRoots = () => {
+      const out: number[] = [];
+      for (let i = 0; i < nodeCount; i++) if (parentOf[i] === -1) out.push(i);
+      return out;
+    };
+    if (root.scenes != null) {
+      if (!Array.isArray(root.scenes)) fail('scenes');
       if (root.scenes.length > 0) {
         const sceneIdx = root.scene ?? 0;
-        if (!Number.isInteger(sceneIdx) || sceneIdx < 0 || sceneIdx >= root.scenes.length) {
-          throw new Error(`invalid scene index ${sceneIdx}`);
-        }
+        if (!Number.isInteger(sceneIdx) || sceneIdx < 0 || sceneIdx >= root.scenes.length) fail('scene');
         const rawRoots = root.scenes[sceneIdx]?.nodes;
-        if (rawRoots === undefined || rawRoots === null) {
+        if (rawRoots == null) {
           sceneRoots = [];
         } else {
-          if (!Array.isArray(rawRoots)) throw new Error('scene.nodes must be an array');
+          if (!Array.isArray(rawRoots)) fail('scene.nodes');
           sceneRoots = [];
           const seen = new Set<number>();
           for (const r of rawRoots) {
-            if (!Number.isInteger(r) || r < 0 || r >= nodeCount) {
-              throw new Error(`scene root ${r} out of bounds`);
-            }
-            if (parentOf[r] !== -1) {
-              throw new Error(`scene root node ${r} is also referenced as a child of another node`);
-            }
-            if (seen.has(r)) {
-              throw new Error(`scene root node ${r} is listed more than once`);
+            if (!Number.isInteger(r) || r < 0 || r >= nodeCount || parentOf[r] !== -1 || seen.has(r)) {
+              fail(`root ${r}`);
             }
             seen.add(r);
             sceneRoots.push(r);
           }
         }
       } else {
-        sceneRoots = [];
-        for (let i = 0; i < nodeCount; i++) {
-          if (parentOf[i] === -1) sceneRoots.push(i);
-        }
+        sceneRoots = allRoots();
       }
     } else {
-      if (root.scene !== undefined && root.scene !== null) {
-        throw new Error('glTF specifies scene index without scenes array');
-      }
-      sceneRoots = [];
-      for (let i = 0; i < nodeCount; i++) {
-        if (parentOf[i] === -1) sceneRoots.push(i);
-      }
+      if (root.scene != null) fail('scene');
+      sceneRoots = allRoots();
     }
 
     // Active-scene DFS pre-order.
@@ -574,56 +571,35 @@ export class RobotModel {
 
     const rawInfo = new Map<number, RawInfo>();
     const parseJoint = (ni: number, raw: any): ParsedRawJoint => {
-      if (!raw || typeof raw !== 'object') throw new Error(`node ${ni}: joint must be an object`);
+      if (!raw || typeof raw !== 'object') fail(`n${ni}: joint`);
       const id = typeof raw.id === 'string' ? raw.id.trim() : '';
-      if (!id) throw new Error(`node ${ni}: joint.id must be a non-empty string`);
       const kind = typeof raw.kind === 'string' ? raw.kind.trim() : '';
-      if (kind !== 'fixed' && kind !== 'revolute' && kind !== 'continuous' && kind !== 'prismatic') {
-        throw new Error(`node ${ni}: unsupported joint.kind "${raw.kind}"`);
+      if (!id || (kind !== 'fixed' && kind !== 'revolute' && kind !== 'continuous' && kind !== 'prismatic')) {
+        fail(`n${ni}: joint id/kind`);
       }
       let axis: Vec3 = [0, 0, 1];
       if (kind === 'fixed') {
-        if (raw.axis !== undefined && raw.axis !== null) {
-          const a = parseVec3(raw.axis, `joint "${id}" axis`);
-          if (!normalize3(a)) throw new Error(`node ${ni}: joint "${id}" axis has zero length`);
-        }
+        if (raw.axis != null && !normalize3(parseVec3(raw.axis, id))) fail(`n${ni}: axis`);
       } else {
-        if (raw.axis == null) throw new Error(`node ${ni}: joint "${id}" missing axis`);
-        const a = parseVec3(raw.axis, `joint "${id}" axis`);
-        const n = normalize3(a);
-        if (!n) throw new Error(`node ${ni}: joint "${id}" axis has zero length`);
+        const n = raw.axis != null ? normalize3(parseVec3(raw.axis, id)) : null;
+        if (!n) fail(`n${ni}: axis`);
         axis = n;
       }
       let lower: number | undefined;
       let upper: number | undefined;
       if (kind === 'revolute' || kind === 'prismatic') {
-        if (!isNum(raw.lower) || !isNum(raw.upper)) {
-          throw new Error(`node ${ni}: joint "${id}" requires finite lower and upper`);
-        }
-        if (raw.lower > raw.upper) {
-          throw new Error(`node ${ni}: joint "${id}" lower (${raw.lower}) > upper (${raw.upper})`);
-        }
+        if (!isNum(raw.lower) || !isNum(raw.upper) || raw.lower > raw.upper) fail(`n${ni}: limits`);
         lower = raw.lower;
         upper = raw.upper;
-      } else {
-        if (raw.lower !== undefined && raw.lower !== null) {
-          throw new Error(`node ${ni}: ${kind} joint "${id}" cannot specify limits`);
-        }
-        if (raw.upper !== undefined && raw.upper !== null) {
-          throw new Error(`node ${ni}: ${kind} joint "${id}" cannot specify limits`);
-        }
+      } else if (raw.lower != null || raw.upper != null) {
+        fail(`n${ni}: unexpected limits`);
       }
       let explicitDefault = false;
       let defaultValue = 0;
-      if (raw.default !== undefined && raw.default !== null) {
-        if (!isNum(raw.default)) throw new Error(`node ${ni}: joint "${id}" default must be finite`);
-        if (kind === 'fixed' && raw.default !== 0) {
-          throw new Error(`node ${ni}: fixed joint "${id}" cannot have non-zero default`);
-        }
+      if (raw.default != null) {
+        if (!isNum(raw.default) || (kind === 'fixed' && raw.default !== 0)) fail(`n${ni}: default`);
         if (lower !== undefined && upper !== undefined) {
-          if (raw.default < lower - 1e-6 || raw.default > upper + 1e-6) {
-            throw new Error(`node ${ni}: joint "${id}" default outside [lower, upper]`);
-          }
+          if (raw.default < lower - 1e-6 || raw.default > upper + 1e-6) fail(`n${ni}: default out of range`);
           defaultValue = Math.max(lower, Math.min(upper, raw.default));
         } else {
           defaultValue = raw.default;
@@ -633,16 +609,12 @@ export class RobotModel {
         defaultValue = Math.max(lower, Math.min(upper, 0));
       }
       let mimic: MimicSpec | undefined;
-      if (raw.mimic !== undefined && raw.mimic !== null) {
-        if (kind === 'fixed') throw new Error(`node ${ni}: fixed joint "${id}" cannot declare mimic`);
-        if (typeof raw.mimic !== 'object') throw new Error(`node ${ni}: joint "${id}" mimic must be an object`);
+      if (raw.mimic != null) {
+        if (kind === 'fixed' || typeof raw.mimic !== 'object') fail(`n${ni}: mimic`);
         const target = typeof raw.mimic.joint === 'string' ? raw.mimic.joint.trim() : '';
-        if (!target) throw new Error(`node ${ni}: joint "${id}" mimic.joint must be non-empty`);
         const multiplier = raw.mimic.multiplier == null ? 1 : raw.mimic.multiplier;
         const offset = raw.mimic.offset == null ? 0 : raw.mimic.offset;
-        if (!isNum(multiplier) || !isNum(offset)) {
-          throw new Error(`node ${ni}: joint "${id}" mimic multiplier/offset must be finite`);
-        }
+        if (!target || !isNum(multiplier) || !isNum(offset)) fail(`n${ni}: mimic`);
         mimic = {joint: target, multiplier, offset};
       }
       return {id, kind, axis, lower, upper, defaultValue, explicitDefault, mimic};
@@ -656,11 +628,8 @@ export class RobotModel {
       const name = typeof node.name === 'string' ? node.name : '';
       let robotics: RawInfo['robotics'];
       const rawRob = ex?.threeLive?.robotics;
-      if (rawRob !== undefined && rawRob !== null) {
-        if (typeof rawRob !== 'object') throw new Error(`node ${ni}: threeLive.robotics must be an object`);
-        if (rawRob.version !== ROBOTICS_SCHEMA_VERSION) {
-          throw new Error(`node ${ni}: unsupported robotics version ${rawRob.version}`);
-        }
+      if (rawRob != null) {
+        if (typeof rawRob !== 'object' || rawRob.version !== ROBOTICS_SCHEMA_VERSION) fail(`n${ni}: robotics`);
         const sf = typeof rawRob.sourceFormat === 'string' ? rawRob.sourceFormat.trim() : '';
         const sfr = typeof rawRob.sourceFrame === 'string' ? rawRob.sourceFrame.trim() : '';
         robotics = {
@@ -680,6 +649,19 @@ export class RobotModel {
     const robotRoots: RobotRootMeta[] = [];
     const seenRobotIds = new Set<string>();
     const nodeRobotIdx = new Int32Array(nodeCount).fill(-1);
+    const addRobot = (ni: number, info: RawInfo) => {
+      if (robotRoots.length >= MAX_ROBOTS) fail('robot limit');
+      const id = resolveId(info, ni, 'robot');
+      if (seenRobotIds.has(id)) fail(`dup robot ${id}`);
+      seenRobotIds.add(id);
+      nodeRobotIdx[ni] = robotRoots.length;
+      robotRoots.push({
+        id,
+        nodeIndex: ni,
+        sourceFormat: info.robotics?.sourceFormat,
+        sourceFrame: info.robotics?.sourceFrame,
+      });
+    };
 
     for (const ni of activeOrder) {
       const info = rawInfo.get(ni)!;
@@ -694,19 +676,8 @@ export class RobotModel {
           info.semanticType !== 'robotics.link' &&
           info.semanticType !== 'robotics.frame');
       if (isExplicitRobot) {
-        if (parentRobot !== -1) throw new Error(`nested robotics.robot root at node ${ni}`);
-        if (robotRoots.length >= MAX_ROBOTS) throw new Error(`robot count exceeds limit (${MAX_ROBOTS})`);
-        const id = resolveId(info, ni, 'robot');
-        if (seenRobotIds.has(id)) throw new Error(`duplicate robot id "${id}"`);
-        seenRobotIds.add(id);
-        const rIdx = robotRoots.length;
-        robotRoots.push({
-          id,
-          nodeIndex: ni,
-          sourceFormat: info.robotics?.sourceFormat,
-          sourceFrame: info.robotics?.sourceFrame,
-        });
-        nodeRobotIdx[ni] = rIdx;
+        if (parentRobot !== -1) fail(`nested robot n${ni}`);
+        addRobot(ni, info);
       } else if (parentRobot !== -1) {
         nodeRobotIdx[ni] = parentRobot;
       }
@@ -720,23 +691,9 @@ export class RobotModel {
         continue;
       }
       const info = rawInfo.get(ni)!;
-      const isRob =
-        info.robotics !== undefined ||
-        info.semanticType === 'robotics.link' ||
-        info.semanticType === 'robotics.frame';
-      if (!isRob) continue;
-      if (robotRoots.length >= MAX_ROBOTS) throw new Error(`robot count exceeds limit (${MAX_ROBOTS})`);
-      const id = resolveId(info, ni, 'robot');
-      if (seenRobotIds.has(id)) throw new Error(`duplicate robot id "${id}"`);
-      seenRobotIds.add(id);
-      const rIdx = robotRoots.length;
-      robotRoots.push({
-        id,
-        nodeIndex: ni,
-        sourceFormat: info.robotics?.sourceFormat,
-        sourceFrame: info.robotics?.sourceFrame,
-      });
-      nodeRobotIdx[ni] = rIdx;
+      if (info.robotics !== undefined || info.semanticType === 'robotics.link' || info.semanticType === 'robotics.frame') {
+        addRobot(ni, info);
+      }
     }
 
     // Identify links, frames, and required evaluation nodes.
@@ -755,11 +712,8 @@ export class RobotModel {
     for (const ni of activeOrder) {
       if (nodeRobotIdx[ni] === -1) continue;
       const info = rawInfo.get(ni)!;
-      const frameFlag = info.semanticType === 'robotics.frame' || info.robotics?.isFrame === true;
-      if (frameFlag) {
-        if (info.robotics?.joint && info.robotics.joint.kind !== 'fixed') {
-          throw new Error(`node ${ni}: robotics.frame cannot have non-fixed joint`);
-        }
+      if (info.semanticType === 'robotics.frame' || info.robotics?.isFrame === true) {
+        if (info.robotics?.joint && info.robotics.joint.kind !== 'fixed') fail(`n${ni}: frame joint`);
         isFrameNode[ni] = 1;
         markAncestors(ni);
       } else if (info.semanticType === 'robotics.link' || info.robotics?.joint !== undefined) {
@@ -788,11 +742,8 @@ export class RobotModel {
       const {t: bindT, q: bindQ, s: bindScale} = parseRigidTransform(ni, nodes[ni]);
       const pNi = parentOf[ni];
       const evalParent = pNi !== -1 && nodeToEval[pNi] !== -1 ? nodeToEval[pNi] : null;
-      const parentScale = evalParent !== null ? evalCumScale[evalParent] : 1;
-      const cumScale = parentScale * bindScale;
-      if (!Number.isFinite(cumScale) || cumScale <= 1e-12) {
-        throw new Error(`node ${ni}: cumulative scale overflowed or became degenerate`);
-      }
+      const cumScale = (evalParent !== null ? evalCumScale[evalParent] : 1) * bindScale;
+      if (!Number.isFinite(cumScale) || cumScale <= 1e-12) fail(`n${ni}: scale`);
       const evalIdx = evalNodes.length;
       let jointIndex: number | null = null;
       const rIdx = nodeRobotIdx[ni];
@@ -801,29 +752,23 @@ export class RobotModel {
         const robotId = robotRoots[rIdx].id;
         if (isFrameNode[ni] && info.robotics?.joint) {
           const fkKey = `${rIdx}\0${info.robotics.joint.id}`;
-          if (fixedJointIds.has(fkKey) || jointIdToIndex.has(fkKey)) {
-            throw new Error(`duplicate joint id "${info.robotics.joint.id}" in robot "${robotId}"`);
-          }
+          if (fixedJointIds.has(fkKey) || jointIdToIndex.has(fkKey)) fail(`dup joint ${info.robotics.joint.id}`);
           fixedJointIds.add(fkKey);
         }
         if (isLink[ni]) {
           const linkId = resolveId(info, ni, 'link');
           const lkKey = `${rIdx}\0${linkId}`;
-          if (linkIdsPerRobot.has(lkKey)) {
-            throw new Error(`duplicate link semanticId "${linkId}" in robot "${robotId}"`);
-          }
+          if (linkIdsPerRobot.has(lkKey)) fail(`dup link ${linkId}`);
           linkIdsPerRobot.add(lkKey);
 
           const rj = info.robotics?.joint;
           if (rj) {
             const jkKey = `${rIdx}\0${rj.id}`;
-            if (fixedJointIds.has(jkKey) || jointIdToIndex.has(jkKey)) {
-              throw new Error(`duplicate joint id "${rj.id}" in robot "${robotId}"`);
-            }
+            if (fixedJointIds.has(jkKey) || jointIdToIndex.has(jkKey)) fail(`dup joint ${rj.id}`);
             if (rj.kind === 'fixed') {
               fixedJointIds.add(jkKey);
             } else {
-              if (joints.length >= MAX_JOINTS) throw new Error(`joint count exceeds limit (${MAX_JOINTS})`);
+              if (joints.length >= MAX_JOINTS) fail('joint limit');
               const ji = joints.length;
               jointIdToIndex.set(jkKey, ji);
               joints.push({
@@ -850,7 +795,7 @@ export class RobotModel {
               jointIndex = ji;
             }
           }
-          if (links.length >= MAX_LINKS) throw new Error(`link count exceeds limit (${MAX_LINKS})`);
+          if (links.length >= MAX_LINKS) fail('link limit');
           links.push({
             nodeIndex: ni,
             semanticId: linkId,
@@ -862,7 +807,8 @@ export class RobotModel {
         }
       }
 
-      evalNodes.push({evalParent, bindT, bindQ, bindScale, jointIndex});
+      const robotIndex = rIdx !== -1 && robotRoots[rIdx].nodeIndex === ni ? rIdx : null;
+      evalNodes.push({p: evalParent, bt: bindT, bq: bindQ, bs: bindScale, ji: jointIndex, ri: robotIndex});
       evalCumScale.push(cumScale);
       nodeToEval[ni] = evalIdx;
     }
@@ -891,16 +837,16 @@ export class RobotModel {
       const frameId = resolveId(info, ni, 'frame');
       const robotId = robotRoots[rIdx].id;
       const fk = `${rIdx}\0${frameId}`;
-      if (dedicatedFrames.has(fk)) throw new Error(`duplicate frame "${frameId}" in robot "${robotId}"`);
+      if (dedicatedFrames.has(fk)) fail(`dup frame ${frameId}`);
       dedicatedFrames.add(fk);
-      if (frames.length >= MAX_FRAMES) throw new Error(`frame count exceeds limit (${MAX_FRAMES})`);
+      if (frames.length >= MAX_FRAMES) fail('frame limit');
       frames.push({
         id: frameId,
         robotId,
         linkSemanticId: nearestAncestorLinkId(ni) ?? robotId,
         nodeIndex: ni,
       });
-      frameBindings.push({kind: 'node', evalIdx});
+      frameBindings.push({k: 0, e: evalIdx});
     }
 
     for (const ni of activeOrder) {
@@ -910,31 +856,25 @@ export class RobotModel {
       if (rIdx === -1 || evalIdx === -1) continue;
       const rawFrames = nodes[ni]?.extras?.frames;
       if (rawFrames == null) continue;
-      if (typeof rawFrames !== 'object' || Array.isArray(rawFrames)) {
-        throw new Error(`node ${ni}: extras.frames must be an object`);
-      }
+      if (typeof rawFrames !== 'object' || Array.isArray(rawFrames)) fail(`n${ni}: frames`);
       const robotId = robotRoots[rIdx].id;
       const linkId = resolveId(rawInfo.get(ni)!, ni, 'link');
-      const keys = Object.keys(rawFrames).sort();
-      for (const rawKey of keys) {
+      for (const rawKey of Object.keys(rawFrames).sort()) {
         const frameId = rawKey.trim();
-        if (!frameId) throw new Error(`node ${ni}: extras.frames contains empty frame name`);
         const val = rawFrames[rawKey];
-        if (!val || typeof val !== 'object') throw new Error(`node ${ni}: frame "${frameId}" must be an object`);
-        const pos = parseVec3(val.position, `node ${ni} frame "${frameId}" position`);
-        const normal = parseVec3(val.normal, `node ${ni} frame "${frameId}" normal`);
-        const up = val.up != null ? parseVec3(val.up, `node ${ni} frame "${frameId}" up`) : undefined;
+        if (!frameId || !val || typeof val !== 'object') fail(`n${ni}: frame`);
+        const pos = parseVec3(val.position, frameId);
+        const normal = parseVec3(val.normal, frameId);
+        const up = val.up != null ? parseVec3(val.up, frameId) : undefined;
         const quat = basisToQuat(normal, up);
-        if (!quat) throw new Error(`node ${ni}: frame "${frameId}" has degenerate normal`);
+        if (!quat) fail(`n${ni}: frame normal`);
         const fk = `${rIdx}\0${frameId}`;
-        if (dedicatedFrames.has(fk)) continue; // Converter mirror deduplication.
-        if (linkOffsetFrames.has(fk)) {
-          throw new Error(`duplicate extras.frames entry "${frameId}" in robot "${robotId}"`);
-        }
+        if (dedicatedFrames.has(fk)) continue;
+        if (linkOffsetFrames.has(fk)) fail(`dup frame ${frameId}`);
         linkOffsetFrames.add(fk);
-        if (frames.length >= MAX_FRAMES) throw new Error(`frame count exceeds limit (${MAX_FRAMES})`);
+        if (frames.length >= MAX_FRAMES) fail('frame limit');
         frames.push({id: frameId, robotId, linkSemanticId: linkId, nodeIndex: null});
-        frameBindings.push({kind: 'linkOffset', evalIdx, offsetT: pos, offsetQ: quat});
+        frameBindings.push({k: 1, e: evalIdx, ot: pos, oq: quat});
       }
     }
 
@@ -945,12 +885,8 @@ export class RobotModel {
     for (let ji = 0; ji < joints.length; ji++) {
       const m = joints[ji].mimic;
       if (!m) continue;
-      const rIdx = robotIdxById.get(joints[ji].robotId)!;
-      const driver = jointIdToIndex.get(`${rIdx}\0${m.joint}`);
-      if (driver === undefined) {
-        throw new Error(`joint "${joints[ji].id}" mimics unknown or fixed joint "${m.joint}"`);
-      }
-      if (driver === ji) throw new Error(`joint "${joints[ji].id}" cannot mimic itself`);
+      const driver = jointIdToIndex.get(`${robotIdxById.get(joints[ji].robotId)!}\0${m.joint}`);
+      if (driver === undefined || driver === ji) fail(`mimic ${joints[ji].id}`);
       driverOf[ji] = driver;
     }
 
@@ -962,7 +898,7 @@ export class RobotModel {
       let cur = start;
       while (cur !== -1) {
         if (mState[cur] === 2) break;
-        if (mState[cur] === 1) throw new Error(`mimic cycle detected involving joint "${joints[cur].id}"`);
+        if (mState[cur] === 1) fail(`mimic cycle ${joints[cur].id}`);
         mState[cur] = 1;
         chain.push(cur);
         cur = driverOf[cur];
@@ -978,23 +914,22 @@ export class RobotModel {
     for (const [dep, drv] of mimicOrder) {
       const m = joints[dep].mimic!;
       let derived = m.multiplier * joints[drv].defaultValue + m.offset;
-      if (!Number.isFinite(derived)) {
-        throw new Error(`joint "${joints[dep].id}": mimic default overflowed`);
-      }
+      if (!Number.isFinite(derived)) fail('mimic default');
       if (joints[dep].lower !== undefined && joints[dep].upper !== undefined) {
         derived = Math.max(joints[dep].lower!, Math.min(joints[dep].upper!, derived));
       }
       if (jointExplicitDefault[dep] && Math.abs(joints[dep].defaultValue - derived) > 1e-6) {
-        throw new Error(
-          `joint "${joints[dep].id}": explicit default (${joints[dep].defaultValue}) conflicts with mimic value (${derived})`,
-        );
+        fail(`mimic default conflict ${joints[dep].id}`);
       }
       (joints[dep] as {defaultValue: number}).defaultValue = derived;
     }
 
     const rootEvalIndexByRobotId = new Map<string, number>();
+    const robotEvalIndices: number[] = [];
     for (const r of robotRoots) {
-      rootEvalIndexByRobotId.set(r.id, nodeToEval[r.nodeIndex]);
+      const rei = nodeToEval[r.nodeIndex];
+      rootEvalIndexByRobotId.set(r.id, rei);
+      robotEvalIndices.push(rei);
     }
 
     return new RobotModel(
@@ -1008,6 +943,7 @@ export class RobotModel {
       },
       evalNodes,
       movableEvalIndices,
+      robotEvalIndices,
       linkEvalIndices,
       frameBindings,
       mimicOrder,
@@ -1020,51 +956,79 @@ export class RobotModel {
     return this.metadata.joints.map((j) => j.defaultValue);
   }
 
+  /** Topological mimic evaluation pairs `[dependentJointIndex, driverJointIndex]`. */
+  public mimicOrder(): ReadonlyArray<readonly [number, number]> {
+    return this.__m.mo;
+  }
+
   /** Walks the glTF node ancestor chain from `nodeIndex` up to the nearest `robotics.link`. */
   public resolveLinkForNode(nodeIndex: number): RobotLinkMeta | null {
     const st = this.__m;
     let cur = nodeIndex;
     let guard = 0;
-    while (cur >= 0 && cur < st.nodeParentOf.length && guard++ < 256) {
-      const li = st.linkIndexByNode.get(cur);
+    while (cur >= 0 && cur < st.np.length && guard++ < 256) {
+      const li = st.ln.get(cur);
       if (li !== undefined) return this.metadata.links[li];
-      cur = st.nodeParentOf[cur];
+      cur = st.np[cur];
     }
     return null;
   }
 
-  /** Evaluates forward kinematics for `jointValues` in metadata joint order. */
+  /** Evaluates forward kinematics for `jointValues` in metadata joint order (identity base poses). */
   public solve(jointValues: readonly number[]): SolveResult {
+    return this.solveWithBases(jointValues, null);
+  }
+
+  /**
+   * Evaluates forward kinematics for `jointValues` and optional per-robot ROS-space base poses
+   * (`basePoses.length === metadata.robots.length`), matching `robotics/core/src/fk.rs:solve_with_bases`.
+   */
+  public solveWithBases(
+    jointValues: readonly number[],
+    basePoses: readonly WorldTrs[] | null,
+  ): SolveResult {
     const st = this.__m;
     const joints = this.metadata.joints;
-    if (jointValues.length !== joints.length) {
-      throw new Error(`expected ${joints.length} joint values, got ${jointValues.length}`);
+    const robots = this.metadata.robots;
+    if (jointValues.length !== joints.length) fail('joint count mismatch');
+
+    let baseT: Vec3[] | null = null;
+    let baseQ: Quat[] | null = null;
+    if (basePoses !== null) {
+      if (basePoses.length !== robots.length) fail('base pose count mismatch');
+      baseT = new Array(robots.length);
+      baseQ = new Array(robots.length);
+      for (let i = 0; i < robots.length; i++) {
+        const {translation: bt, rotation: bq} = basePoses[i];
+        if (!isNum(bt[0]) || !isNum(bt[1]) || !isNum(bt[2]) || !isNum(bq[0]) || !isNum(bq[1]) || !isNum(bq[2]) || !isNum(bq[3])) {
+          fail('non-finite base pose');
+        }
+        const nq = normalize4(bq);
+        if (!nq) fail('zero base quaternion');
+        baseT[i] = [bt[0], bt[1], bt[2]];
+        baseQ[i] = nq;
+      }
     }
 
     const resolved = new Array<number>(joints.length);
     for (let i = 0; i < joints.length; i++) {
       const v = jointValues[i];
-      if (!Number.isFinite(v)) throw new Error(`joint[${i}] ("${joints[i].id}") is non-finite`);
+      if (!Number.isFinite(v)) fail('non-finite joint');
       const j = joints[i];
-      resolved[i] =
-        j.lower !== undefined && j.upper !== undefined
-          ? Math.max(j.lower, Math.min(j.upper, v))
-          : v;
+      resolved[i] = j.lower !== undefined && j.upper !== undefined ? Math.max(j.lower, Math.min(j.upper, v)) : v;
     }
 
-    for (let i = 0; i < st.mimicOrder.length; i++) {
-      const [dep, drv] = st.mimicOrder[i];
+    for (let i = 0; i < st.mo.length; i++) {
+      const [dep, drv] = st.mo[i];
       const j = joints[dep];
       const m = j.mimic!;
       let v = m.multiplier * resolved[drv] + m.offset;
-      if (!Number.isFinite(v)) throw new Error(`joint "${j.id}": mimic overflowed`);
-      if (j.lower !== undefined && j.upper !== undefined) {
-        v = Math.max(j.lower, Math.min(j.upper, v));
-      }
+      if (!Number.isFinite(v)) fail('mimic overflow');
+      if (j.lower !== undefined && j.upper !== undefined) v = Math.max(j.lower, Math.min(j.upper, v));
       resolved[dep] = v;
     }
 
-    const n = st.evalNodes.length;
+    const n = st.en.length;
     const localT: Vec3[] = new Array(n);
     const localQ: Quat[] = new Array(n);
     const worldT: Vec3[] = new Array(n);
@@ -1072,35 +1036,43 @@ export class RobotModel {
     const worldS = new Float64Array(n);
 
     for (let i = 0; i < n; i++) {
-      const en = st.evalNodes[i];
-      let lt: Vec3 = [en.bindT[0], en.bindT[1], en.bindT[2]];
-      let lq: Quat = [en.bindQ[0], en.bindQ[1], en.bindQ[2], en.bindQ[3]];
+      const en = st.en[i];
+      let lt: Vec3 = [en.bt[0], en.bt[1], en.bt[2]];
+      let lq: Quat = [en.bq[0], en.bq[1], en.bq[2], en.bq[3]];
 
-      if (en.jointIndex !== null) {
-        const j = joints[en.jointIndex];
-        const qVal = resolved[en.jointIndex];
-        if (j.kind === 'revolute' || j.kind === 'continuous') {
-          const qm = quatFromAxisAngle(j.axis, qVal);
-          lq = quatNormalize(quatMul(en.bindQ, qm));
-        } else if (j.kind === 'prismatic') {
-          const delta = quatRotate(en.bindQ, [j.axis[0] * qVal, j.axis[1] * qVal, j.axis[2] * qVal]);
-          lt = [en.bindT[0] + delta[0], en.bindT[1] + delta[1], en.bindT[2] + delta[2]];
+      if (en.ri !== null && baseT !== null && baseQ !== null) {
+        const bt = baseT[en.ri];
+        const bq = baseQ[en.ri];
+        if (bt[0] || bt[1] || bt[2] || bq[0] || bq[1] || bq[2] || bq[3] !== 1) {
+          const rotT = quatRotate(lq, [bt[0] * en.bs, bt[1] * en.bs, bt[2] * en.bs]);
+          lt = [lt[0] + rotT[0], lt[1] + rotT[1], lt[2] + rotT[2]];
+          lq = quatNormalize(quatMul(lq, bq));
         }
       }
-      if (!Number.isFinite(lt[0]) || !Number.isFinite(lt[1]) || !Number.isFinite(lt[2])) {
-        throw new Error(`local translation overflow at eval node ${i}`);
+
+      if (en.ji !== null) {
+        const j = joints[en.ji];
+        const qVal = resolved[en.ji];
+        if (j.kind === 'revolute' || j.kind === 'continuous') {
+          lq = quatNormalize(quatMul(lq, quatFromAxisAngle(j.axis, qVal)));
+        } else if (j.kind === 'prismatic') {
+          const sq = qVal * en.bs;
+          const delta = quatRotate(lq, [j.axis[0] * sq, j.axis[1] * sq, j.axis[2] * sq]);
+          lt = [lt[0] + delta[0], lt[1] + delta[1], lt[2] + delta[2]];
+        }
       }
+      if (!Number.isFinite(lt[0]) || !Number.isFinite(lt[1]) || !Number.isFinite(lt[2])) fail('local transform overflow');
       localT[i] = lt;
       localQ[i] = lq;
 
-      if (en.evalParent !== null) {
-        const p = en.evalParent;
+      if (en.p !== null) {
+        const p = en.p;
         const ps = worldS[p];
         const rotT = quatRotate(worldQ[p], [lt[0] * ps, lt[1] * ps, lt[2] * ps]);
         const wt: Vec3 = [worldT[p][0] + rotT[0], worldT[p][1] + rotT[1], worldT[p][2] + rotT[2]];
-        const ws = ps * en.bindScale;
+        const ws = ps * en.bs;
         if (!Number.isFinite(wt[0]) || !Number.isFinite(wt[1]) || !Number.isFinite(wt[2]) || !Number.isFinite(ws)) {
-          throw new Error(`world transform overflow at eval node ${i}`);
+          fail('world transform overflow');
         }
         worldT[i] = wt;
         worldQ[i] = quatNormalize(quatMul(worldQ[p], lq));
@@ -1108,57 +1080,42 @@ export class RobotModel {
       } else {
         worldT[i] = lt;
         worldQ[i] = lq;
-        worldS[i] = en.bindScale;
+        worldS[i] = en.bs;
       }
     }
 
-    const movableLocalTrs: LocalTrs[] = st.movableEvalIndices.map((ei, idx) => ({
+    const movableLocalTrs: LocalTrs[] = st.me.map((ei, idx) => ({
       nodeIndex: this.metadata.movableNodes[idx].nodeIndex,
       translation: localT[ei],
       rotation: localQ[ei],
     }));
-
-    const linkWorldTrs: WorldTrs[] = st.linkEvalIndices.map((ei) => ({
+    const rootLocalTrs: LocalTrs[] = st.re.map((ei, idx) => ({
+      nodeIndex: robots[idx].nodeIndex,
+      translation: localT[ei],
+      rotation: localQ[ei],
+    }));
+    const linkWorldTrs: WorldTrs[] = st.le.map((ei) => ({
       translation: worldT[ei],
       rotation: worldQ[ei],
     }));
-
-    const frameWorldTrs: WorldTrs[] = st.frameBindings.map((fb) => {
-      if (fb.kind === 'node') {
-        return {translation: worldT[fb.evalIdx], rotation: worldQ[fb.evalIdx]};
-      }
-      const ws = worldS[fb.evalIdx];
-      const rotOff = quatRotate(worldQ[fb.evalIdx], [
-        fb.offsetT[0] * ws,
-        fb.offsetT[1] * ws,
-        fb.offsetT[2] * ws,
-      ]);
-      const wt: Vec3 = [
-        worldT[fb.evalIdx][0] + rotOff[0],
-        worldT[fb.evalIdx][1] + rotOff[1],
-        worldT[fb.evalIdx][2] + rotOff[2],
-      ];
-      if (!Number.isFinite(wt[0]) || !Number.isFinite(wt[1]) || !Number.isFinite(wt[2])) {
-        throw new Error('frame world transform overflow');
-      }
-      return {
-        translation: wt,
-        rotation: quatNormalize(quatMul(worldQ[fb.evalIdx], fb.offsetQ)),
-      };
+    const frameWorldTrs: WorldTrs[] = st.fb.map((fb) => {
+      if (fb.k === 0) return {translation: worldT[fb.e], rotation: worldQ[fb.e]};
+      const ws = worldS[fb.e];
+      const rotOff = quatRotate(worldQ[fb.e], [fb.ot[0] * ws, fb.ot[1] * ws, fb.ot[2] * ws]);
+      const wt: Vec3 = [worldT[fb.e][0] + rotOff[0], worldT[fb.e][1] + rotOff[1], worldT[fb.e][2] + rotOff[2]];
+      if (!Number.isFinite(wt[0]) || !Number.isFinite(wt[1]) || !Number.isFinite(wt[2])) fail('frame overflow');
+      return {translation: wt, rotation: quatNormalize(quatMul(worldQ[fb.e], fb.oq))};
     });
 
     const robotRootWorldPoses: Record<string, {translation: Vec3; rotation: Quat; scale: number}> = {};
-    for (const [rid, rootEval] of st.rootEvalIndexByRobotId) {
-      robotRootWorldPoses[rid] = {
-        translation: worldT[rootEval],
-        rotation: worldQ[rootEval],
-        scale: worldS[rootEval],
-      };
+    for (const [rid, rootEval] of st.rr) {
+      robotRootWorldPoses[rid] = {translation: worldT[rootEval], rotation: worldQ[rootEval], scale: worldS[rootEval]};
     }
 
     return {
       resolvedJoints: resolved,
       movableLocalTrs,
+      rootLocalTrs,
       linkWorldTrs,
       frameWorldTrs,
       robotRootWorldPoses,
