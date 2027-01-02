@@ -2175,6 +2175,10 @@ public final class XRLiveRuntimeSession {
   public private(set) var animationTimeScale: Double = 1.0
   /// Optional `KHR_animation_pointer` & morph `weights` player attached by `init(glbData:)`.
   public internal(set) var pointerAnimPlayer: KhrAnimationPointerPlayer? = nil
+  /// When `true`, an external primary-animation transport (e.g. `XRLiveRealityKitSession`) owns
+  /// `animationCurrentTime` and invokes `evaluatePointerAnimation(clipIndex:timeSec:)` explicitly
+  /// so `KHR_animation_pointer` tracks stay paused/scrubbed/switched in lockstep.
+  public var externalAnimationTransportControlled: Bool = false
   /// Raw (un-premultiplied) `emissiveFactor` per material; `materials[i].emissive` is always
   /// `base * extensions.emissiveStrength` (the single strength store).
   private var pointerEmissiveBaseByMat: [Int: SIMD3<Double>] = [:]
@@ -2413,11 +2417,13 @@ public final class XRLiveRuntimeSession {
   }
   /// Number of glTF animation clips declared in `animations[]`.
   public var animationCount: Int { animationNames.count }
-  /// Names of glTF animation clips declared in `animations[]` (`"animation_<i>"` fallback for unnamed clips).
+  /// Names of glTF animation clips declared in `animations[]` (`"animation_<i>"` fallback for empty/unnamed clips).
   public var availableAnimations: [String] {
     animationNames.enumerated().map { idx, raw in
-      let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-      return trimmed.isEmpty ? "animation_\(idx)" : trimmed
+      guard let s = raw, !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        return "animation_\(idx)"
+      }
+      return s
     }
   }
   /// Duration in seconds of glTF animation clip `index` (from sampler input accessor `max[0]`).
@@ -2476,6 +2482,18 @@ public final class XRLiveRuntimeSession {
     animationCurrentTime = animationDuration > 0 ? min(animationDuration, t) : t
     if let player = pointerAnimPlayer,
       player.apply(at: animationCurrentTime, sink: pointerAnimSink, loop: false)
+    {
+      flush()
+    }
+  }
+
+  /// Evaluates `KHR_animation_pointer` tracks for `clipIndex` at `timeSec` and flushes changes.
+  public func evaluatePointerAnimation(clipIndex: Int, timeSec: Double) {
+    let t = timeSec.isFinite ? max(0.0, timeSec) : 0.0
+    animationCurrentTime = animationDuration > 0 ? min(animationDuration, t) : t
+    let idx: Int? = clipIndex >= 0 ? clipIndex : nil
+    if let player = pointerAnimPlayer,
+      player.apply(at: animationCurrentTime, sink: pointerAnimSink, index: idx, loop: false)
     {
       flush()
     }
@@ -4576,7 +4594,7 @@ public final class XRLiveRuntimeSession {
       let ms = dt * 1000.0
       perfFrameTimeEmaMs = perfFrameTimeEmaMs == 0.0 ? ms : (perfFrameTimeEmaMs * 0.8 + ms * 0.2)
     }
-    if dt.isFinite && dt > 0 && animationDuration > 0 {
+    if !externalAnimationTransportControlled && dt.isFinite && dt > 0 && animationDuration > 0 {
       let next = animationCurrentTime + min(dt, 0.25) * animationTimeScale
       let wrapped = next.truncatingRemainder(dividingBy: animationDuration)
       animationCurrentTime = wrapped < 0 ? wrapped + animationDuration : wrapped
@@ -4632,7 +4650,7 @@ public final class XRLiveRuntimeSession {
         applyTslEvaluation(at: mi, graph: g, buffer: buf)
       }
     }
-    if let player = pointerAnimPlayer {
+    if !externalAnimationTransportControlled, let player = pointerAnimPlayer {
       // The session timeline already wraps at `animationDuration`; clamp (hold the last key)
       // rather than wrapping pointer tracks a second time at their own duration.
       player.apply(at: animationCurrentTime, sink: pointerAnimSink, loop: false)

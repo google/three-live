@@ -155,6 +155,7 @@
     private var animationTransport = XRAnimationTransportController()
     private var transportController: AnimationPlaybackController?
     private var transportControllerClipIndex: Int = -1
+    private var transportTookControl: Bool = false
     /// Optional per-session capability policy override (`nil` falls back to `ThreeLiveCapabilities.defaultPolicy`).
     public var capabilities: ThreeLiveCapabilities? {
       didSet { capabilityGuard.reset() }
@@ -1724,8 +1725,10 @@
         : nil
       let poses = handPoseProvider?() ?? XRHandJointSources.handPoses(from: hands)
       session.step(dt: dt, headPose: headPoseProvider?(), handPoses: poses)
-      if animationTransport.step(dt: dt) {
-        applyTransportPose()
+      if !session.isLifecyclePaused && dt.isFinite && dt > 0,
+        animationTransport.step(dt: min(dt, 0.25))
+      {
+        applyTransportPose(flushSession: false)
       }
       if let hands = hands {
         gestureTracker.poll(from: hands) { [weak self] event in
@@ -2013,6 +2016,10 @@
           }
         case .stop:
           clampedControllers.removeAll()
+          transportController = nil
+          transportControllerClipIndex = -1
+          transportTookControl = false
+          animationTransport.setPlaying(false)
           if let handler = onAnimationStop {
             handler()
           } else {
@@ -2067,22 +2074,35 @@
         }
       } else if !rkAnims.isEmpty {
         for (i, a) in rkAnims.enumerated() {
-          let raw = a.definition.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+          let rawDef = a.definition.name.trimmingCharacters(in: .whitespacesAndNewlines)
+          let rawRes = a.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+          let raw = rawDef.isEmpty ? rawRes : rawDef
           let name = raw.isEmpty ? "animation_\(i)" : raw
           descriptors.append(XRAnimationClipDescriptor(name: name, duration: a.definition.duration))
         }
       }
       let defIdx = session.defaultAutoplayAnimationIndex ?? 0
       animationTransport.setClips(descriptors, defaultIndex: defIdx, autoPlay: false)
+      session.externalAnimationTransportControlled = !descriptors.isEmpty
     }
 
-    private func applyTransportPose() {
+    private func ensureTransportOwnership() {
+      guard !transportTookControl else { return }
+      root.stopAllAnimations(recursive: true)
+      clampedControllers.removeAll()
+      transportController = nil
+      transportControllerClipIndex = -1
+      transportTookControl = true
+    }
+
+    private func applyTransportPose(flushSession: Bool) {
       let idx = animationTransport.activeIndex
       guard idx >= 0 else { return }
+      ensureTransportOwnership()
       let t = animationTransport.currentTimeSec
       let available = root.availableAnimations
       if idx < available.count {
-        if transportController == nil || transportControllerClipIndex != idx {
+        if transportController == nil || transportController?.isValid != true || transportControllerClipIndex != idx {
           transportController?.stop()
           transportController = root.playAnimation(
             available[idx],
@@ -2091,10 +2111,16 @@
           transportControllerClipIndex = idx
         }
         transportController?.time = max(0.0, t)
+      } else {
+        transportController?.stop()
+        transportController = nil
+        transportControllerClipIndex = -1
       }
       session.setAnimationDuration(animationTransport.durationSec)
-      session.setAnimationCurrentTime(t)
-      applyPendingChanges()
+      session.evaluatePointerAnimation(clipIndex: idx, timeSec: t)
+      if flushSession {
+        applyPendingChanges()
+      }
     }
 
     /// Returns the current glTF primary-animation transport state.
@@ -2106,7 +2132,7 @@
     @discardableResult
     public func selectAnimation(index: Int, autoPlay: Bool? = nil) -> Bool {
       guard animationTransport.selectClip(index: index, autoPlay: autoPlay) else { return false }
-      applyTransportPose()
+      applyTransportPose(flushSession: true)
       return true
     }
 
@@ -2114,14 +2140,17 @@
     @discardableResult
     public func selectAnimation(named name: String, autoPlay: Bool? = nil) -> Bool {
       guard animationTransport.selectClip(named: name, autoPlay: autoPlay) else { return false }
-      applyTransportPose()
+      applyTransportPose(flushSession: true)
       return true
     }
 
     /// Pauses or resumes the active glTF animation without resetting `currentTimeSec`.
     public func setAnimationPlaying(_ playing: Bool) {
+      if !playing {
+        ensureTransportOwnership()
+      }
       animationTransport.setPlaying(playing)
-      if playing { applyTransportPose() }
+      if playing { applyTransportPose(flushSession: true) }
     }
 
     /// Sets glTF animation playback speed multiplier (`[0.1, 4.0]`, default `1.0`).
@@ -2137,7 +2166,7 @@
     /// Deterministically seeks the active glTF animation clip to `timeSec` seconds.
     public func seekAnimation(timeSec: Double) {
       animationTransport.seek(to: timeSec)
-      applyTransportPose()
+      applyTransportPose(flushSession: true)
     }
 
     private func ancestorDepth(_ index: Int) -> Int {
@@ -2216,6 +2245,11 @@
       if let reps = repetitions, reps <= 0 {
         return
       }
+      transportController?.stop()
+      transportController = nil
+      transportControllerClipIndex = -1
+      transportTookControl = false
+      animationTransport.setPlaying(false)
       let available = root.availableAnimations
       var chosen: AnimationResource?
       if let i = index, i >= 0, i < available.count {

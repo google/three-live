@@ -256,13 +256,21 @@ interface ThreeLiveSceneRenderer {
   fun getAnimationPlaybackState(): ThreeLiveAnimationSnapshot = ThreeLiveAnimationSnapshot()
 
   /** Selects the glTF clip at [animationIndex] and optionally starts/pauses playback. */
-  fun selectAnimation(animationIndex: Int, autoPlay: Boolean? = null) {
-    if (autoPlay == true) playAnimation(animationIndex)
+  fun selectAnimation(animationIndex: Int, autoPlay: Boolean? = null): Boolean {
+    if (animationIndex < 0) return false
+    if (autoPlay == true) playAnimation(animationIndex) else if (autoPlay == false) stopAnimation()
+    return true
   }
 
-  /** Pauses or resumes the active glTF animation without resetting [currentTimeSec]. */
+  /** Selects the glTF clip matching [name] and optionally starts/pauses playback. */
+  fun selectAnimation(name: String, autoPlay: Boolean? = null): Boolean {
+    val idx = getAnimationPlaybackState().names.indexOf(name)
+    return if (idx >= 0) selectAnimation(idx, autoPlay) else false
+  }
+
+  /** Pauses or resumes the active glTF animation without resetting `currentTimeSec`. */
   fun setAnimationPlaying(playing: Boolean) {
-    if (!playing) stopAnimation()
+    if (playing) playAnimation(0) else stopAnimation()
   }
 
   /** Sets glTF animation playback speed multiplier (`[0.1, 4.0]`, default `1.0`). */

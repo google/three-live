@@ -7145,8 +7145,9 @@ export class ThreeJsView implements WebSceneRenderer {
       }
       const act = mixer.clipAction(clip);
       const same = prev === act;
-      const keepTime = same && !stopZero ? act.time : 0;
+      const t0 = same && !stopZero ? act.time : 0;
       if (!same) prev?.stop();
+      act.enabled = true;
       act.paused = false;
       if (isPrimary) {
         this.activeAction = act;
@@ -7155,19 +7156,16 @@ export class ThreeJsView implements WebSceneRenderer {
       }
       act.stopFading().stopWarping();
       if (stopZero) { act.stop(); return act; }
-      if (reps !== undefined && Number.isFinite(reps)) {
-        const c = Math.floor(reps);
-        act.clampWhenFinished = true;
-        act.setLoop(options?.pingpong ? _T_LoopPingPong : c === 1 ? _T_LoopOnce : _T_LoopRepeat, c).reset();
-        if (same && keepTime > 0 && (clip.duration <= 0 || keepTime < clip.duration - 1e-4)) {
-          act.time = keepTime;
-        } else if (this.animationTimeScale < 0 && clip.duration > 0) {
-          act.time = clip.duration;
-        }
-      } else {
-        act.clampWhenFinished = false;
-        act.setLoop(options?.pingpong ? _T_LoopPingPong : _T_LoopRepeat, Infinity);
-        if (same && keepTime > 0) act.time = keepTime;
+      const finite = reps !== undefined && Number.isFinite(reps);
+      const c = finite ? Math.floor(reps) : Infinity;
+      const mode = options?.pingpong ? _T_LoopPingPong : c === 1 ? _T_LoopOnce : _T_LoopRepeat;
+      const dur = clip.duration;
+      const rev = this.animationTimeScale < 0;
+      const atEnd = dur > 0 && (rev ? t0 <= 1e-4 : t0 >= dur - 1e-4);
+      act.clampWhenFinished = finite;
+      if (!same || act.loop !== mode || act.repetitions !== c || (finite && atEnd)) {
+        act.setLoop(mode, c).reset();
+        act.time = same && !atEnd && t0 > 0 ? t0 : finite && rev && dur > 0 ? dur : 0;
       }
       act.play();
       return act;
@@ -7628,23 +7626,14 @@ export class ThreeJsView implements WebSceneRenderer {
       if (skipPrimary && this.animationName && this.animationName === clip.name && clip === this.activeAction?.getClip()) continue;
       if (!this.clampedAnims) this.clampedAnims = new Map();
       const key = clip.name || `#${cs.clip}`;
-      const action = this.mixer.clipAction(clip);
-      action.stopFading().stopWarping();
-      action.enabled = true;
-      action.paused = true;
-      action.setEffectiveWeight(1);
-      action.play();
-      action.time = easeU(cs.easing, cs.u) * (clip.duration || 0);
-      this.clampedAnims.set(key, {
-        clip,
-        action,
-        u: cs.u,
-        targetU: cs.targetU,
-        durationSec: cs.durationSec,
-        easing: cs.easing,
-        running: cs.running,
-      });
-      if (this.activeAction === action) this.activeAction = null;
+      const act = this.mixer.clipAction(clip);
+      act.stopFading().stopWarping().play();
+      act.enabled = true;
+      act.paused = true;
+      act.setEffectiveWeight(1);
+      act.time = easeU(cs.easing, cs.u) * (clip.duration || 0);
+      this.clampedAnims.set(key, {...cs, clip, action: act});
+      if (this.activeAction === act) this.activeAction = null;
     }
     const extras = vPr5(this).em;
     if (!skipPrimary) {
@@ -7727,10 +7716,10 @@ export class ThreeJsView implements WebSceneRenderer {
   public setAnimationName(name: string | null, crossfadeSec = 0): void {
     this.animationName = name;
     if (!name) return;
+    const clip = pickAnimClip(this.threeClips, name);
+    const next = clip && this.mixer?.clipAction(clip);
     if (this.playingAnimation) {
       const prev = this.activeAction;
-      const clip = this.threeClips.find((c) => c.name === name);
-      const next = clip && this.mixer?.clipAction(clip);
       if (crossfadeSec > 0 && prev && next && next !== prev) {
         next.stop();
         this.activeAction = null;
@@ -7739,19 +7728,16 @@ export class ThreeJsView implements WebSceneRenderer {
         return;
       }
       this.playAnimation(name);
-    } else if (this.mixer && this.threeClips.length > 0) {
-      const clip = this.threeClips.find((c) => c.name === name);
-      if (clip) {
-        this.activeAction?.stop();
-        const act = (this.activeAction = this.mixer.clipAction(clip));
-        const b = _blendMap.get(this);
-        if (b) {
-          b.f.delete(act);
-          dropBlend(b, clip.name);
-        }
-        act.stopFading().stopWarping().reset();
-        this.animationCurrentTimeSec = 0;
+    } else if (next && clip) {
+      this.activeAction?.stop();
+      this.activeAction = next;
+      const b = _blendMap.get(this);
+      if (b) {
+        b.f.delete(next);
+        dropBlend(b, clip.name);
       }
+      next.stopFading().stopWarping().reset();
+      this.animationCurrentTimeSec = 0;
     }
   }
 
@@ -7775,11 +7761,9 @@ export class ThreeJsView implements WebSceneRenderer {
       name: string | null | undefined,
     ): THREE.AnimationAction | null => {
       if (!mixer || !clips.length) return act;
-      const a = act ?? (() => {
-        const x = mixer.clipAction(pickAnimClip(clips, name)!);
-        x.play();
-        return x;
-      })();
+      const a = act ?? mixer.clipAction(pickAnimClip(clips, name)!);
+      a.enabled = true;
+      a.play();
       const prev = mixer.timeScale;
       mixer.timeScale = 1;
       a.time = clamped;

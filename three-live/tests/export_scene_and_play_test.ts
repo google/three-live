@@ -182,22 +182,48 @@ async function main(): Promise<void> {
     view.requestRender = () => {};
     view.render = () => {};
 
-    // Scrubbing while paused with animationName='Slow' evaluates 'Slow' (not clips[0]).
+    // Scrubbing while paused with animationName='Slow' evaluates 'Slow' (not clips[0]) AND updates node transform.
     view.evaluateAnimation(2.5);
     assert(
-      view.activeAction?.getClip?.()?.name === 'Slow' && Math.abs(view.activeAction.time - 2.5) < 1e-6,
-      'evaluateAnimation while paused evaluates selected animationName clip at scrubbed time',
+      view.activeAction?.getClip?.()?.name === 'Slow' &&
+        Math.abs(view.activeAction.time - 2.5) < 1e-6 &&
+        Math.abs(box.position.x - 2.5) < 1e-6,
+      'evaluateAnimation while paused evaluates selected animationName clip and updates transform',
     );
 
-    // Resuming looping playback preserves scrubbed time (2.5s) instead of resetting to 0.
-    view.playAnimation('Slow');
+    // M4: Paused setAnimationName('Drive') -> evaluateAnimation(2.0) activates the new clip and updates box.position.x.
+    view.setAnimationName('Drive');
+    view.evaluateAnimation(2.0);
     assert(
-      view.playingAnimation === true && Math.abs(view.activeAction.time - 2.5) < 1e-6,
-      'playAnimation (loop) resumes from scrubbed time without jumping to 0',
+      view.activeAction?.getClip?.()?.name === 'Drive' && Math.abs(box.position.x - 2.0) < 1e-6,
+      'paused setAnimationName + evaluateAnimation activates new action and updates transform',
+    );
+
+    // M3: Resuming looping playback after enabled=false re-enables the action and preserves scrubbed time.
+    view.activeAction.enabled = false;
+    view.playAnimation('Drive');
+    assert(
+      view.playingAnimation === true &&
+        view.activeAction.enabled === true &&
+        Math.abs(view.activeAction.time - 2.0) < 1e-6,
+      'playAnimation (loop) re-enables action and resumes from scrubbed time',
+    );
+
+    // M3: Pingpong mid-flight pause/resume preserves loop state without resetting time or direction.
+    view.playAnimation('Drive', {repetitions: 2, pingpong: true});
+    mixer.update(5.0); // 1s into reverse leg (time=1.0, rendered x=3.0 on 4s clip)
+    const xBeforePause = box.position.x;
+    view.pauseAnimation();
+    view.playAnimation('Drive', {repetitions: 2, pingpong: true});
+    mixer.update(0);
+    assert(
+      Math.abs(box.position.x - xBeforePause) < 1e-5,
+      'playAnimation (pingpong) preserves reverse leg across pause/resume without teleporting',
     );
 
     // One-shot resume mid-clip preserves scrubbed time; one-shot at clip end restarts at 0.
     view.pauseAnimation();
+    view.setAnimationName('Slow');
     view.evaluateAnimation(4.0);
     view.playAnimation('Slow', {repetitions: 1});
     assert(
@@ -210,6 +236,16 @@ async function main(): Promise<void> {
     assert(
       Math.abs(view.activeAction.time - 0) < 1e-6,
       'playAnimation (repetitions: 1) restarts from 0 when already at end of clip',
+    );
+
+    // m7: Negative timeScale one-shot near 0 restarts from duration.
+    view.pauseAnimation();
+    view.animationTimeScale = -1;
+    view.evaluateAnimation(1e-5);
+    view.playAnimation('Slow', {repetitions: 1});
+    assert(
+      Math.abs(view.activeAction.time - 10.0) < 1e-6,
+      'playAnimation (reverse repetitions: 1) restarts from duration when within 1e-4 of 0',
     );
   }
 

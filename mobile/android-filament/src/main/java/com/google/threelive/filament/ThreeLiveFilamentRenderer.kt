@@ -588,7 +588,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     val anim = loaded.instance?.animator
     val clipDescriptors =
       (0 until animCount).map { i ->
-        val clipName = index.animationNames.getOrNull(i) ?: "animation_$i"
+        val raw = index.animationNames.getOrNull(i)
+        val clipName = if (!raw.isNullOrBlank()) raw else "animation_$i"
         val dur = anim?.getAnimationDuration(i)?.toDouble() ?: 0.0
         AnimationClipDescriptor(clipName, dur)
       }
@@ -598,7 +599,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     animationTransport.setClips(
       clipDescriptors,
       defaultIndex = firstAutoplayIdx ?: 0,
-      autoPlay = animCount > 0,
+      autoPlay = firstAutoplayIdx != null,
     )
     transportExplicitlyControlled = false
     // Autoplay every clip; superseded fallback clips are skipped per frame in advanceAnimation()
@@ -1324,7 +1325,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     }
     val primaryName =
       if (animationIndex >= 0) {
-        sceneIndex?.animationNames?.getOrNull(animationIndex) ?: "animation_$animationIndex"
+        val raw = sceneIndex?.animationNames?.getOrNull(animationIndex)
+        if (!raw.isNullOrBlank()) raw else "animation_$animationIndex"
       } else {
         null
       }
@@ -1333,6 +1335,17 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
 
   override fun setFallbackClipsSuperseded(superseded: Boolean) {
     fallbackClipsSuperseded = superseded
+    if (!transportExplicitlyControlled) {
+      val animCount = asset?.instance?.animator?.animationCount ?: 0
+      if (animCount > 0) {
+        val firstAutoplayIdx = (0 until animCount).firstOrNull { i -> !isClipSuperseded(i) }
+        if (firstAutoplayIdx != null) {
+          animationTransport.selectClip(firstAutoplayIdx, autoPlay = playingAnimation != null)
+        } else {
+          animationTransport.setPlaying(false)
+        }
+      }
+    }
   }
 
   private fun isClipSuperseded(i: Int): Boolean =
@@ -1355,9 +1368,27 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     if (playingAnimation == animationIndex) {
       playingAnimation = null
     }
+    if (transportExplicitlyControlled && animationTransport.activeIndex == animationIndex) {
+      animationTransport.setPlaying(false)
+    }
     animator.applyAnimation(animationIndex, t.toFloat())
     animator.updateBoneMatrices()
     boneMatricesDirty = false
+  }
+
+  private fun ensureTransportControlSynced() {
+    if (transportExplicitlyControlled) return
+    val dur = animationTransport.durationSec
+    val liveT = if (dur > 1e-6) ((animationTime % dur) + dur) % dur else maxOf(0.0, animationTime)
+    animationTransport.seek(liveT)
+    val activeIdx = animationTransport.activeIndex
+    val livePlaying =
+      playingAnimation != null &&
+        activeIdx >= 0 &&
+        !(playingAnimation == -1 && isClipSuperseded(activeIdx))
+    animationTransport.setPlaying(livePlaying)
+    fadeFromAnimation = -1
+    transportExplicitlyControlled = true
   }
 
   private fun applyTransportPoseNow() {
@@ -1372,59 +1403,73 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   }
 
   override fun getAnimationPlaybackState(): ThreeLiveAnimationSnapshot {
+    if (disposed) return ThreeLiveAnimationSnapshot()
     if (!transportExplicitlyControlled) {
       val snap = animationTransport.snapshot()
       val dur = snap.durationSec
-      val livePlaying = playingAnimation != null && snap.names.isNotEmpty()
-      val liveT = if (dur > 1e-6) ((animationTime % dur) + dur) % dur else animationTime
+      val activeSuperseded =
+        playingAnimation == -1 && snap.activeIndex >= 0 && isClipSuperseded(snap.activeIndex)
+      val livePlaying = playingAnimation != null && snap.names.isNotEmpty() && !activeSuperseded
+      val liveT = if (dur > 1e-6) ((animationTime % dur) + dur) % dur else 0.0
       return snap.copy(playing = livePlaying, currentTimeSec = liveT)
     }
     return animationTransport.snapshot()
   }
 
-  override fun selectAnimation(animationIndex: Int, autoPlay: Boolean?) {
-    if (!animationTransport.selectClip(animationIndex, autoPlay)) return
+  override fun selectAnimation(animationIndex: Int, autoPlay: Boolean?): Boolean {
+    if (disposed) return false
+    if (!transportExplicitlyControlled && autoPlay == null) ensureTransportControlSynced()
+    if (!animationTransport.selectClip(animationIndex, autoPlay)) return false
     transportExplicitlyControlled = true
     clampedAnimationTimes.clear()
     fadeFromAnimation = -1
-    playingAnimation = animationTransport.activeIndex
-    val primaryName =
-      sceneIndex?.animationNames?.getOrNull(animationIndex) ?: "animation_$animationIndex"
+    playingAnimation = if (animationTransport.playing) animationTransport.activeIndex else null
+    val raw = sceneIndex?.animationNames?.getOrNull(animationIndex)
+    val primaryName = if (!raw.isNullOrBlank()) raw else "animation_$animationIndex"
     animationBlend.setPrimaryAnimation(primaryName)
     applyTransportPoseNow()
+    return true
+  }
+
+  override fun selectAnimation(name: String, autoPlay: Boolean?): Boolean {
+    if (disposed) return false
+    val idx = animationTransport.snapshot().names.indexOf(name)
+    return if (idx >= 0) selectAnimation(idx, autoPlay) else false
   }
 
   override fun setAnimationPlaying(playing: Boolean) {
-    if (!transportExplicitlyControlled) {
-      val dur = animationTransport.durationSec
-      if (dur > 1e-6 && playingAnimation != null) {
-        animationTransport.seek(((animationTime % dur) + dur) % dur)
-      }
-      transportExplicitlyControlled = true
-    }
+    if (disposed) return
+    ensureTransportControlSynced()
     animationTransport.setPlaying(playing)
     clampedAnimationTimes.clear()
     fadeFromAnimation = -1
-    playingAnimation = if (animationTransport.activeIndex >= 0) animationTransport.activeIndex else null
+    playingAnimation =
+      if (animationTransport.playing && animationTransport.activeIndex >= 0) animationTransport.activeIndex
+      else null
     if (playing) applyTransportPoseNow()
   }
 
   override fun setAnimationSpeed(speed: Double) {
-    transportExplicitlyControlled = true
+    if (disposed) return
+    ensureTransportControlSynced()
     animationTransport.setSpeed(speed)
   }
 
   override fun setAnimationLoop(looping: Boolean) {
-    transportExplicitlyControlled = true
+    if (disposed) return
+    ensureTransportControlSynced()
     animationTransport.setLoop(looping)
   }
 
   override fun seekAnimation(timeSec: Double) {
-    transportExplicitlyControlled = true
+    if (disposed) return
+    ensureTransportControlSynced()
     animationTransport.seek(timeSec)
     clampedAnimationTimes.clear()
     fadeFromAnimation = -1
-    playingAnimation = if (animationTransport.activeIndex >= 0) animationTransport.activeIndex else null
+    playingAnimation =
+      if (animationTransport.playing && animationTransport.activeIndex >= 0) animationTransport.activeIndex
+      else null
     applyTransportPoseNow()
   }
 
@@ -2416,10 +2461,13 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       val count = animator.animationCount
       val idx = animationTransport.activeIndex
       var basePoseApplied = false
-      if (stepped && idx in 0 until count) {
+      if (idx in 0 until count) {
         animationTime = animationTransport.currentTimeSec
         animator.applyAnimation(idx, animationTime.toFloat())
         basePoseApplied = true
+      }
+      if (!animationTransport.playing) {
+        playingAnimation = null
       }
       if (hasBlends) {
         animationBlend.step(dt)
@@ -3526,6 +3574,12 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
 
   private fun destroyAsset() {
     animationBlend.clear()
+    animationTransport.setClips(emptyList())
+    transportExplicitlyControlled = false
+    playingAnimation = null
+    animationTime = 0.0
+    fadeFromAnimation = -1
+    clampedAnimationTimes.clear()
     restoreAllFlashes()
     restoreAllSelectionHighlights()
     clearSelectionOutlines()

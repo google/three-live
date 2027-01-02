@@ -350,11 +350,15 @@ class AnimationTransportController {
     defaultIndex: Int = 0,
     autoPlay: Boolean = false,
   ) {
-    this.clips = clips
+    this.clips =
+      clips.map { c ->
+        val dur = if (c.durationSec.isFinite() && c.durationSec > 0.0) c.durationSec else 0.0
+        AnimationClipDescriptor(c.name, dur)
+      }
     this.activeIndex =
       when {
-        clips.isEmpty() -> -1
-        defaultIndex in clips.indices -> defaultIndex
+        this.clips.isEmpty() -> -1
+        defaultIndex in this.clips.indices -> defaultIndex
         else -> 0
       }
     this.playing = autoPlay && this.activeIndex >= 0
@@ -390,6 +394,7 @@ class AnimationTransportController {
     this.playing = true
   }
 
+  /** Sets playback speed multiplier for transport UI presets (`[0.1, 4.0]`, default `1.0`). */
   fun setSpeed(speed: Double) {
     this.speed = if (speed.isFinite()) speed.coerceIn(0.1, 4.0) else 1.0
   }
@@ -406,7 +411,7 @@ class AnimationTransportController {
     if (activeIndex !in clips.indices) activeIndex = 0
     val dur = durationSec
     val clamped = if (timeSec.isFinite()) maxOf(0.0, timeSec) else 0.0
-    currentTimeSec = if (dur > 0.0) minOf(dur, clamped) else clamped
+    currentTimeSec = if (dur > 1e-6) minOf(dur, clamped) else 0.0
   }
 
   /**
@@ -416,14 +421,19 @@ class AnimationTransportController {
   fun step(dtSec: Double): Boolean {
     if (!playing || activeIndex !in clips.indices || !dtSec.isFinite() || dtSec <= 0.0) return false
     val dur = durationSec
-    var next = currentTimeSec + dtSec * speed
-    if (dur > 1e-6) {
-      if (looping) {
-        next = ((next % dur) + dur) % dur
-      } else if (next >= dur) {
-        next = dur
-        playing = false
-      }
+    if (dur <= 1e-6) {
+      currentTimeSec = 0.0
+      if (!looping) playing = false
+      return true
+    }
+    val delta = dtSec * speed
+    var next = currentTimeSec + delta
+    if (!next.isFinite()) return false
+    if (looping) {
+      next = ((next % dur) + dur) % dur
+    } else if (next >= dur) {
+      next = dur
+      playing = false
     }
     currentTimeSec = next
     return true

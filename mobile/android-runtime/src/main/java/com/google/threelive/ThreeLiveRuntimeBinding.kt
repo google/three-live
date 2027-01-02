@@ -292,6 +292,9 @@ class ThreeLiveRuntimeBinding(private val renderer: ThreeLiveSceneRenderer, glb:
         if (!disposed) callbacks?.onCameraChange(change)
       }
 
+      private var lastPointerClipIndex: Int = Int.MIN_VALUE
+      private var lastPointerTimeSec: Double = Double.NaN
+
       override fun onFrame(dtSeconds: Double, cameraWorld: FloatArray) {
         if (disposed) return
         syncRootTransform()
@@ -304,6 +307,17 @@ class ThreeLiveRuntimeBinding(private val renderer: ThreeLiveSceneRenderer, glb:
             null
           }
         val handPoses = HandJointSources.handPoses(hands)
+        if (session.pointerAnimPlayer != null) {
+          val snap = renderer.getAnimationPlaybackState()
+          if (snap.names.isNotEmpty()) {
+            session.externalAnimationTransportControlled = true
+            if (snap.activeIndex != lastPointerClipIndex || snap.currentTimeSec != lastPointerTimeSec) {
+              lastPointerClipIndex = snap.activeIndex
+              lastPointerTimeSec = snap.currentTimeSec
+              session.evaluatePointerAnimation(snap.activeIndex, snap.currentTimeSec)
+            }
+          }
+        }
         session.step(dtSeconds, headPoseOf(cameraWorld), handPoses)
         if (hands != null) {
           gestureTracker.poll(hands) { event -> callbacks?.onGesture(event) }

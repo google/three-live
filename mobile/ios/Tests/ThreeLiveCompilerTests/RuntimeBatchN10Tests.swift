@@ -159,5 +159,30 @@ final class RuntimeBatchN10Tests: XCTestCase {
     XCTAssertEqual(ctrl.speed, 0.1, accuracy: 1e-6)
     ctrl.setSpeed(.nan)
     XCTAssertEqual(ctrl.speed, 1.0, accuracy: 1e-6)
+
+    // Zero-duration & non-finite duration/overflow edge cases (m5).
+    ctrl.setClips([XRAnimationClipDescriptor(name: "Zero", duration: .nan)], defaultIndex: 0, autoPlay: true)
+    XCTAssertEqual(ctrl.durationSec, 0.0, accuracy: 1e-6)
+    ctrl.seek(to: 5.0)
+    XCTAssertEqual(ctrl.currentTimeSec, 0.0, accuracy: 1e-6)
+    ctrl.setLoop(false)
+    XCTAssertTrue(ctrl.step(dt: 0.5))
+    XCTAssertEqual(ctrl.currentTimeSec, 0.0, accuracy: 1e-6)
+    XCTAssertFalse(ctrl.playing)
+
+    ctrl.setClips([XRAnimationClipDescriptor(name: "Safe", duration: 2.0)], defaultIndex: 0, autoPlay: true)
+    ctrl.setSpeed(4.0)
+    XCTAssertFalse(ctrl.step(dt: .greatestFiniteMagnitude))
+    XCTAssertEqual(ctrl.currentTimeSec, 0.0, accuracy: 1e-6)
+
+    // externalAnimationTransportControlled gates session.step animationCurrentTime advance (M1).
+    let session = makeSession()
+    session.setAnimationDuration(4.0)
+    session.setAnimationCurrentTime(1.25)
+    session.externalAnimationTransportControlled = true
+    session.step(dt: 0.5)
+    XCTAssertEqual(session.animationCurrentTime, 1.25, accuracy: 1e-6)
+    session.evaluatePointerAnimation(clipIndex: 0, timeSec: 2.75)
+    XCTAssertEqual(session.animationCurrentTime, 2.75, accuracy: 1e-6)
   }
 }

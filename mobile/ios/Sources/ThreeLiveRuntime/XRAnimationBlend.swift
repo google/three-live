@@ -365,9 +365,12 @@ public struct XRAnimationPlaybackSnapshot: Equatable, Sendable {
   }
 }
 
+/// Public alias matching Android `AnimationClipDescriptor` for cross-platform transport APIs.
+public typealias XRAnimationClipDescriptor = XRAnimationBlendController.ClipDescriptor
+
 /// Deterministic glTF primary-animation transport state machine mirroring Android
 /// `AnimationTransportController` and Web `<three-live>` playback semantics.
-public struct XRAnimationTransportController: Sendable {
+public struct XRAnimationTransportController: Equatable, Sendable {
   private var clips: [XRAnimationClipDescriptor] = []
   public private(set) var activeIndex: Int = -1
   public private(set) var playing: Bool = false
@@ -386,10 +389,12 @@ public struct XRAnimationTransportController: Sendable {
     defaultIndex: Int = 0,
     autoPlay: Bool = false
   ) {
-    self.clips = clips
-    if clips.isEmpty {
+    self.clips = clips.map { c in
+      XRAnimationClipDescriptor(name: c.name, duration: (c.duration.isFinite && c.duration > 0.0) ? c.duration : 0.0)
+    }
+    if self.clips.isEmpty {
       self.activeIndex = -1
-    } else if defaultIndex >= 0 && defaultIndex < clips.count {
+    } else if defaultIndex >= 0 && defaultIndex < self.clips.count {
       self.activeIndex = defaultIndex
     } else {
       self.activeIndex = 0
@@ -429,6 +434,7 @@ public struct XRAnimationTransportController: Sendable {
     self.playing = true
   }
 
+  /// Sets playback speed multiplier for transport UI presets (`[0.1, 4.0]`, default `1.0`).
   public mutating func setSpeed(_ speed: Double) {
     self.speed = speed.isFinite ? min(4.0, max(0.1, speed)) : 1.0
   }
@@ -445,7 +451,7 @@ public struct XRAnimationTransportController: Sendable {
     if activeIndex < 0 || activeIndex >= clips.count { activeIndex = 0 }
     let dur = durationSec
     let clamped = timeSec.isFinite ? max(0.0, timeSec) : 0.0
-    currentTimeSec = dur > 0.0 ? min(dur, clamped) : clamped
+    currentTimeSec = dur > 1e-6 ? min(dur, clamped) : 0.0
   }
 
   /// Advances transport time by `dt * speed`. Returns `true` when pose evaluation is needed
@@ -456,15 +462,20 @@ public struct XRAnimationTransportController: Sendable {
       return false
     }
     let dur = durationSec
-    var next = currentTimeSec + dt * speed
-    if dur > 1e-6 {
-      if looping {
-        let rem = next.truncatingRemainder(dividingBy: dur)
-        next = rem < 0 ? rem + dur : rem
-      } else if next >= dur {
-        next = dur
-        playing = false
-      }
+    if dur <= 1e-6 {
+      currentTimeSec = 0.0
+      if !looping { playing = false }
+      return true
+    }
+    let delta = dt * speed
+    var next = currentTimeSec + delta
+    guard next.isFinite else { return false }
+    if looping {
+      let rem = next.truncatingRemainder(dividingBy: dur)
+      next = rem < 0 ? rem + dur : rem
+    } else if next >= dur {
+      next = dur
+      playing = false
     }
     currentTimeSec = next
     return true

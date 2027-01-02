@@ -1660,7 +1660,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
       val ms = dtSeconds * 1000.0
       perfFrameTimeEmaMs = if (perfFrameTimeEmaMs == 0.0) ms else perfFrameTimeEmaMs * 0.8 + ms * 0.2
     }
-    if (dtSeconds.isFinite() && dtSeconds > 0.0 && animationDuration > 0.0) {
+    if (!externalAnimationTransportControlled && dtSeconds.isFinite() && dtSeconds > 0.0 && animationDuration > 0.0) {
       val next = animationCurrentTime + Math.min(dtSeconds, 0.25) * animationTimeScale
       val wrapped = next % animationDuration
       animationCurrentTime = if (wrapped < 0.0) wrapped + animationDuration else wrapped
@@ -1744,7 +1744,9 @@ class XRLiveRuntimeSession(gltfJson: String) {
       }
       // The session timeline already wraps at `animationDuration`; clamp (hold the last key) rather
       // than wrapping pointer tracks a second time at their own duration.
-      pointerAnimPlayer?.apply(animationCurrentTime, pointerAnimSink, loop = false)
+      if (!externalAnimationTransportControlled) {
+        pointerAnimPlayer?.apply(animationCurrentTime, pointerAnimSink, loop = false)
+      }
       flush()
     }
   }
@@ -2969,6 +2971,23 @@ class XRLiveRuntimeSession(gltfJson: String) {
   /** Optional `KHR_animation_pointer` / morph `weights` runtime player attached by [fromGlb]. */
   var pointerAnimPlayer: KhrAnimationPointerPlayer? = null
     internal set
+
+  /**
+   * When `true`, an external primary-animation transport (e.g. [ThreeLiveFilamentRenderer] via
+   * [ThreeLiveRuntimeBinding]) owns `animationCurrentTime` and invokes [evaluatePointerAnimation]
+   * explicitly so `KHR_animation_pointer` tracks stay paused/scrubbed/switched in lockstep.
+   */
+  var externalAnimationTransportControlled: Boolean = false
+
+  /** Evaluates `KHR_animation_pointer` tracks for [clipIndex] at [timeSec] and flushes changes. */
+  fun evaluatePointerAnimation(clipIndex: Int, timeSec: Double) {
+    val t = if (timeSec.isFinite()) Math.max(0.0, timeSec) else 0.0
+    animationCurrentTime = t
+    val target: Any? = if (clipIndex >= 0) clipIndex else null
+    if (pointerAnimPlayer?.apply(t, pointerAnimSink, nameOrIndex = target, loop = false) == true) {
+      flush()
+    }
+  }
 
   private val pointerAnimSink =
     object : KhrAnimationPointerPlayer.Sink {

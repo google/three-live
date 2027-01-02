@@ -175,5 +175,31 @@ class RuntimeBatchN10Test {
     assertEquals(0.1, ctrl.speed, 1e-6)
     ctrl.setSpeed(Double.NaN)
     assertEquals(1.0, ctrl.speed, 1e-6)
+
+    // Zero-duration & non-finite duration/overflow edge cases (m5).
+    ctrl.setClips(listOf(AnimationClipDescriptor("Zero", Double.NaN)), defaultIndex = 0, autoPlay = true)
+    assertEquals(0.0, ctrl.durationSec, 1e-6)
+    ctrl.seek(5.0)
+    assertEquals(0.0, ctrl.currentTimeSec, 1e-6)
+    ctrl.setLoop(false)
+    assertTrue(ctrl.step(0.5))
+    assertEquals(0.0, ctrl.currentTimeSec, 1e-6)
+    assertFalse(ctrl.playing)
+
+    ctrl.setClips(listOf(AnimationClipDescriptor("Safe", 2.0)), defaultIndex = 0, autoPlay = true)
+    ctrl.setSpeed(4.0)
+    assertFalse(ctrl.step(Double.MAX_VALUE))
+    assertEquals(0.0, ctrl.currentTimeSec, 1e-6)
+
+    // externalAnimationTransportControlled gates session.step animationCurrentTime advance (M7).
+    val session = makeSession()
+    val pose = XRPose(floatArrayOf(0f, 0f, 0f), floatArrayOf(0f, 0f, 0f, 1f))
+    session.setAnimationDuration(4.0)
+    session.setAnimationCurrentTime(1.25)
+    session.externalAnimationTransportControlled = true
+    session.step(0.5, pose)
+    assertEquals(1.25, session.animationCurrentTime, 1e-6)
+    session.evaluatePointerAnimation(0, 2.75)
+    assertEquals(2.75, session.animationCurrentTime, 1e-6)
   }
 }
