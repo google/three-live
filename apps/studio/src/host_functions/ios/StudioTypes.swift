@@ -41,9 +41,11 @@ struct DemoScene: Sendable {
   let description: String
   let aliases: [String]
   let featured: Bool
+  let recording: String
+  let cameraOrbit: String
   init(
     id: String, file: String, thumb: String, tag: String, name: String, description: String,
-    aliases: [String], featured: Bool = true
+    aliases: [String], featured: Bool = true, recording: String = "", cameraOrbit: String = ""
   ) {
     self.id = id
     self.file = file
@@ -53,6 +55,8 @@ struct DemoScene: Sendable {
     self.description = description
     self.aliases = aliases
     self.featured = featured
+    self.recording = recording
+    self.cameraOrbit = cameraOrbit
   }
 }
 

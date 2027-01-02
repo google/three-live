@@ -34,6 +34,8 @@ extension StudioHostRuntime {
         let tag = jsonString(o["tag"])
         let aliases = ((o["aliases"] as? [Any]) ?? []).compactMap { $0 as? String }
         let featured = (o["featured"] as? Bool) ?? true
+        let recording = jsonString(o["recording"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let cameraOrbit = jsonString((o["camera"] as? [String: Any])?["orbit"]).trimmingCharacters(in: .whitespacesAndNewlines)
         parsed.append(
           DemoScene(
             id: id,
@@ -43,7 +45,9 @@ extension StudioHostRuntime {
             name: name.isEmpty ? id : name,
             description: desc,
             aliases: aliases,
-            featured: featured
+            featured: featured,
+            recording: recording,
+            cameraOrbit: cameraOrbit
           )
         )
       }
@@ -71,7 +75,7 @@ extension StudioHostRuntime {
 
   func serializeDemos(_ demos: [DemoScene]) -> String {
     let arr: [[String: Any]] = demos.map { d in
-      [
+      var obj: [String: Any] = [
         "id": d.id,
         "file": d.file,
         "thumb": d.thumb,
@@ -81,6 +85,9 @@ extension StudioHostRuntime {
         "description": d.description,
         "aliases": d.aliases,
       ]
+      if !d.recording.isEmpty { obj["recording"] = d.recording }
+      if !d.cameraOrbit.isEmpty { obj["camera"] = ["orbit": d.cameraOrbit] }
+      return obj
     }
     return stringifyJson(arr)
   }
@@ -482,10 +489,12 @@ extension StudioHostRuntime {
     sidecar: [String: Any]? = nil,
     explicitSidecar: [String: Any]? = nil,
     configUrl: String = "",
+    demoId: String = "",
     fromController: Bool = false,
     onDone: (@Sendable () -> Void)? = nil
   ) {
     let trimmedCfg = configUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedDemo = demoId.trimmingCharacters(in: .whitespacesAndNewlines)
     let rawGlbJson: String? =
       uriStr.lowercased().hasPrefix("file://")
       ? readGlbThreeLiveFromFileUri(uriStr).map { stringifyJson($0) }
@@ -495,7 +504,7 @@ extension StudioHostRuntime {
     let sidecarViewerJson = (sidecar?["viewer"] as? [String: Any]).map { stringifyJson($0) }
     let hasSolarCfg = ((sidecar?["viewer"] as? [String: Any])?["solar"] as? [String: Any]).map { !$0.isEmpty } ?? false
     lock.withLock {
-      loadedDemoId = ""
+      loadedDemoId = trimmedDemo
       loadedDemoSource = ""
       activeDirectSource = ""
       activeModelConfigUrl = isShareableRemoteModelUrl(trimmedCfg) ? trimmedCfg : ""
@@ -533,7 +542,7 @@ extension StudioHostRuntime {
       s.setState(key: "compileMsLabel", value: "")
       s.setState(key: "title", value: title)
       s.setState(key: "subtitle", value: subtitle)
-      s.setState(key: "activeDemoId", value: "")
+      s.setState(key: "activeDemoId", value: trimmedDemo)
       s.setState(key: "hasModel", value: "true")
       s.setState(key: "files", value: "[]")
       s.setState(key: "refFiles", value: "[]")
@@ -542,7 +551,9 @@ extension StudioHostRuntime {
       s.setState(key: "extraExportsList", value: "[]")
       s.setState(key: "primaryGlbExportUrl", value: "")
       s.setState(key: "primaryGlbSizeLabel", value: sizeLabel)
-      s.setState(key: "canShareLink", value: isShareableRemoteModelUrl(uriStr) ? "true" : "false")
+      s.setState(
+        key: "canShareLink",
+        value: (!trimmedDemo.isEmpty || isShareableRemoteModelUrl(uriStr)) ? "true" : "false")
       lock.withLock { explicitLayersFromBridge = false }
       applyLayerState(s, layers: [], hidden: [], solo: "", filter: "")
       s.setState(key: "hasChecks", value: "false")

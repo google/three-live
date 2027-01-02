@@ -155,8 +155,9 @@ export function openStandaloneGlb(uri, name, sizeLabel, opts) {
   const scViewer = sidecar && sidecar.viewer && typeof sidecar.viewer === 'object' ? sidecar.viewer : o.viewerConfig || null;
   const scFovBounds = resolveDefaultFovBounds(scCam, scViewer);
   if (!o.keepBlobUrls) revokeSceneBlobUrls();
+  const demoId = String(o.demoId || '').trim();
   ctx.scriptCompileStartedAt = 0;
-  ctx.localOverrideSession = true;
+  ctx.localOverrideSession = !demoId;
   cancelSafetyReveal();
   ctx.lastViewerConfig = scViewer;
   ctx.activeExplicitConfig = sidecar || (o.viewerConfig ? {viewer: o.viewerConfig} : null);
@@ -175,7 +176,7 @@ export function openStandaloneGlb(uri, name, sizeLabel, opts) {
   }
   clearSelection();
   ctx.activeDirectSource = '';
-  ctx.loadedDemoId = '';
+  ctx.loadedDemoId = demoId;
   ctx.activeModelConfigUrl = isShareableRemoteModelUrl(o.configUrl) ? String(o.configUrl).trim() : '';
   ctx.sceneBookmarkNames = [];
   ctx.savedBookmarks = [];
@@ -197,10 +198,10 @@ export function openStandaloneGlb(uri, name, sizeLabel, opts) {
     const displayTitle = (sidecar && sidecar.title) || name.replace(/\.(glb|gltf)$/i, '');
     write('title', displayTitle);
     write('subtitle', (sidecar && sidecar.subtitle) || '');
-    write('activeDemoId', '');
+    write('activeDemoId', demoId);
     write('hasModel', true);
     write('primaryGlbSizeLabel', sizeLabel || '');
-    write('canShareLink', isShareableRemoteModelUrl(uri));
+    write('canShareLink', Boolean(demoId) || isShareableRemoteModelUrl(uri));
     write('compileMsLabel', '');
     if (!o.silentLoading) {
       write('isLoadingModel', true);

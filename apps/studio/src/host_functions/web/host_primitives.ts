@@ -714,6 +714,7 @@ export const hostPrimitiveHandlers = {
       }
       if (a.op === 'openModel') {
         openStandaloneGlb(String(a.uri || ''), String(a.name || 'model.glb'), String(a.sizeLabel || ''), {
+          demoId: a.demoId || '',
           silentLoading: Boolean(a.silentLoading),
           keepBlobUrls: Boolean(a.keepBlobUrls),
           sidecar: a.sidecar || null,

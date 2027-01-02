@@ -279,6 +279,9 @@ if [ -d "$REPO_ROOT/examples/scenes" ]; then
   cp -f "$REPO_ROOT/examples/scenes/manifest.json" "$OUT_DIR/scenes/"
   cp -f "$REPO_ROOT/examples/scenes/"*.js "$OUT_DIR/scenes/"
   cp -f "$REPO_ROOT/examples/scenes/"thumb-*.jpg "$OUT_DIR/scenes/" 2>/dev/null || true
+  if [ -f "$REPO_ROOT/examples/robotics/assets/so101.glb" ] && [ -f "$REPO_ROOT/examples/robotics/assets/so101_pick_demo.tlrec" ]; then
+    cp -f "$REPO_ROOT/examples/robotics/assets/so101.glb" "$REPO_ROOT/examples/robotics/assets/so101_pick_demo.tlrec" "$OUT_DIR/scenes/"
+  fi
 fi
 
 # Stage synthetic Pacific ADU sample drawing sheets and the slim architecture
@@ -333,6 +336,9 @@ if [ "$PLATFORM" = "android" ] || [ "$PLATFORM" = "ios" ]; then
       mkdir -p "$NATIVE_OUT_DIR/apps/studio/ios/Resources/scenes"
       cp -f "$REPO_ROOT/examples/scenes/manifest.json" "$REPO_ROOT/examples/scenes/"*.js "$NATIVE_OUT_DIR/apps/studio/ios/Resources/scenes/"
       cp -f "$REPO_ROOT/examples/scenes/"thumb-*.jpg "$NATIVE_OUT_DIR/apps/studio/ios/Resources/scenes/" 2>/dev/null || true
+      if [ -f "$REPO_ROOT/examples/robotics/assets/so101.glb" ] && [ -f "$REPO_ROOT/examples/robotics/assets/so101_pick_demo.tlrec" ]; then
+        cp -f "$REPO_ROOT/examples/robotics/assets/so101.glb" "$REPO_ROOT/examples/robotics/assets/so101_pick_demo.tlrec" "$NATIVE_OUT_DIR/apps/studio/ios/Resources/scenes/"
+      fi
     fi
     rm -rf "$NATIVE_OUT_DIR/apps/studio/ios/Resources/samples/pacific-adu" "$NATIVE_OUT_DIR/apps/studio/ios/Resources/skills"
     if [ -d "$REPO_ROOT/examples/architecture/pacific-adu/sheets" ]; then
@@ -381,6 +387,9 @@ if [ "$PLATFORM" = "android" ] || [ "$PLATFORM" = "ios" ]; then
       mkdir -p "$NATIVE_OUT_DIR/apps/studio/android/app/src/main/assets/scenes"
       cp -f "$REPO_ROOT/examples/scenes/manifest.json" "$REPO_ROOT/examples/scenes/"*.js "$NATIVE_OUT_DIR/apps/studio/android/app/src/main/assets/scenes/"
       cp -f "$REPO_ROOT/examples/scenes/"thumb-*.jpg "$NATIVE_OUT_DIR/apps/studio/android/app/src/main/assets/scenes/" 2>/dev/null || true
+      if [ -f "$REPO_ROOT/examples/robotics/assets/so101.glb" ] && [ -f "$REPO_ROOT/examples/robotics/assets/so101_pick_demo.tlrec" ]; then
+        cp -f "$REPO_ROOT/examples/robotics/assets/so101.glb" "$REPO_ROOT/examples/robotics/assets/so101_pick_demo.tlrec" "$NATIVE_OUT_DIR/apps/studio/android/app/src/main/assets/scenes/"
+      fi
     fi
     rm -rf "$NATIVE_OUT_DIR/apps/studio/android/app/src/main/assets/samples/pacific-adu" "$NATIVE_OUT_DIR/apps/studio/android/app/src/main/assets/skills"
     if [ -d "$REPO_ROOT/examples/architecture/pacific-adu/sheets" ]; then

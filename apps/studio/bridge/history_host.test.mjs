@@ -1963,7 +1963,7 @@ test('Studio Create tile, 3-mode Create/Replace dialog, unified SCENE card, Scen
     const lines = readHostByPath(hostPath).split('\n').filter((l) => l.includes('DemoScene('));
     assert.ok(lines.some((l) => l.includes('"ballpit.js"') && !l.includes('featured')), `${path.basename(hostPath)} features ballpit`);
     assert.ok(lines.some((l) => l.includes('"guest_house.js"') && !l.includes('featured')), `${path.basename(hostPath)} features guest_house`);
-    assert.ok(lines.some((l) => l.includes('"robot_arm.js"') && !l.includes('featured')), `${path.basename(hostPath)} features robot_arm`);
+    assert.ok(lines.some((l) => l.includes('"so101.glb"') && !l.includes('featured')), `${path.basename(hostPath)} features robot_arm (SO-101)`);
     assert.ok(lines.some((l) => l.includes('"protein.js"') && !l.includes('featured')), `${path.basename(hostPath)} features protein`);
     assert.match(lines.find((l) => l.includes('"pagoda.js"')) || '', /featured\s*[:=]\s*false/);
     assert.match(lines.find((l) => l.includes('"living_room.js"')) || '', /featured\s*[:=]\s*false/);

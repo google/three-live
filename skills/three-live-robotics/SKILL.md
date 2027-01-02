@@ -91,6 +91,14 @@ npx -y -p three-live three-live-cli render robot.glb --recording episode.tlrec -
 ></three-live>
 ```
 
+### Workflow D — Inspect & replay interactively in Three-Live Studio
+
+Open any robotics `.glb` and optional `.tlrec` recording directly in **Three-Live Studio** (Web, Android, or iOS) — Studio detects `extras.threeLive.robotics`, lazy-loads `three-live-robotics.min.js` on demand, and reveals the contextual **`⚙ Robot`** drawer tab and floating **`ReplayDock`** scrubber:
+
+- Live built-in SO-101 gallery demo: `https://google.github.io/three-live/studio/#p=robot_arm` (or `?demo=so101`)
+- Deep-link any HTTPS / same-origin / loopback robot + recording:
+  `https://google.github.io/three-live/studio/?model=https://.../robot.glb&recording=https://.../episode.tlrec`
+
 ---
 
 ## 2. Critical Guardrails (Avoid Common Mistakes)

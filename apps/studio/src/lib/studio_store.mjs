@@ -380,6 +380,8 @@ export const sctx = {
   roboticsStateProbedGen: -1,
   roboticsPickerOpen: false,
   pendingRoboticsRecordingUrl: '',
+  pendingRoboticsRecordingBlobId: '',
+  pendingRoboticsRecordingName: '',
   activeModelRecordingUrl: '',
 };
 
@@ -422,6 +424,7 @@ export function resetStudioControllerState() {
   void releaseBlobSafe(sctx.photo3dUploadBlobId);
   void releaseBlobSafe(sctx.photoRealBlobId);
   void releaseBlobSafe(sctx.pendingImageBlobId);
+  void releaseBlobSafe(sctx.pendingRoboticsRecordingBlobId);
   for (let i = 0; i < sctx.createOpenEntries.length; i++) {
     void releaseBlobSafe(sctx.createOpenEntries[i] && sctx.createOpenEntries[i].blobId);
   }
@@ -512,5 +515,7 @@ export function resetStudioControllerState() {
   sctx.roboticsStateProbedGen = -1;
   sctx.roboticsPickerOpen = false;
   sctx.pendingRoboticsRecordingUrl = '';
+  sctx.pendingRoboticsRecordingBlobId = '';
+  sctx.pendingRoboticsRecordingName = '';
   sctx.activeModelRecordingUrl = '';
 }

@@ -21,9 +21,11 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Looper
 import android.util.Base64
+import com.google.aetherux.render.AetherBlobRegistry
 import com.google.aetherux.render.StateStore
 import java.io.File
 import java.net.URL
+import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
@@ -401,4 +403,52 @@ internal fun decodeLegacyB64Payload(raw: String, maxBytes: Int): JSONObject {
       JSONObject().put("code", dec.decode(ByteBuffer.wrap(bytes)).toString())
     }
     .getOrElse { JSONObject().put("error", "Invalid UTF-8 in shared link.") }
+}
+
+internal fun serializeDemosMeta(demos: List<DemoScene>): JSONArray {
+  val arr = JSONArray()
+  for (d in demos) {
+    val obj =
+      JSONObject()
+        .put("id", d.id)
+        .put("file", d.file)
+        .put("thumb", d.thumb)
+        .put("tag", d.tag)
+        .put("name", d.name)
+        .put("description", d.description)
+        .put("aliases", JSONArray(d.aliases))
+        .put("featured", d.featured)
+    if (d.recording.isNotEmpty()) obj.put("recording", d.recording)
+    if (d.cameraOrbit.isNotEmpty()) obj.put("camera", JSONObject().put("orbit", d.cameraOrbit))
+    arr.put(obj)
+  }
+  return arr
+}
+
+internal fun AppHostFunctions.resolveDemoGlbPayload(store: StateStore, preset: DemoScene): JSONObject {
+  val safeFile = sanitizeSaveFilename(preset.file, "model.glb")
+  val localUri =
+    runCatching {
+        val dir = File(appContext.cacheDir, "studio_demos").apply { mkdirs() }
+        val dst = File(dir, safeFile)
+        appContext.assets.open("scenes/${preset.file}").use { inp ->
+          dst.outputStream().use { out -> inp.copyTo(out) }
+        }
+        if (dst.length() > 0L) Uri.fromFile(dst).toString() else null
+      }
+      .getOrNull()
+  val uri = localUri ?: (PUBLIC_SCENES_BASE_URL + URLEncoder.encode(preset.file, "UTF-8"))
+  val out = JSONObject().put("kind", "glb").put("uri", uri)
+  if (preset.recording.isNotEmpty()) {
+    val blobId =
+      runCatching {
+          val bytes = appContext.assets.open("scenes/${preset.recording}").use { it.readBytes() }
+          if (bytes.isEmpty()) null
+          else AetherBlobRegistry.register(store, bytes, "application/octet-stream", preset.recording, appContext, TRUSTED_OWNER).blobId
+        }
+        .getOrNull()
+    if (blobId != null) out.put("recordingBlobId", blobId)
+    else out.put("recordingUrl", PUBLIC_SCENES_BASE_URL + URLEncoder.encode(preset.recording, "UTF-8"))
+  }
+  return out
 }

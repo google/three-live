@@ -313,15 +313,21 @@ function applySnapshotToStore(snap, opts) {
   });
 }
 
+export function clearPendingRoboticsRecording() {
+  sctx.pendingRoboticsRecordingUrl = '';
+  const staleBlob = sctx.pendingRoboticsRecordingBlobId;
+  sctx.pendingRoboticsRecordingBlobId = '';
+  sctx.pendingRoboticsRecordingName = '';
+  if (staleBlob) void releaseBlobSafe(staleBlob);
+}
+
 export function resetRoboticsState(opts) {
   const keepPendingRecording = Boolean(opts && opts.keepPendingRecording);
   sctx.roboticsOpGen = (sctx.roboticsOpGen || 0) + 1;
   sctx.roboticsJointSeq = (sctx.roboticsJointSeq || 0) + 1;
   sctx.roboticsStateProbedGen = -1;
   sctx.activeModelRecordingUrl = '';
-  if (!keepPendingRecording) {
-    sctx.pendingRoboticsRecordingUrl = '';
-  }
+  if (!keepPendingRecording) clearPendingRoboticsRecording();
 
   batch(() => {
     write('roboticsReady', false);
@@ -356,9 +362,19 @@ export function clearDetectedPluginsOnClose() {
 }
 
 function drainPendingRecordingIfReady() {
+  const pendingBlobId = asStr(sctx.pendingRoboticsRecordingBlobId, '').trim();
+  if (pendingBlobId) {
+    const label = asStr(sctx.pendingRoboticsRecordingName, 'recording.tlrec');
+    sctx.pendingRoboticsRecordingBlobId = '';
+    sctx.pendingRoboticsRecordingName = '';
+    sctx.pendingRoboticsRecordingUrl = '';
+    void loadRobotRecordingBlob(pendingBlobId, label, {silentErrorToast: false});
+    return true;
+  }
   const pendingUrl = asStr(sctx.pendingRoboticsRecordingUrl, '').trim();
   if (!pendingUrl) return false;
   sctx.pendingRoboticsRecordingUrl = '';
+  sctx.pendingRoboticsRecordingName = '';
   void loadRobotRecordingUrl(pendingUrl, {silentErrorToast: false});
   return true;
 }
@@ -566,6 +582,37 @@ export async function selectRobotLinkForNode(nodeIndex) {
   }
 }
 
+export async function loadRobotRecordingBlob(blobId, label, opts) {
+  const o = opts || {};
+  const id = asStr(blobId, '').trim();
+  if (!id) return false;
+  const gen = ++sctx.roboticsOpGen;
+  batch(() => {
+    write('roboticsRecordingBusy', true);
+    write('roboticsRecordingError', '');
+  });
+  try {
+    const snap = await callHost('threeLive.robotics', {op: 'loadRecording', blobId: id});
+    if (gen !== sctx.roboticsOpGen) return false;
+    if (!snap || typeof snap !== 'object' || snap.ok === false) {
+      throw new Error(asStr(snap && snap.error, 'Failed to load recording'));
+    }
+    sctx.activeModelRecordingUrl = '';
+    write('roboticsRecordingSourceLabel', asStr(label, 'recording.tlrec'));
+    applySnapshotToStore(snap);
+    return true;
+  } catch (err) {
+    if (gen !== sctx.roboticsOpGen) return false;
+    const msg = asStr(err && err.message, String(err));
+    write('roboticsRecordingError', msg);
+    if (!o.silentErrorToast) showToast('Recording load failed: ' + msg);
+    return false;
+  } finally {
+    void releaseBlobSafe(id);
+    if (gen === sctx.roboticsOpGen) write('roboticsRecordingBusy', false);
+  }
+}
+
 export async function loadRobotRecordingUrl(rawUrl, opts) {
   const o = opts || {};
   let resolved;
@@ -635,34 +682,9 @@ export async function pickRobotRecordingFile() {
     write('roboticsRecordingError', 'Picked recording did not provide a blob handle');
     return false;
   }
-  const gen = ++sctx.roboticsOpGen;
-  batch(() => {
-    write('roboticsRecordingBusy', true);
-    write('roboticsRecordingError', '');
+  return await loadRobotRecordingBlob(blobId, asStr(picked.name, 'recording.tlrec'), {
+    silentErrorToast: false,
   });
-  try {
-    const snap = await callHost('threeLive.robotics', {op: 'loadRecording', blobId});
-    if (gen !== sctx.roboticsOpGen) return false;
-    if (!snap || typeof snap !== 'object' || snap.ok === false) {
-      throw new Error(asStr(snap && snap.error, 'Failed to load recording'));
-    }
-    sctx.activeModelRecordingUrl = '';
-    write('roboticsRecordingSourceLabel', asStr(picked.name, 'recording.tlrec'));
-    applySnapshotToStore(snap);
-    return true;
-  } catch (err) {
-    if (gen === sctx.roboticsOpGen) {
-      const msg = asStr(err && err.message, String(err));
-      write('roboticsRecordingError', msg);
-      showToast('Recording load failed: ' + msg);
-    }
-    return false;
-  } finally {
-    // All 3 platforms copy/parse the recording bytes inside `loadRecording`,
-    // so release the temporary picker blob unconditionally to avoid 64 MiB leaks.
-    void releaseBlobSafe(blobId);
-    if (gen === sctx.roboticsOpGen) write('roboticsRecordingBusy', false);
-  }
 }
 
 export async function unloadRobotRecording() {

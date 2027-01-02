@@ -45,6 +45,8 @@ internal fun AppHostFunctions.loadDemoManifest(): List<DemoScene> {
             val file = o.optString("file", "").trim()
             if (id.isEmpty() || file.isEmpty()) continue
             val aliases = parseStringArray(o.optJSONArray("aliases")?.toString())
+            val rec = if (!o.isNull("recording")) (o.opt("recording") as? String)?.trim().orEmpty() else ""
+            val camOrbit = o.optJSONObject("camera")?.let { c -> if (!c.isNull("orbit")) (c.opt("orbit") as? String)?.trim().orEmpty() else "" } ?: ""
             add(
               DemoScene(
                 id,
@@ -55,6 +57,8 @@ internal fun AppHostFunctions.loadDemoManifest(): List<DemoScene> {
                 o.optString("description", ""),
                 aliases,
                 featured = o.optBoolean("featured", true),
+                recording = rec,
+                cameraOrbit = camOrbit,
               )
             )
           }
@@ -84,7 +88,7 @@ internal fun AppHostFunctions.resolveDemoThumbUrl(thumb: String): String {
 internal fun AppHostFunctions.serializeDemos(demos: List<DemoScene>): String {
   val arr = JSONArray()
   for (d in demos) {
-    arr.put(
+    val obj =
       JSONObject()
         .put("id", d.id)
         .put("file", d.file)
@@ -94,7 +98,9 @@ internal fun AppHostFunctions.serializeDemos(demos: List<DemoScene>): String {
         .put("name", d.name)
         .put("description", d.description)
         .put("aliases", JSONArray(d.aliases))
-    )
+    if (d.recording.isNotEmpty()) obj.put("recording", d.recording)
+    if (d.cameraOrbit.isNotEmpty()) obj.put("camera", JSONObject().put("orbit", d.cameraOrbit))
+    arr.put(obj)
   }
   return arr.toString()
 }
@@ -476,11 +482,13 @@ internal fun AppHostFunctions.openLocalModelFile(
   sidecar: JSONObject? = null,
   explicitSidecar: JSONObject? = sidecar,
   configUrl: String = "",
+  demoId: String = "",
   fromController: Boolean = false,
   onDone: (() -> Unit)? = null,
 ) {
+  val trimmedDemo = demoId.trim()
   scriptCompileStartedAt.set(0L)
-  loadedDemoId = ""
+  loadedDemoId = trimmedDemo
   loadedDemoSource = ""
   activeDirectSource = ""
   activeModelConfigUrl = if (isShareableRemoteModelUrl(configUrl)) configUrl.trim() else ""
@@ -519,7 +527,7 @@ internal fun AppHostFunctions.openLocalModelFile(
     val displayTitle = sidecar?.optString("title", "")?.takeIf { it.isNotBlank() } ?: name.replace(Regex("\\.gl(b|tf)$", RegexOption.IGNORE_CASE), "")
     s.setState("title", displayTitle)
     s.setState("subtitle", sidecar?.optString("subtitle", "") ?: "")
-    s.setState("activeDemoId", "")
+    s.setState("activeDemoId", trimmedDemo)
     s.setState("hasModel", "true")
     s.setState("files", "[]")
     s.setState("refFiles", "[]")
@@ -528,7 +536,7 @@ internal fun AppHostFunctions.openLocalModelFile(
     s.setState("extraExportsList", "[]")
     s.setState("primaryGlbExportUrl", "")
     s.setState("primaryGlbSizeLabel", sizeLabel)
-    s.setState("canShareLink", isShareableRemoteModelUrl(uriStr).toString())
+    s.setState("canShareLink", (trimmedDemo.isNotEmpty() || isShareableRemoteModelUrl(uriStr)).toString())
     explicitLayersFromBridge = false
     applyLayerState(s, emptyList(), emptyList(), "", "")
     s.setState("hasChecks", "false")
@@ -776,22 +784,4 @@ internal fun AppHostFunctions.openGltfBundleAndroid(
     fromController = true,
     onDone = { reply(JSONObject().put("ok", true)) },
   )
-}
-
-internal fun serializeDemosMeta(demos: List<DemoScene>): JSONArray {
-  val arr = JSONArray()
-  for (d in demos) {
-    arr.put(
-      JSONObject()
-        .put("id", d.id)
-        .put("file", d.file)
-        .put("thumb", d.thumb)
-        .put("tag", d.tag)
-        .put("name", d.name)
-        .put("description", d.description)
-        .put("aliases", JSONArray(d.aliases))
-        .put("featured", d.featured)
-    )
-  }
-  return arr
 }

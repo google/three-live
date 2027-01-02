@@ -4415,8 +4415,9 @@ Convert a **URDF** or **MuJoCo MJCF** robot description into a single self-conta
 
 Live interactive demos:
 
-- **Joint posing & AR:** [`examples/robotics/so101.html`](../examples/robotics/so101.html) (TheRobotStudio SO-101 6-DOF arm, Apache-2.0)
-- **Recording replay & gap handling:** [`examples/robotics/so101-replay.html`](../examples/robotics/so101-replay.html) (50 Hz pick-and-place `.tlrec` with a 1.50 s interior telemetry gap)
+- **Three-Live Studio (SO-101 + Replay):** [Open SO-101 in Three-Live Studio](https://google.github.io/three-live/studio/#p=robot_arm) (contextual **`⚙ Robot`** tab with live joint sliders, FK pose inspector, 3D frames, and floating gap-aware **`ReplayDock`**)
+- **Standalone joint posing & AR:** [`examples/robotics/so101.html`](../examples/robotics/so101.html) (TheRobotStudio SO-101 6-DOF arm, Apache-2.0)
+- **Standalone recording replay & gap handling:** [`examples/robotics/so101-replay.html`](../examples/robotics/so101-replay.html) (50 Hz pick-and-place `.tlrec` with a 1.50 s interior telemetry gap)
 
 ---
 
@@ -4649,6 +4650,15 @@ el.playRobotRecording();
 el.pauseRobotRecording();
 const sampleState = el.seekRobotRecording(2_950_000_000); // nanoseconds; identical pose to playing to 2.95 s
 ```
+
+### Three-Live Studio (`⚙ Robot` tab & `ReplayDock`)
+
+[Three-Live Studio](https://google.github.io/three-live/studio/) automatically inspects loaded GLBs across Web, Android, and iOS/visionOS and reveals a contextual **`⚙ Robot`** drawer tab whenever `extras.threeLive.robotics` v1 metadata is present (adding **0 UI clutter** and **0 bytes downloaded** for non-robotics models):
+
+- **Built-in SO-101 gallery demo:** Click **SO-101 Robot Arm** on Studio Home, or open [`https://google.github.io/three-live/studio/#p=robot_arm`](https://google.github.io/three-live/studio/#p=robot_arm) (`?demo=so101`).
+- **Deep-link any robot + `.tlrec` recording:**
+  `https://google.github.io/three-live/studio/?model=<https-robot.glb>&recording=<https-episode.tlrec>` (omit `&recording=` for `--embed-into` GLBs — embedded recordings bind automatically).
+- **Controls included:** normalized joint sliders (multi-robot `qualifiedId` aware, mimic joints labeled), Reset Pose, live end-effector FK readout (`ROS base` + `glTF Y-up`), click-to-inspect link/joint badges, 3D RGB `Frames` axis triads, local `.tlrec` file upload, and the floating **`ReplayDock`** transport scrubber with hatched amber telemetry gap segments.
 
 ---
 

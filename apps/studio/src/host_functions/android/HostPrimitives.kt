@@ -690,9 +690,19 @@ internal fun AppHostFunctions.registerHostPrimitives() {
               it.aliases.any { a -> a.lowercase(Locale.ROOT) == id } ||
               (file.isNotEmpty() && it.file == file)
           }
-          val code = preset?.let { readDemoSource(it) }
-          if (code != null) completeJson(cb, JSONObject().put("code", code))
-          else completeJson(cb, JSONObject().put("error", "Could not read bundled demo"))
+          if (preset != null) {
+            val lf = preset.file.lowercase(Locale.ROOT)
+            if (lf.endsWith(".glb") || lf.endsWith(".gltf")) {
+              completeJson(cb, resolveDemoGlbPayload(store, preset))
+              return@execute
+            }
+            val code = readDemoSource(preset)
+            if (code != null) {
+              completeJson(cb, JSONObject().put("code", code))
+              return@execute
+            }
+          }
+          completeJson(cb, JSONObject().put("error", "Could not read bundled demo"))
         }
       }
       "readGlbHeader" -> {
@@ -721,7 +731,8 @@ internal fun AppHostFunctions.registerHostPrimitives() {
         )
       }
       "openModel" -> {
-        localOverrideSession.set(true)
+        val demoId = args.optString("demoId", "")
+        localOverrideSession.set(demoId.isEmpty())
         val sidecar = args.optJSONObject("sidecar")
         val explicitSidecar = if (args.has("explicitSidecar")) args.optJSONObject("explicitSidecar") else sidecar
         openLocalModelFile(
@@ -733,6 +744,7 @@ internal fun AppHostFunctions.registerHostPrimitives() {
           sidecar = sidecar,
           explicitSidecar = explicitSidecar,
           configUrl = args.optString("configUrl", ""),
+          demoId = demoId,
           fromController = true,
           onDone = { completeJson(cb, JSONObject().put("ok", true)) },
         )

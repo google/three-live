@@ -12,8 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+
+import {
+  loadDemoById,
+  loadDemoManifest,
+} from '../src/lib/scene_open.mjs';
+import {buildShareUrl} from '../src/lib/share_link.mjs';
 
 import {
   PLUGIN_MULTI_TAB_ID,
@@ -522,5 +531,191 @@ test('audit fixes: normalized permille sliders, multi-robot qualifiedId, unlinke
     assert.equal(h.store.get('roboticsRecordingError'), 'unsupported');
   } finally {
     h.cleanup();
+  }
+});
+
+test('PR 4 SO-101 gallery demo loads on Web and Native (blobId + cleanup) and shares #p=robot_arm', async () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(repoRoot, 'examples/scenes/manifest.json'), 'utf8'),
+  );
+  const so101Entry = manifest.find((d) => d.id === 'robot_arm');
+  assert.ok(so101Entry, 'manifest.json contains robot_arm entry');
+  assert.equal(so101Entry.file, 'so101.glb');
+  assert.equal(so101Entry.recording, 'so101_pick_demo.tlrec');
+  assert.equal(so101Entry.camera?.orbit, '42deg 68deg auto');
+  assert.ok(so101Entry.aliases.includes('so101'));
+
+  const baseSnap = {
+    ok: true,
+    supported: true,
+    ready: true,
+    robotIds: ['so101'],
+    joints: [
+      {id: 'shoulder_pan', robotId: 'so101', linkSemanticId: 'shoulder', kind: 'revolute', value: 0, lower: -1.9, upper: 1.9},
+    ],
+    frames: [{id: 'gripperframe', robotId: 'so101', linkSemanticId: 'gripper', nodeIndex: 5}],
+    framesVisible: false,
+    eePose: null,
+    replayState: {
+      playing: false,
+      currentTimeNs: 0,
+      durationNs: 6_000_000_000,
+      speed: 1,
+      looping: false,
+      overallStatus: 'valid',
+      activeGap: null,
+      metadata: {sourceFormat: 'tlrec', taskInstruction: 'SO-101 pick demo', timelineGaps: []},
+    },
+  };
+
+  // 1. Web: loadDemoManifest preserves recording & camera, loadDemoById('so101') opens GLB + drains URL recording.
+  const hWeb = makeHarness({
+    onHost: (name, args) => {
+      if (name === 'studio.host.openScene' && args.op === 'openModel') {
+        hWeb.store.set('hasModel', true);
+        hWeb.store.set('modelUrl', args.uri);
+        hWeb.store.set('activeDemoId', args.demoId || '');
+        return {ok: true};
+      }
+      if (name === 'studio.host.openScene' && args.op === 'shareMeta') {
+        return {
+          undoDepth: 0,
+          loadedDemoId: 'robot_arm',
+          isUnmodifiedDemo: true,
+          activeDirectSource: '',
+          sourceTooLarge: false,
+          activeModelConfigUrl: '',
+        };
+      }
+      if (name === 'threeLive.robotics') return baseSnap;
+      return {ok: true};
+    },
+  });
+  try {
+    sctx.platform = 'web';
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      if (String(url).endsWith('scenes/manifest.json')) {
+        return {ok: true, status: 200, json: async () => manifest};
+      }
+      return {ok: false, status: 404};
+    };
+    try {
+      await loadDemoManifest();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+    const loadedEntry = sctx.demoCatalog.find((d) => d.id === 'robot_arm');
+    assert.equal(loadedEntry?.recording, 'so101_pick_demo.tlrec');
+    assert.equal(loadedEntry?.camera?.orbit, '42deg 68deg auto');
+
+    const okWeb = await loadDemoById('so101', false);
+    assert.equal(okWeb, true);
+    const openModelCall = hWeb.hostCalls.find(
+      (c) => c.name === 'studio.host.openScene' && c.args.op === 'openModel',
+    );
+    assert.ok(openModelCall, 'Web loadDemoById calls openModel');
+    assert.equal(openModelCall.args.demoId, 'robot_arm');
+    assert.equal(openModelCall.args.uri, 'https://google.github.io/three-live/studio/scenes/so101.glb');
+    assert.equal(openModelCall.args.sidecar?.camera?.orbit, '42deg 68deg auto');
+    assert.equal(openModelCall.args.sidecar?.viewer?.environmentImage, 'legacy');
+    assert.equal(
+      sctx.pendingRoboticsRecordingUrl,
+      'https://google.github.io/three-live/studio/scenes/so101_pick_demo.tlrec',
+    );
+
+    // Robotics ready drains pending Web recording URL.
+    onRoboticsState({
+      ready: true,
+      robotIdsJson: '["so101"]',
+      jointsJson: JSON.stringify(baseSnap.joints),
+      framesJson: JSON.stringify(baseSnap.frames),
+      selectedLinkJson: 'null',
+      replayStateJson: 'null',
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    const loadRecCall = hWeb.hostCalls.find(
+      (c) => c.name === 'threeLive.robotics' && c.args.op === 'loadRecording',
+    );
+    assert.equal(
+      loadRecCall?.args?.url,
+      'https://google.github.io/three-live/studio/scenes/so101_pick_demo.tlrec',
+    );
+
+    // Share link resolves to #p=robot_arm for unmodified GLB demo.
+    const shared = await buildShareUrl('https://google.github.io/three-live/studio/');
+    assert.deepEqual(shared, {
+      url: 'https://google.github.io/three-live/studio/#p=robot_arm',
+      isDemo: true,
+      undoDepth: 0,
+    });
+
+    // Re-opening robot_arm while already mounted resets pose + reloads recording without calling openModel again.
+    const openCountBefore = hWeb.hostCalls.filter((c) => c.args?.op === 'openModel').length;
+    const okReopen = await loadDemoById('robot_arm', false);
+    assert.equal(okReopen, true);
+    assert.equal(
+      hWeb.hostCalls.filter((c) => c.args?.op === 'openModel').length,
+      openCountBefore,
+    );
+    assert.ok(hWeb.hostCalls.some((c) => c.name === 'threeLive.robotics' && c.args.op === 'resetPose'));
+  } finally {
+    hWeb.cleanup();
+  }
+
+  // 2. Native (Android/iOS): loadDemoSource -> GLB file:// URI + recordingBlobId -> drained & released.
+  let supersedeNext = false;
+  const hNative = makeHarness({
+    initial: {'sys.platform': 'android', demoScenes: manifest},
+    onHost: async (name, args) => {
+      if (name === 'studio.host.openScene' && args.op === 'loadDemoSource') {
+        if (supersedeNext) {
+          supersedeNext = false;
+          sctx.hashLoadGen += 1;
+          return {kind: 'glb', uri: 'file:///cache/so101.glb', recordingBlobId: 'blob_stale_tlrec'};
+        }
+        return {kind: 'glb', uri: 'file:///cache/so101.glb', recordingBlobId: 'blob_native_tlrec'};
+      }
+      if (name === 'studio.host.openScene' && args.op === 'openModel') {
+        hNative.store.set('hasModel', true);
+        hNative.store.set('modelUrl', args.uri);
+        hNative.store.set('activeDemoId', args.demoId || '');
+        return {ok: true};
+      }
+      if (name === 'threeLive.robotics') return baseSnap;
+      return {ok: true};
+    },
+  });
+  try {
+    sctx.platform = 'android';
+    // Superseded load releases its temporary recordingBlobId immediately.
+    supersedeNext = true;
+    const cancelled = await loadDemoById('robot_arm', false);
+    assert.equal(cancelled, false);
+    assert.ok(hNative.releasedBlobs.includes('blob_stale_tlrec'));
+
+    // Normal native load queues recordingBlobId, drains via loadRobotRecordingBlob, and releases blob in finally.
+    const okNative = await loadDemoById('robot_arm', false);
+    assert.equal(okNative, true);
+    assert.equal(sctx.pendingRoboticsRecordingBlobId, 'blob_native_tlrec');
+    assert.equal(sctx.pendingRoboticsRecordingUrl, '');
+
+    onRoboticsState({
+      ready: true,
+      robotIdsJson: '["so101"]',
+      jointsJson: JSON.stringify(baseSnap.joints),
+      framesJson: JSON.stringify(baseSnap.frames),
+      selectedLinkJson: 'null',
+      replayStateJson: 'null',
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    const nativeLoadRec = hNative.hostCalls.find(
+      (c) => c.name === 'threeLive.robotics' && c.args.op === 'loadRecording',
+    );
+    assert.equal(nativeLoadRec?.args?.blobId, 'blob_native_tlrec');
+    assert.ok(hNative.releasedBlobs.includes('blob_native_tlrec'));
+  } finally {
+    hNative.cleanup();
   }
 });

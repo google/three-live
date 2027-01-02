@@ -550,11 +550,52 @@ extension StudioHostRuntime {
 
   func serializeDemosMeta(_ demos: [DemoScene]) -> [[String: Any]] {
     demos.map { d in
-      [
+      var obj: [String: Any] = [
         "id": d.id, "file": d.file, "thumb": d.thumb, "tag": d.tag,
         "name": d.name, "description": d.description, "aliases": d.aliases,
         "featured": d.featured,
       ]
+      if !d.recording.isEmpty { obj["recording"] = d.recording }
+      if !d.cameraOrbit.isEmpty { obj["camera"] = ["orbit": d.cameraOrbit] }
+      return obj
     }
+  }
+
+  func resolveDemoGlbPayload(_ preset: DemoScene, box: StoreBox) -> [String: Any] {
+    let nsFile = preset.file as NSString
+    let uri: String
+    if let url = Bundle.main.url(
+      forResource: nsFile.deletingPathExtension,
+      withExtension: nsFile.pathExtension,
+      subdirectory: "scenes"
+    ) {
+      uri = url.absoluteString
+    } else {
+      uri = publicScenesBaseUrl + encodePathSegment(preset.file)
+    }
+    var out: [String: Any] = ["kind": "glb", "uri": uri]
+    if !preset.recording.isEmpty {
+      let nsRec = preset.recording as NSString
+      if let recUrl = Bundle.main.url(
+        forResource: nsRec.deletingPathExtension,
+        withExtension: nsRec.pathExtension,
+        subdirectory: "scenes"
+      ),
+        let data = try? Data(contentsOf: recUrl),
+        !data.isEmpty,
+        let handle = try? AetherBlobRegistry.shared.register(
+          store: box.store,
+          data: data,
+          mimeType: "application/octet-stream",
+          name: preset.recording,
+          owner: studioTrustedBlobOwner
+        )
+      {
+        out["recordingBlobId"] = handle.blobId
+      } else {
+        out["recordingUrl"] = publicScenesBaseUrl + encodePathSegment(preset.recording)
+      }
+    }
+    return out
   }
 }

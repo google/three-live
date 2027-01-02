@@ -136,15 +136,19 @@ coordinates, camera pose, and draft prompt), `studio_get_project`,
 | `GET /edit/:id/stream` | SSE stream emitting `status`, `log`, `patch`, `ready`, or `error` (replays buffered events). |
 | `POST /versions/:id/restore` | Restore a snapshotted version and return its `.glb` URL. |
 
-### Optional metadata-driven HUD controls
+### Optional metadata-driven HUD controls & contextual plugin panels
 
-Studio stays minimal by default and reveals optional controls only when the
-loaded scene or connected bridge declares the corresponding metadata:
+Studio stays minimal by default (4 drawer tabs: `Edit`, `Inspect`, `XR`, `Project`) and reveals optional controls only when the loaded scene or connected bridge declares the corresponding metadata:
 
 - **`Layers`**: shown only when the scene contains named layers.
 - **`Walk` + `FOV`**: shown only when the scene declares walkable surfaces or camera bookmarks.
 - **`Sun ▾`**: shown only when the scene declares solar metadata (`hasSolar`).
-- **`Checks` & extra `Exports`**: shown inside the `Files` tab when supplied by `--check-cmd` or `--export label=path`.
+- **`Checks` & extra `Exports`**: shown inside the `Project` tab when supplied by `--check-cmd` or `--export label=path`.
+- **Contextual Plugin Tab (`plugin_panels.mjs`, bounded to `<= 5` tabs across desktop & mobile)**:
+  - **0 active drawer plugins**: stays at the standard 4 tabs with **0 bytes** downloaded for optional plugin bundles on Web.
+  - **1 active drawer plugin (`⚙ Robot`)**: auto-opens when a robotics GLB (`extras.threeLive.robotics` v1) loads, providing normalized joint sliders, multi-robot `qualifiedId` routing, live FK pose readout (`ROS base` + `glTF Y-up`), click-to-inspect link details, 3D RGB `Frames` triads, local `.tlrec` upload, and the floating gap-aware **`ReplayDock`** scrubber. Deep-link any robot + recording via `?model=<robot.glb>&recording=<episode.tlrec>`, or try the built-in **SO-101 Robot Arm** gallery demo (`#p=robot_arm` / `?demo=so101`).
+  - **2+ active drawer plugins**: collapses into a single 5th **`❖ Plugins`** tab so mobile navigation never exceeds 5 tabs.
+  - **Tracked follow-up plugin panels** (detected and normalized today in `PLUGIN_PANEL_REGISTRY` with `hasDrawerPanel: false`, ready to plug into the same contextual slot next): **glTF Animations** (`animations`), **`KHR_materials_variants`** (`variants`), and **Simulation** (`simulation`).
 
 ## Direct LLM API mode (zero server)
 

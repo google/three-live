@@ -32,6 +32,7 @@ import {
 import {releasePhotoBlobs} from './photo_controller.mjs';
 import {
   clearDetectedPluginsOnClose,
+  clearPendingRoboticsRecording,
   resetRoboticsState,
   syncDetectedPluginsOnSceneLoaded,
 } from './robotics_controller.mjs';
@@ -629,14 +630,14 @@ export async function onSceneLoaded(rawEv) {
 export async function onSceneError(ev) {
   const message = asStr(ev && ev.message, '').trim() || 'Scene error';
   sctx.scriptCompileStartedAt = 0;
-  sctx.pendingRoboticsRecordingUrl = '';
+  clearPendingRoboticsRecording();
   if (notifySceneCompileResult(false, message)) return;
   await callHost('studio.host.snapshot', {op: 'handleError', message}).catch(() => {});
 }
 
 export function syncLifecycleFromRestore(res) {
   if (!res || typeof res !== 'object') return;
-  sctx.pendingRoboticsRecordingUrl = '';
+  clearPendingRoboticsRecording();
   sctx.lastViewerConfig = res.lastViewerConfig || null;
   sctx.activeExplicitConfig = res.activeExplicitConfig || null;
   sctx.activeExplicitTitle = Boolean(res.activeExplicitTitle);

@@ -25,15 +25,21 @@
   {
     "id": "robot_arm",
     "aliases": [
+      "so101",
+      "so-101",
       "robot-arm",
       "robotarm",
       "robot"
     ],
-    "file": "robot_arm.js",
+    "file": "so101.glb",
+    "recording": "so101_pick_demo.tlrec",
+    "camera": {
+      "orbit": "42deg 68deg auto"
+    },
     "thumb": "thumb-robot-arm.jpg",
-    "tag": "Robotics · Motion",
-    "name": "Robot Arm",
-    "description": "Animated 6-DOF articulated industrial robot arm with interactive pick-and-place cycle"
+    "tag": "Robotics · Replay",
+    "name": "SO-101 Robot Arm",
+    "description": "Articulated 6-DOF SO-101 arm with live joint sliders, FK pose inspector, and gap-aware .tlrec pick-and-place replay"
   },
   {
     "id": "protein",

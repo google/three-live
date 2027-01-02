@@ -121,7 +121,9 @@ export async function loadStarterScript() {
   try {
     if (sctx.demoCatalog.length === 0) await loadDemoManifest();
     const preset =
-      findDemo('espresso') || sctx.demoCatalog.find((d) => d.featured) || sctx.demoCatalog[0];
+      findDemo('espresso') ||
+      sctx.demoCatalog.find((d) => d.featured && /\.m?js$/i.test(d.file)) ||
+      sctx.demoCatalog.find((d) => /\.m?js$/i.test(d.file));
     if (!preset) {
       throw new Error('No example scenes are available');
     }

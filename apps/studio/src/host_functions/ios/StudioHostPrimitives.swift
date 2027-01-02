@@ -717,8 +717,14 @@ extension StudioHostRuntime {
             || $0.aliases.contains(where: { $0.lowercased() == id })
             || (!file.isEmpty && $0.file == file)
         })
-        if let preset, let code = await readDemoSource(preset) {
-          return HostFunctionReply(resultJson: stringifyJson(["code": code]))
+        if let preset {
+          let lowerFile = preset.file.lowercased()
+          if lowerFile.hasSuffix(".glb") || lowerFile.hasSuffix(".gltf") {
+            return HostFunctionReply(resultJson: stringifyJson(resolveDemoGlbPayload(preset, box: box)))
+          }
+          if let code = await readDemoSource(preset) {
+            return HostFunctionReply(resultJson: stringifyJson(["code": code]))
+          }
         }
         return HostFunctionReply(resultJson: stringifyJson(["error": "Could not read bundled demo"]))
       case "readGlbHeader":
@@ -751,7 +757,8 @@ extension StudioHostRuntime {
       case "openModel":
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
           let args = parseCallArgsRaw(rawArgsJson, fallbackArgs)
-          lock.withLock { localOverrideSession = true }
+          let demoId = jsonString(args["demoId"])
+          lock.withLock { localOverrideSession = demoId.isEmpty }
           let sidecar = args["sidecar"] as? [String: Any]
           let explicitSidecar = args.keys.contains("explicitSidecar") ? (args["explicitSidecar"] as? [String: Any]) : sidecar
           openLocalModelFile(
@@ -763,6 +770,7 @@ extension StudioHostRuntime {
             sidecar: sidecar,
             explicitSidecar: explicitSidecar,
             configUrl: jsonString(args["configUrl"]),
+            demoId: demoId,
             fromController: true,
             onDone: { cont.resume() }
           )
