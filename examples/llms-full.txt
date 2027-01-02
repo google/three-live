@@ -1246,13 +1246,13 @@ mesh.userData.xr = {
 ```ts
 mesh.userData.xr = {
   bloom: {
-    strength: 1.2,           // [0, 5] HDR bloom intensity (default: 1.0)
-    threshold: 0.8,          // [0, 2] luminance threshold (default: 0.8)
-    radius: 0.5,             // [0, 1] blur radius (default: 0.5)
+    strength: 1.2,           // [0, 5] HDR bloom intensity (default: 0.35)
+    threshold: 0.8,          // [0, 4] luminance threshold (default: 0.8)
+    radius: 0.5,             // [0, 2] blur radius (default: 0.5)
   },
   outline: {
     color: '#38bdf8',        // sanitized #rgb / #rrggbb hex color (default: '#38bdf8')
-    thickness: 0.03,         // [0.002, 0.25] outline width (default: 0.03)
+    thickness: 3,            // [0.5, 20] outline width in pixels; below 0.25 is read as meters (default: 3)
   },
   ik: {
     root: 'Shoulder',        // required chain root node name
@@ -1269,8 +1269,8 @@ mesh.userData.xr = {
   splatQuality: 'high',      // 'standard' | 'high' (view-dependent Spherical Harmonics in .spz files)
   text: {
     text: 'STAGE 1',         // max 256 chars
-    size: 0.2,               // [0.01, 20] glyph height in meters (default: 0.2)
-    depth: 0.04,             // [0.001, 10] extrusion depth in meters (default: 0.04)
+    size: 0.2,               // [0.005, 10] glyph height in meters (default: 0.12)
+    depth: 0.04,             // [0.001, 5] extrusion depth in meters (default: 20% of size)
     color: '#ffffff',        // sanitized #rgb / #rrggbb hex color (default: '#ffffff')
   },
 };
@@ -2271,7 +2271,7 @@ Code    | Severity  | Condition                                                 
 `TL104` | `info`    | `requestAnimationFrame` in static export                                | Use `userData.xr.orbit` or `userData.interactivity` so motion survives `.glb`/`.usdz` export.
 `TL105` | `warning` | Unknown `THREE.*` constructor/method                                    | Remove unsupported Three.js helper call.
 `TL201` | `warning` | Unknown `userData.xr` or `userData.interactivity` key                   | Apply the Levenshtein suggestion in `suggestion` (e.g. `grabbable` -> `grab`).
-`TL202` | `warning` | Out-of-range numeric trait clamped                                      | Keep `gaze.dwellMs` in `[200, 10000]`, `bloom.strength` in `[0, 5]`, `outline.thickness` in `[0.002, 0.25]`.
+`TL202` | `warning` | Out-of-range numeric trait clamped                                      | Keep `gaze.dwellMs` in `[250, 10000]`, `bloom.strength` in `[0, 5]`, `outline.thickness` in `[0.5, 20]`.
 `TL203` | `error`   | Unsafe media/live/room URL or anchor ID                                 | Use `https://` (or clean relative paths) for media, `wss://` for relays, and alphanumeric anchor IDs.
 `TL204` | `error`   | Broken target node reference                                            | Ensure `orbit.target`, `ik.*`, `spawner.template`, and `interactivity.*.target` match an existing `mesh.name`.
 `TL205` | `warning` | Unnamed interactive/spatial mesh                                        | Set a unique `mesh.name = "..."` before attaching `userData.xr` or `userData.interactivity`.
@@ -3933,8 +3933,8 @@ Android, and iOS or visionOS. The following table describes each trait key:
 | **`worldUnderstanding`** | `{ planes?: boolean, meshes?: boolean, reticle?: boolean, objects?: boolean }` | Opts the scene into WebXR plane and mesh detection and the gaze surface reticle (`__xr_reticle__`). |
 | **`splatUrl`** | `string` (`https://` or relative `.splat` or `.spz` URL) | Loads and back-to-front depth-sorts 3D Gaussian Splats (`.splat` or Niantic `.spz` v2 and v3 with anisotropic 3D covariance and SH degree 1–3, up to `1,000,000` splats). |
 | **`splatQuality`** | `'standard' \| 'high'` | Used with `splatUrl`. `'high'` evaluates view-dependent Spherical Harmonics (degrees 1–3) in `.spz` files, like `splat-quality="high"` on the element but for one node. |
-| **`bloom`** | `{ strength?: number, threshold?: number, radius?: number } \| boolean \| number` | Enables HDR emissive bloom on the scene/node (`strength` in `[0, 5]`, `threshold` in `[0, 2]`, `radius` in `[0, 1]`). |
-| **`outline`** | `{ color?: string, thickness?: number } \| boolean \| string` | Renders an inverted-hull / screen-space silhouette outline (`thickness` in `[0.002, 0.25]`) around the node. |
+| **`bloom`** | `{ strength?: number, threshold?: number, radius?: number } \| boolean \| number` | Enables HDR emissive bloom on the scene/node (`strength` in `[0, 5]`, `threshold` in `[0, 4]`, `radius` in `[0, 2]`). |
+| **`outline`** | `{ color?: string, thickness?: number } \| boolean \| string` | Renders an inverted-hull / screen-space silhouette outline (`thickness` in `[0.5, 20]` pixels; values below `0.25` are read as meters) around the node. |
 | **`ik`** | `{ root: string, mid?: string, effector: string, target: string \| [x, y, z], pole?: string \| [x, y, z], solver?: 'two-bone' \| 'fabrik', iterations?: number, tolerance?: number, weight?: number }` | Solves analytical 2-bone (`root` → `mid` → `effector`) or FABRIK inverse kinematics toward `target` (and optional `pole`, alias `poleTarget`) every frame. |
 | **`text`** | `{ text: string, size?: number, depth?: number, color?: string }` | Extruded 3D vector text metadata exported to glTF `extras.xr.text` and USDZ `customData.xr`. |
 | **`audioEmitter`** / **`audio`** | `string` **or** `{ preset?: 'hum' \| 'reactor' \| 'wind' \| 'beacon' \| 'geiger' \| 'chimeLoop' \| 'machinery' \| 'water' \| string, src?: string, volume?: number, loop?: boolean, autoplay?: boolean, playOnSelect?: boolean, distanceModel?: 'inverse' \| 'linear' \| 'exponential', refDistance?: number, maxDistance?: number, rolloffFactor?: number, coneInnerAngle?: number, coneOuterAngle?: number, coneOuterGain?: number, pitch?: number }` | Attaches a 3D positional and directional spatial audio emitter (`spatial-audio`), supporting 8 zero-asset ambient loop presets, 13 one-shot cues, or `safeMediaUrl` streams, plus `KHR_audio_emitter` and USDZ `SpatialAudio` export. |

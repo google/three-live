@@ -201,13 +201,13 @@ mesh.userData.xr = {
 ```ts
 mesh.userData.xr = {
   bloom: {
-    strength: 1.2,           // [0, 5] HDR bloom intensity (default: 1.0)
-    threshold: 0.8,          // [0, 2] luminance threshold (default: 0.8)
-    radius: 0.5,             // [0, 1] blur radius (default: 0.5)
+    strength: 1.2,           // [0, 5] HDR bloom intensity (default: 0.35)
+    threshold: 0.8,          // [0, 4] luminance threshold (default: 0.8)
+    radius: 0.5,             // [0, 2] blur radius (default: 0.5)
   },
   outline: {
     color: '#38bdf8',        // sanitized #rgb / #rrggbb hex color (default: '#38bdf8')
-    thickness: 0.03,         // [0.002, 0.25] outline width (default: 0.03)
+    thickness: 3,            // [0.5, 20] outline width in pixels; below 0.25 is read as meters (default: 3)
   },
   ik: {
     root: 'Shoulder',        // required chain root node name
@@ -224,8 +224,8 @@ mesh.userData.xr = {
   splatQuality: 'high',      // 'standard' | 'high' (view-dependent Spherical Harmonics in .spz files)
   text: {
     text: 'STAGE 1',         // max 256 chars
-    size: 0.2,               // [0.01, 20] glyph height in meters (default: 0.2)
-    depth: 0.04,             // [0.001, 10] extrusion depth in meters (default: 0.04)
+    size: 0.2,               // [0.005, 10] glyph height in meters (default: 0.12)
+    depth: 0.04,             // [0.001, 5] extrusion depth in meters (default: 20% of size)
     color: '#ffffff',        // sanitized #rgb / #rrggbb hex color (default: '#ffffff')
   },
 };

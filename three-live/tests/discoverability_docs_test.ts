@@ -24,7 +24,11 @@ import {
   parseSpawner,
   parseZone,
 } from '../src/xr-sim-schema';
-import {parseAudioEmitter, parseTextTrait} from '../src/xr-trait-schema';
+import {
+  normalizeXRTraits,
+  parseAudioEmitter,
+  parseTextTrait,
+} from '../src/xr-trait-schema';
 
 function findRepoRoot(): string {
   const roots = [path.dirname(process.argv[1] || ''), __dirname, process.cwd()];
@@ -228,3 +232,32 @@ for (const file of traitGuides) {
   assert(!/`splat`/.test(guide), `${file} describes "splat", but only "splatUrl" is read`);
 }
 console.log('   [PASS] audioEmitter, text, and splat options match the parsers');
+
+// 9. A huge value is clamped to the upper limit that each guide states.
+const limitGuides: Record<string, (trait: string) => RegExp> = {
+  'docs/xr.md': trait => new RegExp(`^\\| \\*\\*\`${trait}\`.*$`, 'm'),
+  'skills/three-live-authoring/SKILL.md': trait => new RegExp(`^\`${trait}\`.*$`, 'm'),
+  'skills/three-live-authoring/references/xr-traits-and-plugins.md': trait =>
+    new RegExp(`^  ${trait}: \\{\\n(?:    .*\\n)+`, 'm'),
+};
+let limits = 0;
+for (const [file, section] of Object.entries(limitGuides)) {
+  const guide = fs.readFileSync(path.join(root, file), 'utf8');
+  for (const trait of ['bloom', 'outline', 'text']) {
+    const body = guide.match(section(trait))?.[0];
+    assert(body, `${file} has no "${trait}" section`);
+    for (const [, key, max] of (body as string).matchAll(
+      /(\w+)(?:` in `|: [\d.]+, +\/\/ )\[[\d.]+, ([\d.]+)\]/g,
+    )) {
+      const traits = normalizeXRTraits({[trait]: {text: 'a', [key]: 1e9}});
+      const parsed = (traits as unknown as Record<string, Record<string, unknown>>)[trait];
+      assert(
+        parsed[key] === Number(max),
+        `${file} says "${trait}.${key}" goes up to ${max}, but the parser allows ${parsed[key]}`,
+      );
+      limits++;
+    }
+  }
+}
+assert(limits >= 14, `Expected at least 14 documented limits, found ${limits}`);
+console.log('   [PASS] bloom, outline, and text limits match the parsers');

@@ -118,7 +118,7 @@ Code    | Severity  | Condition                                                 
 `TL104` | `info`    | `requestAnimationFrame` in static export                                | Use `userData.xr.orbit` or `userData.interactivity` so motion survives `.glb`/`.usdz` export.
 `TL105` | `warning` | Unknown `THREE.*` constructor/method                                    | Remove unsupported Three.js helper call.
 `TL201` | `warning` | Unknown `userData.xr` or `userData.interactivity` key                   | Apply the Levenshtein suggestion in `suggestion` (e.g. `grabbable` -> `grab`).
-`TL202` | `warning` | Out-of-range numeric trait clamped                                      | Keep `gaze.dwellMs` in `[200, 10000]`, `bloom.strength` in `[0, 5]`, `outline.thickness` in `[0.002, 0.25]`.
+`TL202` | `warning` | Out-of-range numeric trait clamped                                      | Keep `gaze.dwellMs` in `[250, 10000]`, `bloom.strength` in `[0, 5]`, `outline.thickness` in `[0.5, 20]`.
 `TL203` | `error`   | Unsafe media/live/room URL or anchor ID                                 | Use `https://` (or clean relative paths) for media, `wss://` for relays, and alphanumeric anchor IDs.
 `TL204` | `error`   | Broken target node reference                                            | Ensure `orbit.target`, `ik.*`, `spawner.template`, and `interactivity.*.target` match an existing `mesh.name`.
 `TL205` | `warning` | Unnamed interactive/spatial mesh                                        | Set a unique `mesh.name = "..."` before attaching `userData.xr` or `userData.interactivity`.
