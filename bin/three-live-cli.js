@@ -27,6 +27,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const https = require('https');
+const {pipeline} = require('stream');
 const {spawnSync} = require('child_process');
 
 const pkg = require('../package.json');
@@ -152,25 +153,35 @@ function downloadFile(url, destPath, redirectsLeft = 5) {
           return;
         }
         fs.mkdirSync(path.dirname(destPath), {recursive: true});
-        const file = fs.createWriteStream(destPath, {mode: 0o755});
-        res.pipe(file);
-        file.on('finish', () => {
-          file.close(() => {
-            try {
-              fs.chmodSync(destPath, 0o755);
-            } catch (_) {}
-            resolve(destPath);
-          });
-        });
-        file.on('error', (err) => {
+        // Written under another name and then renamed, so that other processes never find part of
+        // a program, and a download that stops early leaves nothing behind.
+        const partPath = `${destPath}.${process.pid}.${Date.now()}.part`;
+        const file = fs.createWriteStream(partPath, {mode: 0o755});
+        pipeline(res, file, (err) => {
           try {
-            fs.unlinkSync(destPath);
-          } catch (_) {}
-          reject(err);
+            if (err) throw err;
+            fs.chmodSync(partPath, 0o755);
+            fs.renameSync(partPath, destPath);
+            resolve(destPath);
+          } catch (failure) {
+            fs.rmSync(partPath, {force: true});
+            // Windows can't replace a program that another process is already running.
+            if (!err && fs.existsSync(destPath)) resolve(destPath);
+            else reject(failure);
+          }
         });
       })
       .on('error', reject);
   });
+}
+
+/** Whether `binPath` is this launcher, which would then start itself forever. */
+function isThisLauncher(binPath) {
+  try {
+    return fs.realpathSync(binPath) === fs.realpathSync(__filename);
+  } catch (_) {
+    return false;
+  }
 }
 
 async function main() {
@@ -182,6 +193,17 @@ async function main() {
       ? ['mcp']
       : rawArgs;
   const info = resolvePlatformInfo();
+
+  if (
+    process.env.THREE_LIVE_CLI_BIN &&
+    isThisLauncher(process.env.THREE_LIVE_CLI_BIN)
+  ) {
+    process.stderr.write(
+      `[three-live-cli] THREE_LIVE_CLI_BIN (${process.env.THREE_LIVE_CLI_BIN}) is this launcher. ` +
+        `Set it to the compiled three-live-cli program, or unset it.\n`,
+    );
+    process.exit(1);
+  }
 
   if (args.includes('--locate-only')) {
     const found = findExistingBinary(info);
@@ -233,4 +255,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = {resolvePlatformInfo, findExistingBinary};
+module.exports = {resolvePlatformInfo, findExistingBinary, downloadFile};

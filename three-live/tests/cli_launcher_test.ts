@@ -6,9 +6,12 @@
 
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
+import {EventEmitter} from 'node:events';
 import fs from 'node:fs';
-import {constants} from 'node:os';
+import https from 'node:https';
+import {constants, tmpdir} from 'node:os';
 import path from 'node:path';
+import {PassThrough} from 'node:stream';
 import {test} from 'node:test';
 
 function findRepoRoot(): string {
@@ -56,6 +59,46 @@ test('CLI launcher reports a child terminated by SIGTERM', {
   const result = runLauncher('process.kill(process.pid, "SIGTERM")');
   assert.equal(result.status, 128 + constants.signals.SIGTERM);
   assert.match(result.stderr, /CLI terminated by SIGTERM/);
+});
+
+test('CLI launcher refuses to launch itself', () => {
+  const result = spawnSync(process.execPath, [LAUNCHER_PATH, '--version'], {
+    encoding: 'utf8',
+    env: {...process.env, THREE_LIVE_CLI_BIN: LAUNCHER_PATH},
+    timeout: 10_000,
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /is this launcher/);
+});
+
+test('CLI launcher downloads appear whole or not at all', async (t) => {
+  const folder = fs.mkdtempSync(path.join(tmpdir(), 'cli-launcher-'));
+  t.after(() => fs.rmSync(folder, {recursive: true, force: true}));
+  const dest = path.join(folder, 'three-live-cli');
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const {downloadFile} = require(LAUNCHER_PATH);
+  const responses: PassThrough[] = [];
+  t.mock.method(https, 'get', (_url: unknown, _options: unknown, reply: (res: unknown) => void) => {
+    const response = Object.assign(new PassThrough(), {statusCode: 200, headers: {}});
+    responses.push(response);
+    reply(response);
+    return new EventEmitter();
+  });
+
+  const cut = downloadFile('https://example.com/cli', dest);
+  responses[0].write('half');
+  responses[0].destroy(new Error('connection lost'));
+  await assert.rejects(cut, /connection lost/);
+  assert.deepEqual(fs.readdirSync(folder), []);
+
+  const whole = downloadFile('https://example.com/cli', dest);
+  responses[1].write('half');
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(fs.existsSync(dest), false);
+  responses[1].end(' and half');
+  assert.equal(await whole, dest);
+  assert.equal(fs.readFileSync(dest, 'utf8'), 'half and half');
+  assert.deepEqual(fs.readdirSync(folder), ['three-live-cli']);
 });
 
 const ROBOTICS_LAUNCHER_PATH = path.join(
