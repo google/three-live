@@ -1112,13 +1112,17 @@ test('URL deep-link parsing (?demo=, ?model=, ?bridge=, #p=, #s=) and security v
     model: '',
     config: '',
     recording: '',
+    animation: '',
+    variant: '',
     sceneCode: '',
     hasScene: true,
   });
 
-  // Optional ?recording= param.
-  setLoc('https://example.github.io/three-live/studio/?model=./so101.glb&recording=./pick.tlrec');
+  // Optional ?recording=, ?animation=, ?variant= params.
+  setLoc('https://example.github.io/three-live/studio/?model=./so101.glb&recording=./pick.tlrec&animation=Slow%20Inspect&variant=Copper');
   assert.equal(parseStudioUrl(curEnv).recording, './pick.tlrec');
+  assert.equal(parseStudioUrl(curEnv).animation, 'Slow Inspect');
+  assert.equal(parseStudioUrl(curEnv).variant, 'Copper');
 
   // Optional ?config= param and validation.
   setLoc('https://example.github.io/three-live/studio/?model=./house.glb&config=./studio.json');

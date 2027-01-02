@@ -383,6 +383,9 @@ export const sctx = {
   pendingRoboticsRecordingBlobId: '',
   pendingRoboticsRecordingName: '',
   activeModelRecordingUrl: '',
+  animationOpGen: 0,
+  pendingAnimationName: '',
+  pendingVariantName: '',
 };
 
 /** Late-bound cross-module callbacks (prevents circular ES module imports). */
@@ -518,4 +521,7 @@ export function resetStudioControllerState() {
   sctx.pendingRoboticsRecordingBlobId = '';
   sctx.pendingRoboticsRecordingName = '';
   sctx.activeModelRecordingUrl = '';
+  sctx.animationOpGen += 1;
+  sctx.pendingAnimationName = '';
+  sctx.pendingVariantName = '';
 }

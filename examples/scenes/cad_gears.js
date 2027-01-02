@@ -204,15 +204,39 @@ if (!WITH_SUN) {
   const driveShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.62, 24), machinedSteelMat);
   driveShaft.position.set(0, 0.10, 0);
   keywayBar = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.045, 0.065), tinGoldMat);
+  keywayBar.name = "KeywayBar";
   keywayBar.position.set(0, 0.41, 0);
   scene.add(driveShaft, keywayBar);
 }
 
-function animate(t) {
-  const angle = (t / 4.0) * Math.PI * 2;
-  if (sunGear) sunGear.rotation.y = angle;
-  if (keywayBar) keywayBar.rotation.y = angle;
-  for (const p of planets) {
-    p.group.rotation.y = p.baseRotY - angle;
+function buildYRotTrack(targetName, durationSec, baseAngle, deltaAngle, steps) {
+  const times = [];
+  const values = [];
+  for (let i = 0; i <= steps; i++) {
+    const u = i / steps;
+    const half = (baseAngle + deltaAngle * u) * 0.5;
+    times.push(durationSec * u);
+    values.push(0, Math.sin(half), 0, Math.cos(half));
   }
+  return new THREE.QuaternionKeyframeTrack(targetName + ".quaternion", times, values);
 }
+
+function buildGearboxClip(name, durationSec) {
+  const steps = 8;
+  const tracks = [];
+  if (sunGear) {
+    tracks.push(buildYRotTrack(sunGear.name, durationSec, 0, Math.PI * 2, steps));
+  }
+  if (keywayBar) {
+    tracks.push(buildYRotTrack(keywayBar.name, durationSec, 0, Math.PI * 2, steps));
+  }
+  for (const p of planets) {
+    tracks.push(buildYRotTrack(p.group.name, durationSec, p.baseRotY, -Math.PI * 2, steps));
+  }
+  return new THREE.AnimationClip(name, durationSec, tracks);
+}
+
+scene.animations = [
+  buildGearboxClip("Standard Drive", 4.0),
+  buildGearboxClip("Slow Inspect", 10.0),
+];

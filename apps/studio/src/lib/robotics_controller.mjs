@@ -21,14 +21,7 @@
 
 import {openFilePickerHandles} from './create_queue.mjs';
 import {currentUrlEnv} from './navigation.mjs';
-import {
-  findDetectedPlugin,
-  isPluginTabId,
-  parseDetectedPlugins,
-  resolveContextualDrawerTab,
-  shouldAutoFocusDomainTab,
-} from './plugin_panels.mjs';
-import {resolveRoboticsFallbackViewerConfig} from './viewer_state.mjs';
+import {dispatchSliderCommit, dispatchSliderInput} from './slider_throttle.mjs';
 import {
   asBool,
   asNum,
@@ -322,7 +315,7 @@ export function clearPendingRoboticsRecording() {
 }
 
 export function resetRoboticsState(opts) {
-  const keepPendingRecording = Boolean(opts && opts.keepPendingRecording);
+  const keepPendingRecording = Boolean(opts && (opts.keepPendingRecording || opts.keepPending));
   sctx.roboticsOpGen = (sctx.roboticsOpGen || 0) + 1;
   sctx.roboticsJointSeq = (sctx.roboticsJointSeq || 0) + 1;
   sctx.roboticsStateProbedGen = -1;
@@ -345,22 +338,6 @@ export function resetRoboticsState(opts) {
   });
 }
 
-export function clearDetectedPluginsOnClose() {
-  resetRoboticsState();
-  batch(() => {
-    write('detectedPlugins', []);
-    write('hasRoboticsPlugin', false);
-    write('contextualTabVisible', false);
-    write('contextualTabId', '');
-    write('contextualTabLabel', '');
-    write('contextualTabIcon', '');
-    write('contextualTabMode', 'none');
-    if (isPluginTabId(readStr('activeTab', 'edit'))) {
-      write('activeTab', 'inspect');
-    }
-  });
-}
-
 function drainPendingRecordingIfReady() {
   const pendingBlobId = asStr(sctx.pendingRoboticsRecordingBlobId, '').trim();
   if (pendingBlobId) {
@@ -380,68 +357,25 @@ function drainPendingRecordingIfReady() {
 }
 
 /**
- * Parses `onSceneLoaded.detectedPluginsJson`, syncs the generalized contextual
- * drawer tab slot, applies crisp default lighting for unlit robotics GLBs when
- * not overridden, probes native support, and clears robotics state on non-robotics scenes.
+ * Proactively probes `threeLive.robotics` on robotics scene load so unlinked
+ * native builds (`supported: false`) immediately surface the amber fallback
+ * notice and ready bridges sync EE pose / drain pending recordings.
  */
-export function syncDetectedPluginsOnSceneLoaded(rawDetectedPluginsJson, glbCfg) {
-  const detected = parseDetectedPlugins(rawDetectedPluginsJson);
-  const tab = resolveContextualDrawerTab(detected);
-  const rob = findDetectedPlugin(detected, 'robotics');
-  if (rob && !sctx.userTouchedView) {
-    sctx.lastViewerConfig = resolveRoboticsFallbackViewerConfig(
-      sctx.lastViewerConfig,
-      sctx.activeExplicitConfig,
-      glbCfg,
-    );
-  }
-  batch(() => {
-    write('detectedPlugins', detected);
-    write('hasRoboticsPlugin', Boolean(rob));
-    write('contextualTabVisible', tab.visible);
-    write('contextualTabId', tab.tabId);
-    write('contextualTabLabel', tab.label);
-    write('contextualTabIcon', tab.icon);
-    write('contextualTabMode', tab.mode);
-    if (tab.visible) {
-      if (
-        shouldAutoFocusDomainTab({
-          contextualTabVisible: true,
-          isEditing: readBool('isEditing', false),
-          preserveView: false,
-        })
-      ) {
-        write('activeTab', tab.tabId);
-        if (readStr('xrDevice', '') === 'desktop') {
-          write('drawerOpen', true);
-        }
+export function probeRoboticsOnSceneLoaded() {
+  const probeGen = sctx.roboticsOpGen;
+  sctx.roboticsStateProbedGen = probeGen;
+  void callHost('threeLive.robotics', {op: 'getState'})
+    .then((snap) => {
+      if (probeGen !== sctx.roboticsOpGen || !snap || typeof snap !== 'object') return;
+      if (snap.supported === false) {
+        clearPendingRoboticsRecording();
+        applySnapshotToStore(snap);
+      } else if (snap.ready) {
+        applySnapshotToStore(snap);
+        drainPendingRecordingIfReady();
       }
-    } else if (isPluginTabId(readStr('activeTab', 'edit'))) {
-      write('activeTab', 'inspect');
-    }
-  });
-  if (!rob) {
-    resetRoboticsState();
-  } else {
-    // Proactively probe `threeLive.robotics` so unlinked native builds
-    // (`supported: false`) immediately surface the amber fallback notice
-    // instead of spinning on "Initializing...", and ready bridges sync EE pose.
-    const probeGen = sctx.roboticsOpGen;
-    sctx.roboticsStateProbedGen = probeGen;
-    void callHost('threeLive.robotics', {op: 'getState'})
-      .then((snap) => {
-        if (probeGen !== sctx.roboticsOpGen || !snap || typeof snap !== 'object') return;
-        if (snap.supported === false) {
-          clearPendingRoboticsRecording();
-          applySnapshotToStore(snap);
-        } else if (snap.ready) {
-          applySnapshotToStore(snap);
-          drainPendingRecordingIfReady();
-        }
-      })
-      .catch(() => {});
-  }
-  return {detected, tab, robotics: rob};
+    })
+    .catch(() => {});
 }
 
 export function onRoboticsState(ev) {
@@ -537,14 +471,40 @@ export async function setRobotJoint(jointId, rawValue) {
   }
 }
 
-export async function setRobotJointPermille(jointId, rawPermille) {
+function previewRobotJointRow(targetId, value) {
+  // Bump seq so an in-flight setJoint RPC from an earlier drag sample cannot
+  // snap the slider thumb back while the user continues scrubbing.
+  sctx.roboticsJointSeq += 1;
+  const prev = readArray('roboticsJoints');
+  if (prev.length === 0) return;
+  const next = prev.map((row) =>
+    row && (row.qualifiedId === targetId || row.id === targetId)
+      ? {
+          ...row,
+          value,
+          sliderPermille: jointValueToPermille(value, row.min, row.max),
+          valueLabel: formatJointValue(row.kind, value),
+        }
+      : row,
+  );
+  write('roboticsJoints', next);
+}
+
+export async function setRobotJointPermille(jointId, rawPermille, isLive) {
   const id = asStr(jointId, '').trim();
   if (!id) return;
   const rows = readArray('roboticsJoints');
   const row = rows.find((r) => r && (r.qualifiedId === id || r.id === id));
   if (!row || row.isMimic) return;
+  const qualified = row.qualifiedId || id;
   const val = permilleToJointValue(row, rawPermille);
-  await setRobotJoint(row.qualifiedId || id, val);
+  if (isLive) {
+    dispatchSliderInput('joint:' + qualified, val, (v) => setRobotJoint(qualified, v), {
+      onPreview: (v) => previewRobotJointRow(qualified, v),
+    });
+    return;
+  }
+  await dispatchSliderCommit('joint:' + qualified, val, (v) => setRobotJoint(qualified, v));
 }
 
 export async function resetRobotPose() {
@@ -718,7 +678,8 @@ export async function toggleRobotReplayPlay() {
   }
 }
 
-export async function seekRobotReplayPermille(rawPermille) {
+async function applySeekRobotReplayPermille(rawPermille) {
+  const gen = sctx.roboticsOpGen;
   const p = Math.max(0, Math.min(1000, Number(rawPermille) || 0));
   const durNs = Math.max(0, readNum('roboticsDurationNs', 0));
   const timeNs = Math.round((p / 1000) * durNs);
@@ -729,10 +690,28 @@ export async function seekRobotReplayPermille(rawPermille) {
   });
   try {
     const snap = await callHost('threeLive.robotics', {op: 'seek', timeNs});
+    if (gen !== sctx.roboticsOpGen) return;
     if (snap && typeof snap === 'object') applySnapshotToStore(snap);
   } catch {
     // Ignore transient errors.
   }
+}
+
+export async function seekRobotReplayPermille(rawPermille, isLive) {
+  const p = Math.max(0, Math.min(1000, Number(rawPermille) || 0));
+  if (isLive) {
+    dispatchSliderInput('replay:seek', p, applySeekRobotReplayPermille, {
+      onPreview: (val) => {
+        const durNs = Math.max(0, readNum('roboticsDurationNs', 0));
+        batch(() => {
+          write('roboticsProgressPct', val);
+          write('roboticsTimeLabel', formatReplayTimeNs(Math.round((val / 1000) * durNs)) + ' / ' + formatReplayTimeNs(durNs));
+        });
+      },
+    });
+    return;
+  }
+  await dispatchSliderCommit('replay:seek', p, applySeekRobotReplayPermille);
 }
 
 export async function cycleRobotReplaySpeed() {

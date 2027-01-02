@@ -42,12 +42,12 @@ object AppHostFunctions {
 
   internal val defaultDemoScenes =
     listOf(
-      DemoScene("espresso", "espresso.js", "thumb-espresso.jpg", "PBR · Product", "Espresso", "Commercial E61 espresso machine with brushed steel body, brew group, and crema stream", listOf("artifact")),
+      DemoScene("espresso", "espresso.js", "thumb-espresso.jpg", "PBR · Variants", "Espresso", "Commercial E61 espresso machine with 4 switchable PBR finishes, brew group, and crema stream", listOf("artifact")),
       DemoScene("guest_house", "guest_house.js", "thumb-guest-house.jpg", "Architecture · Solar", "Guest House", "Modernist backyard guest house with cedar siding, furnished interior, and solar daylight", listOf("guest-house", "guesthouse")),
       DemoScene("robot_arm", "so101.glb", "thumb-robot-arm.jpg", "Robotics · Replay", "SO-101 Robot Arm", "Articulated 6-DOF SO-101 arm with live joint sliders, FK pose inspector, and gap-aware .tlrec pick-and-place replay", listOf("so101", "so-101", "robot-arm", "robotarm", "robot"), recording = "so101_pick_demo.tlrec", cameraOrbit = "42deg 68deg auto"),
       DemoScene("protein", "protein.js", "thumb-protein.jpg", "Science · Molecular", "Protein Complex", "80-residue folded ribbon protein with bound small-molecule ligand and hydrogen bonds", listOf("protein-complex", "molecule")),
       DemoScene("spheres", "living_room.js", "thumb-spheres.jpg", "Interior · Light", "Living Room", "Minimalist sunlit living room with walnut sofa, coffee table, and fluted ceramic & brass lamp", listOf("living_room", "living-room"), featured = false),
-      DemoScene("cad", "cad_gears.js", "thumb-cad.jpg", "CAD · CSG", "CAD Gears", "CNC-machined planetary gearbox with CSG billet carrier, 16-tooth involute gears, and instanced bolts", listOf("cad_gears", "cad-gears")),
+      DemoScene("cad", "cad_gears.js", "thumb-cad.jpg", "CAD · Animated", "CAD Gears", "Animated CNC-machined planetary gearbox with 2 motion clips, CSG billet carrier, and 16-tooth involute gears", listOf("cad_gears", "cad-gears"), autoplay = true),
       DemoScene("tsl", "holo_tsl.js", "thumb-tsl.jpg", "Shaders · TSL", "Holo TSL", "Loop-free TSL node materials with procedural Voronoi alloy core and animated Fresnel energy shield", listOf("holo_tsl", "holo-tsl")),
       DemoScene("instanced", "instanced_lattice.js", "thumb-instanced.jpg", "GPU Instancing", "Instanced Lattice", "125-instance hardware GPU crystal lattice around a glowing core", listOf("instanced_lattice", "instanced-lattice"), featured = false),
       DemoScene("pagoda", "pagoda.js", "thumb-pagoda.jpg", "Architecture", "Pagoda", "Traditional five-story timber Japanese pagoda (3.2m tall) with upturned eaves and bronze sorin spire", emptyList(), featured = false),

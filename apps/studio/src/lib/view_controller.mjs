@@ -21,6 +21,7 @@ import {DEFAULT_VIEW_EXPOSURE} from './bridge_setup.mjs';
 import {resetCamera, resolveLiveOrbitAndTarget} from './camera_controller.mjs';
 import {releasePhotoBlobs} from './photo_controller.mjs';
 import {formatHour} from './solar.mjs';
+import {dispatchSliderCommit, dispatchSliderInput} from './slider_throttle.mjs';
 import {
   asStr,
   batch,
@@ -107,12 +108,7 @@ async function fetchSceneBounds() {
   return null;
 }
 
-export function setTimeOfDay(args) {
-  const a = args || {};
-  const raw = parseFiniteNum(a.hour);
-  if (!Number.isFinite(raw)) return;
-  const h = Math.max(0, Math.min(24, raw));
-  const mood = normalizeSolarMood(a.mood);
+function applyTimeOfDayNow(h, mood, isLive) {
   const prevMood = readStr('viewMood', '').trim();
   sctx.userTouchedMood = true;
   batch(() => {
@@ -129,11 +125,58 @@ export function setTimeOfDay(args) {
       if (prevMood) write('viewMood', hourStr);
     }
   });
-  void callHost('studio.host.viewport', {op: 'syncUserTouched', userTouchedMood: true}).catch(() => {});
+  if (!isLive) {
+    void callHost('studio.host.viewport', {op: 'syncUserTouched', userTouchedMood: true}).catch(() => {});
+  }
 }
 
-export async function setViewOption(keyRaw, raw) {
+export function setTimeOfDay(args) {
+  const a = args || {};
+  const raw = parseFiniteNum(a.hour);
+  if (!Number.isFinite(raw)) return;
+  const h = Math.max(0, Math.min(24, raw));
+  const mood = normalizeSolarMood(a.mood);
+  const isLive = Boolean(a.live);
+  if (isLive) {
+    dispatchSliderInput('view:timeOfDay', h, (val) => applyTimeOfDayNow(val, mood, true), {
+      onPreview: (val) => write('timeOfDayLabel', formatHour(val)),
+    });
+  } else {
+    dispatchSliderCommit('view:timeOfDay', h, (val) => applyTimeOfDayNow(val, mood, false));
+  }
+}
+
+export async function setViewOption(keyRaw, raw, isLive) {
   const key = asStr(keyRaw, '');
+  if (key === 'exposure' || key === 'bloom' || key === 'explode' || key === 'sectionOffset') {
+    const n = parseFiniteNum(raw);
+    if (!Number.isFinite(n)) return;
+    if (isLive) {
+      dispatchSliderInput('view:' + key, n, (val) => applyViewOptionImmediate(key, val, true), {
+        onPreview: (val) => {
+          if (key === 'exposure') write('viewExposureLabel', Math.max(0.4, Math.min(2.5, val)).toFixed(2));
+          else if (key === 'bloom') write('viewBloomLabel', Math.max(0, Math.min(1, val)).toFixed(2));
+          else if (key === 'explode') write('explodeLabel', Math.round(Math.max(0, Math.min(1, val)) * 100) + '%');
+          else if (key === 'sectionOffset') {
+            const axis = readStr('sectionAxis', 'none');
+            if (axis === 'x' || axis === 'y' || axis === 'z') {
+              write(
+                'sectionOffsetLabel',
+                computeSectionPlane(axis, Math.max(0, Math.min(1, val)), readBool('sectionFlipped', false), sctx.lastSceneBounds).label,
+              );
+            }
+          }
+        },
+      });
+      return;
+    }
+    await dispatchSliderCommit('view:' + key, n, (val) => applyViewOptionImmediate(key, val, false));
+    return;
+  }
+  await applyViewOptionImmediate(key, raw, false);
+}
+
+async function applyViewOptionImmediate(key, raw, isLive) {
   if (key === 'autoRotate') {
     const next = parseBoolArg(raw);
     sctx.userTouchedView = true;
@@ -158,7 +201,11 @@ export async function setViewOption(keyRaw, raw) {
       write('viewExposureAttr', String(clamped));
       write('viewExposureLabel', clamped.toFixed(2));
     });
-    void callHost('studio.host.viewport', {op: 'setExposureAttr', value: String(clamped)}).catch(() => {});
+    try {
+      await callHost('studio.host.viewport', {op: 'setExposureAttr', value: String(clamped)});
+    } catch {
+      // Ignore transient RPC failures during fast slider drags.
+    }
   } else if (key === 'exposureAuto') {
     const next = parseBoolArg(raw);
     const curRaw = readNum('viewExposure', DEFAULT_VIEW_EXPOSURE);
@@ -186,7 +233,9 @@ export async function setViewOption(keyRaw, raw) {
       write('viewBloom', clamped);
       write('viewBloomLabel', clamped.toFixed(2));
     });
-    void callHost('studio.host.viewport', {op: 'syncUserTouched', userTouchedView: true}).catch(() => {});
+    if (!isLive) {
+      void callHost('studio.host.viewport', {op: 'syncUserTouched', userTouchedView: true}).catch(() => {});
+    }
   } else if (key === 'explode') {
     const n = parseFiniteNum(raw);
     if (!Number.isFinite(n)) return;

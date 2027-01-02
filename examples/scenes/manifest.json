@@ -6,9 +6,9 @@
     ],
     "file": "espresso.js",
     "thumb": "thumb-espresso.jpg",
-    "tag": "PBR · Product",
+    "tag": "PBR · Variants",
     "name": "Espresso",
-    "description": "Commercial E61 espresso machine with brushed steel body, brew group, and crema stream"
+    "description": "Commercial E61 espresso machine with 4 switchable PBR finishes, brew group, and crema stream"
   },
   {
     "id": "guest_house",
@@ -73,10 +73,11 @@
       "cad-gears"
     ],
     "file": "cad_gears.js",
+    "autoplay": true,
     "thumb": "thumb-cad.jpg",
-    "tag": "CAD · CSG",
+    "tag": "CAD · Animated",
     "name": "CAD Gears",
-    "description": "CNC-machined planetary gearbox with CSG billet carrier, 16-tooth involute gears, and instanced bolts"
+    "description": "Animated CNC-machined planetary gearbox with 2 motion clips, CSG billet carrier, and 16-tooth involute gears"
   },
   {
     "id": "tsl",

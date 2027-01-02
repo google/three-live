@@ -2287,6 +2287,29 @@
   padding: 2px 8px;
 }
 
+.studio-plugin-subnav {
+  padding: 8px 12px 0;
+  flex-shrink: 0;
+}
+
+.studio-plugin-list-item {
+  background-color: rgba(255, 255, 255, 0.05);
+  color: #e2e8f0;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  padding: 8px 10px;
+  justify-content: flex-start;
+}
+
+.studio-plugin-list-item-active {
+  background-color: rgba(56, 189, 248, 0.16);
+  color: #e0f2fe;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 8px;
+  padding: 8px 10px;
+  justify-content: flex-start;
+}
+
 /* Desktop glass lightbox only when viewport is both >=640px wide and >=560px tall.
    Nest @media (min-height) instead of a top-level compound query (AetherUX's
    canonical_media_query strips the space before 'and' on top-level queries,

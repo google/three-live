@@ -50,7 +50,8 @@ extension StudioHostRuntime {
             featured: featured,
             recording: recording,
             cameraOrbit: cameraOrbit,
-            cameraTarget: cameraTarget
+            cameraTarget: cameraTarget,
+            autoplay: (o["autoplay"] as? Bool) ?? false
           )
         )
       }
@@ -89,6 +90,7 @@ extension StudioHostRuntime {
         "aliases": d.aliases,
       ]
       if !d.recording.isEmpty { obj["recording"] = d.recording }
+      if d.autoplay { obj["autoplay"] = true }
       if let cam = demoCameraDict(d) { obj["camera"] = cam }
       return obj
     }

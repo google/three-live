@@ -30,13 +30,10 @@ import {
   updateStudioUrl,
 } from './navigation.mjs';
 import {releasePhotoBlobs} from './photo_controller.mjs';
-import {
-  clearDetectedPluginsOnClose,
-  clearPendingRoboticsRecording,
-  resetRoboticsState,
-  syncDetectedPluginsOnSceneLoaded,
-} from './robotics_controller.mjs';
+import {clearDetectedPluginsOnClose, resetAllPluginStates, syncDetectedPluginsOnSceneLoaded} from './plugin_sync.mjs';
+import {clearPendingRoboticsRecording} from './robotics_controller.mjs';
 import {clearSelection} from './selection.mjs';
+import {resetSliderDragChannels} from './slider_throttle.mjs';
 import {updateBackendStatus} from './settings_controller.mjs';
 import {sanitizeSceneThreeLiveToSidecar} from './sidecar_config.mjs';
 import {
@@ -175,7 +172,7 @@ export async function applyProject(project, base, preserveView, navOpts) {
   sctx.localOverrideSession = false;
   if (isSwitchingModel) {
     sctx.localPatchUndoDepth = 0;
-    resetRoboticsState();
+    resetAllPluginStates();
   }
 
   applyViewerState(projViewer, alreadyLoaded, {
@@ -630,7 +627,7 @@ export async function onSceneLoaded(rawEv) {
 export async function onSceneError(ev) {
   const message = asStr(ev && ev.message, '').trim() || 'Scene error';
   sctx.scriptCompileStartedAt = 0;
-  clearPendingRoboticsRecording();
+  clearDetectedPluginsOnClose();
   if (notifySceneCompileResult(false, message)) return;
   await callHost('studio.host.snapshot', {op: 'handleError', message}).catch(() => {});
 }
@@ -638,6 +635,9 @@ export async function onSceneError(ev) {
 export function syncLifecycleFromRestore(res) {
   if (!res || typeof res !== 'object') return;
   clearPendingRoboticsRecording();
+  sctx.pendingAnimationName = '';
+  sctx.pendingVariantName = '';
+  resetSliderDragChannels();
   sctx.lastViewerConfig = res.lastViewerConfig || null;
   sctx.activeExplicitConfig = res.activeExplicitConfig || null;
   sctx.activeExplicitTitle = Boolean(res.activeExplicitTitle);

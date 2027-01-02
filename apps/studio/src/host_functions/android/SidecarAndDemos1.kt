@@ -62,6 +62,7 @@ internal fun AppHostFunctions.loadDemoManifest(): List<DemoScene> {
                 recording = rec,
                 cameraOrbit = camOrbit,
                 cameraTarget = camTarget,
+                autoplay = o.optBoolean("autoplay", false),
               )
             )
           }
@@ -102,6 +103,7 @@ internal fun AppHostFunctions.serializeDemos(demos: List<DemoScene>): String {
         .put("description", d.description)
         .put("aliases", JSONArray(d.aliases))
     if (d.recording.isNotEmpty()) obj.put("recording", d.recording)
+    if (d.autoplay) obj.put("autoplay", true)
     demoCameraJson(d)?.let { obj.put("camera", it) }
     arr.put(obj)
   }

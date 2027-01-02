@@ -18,6 +18,16 @@
  */
 
 import {autoFrameShot, cancelAutoFrame, undoFrame} from './auto_frame.mjs';
+import {
+  cycleAnimationSpeed,
+  onAnimationTick,
+  restartAnimation,
+  seekAnimationPermille,
+  selectAnimationClip,
+  setAnimationSpeed,
+  toggleAnimationLoop,
+  toggleAnimationPlay,
+} from './animation_controller.mjs';
 import {onBookmarkChange, saveBookmarkView, selectBookmark} from './bookmarks.mjs';
 import {
   connectBridge,
@@ -94,6 +104,7 @@ import {
   reopenBridgeProject,
   syncLifecycleFromRestore,
 } from './project_lifecycle.mjs';
+import {resetAllPluginStates} from './plugin_sync.mjs';
 import {
   cycleRobotReplaySpeed,
   loadRobotRecordingUrl,
@@ -101,7 +112,6 @@ import {
   onRoboticsState,
   pickRobotRecordingFile,
   resetRobotPose,
-  resetRoboticsState,
   seekRobotReplayPermille,
   setRobotJoint,
   setRobotJointPermille,
@@ -110,6 +120,7 @@ import {
   toggleRobotReplayPlay,
   unloadRobotRecording,
 } from './robotics_controller.mjs';
+import {onVariantApplied, selectVariant} from './variants_controller.mjs';
 import {activateAR, exportModel, openUrl, setRoomPreview} from './scene_actions.mjs';
 import {
   loadDemoById,
@@ -155,7 +166,7 @@ export function ensureStudioRuntimeWired() {
   sreg.notifyScriptModalDiskChange = notifyScriptModalDiskChange;
   sreg.openFromHash = openFromHash;
   sreg.reportPatchFailure = reportPatchFailure;
-  sreg.resetRoboticsState = resetRoboticsState;
+  sreg.resetRoboticsState = resetAllPluginStates;
   sreg.scheduleBridgeContextSync = scheduleBridgeContextSync;
   sreg.syncCreateMediaCapability = syncCreateMediaCapability;
   sreg.syncLifecycleFromRestore = syncLifecycleFromRestore;
@@ -178,6 +189,7 @@ export {
   confirmLeaveHome,
   connectBridge,
   copyPrompt,
+  cycleAnimationSpeed,
   cycleRobotReplaySpeed,
   dismissFrameError,
   dismissPhotoError,
@@ -191,6 +203,7 @@ export {
   loadRobotRecordingUrl,
   loadSampleAduDrawings,
   loadStarterScript,
+  onAnimationTick,
   onBookmarkChange,
   onCameraChange,
   onEditResult,
@@ -200,6 +213,7 @@ export {
   onRoboticsState,
   onSceneError,
   onSceneLoaded,
+  onVariantApplied,
   openAutoFrameAiSettings,
   openCreateDialog,
   openFromUrl,
@@ -222,18 +236,23 @@ export {
   resetCamera,
   resetRobotPose,
   resetView,
+  restartAnimation,
   restoreVersion,
   resumeLocalScene,
   saveBookmarkView,
   saveDirectSettings,
   savePhoto,
   savePhotoAiSettings,
+  seekAnimationPermille,
   seekRobotReplayPermille,
+  selectAnimationClip,
   selectBookmark,
   selectBridgeRunner,
   selectDirectProvider,
   selectPhotoProvider,
+  selectVariant,
   sendEdit,
+  setAnimationSpeed,
   setBackendMode,
   setBridgeUrl,
   setCreateMediaWorkflow,
@@ -256,6 +275,8 @@ export {
   submitCreateFiles,
   submitCreateFromMedia,
   submitCreateFromPrompt,
+  toggleAnimationLoop,
+  toggleAnimationPlay,
   toggleRobotFrames,
   toggleRobotReplayLoop,
   toggleRobotReplayPlay,

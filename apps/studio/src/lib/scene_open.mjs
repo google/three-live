@@ -33,13 +33,10 @@ import {
   sanitizeSceneThreeLiveToSidecar,
   sanitizeSidecarConfig,
 } from './sidecar_config.mjs';
+import {resetAllPluginStates} from './plugin_sync.mjs';
 import {
-  clearPendingRoboticsRecording,
-  loadRobotRecordingBlob,
-  loadRobotRecordingUrl,
-  resetRobotPose,
-  resetRoboticsState,
-  unloadRobotRecording,
+  clearPendingRoboticsRecording, loadRobotRecordingBlob, loadRobotRecordingUrl,
+  resetRobotPose, unloadRobotRecording,
 } from './robotics_controller.mjs';
 import {decodeSceneLinkPayload} from './share_link.mjs';
 import {
@@ -114,6 +111,7 @@ export function normalizeDemoCatalogEntries(list) {
       id,
       file,
       recording: asStr(p.recording, '').trim(),
+      autoplay: p.autoplay === true,
       ...(camera ? {camera} : {}),
       thumb: asStr(p.thumb, ''),
       thumbUrl: asStr(p.thumbUrl, ''),
@@ -216,7 +214,8 @@ function resetSceneOpenContext(opts) {
   sctx.explicitLayersFromBridge = false;
   sctx.loadedDemoId = o.demoId || '';
   if (o.configUrl !== undefined) sctx.activeModelConfigUrl = o.configUrl;
-  resetRoboticsState();
+  write('viewerAutoplay', Boolean(o.viewerConfig && o.viewerConfig.autoplay));
+  resetAllPluginStates();
 }
 
 export async function loadDemoManifest() {
@@ -361,6 +360,8 @@ export async function openModelFromUrl(rawUrl, updateUrl, opts) {
       configUrl: resolvedConfigUrl,
     });
     sctx.pendingRoboticsRecordingUrl = rawRecording;
+    sctx.pendingAnimationName = asStr(o.animation, '').trim();
+    sctx.pendingVariantName = asStr(o.variant, '').trim();
     sctx.scriptCompileStartedAt = 0;
     write('urlBackedScript', false);
 
@@ -468,7 +469,8 @@ export async function loadDemoSource(preset) {
   return loaded.code;
 }
 
-export async function loadDemoById(id, updateHash) {
+export async function loadDemoById(id, updateHash, opts) {
+  const o = opts || {};
   if (sctx.demoCatalog.length === 0) await loadDemoManifest();
   const preset = findDemo(id);
   if (!preset) {
@@ -529,7 +531,8 @@ export async function loadDemoById(id, updateHash) {
         if (pendingBlobToRelease) void releaseBlobSafe(pendingBlobToRelease);
         return false;
       }
-      const viewerCfg = preset.recording ? ROBOTICS_DEFAULT_VIEWER_CONFIG : null;
+      const baseCfg = preset.recording ? ROBOTICS_DEFAULT_VIEWER_CONFIG : null;
+      const viewerCfg = preset.autoplay === true ? {...(baseCfg || {}), autoplay: true} : baseCfg;
       const sidecar = {
         title: preset.name,
         subtitle: preset.description,
@@ -548,6 +551,8 @@ export async function loadDemoById(id, updateHash) {
       sctx.pendingRoboticsRecordingUrl = recBlobId ? '' : recUrl;
       sctx.pendingRoboticsRecordingBlobId = recBlobId;
       sctx.pendingRoboticsRecordingName = preset.recording || '';
+      sctx.pendingAnimationName = asStr(o.animation, '').trim();
+      sctx.pendingVariantName = asStr(o.variant, '').trim();
       pendingBlobToRelease = '';
       sctx.scriptCompileStartedAt = 0;
       write('urlBackedScript', false);
@@ -574,13 +579,18 @@ export async function loadDemoById(id, updateHash) {
     if (gen !== sctx.hashLoadGen) return false;
     await refreshCurrentLocalNavSnapshot();
     if (gen !== sctx.hashLoadGen) return false;
+    const demoViewerCfg = preset.autoplay
+      ? {...DEMO_VIEWER_CONFIG, autoplay: true}
+      : DEMO_VIEWER_CONFIG;
     resetSceneOpenContext({
-      viewerConfig: DEMO_VIEWER_CONFIG,
+      viewerConfig: demoViewerCfg,
       explicitTitle: true,
       explicitSubtitle: preset.description,
       demoId: preset.id,
       configUrl: '',
     });
+    sctx.pendingAnimationName = asStr(o.animation, '').trim();
+    sctx.pendingVariantName = asStr(o.variant, '').trim();
     sctx.scriptCompileStartedAt = nowMs();
     write('urlBackedScript', false);
 
@@ -592,7 +602,7 @@ export async function loadDemoById(id, updateHash) {
       subtitle: preset.description,
       demoId: preset.id,
       summary: 'Demo: ' + preset.name,
-      viewerConfig: DEMO_VIEWER_CONFIG,
+      viewerConfig: demoViewerCfg,
       sidecar: null,
       silentLoading: false,
       keepBlobUrls: false,
@@ -724,6 +734,8 @@ export async function openFromUrl(rawArg) {
       trackPending: true,
       config: explicitConfig,
       recording: explicitRecording,
+      animation: qIdx >= 0 ? asStr(getQueryParam(beforeHash.slice(qIdx + 1), 'animation'), '').trim() : '',
+      variant: qIdx >= 0 ? asStr(getQueryParam(beforeHash.slice(qIdx + 1), 'variant'), '').trim() : '',
     });
   } catch (err) {
     await callHost('studio.host.snapshot', {op: 'clearPending'}).catch(() => {});
@@ -772,13 +784,15 @@ export async function openFromHash() {
   }
   if (parsed.model) {
     return await openModelFromUrl(parsed.model, false, {
-      config: parsed.config,
-      recording: parsed.recording,
+      config: parsed.config, recording: parsed.recording,
+      animation: parsed.animation, variant: parsed.variant,
     });
   }
   if (parsed.demo) {
     if (sctx.demoCatalog.length === 0) await loadDemoManifest();
-    return await loadDemoById(parsed.demo, false);
+    return await loadDemoById(parsed.demo, false, {
+      animation: parsed.animation, variant: parsed.variant,
+    });
   }
   return false;
 }

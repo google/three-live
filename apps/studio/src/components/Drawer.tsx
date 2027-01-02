@@ -12,22 +12,26 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import {AnimationTab} from './AnimationTab';
 import {EditTab} from './EditTab';
 import {InspectTab} from './InspectTab';
 import {ProjectTab} from './ProjectTab';
 import {RoboticsTab} from './RoboticsTab';
+import {VariantsTab} from './VariantsTab';
 import {XrTab} from './XrTab';
 
 // Rendered twice (desktop drawer and phone sheet). Don't give an `id` to anything that changes:
 // updates go to the first element with that id, so the phone's copy would never change.
 export function Drawer({
-  isMobile, activeTab, activeVersionId, activeVersionLabel, arAvailable, arIsStill, arPlacement,
-  arScale, autoRotate,
+  isMobile, activePluginSubTab, activeTab, activeVariantName, activeVersionId, activeVersionLabel,
+  animationActiveIndex, animationActiveName, animationClips, animationLooping, animationPlaying,
+  animationReady, animationSpeed, animationTimeLabel, arAvailable, arIsStill, arPlacement,
+  arScale, autoRotate, availableVariants,
   backendDotColor, backendStatusLabel, bridgeScratchActive, canShareLink, canUndo, checksExpanded, checksItems,
   checksOk, checksSummary, compileMsLabel, contextualTabIcon, contextualTabId, contextualTabLabel,
-  contextualTabVisible, directPendingImage, editError, editLogs,
+  contextualTabMode, contextualTabVisible, directPendingImage, editError, editLogs,
   editLogsOpen, editSpeedMode, editSteps, entryFile, explode, explodeLabel, extraExportsList,
-  hasChecks, hasModel, hasRoboticsPlugin, headsetOptionsOpen, historyItems, historyOpen, inlineCode, isEditing,
+  hasAnimationsPlugin, hasChecks, hasModel, hasRoboticsPlugin, hasVariantsPlugin, headsetOptionsOpen, historyItems, historyOpen, inlineCode, isEditing,
   measureReadout, meshCount, modelBytesLabel, modelFile, modelSize, openBackendModal, phoneQr,
   phoneQrNote, phoneQrOpen, primaryGlbSizeLabel, promptText, refFiles, reopenBridgeTitle,
   roboticsEePose, roboticsFrameCount, roboticsFramesVisible, roboticsHasRecording, roboticsJoints,
@@ -35,7 +39,7 @@ export function Drawer({
   roboticsRobotIds, roboticsSelectedLink, roboticsSupported, roboticsTaskInstruction,
   roomBusy, roomPreview,
   sectionAxis, sectionCap, sectionFlipped, sectionOffset, sectionOffsetLabel, selectDrawerTab,
-  selections, setChecksExpanded, setDrawerOpen, setEditLogsOpen, setHeadsetOptionsOpen,
+  selections, setActivePluginSubTab, setChecksExpanded, setDrawerOpen, setEditLogsOpen, setHeadsetOptionsOpen,
   setHistoryOpen, setPromptText, setSheetDetent, setArPlacement, setArScale, setXrDepth, setXrHands, sheetDetent,
   sourceFiles, spatialMeasure, subtitle, title, triCount, versions, viewBloom, viewBloomLabel,
   viewExposure, viewExposureAuto, viewExposureLabel, viewToneMapping, xrDepth, xrDevice,
@@ -43,9 +47,21 @@ export function Drawer({
   onReopenBridgeProject, onSetEditSpeedMode, onCloseProject, onRestoreVersion, onUndoVersion, onOpenCreateDialog,
   onOpenScriptModal, onShareLink, onCopyPrompt, onSetViewOption, onResetView, onActivateAR,
   onClearPendingImage, onSendEdit, onPickFiles, onGoToPhoneQr, onOpenOnPhone, onSetRoomPreview,
-  onExportModel, onOpenUrl, onPickRobotRecordingFile, onResetRobotPose, onSetRobotJoint,
-  onToggleRobotFrames, onUnloadRobotRecording,
+  onExportModel, onOpenUrl, onPickRobotRecordingFile, onResetRobotPose, onRestartAnimation,
+  onSelectAnimationClip, onSelectVariant, onSetAnimationSpeed, onSetRobotJoint,
+  onToggleAnimationLoop, onToggleAnimationPlay, onToggleRobotFrames, onUnloadRobotRecording,
 }) {
+  const isPluginTabActive = contextualTabVisible && activeTab === contextualTabId;
+  const effectivePluginId =
+    contextualTabMode === 'multi'
+      ? activePluginSubTab
+      : activeTab === 'plugin:robotics'
+        ? 'robotics'
+        : activeTab === 'plugin:animations'
+          ? 'animations'
+          : activeTab === 'plugin:variants'
+            ? 'variants'
+            : activePluginSubTab;
   return (
     <VStack className="studio-drawer-shell">
       {/* Drawer Header: status bar + 4-tab recessed segmented nav */}
@@ -87,28 +103,28 @@ export function Drawer({
 
         <HStack className="studio-seg-track studio-g-2 studio-w-full">
           <Button
-            className={activeTab === 'edit' ? (isMobile ? 'studio-btn studio-seg-item-active studio-seg-item-mobile' : 'studio-btn studio-seg-item-active') : (isMobile ? 'studio-btn studio-seg-item studio-seg-item-mobile' : 'studio-btn studio-seg-item')}
+            className={activeTab === 'edit' ? (isMobile || contextualTabVisible ? 'studio-btn studio-seg-item-active studio-seg-item-mobile' : 'studio-btn studio-seg-item-active') : (isMobile || contextualTabVisible ? 'studio-btn studio-seg-item studio-seg-item-mobile' : 'studio-btn studio-seg-item')}
             onClick={() => selectDrawerTab('edit')}>
             ✦ Edit
           </Button>
           <Button
-            className={activeTab === 'inspect' ? (isMobile ? 'studio-btn studio-seg-item-active studio-seg-item-mobile' : 'studio-btn studio-seg-item-active') : (isMobile ? 'studio-btn studio-seg-item studio-seg-item-mobile' : 'studio-btn studio-seg-item')}
+            className={activeTab === 'inspect' ? (isMobile || contextualTabVisible ? 'studio-btn studio-seg-item-active studio-seg-item-mobile' : 'studio-btn studio-seg-item-active') : (isMobile || contextualTabVisible ? 'studio-btn studio-seg-item studio-seg-item-mobile' : 'studio-btn studio-seg-item')}
             onClick={() => selectDrawerTab('inspect')}>
             ⊞ Inspect
           </Button>
           <Button
-            className={activeTab === 'xr' ? (isMobile ? 'studio-btn studio-seg-item-active studio-seg-item-mobile' : 'studio-btn studio-seg-item-active') : (isMobile ? 'studio-btn studio-seg-item studio-seg-item-mobile' : 'studio-btn studio-seg-item')}
+            className={activeTab === 'xr' ? (isMobile || contextualTabVisible ? 'studio-btn studio-seg-item-active studio-seg-item-mobile' : 'studio-btn studio-seg-item-active') : (isMobile || contextualTabVisible ? 'studio-btn studio-seg-item studio-seg-item-mobile' : 'studio-btn studio-seg-item')}
             onClick={() => selectDrawerTab('xr')}>
             XR
           </Button>
           <Button
-            className={activeTab === 'project' ? (isMobile ? 'studio-btn studio-seg-item-active studio-seg-item-mobile' : 'studio-btn studio-seg-item-active') : (isMobile ? 'studio-btn studio-seg-item studio-seg-item-mobile' : 'studio-btn studio-seg-item')}
+            className={activeTab === 'project' ? (isMobile || contextualTabVisible ? 'studio-btn studio-seg-item-active studio-seg-item-mobile' : 'studio-btn studio-seg-item-active') : (isMobile || contextualTabVisible ? 'studio-btn studio-seg-item studio-seg-item-mobile' : 'studio-btn studio-seg-item')}
             onClick={() => selectDrawerTab('project')}>
             ◫ Project
           </Button>
           {contextualTabVisible && (
             <Button
-              className={activeTab === contextualTabId ? (isMobile ? 'studio-btn studio-seg-item-active studio-seg-item-mobile' : 'studio-btn studio-seg-item-active') : (isMobile ? 'studio-btn studio-seg-item studio-seg-item-mobile' : 'studio-btn studio-seg-item')}
+              className={activeTab === contextualTabId ? 'studio-btn studio-seg-item-active studio-seg-item-mobile' : 'studio-btn studio-seg-item studio-seg-item-mobile'}
               onClick={() => selectDrawerTab(contextualTabId)}>
               {contextualTabIcon ? contextualTabIcon + ' ' + contextualTabLabel : contextualTabLabel}
             </Button>
@@ -174,7 +190,46 @@ export function Drawer({
           onExportModel={onExportModel} onOpenUrl={onOpenUrl} onPickFiles={onPickFiles}
         />
       )}
-      {contextualTabVisible && hasRoboticsPlugin && (activeTab === 'plugin:robotics' || activeTab === 'plugin:all') && (
+      {isPluginTabActive && contextualTabMode === 'multi' && (
+        <Box className="studio-plugin-subnav">
+          <HStack className="studio-seg-track studio-g-2 studio-w-full">
+            {hasRoboticsPlugin && (
+              <Button
+                className={
+                  effectivePluginId === 'robotics'
+                    ? 'studio-btn studio-seg-item-active'
+                    : 'studio-btn studio-seg-item'
+                }
+                onClick={() => setActivePluginSubTab('robotics')}>
+                ⚙ Robot
+              </Button>
+            )}
+            {hasAnimationsPlugin && (
+              <Button
+                className={
+                  effectivePluginId === 'animations'
+                    ? 'studio-btn studio-seg-item-active'
+                    : 'studio-btn studio-seg-item'
+                }
+                onClick={() => setActivePluginSubTab('animations')}>
+                ◈ Animate
+              </Button>
+            )}
+            {hasVariantsPlugin && (
+              <Button
+                className={
+                  effectivePluginId === 'variants'
+                    ? 'studio-btn studio-seg-item-active'
+                    : 'studio-btn studio-seg-item'
+                }
+                onClick={() => setActivePluginSubTab('variants')}>
+                ◐ Variants
+              </Button>
+            )}
+          </HStack>
+        </Box>
+      )}
+      {isPluginTabActive && hasRoboticsPlugin && effectivePluginId === 'robotics' && (
         <RoboticsTab
           roboticsEePose={roboticsEePose} roboticsFrameCount={roboticsFrameCount}
           roboticsFramesVisible={roboticsFramesVisible}
@@ -188,6 +243,30 @@ export function Drawer({
           onResetRobotPose={onResetRobotPose} onSetRobotJoint={onSetRobotJoint}
           onToggleRobotFrames={onToggleRobotFrames}
           onUnloadRobotRecording={onUnloadRobotRecording}
+        />
+      )}
+      {isPluginTabActive && hasAnimationsPlugin && effectivePluginId === 'animations' && (
+        <AnimationTab
+          animationActiveIndex={animationActiveIndex}
+          animationActiveName={animationActiveName}
+          animationClips={animationClips}
+          animationLooping={animationLooping}
+          animationPlaying={animationPlaying}
+          animationReady={animationReady}
+          animationSpeed={animationSpeed}
+          animationTimeLabel={animationTimeLabel}
+          onRestartAnimation={onRestartAnimation}
+          onSelectAnimationClip={onSelectAnimationClip}
+          onSetAnimationSpeed={onSetAnimationSpeed}
+          onToggleAnimationLoop={onToggleAnimationLoop}
+          onToggleAnimationPlay={onToggleAnimationPlay}
+        />
+      )}
+      {isPluginTabActive && hasVariantsPlugin && effectivePluginId === 'variants' && (
+        <VariantsTab
+          activeVariantName={activeVariantName}
+          availableVariants={availableVariants}
+          onSelectVariant={onSelectVariant}
         />
       )}
     </VStack>

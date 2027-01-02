@@ -77,6 +77,8 @@ export function parseStudioUrl(locOverride) {
   const model = asStr(getQueryParam(searchRaw, 'model'), '').trim();
   const config = asStr(getQueryParam(searchRaw, 'config'), '').trim();
   const recording = asStr(getQueryParam(searchRaw, 'recording'), '').trim();
+  const animation = asStr(getQueryParam(searchRaw, 'animation') || getQueryParam(hashRaw, 'animation'), '').trim();
+  const variant = asStr(getQueryParam(searchRaw, 'variant') || getQueryParam(hashRaw, 'variant'), '').trim();
   const sceneCode = asStr(getQueryParam(hashRaw, 's'), '');
   return {
     bridge,
@@ -85,6 +87,8 @@ export function parseStudioUrl(locOverride) {
     model,
     config,
     recording,
+    animation,
+    variant,
     sceneCode,
     hasScene: Boolean(sceneCode || model || demo),
   };

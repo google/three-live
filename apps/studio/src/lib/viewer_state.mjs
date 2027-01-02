@@ -278,6 +278,7 @@ export function applyViewerState(viewer, includeHeavy, opts) {
     write('viewShadowMapSize', shadowMapSize);
     write('viewBloomThreshold', bloomThreshold);
     write('viewBloomRadius', bloomRadius);
+    write('viewerAutoplay', Boolean(cfg && cfg.autoplay === true));
 
     if (!sctx.userTouchedView) {
       const isAutoExp =
@@ -323,6 +324,7 @@ export function resolveRoboticsFallbackViewerConfig(existingViewer, explicitConf
 export function resetViewStateKeys() {
   sctx.userTouchedView = false;
   batch(() => {
+    write('viewerAutoplay', false);
     write('autoRotate', false);
     write('viewExposure', DEFAULT_VIEW_EXPOSURE);
     write('viewExposureAuto', false);

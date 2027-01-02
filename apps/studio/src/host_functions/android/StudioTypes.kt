@@ -28,6 +28,7 @@ internal data class DemoScene(
   val recording: String = "",
   val cameraOrbit: String = "",
   val cameraTarget: String = "",
+  val autoplay: Boolean = false,
 )
 
 internal data class LocalVersion(

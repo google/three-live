@@ -128,8 +128,11 @@ export function InspectTab({
                   step={0.01}
                   value={sectionOffset}
                   aria-label="Section cut position"
+                  onInput={(e) =>
+                    onSetViewOption('sectionOffset', Number(e.target.value), true)
+                  }
                   onChange={(e) =>
-                    onSetViewOption('sectionOffset', Number(e.target.value))
+                    onSetViewOption('sectionOffset', Number(e.target.value), false)
                   }
                 />
               </VStack>
@@ -150,7 +153,8 @@ export function InspectTab({
               step={0.02}
               value={explode}
               aria-label="Explode"
-              onChange={(e) => onSetViewOption('explode', Number(e.target.value))}
+              onInput={(e) => onSetViewOption('explode', Number(e.target.value), true)}
+              onChange={(e) => onSetViewOption('explode', Number(e.target.value), false)}
             />
           </VStack>
         </VStack>
@@ -202,8 +206,11 @@ export function InspectTab({
               value={viewExposure}
               className={viewExposureAuto ? 'studio-slider-dim' : 'studio-slider-full'}
               aria-label="Exposure"
+              onInput={(e) =>
+                onSetViewOption('exposure', Number(e.target.value), true)
+              }
               onChange={(e) =>
-                onSetViewOption('exposure', Number(e.target.value))
+                onSetViewOption('exposure', Number(e.target.value), false)
               }
             />
           </VStack>
@@ -221,7 +228,8 @@ export function InspectTab({
               step={0.02}
               value={viewBloom}
               aria-label="Bloom"
-              onChange={(e) => onSetViewOption('bloom', Number(e.target.value))}
+              onInput={(e) => onSetViewOption('bloom', Number(e.target.value), true)}
+              onChange={(e) => onSetViewOption('bloom', Number(e.target.value), false)}
             />
           </VStack>
 

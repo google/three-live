@@ -14,21 +14,21 @@
 
 export function ReplayDock({
   drawerOpen,
+  gapLabel,
+  gapSegments,
   isWide,
-  roboticsGapLabel,
-  roboticsGapSegments,
-  roboticsLooping,
-  roboticsPlaying,
-  roboticsProgressPct,
-  roboticsSpeed,
-  roboticsTimeLabel,
-  onCycleRobotReplaySpeed,
-  onSeekRobotReplay,
-  onToggleRobotReplayLoop,
-  onToggleRobotReplayPlay,
+  looping,
+  playing,
+  progressPct,
+  speed,
+  timeLabel,
+  onCycleSpeed,
+  onSeekPermille,
+  onToggleLoop,
+  onTogglePlay,
 }) {
-  const fillPct = (roboticsProgressPct / 10).toFixed(1) + '%';
-  const speedLabel = String(roboticsSpeed) + '×';
+  const fillPct = (progressPct / 10).toFixed(1) + '%';
+  const speedLabel = String(speed) + '×';
 
   const dockClass = !isWide
     ? 'studio-pill studio-interactive studio-replay-dock studio-replay-dock-mobile'
@@ -42,17 +42,17 @@ export function ReplayDock({
         <HStack className="studio-g-8 studio-items-center studio-w-full">
           <Button
             className={
-              roboticsPlaying
+              playing
                 ? 'studio-btn studio-replay-play-btn studio-replay-play-btn-active'
                 : 'studio-btn studio-replay-play-btn'
             }
-            aria-label={roboticsPlaying ? 'Pause recording' : 'Play recording'}
-            onClick={() => onToggleRobotReplayPlay()}>
-            {roboticsPlaying ? '❚❚' : '▶'}
+            aria-label={playing ? 'Pause playback' : 'Play'}
+            onClick={() => onTogglePlay()}>
+            {playing ? '❚❚' : '▶'}
           </Button>
 
           <Text className="studio-tabular studio-mono studio-caption-bright studio-nowrap">
-            {roboticsTimeLabel}
+            {timeLabel}
           </Text>
 
           <VStack className="studio-replay-scrubber studio-grow studio-min-w-0">
@@ -61,7 +61,7 @@ export function ReplayDock({
                 className="studio-replay-gap-fill"
                 style={{width: fillPct}}
               />
-              {roboticsGapSegments.map((seg, idx) => (
+              {gapSegments.map((seg, idx) => (
                 <Box
                   key={idx}
                   className={
@@ -77,16 +77,17 @@ export function ReplayDock({
               min={0}
               max={1000}
               step={1}
-              value={roboticsProgressPct}
-              aria-label="Recording playback scrubber"
-              onChange={(e) => onSeekRobotReplay(Number(e.target.value))}
+              value={progressPct}
+              aria-label="Playback scrubber"
+              onInput={(e) => onSeekPermille(Number(e.target.value), true)}
+              onChange={(e) => onSeekPermille(Number(e.target.value), false)}
             />
           </VStack>
 
-          {roboticsGapLabel && (
+          {gapLabel && (
             <Box className="studio-replay-gap-pill studio-shrink-0">
               <Text className="studio-micro-bold studio-c-amber studio-nowrap">
-                {roboticsGapLabel}
+                {gapLabel}
               </Text>
             </Box>
           )}
@@ -94,18 +95,18 @@ export function ReplayDock({
           <Button
             className="studio-btn studio-pill-btn studio-tabular studio-shrink-0"
             aria-label="Cycle playback speed"
-            onClick={() => onCycleRobotReplaySpeed()}>
+            onClick={() => onCycleSpeed()}>
             {speedLabel}
           </Button>
 
           <Button
             className={
-              roboticsLooping
+              looping
                 ? 'studio-btn studio-pill-btn-active studio-shrink-0'
                 : 'studio-btn studio-pill-btn studio-shrink-0'
             }
             aria-label="Toggle playback loop"
-            onClick={() => onToggleRobotReplayLoop()}>
+            onClick={() => onToggleLoop()}>
             Loop
           </Button>
         </HStack>
@@ -117,7 +118,7 @@ export function ReplayDock({
                 className="studio-replay-gap-fill"
                 style={{width: fillPct}}
               />
-              {roboticsGapSegments.map((seg, idx) => (
+              {gapSegments.map((seg, idx) => (
                 <Box
                   key={idx}
                   className={
@@ -133,30 +134,31 @@ export function ReplayDock({
               min={0}
               max={1000}
               step={1}
-              value={roboticsProgressPct}
-              aria-label="Recording playback scrubber"
-              onChange={(e) => onSeekRobotReplay(Number(e.target.value))}
+              value={progressPct}
+              aria-label="Playback scrubber"
+              onInput={(e) => onSeekPermille(Number(e.target.value), true)}
+              onChange={(e) => onSeekPermille(Number(e.target.value), false)}
             />
           </VStack>
           <HStack className="studio-row-between studio-g-6 studio-items-center studio-w-full">
             <HStack className="studio-g-6 studio-items-center studio-min-w-0 studio-grow">
               <Button
                 className={
-                  roboticsPlaying
+                  playing
                     ? 'studio-btn studio-replay-play-btn studio-replay-play-btn-active'
                     : 'studio-btn studio-replay-play-btn'
                 }
-                aria-label={roboticsPlaying ? 'Pause recording' : 'Play recording'}
-                onClick={() => onToggleRobotReplayPlay()}>
-                {roboticsPlaying ? '❚❚' : '▶'}
+                aria-label={playing ? 'Pause playback' : 'Play'}
+                onClick={() => onTogglePlay()}>
+                {playing ? '❚❚' : '▶'}
               </Button>
               <Text className="studio-tabular studio-mono studio-caption-bright studio-truncate">
-                {roboticsTimeLabel}
+                {timeLabel}
               </Text>
-              {roboticsGapLabel && (
+              {gapLabel && (
                 <Box className="studio-replay-gap-pill studio-min-w-0">
                   <Text className="studio-micro-bold studio-c-amber studio-truncate">
-                    {roboticsGapLabel}
+                    {gapLabel}
                   </Text>
                 </Box>
               )}
@@ -165,17 +167,17 @@ export function ReplayDock({
               <Button
                 className="studio-btn studio-pill-btn studio-tabular studio-shrink-0"
                 aria-label="Cycle playback speed"
-                onClick={() => onCycleRobotReplaySpeed()}>
+                onClick={() => onCycleSpeed()}>
                 {speedLabel}
               </Button>
               <Button
                 className={
-                  roboticsLooping
+                  looping
                     ? 'studio-btn studio-pill-btn-active studio-shrink-0'
                     : 'studio-btn studio-pill-btn studio-shrink-0'
                 }
                 aria-label="Toggle playback loop"
-                onClick={() => onToggleRobotReplayLoop()}>
+                onClick={() => onToggleLoop()}>
                 Loop
               </Button>
             </HStack>

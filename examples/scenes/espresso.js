@@ -249,3 +249,36 @@ for (const sx of [-0.028, 0.028]) {
 }
 cupGroup.add(saucer, cupLower, cupRim, cupHandle, crema);
 machine.add(cupGroup);
+
+// KHR_materials_variants: 3 alternate commercial E61 finishes (Default = Brushed Steel & Slate)
+const variantSets = {
+  "Matte Black & Walnut": {
+    body: new THREE.MeshPhysicalMaterial({ color: 0x1e232a, metalness: 0.35, roughness: 0.42, clearcoat: 0.08, clearcoatRoughness: 0.35 }),
+    accent: new THREE.MeshPhysicalMaterial({ color: 0x5c3a21, metalness: 0.04, roughness: 0.38, clearcoat: 0.35, clearcoatRoughness: 0.22 }),
+    trim: new THREE.MeshPhysicalMaterial({ color: 0xd4a24c, metalness: 0.92, roughness: 0.18, clearcoat: 0.20 }),
+  },
+  "Copper & Brass": {
+    body: new THREE.MeshPhysicalMaterial({ color: 0xc86d44, metalness: 0.92, roughness: 0.16, clearcoat: 0.35, clearcoatRoughness: 0.10 }),
+    accent: new THREE.MeshPhysicalMaterial({ color: 0x3b2314, metalness: 0.06, roughness: 0.32, clearcoat: 0.45, clearcoatRoughness: 0.18 }),
+    trim: new THREE.MeshPhysicalMaterial({ color: 0xeab34d, metalness: 0.96, roughness: 0.10, clearcoat: 0.25 }),
+  },
+  "Alabaster & Chrome": {
+    body: new THREE.MeshPhysicalMaterial({ color: 0xf1f5f9, metalness: 0.04, roughness: 0.18, clearcoat: 0.85, clearcoatRoughness: 0.06 }),
+    accent: new THREE.MeshPhysicalMaterial({ color: 0xc7a47c, metalness: 0.02, roughness: 0.44, clearcoat: 0.18, clearcoatRoughness: 0.30 }),
+    trim: new THREE.MeshPhysicalMaterial({ color: 0xf8fafc, metalness: 0.97, roughness: 0.06, clearcoat: 0.25 }),
+  },
+};
+
+const variantNames = Object.keys(variantSets);
+machine.traverse((obj) => {
+  if (!obj || !obj.isMesh) return;
+  const role =
+    obj.material === bodyMat ? "body"
+      : obj.material === woodAccentMat ? "accent"
+      : obj.material === brassOrChromeMat ? "trim"
+      : null;
+  if (!role) return;
+  const map = {};
+  for (const vName of variantNames) map[vName] = variantSets[vName][role];
+  obj.userData.variants = map;
+});

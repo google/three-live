@@ -201,8 +201,11 @@ export function RoboticsTab({
                         j.isMimic ? 'studio-slider-dim' : 'studio-slider-full'
                       }
                       aria-label={'Joint ' + j.label}
+                      onInput={(e) =>
+                        onSetRobotJoint(j.qualifiedId, Number(e.target.value), true)
+                      }
                       onChange={(e) =>
-                        onSetRobotJoint(j.qualifiedId, Number(e.target.value))
+                        onSetRobotJoint(j.qualifiedId, Number(e.target.value), false)
                       }
                     />
                   </VStack>

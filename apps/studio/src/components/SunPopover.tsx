@@ -44,6 +44,7 @@ export function SunPopover({
           step={0.25}
           value={timeOfDay}
           aria-label="Time of day"
+          onInput={(e) => onSetTimeOfDay({hour: Number(e.target.value), live: true})}
           onChange={(e) => onSetTimeOfDay({hour: Number(e.target.value)})}
         />
         <HStack className="studio-justify-between studio-w-full">

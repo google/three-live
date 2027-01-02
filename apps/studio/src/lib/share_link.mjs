@@ -296,6 +296,14 @@ export async function buildShareUrl(base) {
     if (isShareableRemoteModelUrl(recUrl)) {
       url += '&recording=' + encodeURIComponent(recUrl);
     }
+    const activeVariant = readStr('activeVariantName', '').trim();
+    if (activeVariant) {
+      url += '&variant=' + encodeURIComponent(activeVariant);
+    }
+    const activeAnim = readStr('animationActiveName', '').trim();
+    if (activeAnim && readBool('hasAnimationsPlugin', false)) {
+      url += '&animation=' + encodeURIComponent(activeAnim);
+    }
     return {url, isDemo: false, undoDepth};
   }
   const encoded = await encodeSceneLinkPayload(code);

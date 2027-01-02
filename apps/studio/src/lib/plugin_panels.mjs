@@ -21,9 +21,9 @@
  * a dedicated 5th tab (e.g. `Robot`), and 2+ active domain plugins collapse
  * into a single 5th `Plugins` tab (`<= 5` tabs on narrow mobile viewports).
  *
- * Follow-up domain panels (`animations`, `variants`, `simulation`) are
- * registered here with `hasDrawerPanel: false` until their UI components land
- * so detection metadata is normalized and testable across all platforms today.
+ * `robotics`, `animations`, and `variants` ship with drawer panels;
+ * `simulation` remains registered with `hasDrawerPanel: false` until its UI
+ * component lands so detection metadata is normalized and testable today.
  */
 
 export const PLUGIN_TAB_PREFIX = 'plugin:';
@@ -49,14 +49,14 @@ export const PLUGIN_PANEL_REGISTRY = Object.freeze([
     tabId: 'plugin:animations',
     label: 'Animate',
     icon: '◈',
-    hasDrawerPanel: false,
+    hasDrawerPanel: true,
   }),
   Object.freeze({
     id: 'variants',
     tabId: 'plugin:variants',
     label: 'Variants',
     icon: '◐',
-    hasDrawerPanel: false,
+    hasDrawerPanel: true,
   }),
 ]);
 
@@ -124,11 +124,14 @@ export function parseDetectedPlugins(raw) {
         names: safeStringList(item.names, 32),
       });
     } else if (id === 'variants') {
-      out.push({
-        id: 'variants',
-        count: nonNegInt(item.count),
-        names: safeStringList(item.names, 32),
-      });
+      const names = safeStringList(item.names, 32);
+      if (names.length > 0) {
+        out.push({
+          id: 'variants',
+          count: nonNegInt(item.count) || names.length,
+          names,
+        });
+      }
     }
   }
   return out;
@@ -192,6 +195,21 @@ export function resolveContextualDrawerTab(detectedPlugins, registry = PLUGIN_PA
 
 export function isPluginTabId(tabId) {
   return typeof tabId === 'string' && tabId.startsWith(PLUGIN_TAB_PREFIX);
+}
+
+/**
+ * Resolves the active sub-tab plugin ID inside the contextual drawer slot
+ * (both single-plugin and multi-plugin `❖ Plugins` container modes), preserving
+ * `currentSubTab` whenever it remains active on the loaded scene.
+ */
+export function resolveActivePluginSubTab(contextualTab, currentSubTab) {
+  const ids =
+    contextualTab && Array.isArray(contextualTab.pluginIds) ? contextualTab.pluginIds : [];
+  if (ids.length === 0) return '';
+  if (typeof currentSubTab === 'string' && ids.indexOf(currentSubTab) >= 0) {
+    return currentSubTab;
+  }
+  return ids[0];
 }
 
 export function shouldAutoFocusDomainTab(opts) {

@@ -64,6 +64,7 @@ export function BottomDock({
               step={1}
               value={walkFov}
               aria-label="Walk field of view"
+              onInput={(e) => setWalkFov(Number(e.target.value))}
               onChange={(e) => setWalkFov(Number(e.target.value))}
             />
           </Box>
