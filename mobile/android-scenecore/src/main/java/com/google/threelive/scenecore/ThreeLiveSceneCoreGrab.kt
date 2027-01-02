@@ -21,6 +21,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.xr.runtime.Session
 import androidx.xr.runtime.math.Pose
 import androidx.xr.runtime.math.Ray
+import androidx.xr.runtime.math.Vector3
 import androidx.xr.scenecore.AnchorPlacement
 import androidx.xr.scenecore.Component
 import androidx.xr.scenecore.Entity
@@ -31,6 +32,7 @@ import androidx.xr.scenecore.InteractableComponent
 import androidx.xr.scenecore.MovableComponent
 import androidx.xr.scenecore.PlaneOrientation
 import androidx.xr.scenecore.PlaneSemanticType
+import androidx.xr.scenecore.Space
 import androidx.xr.scenecore.SpatialCapability
 import androidx.xr.scenecore.scene
 import com.google.threelive.SceneCoreComponentApplier
@@ -78,6 +80,10 @@ interface ThreeLiveGrabListener {
  * A model whose grabbable node also has an `anchor` trait rests on a matching surface when it is
  * released near one. SceneCore does this, and only for a [GltfModelEntity]. The session needs plane
  * tracking; without it the model moves freely.
+ *
+ * A [GltfModelEntity] whose node has `grab: '2-hand'` or a `scale` trait, and no `anchor`, can be
+ * resized with two hands within the trait's range. SceneCore doesn't tell two hands apart when it
+ * moves an entity, so this class moves these models itself.
  *
  * Create and use it on the main thread, and [close] it when the content goes away.
  */
@@ -147,18 +153,34 @@ internal constructor(
 
   private inner class Grab(private val entity: Entity, private val node: XRLiveNodeTraits) :
     EntityMoveListener {
+    // SceneCore throws if any other kind of entity is released near a surface.
+    private val surfaces = if (entity is GltfModelEntity) anchorPlacement(node.anchor) else null
+    private val twoHanded =
+      entity is GltfModelEntity &&
+        surfaces == null &&
+        (node.scalable || node.grabMode == "2-hand")
+
     private var held = false
+    /** The last event of each hand that is pinching the entity. */
+    private val hands = HashMap<InputEvent.Pointer, InputEvent>()
+    /** Set from when a second hand joins until both hands have let go. */
+    private var twoHandGrab: TwoHandGrab? = null
     private var movable: MovableComponent? = null
     private var input: InteractableComponent? = null
 
     fun attach() {
-      // SceneCore throws if any other kind of entity is released near a surface.
-      val surfaces = if (entity is GltfModelEntity) anchorPlacement(node.anchor) else null
       val newMovable =
-        if (surfaces != null) {
-          MovableComponent.createAnchorable(session, setOf(surfaces))
-        } else {
-          MovableComponent.createSystemMovable(session, scaleInZ = node.scalable)
+        when {
+          surfaces != null -> MovableComponent.createAnchorable(session, setOf(surfaces))
+          // Removing a system-movable component during a two-hand grab would also stop the input.
+          twoHanded ->
+            MovableComponent.createCustomMovable(
+              session,
+              scaleInZ = false,
+              executor = null,
+              entityMoveListener = this,
+            )
+          else -> MovableComponent.createSystemMovable(session, scaleInZ = node.scalable)
         }
       newMovable.addMoveListener(this)
       check(attachComponent(entity, newMovable)) { "Could not add MovableComponent" }
@@ -168,7 +190,10 @@ internal constructor(
         val newInput =
           InteractableComponent.create(session) { event ->
             if (event.action == InputEvent.Action.CANCEL) {
+              hands.remove(event.pointerType)
               interrupt(ThreeLiveGrabCancelReason.INPUT_LOST)
+            } else if (twoHanded) {
+              trackHand(event)
             }
           }
         check(attachComponent(entity, newInput)) { "Could not add InteractableComponent" }
@@ -184,6 +209,48 @@ internal constructor(
       movable?.let(entity::removeComponent)
       input = null
       movable = null
+      hands.clear()
+      twoHandGrab = null
+    }
+
+    private fun trackHand(event: InputEvent) {
+      val pointer = event.pointerType
+      if (pointer != InputEvent.Pointer.LEFT && pointer != InputEvent.Pointer.RIGHT) return
+      when (event.action) {
+        InputEvent.Action.DOWN -> hands[pointer] = event
+        InputEvent.Action.MOVE -> if (hands.replace(pointer, event) == null) return
+        InputEvent.Action.UP -> {
+          hands.remove(pointer)
+          if (hands.isEmpty() && twoHandGrab != null) {
+            twoHandGrab = null
+            end()
+          }
+          return
+        }
+        else -> return
+      }
+      val left = hands[InputEvent.Pointer.LEFT] ?: return
+      val right = hands[InputEvent.Pointer.RIGHT] ?: return
+      if (event.action == InputEvent.Action.DOWN) {
+        start()
+        // The listener may have closed this.
+        if (held) twoHandGrab = TwoHandGrab(entity, node, left, right)
+      } else if (held) {
+        twoHandGrab?.update(left, right)
+        listener.onGrabMove(entity, node, entity.getPose())
+      }
+    }
+
+    private fun start() {
+      if (held) return
+      held = true
+      listener.onGrabStart(entity, node)
+    }
+
+    private fun end() {
+      if (!held) return
+      held = false
+      listener.onGrabEnd(entity, node)
     }
 
     /** Reattaching also drops the move that SceneCore still considers in progress. */
@@ -208,9 +275,7 @@ internal constructor(
       initialParent: Entity,
     ) {
       // A second hand starts another move while the first one is still in progress.
-      if (held) return
-      held = true
-      listener.onGrabStart(entity, node)
+      start()
     }
 
     override fun onMoveUpdate(
@@ -219,7 +284,9 @@ internal constructor(
       currentPose: Pose,
       currentScale: Float,
     ) {
-      if (held) listener.onGrabMove(entity, node, currentPose)
+      if (!held || twoHandGrab != null) return
+      if (twoHanded) entity.setPose(currentPose)
+      listener.onGrabMove(entity, node, currentPose)
     }
 
     override fun onMoveEnd(
@@ -229,10 +296,56 @@ internal constructor(
       finalScale: Float,
       updatedParent: Entity?,
     ) {
-      if (!held) return
-      held = false
-      listener.onGrabEnd(entity, node)
+      // A two-hand grab ends when both hands have let go.
+      if (!held || twoHandGrab != null) return
+      if (twoHanded) entity.setPose(finalPose)
+      end()
     }
+  }
+}
+
+/**
+ * Resizes [entity] by how far apart two hands are, and moves it with the point between them.
+ *
+ * Positions are in activity space.
+ */
+private class TwoHandGrab(
+  private val entity: Entity,
+  private val node: XRLiveNodeTraits,
+  left: InputEvent,
+  right: InputEvent,
+) {
+  private val startPose = entity.getPose(Space.ACTIVITY)
+  private val startScale = entity.getScale()
+  private val startLeft = grabPoint(left)
+  private val startRight = grabPoint(right)
+  private val startDistance = Vector3.distance(startLeft, startRight)
+  /** Keeps hands that start close together from making the size jump. */
+  private val slack = maxOf(0f, MIN_HAND_DISTANCE - startDistance)
+
+  fun update(left: InputEvent, right: InputEvent) {
+    val newLeft = grabPoint(left)
+    val newRight = grabPoint(right)
+    val ratio = (Vector3.distance(newLeft, newRight) + slack) / (startDistance + slack)
+    val moved = (newLeft + newRight - startLeft - startRight) * 0.5f
+    entity.setPose(Pose(startPose.translation + moved, startPose.rotation), Space.ACTIVITY)
+    entity.setScale(
+      (startScale * ratio).coerceIn(node.minScale.toFloat(), node.maxScale.toFloat())
+    )
+  }
+
+  /**
+   * Where a hand holds the entity. Gaze rays all start between the eyes, so for them it is the
+   * point on the ray that is as far away as the entity was.
+   */
+  private fun grabPoint(hand: InputEvent): Vector3 {
+    if (hand.source != InputEvent.Source.GAZE_AND_GESTURE) return hand.origin
+    val reach = Vector3.distance(hand.origin, startPose.translation)
+    return hand.origin + hand.direction.toNormalized() * reach
+  }
+
+  private companion object {
+    const val MIN_HAND_DISTANCE = 0.05f
   }
 }
 

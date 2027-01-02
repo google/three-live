@@ -53,12 +53,21 @@ anchors the model there, so the model's entity gets an `AnchorSpace` as its pare
 - Turn on `PlaneTrackingMode.HORIZONTAL_AND_VERTICAL` in the session's config, which needs the
   `SCENE_UNDERSTANDING_COARSE` permission. Without it, the model moves freely.
 
+## Resizing with two hands
+
+A model whose grabbable node has `grab: '2-hand'` or a `scale` trait can be resized with two hands,
+within `scale.min` and `scale.max` (0.05 to 5 by default). It also moves with the hands, and keeps its
+rotation. The grab ends when both hands have let go.
+
+- Pass a `GltfModelEntity` to `applyTraitsFromGlb`. Other entities only move. If their node has a
+  `scale` trait, SceneCore also resizes them with distance, outside the trait's range.
+- A model that also has an `anchor` trait isn't resized, because SceneCore moves it.
+
 ## Limits
 
 - The model moves as a whole, because `applyTraitsFromGlb` passes the same root entity for every
   node.
-- Only `grab`, and `anchor` on a grabbable node, are handled. `scale` limits are not applied, and a
-  model with an `anchor` trait keeps its size while it moves.
+- Only `grab`, and `anchor` and `scale` on a grabbable node, are handled.
 
 ## Build
 

@@ -28,6 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **Models rest on surfaces on Android XR (`mobile/android-scenecore`):** with `ThreeLiveSceneCoreGrab`, a grabbed model that also has an `anchor` trait stays on a matching floor, wall, ceiling, or table when it is released near one.
 - **Nodes rest on surfaces on visionOS 26 (`mobile/ios`):** set `XRSystemManipulation.surfaces` to an `XRPlaneDetectionSource`, and a grabbed node that also has an `anchor` trait rests on a matching floor, wall, ceiling, or table when it is released near one.
+- **Two-hand resizing on Android XR (`mobile/android-scenecore`):** with `ThreeLiveSceneCoreGrab`, a model with `grab: '2-hand'` or a `scale` trait, and no `anchor`, can be resized with two hands within the trait's range.
 
 ### Fixed
 
