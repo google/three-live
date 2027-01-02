@@ -42,11 +42,23 @@ grab.close()
 
 The reasons match `xr-select-cancel` on the web.
 
+## Resting on surfaces
+
+If the grabbable node also has an `anchor` trait (`floor`, `wall`, `ceiling`, `table`, `horizontal`
+or `vertical`), a model released near a matching surface rests on it. SceneCore finds the surface and
+anchors the model there, so the model's entity gets an `AnchorSpace` as its parent.
+
+- Pass a `GltfModelEntity` to `applyTraitsFromGlb`. SceneCore can't anchor other entities, so they
+  move freely.
+- Turn on `PlaneTrackingMode.HORIZONTAL_AND_VERTICAL` in the session's config, which needs the
+  `SCENE_UNDERSTANDING_COARSE` permission. Without it, the model moves freely.
+
 ## Limits
 
 - The model moves as a whole, because `applyTraitsFromGlb` passes the same root entity for every
   node.
-- Only the `grab` trait is handled. `scale` limits are not applied.
+- Only `grab`, and `anchor` on a grabbable node, are handled. `scale` limits are not applied, and a
+  model with an `anchor` trait keeps its size while it moves.
 
 ## Build
 

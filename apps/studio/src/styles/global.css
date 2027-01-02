@@ -539,6 +539,9 @@
   font-weight: 500;
   white-space: nowrap;
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   text-align: center;
 }
 
@@ -552,11 +555,15 @@
   font-weight: 600;
   white-space: nowrap;
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   text-align: center;
 }
 
 .studio-seg-item-mobile {
   padding: 4px 4px;
+  font-size: 11px;
 }
 
 .studio-seg-mini {
@@ -1642,6 +1649,10 @@
   align-items: center;
 }
 
+.studio-bookmark-strip-above-replay {
+  bottom: 126px;
+}
+
 .studio-vf-status {
   position: fixed;
   left: 50%;
@@ -2175,7 +2186,106 @@
 .studio-c-accent { color: #7dd3fc; }
 .studio-c-cyan { color: #38bdf8; }
 .studio-c-ok { color: #86efac; }
+.studio-c-amber { color: #fbbf24; }
 .studio-c-err { color: #fca5a5; }
+
+/* --- Contextual Robotics tab & floating Replay dock --- */
+
+.studio-robotics-info-box {
+  background-color: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 9px;
+  padding: 8px 10px;
+  box-sizing: border-box;
+}
+
+.studio-robotics-gap-badge {
+  background-color: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  border-radius: 999px;
+  padding: 1px 6px;
+}
+
+.studio-replay-dock {
+  position: fixed;
+  bottom: 66px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 640px;
+  max-width: 94vw;
+  padding: 6px 10px;
+  box-sizing: border-box;
+  z-index: 12;
+}
+
+.studio-replay-dock-mobile {
+  width: 94vw;
+  padding: 8px 10px;
+  border-radius: 16px;
+}
+
+.studio-replay-play-btn {
+  background-color: rgba(255, 255, 255, 0.12);
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.studio-replay-play-btn-active {
+  background-color: rgba(56, 189, 248, 0.26);
+  color: #e0f2fe;
+  border: 1px solid rgba(56, 189, 248, 0.52);
+}
+
+.studio-replay-scrubber {
+  gap: 3px;
+  min-width: 84px;
+}
+
+.studio-replay-gap-bar {
+  position: relative;
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.studio-replay-gap-fill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  background-color: #38bdf8;
+  border-radius: 999px;
+}
+
+.studio-replay-gap-seg-all {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background-color: rgba(245, 158, 11, 0.85);
+}
+
+.studio-replay-gap-seg-partial {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background-color: rgba(245, 158, 11, 0.45);
+}
+
+.studio-replay-gap-pill {
+  background-color: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
 
 /* Desktop glass lightbox only when viewport is both >=640px wide and >=560px tall.
    Nest @media (min-height) instead of a top-level compound query (AetherUX's

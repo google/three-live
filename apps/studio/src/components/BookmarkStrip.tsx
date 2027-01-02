@@ -13,13 +13,15 @@
 // limitations under the License.
 
 export function BookmarkStrip({
-  activeBookmark, bookmarkNames, drawerOpen, isWide, photoMode, onSelectBookmark,
+  activeBookmark, bookmarkNames, drawerOpen, isWide, photoMode, shiftedAboveReplay, onSelectBookmark,
 }) {
+  const shifted = !photoMode && drawerOpen && isWide;
+  const baseClass = shifted
+    ? 'studio-pill studio-interactive studio-scroll-x studio-dock-shifted studio-bookmark-strip'
+    : 'studio-pill studio-interactive studio-scroll-x studio-bookmark-strip';
   return (
     <HStack
-      className={!photoMode && drawerOpen && isWide
-          ? 'studio-pill studio-interactive studio-scroll-x studio-dock-shifted studio-bookmark-strip'
-          : 'studio-pill studio-interactive studio-scroll-x studio-bookmark-strip'}
+      className={shiftedAboveReplay ? baseClass + ' studio-bookmark-strip-above-replay' : baseClass}
      >
       {bookmarkNames.map((bm) => (
         <Button

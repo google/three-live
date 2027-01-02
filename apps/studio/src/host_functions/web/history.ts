@@ -192,6 +192,7 @@ export function captureSceneSnapshot() {
     sunriseLabel: String(read('sunriseLabel', '06:00') || '06:00'),
     sunsetLabel: String(read('sunsetLabel', '20:00') || '20:00'),
     viewMood: String(read('viewMood', '') || ''),
+    viewEnvironmentImage: String(read('viewEnvironmentImage', '') || ''),
     viewBloomThreshold: String(read('viewBloomThreshold', '') ?? ''),
     viewBloomRadius: String(read('viewBloomRadius', '') ?? ''),
     viewDaylightLamps: String(read('viewDaylightLamps', '') ?? ''),
@@ -303,6 +304,7 @@ export function restoreSceneSnapshot(snap, opts) {
   ctx.activeSceneThreeLiveApplied = true;
   ctx.userTouchedMood = false;
   write('viewMood', String(snap.viewMood || ''));
+  write('viewEnvironmentImage', String(snap.viewEnvironmentImage || ''));
   ctx.lastCameraTarget = snap.lastCameraTarget || '';
   ctx.sceneDefaultTarget = snap.sceneDefaultTarget || '';
   ctx.lastWalkPitchDeg = snap.lastWalkPitchDeg;

@@ -22,7 +22,7 @@
  * `exports`, `corsOrigin`, `assetDir`, `watch`) and prototype-pollution keys.
  */
 
-import {parseHttpUrl} from './url_utils.mjs';
+import {isStrictLoopbackHost, parseHttpUrl} from './url_utils.mjs';
 
 export const SIDECAR_MAX_BYTES = 64 * 1024;
 export const SIDECAR_TIMEOUT_MS = 8000;
@@ -204,6 +204,23 @@ export function sanitizeSidecarConfig(raw, viewerAttrKeys = SIDECAR_VIEWER_ATTR_
       if (tm) {
         viewer.toneMapping = tm;
         vCount++;
+      }
+    }
+    if (hasOwn(rv, 'environmentImage') && typeof rv.environmentImage === 'string') {
+      const rawEnv = rv.environmentImage;
+      if (!/[\x00-\x1f\x7f\\]|[^\x20-\x7e]/.test(rawEnv)) {
+        const envStr = rawEnv.trim();
+        const envLower = envStr.toLowerCase();
+        if (envLower === 'neutral' || envLower === 'legacy') {
+          viewer.environmentImage = envLower;
+          vCount++;
+        } else if (envStr && !/\s/.test(envStr)) {
+          const u = parseHttpUrl(envStr);
+          if (u && (u.protocol === 'https:' || (u.protocol === 'http:' && isStrictLoopbackHost(u.hostname)))) {
+            viewer.environmentImage = u.href;
+            vCount++;
+          }
+        }
       }
     }
     if (hasOwn(rv, 'bloom') && typeof rv.bloom === 'number' && Number.isFinite(rv.bloom)) {

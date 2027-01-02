@@ -11,7 +11,45 @@
     "description": "Commercial E61 espresso machine with brushed steel body, brew group, and crema stream"
   },
   {
+    "id": "guest_house",
+    "aliases": [
+      "guest-house",
+      "guesthouse"
+    ],
+    "file": "guest_house.js",
+    "thumb": "thumb-guest-house.jpg",
+    "tag": "Architecture · Solar",
+    "name": "Guest House",
+    "description": "Modernist backyard guest house with cedar siding, furnished interior, and solar daylight"
+  },
+  {
+    "id": "robot_arm",
+    "aliases": [
+      "robot-arm",
+      "robotarm",
+      "robot"
+    ],
+    "file": "robot_arm.js",
+    "thumb": "thumb-robot-arm.jpg",
+    "tag": "Robotics · Motion",
+    "name": "Robot Arm",
+    "description": "Animated 6-DOF articulated industrial robot arm with interactive pick-and-place cycle"
+  },
+  {
+    "id": "protein",
+    "aliases": [
+      "protein-complex",
+      "molecule"
+    ],
+    "file": "protein.js",
+    "thumb": "thumb-protein.jpg",
+    "tag": "Science · Molecular",
+    "name": "Protein Complex",
+    "description": "80-residue folded ribbon protein with bound small-molecule ligand and hydrogen bonds"
+  },
+  {
     "id": "spheres",
+    "featured": false,
     "aliases": [
       "living_room",
       "living-room"

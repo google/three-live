@@ -318,7 +318,7 @@ internal val snapshotStateKeys =
     "solarLatitude", "solarLongitude", "northYaw", "solarDate", "solarTz",
     "timeOfDay", "timeOfDayExpr", "timeOfDayLabel",
     "sunriseHour", "sunsetHour", "sunriseLabel", "sunsetLabel", "hasSolar",
-    "viewMood", "viewBloomThreshold", "viewBloomRadius", "viewDaylightLamps",
+    "viewMood", "viewEnvironmentImage", "viewBloomThreshold", "viewBloomRadius", "viewDaylightLamps",
     "viewShadowMaps", "viewShadowMapSize", "viewMaxActiveLocalLights", "viewMaxLocalShadowLights",
     "hasWalkable", "hasBookmarks", "bookmarkNames", "savedBookmarkCount",
     "defaultCameraOrbit", "defaultCameraTarget",

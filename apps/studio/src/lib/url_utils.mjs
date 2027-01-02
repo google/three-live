@@ -430,6 +430,35 @@ export function resolveConfigParamUrl(raw, env) {
   return u.href;
 }
 
+export function resolveRecordingParamUrl(raw, env) {
+  const rawStr = String(raw == null ? '' : raw);
+  if (/[\x00-\x1f\x7f\\]|[^\x20-\x7e]/.test(rawStr)) {
+    throw new Error('Recording URL contains disallowed characters');
+  }
+  const s = rawStr.trim();
+  if (!s) throw new Error('Recording URL is empty');
+  if (/\s/.test(s)) {
+    throw new Error('Recording URL must not contain whitespace');
+  }
+  const base = (env && env.href) || '';
+  const origin = (env && env.origin) || '';
+  const u = parseHttpUrl(s, base || undefined);
+  if (!u) {
+    throw new Error('Recording URL must use https://, http://localhost, or a same-origin path');
+  }
+  const sameOrigin = Boolean(origin) && origin !== 'null' && u.origin === origin;
+  if (u.protocol === 'http:' && !sameOrigin && !isStrictLoopbackHost(u.hostname)) {
+    throw new Error('Recording URL must use https://, http://localhost, or a same-origin path');
+  }
+  const lowerPath = u.pathname.toLowerCase();
+  if (!lowerPath.endsWith('.tlrec')) {
+    throw new Error('Unsupported recording URL (expected .tlrec)');
+  }
+  const segs = u.pathname.split('/').filter(Boolean);
+  const seg = segs.length > 0 ? segs[segs.length - 1] : 'recording.tlrec';
+  return {url: u.href, name: safeDecodePathSegment(seg), isSameOrigin: sameOrigin};
+}
+
 export function resolveStudioAssetUrl(rel, baseHref) {
   const base = parseHttpUrl(baseHref);
   if (!base) throw new Error('Asset base URL is unavailable');

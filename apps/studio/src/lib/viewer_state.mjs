@@ -22,6 +22,7 @@ import {
   DEFAULT_TIME_OF_DAY,
   DEFAULT_VIEW_EXPOSURE,
   DEFAULT_VIEW_TONE_MAPPING,
+  ROBOTICS_DEFAULT_VIEWER_CONFIG,
   localIsoDate,
 } from './bridge_setup.mjs';
 import {computeLayerState} from './layers.mjs';
@@ -290,6 +291,8 @@ export function applyViewerState(viewer, includeHeavy, opts) {
         cfg && typeof cfg.toneMapping === 'string' && cfg.toneMapping.trim()
           ? cfg.toneMapping.trim()
           : DEFAULT_VIEW_TONE_MAPPING;
+      const nextEnv =
+        cfg && typeof cfg.environmentImage === 'string' ? cfg.environmentImage.trim() : '';
       const nextBloom =
         includeHeavy && cfg && typeof cfg.bloom === 'number' && Number.isFinite(cfg.bloom) && cfg.bloom > 0
           ? cfg.bloom
@@ -299,10 +302,22 @@ export function applyViewerState(viewer, includeHeavy, opts) {
       write('viewExposureAttr', nextExpAttr);
       write('viewExposureLabel', isAutoExp ? 'Auto' : nextExp.toFixed(2));
       write('viewToneMapping', nextTm);
+      write('viewEnvironmentImage', nextEnv);
       write('viewBloom', nextBloom);
       write('viewBloomLabel', nextBloom.toFixed(2));
     }
   });
+}
+
+export function resolveRoboticsFallbackViewerConfig(existingViewer, explicitConfig, glbCfg) {
+  const expV = explicitConfig && explicitConfig.viewer ? explicitConfig.viewer : null;
+  const glbV = glbCfg && glbCfg.viewer ? glbCfg.viewer : null;
+  const hasExplicitLighting = Boolean(
+    (expV && (expV.environmentImage || expV.toneMapping || expV.exposure !== undefined)) ||
+      (glbV && (glbV.environmentImage || glbV.toneMapping || glbV.exposure !== undefined)),
+  );
+  if (hasExplicitLighting) return existingViewer;
+  return {...ROBOTICS_DEFAULT_VIEWER_CONFIG, ...(existingViewer || {})};
 }
 
 export function resetViewStateKeys() {
@@ -317,6 +332,7 @@ export function resetViewStateKeys() {
     write('viewExposureMax', '');
     write('viewExposureSpeed', '');
     write('viewToneMapping', DEFAULT_VIEW_TONE_MAPPING);
+    write('viewEnvironmentImage', '');
     write('viewBloom', 0);
     write('viewBloomLabel', '0.00');
     write('viewBloomThreshold', '');

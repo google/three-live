@@ -14,7 +14,7 @@
 
 export function EmptyGallery({
   backendDotColor, backendStatusLabel, bridgeConnected, demoScenes, openBackendModal,
-  reopenBridgeTitle, resumeLocalTitle, onLoadDemo, onOpenCreateDialog, onOpenUrl,
+  reopenBridgeTitle, resumeLocalTitle, onLoadDemo, onOpenCreateDialog,
   onReopenBridgeProject, onResumeLocalScene,
 }) {
   return (
@@ -131,9 +131,19 @@ export function EmptyGallery({
       </VStack>
 
       <HStack className="studio-row-between studio-g-8 studio-wrap studio-w-full studio-zero-footer">
-        <Text className="studio-caption-dim">
-          Powered by Three-Live
-        </Text>
+        <HStack className="studio-items-center">
+          <Text className="studio-caption-dim">
+            Built with
+          </Text>
+          <a
+            id="studio_home_aetherux_link"
+            href="https://aetherux.dev/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="studio-text-action studio-text-action-muted">
+            AetherUX
+          </a>
+        </HStack>
         <HStack className="studio-g-6 studio-items-center studio-wrap">
           <a
             id="studio_home_website_link"
@@ -150,11 +160,14 @@ export function EmptyGallery({
             Kits
           </a>
           <Text className="studio-caption-slate">·</Text>
-          <Button
-            className="studio-text-action studio-text-action-muted"
-            onClick={() => onOpenUrl({url: 'https://github.com/google/three-live'})}>
+          <a
+            id="studio_home_github_link"
+            href="https://github.com/google/three-live"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="studio-text-action studio-text-action-muted">
             GitHub ↗
-          </Button>
+          </a>
         </HStack>
       </HStack>
     </VStack>

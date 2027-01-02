@@ -94,6 +94,22 @@ import {
   reopenBridgeProject,
   syncLifecycleFromRestore,
 } from './project_lifecycle.mjs';
+import {
+  cycleRobotReplaySpeed,
+  loadRobotRecordingUrl,
+  onRoboticsReplayTick,
+  onRoboticsState,
+  pickRobotRecordingFile,
+  resetRobotPose,
+  resetRoboticsState,
+  seekRobotReplayPermille,
+  setRobotJoint,
+  setRobotJointPermille,
+  toggleRobotFrames,
+  toggleRobotReplayLoop,
+  toggleRobotReplayPlay,
+  unloadRobotRecording,
+} from './robotics_controller.mjs';
 import {activateAR, exportModel, openUrl, setRoomPreview} from './scene_actions.mjs';
 import {
   loadDemoById,
@@ -139,6 +155,7 @@ export function ensureStudioRuntimeWired() {
   sreg.notifyScriptModalDiskChange = notifyScriptModalDiskChange;
   sreg.openFromHash = openFromHash;
   sreg.reportPatchFailure = reportPatchFailure;
+  sreg.resetRoboticsState = resetRoboticsState;
   sreg.scheduleBridgeContextSync = scheduleBridgeContextSync;
   sreg.syncCreateMediaCapability = syncCreateMediaCapability;
   sreg.syncLifecycleFromRestore = syncLifecycleFromRestore;
@@ -161,6 +178,7 @@ export {
   confirmLeaveHome,
   connectBridge,
   copyPrompt,
+  cycleRobotReplaySpeed,
   dismissFrameError,
   dismissPhotoError,
   downloadScript,
@@ -170,6 +188,7 @@ export {
   hideSelectedMeshes,
   levelCamera,
   loadDemoById,
+  loadRobotRecordingUrl,
   loadSampleAduDrawings,
   loadStarterScript,
   onBookmarkChange,
@@ -177,6 +196,8 @@ export {
   onEditResult,
   onMeshClick,
   onPhotoCaptured,
+  onRoboticsReplayTick,
+  onRoboticsState,
   onSceneError,
   onSceneLoaded,
   openAutoFrameAiSettings,
@@ -189,6 +210,7 @@ export {
   photorealRender,
   pickCreateFiles,
   pickFiles,
+  pickRobotRecordingFile,
   recompileScript,
   reframePhoto,
   reloadScriptFromDisk,
@@ -198,6 +220,7 @@ export {
   reopenBridgeProject,
   requestGoHome,
   resetCamera,
+  resetRobotPose,
   resetView,
   restoreVersion,
   resumeLocalScene,
@@ -205,6 +228,7 @@ export {
   saveDirectSettings,
   savePhoto,
   savePhotoAiSettings,
+  seekRobotReplayPermille,
   selectBookmark,
   selectBridgeRunner,
   selectDirectProvider,
@@ -219,6 +243,8 @@ export {
   setLensMm,
   setNavigation,
   setPhotoOrientation,
+  setRobotJoint,
+  setRobotJointPermille,
   setRoomPreview,
   setTimeOfDay,
   setViewOption,
@@ -230,6 +256,10 @@ export {
   submitCreateFiles,
   submitCreateFromMedia,
   submitCreateFromPrompt,
+  toggleRobotFrames,
+  toggleRobotReplayLoop,
+  toggleRobotReplayPlay,
   undoFrame,
   undoVersion,
+  unloadRobotRecording,
 };

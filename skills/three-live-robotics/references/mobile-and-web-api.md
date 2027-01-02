@@ -108,7 +108,7 @@ gradle :robotics:android:testReleaseUnitTest :robotics:android:assembleRelease
 
 ## 3. iOS & visionOS (`ThreeLiveRobotics` SwiftPM)
 
-Separate SwiftPM package at `robotics/ios/Package.swift` wrapping `ThreeLiveRobotics.xcframework` (C ABI over `robotics/core`; 0 KB added to `ThreeLiveRuntime`).
+Optional SwiftPM product `ThreeLiveRobotics` exposed conditionally from the root `Package.swift` wrapping `ThreeLiveRobotics.xcframework` (C ABI over `robotics/core`; 0 KB added to `ThreeLiveRuntime`).
 
 Key types:
 - `ThreeLiveRoboticsModel`: Rust-backed robot parser & FK solver.
@@ -123,7 +123,7 @@ Working samples:
 Build & test:
 ```bash
 bash robotics/build.sh ios
-swift test --package-path robotics/ios
+swift test --filter ThreeLiveRoboticsTests
 ```
 
 ---

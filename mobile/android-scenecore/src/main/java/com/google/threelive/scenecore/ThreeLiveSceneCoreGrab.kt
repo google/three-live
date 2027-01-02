@@ -21,12 +21,16 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.xr.runtime.Session
 import androidx.xr.runtime.math.Pose
 import androidx.xr.runtime.math.Ray
+import androidx.xr.scenecore.AnchorPlacement
 import androidx.xr.scenecore.Component
 import androidx.xr.scenecore.Entity
 import androidx.xr.scenecore.EntityMoveListener
+import androidx.xr.scenecore.GltfModelEntity
 import androidx.xr.scenecore.InputEvent
 import androidx.xr.scenecore.InteractableComponent
 import androidx.xr.scenecore.MovableComponent
+import androidx.xr.scenecore.PlaneOrientation
+import androidx.xr.scenecore.PlaneSemanticType
 import androidx.xr.scenecore.SpatialCapability
 import androidx.xr.scenecore.scene
 import com.google.threelive.SceneCoreComponentApplier
@@ -54,7 +58,7 @@ interface ThreeLiveGrabListener {
   /** [pose] is relative to the parent of [entity]. */
   fun onGrabMove(entity: Entity, node: XRLiveNodeTraits, pose: Pose) {}
 
-  /** The user let go. */
+  /** The user let go. An entity anchored to a surface now has an `AnchorSpace` as its parent. */
   fun onGrabEnd(entity: Entity, node: XRLiveNodeTraits) {}
 
   /** The grab was interrupted. The entity stays where it was last moved to. */
@@ -70,6 +74,10 @@ interface ThreeLiveGrabListener {
  *
  * `applyTraitsFromGlb` passes the same root entity for every node, so a model moves as a whole. If
  * several nodes are grabbable, the first one is reported.
+ *
+ * A model whose grabbable node also has an `anchor` trait rests on a matching surface when it is
+ * released near one. SceneCore does this, and only for a [GltfModelEntity]. The session needs plane
+ * tracking; without it the model moves freely.
  *
  * Create and use it on the main thread, and [close] it when the content goes away.
  */
@@ -144,10 +152,15 @@ internal constructor(
     private var input: InteractableComponent? = null
 
     fun attach() {
+      // SceneCore throws if any other kind of entity is released near a surface.
+      val surfaces = if (entity is GltfModelEntity) anchorPlacement(node.anchor) else null
       val newMovable =
-        MovableComponent.createSystemMovable(session, scaleInZ = node.scalable).also {
-          it.addMoveListener(this)
+        if (surfaces != null) {
+          MovableComponent.createAnchorable(session, setOf(surfaces))
+        } else {
+          MovableComponent.createSystemMovable(session, scaleInZ = node.scalable)
         }
+      newMovable.addMoveListener(this)
       check(attachComponent(entity, newMovable)) { "Could not add MovableComponent" }
       movable = newMovable
       // The move listener drops canceled input, so watch the raw input too.
@@ -222,3 +235,18 @@ internal constructor(
     }
   }
 }
+
+/** The surfaces that the `anchor` trait value [anchor] allows, or `null` if it names none. */
+internal fun anchorPlacement(anchor: String?): AnchorPlacement? =
+  when (anchor) {
+    "horizontal" -> AnchorPlacement.createForPlanes(setOf(PlaneOrientation.HORIZONTAL))
+    "vertical" -> AnchorPlacement.createForPlanes(setOf(PlaneOrientation.VERTICAL))
+    "floor" -> onPlanes(PlaneSemanticType.FLOOR)
+    "wall" -> onPlanes(PlaneSemanticType.WALL)
+    "ceiling" -> onPlanes(PlaneSemanticType.CEILING)
+    "table" -> onPlanes(PlaneSemanticType.TABLE)
+    else -> null
+  }
+
+private fun onPlanes(type: PlaneSemanticType) =
+  AnchorPlacement.createForPlanes(anchorablePlaneSemanticTypes = setOf(type))

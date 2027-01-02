@@ -272,6 +272,7 @@ internal fun AppHostFunctions.resetViewState(s: StateStore) {
   s.setState("viewExposureMax", "")
   s.setState("viewExposureSpeed", "")
   s.setState("viewToneMapping", "neutral")
+  s.setState("viewEnvironmentImage", "")
   s.setState("viewBloom", "0")
   s.setState("viewBloomLabel", "0.00")
   s.setState("explode", "0")

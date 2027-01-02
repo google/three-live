@@ -76,6 +76,7 @@ export function parseStudioUrl(locOverride) {
   const demo = asStr(getQueryParam(searchRaw, 'demo') || getQueryParam(hashRaw, 'p'), '').trim();
   const model = asStr(getQueryParam(searchRaw, 'model'), '').trim();
   const config = asStr(getQueryParam(searchRaw, 'config'), '').trim();
+  const recording = asStr(getQueryParam(searchRaw, 'recording'), '').trim();
   const sceneCode = asStr(getQueryParam(hashRaw, 's'), '');
   return {
     bridge,
@@ -83,6 +84,7 @@ export function parseStudioUrl(locOverride) {
     demo,
     model,
     config,
+    recording,
     sceneCode,
     hasScene: Boolean(sceneCode || model || demo),
   };
@@ -121,6 +123,8 @@ export function computeNavKey(parsed, navState) {
       asStr(parsed.model, '') +
       '|' +
       asStr(parsed.config, '') +
+      '|' +
+      asStr(parsed.recording, '') +
       '|' +
       asStr(parsed.demo, '') +
       '|' +
@@ -366,10 +370,12 @@ export function updateStudioUrl(opts) {
       queryPatch.demo = null;
       queryPatch.model = null;
       queryPatch.config = null;
+      queryPatch.recording = null;
     }
     if (o.demo) queryPatch.demo = String(o.demo);
     if (o.model) queryPatch.model = String(o.model);
     if (o.config) queryPatch.config = String(o.config);
+    if (o.recording) queryPatch.recording = String(o.recording);
     const nextSearch = buildUpdatedSearchPreview(curSearch, queryPatch);
     const nextHash = clearScene ? buildUpdatedHash(curHash, true, o.sceneCode) : curHash;
     const sameUrl = nextSearch === curSearch && nextHash === curHash;

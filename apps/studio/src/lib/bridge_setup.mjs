@@ -34,6 +34,18 @@ export const DEMO_VIEWER_CONFIG = Object.freeze({
   shadowIntensity: DEFAULT_SHADOW_INTENSITY,
 });
 
+export const ROBOTICS_DEFAULT_VIEWER_CONFIG = Object.freeze({
+  environmentImage: 'legacy',
+  toneMapping: 'aces',
+  exposure: 0.92,
+  shadowMaps: 'pcf',
+  shadowMapSize: 2048,
+  ambientOcclusion: 'gtao',
+  ambientOcclusionIntensity: 1.25,
+  ambientOcclusionRadius: '0.08m',
+  ambientOcclusionQuality: 'medium',
+});
+
 export const DEFERRED_QUALITY_KEYS = new Set([
   'shadowMaps',
   'shadowIntensity',

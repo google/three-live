@@ -18,6 +18,7 @@
  */
 
 import {MAX_SELECTED_MESHES} from './bridge_setup.mjs';
+import {selectRobotLinkForNode} from './robotics_controller.mjs';
 import {
   asNum,
   asStr,
@@ -80,6 +81,16 @@ export async function onMeshClick(ev) {
   if (readStr('spatialMeasure', 'none') === 'tape') {
     return;
   }
+  const rawNodeEarly = ev ? ev.nodeIndex : undefined;
+  const earlyNodeIndex =
+    typeof rawNodeEarly === 'number' && Number.isInteger(rawNodeEarly)
+      ? rawNodeEarly
+      : rawNodeEarly != null && rawNodeEarly !== '' && /^-?\d+$/.test(String(rawNodeEarly).trim())
+        ? parseInt(String(rawNodeEarly).trim(), 10)
+        : -1;
+  if (readBool('roboticsReady', false)) {
+    void selectRobotLinkForNode(earlyNodeIndex);
+  }
   const canSelect =
     (readBool('drawerOpen', false) && readStr('activeTab', 'edit') === 'edit') ||
     readBool('frameOpen', false) ||
@@ -99,16 +110,9 @@ export async function onMeshClick(ev) {
   const hitNX = asNum(ev && ev.hitNX, 0);
   const hitNY = asNum(ev && ev.hitNY, 0);
   const hitNZ = asNum(ev && ev.hitNZ, 0);
-  const rawNode = ev ? ev.nodeIndex : undefined;
-  const nodeIndex =
-    typeof rawNode === 'number' && Number.isInteger(rawNode)
-      ? rawNode
-      : rawNode != null && rawNode !== '' && /^-?\d+$/.test(String(rawNode).trim())
-        ? parseInt(String(rawNode).trim(), 10)
-        : -1;
   const entry = {
     mesh,
-    nodeIndex,
+    nodeIndex: earlyNodeIndex,
     hitX,
     hitY,
     hitZ,

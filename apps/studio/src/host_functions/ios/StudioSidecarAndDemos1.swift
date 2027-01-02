@@ -319,6 +319,8 @@ extension StudioHostRuntime {
       if tm == "neutral" || tm == "aces" || tm == "agx" || tm == "reinhard" {
         s.setState(key: "viewToneMapping", value: tm)
       }
+      let envImg = jsonString(viewer["environmentImage"]).trimmingCharacters(in: .whitespacesAndNewlines)
+      if !envImg.isEmpty { s.setState(key: "viewEnvironmentImage", value: envImg) }
       if let bloom = sidecarFiniteNumber(viewer["bloom"]), bloom >= 0 {
         s.setState(key: "viewBloom", value: String(bloom))
         s.setState(key: "viewBloomLabel", value: String(format: "%.2f", locale: posixLocale, bloom))

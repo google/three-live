@@ -24,10 +24,15 @@ import androidx.xr.runtime.math.Pose
 import androidx.xr.runtime.math.Quaternion
 import androidx.xr.runtime.math.Ray
 import androidx.xr.runtime.math.Vector3
+import androidx.xr.scenecore.AnchorPlacement
 import androidx.xr.scenecore.Entity
+import androidx.xr.scenecore.GltfModel
+import androidx.xr.scenecore.GltfModelEntity
 import androidx.xr.scenecore.InputEvent
 import androidx.xr.scenecore.InteractableComponent
 import androidx.xr.scenecore.MovableComponent
+import androidx.xr.scenecore.PlaneOrientation
+import androidx.xr.scenecore.PlaneSemanticType
 import androidx.xr.scenecore.scene
 import androidx.xr.scenecore.testing.InteractableComponentTester
 import androidx.xr.scenecore.testing.MovableComponentTester
@@ -36,10 +41,12 @@ import com.google.threelive.XRLiveNodeTraits
 import com.google.threelive.XRLiveSceneCoreHelper
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.file.Paths
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -133,6 +140,46 @@ class ThreeLiveSceneCoreGrabTest {
     grab = ThreeLiveSceneCoreGrab(session, controller.get(), listener)
     bind("""{"name":"Box","extras":{"xr":{"grab":"2-hand","scale":{"min":0.5,"max":2}}}}""")
     assertTrue(hand().isScaleInZ)
+  }
+
+  @Test
+  fun onlyModelsWithTheAnchorTraitAreAnchorable() {
+    val model = runBlocking { GltfModel.create(session, Paths.get("models/box.glb")) }
+    val group = root
+    root = GltfModelEntity.create(session, model, parent = group)
+    bind(ON_TABLE)
+    assertTrue(hand().isAnchorable)
+    // An interrupted grab gets a new component, which has to be anchorable too.
+    hand().start()
+    input(InputEvent.Action.CANCEL)
+    assertTrue(hand().isAnchorable)
+
+    root = GltfModelEntity.create(session, model, parent = group)
+    bind(BOX)
+    assertFalse(hand().isAnchorable)
+
+    // SceneCore throws if a plain entity is released near a surface.
+    root = group
+    bind(ON_TABLE)
+    assertFalse(hand().isAnchorable)
+    assertTrue(hand().isSystemMovable)
+  }
+
+  @Test
+  fun anchorTraitValuesSelectSurfaces() {
+    val labels = PlaneSemanticType.ALL
+    val expected =
+      mapOf(
+        "horizontal" to AnchorPlacement.createForPlanes(setOf(PlaneOrientation.HORIZONTAL), labels),
+        "vertical" to AnchorPlacement.createForPlanes(setOf(PlaneOrientation.VERTICAL), labels),
+        "floor" to surface(PlaneSemanticType.FLOOR),
+        "wall" to surface(PlaneSemanticType.WALL),
+        "ceiling" to surface(PlaneSemanticType.CEILING),
+        "table" to surface(PlaneSemanticType.TABLE),
+      )
+    for ((value, placement) in expected) assertEquals(value, placement, anchorPlacement(value))
+    assertNull(anchorPlacement(null))
+    assertNull(anchorPlacement("none"))
   }
 
   @Test
@@ -244,6 +291,9 @@ class ThreeLiveSceneCoreGrabTest {
     idle()
   }
 
+  private fun surface(type: PlaneSemanticType) =
+    AnchorPlacement.createForPlanes(PlaneOrientation.ALL, setOf(type))
+
   private fun hand(): MovableComponentTester =
     rule.createTester(root.getComponentsOfType(MovableComponent::class.java).single())
 
@@ -286,5 +336,7 @@ class ThreeLiveSceneCoreGrabTest {
 
   private companion object {
     const val BOX = """{"name":"Box","extras":{"xr":{"grab":"1-hand"}}}"""
+    const val ON_TABLE =
+      """{"name":"Lamp","extras":{"xr":{"grab":"1-hand","anchor":"table"}}}"""
   }
 }

@@ -327,6 +327,8 @@ internal fun AppHostFunctions.applySidecarState(s: StateStore, sidecar: JSONObje
     if (tm == "neutral" || tm == "aces" || tm == "agx" || tm == "reinhard") {
       s.setState("viewToneMapping", tm)
     }
+    val envImg = if (!viewer.isNull("environmentImage")) (viewer.opt("environmentImage") as? String)?.trim().orEmpty() else ""
+    if (envImg.isNotEmpty()) s.setState("viewEnvironmentImage", envImg)
     if (viewer.has("bloom")) {
       val bloom = (viewer.opt("bloom") as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0.0 }
       if (bloom != null) {

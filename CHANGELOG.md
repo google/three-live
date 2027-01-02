@@ -24,6 +24,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Models rest on surfaces on Android XR (`mobile/android-scenecore`):** with `ThreeLiveSceneCoreGrab`, a grabbed model that also has an `anchor` trait stays on a matching floor, wall, ceiling, or table when it is released near one.
+
 ### Fixed
 
 - **Trait names in the MCP authoring guide:** the guide told AI agents to write `billboard`, `follow`, `orbit`, `snapTo`, `anchor`, and `agent` options that Three-Live ignores. It now lists the ones it reads.

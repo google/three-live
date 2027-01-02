@@ -315,7 +315,21 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends lld
 
       - name: Cache Cargo registry and debug build artifacts
+        if: github.event_name != 'pull_request'
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: cargo-${{ runner.os }}-debug-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'compiler/Cargo.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-debug-
+
+      - name: Restore Cargo debug cache from main (read-only)
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: |
             ~/.cargo/registry/index/
@@ -412,16 +426,29 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends lld
 
       - name: Cache Cargo registry and release build artifacts
+        if: github.event_name != 'pull_request'
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-            target/${{ github.event_name == 'pull_request' && 'ci-release' || 'release' }}/
-          key: cargo-${{ runner.os }}-release-${{ github.event_name == 'pull_request' && 'pr' || 'main' }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'compiler/Cargo.toml') }}
+            target/release/
+          key: cargo-${{ runner.os }}-release-main-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'compiler/Cargo.toml') }}
           restore-keys: |
-            cargo-${{ runner.os }}-release-pr-
+            cargo-${{ runner.os }}-release-main-
+
+      - name: Restore Cargo release cache from main (read-only)
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/ci-release/
+          key: cargo-${{ runner.os }}-release-main-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'compiler/Cargo.toml') }}
+          restore-keys: |
             cargo-${{ runner.os }}-release-main-
 
       - name: Run compiler unit tests (release profile, with JNI)
@@ -582,7 +609,21 @@ jobs:
           targets: ${{ github.event_name == 'pull_request' && 'aarch64-apple-ios, aarch64-apple-darwin' || 'aarch64-apple-ios, aarch64-apple-ios-sim, x86_64-apple-ios, aarch64-apple-darwin, x86_64-apple-darwin' }}
 
       - name: Cache Cargo registry and build artifacts
+        if: github.event_name != 'pull_request'
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: cargo-${{ runner.os }}-swift-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'compiler/Cargo.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-swift-
+
+      - name: Restore Cargo Swift cache from main (read-only)
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: |
             ~/.cargo/registry/index/
