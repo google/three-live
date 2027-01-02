@@ -254,8 +254,14 @@ export async function buildShareUrl(base) {
   const undoDepth = sctx.localPatchUndoDepth;
   const demoId = asStr(meta && meta.loadedDemoId, sctx.loadedDemoId);
   const activeDemo = readStr('activeDemoId', '');
-  if (demoId && activeDemo === demoId && meta && meta.isUnmodifiedDemo && undoDepth === 0) {
-    return {url: base + '#p=' + encodeURIComponent(demoId), isDemo: true, undoDepth: 0};
+  if (
+    demoId &&
+    activeDemo === demoId &&
+    meta &&
+    meta.isUnmodifiedDemo &&
+    (undoDepth === 0 || !asStr(meta.activeDirectSource, '').trim())
+  ) {
+    return {url: base + '#p=' + encodeURIComponent(demoId), isDemo: undoDepth === 0, undoDepth};
   }
   if (meta && meta.sourceTooLarge) {
     throw new Error('Scene exceeds 128 KB.');

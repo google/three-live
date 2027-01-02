@@ -34,6 +34,7 @@ import {
   sanitizeSidecarConfig,
 } from './sidecar_config.mjs';
 import {
+  clearPendingRoboticsRecording,
   loadRobotRecordingBlob,
   loadRobotRecordingUrl,
   resetRobotPose,
@@ -148,29 +149,22 @@ export function hydrateDemoCatalogFromState() {
 }
 
 export async function fetchModelSidecarConfig(sidecarUrl) {
-  if (!sidecarUrl) return {ok: false, config: null};
-  const fetchFn = getFetch();
+  const fetchFn = sidecarUrl ? getFetch() : null;
   if (!fetchFn) return {ok: false, config: null};
   let timer = null;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   try {
-    if (controller) {
-      timer = setTimeout(() => { try { controller.abort(); } catch { /* ignore */ } }, SIDECAR_TIMEOUT_MS);
-    }
-    const fetchOpts = {
+    if (controller) timer = setTimeout(() => { try { controller.abort(); } catch { /* ignore */ } }, SIDECAR_TIMEOUT_MS);
+    const res = await fetchFn(sidecarUrl, {
       cache: isLoopbackUrl(sidecarUrl) ? 'no-store' : 'no-cache',
       credentials: 'same-origin',
       timeoutMs: SIDECAR_TIMEOUT_MS,
       maxBytes: SIDECAR_MAX_BYTES,
       ...(controller ? {signal: controller.signal} : {}),
-    };
-    const res = await fetchFn(sidecarUrl, fetchOpts);
+    });
     if (!res || !res.ok) return {ok: false, config: null};
     const clRaw = res.headers && typeof res.headers.get === 'function' ? res.headers.get('content-length') : null;
-    if (clRaw !== null && clRaw !== '') {
-      const cl = Number(clRaw);
-      if (Number.isFinite(cl) && cl > SIDECAR_MAX_BYTES) return {ok: false, config: null};
-    }
+    if (clRaw !== null && clRaw !== '' && Number(clRaw) > SIDECAR_MAX_BYTES) return {ok: false, config: null};
     let text = '';
     if (res.body && typeof res.body.getReader === 'function' && typeof TextDecoder === 'function') {
       const reader = res.body.getReader();
@@ -194,18 +188,14 @@ export async function fetchModelSidecarConfig(sidecarUrl) {
       }
       const merged = new Uint8Array(total);
       let off = 0;
-      for (let i = 0; i < chunks.length; i++) {
-        merged.set(chunks[i], off);
-        off += chunks[i].byteLength;
-      }
+      for (const c of chunks) { merged.set(c, off); off += c.byteLength; }
       text = new TextDecoder('utf-8').decode(merged);
     } else {
       text = await res.text();
       if (utf8ByteLength(text) > SIDECAR_MAX_BYTES) return {ok: false, config: null};
     }
     const parsed = JSON.parse(text);
-    if (!isPlainObject(parsed)) return {ok: false, config: null};
-    return {ok: true, config: sanitizeSidecarConfig(parsed)};
+    return isPlainObject(parsed) ? {ok: true, config: sanitizeSidecarConfig(parsed)} : {ok: false, config: null};
   } catch {
     return {ok: false, config: null};
   } finally {
@@ -230,34 +220,22 @@ function resetSceneOpenContext(opts) {
 }
 
 export async function loadDemoManifest() {
-  if (resolveStudioPlatform() !== 'web') {
-    if (sctx.demoCatalog.length === 0) hydrateDemoCatalogFromState();
-    return;
-  }
+  const fallback = () => { if (sctx.demoCatalog.length === 0) hydrateDemoCatalogFromState(); };
+  if (resolveStudioPlatform() !== 'web') return fallback();
   const fetchFn = getFetch();
-  if (!fetchFn) {
-    if (sctx.demoCatalog.length === 0) hydrateDemoCatalogFromState();
-    return;
-  }
+  if (!fetchFn) return fallback();
   try {
     const res = await fetchFn(sceneAssetUrl('manifest.json'), {cache: 'no-store'});
-    if (!res || !res.ok) {
-      if (sctx.demoCatalog.length === 0) hydrateDemoCatalogFromState();
-      return;
-    }
+    if (!res || !res.ok) return fallback();
     const list = await res.json();
-    if (!Array.isArray(list)) {
-      if (sctx.demoCatalog.length === 0) hydrateDemoCatalogFromState();
-      return;
-    }
+    if (!Array.isArray(list)) return fallback();
     sctx.demoCatalog = normalizeDemoCatalogEntries(list).map((p) => ({
       ...p,
       thumbUrl: p.thumb ? sceneAssetUrl(p.thumb) : '',
     }));
     write('demoScenes', sctx.demoCatalog.filter((p) => p.featured));
   } catch {
-    if (sctx.demoCatalog.length === 0) hydrateDemoCatalogFromState();
-    // Demos are optional when served without a scenes/ directory.
+    fallback();
   }
 }
 
@@ -323,7 +301,7 @@ export async function openModelFromUrl(rawUrl, updateUrl, opts) {
 
   if (resolved.kind === 'glb') {
     const prevUrl = readStr('modelUrl', '');
-    if (prevUrl && resolved.url === prevUrl) {
+    if (prevUrl && resolved.url === prevUrl && !readStr('activeDemoId', '').trim()) {
       if (urlUpdatePayload && !urlUpdatePayload.recordLocalNav) {
         updateStudioUrl({...urlUpdatePayload, push: Boolean(o.trackPending)});
       }
@@ -525,18 +503,24 @@ export async function loadDemoById(id, updateHash) {
         if (pendingBlobToRelease) void releaseBlobSafe(pendingBlobToRelease);
         return false;
       }
-      if (readBool('hasModel', false) && readStr('modelUrl', '') === modelUri) {
+      if (
+        readBool('hasModel', false) &&
+        readStr('modelUrl', '') === modelUri &&
+        readStr('activeDemoId', '') === preset.id &&
+        readBool('roboticsReady', false)
+      ) {
         pendingBlobToRelease = '';
-        if (readBool('roboticsReady', false)) {
-          await resetRobotPose();
-          if (recBlobId) {
-            await loadRobotRecordingBlob(recBlobId, preset.recording || '', {silentErrorToast: true});
-          } else if (recUrl) {
-            await loadRobotRecordingUrl(recUrl, {silentErrorToast: true});
-          }
-        } else if (recBlobId) {
-          void releaseBlobSafe(recBlobId);
+        await resetRobotPose();
+        if (gen !== sctx.hashLoadGen) {
+          if (recBlobId) void releaseBlobSafe(recBlobId);
+          return false;
         }
+        if (recBlobId) {
+          await loadRobotRecordingBlob(recBlobId, preset.recording || '', {silentErrorToast: true});
+        } else if (recUrl) {
+          await loadRobotRecordingUrl(recUrl, {silentErrorToast: true});
+        }
+        if (gen !== sctx.hashLoadGen) return false;
         if (updateHash) updateStudioUrl({demo: preset.id, push: true});
         return true;
       }
@@ -545,14 +529,15 @@ export async function loadDemoById(id, updateHash) {
         if (pendingBlobToRelease) void releaseBlobSafe(pendingBlobToRelease);
         return false;
       }
+      const viewerCfg = preset.recording ? ROBOTICS_DEFAULT_VIEWER_CONFIG : null;
       const sidecar = {
         title: preset.name,
         subtitle: preset.description,
         ...(preset.camera ? {camera: preset.camera} : {}),
-        viewer: ROBOTICS_DEFAULT_VIEWER_CONFIG,
+        ...(viewerCfg ? {viewer: viewerCfg} : {}),
       };
       resetSceneOpenContext({
-        viewerConfig: ROBOTICS_DEFAULT_VIEWER_CONFIG,
+        viewerConfig: viewerCfg,
         explicitConfig: sidecar,
         explicitTitle: true,
         explicitSubtitle: preset.description,
@@ -579,6 +564,7 @@ export async function loadDemoById(id, updateHash) {
         explicitSidecar: sidecar,
         configUrl: '',
       });
+      if (gen !== sctx.hashLoadGen) return false;
       if (updateHash) updateStudioUrl({demo: preset.id, push: true});
       showToast('Loaded ' + preset.name);
       return true;
@@ -611,12 +597,14 @@ export async function loadDemoById(id, updateHash) {
       silentLoading: false,
       keepBlobUrls: false,
     });
+    if (gen !== sctx.hashLoadGen) return false;
     if (updateHash) updateStudioUrl({demo: preset.id, push: true});
     showToast('Loaded ' + preset.name);
     return true;
   } catch (err) {
     if (pendingBlobToRelease) void releaseBlobSafe(pendingBlobToRelease);
     if (gen === sctx.hashLoadGen) {
+      clearPendingRoboticsRecording();
       showToast('Failed to load ' + preset.name + ': ' + (err && err.message ? err.message : String(err)));
     }
     return false;

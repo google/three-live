@@ -27,6 +27,7 @@ internal data class DemoScene(
   val featured: Boolean = true,
   val recording: String = "",
   val cameraOrbit: String = "",
+  val cameraTarget: String = "",
 )
 
 internal data class LocalVersion(

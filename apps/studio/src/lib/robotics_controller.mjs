@@ -431,9 +431,12 @@ export function syncDetectedPluginsOnSceneLoaded(rawDetectedPluginsJson, glbCfg)
     void callHost('threeLive.robotics', {op: 'getState'})
       .then((snap) => {
         if (probeGen !== sctx.roboticsOpGen || !snap || typeof snap !== 'object') return;
-        if (snap.supported === false || snap.ready) {
+        if (snap.supported === false) {
+          clearPendingRoboticsRecording();
           applySnapshotToStore(snap);
-          if (snap.ready) drainPendingRecordingIfReady();
+        } else if (snap.ready) {
+          applySnapshotToStore(snap);
+          drainPendingRecordingIfReady();
         }
       })
       .catch(() => {});

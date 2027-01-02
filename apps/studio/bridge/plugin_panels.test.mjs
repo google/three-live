@@ -21,6 +21,7 @@ import test from 'node:test';
 import {
   loadDemoById,
   loadDemoManifest,
+  openModelFromUrl,
 } from '../src/lib/scene_open.mjs';
 import {buildShareUrl} from '../src/lib/share_link.mjs';
 
@@ -717,5 +718,196 @@ test('PR 4 SO-101 gallery demo loads on Web and Native (blobId + cleanup) and sh
     assert.ok(hNative.releasedBlobs.includes('blob_native_tlrec'));
   } finally {
     hNative.cleanup();
+  }
+});
+
+test('PR 4 audit fixes: B1 mobile samples, M1 blob cleanup, M2 fast-path/cross-mode/supersede, M3-M4/m1-m3 parity', async () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+
+  // B1: Mobile sample apps skip non-JS/MJS manifest entries (so101.glb) safely.
+  const androidSamples = fs.readFileSync(
+    path.join(repoRoot, 'mobile/examples/android_compose/src/main/java/com/google/threelive/example/SampleScenes.kt'),
+    'utf8',
+  );
+  const iosSamples = fs.readFileSync(
+    path.join(repoRoot, 'mobile/examples/ios_swiftui/SampleScenes.swift'),
+    'utf8',
+  );
+  assert.match(androidSamples, /endsWith\("\.js"/);
+  assert.match(androidSamples, /runCatching\s*\{\s*assets\.open/);
+  assert.match(iosSamples, /hasSuffix\("\.js"\)/);
+
+  // M3, M4, m1, N1, N2, N3: Mobile host parity & fail-loud build staging.
+  const androidStateUtils = fs.readFileSync(
+    path.join(repoRoot, 'apps/studio/src/host_functions/android/StateUtils.kt'),
+    'utf8',
+  );
+  const androidSidecar = fs.readFileSync(
+    path.join(repoRoot, 'apps/studio/src/host_functions/android/SidecarAndDemos1.kt'),
+    'utf8',
+  );
+  const iosSidecar = fs.readFileSync(
+    path.join(repoRoot, 'apps/studio/src/host_functions/ios/StudioSidecarAndDemos1.swift'),
+    'utf8',
+  );
+  const buildSh = fs.readFileSync(path.join(repoRoot, 'apps/studio/build.sh'), 'utf8');
+  assert.match(androidStateUtils, /File\.createTempFile\("demo_", "\.tmp", dir\)/);
+  assert.match(androidStateUtils, /tmp\.renameTo\(dst\)/);
+  assert.match(androidStateUtils, /replace\("\+", "%20"\)/);
+  assert.match(androidSidecar, /openLocalModelFile[\s\S]*queuedReplayPatches\.clear\(\)/);
+  assert.match(iosSidecar, /openLocalModelFile[\s\S]*queuedReplayPatchJsons\.removeAll\(\)/);
+  assert.match(buildSh, /missing SO-101 gallery asset/);
+
+  // M1: Unlinked native build (`supported: false`) and `openModel` rejection both release pending blobId.
+  let rejectOpenModel = false;
+  let mockSupported = false;
+  const hM1 = makeHarness({
+    initial: {
+      'sys.platform': 'android',
+      demoScenes: [
+        {
+          id: 'robot_arm',
+          file: 'so101.glb',
+          recording: 'so101_pick_demo.tlrec',
+          name: 'SO-101 Robot Arm',
+          aliases: ['so101'],
+        },
+        {
+          id: 'plain_glb',
+          file: 'plain.glb',
+          name: 'Plain GLB',
+          aliases: [],
+        },
+      ],
+    },
+    onHost: async (name, args) => {
+      if (name === 'studio.host.openScene' && args.op === 'loadDemoSource') {
+        if (args.id === 'plain_glb') return {kind: 'glb', uri: 'file:///cache/plain.glb'};
+        return {
+          kind: 'glb',
+          uri: 'file:///cache/so101.glb',
+          recordingBlobId: rejectOpenModel ? 'blob_open_fail' : 'blob_unsupported',
+        };
+      }
+      if (name === 'studio.host.openScene' && args.op === 'openModel') {
+        if (rejectOpenModel) throw new Error('openModel boom');
+        hM1.store.set('hasModel', true);
+        hM1.store.set('modelUrl', args.uri);
+        hM1.store.set('activeDemoId', args.demoId || '');
+        return {ok: true};
+      }
+      if (name === 'threeLive.robotics' && args.op === 'getState') {
+        return {ok: false, supported: mockSupported, ready: false, error: 'not linked'};
+      }
+      return {ok: true};
+    },
+  });
+  try {
+    sctx.platform = 'android';
+    rejectOpenModel = true;
+    const failed = await loadDemoById('robot_arm', false);
+    assert.equal(failed, false);
+    assert.ok(hM1.releasedBlobs.includes('blob_open_fail'));
+    assert.equal(sctx.pendingRoboticsRecordingBlobId, '');
+    rejectOpenModel = false;
+
+    const loaded = await loadDemoById('robot_arm', false);
+    assert.equal(loaded, true);
+    assert.equal(sctx.pendingRoboticsRecordingBlobId, 'blob_unsupported');
+    syncDetectedPluginsOnSceneLoaded(
+      JSON.stringify([{id: 'robotics', version: 1, jointCount: 6, frameCount: 1, hasEmbeddedRecording: false, robotIds: ['so101']}]),
+      null,
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(sctx.pendingRoboticsRecordingBlobId, '');
+    assert.ok(hM1.releasedBlobs.includes('blob_unsupported'));
+
+    // m3: Non-robotics GLB demo without `recording` does not force ROBOTICS_DEFAULT_VIEWER_CONFIG.
+    await loadDemoById('plain_glb', false);
+    const plainCall = hM1.hostCalls.find(
+      (c) => c.name === 'studio.host.openScene' && c.args.op === 'openModel' && c.args.demoId === 'plain_glb',
+    );
+    assert.equal(plainCall?.args?.sidecar?.viewer, undefined);
+  } finally {
+    hM1.cleanup();
+  }
+
+  // M2 + m2: Retry after failed load, cross-mode ?model= <-> #p=robot_arm, supersede during fast-path, and undoDepth > 0 share link.
+  let openModelCount = 0;
+  let supersedeOnReset = false;
+  const hM2 = makeHarness({
+    initial: {
+      demoScenes: [
+        {id: 'robot_arm', file: 'so101.glb', recording: 'so101_pick_demo.tlrec', name: 'SO-101 Robot Arm', aliases: ['so101']},
+      ],
+    },
+    onHost: async (name, args) => {
+      if (name === 'studio.host.openScene' && args.op === 'openModel') {
+        openModelCount += 1;
+        hM2.store.set('hasModel', true);
+        hM2.store.set('modelUrl', args.uri);
+        hM2.store.set('activeDemoId', args.demoId || '');
+        return {ok: true};
+      }
+      if (name === 'studio.host.openScene' && args.op === 'shareMeta') {
+        return {
+          undoDepth: sctx.localPatchUndoDepth,
+          loadedDemoId: hM2.store.get('activeDemoId') || '',
+          isUnmodifiedDemo: Boolean(hM2.store.get('activeDemoId')),
+          activeDirectSource: '',
+          sourceTooLarge: false,
+          activeModelConfigUrl: '',
+        };
+      }
+      if (name === 'threeLive.robotics' && args.op === 'resetPose' && supersedeOnReset) {
+        supersedeOnReset = false;
+        sctx.hashLoadGen += 1;
+        return {ok: true, supported: true, ready: true};
+      }
+      return {ok: true, supported: true, ready: true};
+    },
+  });
+  try {
+    sctx.platform = 'web';
+    sctx.demoCatalog = [
+      {id: 'robot_arm', file: 'so101.glb', recording: 'so101_pick_demo.tlrec', name: 'SO-101 Robot Arm', aliases: ['so101']},
+    ];
+    // 1. Failed load (hasModel=true, modelUrl=so101, roboticsReady=false) MUST retry openModel.
+    hM2.store.set('hasModel', true);
+    hM2.store.set('modelUrl', 'https://google.github.io/three-live/studio/scenes/so101.glb');
+    hM2.store.set('activeDemoId', 'robot_arm');
+    hM2.store.set('roboticsReady', false);
+    await loadDemoById('robot_arm', false);
+    assert.equal(openModelCount, 1, 'must retry openModel when roboticsReady is false');
+
+    // 2. Switching from #p=robot_arm to ?model=.../so101.glb clears activeDemoId via full openModel.
+    hM2.store.set('roboticsReady', true);
+    await openModelFromUrl('https://google.github.io/three-live/studio/scenes/so101.glb', false, {});
+    assert.equal(openModelCount, 2, 'switching from demo to ?model= must run openModel to clear demoId');
+    assert.equal(hM2.store.get('activeDemoId'), '');
+
+    // 3. Switching back from ?model=.../so101.glb to #p=robot_arm runs openModel to restore demo identity.
+    await loadDemoById('robot_arm', false);
+    assert.equal(openModelCount, 3, 'switching from ?model= to demo must run openModel to restore demoId');
+    assert.equal(hM2.store.get('activeDemoId'), 'robot_arm');
+
+    // 4. Superseding during already-mounted fast-path resetPose aborts before loadRecording.
+    hM2.store.set('roboticsReady', true);
+    supersedeOnReset = true;
+    const recCallsBefore = hM2.hostCalls.filter((c) => c.args?.op === 'loadRecording').length;
+    const fastRes = await loadDemoById('robot_arm', false);
+    assert.equal(fastRes, false);
+    assert.equal(hM2.hostCalls.filter((c) => c.args?.op === 'loadRecording').length, recCallsBefore);
+
+    // 5. m2: Share link still resolves to #p=robot_arm even with Tier-1 patches (undoDepth > 0).
+    sctx.localPatchUndoDepth = 2;
+    const patchedShare = await buildShareUrl('https://google.github.io/three-live/studio/');
+    assert.deepEqual(patchedShare, {
+      url: 'https://google.github.io/three-live/studio/#p=robot_arm',
+      isDemo: false,
+      undoDepth: 2,
+    });
+  } finally {
+    hM2.cleanup();
   }
 });

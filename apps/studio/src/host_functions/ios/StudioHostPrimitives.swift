@@ -757,7 +757,7 @@ extension StudioHostRuntime {
       case "openModel":
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
           let args = parseCallArgsRaw(rawArgsJson, fallbackArgs)
-          let demoId = jsonString(args["demoId"])
+          let demoId = jsonString(args["demoId"]).trimmingCharacters(in: .whitespacesAndNewlines)
           lock.withLock { localOverrideSession = demoId.isEmpty }
           let sidecar = args["sidecar"] as? [String: Any]
           let explicitSidecar = args.keys.contains("explicitSidecar") ? (args["explicitSidecar"] as? [String: Any]) : sidecar

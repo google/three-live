@@ -45,7 +45,9 @@
       }
       let dir = manifestURL.deletingLastPathComponent()
       return entries.compactMap { entry in
-        guard let script = try? String(contentsOf: dir.appendingPathComponent(entry.file), encoding: .utf8)
+        let lowerFile = entry.file.lowercased()
+        guard lowerFile.hasSuffix(".js") || lowerFile.hasSuffix(".mjs"),
+          let script = try? String(contentsOf: dir.appendingPathComponent(entry.file), encoding: .utf8)
         else { return nil }
         return ScenePreset(
           id: entry.id,

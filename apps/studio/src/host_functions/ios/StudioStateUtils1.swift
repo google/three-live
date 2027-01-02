@@ -548,6 +548,13 @@ extension StudioHostRuntime {
     }
   }
 
+  func demoCameraDict(_ d: DemoScene) -> [String: Any]? {
+    var cam: [String: Any] = [:]
+    if !d.cameraOrbit.isEmpty { cam["orbit"] = d.cameraOrbit }
+    if !d.cameraTarget.isEmpty { cam["target"] = d.cameraTarget }
+    return cam.isEmpty ? nil : cam
+  }
+
   func serializeDemosMeta(_ demos: [DemoScene]) -> [[String: Any]] {
     demos.map { d in
       var obj: [String: Any] = [
@@ -556,7 +563,7 @@ extension StudioHostRuntime {
         "featured": d.featured,
       ]
       if !d.recording.isEmpty { obj["recording"] = d.recording }
-      if !d.cameraOrbit.isEmpty { obj["camera"] = ["orbit": d.cameraOrbit] }
+      if let cam = demoCameraDict(d) { obj["camera"] = cam }
       return obj
     }
   }

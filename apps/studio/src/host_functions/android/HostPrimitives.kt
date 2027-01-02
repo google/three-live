@@ -731,7 +731,7 @@ internal fun AppHostFunctions.registerHostPrimitives() {
         )
       }
       "openModel" -> {
-        val demoId = args.optString("demoId", "")
+        val demoId = args.optString("demoId", "").trim()
         localOverrideSession.set(demoId.isEmpty())
         val sidecar = args.optJSONObject("sidecar")
         val explicitSidecar = if (args.has("explicitSidecar")) args.optJSONObject("explicitSidecar") else sidecar

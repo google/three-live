@@ -405,6 +405,17 @@ internal fun decodeLegacyB64Payload(raw: String, maxBytes: Int): JSONObject {
     .getOrElse { JSONObject().put("error", "Invalid UTF-8 in shared link.") }
 }
 
+internal fun encodePathSegment(seg: String): String =
+  URLEncoder.encode(seg, "UTF-8").replace("+", "%20")
+
+internal fun demoCameraJson(d: DemoScene): JSONObject? {
+  if (d.cameraOrbit.isEmpty() && d.cameraTarget.isEmpty()) return null
+  return JSONObject().apply {
+    if (d.cameraOrbit.isNotEmpty()) put("orbit", d.cameraOrbit)
+    if (d.cameraTarget.isNotEmpty()) put("target", d.cameraTarget)
+  }
+}
+
 internal fun serializeDemosMeta(demos: List<DemoScene>): JSONArray {
   val arr = JSONArray()
   for (d in demos) {
@@ -419,7 +430,7 @@ internal fun serializeDemosMeta(demos: List<DemoScene>): JSONArray {
         .put("aliases", JSONArray(d.aliases))
         .put("featured", d.featured)
     if (d.recording.isNotEmpty()) obj.put("recording", d.recording)
-    if (d.cameraOrbit.isNotEmpty()) obj.put("camera", JSONObject().put("orbit", d.cameraOrbit))
+    demoCameraJson(d)?.let { obj.put("camera", it) }
     arr.put(obj)
   }
   return arr
@@ -431,13 +442,27 @@ internal fun AppHostFunctions.resolveDemoGlbPayload(store: StateStore, preset: D
     runCatching {
         val dir = File(appContext.cacheDir, "studio_demos").apply { mkdirs() }
         val dst = File(dir, safeFile)
-        appContext.assets.open("scenes/${preset.file}").use { inp ->
-          dst.outputStream().use { out -> inp.copyTo(out) }
+        val tmp = File.createTempFile("demo_", ".tmp", dir)
+        try {
+          appContext.assets.open("scenes/${preset.file}").use { inp ->
+            tmp.outputStream().use { out -> inp.copyTo(out) }
+          }
+          if (tmp.length() <= 0L) {
+            tmp.delete()
+            null
+          } else if (tmp.renameTo(dst) || (dst.delete() && tmp.renameTo(dst))) {
+            Uri.fromFile(dst).toString()
+          } else {
+            tmp.delete()
+            null
+          }
+        } catch (t: Throwable) {
+          tmp.delete()
+          throw t
         }
-        if (dst.length() > 0L) Uri.fromFile(dst).toString() else null
       }
       .getOrNull()
-  val uri = localUri ?: (PUBLIC_SCENES_BASE_URL + URLEncoder.encode(preset.file, "UTF-8"))
+  val uri = localUri ?: (PUBLIC_SCENES_BASE_URL + encodePathSegment(preset.file))
   val out = JSONObject().put("kind", "glb").put("uri", uri)
   if (preset.recording.isNotEmpty()) {
     val blobId =
@@ -448,7 +473,7 @@ internal fun AppHostFunctions.resolveDemoGlbPayload(store: StateStore, preset: D
         }
         .getOrNull()
     if (blobId != null) out.put("recordingBlobId", blobId)
-    else out.put("recordingUrl", PUBLIC_SCENES_BASE_URL + URLEncoder.encode(preset.recording, "UTF-8"))
+    else out.put("recordingUrl", PUBLIC_SCENES_BASE_URL + encodePathSegment(preset.recording))
   }
   return out
 }

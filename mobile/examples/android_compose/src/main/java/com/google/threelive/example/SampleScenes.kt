@@ -32,15 +32,25 @@ object SampleScenes {
     val assets = context.assets
     val manifestJson = assets.open("manifest.json").bufferedReader().use { it.readText() }
     val entries = JSONArray(manifestJson)
-    return List(entries.length()) { i ->
-      val entry = entries.getJSONObject(i)
-      val file = entry.getString("file")
-      ScenePreset(
-        id = entry.getString("id"),
-        name = entry.getString("name"),
-        description = entry.optString("description", ""),
-        script = assets.open(file).bufferedReader().use { it.readText() },
-      )
+    return buildList {
+      for (i in 0 until entries.length()) {
+        val entry = entries.getJSONObject(i)
+        val file = entry.optString("file", "").trim()
+        if (!file.endsWith(".js", ignoreCase = true) && !file.endsWith(".mjs", ignoreCase = true)) {
+          continue
+        }
+        val script =
+          runCatching { assets.open(file).bufferedReader().use { it.readText() } }.getOrNull()
+            ?: continue
+        add(
+          ScenePreset(
+            id = entry.getString("id"),
+            name = entry.getString("name"),
+            description = entry.optString("description", ""),
+            script = script,
+          )
+        )
+      }
     }
   }
 }

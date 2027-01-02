@@ -46,7 +46,9 @@ internal fun AppHostFunctions.loadDemoManifest(): List<DemoScene> {
             if (id.isEmpty() || file.isEmpty()) continue
             val aliases = parseStringArray(o.optJSONArray("aliases")?.toString())
             val rec = if (!o.isNull("recording")) (o.opt("recording") as? String)?.trim().orEmpty() else ""
-            val camOrbit = o.optJSONObject("camera")?.let { c -> if (!c.isNull("orbit")) (c.opt("orbit") as? String)?.trim().orEmpty() else "" } ?: ""
+            val camObj = o.optJSONObject("camera")
+            val camOrbit = camObj?.let { c -> if (!c.isNull("orbit")) (c.opt("orbit") as? String)?.trim().orEmpty() else "" } ?: ""
+            val camTarget = camObj?.let { c -> if (!c.isNull("target")) (c.opt("target") as? String)?.trim().orEmpty() else "" } ?: ""
             add(
               DemoScene(
                 id,
@@ -59,6 +61,7 @@ internal fun AppHostFunctions.loadDemoManifest(): List<DemoScene> {
                 featured = o.optBoolean("featured", true),
                 recording = rec,
                 cameraOrbit = camOrbit,
+                cameraTarget = camTarget,
               )
             )
           }
@@ -99,7 +102,7 @@ internal fun AppHostFunctions.serializeDemos(demos: List<DemoScene>): String {
         .put("description", d.description)
         .put("aliases", JSONArray(d.aliases))
     if (d.recording.isNotEmpty()) obj.put("recording", d.recording)
-    if (d.cameraOrbit.isNotEmpty()) obj.put("camera", JSONObject().put("orbit", d.cameraOrbit))
+    demoCameraJson(d)?.let { obj.put("camera", it) }
     arr.put(obj)
   }
   return arr.toString()
@@ -491,6 +494,8 @@ internal fun AppHostFunctions.openLocalModelFile(
   loadedDemoId = trimmedDemo
   loadedDemoSource = ""
   activeDirectSource = ""
+  synchronized(queuedReplayPatches) { queuedReplayPatches.clear() }
+  synchronized(activeBridgePendingPatches) { activeBridgePendingPatches.clear() }
   activeModelConfigUrl = if (isShareableRemoteModelUrl(configUrl)) configUrl.trim() else ""
   lastViewerMood = ""
   hostOpenedScene = !fromController

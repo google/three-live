@@ -35,7 +35,9 @@ extension StudioHostRuntime {
         let aliases = ((o["aliases"] as? [Any]) ?? []).compactMap { $0 as? String }
         let featured = (o["featured"] as? Bool) ?? true
         let recording = jsonString(o["recording"]).trimmingCharacters(in: .whitespacesAndNewlines)
-        let cameraOrbit = jsonString((o["camera"] as? [String: Any])?["orbit"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let camDict = o["camera"] as? [String: Any]
+        let cameraOrbit = jsonString(camDict?["orbit"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let cameraTarget = jsonString(camDict?["target"]).trimmingCharacters(in: .whitespacesAndNewlines)
         parsed.append(
           DemoScene(
             id: id,
@@ -47,7 +49,8 @@ extension StudioHostRuntime {
             aliases: aliases,
             featured: featured,
             recording: recording,
-            cameraOrbit: cameraOrbit
+            cameraOrbit: cameraOrbit,
+            cameraTarget: cameraTarget
           )
         )
       }
@@ -86,7 +89,7 @@ extension StudioHostRuntime {
         "aliases": d.aliases,
       ]
       if !d.recording.isEmpty { obj["recording"] = d.recording }
-      if !d.cameraOrbit.isEmpty { obj["camera"] = ["orbit": d.cameraOrbit] }
+      if let cam = demoCameraDict(d) { obj["camera"] = cam }
       return obj
     }
     return stringifyJson(arr)
@@ -507,6 +510,8 @@ extension StudioHostRuntime {
       loadedDemoId = trimmedDemo
       loadedDemoSource = ""
       activeDirectSource = ""
+      queuedReplayPatchJsons.removeAll()
+      activeBridgePendingPatchJsons.removeAll()
       activeModelConfigUrl = isShareableRemoteModelUrl(trimmedCfg) ? trimmedCfg : ""
       lastViewerMood = ""
       lastViewerConfigJson = sidecarViewerJson
