@@ -697,7 +697,7 @@ scene.userData.animate = (t) => {
 scene.userData.animationDuration = 4.0;
 scene.userData.animationFps = 12;
 
-// --- Embedded Studio Metadata & Curated Camera Bookmarks ---
+// --- Embedded Studio Metadata ---
 scene.userData.threeLive = {
   title: 'Protein Complex',
   subtitle: 'Ribbon & Bound Ligand',
@@ -723,21 +723,3 @@ scene.userData.threeLive = {
     bloomThreshold: 0.9,
   },
 };
-
-scene.userData.bookmarks = [
-  {
-    name: 'Overview',
-    eyePosition: [2.45, 1.55, 6.4],
-    target: [0.0, 0.0, 0.0],
-  },
-  {
-    name: 'Binding Pocket',
-    eyePosition: [0.35, 0.26, 1.9],
-    target: [LIG_ORIGIN_M[0], LIG_ORIGIN_M[1], LIG_ORIGIN_M[2]],
-  },
-  {
-    name: 'Helix Bundle',
-    eyePosition: [-5.2, 2.1, 3.0],
-    target: [-0.3, 0.05, 0.05],
-  },
-];
