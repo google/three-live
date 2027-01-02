@@ -61,13 +61,13 @@ You are authoring 3D and Spatial Computing scenes using Google's `three-live` we
   - `holdToAsk`: `{ prompt: 'What is this?', holdMs: 600 } | true`
   - `worldUnderstanding`: `{ planes: true, meshes: false, reticle: true }`
   - `splatUrl`: `'https://.../capture.spz'` (or `.splat`)
-  - `splat`: `{ url: 'https://.../capture.spz', shDegree: 3, maxSplats: 500000 }`
+  - `splatQuality`: `'standard' | 'high'` (with `splatUrl`; `'high'` evaluates view-dependent Spherical Harmonics in `.spz` files)
   - `bloom`: `{ strength: 1.2, threshold: 0.8, radius: 0.5 } | boolean | number`
   - `outline`: `{ color: '#38bdf8', thickness: 0.03 } | boolean | string`
   - `ik`: `{ root: 'RootNode', mid: 'MidNode', effector: 'EffectorNode', target: 'TargetNodeName' | [x, y, z], pole: 'PoleNodeName' | [x, y, z], solver: 'two-bone' | 'fabrik', iterations: 10, tolerance: 0.001, weight: 1 }`
   - `lod`: `true` or `[0, 5, 12]` or `{ distances: [0, 5, 12], ratios: [1.0, 0.4, 0.15], cullDistance: 30, hysteresis: 0.05 }` (also `new THREE.LOD()` with `.addLevel(obj, distance)`)
-  - `text`: `{ text: '3D Label', size: 0.2, depth: 0.04, bevelEnabled: true }`
-  - `audioEmitter` / `audio`: `'hum'` or `{ preset: 'hum' | 'reactor' | 'wind' | 'beacon' | 'geiger' | 'chimeLoop' | 'machinery' | 'water' | 'confirm', src: 'https://.../sound.mp3', volume: 0.7, loop: true, autoplay: true, playOnSelect: false, distanceModel: 'inverse' | 'linear' | 'exponential', refDistance: 1.0, maxDistance: 20.0, rolloffFactor: 1.0, coneInnerAngle: 360, coneOuterAngle: 360, coneOuterGain: 0, pitchHz: 440 }`
+  - `text`: `{ text: '3D Label', size: 0.2, depth: 0.04, color: '#ffffff' }`
+  - `audioEmitter` / `audio`: `'hum'` or `{ preset: 'hum' | 'reactor' | 'wind' | 'beacon' | 'geiger' | 'chimeLoop' | 'machinery' | 'water' | 'confirm', src: 'https://.../sound.mp3', volume: 0.7, loop: true, autoplay: true, playOnSelect: false, distanceModel: 'inverse' | 'linear' | 'exponential', refDistance: 1.0, maxDistance: 20.0, rolloffFactor: 1.0, coneInnerAngle: 360, coneOuterAngle: 360, coneOuterGain: 0, pitch: 1 }`
   - `character`: `true` or `{ cameraMode: 'third-person' | 'first-person' | 'top-down' | 'fixed', speed: 4, jumpVelocity: 5.5, gravity: 15, radius: 0.35, height: 1.7, cameraDistance: 3.5, cameraHeight: 1.6 }`
   - `agent`: `'patrol'` or `{ mode: 'patrol' | 'chase' | 'flee' | 'follow' | 'wander', target: 'user' | 'nodeName', speed: 2.5, turnSpeed: 6, sightRadius: 8, stopDistance: 0.6, separationRadius: 0.8, waypoints: [[x, y, z], ...], loopWaypoints: true }`
   - `integrity`: `100` or `{ max: 100, current: 100, group: 'hazard', showBar: true, cooldownMs: 250, hideOnDepleted: true, scoreValue: 25, contactAmount: 25 }`
@@ -1241,7 +1241,7 @@ mesh.userData.xr = {
 };
 ```
 
-### `bloom`, `outline`, `ik`, `splat`, & `text` (`BloomTraitOptions` / `OutlineTraitOptions` / `IKTraitOptions` / `SplatTraitOptions` / `TextTraitOptions`)
+### `bloom`, `outline`, `ik`, `splatUrl`, & `text` (`BloomTraitOptions` / `OutlineTraitOptions` / `IKTraitOptions` / `TextTraitOptions`)
 
 ```ts
 mesh.userData.xr = {
@@ -1265,18 +1265,13 @@ mesh.userData.xr = {
     tolerance: 0.001,        // [1e-5, 0.1] convergence tolerance in meters (default: 0.001)
     weight: 1,               // [0, 1] blend toward the solved pose (default: 1)
   },
-  splat: {
-    url: '/assets/room.spz', // safe https:// or clean relative .splat/.spz URL
-    shDegree: 3,             // 0 | 1 | 2 | 3 Spherical Harmonics degree (default: 3)
-    maxSplats: 500000,       // [1, 1000000] splat cap
-  },
+  splatUrl: '/assets/room.spz', // safe https:// or clean relative .splat/.spz URL
+  splatQuality: 'high',      // 'standard' | 'high' (view-dependent Spherical Harmonics in .spz files)
   text: {
     text: 'STAGE 1',         // max 256 chars
     size: 0.2,               // [0.01, 20] glyph height in meters (default: 0.2)
     depth: 0.04,             // [0.001, 10] extrusion depth in meters (default: 0.04)
-    bevelEnabled: true,
-    bevelThickness: 0.008,
-    bevelSize: 0.006,
+    color: '#ffffff',        // sanitized #rgb / #rrggbb hex color (default: '#ffffff')
   },
 };
 ```
@@ -3937,12 +3932,12 @@ Android, and iOS or visionOS. The following table describes each trait key:
 | **`holdToAsk`** | `{ prompt?: string, holdMs?: number } \| true` | Press-and-hold on the mesh starts speech recognition and sends a contextual prompt to Gemini Live; emits `xr-hold-to-ask`. |
 | **`worldUnderstanding`** | `{ planes?: boolean, meshes?: boolean, reticle?: boolean, objects?: boolean }` | Opts the scene into WebXR plane and mesh detection and the gaze surface reticle (`__xr_reticle__`). |
 | **`splatUrl`** | `string` (`https://` or relative `.splat` or `.spz` URL) | Loads and back-to-front depth-sorts 3D Gaussian Splats (`.splat` or Niantic `.spz` v2 and v3 with anisotropic 3D covariance and SH degree 1–3, up to `1,000,000` splats). |
-| **`splat`** | `string` **or** `{ url: string, shDegree?: 0 \| 1 \| 2 \| 3, maxSplats?: number }` | Structured 3D Gaussian Splat trait controlling Spherical Harmonics evaluation degree (`0..3`) and splat cap. |
+| **`splatQuality`** | `'standard' \| 'high'` | Used with `splatUrl`. `'high'` evaluates view-dependent Spherical Harmonics (degrees 1–3) in `.spz` files, like `splat-quality="high"` on the element but for one node. |
 | **`bloom`** | `{ strength?: number, threshold?: number, radius?: number } \| boolean \| number` | Enables HDR emissive bloom on the scene/node (`strength` in `[0, 5]`, `threshold` in `[0, 2]`, `radius` in `[0, 1]`). |
 | **`outline`** | `{ color?: string, thickness?: number } \| boolean \| string` | Renders an inverted-hull / screen-space silhouette outline (`thickness` in `[0.002, 0.25]`) around the node. |
 | **`ik`** | `{ root: string, mid?: string, effector: string, target: string \| [x, y, z], pole?: string \| [x, y, z], solver?: 'two-bone' \| 'fabrik', iterations?: number, tolerance?: number, weight?: number }` | Solves analytical 2-bone (`root` → `mid` → `effector`) or FABRIK inverse kinematics toward `target` (and optional `pole`, alias `poleTarget`) every frame. |
-| **`text`** | `{ text: string, size?: number, depth?: number, bevelEnabled?: boolean, bevelThickness?: number, bevelSize?: number }` | Extruded 3D vector text metadata exported to glTF `extras.xr.text` and USDZ `customData.xr`. |
-| **`audioEmitter`** / **`audio`** | `string` **or** `{ preset?: 'hum' \| 'reactor' \| 'wind' \| 'beacon' \| 'geiger' \| 'chimeLoop' \| 'machinery' \| 'water' \| string, src?: string, volume?: number, loop?: boolean, autoplay?: boolean, playOnSelect?: boolean, distanceModel?: 'inverse' \| 'linear' \| 'exponential', refDistance?: number, maxDistance?: number, rolloffFactor?: number, coneInnerAngle?: number, coneOuterAngle?: number, coneOuterGain?: number, pitchHz?: number }` | Attaches a 3D positional and directional spatial audio emitter (`spatial-audio`), supporting 8 zero-asset ambient loop presets, 13 one-shot cues, or `safeMediaUrl` streams, plus `KHR_audio_emitter` and USDZ `SpatialAudio` export. |
+| **`text`** | `{ text: string, size?: number, depth?: number, color?: string }` | Extruded 3D vector text metadata exported to glTF `extras.xr.text` and USDZ `customData.xr`. |
+| **`audioEmitter`** / **`audio`** | `string` **or** `{ preset?: 'hum' \| 'reactor' \| 'wind' \| 'beacon' \| 'geiger' \| 'chimeLoop' \| 'machinery' \| 'water' \| string, src?: string, volume?: number, loop?: boolean, autoplay?: boolean, playOnSelect?: boolean, distanceModel?: 'inverse' \| 'linear' \| 'exponential', refDistance?: number, maxDistance?: number, rolloffFactor?: number, coneInnerAngle?: number, coneOuterAngle?: number, coneOuterGain?: number, pitch?: number }` | Attaches a 3D positional and directional spatial audio emitter (`spatial-audio`), supporting 8 zero-asset ambient loop presets, 13 one-shot cues, or `safeMediaUrl` streams, plus `KHR_audio_emitter` and USDZ `SpatialAudio` export. |
 | **`pointerEvents`** | `'none'` | Excludes the mesh from raycast picking so rays pass through it. |
 
 --------------------------------------------------------------------------------
@@ -3997,7 +3992,7 @@ visionOS (`mobile/ios/Sources/ThreeLiveRuntime/`):
 
 *   **`splat-loader` (`xr-live-splat-loader`):** Streams `.splat` (32-byte
     records) and Niantic `.spz` (v2 and v3, raw or gzipped) 3D Gaussian Splat
-    files for any node with `userData.xr.splatUrl` or `userData.xr.splat`,
+    files for any node with `userData.xr.splatUrl`,
     reconstructing full 3D covariance matrices (`computeSplatCovariance3D`),
     projecting EWA 2D elliptical splat axes (`projectSplatCovariance2D`),
     evaluating view-dependent Spherical Harmonics degrees 1–3

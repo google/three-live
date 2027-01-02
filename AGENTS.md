@@ -121,7 +121,7 @@ Internal CI gzip ceilings are enforced in `scripts/build.js` (`reportSizes()`) a
       outline: { color: '#38bdf8', thickness: 0.03 }, // inverted-hull or screen-space silhouette outline
       ik: { root: 'Shoulder', mid: 'Forearm', effector: 'WristEffector', target: 'GripperTarget', pole: 'ElbowPole' }, // 2-bone / FABRIK IK
       lod: { distances: [0, 5, 12], ratios: [1.0, 0.4, 0.15], cullDistance: 30, hysteresis: 0.05 }, // distance-based LOD & mesh decimation
-      text: { text: '3D Label', size: 0.18, depth: 0.04, bevelEnabled: true }, // 3D extruded vector text trait
+      text: { text: '3D Label', size: 0.18, depth: 0.04, color: '#ffffff' }, // 3D extruded vector text trait
     };
     ```
 5.  **Procedural CAD, Instancing & IK Helpers (`THREE` in

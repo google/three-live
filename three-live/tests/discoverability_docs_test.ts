@@ -24,6 +24,7 @@ import {
   parseSpawner,
   parseZone,
 } from '../src/xr-sim-schema';
+import {parseAudioEmitter, parseTextTrait} from '../src/xr-trait-schema';
 
 function findRepoRoot(): string {
   const roots = [path.dirname(process.argv[1] || ''), __dirname, process.cwd()];
@@ -199,3 +200,31 @@ for (const [trait, parse] of Object.entries(simParsers)) {
   }
 }
 console.log('   [PASS] Simulation trait examples use options that the parsers read');
+
+// 8. Same check for the other traits whose guides listed options that nothing read.
+const otherTraits: Record<string, object | null> = {
+  audioEmitter: parseAudioEmitter({preset: 'hum', src: 'https://example.com/a.mp3'}),
+  text: parseTextTrait({text: 'a'}),
+};
+const traitGuides = [
+  'docs/llm-guide.md',
+  'docs/xr.md',
+  'skills/three-live-authoring/SKILL.md',
+];
+for (const file of traitGuides) {
+  const guide = fs.readFileSync(path.join(root, file), 'utf8');
+  for (const [trait, parsed] of Object.entries(otherTraits)) {
+    // The first `{ ... }` after the trait name at the start of its list item or table row.
+    const options = guide.match(new RegExp(`^[ |*-]*\`${trait}\`[^{\n]*\\{ ([^}\n]*) \\}`, 'm'))?.[1];
+    assert(options, `${file} has no "${trait}" options`);
+    for (const option of (options as string).split(', ')) {
+      const key = option.match(/^\w+/)?.[0] ?? option;
+      assert(
+        key in (parsed as object),
+        `${file} "${trait}.${key}" is not read by the trait parser`,
+      );
+    }
+  }
+  assert(!/`splat`/.test(guide), `${file} describes "splat", but only "splatUrl" is read`);
+}
+console.log('   [PASS] audioEmitter, text, and splat options match the parsers');

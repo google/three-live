@@ -255,12 +255,12 @@ Android, and iOS or visionOS. The following table describes each trait key:
 | **`holdToAsk`** | `{ prompt?: string, holdMs?: number } \| true` | Press-and-hold on the mesh starts speech recognition and sends a contextual prompt to Gemini Live; emits `xr-hold-to-ask`. |
 | **`worldUnderstanding`** | `{ planes?: boolean, meshes?: boolean, reticle?: boolean, objects?: boolean }` | Opts the scene into WebXR plane and mesh detection and the gaze surface reticle (`__xr_reticle__`). |
 | **`splatUrl`** | `string` (`https://` or relative `.splat` or `.spz` URL) | Loads and back-to-front depth-sorts 3D Gaussian Splats (`.splat` or Niantic `.spz` v2 and v3 with anisotropic 3D covariance and SH degree 1–3, up to `1,000,000` splats). |
-| **`splat`** | `string` **or** `{ url: string, shDegree?: 0 \| 1 \| 2 \| 3, maxSplats?: number }` | Structured 3D Gaussian Splat trait controlling Spherical Harmonics evaluation degree (`0..3`) and splat cap. |
+| **`splatQuality`** | `'standard' \| 'high'` | Used with `splatUrl`. `'high'` evaluates view-dependent Spherical Harmonics (degrees 1–3) in `.spz` files, like `splat-quality="high"` on the element but for one node. |
 | **`bloom`** | `{ strength?: number, threshold?: number, radius?: number } \| boolean \| number` | Enables HDR emissive bloom on the scene/node (`strength` in `[0, 5]`, `threshold` in `[0, 2]`, `radius` in `[0, 1]`). |
 | **`outline`** | `{ color?: string, thickness?: number } \| boolean \| string` | Renders an inverted-hull / screen-space silhouette outline (`thickness` in `[0.002, 0.25]`) around the node. |
 | **`ik`** | `{ root: string, mid?: string, effector: string, target: string \| [x, y, z], pole?: string \| [x, y, z], solver?: 'two-bone' \| 'fabrik', iterations?: number, tolerance?: number, weight?: number }` | Solves analytical 2-bone (`root` → `mid` → `effector`) or FABRIK inverse kinematics toward `target` (and optional `pole`, alias `poleTarget`) every frame. |
-| **`text`** | `{ text: string, size?: number, depth?: number, bevelEnabled?: boolean, bevelThickness?: number, bevelSize?: number }` | Extruded 3D vector text metadata exported to glTF `extras.xr.text` and USDZ `customData.xr`. |
-| **`audioEmitter`** / **`audio`** | `string` **or** `{ preset?: 'hum' \| 'reactor' \| 'wind' \| 'beacon' \| 'geiger' \| 'chimeLoop' \| 'machinery' \| 'water' \| string, src?: string, volume?: number, loop?: boolean, autoplay?: boolean, playOnSelect?: boolean, distanceModel?: 'inverse' \| 'linear' \| 'exponential', refDistance?: number, maxDistance?: number, rolloffFactor?: number, coneInnerAngle?: number, coneOuterAngle?: number, coneOuterGain?: number, pitchHz?: number }` | Attaches a 3D positional and directional spatial audio emitter (`spatial-audio`), supporting 8 zero-asset ambient loop presets, 13 one-shot cues, or `safeMediaUrl` streams, plus `KHR_audio_emitter` and USDZ `SpatialAudio` export. |
+| **`text`** | `{ text: string, size?: number, depth?: number, color?: string }` | Extruded 3D vector text metadata exported to glTF `extras.xr.text` and USDZ `customData.xr`. |
+| **`audioEmitter`** / **`audio`** | `string` **or** `{ preset?: 'hum' \| 'reactor' \| 'wind' \| 'beacon' \| 'geiger' \| 'chimeLoop' \| 'machinery' \| 'water' \| string, src?: string, volume?: number, loop?: boolean, autoplay?: boolean, playOnSelect?: boolean, distanceModel?: 'inverse' \| 'linear' \| 'exponential', refDistance?: number, maxDistance?: number, rolloffFactor?: number, coneInnerAngle?: number, coneOuterAngle?: number, coneOuterGain?: number, pitch?: number }` | Attaches a 3D positional and directional spatial audio emitter (`spatial-audio`), supporting 8 zero-asset ambient loop presets, 13 one-shot cues, or `safeMediaUrl` streams, plus `KHR_audio_emitter` and USDZ `SpatialAudio` export. |
 | **`pointerEvents`** | `'none'` | Excludes the mesh from raycast picking so rays pass through it. |
 <!-- mdformat on -->
 
@@ -316,7 +316,7 @@ visionOS (`mobile/ios/Sources/ThreeLiveRuntime/`):
 
 *   **`splat-loader` (`xr-live-splat-loader`):** Streams `.splat` (32-byte
     records) and Niantic `.spz` (v2 and v3, raw or gzipped) 3D Gaussian Splat
-    files for any node with `userData.xr.splatUrl` or `userData.xr.splat`,
+    files for any node with `userData.xr.splatUrl`,
     reconstructing full 3D covariance matrices (`computeSplatCovariance3D`),
     projecting EWA 2D elliptical splat axes (`projectSplatCovariance2D`),
     evaluating view-dependent Spherical Harmonics degrees 1–3

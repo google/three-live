@@ -69,13 +69,13 @@ You are authoring 3D and Spatial Computing scenes using Google's `three-live` we
   - `holdToAsk`: `{ prompt: 'What is this?', holdMs: 600 } | true`
   - `worldUnderstanding`: `{ planes: true, meshes: false, reticle: true }`
   - `splatUrl`: `'https://.../capture.spz'` (or `.splat`)
-  - `splat`: `{ url: 'https://.../capture.spz', shDegree: 3, maxSplats: 500000 }`
+  - `splatQuality`: `'standard' | 'high'` (with `splatUrl`; `'high'` evaluates view-dependent Spherical Harmonics in `.spz` files)
   - `bloom`: `{ strength: 1.2, threshold: 0.8, radius: 0.5 } | boolean | number`
   - `outline`: `{ color: '#38bdf8', thickness: 0.03 } | boolean | string`
   - `ik`: `{ root: 'RootNode', mid: 'MidNode', effector: 'EffectorNode', target: 'TargetNodeName' | [x, y, z], pole: 'PoleNodeName' | [x, y, z], solver: 'two-bone' | 'fabrik', iterations: 10, tolerance: 0.001, weight: 1 }`
   - `lod`: `true` or `[0, 5, 12]` or `{ distances: [0, 5, 12], ratios: [1.0, 0.4, 0.15], cullDistance: 30, hysteresis: 0.05 }` (also `new THREE.LOD()` with `.addLevel(obj, distance)`)
-  - `text`: `{ text: '3D Label', size: 0.2, depth: 0.04, bevelEnabled: true }`
-  - `audioEmitter` / `audio`: `'hum'` or `{ preset: 'hum' | 'reactor' | 'wind' | 'beacon' | 'geiger' | 'chimeLoop' | 'machinery' | 'water' | 'confirm', src: 'https://.../sound.mp3', volume: 0.7, loop: true, autoplay: true, playOnSelect: false, distanceModel: 'inverse' | 'linear' | 'exponential', refDistance: 1.0, maxDistance: 20.0, rolloffFactor: 1.0, coneInnerAngle: 360, coneOuterAngle: 360, coneOuterGain: 0, pitchHz: 440 }`
+  - `text`: `{ text: '3D Label', size: 0.2, depth: 0.04, color: '#ffffff' }`
+  - `audioEmitter` / `audio`: `'hum'` or `{ preset: 'hum' | 'reactor' | 'wind' | 'beacon' | 'geiger' | 'chimeLoop' | 'machinery' | 'water' | 'confirm', src: 'https://.../sound.mp3', volume: 0.7, loop: true, autoplay: true, playOnSelect: false, distanceModel: 'inverse' | 'linear' | 'exponential', refDistance: 1.0, maxDistance: 20.0, rolloffFactor: 1.0, coneInnerAngle: 360, coneOuterAngle: 360, coneOuterGain: 0, pitch: 1 }`
   - `character`: `true` or `{ cameraMode: 'third-person' | 'first-person' | 'top-down' | 'fixed', speed: 4, jumpVelocity: 5.5, gravity: 15, radius: 0.35, height: 1.7, cameraDistance: 3.5, cameraHeight: 1.6 }`
   - `agent`: `'patrol'` or `{ mode: 'patrol' | 'chase' | 'flee' | 'follow' | 'wander', target: 'user' | 'nodeName', speed: 2.5, turnSpeed: 6, sightRadius: 8, stopDistance: 0.6, separationRadius: 0.8, waypoints: [[x, y, z], ...], loopWaypoints: true }`
   - `integrity`: `100` or `{ max: 100, current: 100, group: 'hazard', showBar: true, cooldownMs: 250, hideOnDepleted: true, scoreValue: 25, contactAmount: 25 }`

@@ -196,7 +196,7 @@ mesh.userData.xr = {
 };
 ```
 
-### `bloom`, `outline`, `ik`, `splat`, & `text` (`BloomTraitOptions` / `OutlineTraitOptions` / `IKTraitOptions` / `SplatTraitOptions` / `TextTraitOptions`)
+### `bloom`, `outline`, `ik`, `splatUrl`, & `text` (`BloomTraitOptions` / `OutlineTraitOptions` / `IKTraitOptions` / `TextTraitOptions`)
 
 ```ts
 mesh.userData.xr = {
@@ -220,18 +220,13 @@ mesh.userData.xr = {
     tolerance: 0.001,        // [1e-5, 0.1] convergence tolerance in meters (default: 0.001)
     weight: 1,               // [0, 1] blend toward the solved pose (default: 1)
   },
-  splat: {
-    url: '/assets/room.spz', // safe https:// or clean relative .splat/.spz URL
-    shDegree: 3,             // 0 | 1 | 2 | 3 Spherical Harmonics degree (default: 3)
-    maxSplats: 500000,       // [1, 1000000] splat cap
-  },
+  splatUrl: '/assets/room.spz', // safe https:// or clean relative .splat/.spz URL
+  splatQuality: 'high',      // 'standard' | 'high' (view-dependent Spherical Harmonics in .spz files)
   text: {
     text: 'STAGE 1',         // max 256 chars
     size: 0.2,               // [0.01, 20] glyph height in meters (default: 0.2)
     depth: 0.04,             // [0.001, 10] extrusion depth in meters (default: 0.04)
-    bevelEnabled: true,
-    bevelThickness: 0.008,
-    bevelSize: 0.006,
+    color: '#ffffff',        // sanitized #rgb / #rrggbb hex color (default: '#ffffff')
   },
 };
 ```
