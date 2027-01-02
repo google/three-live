@@ -7143,8 +7143,10 @@ export class ThreeJsView implements WebSceneRenderer {
         const cIdx = clips.indexOf(clip);
         this.clampedAnims.delete(clip.name || `#${Math.max(0, cIdx)}`);
       }
-      prev?.stop();
       const act = mixer.clipAction(clip);
+      const same = prev === act;
+      const keepTime = same && !stopZero ? act.time : 0;
+      if (!same) prev?.stop();
       act.paused = false;
       if (isPrimary) {
         this.activeAction = act;
@@ -7157,10 +7159,15 @@ export class ThreeJsView implements WebSceneRenderer {
         const c = Math.floor(reps);
         act.clampWhenFinished = true;
         act.setLoop(options?.pingpong ? _T_LoopPingPong : c === 1 ? _T_LoopOnce : _T_LoopRepeat, c).reset();
-        if (this.animationTimeScale < 0 && clip.duration > 0) act.time = clip.duration;
+        if (same && keepTime > 0 && (clip.duration <= 0 || keepTime < clip.duration - 1e-4)) {
+          act.time = keepTime;
+        } else if (this.animationTimeScale < 0 && clip.duration > 0) {
+          act.time = clip.duration;
+        }
       } else {
         act.clampWhenFinished = false;
         act.setLoop(options?.pingpong ? _T_LoopPingPong : _T_LoopRepeat, Infinity);
+        if (same && keepTime > 0) act.time = keepTime;
       }
       act.play();
       return act;
@@ -7796,7 +7803,7 @@ export class ThreeJsView implements WebSceneRenderer {
       this.syncClipsToGltf(evalClips);
       updated = true;
     }
-    this.activeAction = scrub(this.mixer, this.threeClips, this.activeAction, undefined);
+    this.activeAction = scrub(this.mixer, this.threeClips, this.activeAction, this.animationName);
     const scrubbedClip = this.activeAction?.getClip?.();
     if (scrubbedClip) this.syncClipsToGltf([scrubbedClip]);
     for (const em of vPr5(this).em) {

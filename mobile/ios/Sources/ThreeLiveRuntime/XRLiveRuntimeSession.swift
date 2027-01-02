@@ -2413,6 +2413,13 @@ public final class XRLiveRuntimeSession {
   }
   /// Number of glTF animation clips declared in `animations[]`.
   public var animationCount: Int { animationNames.count }
+  /// Names of glTF animation clips declared in `animations[]` (`"animation_<i>"` fallback for unnamed clips).
+  public var availableAnimations: [String] {
+    animationNames.enumerated().map { idx, raw in
+      let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      return trimmed.isEmpty ? "animation_\(idx)" : trimmed
+    }
+  }
   /// Duration in seconds of glTF animation clip `index` (from sampler input accessor `max[0]`).
   public func animationDuration(at index: Int) -> Double {
     (index >= 0 && index < animationClipDurations.count) ? animationClipDurations[index] : 0.0

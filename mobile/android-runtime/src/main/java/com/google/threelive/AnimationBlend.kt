@@ -311,3 +311,134 @@ class AnimationBlendController {
     }
   }
 }
+
+/** Immutable snapshot of glTF animation transport state (Web `<three-live>` parity). */
+data class ThreeLiveAnimationSnapshot(
+  val names: List<String> = emptyList(),
+  val durationsSec: List<Double> = emptyList(),
+  val activeIndex: Int = -1,
+  val activeName: String = "",
+  val playing: Boolean = false,
+  val currentTimeSec: Double = 0.0,
+  val durationSec: Double = 0.0,
+  val speed: Double = 1.0,
+  val looping: Boolean = true,
+)
+
+/**
+ * Deterministic glTF primary-animation transport state machine shared by Android Filament and
+ * mirrored in Swift (`XRAnimationTransportController`) for Web/Android/iOS playback parity.
+ */
+class AnimationTransportController {
+  private var clips: List<AnimationClipDescriptor> = emptyList()
+  var activeIndex: Int = -1
+    private set
+  var playing: Boolean = false
+    private set
+  var currentTimeSec: Double = 0.0
+    private set
+  var speed: Double = 1.0
+    private set
+  var looping: Boolean = true
+    private set
+
+  val durationSec: Double
+    get() = clips.getOrNull(activeIndex)?.durationSec ?: 0.0
+
+  fun setClips(
+    clips: List<AnimationClipDescriptor>,
+    defaultIndex: Int = 0,
+    autoPlay: Boolean = false,
+  ) {
+    this.clips = clips
+    this.activeIndex =
+      when {
+        clips.isEmpty() -> -1
+        defaultIndex in clips.indices -> defaultIndex
+        else -> 0
+      }
+    this.playing = autoPlay && this.activeIndex >= 0
+    this.currentTimeSec = 0.0
+    this.speed = 1.0
+    this.looping = true
+  }
+
+  fun selectClip(index: Int, autoPlay: Boolean? = null): Boolean {
+    if (index !in clips.indices) return false
+    activeIndex = index
+    currentTimeSec = 0.0
+    if (autoPlay != null) playing = autoPlay
+    return true
+  }
+
+  fun selectClip(name: String, autoPlay: Boolean? = null): Boolean {
+    val idx = clips.indexOfFirst { it.name == name }
+    return if (idx >= 0) selectClip(idx, autoPlay) else false
+  }
+
+  fun setPlaying(playing: Boolean) {
+    if (!playing) {
+      this.playing = false
+      return
+    }
+    if (clips.isEmpty()) return
+    if (activeIndex !in clips.indices) activeIndex = 0
+    val dur = durationSec
+    if (!looping && dur > 1e-6 && currentTimeSec >= dur - 1e-4) {
+      currentTimeSec = 0.0
+    }
+    this.playing = true
+  }
+
+  fun setSpeed(speed: Double) {
+    this.speed = if (speed.isFinite()) speed.coerceIn(0.1, 4.0) else 1.0
+  }
+
+  fun setLoop(looping: Boolean) {
+    this.looping = looping
+  }
+
+  fun seek(timeSec: Double) {
+    if (clips.isEmpty()) {
+      currentTimeSec = 0.0
+      return
+    }
+    if (activeIndex !in clips.indices) activeIndex = 0
+    val dur = durationSec
+    val clamped = if (timeSec.isFinite()) maxOf(0.0, timeSec) else 0.0
+    currentTimeSec = if (dur > 0.0) minOf(dur, clamped) else clamped
+  }
+
+  /**
+   * Advances transport time by `dtSec * speed`. Returns `true` when pose evaluation is needed
+   * (returns `false` when paused or empty so idle frames do zero work).
+   */
+  fun step(dtSec: Double): Boolean {
+    if (!playing || activeIndex !in clips.indices || !dtSec.isFinite() || dtSec <= 0.0) return false
+    val dur = durationSec
+    var next = currentTimeSec + dtSec * speed
+    if (dur > 1e-6) {
+      if (looping) {
+        next = ((next % dur) + dur) % dur
+      } else if (next >= dur) {
+        next = dur
+        playing = false
+      }
+    }
+    currentTimeSec = next
+    return true
+  }
+
+  fun snapshot(): ThreeLiveAnimationSnapshot =
+    ThreeLiveAnimationSnapshot(
+      names = clips.map { it.name },
+      durationsSec = clips.map { it.durationSec },
+      activeIndex = activeIndex,
+      activeName = clips.getOrNull(activeIndex)?.name ?: "",
+      playing = playing,
+      currentTimeSec = currentTimeSec,
+      durationSec = durationSec,
+      speed = speed,
+      looping = looping,
+    )
+}

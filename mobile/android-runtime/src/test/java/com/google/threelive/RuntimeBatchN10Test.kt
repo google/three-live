@@ -114,4 +114,66 @@ class RuntimeBatchN10Test {
     assertNull(noInst!!.instanceId)
     assertNull(noInst.instanceTag)
   }
+
+  @Test
+  fun animationTransportControllerPlayPauseSeekSpeedLoopAndClipSwitch() {
+    val ctrl = AnimationTransportController()
+    assertEquals(-1, ctrl.snapshot().activeIndex)
+    assertFalse(ctrl.step(0.5))
+
+    ctrl.setClips(
+      listOf(
+        AnimationClipDescriptor("Standard Drive", 4.0),
+        AnimationClipDescriptor("Slow Inspect", 10.0),
+      ),
+      defaultIndex = 0,
+      autoPlay = false,
+    )
+    assertEquals("Standard Drive", ctrl.snapshot().activeName)
+    assertFalse(ctrl.snapshot().playing)
+    assertFalse(ctrl.step(0.5))
+
+    // Play + speed + wrap on loop.
+    ctrl.setPlaying(true)
+    ctrl.setSpeed(2.0)
+    assertTrue(ctrl.step(1.5))
+    assertEquals(3.0, ctrl.currentTimeSec, 1e-6)
+    assertTrue(ctrl.step(1.0))
+    assertEquals(1.0, ctrl.currentTimeSec, 1e-6)
+
+    // Pause preserves timestamp; paused seek clamps cleanly; resume continues from seeked time.
+    ctrl.setPlaying(false)
+    assertFalse(ctrl.step(0.5))
+    assertEquals(1.0, ctrl.currentTimeSec, 1e-6)
+    ctrl.seek(2.5)
+    assertEquals(2.5, ctrl.currentTimeSec, 1e-6)
+    ctrl.setPlaying(true)
+    assertEquals(2.5, ctrl.currentTimeSec, 1e-6)
+
+    // Non-looping clamps at duration and auto-pauses; re-playing from end restarts at 0.
+    ctrl.setLoop(false)
+    ctrl.setSpeed(1.0)
+    assertTrue(ctrl.step(3.0))
+    assertEquals(4.0, ctrl.currentTimeSec, 1e-6)
+    assertFalse(ctrl.playing)
+    ctrl.setPlaying(true)
+    assertEquals(0.0, ctrl.currentTimeSec, 1e-6)
+    assertTrue(ctrl.playing)
+
+    // Clip switch resets time to 0 and preserves or overrides playing state.
+    assertTrue(ctrl.selectClip("Slow Inspect", autoPlay = false))
+    assertEquals(1, ctrl.activeIndex)
+    assertEquals(10.0, ctrl.durationSec, 1e-6)
+    assertEquals(0.0, ctrl.currentTimeSec, 1e-6)
+    assertFalse(ctrl.playing)
+    assertFalse(ctrl.selectClip("Missing"))
+
+    // Speed clamps to [0.1, 4.0] and handles non-finite inputs safely.
+    ctrl.setSpeed(99.0)
+    assertEquals(4.0, ctrl.speed, 1e-6)
+    ctrl.setSpeed(0.01)
+    assertEquals(0.1, ctrl.speed, 1e-6)
+    ctrl.setSpeed(Double.NaN)
+    assertEquals(1.0, ctrl.speed, 1e-6)
+  }
 }

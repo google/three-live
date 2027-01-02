@@ -252,6 +252,28 @@ interface ThreeLiveSceneRenderer {
   /** Evaluates a specific animation clip at an explicit clamped [timeSec] pose (P1.2 `toggleAnimation`). */
   fun evaluateAnimation(animationIndex: Int, timeSec: Double) {}
 
+  /** Returns the current glTF primary-animation transport state. */
+  fun getAnimationPlaybackState(): ThreeLiveAnimationSnapshot = ThreeLiveAnimationSnapshot()
+
+  /** Selects the glTF clip at [animationIndex] and optionally starts/pauses playback. */
+  fun selectAnimation(animationIndex: Int, autoPlay: Boolean? = null) {
+    if (autoPlay == true) playAnimation(animationIndex)
+  }
+
+  /** Pauses or resumes the active glTF animation without resetting [currentTimeSec]. */
+  fun setAnimationPlaying(playing: Boolean) {
+    if (!playing) stopAnimation()
+  }
+
+  /** Sets glTF animation playback speed multiplier (`[0.1, 4.0]`, default `1.0`). */
+  fun setAnimationSpeed(speed: Double) {}
+
+  /** Toggles glTF animation looping (`true` wraps modulo duration; `false` clamps and pauses at end). */
+  fun setAnimationLoop(looping: Boolean) {}
+
+  /** Deterministically seeks the active glTF animation clip to [timeSec] seconds. */
+  fun seekAnimation(timeSec: Double) {}
+
   /**
    * Adds a world-space triangle mesh used by spatial features (handles, paint strokes, particles).
    * [positions] and [normals] are xyz triples, [color] is sRGB RGBA (like Three.js hex colors).

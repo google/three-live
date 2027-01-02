@@ -329,3 +329,158 @@ public struct XRAnimationBlendController: Sendable, Equatable {
     return rem
   }
 }
+
+/// Immutable snapshot of glTF primary-animation transport state (Web/Android/iOS parity).
+public struct XRAnimationPlaybackSnapshot: Equatable, Sendable {
+  public let names: [String]
+  public let durationsSec: [Double]
+  public let activeIndex: Int
+  public let activeName: String
+  public let playing: Bool
+  public let currentTimeSec: Double
+  public let durationSec: Double
+  public let speed: Double
+  public let looping: Bool
+
+  public init(
+    names: [String] = [],
+    durationsSec: [Double] = [],
+    activeIndex: Int = -1,
+    activeName: String = "",
+    playing: Bool = false,
+    currentTimeSec: Double = 0.0,
+    durationSec: Double = 0.0,
+    speed: Double = 1.0,
+    looping: Bool = true
+  ) {
+    self.names = names
+    self.durationsSec = durationsSec
+    self.activeIndex = activeIndex
+    self.activeName = activeName
+    self.playing = playing
+    self.currentTimeSec = currentTimeSec
+    self.durationSec = durationSec
+    self.speed = speed
+    self.looping = looping
+  }
+}
+
+/// Deterministic glTF primary-animation transport state machine mirroring Android
+/// `AnimationTransportController` and Web `<three-live>` playback semantics.
+public struct XRAnimationTransportController: Sendable {
+  private var clips: [XRAnimationClipDescriptor] = []
+  public private(set) var activeIndex: Int = -1
+  public private(set) var playing: Bool = false
+  public private(set) var currentTimeSec: Double = 0.0
+  public private(set) var speed: Double = 1.0
+  public private(set) var looping: Bool = true
+
+  public init() {}
+
+  public var durationSec: Double {
+    (activeIndex >= 0 && activeIndex < clips.count) ? clips[activeIndex].duration : 0.0
+  }
+
+  public mutating func setClips(
+    _ clips: [XRAnimationClipDescriptor],
+    defaultIndex: Int = 0,
+    autoPlay: Bool = false
+  ) {
+    self.clips = clips
+    if clips.isEmpty {
+      self.activeIndex = -1
+    } else if defaultIndex >= 0 && defaultIndex < clips.count {
+      self.activeIndex = defaultIndex
+    } else {
+      self.activeIndex = 0
+    }
+    self.playing = autoPlay && self.activeIndex >= 0
+    self.currentTimeSec = 0.0
+    self.speed = 1.0
+    self.looping = true
+  }
+
+  @discardableResult
+  public mutating func selectClip(index: Int, autoPlay: Bool? = nil) -> Bool {
+    guard index >= 0 && index < clips.count else { return false }
+    activeIndex = index
+    currentTimeSec = 0.0
+    if let autoPlay = autoPlay { playing = autoPlay }
+    return true
+  }
+
+  @discardableResult
+  public mutating func selectClip(named name: String, autoPlay: Bool? = nil) -> Bool {
+    guard let idx = clips.firstIndex(where: { $0.name == name }) else { return false }
+    return selectClip(index: idx, autoPlay: autoPlay)
+  }
+
+  public mutating func setPlaying(_ playing: Bool) {
+    if !playing {
+      self.playing = false
+      return
+    }
+    guard !clips.isEmpty else { return }
+    if activeIndex < 0 || activeIndex >= clips.count { activeIndex = 0 }
+    let dur = durationSec
+    if !looping && dur > 1e-6 && currentTimeSec >= dur - 1e-4 {
+      currentTimeSec = 0.0
+    }
+    self.playing = true
+  }
+
+  public mutating func setSpeed(_ speed: Double) {
+    self.speed = speed.isFinite ? min(4.0, max(0.1, speed)) : 1.0
+  }
+
+  public mutating func setLoop(_ looping: Bool) {
+    self.looping = looping
+  }
+
+  public mutating func seek(to timeSec: Double) {
+    guard !clips.isEmpty else {
+      currentTimeSec = 0.0
+      return
+    }
+    if activeIndex < 0 || activeIndex >= clips.count { activeIndex = 0 }
+    let dur = durationSec
+    let clamped = timeSec.isFinite ? max(0.0, timeSec) : 0.0
+    currentTimeSec = dur > 0.0 ? min(dur, clamped) : clamped
+  }
+
+  /// Advances transport time by `dt * speed`. Returns `true` when pose evaluation is needed
+  /// (`false` when paused or empty so idle frames do zero work).
+  @discardableResult
+  public mutating func step(dt: Double) -> Bool {
+    guard playing, activeIndex >= 0, activeIndex < clips.count, dt.isFinite, dt > 0 else {
+      return false
+    }
+    let dur = durationSec
+    var next = currentTimeSec + dt * speed
+    if dur > 1e-6 {
+      if looping {
+        let rem = next.truncatingRemainder(dividingBy: dur)
+        next = rem < 0 ? rem + dur : rem
+      } else if next >= dur {
+        next = dur
+        playing = false
+      }
+    }
+    currentTimeSec = next
+    return true
+  }
+
+  public func snapshot() -> XRAnimationPlaybackSnapshot {
+    XRAnimationPlaybackSnapshot(
+      names: clips.map(\.name),
+      durationsSec: clips.map(\.duration),
+      activeIndex: activeIndex,
+      activeName: (activeIndex >= 0 && activeIndex < clips.count) ? clips[activeIndex].name : "",
+      playing: playing,
+      currentTimeSec: currentTimeSec,
+      durationSec: durationSec,
+      speed: speed,
+      looping: looping
+    )
+  }
+}
