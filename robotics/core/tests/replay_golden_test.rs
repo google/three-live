@@ -21,10 +21,11 @@ use three_live_robotics::api::{
     three_live_robotics_recording_sample,
 };
 use three_live_robotics::{
-    embed_tlrec_into_glb, encode_tlrec, extract_embedded_recording_from_glb, slerp_shortest_arc,
-    BasePoseTrackInput, BoundRecording, JointTrackInput, LocalTrs, RecordingBuildInput,
-    RecordingExtraMetadata, ReplayClock, ReplayOverallStatus, RobotModel, RobotRecording,
-    TimeTableInput, TrackInterpolation, TrackStatus, ValueType, NO_GAP_SENTINEL_NS, TRS_STRIDE,
+    embed_tlrec_into_glb, encode_tlrec, extract_embedded_recording_from_glb, ros_pose_to_gltf,
+    slerp_shortest_arc, BasePoseTrackInput, BoundRecording, JointTrackInput, LocalTrs,
+    ObjectTrackFrame, ObjectTrackInput, RecordingBuildInput, RecordingExtraMetadata, ReplayClock,
+    ReplayOverallStatus, RobotModel, RobotRecording, TimeTableInput, TrackInterpolation,
+    TrackStatus, ValueType, NO_GAP_SENTINEL_NS, TRS_STRIDE,
 };
 
 fn testdata_dir() -> PathBuf {
@@ -496,6 +497,7 @@ fn malformed_tlrec_and_c_abi_misuse_are_rejected_cleanly() {
             values: vec![0.0, 0.5, 1.0],
         }],
         base_pose_tracks: vec![],
+        object_tracks: vec![],
     })
     .unwrap();
 
@@ -524,6 +526,7 @@ fn malformed_tlrec_and_c_abi_misuse_are_rejected_cleanly() {
         time_tables: vec![TimeTableInput { timestamps_ns: vec![0, 100], interior_gaps: vec![] }],
         joint_tracks: vec![],
         base_pose_tracks: vec![],
+        object_tracks: vec![],
     })
     .is_err());
 
@@ -535,6 +538,7 @@ fn malformed_tlrec_and_c_abi_misuse_are_rejected_cleanly() {
         time_tables: vec![TimeTableInput { timestamps_ns: vec![50, 50], interior_gaps: vec![] }],
         joint_tracks: vec![],
         base_pose_tracks: vec![],
+        object_tracks: vec![],
     })
     .is_err());
 
@@ -552,6 +556,7 @@ fn malformed_tlrec_and_c_abi_misuse_are_rejected_cleanly() {
             values: vec![0.0, f64::NAN],
         }],
         base_pose_tracks: vec![],
+        object_tracks: vec![],
     })
     .is_err());
 
@@ -571,6 +576,7 @@ fn malformed_tlrec_and_c_abi_misuse_are_rejected_cleanly() {
                 LocalTrs { translation: [0.0; 3], rotation: [0.0, 0.0, 0.0, 0.0] },
             ],
         }],
+        object_tracks: vec![],
     })
     .is_err());
 
@@ -744,6 +750,7 @@ fn hostile_raw_tlrec_shared_tables_staggered_gaps_and_embed_edge_cases() {
             values: vec![0.42],
         }],
         base_pose_tracks: vec![],
+        object_tracks: vec![],
     })
     .unwrap();
     let parsed_single = RobotRecording::from_bytes(&single_rec).unwrap();
@@ -795,6 +802,7 @@ fn hostile_raw_tlrec_shared_tables_staggered_gaps_and_embed_edge_cases() {
             },
         ],
         base_pose_tracks: vec![],
+        object_tracks: vec![],
     })
     .unwrap();
     let mut stag_bound =
@@ -833,6 +841,7 @@ fn hostile_raw_tlrec_shared_tables_staggered_gaps_and_embed_edge_cases() {
         time_tables: vec![TimeTableInput { timestamps_ns: many_ts, interior_gaps: many_gaps }],
         joint_tracks: many_tracks,
         base_pose_tracks: vec![],
+        object_tracks: vec![],
     })
     .unwrap();
     let many_parsed = RobotRecording::from_bytes(&many_bytes).unwrap();
@@ -853,6 +862,7 @@ fn hostile_raw_tlrec_shared_tables_staggered_gaps_and_embed_edge_cases() {
             values: vec![-1e308, 1e308],
         }],
         base_pose_tracks: vec![],
+        object_tracks: vec![],
     })
     .unwrap();
     let grip_json = std::fs::read_to_string(td.join("synthetic/mimic_gripper.gltf.json")).unwrap();
@@ -887,6 +897,7 @@ fn hostile_raw_tlrec_shared_tables_staggered_gaps_and_embed_edge_cases() {
             },
         ],
         base_pose_tracks: vec![],
+        object_tracks: vec![],
     })
     .unwrap();
     assert!(BoundRecording::bind(RobotRecording::from_bytes(&dup_mimic).unwrap(), &grip_model, 1)
@@ -936,4 +947,207 @@ fn hostile_raw_tlrec_shared_tables_staggered_gaps_and_embed_edge_cases() {
         Some(&[0u8; 16]),
     );
     assert!(extract_embedded_recording_from_glb(&bad_bv_glb).is_err());
+}
+
+#[test]
+fn object_tracks_decode_bind_sample_gap_and_c_abi() {
+    use serde_json::json;
+
+    let gltf = json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0, 1, 2]}],
+        "nodes": [
+            {
+                "name": "r0",
+                "extras": {
+                    "semanticId": "r0",
+                    "semanticType": "robotics.robot",
+                    "threeLive": {"robotics": {"version": 1}}
+                }
+            },
+            {
+                "name": "cube_raw",
+                "translation": [0.1, 0.2, 0.3],
+                "rotation": [0.0, 0.0, 0.0, 1.0],
+                "extras": {"semanticId": "cube_a"}
+            },
+            {
+                "name": "cube_b",
+                "translation": [0.4, 0.5, 0.6]
+            }
+        ]
+    });
+    let gltf_str = gltf.to_string();
+    let mut model = RobotModel::from_gltf_json(&gltf_str).unwrap();
+
+    let rec_bytes = encode_tlrec(&RecordingBuildInput {
+        source_format: "synthetic".to_string(),
+        start_time_ns: None,
+        duration_ns: 4_000_000_000,
+        metadata: RecordingExtraMetadata::default(),
+        time_tables: vec![TimeTableInput {
+            timestamps_ns: vec![1_000_000_000, 2_000_000_000, 4_000_000_000],
+            interior_gaps: vec![[2_000_000_000, 4_000_000_000]],
+        }],
+        joint_tracks: vec![],
+        base_pose_tracks: vec![],
+        object_tracks: vec![
+            ObjectTrackInput {
+                node_id: "cube_a".to_string(),
+                frame: ObjectTrackFrame::Gltf,
+                time_table: 0,
+                interpolation: TrackInterpolation::Linear,
+                poses: vec![
+                    LocalTrs { translation: [1.0, 2.0, 3.0], rotation: [0.0, 0.0, 0.0, 1.0] },
+                    LocalTrs { translation: [3.0, 4.0, 5.0], rotation: [0.0, 1.0, 0.0, 0.0] },
+                    LocalTrs { translation: [9.0, 9.0, 9.0], rotation: [0.0, 0.0, 0.0, 1.0] },
+                ],
+            },
+            ObjectTrackInput {
+                node_id: "cube_b".to_string(),
+                frame: ObjectTrackFrame::RosRep103,
+                time_table: 0,
+                interpolation: TrackInterpolation::Step,
+                poses: vec![
+                    LocalTrs { translation: [1.0, 2.0, 3.0], rotation: [0.0, 0.0, 0.0, 1.0] },
+                    LocalTrs { translation: [1.0, 2.0, 3.0], rotation: [0.0, 0.0, 0.0, 1.0] },
+                    LocalTrs { translation: [4.0, 5.0, 6.0], rotation: [0.0, 0.0, 0.0, 1.0] },
+                ],
+            },
+            ObjectTrackInput {
+                node_id: "missing_obj".to_string(),
+                frame: ObjectTrackFrame::Gltf,
+                time_table: 0,
+                interpolation: TrackInterpolation::Linear,
+                poses: vec![LocalTrs::IDENTITY; 3],
+            },
+            // Robot-owned node must stay unmatched.
+            ObjectTrackInput {
+                node_id: "r0".to_string(),
+                frame: ObjectTrackFrame::Gltf,
+                time_table: 0,
+                interpolation: TrackInterpolation::Linear,
+                poses: vec![LocalTrs::IDENTITY; 3],
+            },
+        ],
+    })
+    .unwrap();
+
+    let rec = RobotRecording::from_bytes(&rec_bytes).unwrap();
+    let mut bound = BoundRecording::bind(rec, &model, 1).unwrap();
+    assert_eq!(bound.metadata().bound_object_node_indices, vec![1, 2]);
+    assert_eq!(bound.metadata().bound_object_ids, vec!["cube_a", "cube_b"]);
+    assert_eq!(bound.metadata().unmatched_object_ids, vec!["missing_obj", "r0"]);
+    assert_eq!(bound.metadata().bound_object_default_trs[0], [0.1, 0.2, 0.3, 0.0, 0.0, 0.0, 1.0]);
+
+    // Leading gap -> NoData keeps default TRS.
+    let s0 = bound.sample_at(500_000_000, &mut model).unwrap();
+    assert_eq!(s0.overall_status, ReplayOverallStatus::NoData);
+    assert_eq!(s0.active_gap, Some((0, 1_000_000_000)));
+    assert_eq!(s0.object_statuses, vec![TrackStatus::NoData, TrackStatus::NoData]);
+    assert_eq!(s0.object_local_trs[0].translation, [0.1, 0.2, 0.3]);
+
+    // Midpoint linear interp + ros-rep103 conversion.
+    let s1 = bound.sample_at(1_500_000_000, &mut model).unwrap();
+    assert_eq!(s1.overall_status, ReplayOverallStatus::Valid);
+    assert_eq!(s1.object_statuses, vec![TrackStatus::Valid, TrackStatus::Valid]);
+    assert!((s1.object_local_trs[0].translation[0] - 2.0).abs() < 1e-12);
+    assert!((s1.object_local_trs[0].translation[1] - 3.0).abs() < 1e-12);
+    assert!((s1.object_local_trs[0].translation[2] - 4.0).abs() < 1e-12);
+    let exp_b =
+        ros_pose_to_gltf(LocalTrs { translation: [1.0, 2.0, 3.0], rotation: [0.0, 0.0, 0.0, 1.0] });
+    for k in 0..3 {
+        assert!((s1.object_local_trs[1].translation[k] - exp_b.translation[k]).abs() < 1e-12);
+    }
+
+    // Interior gap -> AllGap holds last valid sample.
+    let sg = bound.sample_at(3_000_000_000, &mut model).unwrap();
+    assert_eq!(sg.overall_status, ReplayOverallStatus::AllGap);
+    assert_eq!(sg.active_gap, Some((2_000_000_000, 4_000_000_000)));
+    assert_eq!(sg.object_statuses, vec![TrackStatus::Gap, TrackStatus::Gap]);
+    assert_eq!(sg.object_local_trs[0].translation, [3.0, 4.0, 5.0]);
+
+    // Duplicate binding to the same node via semanticId and name is rejected.
+    let dup_bytes = encode_tlrec(&RecordingBuildInput {
+        source_format: "synthetic".to_string(),
+        start_time_ns: None,
+        duration_ns: 1_000_000_000,
+        metadata: RecordingExtraMetadata::default(),
+        time_tables: vec![TimeTableInput { timestamps_ns: vec![0], interior_gaps: vec![] }],
+        joint_tracks: vec![],
+        base_pose_tracks: vec![],
+        object_tracks: vec![
+            ObjectTrackInput {
+                node_id: "cube_a".to_string(),
+                frame: ObjectTrackFrame::Gltf,
+                time_table: 0,
+                interpolation: TrackInterpolation::Step,
+                poses: vec![LocalTrs::IDENTITY],
+            },
+            ObjectTrackInput {
+                node_id: "cube_raw".to_string(),
+                frame: ObjectTrackFrame::Gltf,
+                time_table: 0,
+                interpolation: TrackInterpolation::Step,
+                poses: vec![LocalTrs::IDENTITY],
+            },
+        ],
+    })
+    .unwrap();
+    assert!(
+        BoundRecording::bind(RobotRecording::from_bytes(&dup_bytes).unwrap(), &model, 1).is_err()
+    );
+
+    // Verify C ABI metadata & buffer sampling includes object TRS.
+    let glb = pack_glb(&gltf_str, None);
+    let mut err_buf = [0u8; 256];
+    let mh = unsafe {
+        three_live_robotics_create(glb.as_ptr(), glb.len(), err_buf.as_mut_ptr(), err_buf.len())
+    };
+    assert!(mh > 0);
+    let rh = unsafe {
+        three_live_robotics_recording_create(
+            mh,
+            rec_bytes.as_ptr(),
+            rec_bytes.len(),
+            err_buf.as_mut_ptr(),
+            err_buf.len(),
+        )
+    };
+    assert!(rh > 0);
+    let meta_len =
+        unsafe { three_live_robotics_recording_metadata_json(rh, std::ptr::null_mut(), 0) };
+    assert!(meta_len > 0);
+    let mut meta_buf = vec![0u8; meta_len as usize];
+    let meta_len2 = unsafe {
+        three_live_robotics_recording_metadata_json(rh, meta_buf.as_mut_ptr(), meta_buf.len())
+    };
+    assert_eq!(meta_len, meta_len2);
+    let meta_val: Value = serde_json::from_slice(&meta_buf).unwrap();
+    assert_eq!(meta_val["boundObjectNodeIndices"], json!([1, 2]));
+    let mut buf = vec![0.0f64; model.recording_buffer_doubles() + 2 * TRS_STRIDE];
+    let mut statuses = vec![0u8; 1 + 2];
+    let mut gap_info = [0u64; 3];
+    assert_eq!(
+        unsafe {
+            three_live_robotics_recording_sample(
+                mh,
+                rh,
+                1_500_000_000,
+                buf.as_mut_ptr(),
+                buf.len(),
+                statuses.as_mut_ptr(),
+                statuses.len(),
+                gap_info.as_mut_ptr(),
+                gap_info.len(),
+            )
+        },
+        0
+    );
+    let obj_off = model.recording_buffer_doubles();
+    assert!((buf[obj_off] - 2.0).abs() < 1e-12);
+    assert_eq!(statuses[1], TrackStatus::Valid as u8);
+    assert_eq!(three_live_robotics_recording_destroy(rh), 0);
+    assert_eq!(three_live_robotics_destroy(mh), 0);
 }

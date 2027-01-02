@@ -20,7 +20,7 @@
 //! `t_ns` produce bit-for-bit identical joint angles, root poses, link poses, frame poses, and
 //! gap statuses on every platform.
 
-use crate::fk::{quat_normalize, LocalTrs, RobotModel, SolveResult};
+use crate::fk::{quat_normalize, ros_pose_to_gltf, LocalTrs, RobotModel, SolveResult, TRS_STRIDE};
 use crate::schema::{
     extract_glb_chunks, RobotError, GLB_CHUNK_BIN, GLB_CHUNK_JSON, GLB_MAGIC, MAX_GLTF_JSON_BYTES,
 };
@@ -43,6 +43,7 @@ pub const MAX_HEADER_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_TIME_TABLES: usize = 256;
 pub const MAX_JOINT_TRACKS: usize = 4_096;
 pub const MAX_BASE_TRACKS: usize = 1_024;
+pub const MAX_OBJECT_TRACKS: usize = 1_024;
 pub const MAX_SAMPLES_PER_TABLE: usize = 1_000_000;
 pub const MAX_GAPS_PER_TABLE: usize = 65_536;
 pub const MAX_TOTAL_DECODED_VALUES: usize = 8_000_000;
@@ -161,6 +162,26 @@ pub struct BasePoseTrackSpec {
     pub byte_offset: usize,
 }
 
+/// Coordinate frame for an object 6-DoF pose track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ObjectTrackFrame {
+    #[serde(rename = "ros-rep103")]
+    RosRep103,
+    #[serde(rename = "gltf")]
+    Gltf,
+}
+
+/// On-disk JSON descriptor for a scene object 6-DoF pose track (e.g. grasped prop/cube).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectTrackSpec {
+    pub node_id: String,
+    pub frame: ObjectTrackFrame,
+    pub time_table: usize,
+    pub interpolation: TrackInterpolation,
+    pub byte_offset: usize,
+}
+
 /// Full `.tlrec` v1 JSON header.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -178,6 +199,8 @@ pub struct RecordingHeader {
     pub joint_tracks: Vec<JointTrackSpec>,
     #[serde(default)]
     pub base_pose_tracks: Vec<BasePoseTrackSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub object_tracks: Vec<ObjectTrackSpec>,
     #[serde(default)]
     pub timeline_gaps: Vec<TimelineGap>,
 }
@@ -195,9 +218,17 @@ pub struct BoundRecordingMetadata {
     pub bound_joint_indices: Vec<usize>,
     pub bound_robot_indices: Vec<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bound_object_node_indices: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bound_object_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bound_object_default_trs: Vec<[f64; 7]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignored_mimic_joint_ids: Vec<String>,
     pub unmatched_joint_ids: Vec<String>,
     pub unmatched_robot_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmatched_object_ids: Vec<String>,
     pub timeline_gaps: Vec<TimelineGap>,
 }
 
@@ -229,6 +260,16 @@ pub struct DecodedBasePoseTrack {
     pub poses: Vec<LocalTrs>,
 }
 
+/// Decoded scene object 6-DoF pose track (in `frame`, unit quaternions).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DecodedObjectTrack {
+    pub node_id: String,
+    pub frame: ObjectTrackFrame,
+    pub time_table: usize,
+    pub interpolation: TrackInterpolation,
+    pub poses: Vec<LocalTrs>,
+}
+
 /// Validated, in-memory `.tlrec` v1 recording (independent of any specific `RobotModel`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RobotRecording {
@@ -239,6 +280,7 @@ pub struct RobotRecording {
     pub time_tables: Vec<DecodedTimeTable>,
     pub joint_tracks: Vec<DecodedJointTrack>,
     pub base_pose_tracks: Vec<DecodedBasePoseTrack>,
+    pub object_tracks: Vec<DecodedObjectTrack>,
     pub timeline_gaps: Vec<TimelineGap>,
 }
 
@@ -268,6 +310,15 @@ pub struct BasePoseTrackInput {
 }
 
 #[derive(Debug, Clone)]
+pub struct ObjectTrackInput {
+    pub node_id: String,
+    pub frame: ObjectTrackFrame,
+    pub time_table: usize,
+    pub interpolation: TrackInterpolation,
+    pub poses: Vec<LocalTrs>,
+}
+
+#[derive(Debug, Clone)]
 pub struct RecordingBuildInput {
     pub source_format: String,
     pub start_time_ns: Option<String>,
@@ -276,6 +327,7 @@ pub struct RecordingBuildInput {
     pub time_tables: Vec<TimeTableInput>,
     pub joint_tracks: Vec<JointTrackInput>,
     pub base_pose_tracks: Vec<BasePoseTrackInput>,
+    pub object_tracks: Vec<ObjectTrackInput>,
 }
 
 /// Result of evaluating a bound recording at exact timestamp `t_ns`.
@@ -286,7 +338,15 @@ pub struct ReplaySampleResult {
     pub active_gap: Option<(u64, u64)>,
     pub joint_statuses: Vec<TrackStatus>,
     pub robot_base_statuses: Vec<TrackStatus>,
+    pub object_statuses: Vec<TrackStatus>,
+    pub object_local_trs: Vec<LocalTrs>,
     pub solve: SolveResult,
+}
+
+#[derive(Debug, Clone)]
+struct BoundObjectBinding {
+    track_index: usize,
+    default_trs: LocalTrs,
 }
 
 /// Recording pre-bound to a specific [`RobotModel`] for zero-allocation per-frame evaluation.
@@ -301,6 +361,8 @@ pub struct BoundRecording {
     joint_track_for_model_joint: Vec<Option<usize>>,
     /// `base_track_for_robot[ri]` = index into `recording.base_pose_tracks`, if tracked.
     base_track_for_robot: Vec<Option<usize>>,
+    /// Bound scene object tracks aligned with `bound_metadata.bound_object_node_indices`.
+    bound_objects: Vec<BoundObjectBinding>,
     /// Cached model default joint values so leading gaps / untracked joints avoid reallocating.
     default_joints: Vec<f64>,
     /// Cached model mimic order (`(mimic_ji, driver_ji)`) so mimic joints inherit driver gap status.
@@ -311,6 +373,7 @@ pub struct BoundRecording {
     /// Reusable scratch vectors for zero-allocation `sample_into_buffers`.
     scratch_joints: Vec<f64>,
     scratch_bases: Vec<LocalTrs>,
+    scratch_objects: Vec<LocalTrs>,
 }
 
 /// Pure, deterministic playback clock (never holds pose state — always drives stateless `sample_at`).
@@ -531,6 +594,12 @@ impl RobotRecording {
             return Err(RobotError::new(format!(
                 "TLRC basePoseTracks count ({}) exceeds limit ({MAX_BASE_TRACKS})",
                 header.base_pose_tracks.len()
+            )));
+        }
+        if header.object_tracks.len() > MAX_OBJECT_TRACKS {
+            return Err(RobotError::new(format!(
+                "TLRC objectTracks count ({}) exceeds limit ({MAX_OBJECT_TRACKS})",
+                header.object_tracks.len()
             )));
         }
 
@@ -823,6 +892,90 @@ impl RobotRecording {
             });
         }
 
+        // 4. Decode and validate scene object pose tracks.
+        let mut seen_object_ids: HashSet<String> =
+            HashSet::with_capacity(header.object_tracks.len());
+        let mut object_tracks = Vec::with_capacity(header.object_tracks.len());
+        for (oi, spec) in header.object_tracks.iter().enumerate() {
+            let nid = spec.node_id.trim();
+            if nid.is_empty() {
+                return Err(RobotError::new(format!(
+                    "objectTracks[{oi}].nodeId must be non-empty"
+                )));
+            }
+            if !seen_object_ids.insert(nid.to_string()) {
+                return Err(RobotError::new(format!("duplicate objectTrack for nodeId `{nid}`")));
+            }
+            let tt = time_tables.get(spec.time_table).ok_or_else(|| {
+                RobotError::new(format!(
+                    "objectTracks[{oi}] references out-of-bounds timeTable {}",
+                    spec.time_table
+                ))
+            })?;
+            if !spec.byte_offset.is_multiple_of(8) {
+                return Err(RobotError::new(format!(
+                    "objectTracks[{oi}].byteOffset ({}) must be 8-byte aligned",
+                    spec.byte_offset
+                )));
+            }
+            let count = tt.timestamps_ns.len();
+            let vals = count.checked_mul(7).ok_or_else(|| {
+                RobotError::new(format!("objectTracks[{oi}] value count overflow"))
+            })?;
+            decoded_value_budget = decoded_value_budget
+                .checked_add(vals)
+                .filter(|&v| v <= MAX_TOTAL_DECODED_VALUES)
+                .ok_or_else(|| {
+                    RobotError::new(format!(
+                        "TLRC total decoded values exceeds limit ({MAX_TOTAL_DECODED_VALUES})"
+                    ))
+                })?;
+            let byte_len = vals.checked_mul(8).ok_or_else(|| {
+                RobotError::new(format!("objectTracks[{oi}] byte length overflow"))
+            })?;
+            let end = spec.byte_offset.checked_add(byte_len).ok_or_else(|| {
+                RobotError::new(format!("objectTracks[{oi}] byte range overflow"))
+            })?;
+            if end > payload.len() {
+                return Err(RobotError::new(format!(
+                    "objectTracks[{oi}] range [{}..{end}] exceeds payload ({} bytes)",
+                    spec.byte_offset,
+                    payload.len()
+                )));
+            }
+            let slice = &payload[spec.byte_offset..end];
+            let mut poses = Vec::with_capacity(count);
+            for (si, chunk) in slice.as_chunks::<56>().0.iter().enumerate() {
+                let mut d = [0.0f64; 7];
+                for (k, &c8) in chunk.as_chunks::<8>().0.iter().enumerate() {
+                    let v = f64::from_le_bytes(c8);
+                    if !v.is_finite() {
+                        return Err(RobotError::new(format!(
+                            "objectTracks[{oi}] (`{nid}`) sample {si} component {k} is non-finite"
+                        )));
+                    }
+                    d[k] = v;
+                }
+                let q_len = (d[3] * d[3] + d[4] * d[4] + d[5] * d[5] + d[6] * d[6]).sqrt();
+                if !q_len.is_finite() || q_len <= 1e-12 {
+                    return Err(RobotError::new(format!(
+                        "objectTracks[{oi}] (`{nid}`) sample {si} has zero-length quaternion"
+                    )));
+                }
+                poses.push(LocalTrs {
+                    translation: [d[0], d[1], d[2]],
+                    rotation: [d[3] / q_len, d[4] / q_len, d[5] / q_len, d[6] / q_len],
+                });
+            }
+            object_tracks.push(DecodedObjectTrack {
+                node_id: nid.to_string(),
+                frame: spec.frame,
+                time_table: spec.time_table,
+                interpolation: spec.interpolation,
+                poses,
+            });
+        }
+
         // Validate optional declared `timelineGaps` structure if provided, then derive canonical
         // merged timeline gaps from all tracks so runtime UIs always stay consistent.
         let mut prev_tg_end: Option<u64> = None;
@@ -845,6 +998,7 @@ impl RobotRecording {
             .iter()
             .map(|t| t.time_table)
             .chain(base_pose_tracks.iter().map(|t| t.time_table))
+            .chain(object_tracks.iter().map(|t| t.time_table))
             .collect();
         let timeline_gaps = merge_timeline_gaps(&time_tables, &track_table_indices);
 
@@ -856,6 +1010,7 @@ impl RobotRecording {
             time_tables,
             joint_tracks,
             base_pose_tracks,
+            object_tracks,
             timeline_gaps,
         })
     }
@@ -970,6 +1125,83 @@ impl BoundRecording {
             }
         }
 
+        // Bind scene object pose tracks (`semanticId` priority, then unique node `name`).
+        let scene_objects = model.scene_objects();
+        let mut obj_by_sem: HashMap<&str, Option<usize>> =
+            HashMap::with_capacity(scene_objects.len());
+        let mut obj_by_name: HashMap<&str, Option<usize>> =
+            HashMap::with_capacity(scene_objects.len());
+        for (si, so) in scene_objects.iter().enumerate() {
+            if let Some(ref sid) = so.semantic_id {
+                obj_by_sem.entry(sid.as_str()).and_modify(|slot| *slot = None).or_insert(Some(si));
+            }
+            if !so.name.is_empty() {
+                obj_by_name
+                    .entry(so.name.as_str())
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(si));
+            }
+        }
+
+        let mut bound_objects: Vec<BoundObjectBinding> = Vec::new();
+        let mut bound_object_node_indices: Vec<usize> = Vec::new();
+        let mut bound_object_ids: Vec<String> = Vec::new();
+        let mut bound_object_default_trs: Vec<[f64; 7]> = Vec::new();
+        let mut unmatched_object_ids: Vec<String> = Vec::new();
+        let mut seen_object_nodes: HashSet<usize> = HashSet::new();
+
+        for (oi, track) in recording.object_tracks.iter().enumerate() {
+            let resolved_si = if let Some(&opt) = obj_by_sem.get(track.node_id.as_str()) {
+                match opt {
+                    Some(si) => Some(si),
+                    None => {
+                        return Err(RobotError::new(format!(
+                            "ambiguous objectTrack nodeId `{}` matches multiple semanticIds",
+                            track.node_id
+                        )));
+                    }
+                }
+            } else if let Some(&opt) = obj_by_name.get(track.node_id.as_str()) {
+                match opt {
+                    Some(si) => Some(si),
+                    None => {
+                        return Err(RobotError::new(format!(
+                            "ambiguous objectTrack nodeId `{}` matches multiple node names",
+                            track.node_id
+                        )));
+                    }
+                }
+            } else {
+                None
+            };
+
+            if let Some(si) = resolved_si {
+                let so = &scene_objects[si];
+                if !seen_object_nodes.insert(so.node_index) {
+                    return Err(RobotError::new(format!(
+                        "multiple objectTracks bind to scene node {} (`{}`)",
+                        so.node_index, track.node_id
+                    )));
+                }
+                let def = LocalTrs { translation: so.bind_t, rotation: so.bind_q };
+                bound_objects.push(BoundObjectBinding { track_index: oi, default_trs: def });
+                bound_object_node_indices.push(so.node_index);
+                bound_object_ids.push(track.node_id.clone());
+                bound_object_default_trs.push([
+                    def.translation[0],
+                    def.translation[1],
+                    def.translation[2],
+                    def.rotation[0],
+                    def.rotation[1],
+                    def.rotation[2],
+                    def.rotation[3],
+                ]);
+                bound_table_indices.push(track.time_table);
+            } else {
+                unmatched_object_ids.push(track.node_id.clone());
+            }
+        }
+
         let timeline_gaps = merge_timeline_gaps(&recording.time_tables, &bound_table_indices);
         let bound_metadata = BoundRecordingMetadata {
             schema_version: TLREC_SCHEMA_VERSION,
@@ -979,15 +1211,20 @@ impl BoundRecording {
             metadata: recording.metadata.clone(),
             bound_joint_indices,
             bound_robot_indices,
+            bound_object_node_indices,
+            bound_object_ids,
+            bound_object_default_trs,
             ignored_mimic_joint_ids,
             unmatched_joint_ids,
             unmatched_robot_ids,
+            unmatched_object_ids,
             timeline_gaps,
         };
         let bound_metadata_json = serde_json::to_string(&bound_metadata)
             .map_err(|e| RobotError::new(format!("failed to serialize recording metadata: {e}")))?;
 
         let default_joints = model.default_joint_values();
+        let scratch_objects: Vec<LocalTrs> = bound_objects.iter().map(|b| b.default_trs).collect();
         Ok(Self {
             recording,
             model_handle,
@@ -996,12 +1233,14 @@ impl BoundRecording {
             robot_count,
             joint_track_for_model_joint,
             base_track_for_robot,
+            bound_objects,
             default_joints: default_joints.clone(),
             mimic_order: model.mimic_order().to_vec(),
             bound_metadata,
             bound_metadata_json,
             scratch_joints: default_joints,
             scratch_bases: vec![LocalTrs::IDENTITY; robot_count],
+            scratch_objects,
         })
     }
 
@@ -1021,6 +1260,16 @@ impl BoundRecording {
         &self.recording
     }
 
+    pub fn bound_object_count(&self) -> usize {
+        self.bound_objects.len()
+    }
+
+    pub fn recording_buffer_doubles(&self, model: &RobotModel) -> usize {
+        model
+            .recording_buffer_doubles()
+            .saturating_add(self.bound_objects.len().saturating_mul(TRS_STRIDE))
+    }
+
     pub(crate) fn matches_model(&self, model_handle: i64, model: &RobotModel) -> bool {
         self.model_handle == model_handle && self.model_fingerprint == model.fingerprint()
     }
@@ -1034,8 +1283,9 @@ impl BoundRecording {
         if self.model_fingerprint != model.fingerprint() {
             return Err(RobotError::new("recording was bound to a different RobotModel"));
         }
+        let obj_count = self.bound_objects.len();
         let mut status_buf =
-            vec![TrackStatus::Untracked as u8; self.joint_count + self.robot_count];
+            vec![TrackStatus::Untracked as u8; self.joint_count + self.robot_count + obj_count];
         let mut gap_info = [0u64; 3];
         let clamped_t = self.evaluate_tracks_into_scratch(t_ns, &mut status_buf, &mut gap_info);
         let solve = model.solve_with_bases(&self.scratch_joints, &self.scratch_bases)?;
@@ -1050,8 +1300,13 @@ impl BoundRecording {
             if gap_info[1] == NO_GAP_SENTINEL_NS { None } else { Some((gap_info[1], gap_info[2])) };
         let joint_statuses =
             status_buf[..self.joint_count].iter().map(|&b| byte_to_track_status(b)).collect();
-        let robot_base_statuses =
-            status_buf[self.joint_count..].iter().map(|&b| byte_to_track_status(b)).collect();
+        let base_end = self.joint_count + self.robot_count;
+        let robot_base_statuses = status_buf[self.joint_count..base_end]
+            .iter()
+            .map(|&b| byte_to_track_status(b))
+            .collect();
+        let object_statuses =
+            status_buf[base_end..].iter().map(|&b| byte_to_track_status(b)).collect();
 
         Ok(ReplaySampleResult {
             time_ns: clamped_t,
@@ -1059,14 +1314,16 @@ impl BoundRecording {
             active_gap,
             joint_statuses,
             robot_base_statuses,
+            object_statuses,
+            object_local_trs: self.scratch_objects.clone(),
             solve,
         })
     }
 
     /// Zero-allocation stateless evaluation writing poses into `buf` (length >=
-    /// `model.recording_buffer_doubles()`), per-track status bytes into `out_track_status`
-    /// (length >= `joint_count + robot_count`), and `[overall_status, gap_start_ns, gap_end_ns]`
-    /// into `out_gap_info`.
+    /// `self.recording_buffer_doubles(model)`), per-track status bytes into `out_track_status`
+    /// (length >= `joint_count + robot_count + bound_object_count`), and
+    /// `[overall_status, gap_start_ns, gap_end_ns]` into `out_gap_info`.
     pub fn sample_into_buffers(
         &mut self,
         t_ns: u64,
@@ -1078,14 +1335,15 @@ impl BoundRecording {
         if self.model_fingerprint != model.fingerprint() {
             return Err(RobotError::new("recording was bound to a different RobotModel"));
         }
-        let needed_doubles = model.recording_buffer_doubles();
+        let base_doubles = model.recording_buffer_doubles();
+        let needed_doubles = self.recording_buffer_doubles(model);
         if buf.len() < needed_doubles {
             return Err(RobotError::new(format!(
                 "recording shared buffer too small: got {} doubles, need {needed_doubles}",
                 buf.len()
             )));
         }
-        let needed_status = self.joint_count + self.robot_count;
+        let needed_status = self.joint_count + self.robot_count + self.bound_objects.len();
         if out_track_status.len() < needed_status {
             return Err(RobotError::new(format!(
                 "track status buffer too small: got {}, need {needed_status}",
@@ -1097,7 +1355,18 @@ impl BoundRecording {
             &mut out_track_status[..needed_status],
             out_gap_info,
         );
-        model.solve_with_bases_into_buffer(&self.scratch_joints, &self.scratch_bases, buf)
+        model.solve_with_bases_into_buffer(&self.scratch_joints, &self.scratch_bases, buf)?;
+        for (i, pose) in self.scratch_objects.iter().enumerate() {
+            let off = base_doubles + i * TRS_STRIDE;
+            buf[off] = pose.translation[0];
+            buf[off + 1] = pose.translation[1];
+            buf[off + 2] = pose.translation[2];
+            buf[off + 3] = pose.rotation[0];
+            buf[off + 4] = pose.rotation[1];
+            buf[off + 5] = pose.rotation[2];
+            buf[off + 6] = pose.rotation[3];
+        }
+        Ok(())
     }
 
     fn evaluate_tracks_into_scratch(
@@ -1195,6 +1464,43 @@ impl BoundRecording {
             }
         }
 
+        // 3. Sample bound scene object pose tracks.
+        let obj_status_off = self.joint_count + self.robot_count;
+        for (oi, binding) in self.bound_objects.iter().enumerate() {
+            bound_count += 1;
+            let track = &self.recording.object_tracks[binding.track_index];
+            let table = &self.recording.time_tables[track.time_table];
+            let (raw_pose, status, gap_span) =
+                sample_pose_track(table, &track.poses, track.interpolation, t, dur);
+            let gltf_pose = if status == TrackStatus::NoData {
+                binding.default_trs
+            } else {
+                match track.frame {
+                    ObjectTrackFrame::RosRep103 => ros_pose_to_gltf(raw_pose),
+                    ObjectTrackFrame::Gltf => raw_pose,
+                }
+            };
+            self.scratch_objects[oi] = gltf_pose;
+            out_status[obj_status_off + oi] = status as u8;
+            match status {
+                TrackStatus::Valid => valid_count += 1,
+                TrackStatus::Gap => {
+                    gap_count += 1;
+                    if let Some((gs, ge)) = gap_span {
+                        gap_start_min = gap_start_min.min(gs);
+                        gap_end_max = gap_end_max.max(ge);
+                    }
+                }
+                TrackStatus::NoData => {
+                    if let Some((gs, ge)) = gap_span {
+                        gap_start_min = gap_start_min.min(gs);
+                        gap_end_max = gap_end_max.max(ge);
+                    }
+                }
+                TrackStatus::Untracked => {}
+            }
+        }
+
         let overall = if bound_count == 0 {
             ReplayOverallStatus::NoData
         } else if valid_count == bound_count {
@@ -1251,6 +1557,12 @@ pub fn encode_tlrec(input: &RecordingBuildInput) -> Result<Vec<u8>, RobotError> 
         return Err(RobotError::new(format!(
             "base_pose_tracks ({}) exceeds limit ({MAX_BASE_TRACKS})",
             input.base_pose_tracks.len()
+        )));
+    }
+    if input.object_tracks.len() > MAX_OBJECT_TRACKS {
+        return Err(RobotError::new(format!(
+            "object_tracks ({}) exceeds limit ({MAX_OBJECT_TRACKS})",
+            input.object_tracks.len()
         )));
     }
     if let Some(ref origin) = input.metadata.origin_offset_ros {
@@ -1473,6 +1785,77 @@ pub fn encode_tlrec(input: &RecordingBuildInput) -> Result<Vec<u8>, RobotError> 
         track_table_indices.push(bt.time_table);
     }
 
+    let mut object_specs = Vec::with_capacity(input.object_tracks.len());
+    let mut seen_oids: HashSet<String> = HashSet::new();
+
+    for (oi, ot) in input.object_tracks.iter().enumerate() {
+        let nid = ot.node_id.trim();
+        if nid.is_empty() {
+            return Err(RobotError::new(format!("object_tracks[{oi}].node_id must be non-empty")));
+        }
+        if !seen_oids.insert(nid.to_string()) {
+            return Err(RobotError::new(format!("duplicate object_track node_id `{nid}`")));
+        }
+        let tt = input.time_tables.get(ot.time_table).ok_or_else(|| {
+            RobotError::new(format!(
+                "object_tracks[{oi}] time_table {} out of bounds",
+                ot.time_table
+            ))
+        })?;
+        if ot.poses.len() != tt.timestamps_ns.len() {
+            return Err(RobotError::new(format!(
+                "object_tracks[{oi}] (`{nid}`) pose count ({}) != time_table count ({})",
+                ot.poses.len(),
+                tt.timestamps_ns.len()
+            )));
+        }
+        let pose_vals =
+            ot.poses.len().checked_mul(7).ok_or_else(|| {
+                RobotError::new(format!("object_tracks[{oi}] value count overflow"))
+            })?;
+        decoded_value_budget = decoded_value_budget
+            .checked_add(pose_vals)
+            .filter(|&v| v <= MAX_TOTAL_DECODED_VALUES)
+            .ok_or_else(|| {
+                RobotError::new(format!(
+                    "encoded TLRC total decoded values exceeds limit ({MAX_TOTAL_DECODED_VALUES})"
+                ))
+            })?;
+        pad_to_8(&mut payload, 0);
+        let byte_offset = payload.len();
+        for (si, pose) in ot.poses.iter().enumerate() {
+            if !pose.translation.iter().all(|v| v.is_finite())
+                || !pose.rotation.iter().all(|v| v.is_finite())
+            {
+                return Err(RobotError::new(format!(
+                    "object_tracks[{oi}] (`{nid}`) sample {si} is non-finite"
+                )));
+            }
+            let q = pose.rotation;
+            let q_len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+            if !q_len.is_finite() || q_len <= 1e-12 {
+                return Err(RobotError::new(format!(
+                    "object_tracks[{oi}] (`{nid}`) sample {si} has zero-length quaternion"
+                )));
+            }
+            let qn = [q[0] / q_len, q[1] / q_len, q[2] / q_len, q[3] / q_len];
+            for v in pose.translation {
+                payload.extend_from_slice(&v.to_le_bytes());
+            }
+            for v in qn {
+                payload.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        object_specs.push(ObjectTrackSpec {
+            node_id: nid.to_string(),
+            frame: ot.frame,
+            time_table: ot.time_table,
+            interpolation: ot.interpolation,
+            byte_offset,
+        });
+        track_table_indices.push(ot.time_table);
+    }
+
     pad_to_8(&mut payload, 0);
 
     let timeline_gaps = merge_timeline_gaps(&decoded_tables_for_gaps, &track_table_indices);
@@ -1485,6 +1868,7 @@ pub fn encode_tlrec(input: &RecordingBuildInput) -> Result<Vec<u8>, RobotError> 
         time_tables: table_specs,
         joint_tracks: joint_specs,
         base_pose_tracks: base_specs,
+        object_tracks: object_specs,
         timeline_gaps,
     };
 

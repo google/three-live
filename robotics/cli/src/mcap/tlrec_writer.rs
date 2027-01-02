@@ -1089,6 +1089,7 @@ pub fn convert_mcap(
         time_tables,
         joint_tracks,
         base_pose_tracks,
+        object_tracks: vec![],
     };
 
     let tlrec = encode_tlrec(&input).map_err(|e| format!("failed to encode .tlrec: {e}"))?;

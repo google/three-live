@@ -33,10 +33,12 @@ const MAX_RECORDING_BYTES: usize = 64 * 1024 * 1024;
 const MAX_TLREC_HEADER_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TIME_TABLES: usize = 256;
 const MAX_BASE_TRACKS: usize = 1024;
+const MAX_OBJECT_TRACKS: usize = 1024;
 const MAX_SAMPLES_PER_TABLE: usize = 1_000_000;
 const MAX_GAPS_PER_TABLE: usize = 65_536;
 const MAX_TOTAL_DECODED_VALUES: usize = 8_000_000;
 const MAX_SAFE_TIME_NS: u64 = 9_007_199_254_740_991;
+const Q_ROS_TO_GLTF_FRONT_Z: [f64; 4] = [-0.5, -0.5, -0.5, 0.5];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum JointKind {
@@ -106,11 +108,20 @@ pub(crate) struct CliReplaySample {
     pub(crate) resolved_joints: Vec<f64>,
 }
 
+struct CliSceneObjectNode {
+    node_index: usize,
+    semantic_id: Option<String>,
+    name: String,
+    bind_t: [f64; 3],
+    bind_q: [f64; 4],
+}
+
 struct ParsedCliRobot {
     robots: Vec<RobotRootDef>,
     joints: Vec<JointDef>,
     joint_lookup: HashMap<String, usize>,
     mimic_order: Vec<(usize, usize)>,
+    scene_objects: Vec<CliSceneObjectNode>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,8 +144,10 @@ pub(crate) struct BoundCliRecording {
     time_tables: Vec<CliTimeTable>,
     joint_tracks: Vec<CliJointTrack>,
     base_pose_tracks: Vec<CliBasePoseTrack>,
+    object_tracks: Vec<CliObjectTrack>,
     joint_to_track: Vec<Option<usize>>,
     robot_to_base_track: Vec<Option<usize>>,
+    bound_objects: Vec<BoundCliObject>,
     timeline_gaps: Vec<CliTimelineGap>,
 }
 
@@ -164,6 +177,26 @@ struct CliBasePoseTrack {
     time_table: usize,
     interp: CliInterp,
     poses: Vec<Pose3d>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CliObjectTrackFrame {
+    RosRep103,
+    Gltf,
+}
+
+struct CliObjectTrack {
+    node_id: String,
+    frame: CliObjectTrackFrame,
+    time_table: usize,
+    interp: CliInterp,
+    poses: Vec<Pose3d>,
+}
+
+struct BoundCliObject {
+    node_index: usize,
+    track_index: usize,
+    default_pose: Pose3d,
 }
 
 /// Parses `--joints "j1=0.5,j2=-0.3"` into `(joint_id, value)` pairs.
@@ -1067,7 +1100,44 @@ fn parse_cli_robot(root: &Value, require_movable: bool) -> Result<ParsedCliRobot
         joints[dep].default_value = derived;
     }
 
-    Ok(ParsedCliRobot { robots, joints, joint_lookup, mimic_order })
+    let mut excluded_from_objects = vec![false; node_count];
+    for (ni, r_opt) in node_robot_idx.iter().enumerate() {
+        if r_opt.is_some() {
+            let mut cur = Some(ni);
+            while let Some(u) = cur {
+                if excluded_from_objects[u] {
+                    break;
+                }
+                excluded_from_objects[u] = true;
+                cur = parent_of[u];
+            }
+        }
+    }
+    let mut scene_objects: Vec<CliSceneObjectNode> = Vec::new();
+    for &ni in &active_order {
+        if excluded_from_objects[ni] {
+            continue;
+        }
+        let node = &nodes[ni];
+        if node.get("matrix").is_some_and(|v| !v.is_null()) {
+            continue;
+        }
+        let semantic_id = extract_semantic_id(node);
+        let name = node.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        if semantic_id.is_none() && name.is_empty() {
+            continue;
+        }
+        let (bind_t, bind_q) = extract_soft_node_local_tq(node);
+        scene_objects.push(CliSceneObjectNode {
+            node_index: ni,
+            semantic_id,
+            name,
+            bind_t,
+            bind_q,
+        });
+    }
+
+    Ok(ParsedCliRobot { robots, joints, joint_lookup, mimic_order, scene_objects })
 }
 
 impl ParsedCliRobot {
@@ -1522,6 +1592,73 @@ impl BoundCliRecording {
             });
         }
 
+        let raw_objs = match hdr.get("objectTracks") {
+            None => Vec::new(),
+            Some(v) => v
+                .as_array()
+                .ok_or_else(|| ".tlrec objectTracks must be an array".to_string())?
+                .clone(),
+        };
+        if raw_objs.len() > MAX_OBJECT_TRACKS {
+            return Err("recording exceeds maximum object track count".to_string());
+        }
+        let mut object_tracks = Vec::with_capacity(raw_objs.len());
+        let mut seen_o = HashSet::new();
+        for sp in &raw_objs {
+            let frame = match sp.get("frame").and_then(Value::as_str) {
+                Some("ros-rep103") => CliObjectTrackFrame::RosRep103,
+                Some("gltf") => CliObjectTrackFrame::Gltf,
+                _ => return Err("unsupported objectTrack frame".to_string()),
+            };
+            let nid = sp
+                .get("nodeId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "invalid nodeId in .tlrec".to_string())?
+                .to_string();
+            if !seen_o.insert(nid.clone()) {
+                return Err(format!("duplicate objectTrack `{nid}`"));
+            }
+            let tt = sp
+                .get("timeTable")
+                .and_then(Value::as_u64)
+                .and_then(|x| usize::try_from(x).ok())
+                .filter(|&i| i < time_tables.len())
+                .ok_or_else(|| format!("invalid timeTable on objectTrack `{nid}`"))?;
+            let interp = parse_interp(sp)?;
+            let off = sp
+                .get("byteOffset")
+                .and_then(Value::as_u64)
+                .and_then(|x| usize::try_from(x).ok())
+                .filter(|&o| o.is_multiple_of(8))
+                .ok_or_else(|| format!("invalid byteOffset on objectTrack `{nid}`"))?;
+            let count = time_tables[tt].timestamps_ns.len();
+            add_budget(count * 7)?;
+            let end = off
+                .checked_add(count * 56)
+                .filter(|&e| e <= payload.len())
+                .ok_or_else(|| format!("objectTrack `{nid}` out of bounds"))?;
+            let mut poses = Vec::with_capacity(count);
+            for &ch in payload[off..end].as_chunks::<56>().0 {
+                let f = |i: usize| f64::from_le_bytes(ch[i * 8..i * 8 + 8].try_into().unwrap());
+                let t = [f(0), f(1), f(2)];
+                let q = normalize4([f(3), f(4), f(5), f(6)])
+                    .ok_or_else(|| format!("zero/non-finite quaternion in objectTrack `{nid}`"))?;
+                if !t.iter().all(|x| x.is_finite()) {
+                    return Err(format!("non-finite translation in objectTrack `{nid}`"));
+                }
+                poses.push((t, q));
+            }
+            object_tracks.push(CliObjectTrack {
+                node_id: nid,
+                frame,
+                time_table: tt,
+                interp,
+                poses,
+            });
+        }
+
         // Bind tracks to robot joints & roots (matching `robotics/core/src/recording.rs`).
         let mut qual: HashMap<String, usize> = HashMap::new();
         let mut unqual: HashMap<String, Option<usize>> = HashMap::new();
@@ -1591,6 +1728,65 @@ impl BoundCliRecording {
             }
         }
 
+        // Bind scene object pose tracks (`semanticId` priority, then unique node `name`).
+        let mut obj_by_sem: HashMap<&str, Option<usize>> =
+            HashMap::with_capacity(robot.scene_objects.len());
+        let mut obj_by_name: HashMap<&str, Option<usize>> =
+            HashMap::with_capacity(robot.scene_objects.len());
+        for (si, so) in robot.scene_objects.iter().enumerate() {
+            if let Some(ref sid) = so.semantic_id {
+                obj_by_sem.entry(sid.as_str()).and_modify(|slot| *slot = None).or_insert(Some(si));
+            }
+            if !so.name.is_empty() {
+                obj_by_name
+                    .entry(so.name.as_str())
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(si));
+            }
+        }
+        let mut bound_objects: Vec<BoundCliObject> = Vec::new();
+        let mut seen_object_nodes: HashSet<usize> = HashSet::new();
+        for (oi, tr) in object_tracks.iter().enumerate() {
+            let resolved_si = if let Some(&opt) = obj_by_sem.get(tr.node_id.as_str()) {
+                match opt {
+                    Some(si) => Some(si),
+                    None => {
+                        return Err(format!(
+                            "ambiguous objectTrack nodeId `{}` matches multiple semanticIds",
+                            tr.node_id
+                        ));
+                    }
+                }
+            } else if let Some(&opt) = obj_by_name.get(tr.node_id.as_str()) {
+                match opt {
+                    Some(si) => Some(si),
+                    None => {
+                        return Err(format!(
+                            "ambiguous objectTrack nodeId `{}` matches multiple node names",
+                            tr.node_id
+                        ));
+                    }
+                }
+            } else {
+                None
+            };
+            if let Some(si) = resolved_si {
+                let so = &robot.scene_objects[si];
+                if !seen_object_nodes.insert(so.node_index) {
+                    return Err(format!(
+                        "multiple objectTracks bind to scene node {} (`{}`)",
+                        so.node_index, tr.node_id
+                    ));
+                }
+                bound_objects.push(BoundCliObject {
+                    node_index: so.node_index,
+                    track_index: oi,
+                    default_pose: (so.bind_t, so.bind_q),
+                });
+                bound_table_indices.push(tr.time_table);
+            }
+        }
+
         let timeline_gaps = merge_timeline_gaps(&time_tables, &bound_table_indices);
 
         Ok(Self {
@@ -1599,8 +1795,10 @@ impl BoundCliRecording {
             time_tables,
             joint_tracks,
             base_pose_tracks,
+            object_tracks,
             joint_to_track,
             robot_to_base_track,
+            bound_objects,
             timeline_gaps,
         })
     }
@@ -1650,6 +1848,37 @@ impl BoundCliRecording {
             }
         }
 
+        let mut object_overrides = Vec::with_capacity(self.bound_objects.len());
+        for bo in &self.bound_objects {
+            bound_count += 1;
+            let tr = &self.object_tracks[bo.track_index];
+            let tt = &self.time_tables[tr.time_table];
+            let (raw_pose, st) = sample_pose_track(tt, &tr.poses, tr.interp, t);
+            let (lt, lq) = if st == 2 {
+                bo.default_pose
+            } else {
+                match tr.frame {
+                    CliObjectTrackFrame::RosRep103 => ros_pose_to_gltf(raw_pose),
+                    CliObjectTrackFrame::Gltf => raw_pose,
+                }
+            };
+            match st {
+                0 => valid_count += 1,
+                1 => gap_count += 1,
+                _ => {}
+            }
+            let t32 = [lt[0] as f32, lt[1] as f32, lt[2] as f32];
+            let q32 = [lq[0] as f32, lq[1] as f32, lq[2] as f32, lq[3] as f32];
+            if !t32.iter().all(|x| x.is_finite()) || !q32.iter().all(|x| x.is_finite()) {
+                return Err(format!("object `{}` transform overflowed f32 range", tr.node_id));
+            }
+            object_overrides.push(NodeLocalOverride {
+                node_index: bo.node_index,
+                translation: t32,
+                rotation: q32,
+            });
+        }
+
         let overall_status = if bound_count == 0 {
             CliReplayOverallStatus::NoData
         } else if valid_count == bound_count {
@@ -1667,8 +1896,9 @@ impl BoundCliRecording {
             find_active_timeline_gap(&self.timeline_gaps, t, self.duration_ns, overall_status)
         };
 
-        let (overrides, resolved_joints) =
+        let (mut overrides, resolved_joints) =
             self.robot.solve_values_and_bases(&values, Some(&bases))?;
+        overrides.extend(object_overrides);
         Ok(CliReplaySample { time_ns: t, overall_status, active_gap, overrides, resolved_joints })
     }
 }
@@ -1995,15 +2225,20 @@ fn node_semantic_type(node: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
+fn extract_semantic_id(node: &Value) -> Option<String> {
+    let pick = |v: &Value| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    let e = node.get("extras")?.as_object()?;
+    e.get("semanticId").and_then(pick).or_else(|| {
+        e.get("threeLive")
+            .and_then(Value::as_object)
+            .and_then(|tl| tl.get("semanticId"))
+            .and_then(pick)
+    })
+}
+
 fn resolve_node_id(node: &Value, ni: usize, prefix: &str) -> String {
-    if let Some(sid) = node
-        .get("extras")
-        .and_then(|e| e.get("semanticId"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return sid.to_string();
+    if let Some(sid) = extract_semantic_id(node) {
+        return sid;
     }
     if let Some(name) =
         node.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
@@ -2011,6 +2246,41 @@ fn resolve_node_id(node: &Value, ni: usize, prefix: &str) -> String {
         return name.to_string();
     }
     format!("{prefix}_{ni}")
+}
+
+fn ros_pose_to_gltf(pose: Pose3d) -> Pose3d {
+    (
+        quat_rotate(Q_ROS_TO_GLTF_FRONT_Z, pose.0),
+        quat_normalize(quat_mul(Q_ROS_TO_GLTF_FRONT_Z, pose.1)),
+    )
+}
+
+fn extract_soft_node_local_tq(node: &Value) -> ([f64; 3], [f64; 4]) {
+    let mut t = [0.0f64; 3];
+    let mut q = [0.0f64, 0.0, 0.0, 1.0];
+    if let Some(arr) = node.get("translation").and_then(Value::as_array) {
+        if arr.len() == 3 {
+            if let (Some(x), Some(y), Some(z)) = (arr[0].as_f64(), arr[1].as_f64(), arr[2].as_f64())
+            {
+                if x.is_finite() && y.is_finite() && z.is_finite() {
+                    t = [x, y, z];
+                }
+            }
+        }
+    }
+    if let Some(arr) = node.get("rotation").and_then(Value::as_array) {
+        if arr.len() == 4 {
+            if let (Some(x), Some(y), Some(z), Some(w)) =
+                (arr[0].as_f64(), arr[1].as_f64(), arr[2].as_f64(), arr[3].as_f64())
+            {
+                let len = (x * x + y * y + z * z + w * w).sqrt();
+                if len.is_finite() && len > 1e-12 {
+                    q = [x / len, y / len, z / len, w / len];
+                }
+            }
+        }
+    }
+    (t, q)
 }
 
 fn parse_node_bind_trs(ni: usize, node: &Value) -> Result<([f64; 3], [f64; 4], f64), String> {
@@ -2916,5 +3186,193 @@ mod tests {
         let meta_ref: Value =
             serde_json::from_str(r_ref["content"][1]["text"].as_str().unwrap()).unwrap();
         assert_eq!(meta_ref["robotics"]["mode"], "joints");
+    }
+
+    #[test]
+    fn cli_recording_object_tracks_gltf_ros_gap_and_unmatched() {
+        let gltf = serde_json::json!({
+            "asset": { "version": "2.0" },
+            "scenes": [{ "nodes": [0, 1, 2] }],
+            "scene": 0,
+            "nodes": [
+                {
+                    "name": "r0",
+                    "extras": {
+                        "semanticType": "robotics.robot",
+                        "semanticId": "r0",
+                        "threeLive": { "robotics": { "version": 1 } }
+                    }
+                },
+                {
+                    "name": "cube_a_raw",
+                    "translation": [0.1, 0.2, 0.3],
+                    "rotation": [0.0, 0.0, 0.0, 1.0],
+                    "extras": { "semanticId": "cube_a" }
+                },
+                {
+                    "name": "cube_b",
+                    "translation": [0.5, 0.6, 0.7]
+                }
+            ]
+        });
+        let glb = pack_glb(&serde_json::to_vec(&gltf).unwrap());
+
+        let pack_tlrec = |hdr: Value, payload: &[u8]| -> Vec<u8> {
+            let mut hb = serde_json::to_vec(&hdr).unwrap();
+            while !hb.len().is_multiple_of(8) {
+                hb.push(b' ');
+            }
+            let mut pb = payload.to_vec();
+            while !pb.len().is_multiple_of(8) {
+                pb.push(0);
+            }
+            let mut out = Vec::with_capacity(16 + hb.len() + pb.len());
+            out.extend_from_slice(b"TLRC");
+            out.extend_from_slice(&1u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&(hb.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(pb.len() as u32).to_le_bytes());
+            out.extend_from_slice(&hb);
+            out.extend_from_slice(&pb);
+            out
+        };
+
+        let mut p = Vec::new();
+        // Leading gap [0, 1s], valid [1s, 2s], interior gap [2s, 4s], valid at 4s.
+        let t_off = p.len();
+        for ts in [1_000_000_000u64, 2_000_000_000, 4_000_000_000] {
+            p.extend_from_slice(&ts.to_le_bytes());
+        }
+        let push_pose = |buf: &mut Vec<u8>, t: [f64; 3], q: [f64; 4]| {
+            for v in t {
+                buf.extend_from_slice(&v.to_le_bytes());
+            }
+            for v in q {
+                buf.extend_from_slice(&v.to_le_bytes());
+            }
+        };
+        // cube_a in gltf frame
+        let oa_off = p.len();
+        push_pose(&mut p, [1.0, 2.0, 3.0], [0.0, 0.0, 0.0, 1.0]);
+        push_pose(&mut p, [3.0, 4.0, 5.0], [0.0, 1.0, 0.0, 0.0]);
+        push_pose(&mut p, [9.0, 9.0, 9.0], [0.0, 0.0, 0.0, 1.0]);
+        // cube_b in ros-rep103 frame: (+1, 0, 0) ROS -> (0, 0, +1) glTF? Check with Q_ROS_TO_GLTF_FRONT_Z
+        let ob_off = p.len();
+        push_pose(&mut p, [1.0, 2.0, 3.0], [0.0, 0.0, 0.0, 1.0]);
+        push_pose(&mut p, [1.0, 2.0, 3.0], [0.0, 0.0, 0.0, 1.0]);
+        push_pose(&mut p, [4.0, 5.0, 6.0], [0.0, 0.0, 0.0, 1.0]);
+
+        let rec = pack_tlrec(
+            serde_json::json!({
+                "version": 1,
+                "sourceFormat": "synthetic",
+                "durationNs": 4_000_000_000u64,
+                "timeTables": [{
+                    "count": 3,
+                    "byteOffset": t_off,
+                    "gaps": [[2_000_000_000u64, 4_000_000_000u64]]
+                }],
+                "jointTracks": [],
+                "basePoseTracks": [],
+                "objectTracks": [
+                    { "nodeId": "cube_a", "frame": "gltf", "timeTable": 0, "interpolation": "linear", "byteOffset": oa_off },
+                    { "nodeId": "cube_b", "frame": "ros-rep103", "timeTable": 0, "interpolation": "step", "byteOffset": ob_off },
+                    { "nodeId": "nonexistent_prop", "frame": "gltf", "timeTable": 0, "interpolation": "linear", "byteOffset": oa_off }
+                ]
+            }),
+            &p,
+        );
+        let bound = bind_glb_recording(&glb, &rec).unwrap();
+
+        // Leading gap -> NoData, default/bind TRS preserved.
+        let s0 = bound.sample_at(500_000_000).unwrap();
+        assert_eq!(s0.overall_status, CliReplayOverallStatus::NoData);
+        assert_eq!(s0.active_gap, Some((0, 1_000_000_000)));
+        assert_eq!(s0.overrides.len(), 3); // 1 robot root + 2 bound objects (unmatched skipped)
+        let ov_a0 = s0.overrides.iter().find(|o| o.node_index == 1).unwrap();
+        assert!((ov_a0.translation[0] - 0.1).abs() < 1e-6);
+        assert!((ov_a0.translation[1] - 0.2).abs() < 1e-6);
+        assert!((ov_a0.translation[2] - 0.3).abs() < 1e-6);
+
+        // Midpoint interpolation at t=1.5s.
+        let s1 = bound.sample_at(1_500_000_000).unwrap();
+        assert_eq!(s1.overall_status, CliReplayOverallStatus::Valid);
+        assert_eq!(s1.active_gap, None);
+        let ov_a1 = s1.overrides.iter().find(|o| o.node_index == 1).unwrap();
+        assert!((ov_a1.translation[0] - 2.0).abs() < 1e-5);
+        assert!((ov_a1.translation[1] - 3.0).abs() < 1e-5);
+        assert!((ov_a1.translation[2] - 4.0).abs() < 1e-5);
+        let expected_b = ros_pose_to_gltf(([1.0, 2.0, 3.0], [0.0, 0.0, 0.0, 1.0]));
+        let ov_b1 = s1.overrides.iter().find(|o| o.node_index == 2).unwrap();
+        for k in 0..3 {
+            assert!((ov_b1.translation[k] as f64 - expected_b.0[k]).abs() < 1e-5);
+        }
+        for k in 0..4 {
+            assert!((ov_b1.rotation[k] as f64 - expected_b.1[k]).abs() < 1e-5);
+        }
+
+        // Interior gap at t=3.0s -> AllGap, holds t=2.0s sample.
+        let s_gap = bound.sample_at(3_000_000_000).unwrap();
+        assert_eq!(s_gap.overall_status, CliReplayOverallStatus::AllGap);
+        assert_eq!(s_gap.active_gap, Some((2_000_000_000, 4_000_000_000)));
+        let ov_ag = s_gap.overrides.iter().find(|o| o.node_index == 1).unwrap();
+        assert!((ov_ag.translation[0] - 3.0).abs() < 1e-5);
+        assert!((ov_ag.translation[1] - 4.0).abs() < 1e-5);
+        assert!((ov_ag.translation[2] - 5.0).abs() < 1e-5);
+
+        // Duplicate binding to same node via semanticId and name is rejected.
+        let dup_rec = pack_tlrec(
+            serde_json::json!({
+                "version": 1,
+                "sourceFormat": "synthetic",
+                "durationNs": 4_000_000_000u64,
+                "timeTables": [{ "count": 3, "byteOffset": t_off, "gaps": [] }],
+                "objectTracks": [
+                    { "nodeId": "cube_a", "frame": "gltf", "timeTable": 0, "interpolation": "linear", "byteOffset": oa_off },
+                    { "nodeId": "cube_a_raw", "frame": "gltf", "timeTable": 0, "interpolation": "linear", "byteOffset": oa_off }
+                ]
+            }),
+            &p,
+        );
+        assert!(bind_glb_recording(&glb, &dup_rec).is_err());
+
+        // Ambiguous node name is rejected.
+        let amb_gltf = serde_json::json!({
+            "asset": { "version": "2.0" },
+            "scenes": [{ "nodes": [0, 1] }],
+            "scene": 0,
+            "nodes": [{ "name": "dup" }, { "name": "dup" }]
+        });
+        let amb_glb = pack_glb(&serde_json::to_vec(&amb_gltf).unwrap());
+        let amb_rec = pack_tlrec(
+            serde_json::json!({
+                "version": 1,
+                "sourceFormat": "synthetic",
+                "durationNs": 4_000_000_000u64,
+                "timeTables": [{ "count": 3, "byteOffset": t_off, "gaps": [] }],
+                "objectTracks": [
+                    { "nodeId": "dup", "frame": "gltf", "timeTable": 0, "interpolation": "linear", "byteOffset": oa_off }
+                ]
+            }),
+            &p,
+        );
+        assert!(bind_glb_recording(&amb_glb, &amb_rec).is_err());
+
+        // Robot-owned node `r0` is excluded from objectTracks (stays unmatched).
+        let rob_rec = pack_tlrec(
+            serde_json::json!({
+                "version": 1,
+                "sourceFormat": "synthetic",
+                "durationNs": 4_000_000_000u64,
+                "timeTables": [{ "count": 3, "byteOffset": t_off, "gaps": [] }],
+                "objectTracks": [
+                    { "nodeId": "r0", "frame": "gltf", "timeTable": 0, "interpolation": "linear", "byteOffset": oa_off }
+                ]
+            }),
+            &p,
+        );
+        let bound_rob = bind_glb_recording(&glb, &rob_rec).unwrap();
+        assert_eq!(bound_rob.sample_at(1_500_000_000).unwrap().overrides.len(), 1);
+        // only robot root
     }
 }

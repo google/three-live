@@ -4449,7 +4449,7 @@ three-live-cli validate robot.glb
 
 ### Step 3 — Drop it into `<three-live>`
 
-For lightweight desktop + static Quick Look/Scene Viewer (`~284 KB gz` + `<= 22 KB gz` robotics add-on):
+For lightweight desktop + static Quick Look/Scene Viewer (`~284 KB gz` + `<= 24 KB gz` robotics add-on):
 
 ```html
 <script type="module">
@@ -4589,7 +4589,7 @@ Useful flags supported by both converters:
 
 ## 4. Web API (`three-live/robotics`)
 
-Adding `three-live/robotics` (`<= 22 KB gz`) adds **0 bytes** to `three-live-viewer.min.js` and `three-live.min.js`.
+Adding `three-live/robotics` (`<= 24 KB gz`) adds **0 bytes** to `three-live-viewer.min.js` and `three-live.min.js`.
 
 ### Element attributes
 

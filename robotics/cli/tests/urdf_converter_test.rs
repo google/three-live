@@ -983,6 +983,7 @@ fn cli_convert_and_inspect_glb_tlrec_and_embedded_glb() {
             values: vec![0.0, 0.5, 1.0, 1.5],
         }],
         base_pose_tracks: vec![],
+        object_tracks: vec![],
     })
     .unwrap();
     let embedded = embed_tlrec_into_glb(&glb, &rec_bytes).unwrap();

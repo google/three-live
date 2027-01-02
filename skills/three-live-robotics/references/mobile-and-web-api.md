@@ -22,7 +22,7 @@ All three platforms evaluate `f64` forward kinematics and stateless `.tlrec` v1 
 
 ## 1. Web (`three-live/robotics`, `dist/three-live-robotics.min.js`)
 
-- **Size:** `<= 22 KB gz`, **0 B** added to `three-live-viewer.min.js` and `three-live.min.js`.
+- **Size:** `<= 24 KB gz`, **0 B** added to `three-live-viewer.min.js` and `three-live.min.js`.
 - **Script order:** Always load `three-live-robotics.min.js` *before* `three-live.min.js` / `three-live-viewer.min.js` so `<three-live>` receives the plugin before upgrading and parsing `src`.
 
 ### Attributes on `<three-live>`

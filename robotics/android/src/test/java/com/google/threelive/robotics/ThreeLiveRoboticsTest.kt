@@ -504,4 +504,82 @@ class ThreeLiveRoboticsTest {
     assertTrue("bucketed gaps ${bucketed.size} must be <= 256", bucketed.size <= 256)
     assertTrue("ALL kind must be preserved when merged", bucketed.any { it.kind == RobotTimelineGapKind.ALL })
   }
+
+  @Test
+  fun objectTracksBindSampleGapAndReset() {
+    requireOrAssumeNative()
+    val gltfJson = """
+      {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0, 1]}],
+        "nodes": [
+          {"name": "r0", "extras": {"semanticId": "r0", "semanticType": "robotics.robot", "threeLive": {"robotics": {"version": 1}}}},
+          {"name": "cube_raw", "translation": [0.1, 0.2, 0.3], "extras": {"semanticId": "cube_a"}}
+        ]
+      }
+    """.trimIndent()
+    val payload = ByteBuffer.allocate(24 + 3 * 56).order(ByteOrder.LITTLE_ENDIAN)
+    payload.putLong(1_000_000_000L).putLong(2_000_000_000L).putLong(4_000_000_000L)
+    for (p in listOf(
+      doubleArrayOf(1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 1.0),
+      doubleArrayOf(3.0, 4.0, 5.0, 0.0, 0.0, 0.0, 1.0),
+      doubleArrayOf(9.0, 9.0, 9.0, 0.0, 0.0, 0.0, 1.0),
+    )) {
+      for (v in p) payload.putDouble(v)
+    }
+    val payloadBytes = payload.array()
+    val hdrRaw = """
+      {
+        "version": 1,
+        "sourceFormat": "synthetic",
+        "durationNs": 4000000000,
+        "timeTables": [{"count": 3, "byteOffset": 0, "gaps": [[2000000000, 4000000000]]}],
+        "jointTracks": [],
+        "basePoseTracks": [],
+        "objectTracks": [
+          {"nodeId": "cube_a", "frame": "gltf", "timeTable": 0, "interpolation": "linear", "byteOffset": 24},
+          {"nodeId": "missing", "frame": "gltf", "timeTable": 0, "interpolation": "step", "byteOffset": 24}
+        ]
+      }
+    """.trimIndent().toByteArray(Charsets.UTF_8)
+    val hPad = (8 - (hdrRaw.size % 8)) % 8
+    val tlrec = ByteArray(16 + hdrRaw.size + hPad + payloadBytes.size)
+    "TLRC".toByteArray(Charsets.US_ASCII).copyInto(tlrec, 0)
+    val tb = ByteBuffer.wrap(tlrec).order(ByteOrder.LITTLE_ENDIAN)
+    tb.putShort(4, 1)
+    tb.putInt(8, hdrRaw.size + hPad)
+    tb.putInt(12, payloadBytes.size)
+    hdrRaw.copyInto(tlrec, 16)
+    for (i in 0 until hPad) tlrec[16 + hdrRaw.size + i] = 0x20
+    payloadBytes.copyInto(tlrec, 16 + hdrRaw.size + hPad)
+
+    val glbBytes = packGlb(gltfJson)
+    val session = XRLiveRuntimeSession.fromGlb(ByteBuffer.wrap(glbBytes))
+    ThreeLiveRoboticsReplayController.fromTlrec(session, glbBytes, tlrec).use { replay ->
+      assertEquals(listOf(1), replay.recording.metadata.boundObjectNodeIndices)
+      assertEquals(listOf("cube_a"), replay.recording.metadata.boundObjectIds)
+      assertEquals(listOf("missing"), replay.recording.metadata.unmatchedObjectIds)
+
+      val mat = DoubleArray(16)
+      val s0 = replay.seekTo(500_000_000L)
+      assertEquals(listOf(RobotTrackStatus.NO_DATA), s0.objectStatuses)
+      assertTrue(session.nodeSceneMatrix(1, mat))
+      assertEquals(0.1, mat[12], 1e-6)
+
+      val s1 = replay.seekTo(1_500_000_000L)
+      assertEquals(listOf(RobotTrackStatus.VALID), s1.objectStatuses)
+      assertTrue(session.nodeSceneMatrix(1, mat))
+      assertEquals(2.0, mat[12], 1e-6)
+
+      val sg = replay.seekTo(3_000_000_000L)
+      assertEquals(listOf(RobotTrackStatus.GAP), sg.objectStatuses)
+      assertTrue(session.nodeSceneMatrix(1, mat))
+      assertEquals(3.0, mat[12], 1e-6)
+
+      replay.resetBoundObjects()
+      assertTrue(session.nodeSceneMatrix(1, mat))
+      assertEquals(0.1, mat[12], 1e-6)
+    }
+  }
 }

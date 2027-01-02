@@ -481,4 +481,83 @@ final class ThreeLiveRoboticsTests: XCTestCase {
       XCTAssertTrue(bucketed.contains(where: { $0.kind == .all }))
     #endif
   }
+
+  @MainActor
+  func testObjectTracksBindSampleGapAndReset() throws {
+    let gltfJson = """
+      {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0, 1]}],
+        "nodes": [
+          {"name": "r0", "extras": {"semanticId": "r0", "semanticType": "robotics.robot", "threeLive": {"robotics": {"version": 1}}}},
+          {"name": "cube_raw", "translation": [0.1, 0.2, 0.3], "extras": {"semanticId": "cube_a"}}
+        ]
+      }
+      """
+    var payload = Data()
+    for ts: UInt64 in [1_000_000_000, 2_000_000_000, 4_000_000_000] {
+      var le = ts.littleEndian
+      withUnsafeBytes(of: &le) { payload.append(contentsOf: $0) }
+    }
+    for pose in [
+      [1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 1.0],
+      [3.0, 4.0, 5.0, 0.0, 0.0, 0.0, 1.0],
+      [9.0, 9.0, 9.0, 0.0, 0.0, 0.0, 1.0],
+    ] {
+      for v in pose {
+        var bits = v.bitPattern.littleEndian
+        withUnsafeBytes(of: &bits) { payload.append(contentsOf: $0) }
+      }
+    }
+    let hdrRaw = Data("""
+      {
+        "version": 1,
+        "sourceFormat": "synthetic",
+        "durationNs": 4000000000,
+        "timeTables": [{"count": 3, "byteOffset": 0, "gaps": [[2000000000, 4000000000]]}],
+        "jointTracks": [],
+        "basePoseTracks": [],
+        "objectTracks": [
+          {"nodeId": "cube_a", "frame": "gltf", "timeTable": 0, "interpolation": "linear", "byteOffset": 24},
+          {"nodeId": "missing", "frame": "gltf", "timeTable": 0, "interpolation": "step", "byteOffset": 24}
+        ]
+      }
+      """.utf8)
+    let hPad = (8 - (hdrRaw.count % 8)) % 8
+    var tlrec = Data([0x54, 0x4C, 0x52, 0x43])
+    var ver = UInt16(1).littleEndian
+    var flags = UInt16(0).littleEndian
+    var hLen = UInt32(hdrRaw.count + hPad).littleEndian
+    var pLen = UInt32(payload.count).littleEndian
+    withUnsafeBytes(of: &ver) { tlrec.append(contentsOf: $0) }
+    withUnsafeBytes(of: &flags) { tlrec.append(contentsOf: $0) }
+    withUnsafeBytes(of: &hLen) { tlrec.append(contentsOf: $0) }
+    withUnsafeBytes(of: &pLen) { tlrec.append(contentsOf: $0) }
+    tlrec.append(hdrRaw)
+    if hPad > 0 { tlrec.append(Data(repeating: 0x20, count: hPad)) }
+    tlrec.append(payload)
+
+    let embGlb = try packGlbWithEmbeddedRecording(Data(gltfJson.utf8), tlrec: tlrec)
+    let session = try XCTUnwrap(XRLiveRuntimeSession(glbData: embGlb))
+    let replay = try XCTUnwrap(
+      ThreeLiveRoboticsReplayController.fromEmbeddedGlb(session: session, glbData: embGlb))
+    XCTAssertEqual(replay.recording.metadata.boundObjectNodeIndices, [1])
+    XCTAssertEqual(replay.recording.metadata.unmatchedObjectIds, ["missing"])
+
+    let s0 = replay.seek(toNs: 500_000_000)
+    XCTAssertEqual(s0.objectStatuses, [.noData])
+    XCTAssertEqual(Double(session.sceneMatrix(of: 1)[3].x), 0.1, accuracy: 1e-6)
+
+    let s1 = replay.seek(toNs: 1_500_000_000)
+    XCTAssertEqual(s1.objectStatuses, [.valid])
+    XCTAssertEqual(Double(session.sceneMatrix(of: 1)[3].x), 2.0, accuracy: 1e-6)
+
+    let sg = replay.seek(toNs: 3_000_000_000)
+    XCTAssertEqual(sg.objectStatuses, [.gap])
+    XCTAssertEqual(Double(session.sceneMatrix(of: 1)[3].x), 3.0, accuracy: 1e-6)
+
+    replay.resetBoundObjects()
+    XCTAssertEqual(Double(session.sceneMatrix(of: 1)[3].x), 0.1, accuracy: 1e-6)
+  }
 }

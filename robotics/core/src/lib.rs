@@ -35,14 +35,19 @@ pub mod schema;
 #[path = "../../../compiler/src/native_layer.rs"]
 mod native_layer;
 
-pub use fk::{BufferLayout, FramePose, LocalTrs, RobotModel, SolveResult, WorldTrs, TRS_STRIDE};
+pub use fk::{
+    ros_pose_to_gltf, BufferLayout, FramePose, LocalTrs, RobotModel, SolveResult, WorldTrs,
+    Q_ROS_TO_GLTF_FRONT_Z, TRS_STRIDE,
+};
 pub use recording::{
     embed_tlrec_into_glb, encode_tlrec, slerp_shortest_arc, BasePoseTrackInput, BasePoseTrackSpec,
     BoundRecording, BoundRecordingMetadata, DecodedBasePoseTrack, DecodedJointTrack,
-    DecodedTimeTable, JointTrackInput, JointTrackSpec, RecordingBuildInput, RecordingExtraMetadata,
+    DecodedObjectTrack, DecodedTimeTable, JointTrackInput, JointTrackSpec, ObjectTrackFrame,
+    ObjectTrackInput, ObjectTrackSpec, RecordingBuildInput, RecordingExtraMetadata,
     RecordingHeader, ReplayClock, ReplayOverallStatus, ReplaySampleResult, RobotRecording,
     TimeTableInput, TimeTableSpec, TimelineGap, TimelineGapKind, TrackInterpolation, TrackStatus,
-    ValueType, NO_GAP_SENTINEL_NS, TLREC_MAGIC, TLREC_SCHEMA_VERSION, TLREC_VERSION,
+    ValueType, MAX_OBJECT_TRACKS, NO_GAP_SENTINEL_NS, TLREC_MAGIC, TLREC_SCHEMA_VERSION,
+    TLREC_VERSION,
 };
 pub use schema::{
     extract_embedded_recording_from_glb, extract_glb_chunks, extract_gltf_json_from_glb,

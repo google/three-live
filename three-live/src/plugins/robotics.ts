@@ -90,6 +90,7 @@ export interface RobotReplayState {
   readonly activeGap: readonly [number, number] | null;
   readonly jointStatuses: TrackStatus[];
   readonly robotBaseStatuses: TrackStatus[];
+  readonly objectStatuses: TrackStatus[];
   readonly metadata: BoundRecordingMetadata;
 }
 
@@ -464,13 +465,15 @@ interface CtrlState {
   ck: ReplayClock | null;
   sp: ReplaySampleResult | null;
   bp: WorldTrs[] | null;
+  op: Map<number, WorldTrs> | null;
   ra: string | null;
   rg: number;
   ab: AbortController | null;
   ru: ReplayUi | null;
 }
 
-function buildSubtree(s: CtrlState, nodes: any[], parsed: RobotModel): void {
+function addSubtrees(s: CtrlState, nodes: any[], roots: readonly number[]): void {
+  if (!Array.isArray(nodes) || !roots.length) return;
   const nc = nodes.length;
   const par = new Int32Array(nc).fill(-1);
   const ch: number[][] = Array.from({length: nc}, () => []);
@@ -484,20 +487,41 @@ function buildSubtree(s: CtrlState, nodes: any[], parsed: RobotModel): void {
       }
     }
   }
-  const vis = new Uint8Array(nc);
-  for (const r of parsed.metadata.robots) {
-    const st = [r.nodeIndex];
+  let added = false;
+  for (const r of roots) {
+    const st = [r];
     while (st.length) {
       const u = st.pop()!;
-      if (u < 0 || u >= nc || vis[u]) continue;
-      vis[u] = 1;
+      if (u < 0 || u >= nc || s.se.has(u)) continue;
       const {m, s: bs} = extractLocalMat4(nodes[u]);
       const e: SubNode = {ni: u, pi: par[u], bm: m, bs, wm: new Float64Array(16), ls: new Float64Array(16)};
       s.sn.push(e);
       s.se.set(u, e);
+      added = true;
       for (let k = ch[u].length - 1; k >= 0; k--) st.push(ch[u][k]);
     }
   }
+  if (added && s.sn.length > 1) {
+    // Keep `s.sn` topologically ordered (parent before child) so `propagate()`
+    // never reads a stale/zero parent matrix when object tracks arrive out of order.
+    const ordered: SubNode[] = [];
+    const visited = new Set<number>();
+    const visit = (e: SubNode) => {
+      if (visited.has(e.ni)) return;
+      visited.add(e.ni);
+      if (e.pi !== -1) {
+        const pe = s.se.get(e.pi);
+        if (pe) visit(pe);
+      }
+      ordered.push(e);
+    };
+    for (const e of s.sn) visit(e);
+    s.sn = ordered;
+  }
+}
+
+function buildSubtree(s: CtrlState, nodes: any[], parsed: RobotModel): void {
+  addSubtrees(s, nodes, parsed.metadata.robots.map((r) => r.nodeIndex));
 }
 
 function emitEvent(s: CtrlState, name: string, detail: unknown): void {
@@ -577,6 +601,7 @@ function propagate(s: CtrlState, viewer: any, solved: SolveResult): void {
   const dyn = new Map<number, {translation: Vec3; rotation: Quat}>();
   for (const r of solved.rootLocalTrs) dyn.set(r.nodeIndex, r);
   for (const m of solved.movableLocalTrs) dyn.set(m.nodeIndex, m);
+  if (s.op) for (const [ni, p] of s.op) dyn.set(ni, p);
   const wms: Float32Array[] | undefined = Array.isArray(viewer.worldMatrices) ? viewer.worldMatrices : undefined;
 
   for (const e of s.sn) {
@@ -908,6 +933,7 @@ function buildReplayState(s: CtrlState): RobotReplayState | null {
     activeGap: s.sp.activeGap,
     jointStatuses: [...s.sp.jointStatuses],
     robotBaseStatuses: [...s.sp.robotBaseStatuses],
+    objectStatuses: [...s.sp.objectStatuses],
     metadata: s.br.metadata,
   };
 }
@@ -939,6 +965,14 @@ function applySample(ctrl: RoboticsController, s: CtrlState, viewer: any, tNs: n
   if (!s.md || !s.br || !s.ck) return null;
   s.sp = s.br.sampleAt(tNs, s.md);
   s.bp = s.br.lastBasePoses();
+  const objNodes = s.br.metadata.boundObjectNodeIndices;
+  if (objNodes.length) {
+    const map = s.op ?? (s.op = new Map());
+    map.clear();
+    for (let i = 0; i < objNodes.length; i++) map.set(objNodes[i], s.sp.objectLocalTrs[i]);
+  } else {
+    s.op = null;
+  }
   applySolved(ctrl, s, viewer, s.sp.solve, emit);
   if (wantsReplayUi(s)) renderReplayBar(ctrl, s);
   else removeReplayUi(s);
@@ -955,6 +989,7 @@ function clearRec(s: CtrlState): void {
   s.ck = null;
   s.sp = null;
   s.bp = null;
+  s.op = null;
   removeReplayUi(s);
 }
 
@@ -971,6 +1006,7 @@ function bindRec(ctrl: RoboticsController, s: CtrlState, rec: RobotRecording): B
   ck.setLooping(lp);
   s.br = br;
   s.ck = ck;
+  addSubtrees(s, (s.gf as any)?.nodes, br.metadata.boundObjectNodeIndices);
   const state = applySample(ctrl, s, s.el.viewer, 0, true);
   if (s.ui && (s.up === 'bottom-left' || s.up === 'bottom-right')) renderUi(ctrl, s);
   emitEvent(s, 'robotics-replay-ready', {metadata: br.metadata, state});
@@ -1066,6 +1102,7 @@ export class RoboticsController {
       ck: null,
       sp: null,
       bp: null,
+      op: null,
       ra: null,
       rg: 0,
       ab: null,
@@ -1225,6 +1262,7 @@ export class RoboticsController {
     if (s.ck?.isPlaying) this.pauseRecording();
     s.sp = null;
     s.bp = null;
+    s.op = null;
     s.jv = s.md.defaultJointValues();
     applyPose(this, s, s.el.viewer, true);
     syncReplayBar(s);
