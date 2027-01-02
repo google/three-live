@@ -60,9 +60,16 @@ export function computeSunHours(latDeg, lonDeg, tzHours, isoDate) {
   };
 }
 
-export function computeSolarDateState(rawDate, solarLatitude, solarLongitude, solarTz) {
-  const dateStr = String(rawDate || '').trim();
-  if (!dateStr) return null;
+export function seasonIsoDate(monthDay, now = new Date()) {
+  const md = String(monthDay || '').trim();
+  if (!/^\d{2}-\d{2}$/.test(md)) return '';
+  return String(now.getFullYear()).padStart(4, '0') + '-' + md;
+}
+
+export function computeSolarDateState(rawDate, solarLatitude, solarLongitude, solarTz, now = new Date()) {
+  const raw = String(rawDate || '').trim();
+  if (!raw) return null;
+  const dateStr = /^\d{2}-\d{2}$/.test(raw) ? seasonIsoDate(raw, now) : raw;
   const latNum = solarLatitude === '' || solarLatitude == null ? NaN : Number(solarLatitude);
   const lonNum = solarLongitude === '' || solarLongitude == null ? NaN : Number(solarLongitude);
   const tzNum = solarTz === '' || solarTz == null ? NaN : Number(solarTz);

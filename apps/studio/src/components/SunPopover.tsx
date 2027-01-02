@@ -66,10 +66,10 @@ export function SunPopover({
 
       <HStack className="studio-row-between studio-g-4 studio-wrap studio-w-full">
         <HStack className="studio-g-4">
-          <Button className="studio-btn studio-chip-btn" onClick={() => onSetSolarDate('2026-12-21')}>Winter</Button>
-          <Button className="studio-btn studio-chip-btn" onClick={() => onSetSolarDate('2026-03-20')}>Spring</Button>
-          <Button className="studio-btn studio-chip-btn" onClick={() => onSetSolarDate('2026-06-21')}>Summer</Button>
-          <Button className="studio-btn studio-chip-btn" onClick={() => onSetSolarDate('2026-09-22')}>Fall</Button>
+          <Button className="studio-btn studio-chip-btn" onClick={() => onSetSolarDate('12-21')}>Winter</Button>
+          <Button className="studio-btn studio-chip-btn" onClick={() => onSetSolarDate('03-20')}>Spring</Button>
+          <Button className="studio-btn studio-chip-btn" onClick={() => onSetSolarDate('06-21')}>Summer</Button>
+          <Button className="studio-btn studio-chip-btn" onClick={() => onSetSolarDate('09-22')}>Fall</Button>
         </HStack>
         <input
           type="date"

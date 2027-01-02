@@ -23,7 +23,7 @@ import {
   computeSoloLayer,
   computeToggleLayer,
 } from '../src/lib/layers.mjs';
-import {computeSolarDateState, computeSunHours, formatHour} from '../src/lib/solar.mjs';
+import {computeSolarDateState, computeSunHours, formatHour, seasonIsoDate} from '../src/lib/solar.mjs';
 import {
   clearScheduledToast,
   computeBridgeCommandCopy,
@@ -135,6 +135,19 @@ test('solar.mjs handles 23:59.99 rollover, zero coordinates, empty date, and sol
   const summer = computeSunHours(37.8, -122.25, -7, '2026-06-21');
   const winter = computeSunHours(37.8, -122.25, -8, '2026-12-21');
   assert.ok(summer.sunset - summer.sunrise > winter.sunset - winter.sunrise);
+
+  // Month-day season shortcuts resolve in the user's current local year.
+  assert.equal(seasonIsoDate('03-20', new Date(2027, 0, 2)), '2027-03-20');
+  assert.equal(seasonIsoDate('12-21', new Date(2031, 6, 15)), '2031-12-21');
+  assert.equal(seasonIsoDate('bad', new Date(2027, 0, 2)), '');
+  assert.equal(
+    computeSolarDateState('03-20', 0, 0, 0, new Date(2027, 0, 2)).solarDate,
+    '2027-03-20',
+  );
+  assert.equal(
+    computeSolarDateState('06-21', 37.8, -122.25, -7, new Date(2029, 0, 1)).solarDate,
+    '2029-06-21',
+  );
 });
 
 test('view_options.mjs handles cutaway, restore hidden, and tape measure transitions', () => {
