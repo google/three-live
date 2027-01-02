@@ -61,6 +61,7 @@
     "PrefabPool": "Small renderer-handle pool calling create/setVisible/place directly per frame; moving across FFI would add more glue than code (deferred from Rust).",
     "NativeLayer": "JNI and C-ABI startup check and shared-buffer helpers calling the Rust native layer.",
     "SimCore": "Thin Kotlin and Swift wrappers syncing shared memory buffers with the Rust simulation core.",
-    "SpatialPanel": "Platform-native spatial panel host wrappers (RealityKit/SwiftUI Attachment store on Apple; SceneCore/Filament projection and panel registry on Android)."
+    "SpatialPanel": "Platform-native spatial panel host wrappers (RealityKit/SwiftUI Attachment store on Apple; SceneCore/Filament projection and panel registry on Android).",
+    "BookmarkController": "Thin ~150-line dispatch wrapper split out of WalkthroughController connecting XRLiveRuntimeSession.cameraBookmarks to platform orbit camera callbacks and WalkthroughController.goToPose; moving across Rust FFI would add more glue than code."
   }
 }
