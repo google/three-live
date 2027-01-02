@@ -510,7 +510,6 @@ export {
 } from './three-live/src/plugins/cad';
 export {
   computeCameraPoseFromEye,
-  extractWalkthroughBookmarks,
   findInteractiveTarget,
   parseCameraStart,
   parseLengthMeters,
@@ -520,8 +519,6 @@ export {
   walkthroughPlugin,
   type WalkthroughAction,
   type WalkthroughArrowKeysMode,
-  type WalkthroughBookmark,
-  type WalkthroughBookmarkInput,
   type WalkthroughCollisionMode,
   type WalkthroughHostElement,
   type WalkthroughInteractKind,
@@ -532,6 +529,20 @@ export {
   type WalkthroughPose,
   type WalkthroughRayHit,
 } from './three-live/src/plugins/walkthrough';
+export {
+  BookmarksController,
+  bookmarksPlugin,
+  bookmarkToOrbitPose,
+  extractBookmarks,
+  MAX_BOOKMARK_NAME_LEN,
+  MAX_BOOKMARKS,
+  normalizeBookmark,
+  type BookmarkMode,
+  type BookmarksHostElement,
+  type CameraBookmark,
+  type CameraBookmarkInput,
+  type OrbitBookmarkPose,
+} from './three-live/src/plugins/bookmarks';
 export {
   LayersController,
   layersPlugin,

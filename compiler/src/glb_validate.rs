@@ -2312,23 +2312,15 @@ fn validate_khr_light_xr(
     }
 }
 
-const ALLOWED_BOOKMARK_KEYS: &[&str] = &[
-    "name",
-    "mode",
-    "eye",
-    "target",
-    "yawDeg",
-    "pitchDeg",
-    "eyeHeight",
-    "fovDeg",
-    "lensShift",
-];
+const ALLOWED_BOOKMARK_KEYS: &[&str] =
+    &["name", "mode", "eye", "target", "yawDeg", "pitchDeg", "eyeHeight", "fovDeg", "lensShift"];
 
 const ALLOWED_BOOKMARK_MODES: &[&str] = &["orbit", "walk", "fly"];
 
 fn is_finite_vec3(v: &Value) -> bool {
-    v.as_array()
-        .is_some_and(|arr| arr.len() == 3 && arr.iter().all(|e| e.as_f64().is_some_and(f64::is_finite)))
+    v.as_array().is_some_and(|arr| {
+        arr.len() == 3 && arr.iter().all(|e| e.as_f64().is_some_and(f64::is_finite))
+    })
 }
 
 fn validate_bookmark_entry(
@@ -2498,9 +2490,11 @@ fn validate_bookmark_entry(
         }
     }
     if target_opt.is_none() && !obj.contains_key("yawDeg") {
-        let is_walk_or_fly = obj.get("mode").and_then(Value::as_str).map(str::trim).is_some_and(
-            |s| s.eq_ignore_ascii_case("walk") || s.eq_ignore_ascii_case("fly"),
-        );
+        let is_walk_or_fly = obj
+            .get("mode")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|s| s.eq_ignore_ascii_case("walk") || s.eq_ignore_ascii_case("fly"));
         let msg = if is_walk_or_fly {
             format!(
                 "Bookmark {} omits 'target' and 'yawDeg'; camera will keep its current / -Z orientation.",
@@ -4584,12 +4578,9 @@ mod tests {
             "expected TL201 for lookAt with target hint: {:?}",
             bad_diags
         );
-        for (legacy_key, hint_needle) in [
-            ("position", "eye"),
-            ("eyePosition", "eye"),
-            ("yaw", "yawDeg"),
-            ("pitch", "pitchDeg"),
-        ] {
+        for (legacy_key, hint_needle) in
+            [("position", "eye"), ("eyePosition", "eye"), ("yaw", "yawDeg"), ("pitch", "pitchDeg")]
+        {
             assert!(
                 bad_diags.iter().any(|d| d.code == "TL201"
                     && d.message.contains(legacy_key)

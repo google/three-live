@@ -71,8 +71,7 @@ fn boa_bookmarks_preserve_eye_target_and_mode_with_zero_warnings() {
       };
     "#;
 
-    let glb =
-        transcode_three_to_glb(script).expect("compile script with threeLive.bookmarks");
+    let glb = transcode_three_to_glb(script).expect("compile script with threeLive.bookmarks");
     let gj = parse_glb_json(&glb);
     assert!(
         gj["scenes"][0]["extras"].get("bookmarks").is_none(),
@@ -164,9 +163,8 @@ fn boa_bookmarks_warn_on_look_at_and_missing_look_keys() {
     // Export strips unknown keys (`lookAt`), leaving `eye` intact and still warning on omitted look.
     let glb = transcode_three_to_glb(script).expect("warnings should not block GLB compile");
     let gj = parse_glb_json(&glb);
-    let bms = gj["scenes"][0]["extras"]["threeLive"]["bookmarks"]
-        .as_array()
-        .expect("exported bookmarks");
+    let bms =
+        gj["scenes"][0]["extras"]["threeLive"]["bookmarks"].as_array().expect("exported bookmarks");
     assert_eq!(bms.len(), 2);
     assert!(bms[0].get("lookAt").is_none(), "unknown lookAt key should be stripped on export");
     let (_, glb_diags) = validate_glb_bytes(&glb);
@@ -264,7 +262,8 @@ fn boa_bookmarks_warn_on_malformed_and_legacy_fields() {
         "validate_glb_bytes should emit TL201 for raw legacy position: {:?}",
         raw_diags
     );
-    for needle in ["missing required 'eye'", "invalid 'mode'", "invalid 'yawDeg'", "invalid 'eye'"] {
+    for needle in ["missing required 'eye'", "invalid 'mode'", "invalid 'yawDeg'", "invalid 'eye'"]
+    {
         assert!(
             raw_diags.iter().any(|d| d.code == "TL202" && d.message.contains(needle)),
             "validate_glb_bytes should emit TL202 containing '{needle}': {:?}",
