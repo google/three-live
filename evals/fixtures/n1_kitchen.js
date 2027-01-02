@@ -130,8 +130,10 @@ islandTop.position.set(-0.2, 0.935, 0.25);
 islandTop.userData = {layer: 'island'};
 scene.add(islandTop);
 
-scene.userData.bookmarks = [
-  {name: 'overview', position: [2.2, 1.65, 2.4], target: [-0.2, 0.9, -0.8]},
-  {name: 'island', position: [1.4, 1.3, 1.5], target: [-0.2, 0.85, 0.25]},
-  {name: 'sink', position: [-0.4, 1.45, -0.3], target: [-0.4, 0.95, -1.7]},
-];
+scene.userData.threeLive = {
+  bookmarks: [
+    {name: 'overview', mode: 'orbit', eye: [2.2, 1.65, 2.4], target: [-0.2, 0.9, -0.8]},
+    {name: 'island', mode: 'walk', eye: [1.4, 1.3, 1.5], target: [-0.2, 0.85, 0.25]},
+    {name: 'sink', mode: 'walk', eye: [-0.4, 1.45, -0.3], target: [-0.4, 0.95, -1.7]},
+  ],
+};

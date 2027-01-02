@@ -27,7 +27,6 @@ export const DEFAULT_REFLECTION_PROBE_RESOLUTION = 128;
 export const AUTO_REFLECTION_PROBE_RESOLUTION = 64;
 export const DEFAULT_REFLECTION_PROBE_RADIUS = 6.0;
 export const AUTO_REFLECTION_PROBE_RADIUS = 5.0;
-export const DEFAULT_BOOKMARK_EYE_HEIGHT = 1.65;
 
 export type ReflectionProbeUpdate = 'once' | 'mood';
 
@@ -129,7 +128,7 @@ export function parseReflectionProbes(raw: unknown): ReflectionProbe[] {
 /**
  * Parses `extras.xr.reflectionProbes` from the active glTF scene (falling back
  * to `asset.extras.xr.reflectionProbes`). Supports an explicit array or `"auto"`
- * (which derives radial probes from `scene.extras.bookmarks` / `asset.extras.bookmarks`).
+ * (which derives radial probes from `scenes[i].extras.threeLive.bookmarks`).
  */
 // tslint:disable-next-line:no-any
 export function parseReflectionProbesFromGltf(gltf: any): ReflectionProbe[] {
@@ -146,16 +145,13 @@ export function parseReflectionProbesFromGltf(gltf: any): ReflectionProbe[] {
     sx?.xr?.reflectionProbes !== undefined ? sx.xr.reflectionProbes : ax?.xr?.reflectionProbes;
   if (typeof raw === 'string' && raw.trim().toLowerCase() === 'auto') {
     const out: ReflectionProbe[] = [];
-    for (const list of [sx?.bookmarks, sx?.xr?.bookmarks, ax?.bookmarks, ax?.xr?.bookmarks]) {
-      if (!Array.isArray(list)) continue;
+    const list = sx?.threeLive?.bookmarks;
+    if (Array.isArray(list)) {
       for (const bm of list) {
         if (out.length >= MAX_REFLECTION_PROBES) break;
         if (!bm || typeof bm !== 'object' || Array.isArray(bm)) continue;
         const b = bm as Record<string, unknown>;
-        const eye = readVec3(b.eyePosition);
-        const foot = eye ? null : readVec3(b.position);
-        const position: [number, number, number] | null =
-          eye ?? (foot ? [foot[0], foot[1] + DEFAULT_BOOKMARK_EYE_HEIGHT, foot[2]] : null);
+        const position = readVec3(b.eye);
         if (!position) continue;
         const name = typeof b.name === 'string' ? b.name.trim() : '';
         out.push({

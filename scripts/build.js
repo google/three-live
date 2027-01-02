@@ -1224,6 +1224,7 @@ async function buildThreeLive() {
   // inspection/measurement add-ons (NOT included in core or full bundles).
   for (const [entry, outBase, iifeGlobal] of [
     ['src/layers.ts', 'three-live-layers', 'ThreeLiveLayers'],
+    ['src/bookmarks.ts', 'three-live-bookmarks', 'ThreeLiveBookmarks'],
     ['src/robotics.ts', 'three-live-robotics', 'ThreeLiveRobotics'],
     ['src/section.ts', 'three-live-section', 'ThreeLiveSection'],
     ['src/explode.ts', 'three-live-explode', 'ThreeLiveExplode'],
@@ -1859,6 +1860,7 @@ async function buildThreeLive() {
   fs.writeFileSync(path.join(tlDist, 'three-live-walkthrough.d.ts'), rootDts);
   writeSandboxDeclarations(tlDist, rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-layers.d.ts'), rootDts);
+  fs.writeFileSync(path.join(tlDist, 'three-live-bookmarks.d.ts'), rootDts);
   fs.writeFileSync(
     path.join(tlDist, 'three-live-robotics.d.ts'),
     [
@@ -3057,6 +3059,9 @@ async function buildThreeLive() {
       path.join(tlDist, 'three-live-layers.min.js'),
       path.join(DIST_DIR, 'three-live-layers.min.js'));
   fs.copyFileSync(
+      path.join(tlDist, 'three-live-bookmarks.min.js'),
+      path.join(DIST_DIR, 'three-live-bookmarks.min.js'));
+  fs.copyFileSync(
       path.join(tlDist, 'three-live-robotics.min.js'),
       path.join(DIST_DIR, 'three-live-robotics.min.js'));
   fs.copyFileSync(
@@ -3165,6 +3170,7 @@ function reportSizes() {
     {name: 'three-live-interactivity.min.js', budgetKb: '16', noMangleBudgetKb: '17', noTerserBudgetKb: '17'},
     {name: 'three-live-extra-model.min.js', budgetKb: '6'},
     {name: 'three-live-layers.min.js', budgetKb: '9'},
+    {name: 'three-live-bookmarks.min.js', budgetKb: '6'},
     {name: 'three-live-robotics.min.js', budgetKb: '24', noTerserBudgetKb: '25'},
     {name: 'three-live-section.min.js', budgetKb: '4'},
     {name: 'three-live-explode.min.js', budgetKb: '12'},
@@ -3459,6 +3465,10 @@ function reportSizes() {
     if (text.includes('__tlLayersInstalled')) {
       failures.push(
           `dist/${name} unexpectedly bundles three-live-layers (__tlLayersInstalled)`);
+    }
+    if (text.includes('__tlBookmarksInstalled')) {
+      failures.push(
+          `dist/${name} unexpectedly bundles three-live-bookmarks (__tlBookmarksInstalled)`);
     }
     if (text.includes('__tlRoboticsInstalled')) {
       failures.push(

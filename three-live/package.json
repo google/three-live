@@ -279,6 +279,11 @@
       "import": "./dist/three-live-layers.js",
       "require": "./dist/three-live-layers.cjs"
     },
+    "./bookmarks": {
+      "types": "./dist/three-live-bookmarks.d.ts",
+      "import": "./dist/three-live-bookmarks.js",
+      "require": "./dist/three-live-bookmarks.cjs"
+    },
     "./robotics": {
       "types": "./dist/three-live-robotics.d.ts",
       "import": "./dist/three-live-robotics.js",

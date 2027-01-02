@@ -61,7 +61,8 @@ viewer-only build with `capabilities="viewer"`:
 | `three-live/animation` | `dist/three-live-animation.min.js` | Add-on: two-bone/FABRIK `IKSolver` (skinning, morph targets, and keyframe cross-fading are native in `ThreeJsView`) |
 | `three-live/ai` | `dist/three-live-ai.min.js` | Add-on: bring-your-own-LLM scene editing (`editScene()`, `compileFromImage()`, `undoEdit()`), Tap & Speak / Talk-to-Select, and AI PBR texture packs |
 | `three-live/edits` | `dist/three-live-edits.min.js` | A la carte host add-on: targeted glTF sub-node replacement, geometric/material constraint grading, and staging/undo |
-| `three-live/walkthrough` | `dist/three-live-walkthrough.min.js` | A la carte host add-on: first-person walkthrough navigation, collision, camera bookmarks, and interactive doors/elevators |
+| `three-live/walkthrough` | `dist/three-live-walkthrough.min.js` | A la carte host add-on: first-person walkthrough navigation, collision, and interactive doors/elevators |
+| `three-live/bookmarks` | `dist/three-live-bookmarks.min.js` | A la carte host add-on: mode-aware camera bookmarks (`threeLive.bookmarks`), `[`/`]` stepping, and collapsible `Views` popover (`bookmarks-ui`) |
 | `three-live/lighting` | `dist/three-live-lighting.min.js` | A la carte add-on: cross-platform vertex AO baking (`THREE.AOBaker`), procedural daylight/moods/fog, adaptive exposure, per-room reflection probes (`extras.xr.reflectionProbes`), and `MOZ_lightmap` |
 | `three-live/layers` | `dist/three-live-layers.min.js` | A la carte host add-on: named layer discovery, visibility toggling, and soloing |
 | `three-live/section` | `dist/three-live-section.min.js` | A la carte host add-on: section-plane controller and UI overlay |

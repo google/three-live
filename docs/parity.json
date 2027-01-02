@@ -2362,6 +2362,27 @@
       }
     },
     {
+      "id": "bundle:three-live-bookmarks.min.js",
+      "category": "bundle",
+      "name": "three-live-bookmarks.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/bookmarks_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/CameraBookmarksTests.swift",
+          "notes": "Native iOS runtime provides BookmarkController natively without a separate web-bundle split."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/CameraBookmarksTest.kt",
+          "notes": "Native Android runtime provides BookmarkController natively without a separate web-bundle split."
+        }
+      }
+    },
+    {
       "id": "bundle:three-live-layers.min.js",
       "category": "bundle",
       "name": "three-live-layers.min.js",
@@ -4274,11 +4295,11 @@
     {
       "id": "runtime:camera-bookmarks",
       "category": "runtime",
-      "name": "Camera bookmarks (scene.extras.bookmarks, goToBookmark, UI)",
+      "name": "Camera bookmarks (scenes[].extras.threeLive.bookmarks, three-live/bookmarks plugin, goToBookmark, Views popover)",
       "platforms": {
         "web": {
           "status": "supported",
-          "test": "three-live/tests/walkthrough_test.ts"
+          "test": "three-live/tests/bookmarks_test.ts"
         },
         "ios": {
           "status": "supported",

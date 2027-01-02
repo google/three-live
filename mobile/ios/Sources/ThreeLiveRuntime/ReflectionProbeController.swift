@@ -76,7 +76,6 @@ public enum ReflectionProbeController {
   public static let autoResolution = 64
   public static let defaultRadius = 6.0
   public static let autoRadius = 5.0
-  public static let defaultBookmarkEyeHeight = 1.65
 
   /// Clamps a requested cubemap size into `{32, 64, 128, 256}` deterministically.
   public static func clampResolution(_ raw: Double?, fallback: Int = defaultResolution) -> Int {
@@ -155,20 +154,11 @@ public enum ReflectionProbeController {
     }
     if XRJSON.string(raw)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "auto" {
       var out: [ReflectionProbe] = []
-      let lists: [Any?] = [sx?["bookmarks"], sxr?["bookmarks"], ax?["bookmarks"], axr?["bookmarks"]]
-      for l in lists {
-        guard let arr = XRJSON.array(l) else { continue }
+      let stl = XRJSON.object(sx?["threeLive"])
+      if let arr = XRJSON.array(stl?["bookmarks"]) {
         for bm in arr {
           guard out.count < maxProbes else { break }
-          guard let b = XRJSON.object(bm) else { continue }
-          let pos: SIMD3<Double>
-          if let eye = readVec3(b["eyePosition"]) {
-            pos = eye
-          } else if let foot = readVec3(b["position"]) {
-            pos = SIMD3<Double>(foot.x, foot.y + defaultBookmarkEyeHeight, foot.z)
-          } else {
-            continue
-          }
+          guard let b = XRJSON.object(bm), let pos = readVec3(b["eye"]) else { continue }
           let name = XRJSON.string(b["name"])?.trimmingCharacters(in: .whitespacesAndNewlines)
           let id = (name?.isEmpty == false) ? name! : "bookmark_\(out.count)"
           out.append(

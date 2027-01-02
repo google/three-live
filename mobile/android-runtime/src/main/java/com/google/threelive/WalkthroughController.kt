@@ -276,7 +276,7 @@ constructor(
 
   // Glide state
   private var glideActive = false
-  private var glideIsBookmark = false
+  private var glideIsPoseTransition = false
   private var glideStartX = 0.0
   private var glideStartY = 0.0
   private var glideStartZ = 0.0
@@ -290,12 +290,6 @@ constructor(
   private var glideElapsed = 0.0
   private var glideDuration = 0.6
 
-  // Named camera bookmarks (synced from session.cameraBookmarks or set via setBookmarks)
-  private var bookmarks: List<XRLiveRuntimeSession.CameraBookmark> =
-    session?.cameraBookmarks ?: emptyList()
-
-  var activeBookmarkIndex: Int? = null
-    private set
   private var hasInitializedPose = false
 
   // Moving-platform riding state
@@ -310,92 +304,132 @@ constructor(
     rebuildBindings()
   }
 
-  fun getBookmarks(): List<XRLiveRuntimeSession.CameraBookmark> = bookmarks
-
-  fun setBookmarks(newBookmarks: List<XRLiveRuntimeSession.CameraBookmark>) {
-    bookmarks = newBookmarks.take(64)
-    val active = activeBookmarkIndex
-    if (active != null && active >= bookmarks.size) {
-      activeBookmarkIndex = null
+  /**
+   * Moves the controller to a first-person camera pose defined by world-space eye coordinates.
+   * Returns `false` if [mode] is not [WalkthroughNavigationMode.WALKTHROUGH] or
+   * [WalkthroughNavigationMode.FLY], or if the eye coordinates are non-finite. Cuts immediately
+   * when [duration] is `<= 0` or non-finite, when changing mode, before a pose has been
+   * initialized, or when already at the target pose; otherwise glides for [duration] clamped to
+   * `[0.05, 4.0]` seconds.
+   */
+  @JvmOverloads
+  fun goToPose(
+    eyeX: Double,
+    eyeY: Double,
+    eyeZ: Double,
+    targetX: Double? = null,
+    targetY: Double? = null,
+    targetZ: Double? = null,
+    yawDeg: Double? = null,
+    pitchDeg: Double? = null,
+    eyeHeight: Double? = null,
+    fovDeg: Double? = null,
+    lensShift: Double? = null,
+    mode: WalkthroughNavigationMode = WalkthroughNavigationMode.WALKTHROUGH,
+    duration: Double = 0.0,
+  ): Boolean {
+    if (mode != WalkthroughNavigationMode.WALKTHROUGH && mode != WalkthroughNavigationMode.FLY) {
+      return false
     }
-  }
+    if (!eyeX.isFinite() || !eyeY.isFinite() || !eyeZ.isFinite()) return false
+    val clampedEyeHeight = eyeHeight?.takeIf { it.isFinite() && it > 0.0 }?.coerceIn(0.2, 4.0)
+    if (clampedEyeHeight != null) {
+      config.eyeHeight = clampedEyeHeight
+      config.crouchHeight = max(0.2, min(max(0.2, config.eyeHeight - 0.1), config.crouchHeight))
+      pose.eyeHeight = if (pose.crouching) config.crouchHeight else config.eyeHeight
+      lastTargetEyeHeight = pose.eyeHeight
+    }
+    val willCrouch = pose.crouching && mode != WalkthroughNavigationMode.FLY
+    val effectiveEyeHeight = if (willCrouch) config.crouchHeight else config.eyeHeight
+    val footY = eyeY - effectiveEyeHeight
 
-  /**
-   * Navigates to a named camera bookmark (case-insensitive). Cuts immediately
-   * when `duration` is `<= 0` or non-finite (default `0.0`); positive values
-   * glide for `duration` seconds clamped to `[0.05, 4.0]`. Returns `false` if
-   * not found.
-   */
-  @JvmOverloads
-  fun goToBookmark(name: String, duration: Double = 0.0): Boolean {
-    val needle = name.trim().lowercase(Locale.US)
-    val idx = bookmarks.indexOfFirst { it.name.lowercase(Locale.US) == needle }
-    if (idx < 0) return false
-    return goToBookmark(idx, duration)
-  }
+    var resolvedYaw = yawDeg?.takeIf { it.isFinite() }?.let { if (it == 0.0) 0.0 else it }
+    var resolvedPitch =
+      pitchDeg?.takeIf { it.isFinite() }?.coerceIn(-85.0, 85.0)?.let { if (it == 0.0) 0.0 else it }
+    if (
+      (resolvedYaw == null || resolvedPitch == null) &&
+        targetX != null &&
+        targetX.isFinite() &&
+        targetY != null &&
+        targetY.isFinite() &&
+        targetZ != null &&
+        targetZ.isFinite()
+    ) {
+      val dx = targetX - eyeX
+      val dy = targetY - eyeY
+      val dz = targetZ - eyeZ
+      val horiz = kotlin.math.hypot(dx, dz)
+      if (dx * dx + dy * dy + dz * dz > 1e-12) {
+        if (resolvedYaw == null && horiz > 1e-6) {
+          val y = Math.toDegrees(kotlin.math.atan2(-dx, -dz))
+          resolvedYaw = if (y == 0.0) 0.0 else y
+        }
+        if (resolvedPitch == null) {
+          val p = Math.toDegrees(kotlin.math.atan2(dy, horiz)).coerceIn(-85.0, 85.0)
+          resolvedPitch = if (p == 0.0) 0.0 else p
+        }
+      }
+    }
 
-  /**
-   * Navigates to a camera bookmark by 0-based index. Cuts immediately when
-   * `duration` is `<= 0` or non-finite (default `0.0`); positive values glide
-   * for `duration` seconds clamped to `[0.05, 4.0]`. Returns `false` if out of
-   * range.
-   */
-  @JvmOverloads
-  fun goToBookmark(index: Int, duration: Double = 0.0): Boolean {
-    if (index !in bookmarks.indices) return false
-    val bm = bookmarks[index]
-    activeBookmarkIndex = index
-    val enteringFromOrbit = (mode == WalkthroughNavigationMode.ORBIT)
+    val changingMode = (this.mode != mode)
     val samePose =
       hasInitializedPose &&
-        pose.x == bm.x &&
-        pose.y == bm.y &&
-        pose.z == bm.z &&
-        (bm.yawDeg == null || pose.yawDeg == bm.yawDeg) &&
-        (bm.pitchDeg == null || pose.pitchDeg == bm.pitchDeg)
+        pose.x == eyeX &&
+        pose.y == footY &&
+        pose.z == eyeZ &&
+        (resolvedYaw == null || pose.yawDeg == resolvedYaw) &&
+        (resolvedPitch == null || pose.pitchDeg == resolvedPitch)
     val clampedDuration =
       if (duration.isFinite() && duration > 0.0) duration.coerceIn(0.05, 4.0) else 0.0
-    if (clampedDuration <= 0.0 || enteringFromOrbit || !hasInitializedPose || samePose) {
-      teleportTo(bm.x, bm.y, bm.z, bm.yawDeg, bm.pitchDeg)
-      if (enteringFromOrbit) setNavigationMode(WalkthroughNavigationMode.WALKTHROUGH)
+    if (clampedDuration <= 0.0 || changingMode || !hasInitializedPose || samePose) {
+      teleportTo(eyeX, footY, eyeZ, resolvedYaw, resolvedPitch)
+      if (changingMode) setNavigationMode(mode)
+      pose.eyeHeight = effectiveEyeHeight
+      lastTargetEyeHeight = effectiveEyeHeight
+      pose.grounded = (mode != WalkthroughNavigationMode.FLY)
     } else {
       glideStartX = pose.x
       glideStartY = pose.y
       glideStartZ = pose.z
-      glideTargetX = bm.x
-      glideTargetY = bm.y
-      glideTargetZ = bm.z
+      glideTargetX = eyeX
+      glideTargetY = footY
+      glideTargetZ = eyeZ
       glideStartYaw = pose.yawDeg
-      glideTargetYaw = bm.yawDeg
+      glideTargetYaw = resolvedYaw
       glideStartPitch = pose.pitchDeg
-      glideTargetPitch = bm.pitchDeg
+      glideTargetPitch = resolvedPitch
       glideElapsed = 0.0
       glideDuration = clampedDuration
       glideActive = true
-      glideIsBookmark = true
+      glideIsPoseTransition = true
       floorRing.active = false
     }
+    if (clampedEyeHeight != null && !pose.crouching) {
+      pose.eyeHeight = config.eyeHeight
+      lastTargetEyeHeight = config.eyeHeight
+    }
     hasInitializedPose = true
-    bm.fovDeg?.let { fov ->
+    fovDeg?.let { fov ->
       if (fov.isFinite() && fov > 0.0) {
         inheritsOrbitFov = false
         val clamped = fov.coerceIn(12.0, 110.0)
         config.walkFov = clamped
-        if (mode != WalkthroughNavigationMode.ORBIT) onWalkFovChanged?.invoke(clamped)
+        if (this.mode != WalkthroughNavigationMode.ORBIT) onWalkFovChanged?.invoke(clamped)
       }
     }
-    val nextShift = (bm.lensShift ?: 0.0).coerceIn(-0.35, 0.35)
-    if (kotlin.math.abs(nextShift - lensShift) > 1e-6 || bm.lensShift != null) {
-      lensShift = nextShift
+    val rawShift = (lensShift?.takeIf { it.isFinite() } ?: 0.0).coerceIn(-0.35, 0.35)
+    val nextShift = if (rawShift == 0.0) 0.0 else rawShift
+    if (abs(nextShift - this.lensShift) > 1e-6 || (lensShift != null && lensShift.isFinite())) {
+      this.lensShift = nextShift
       onLensShiftChanged?.invoke(nextShift)
     }
     return true
   }
 
-  /** Invoked when a bookmark updates vertical lens shift in `[-0.35, 0.35]` (`0.0` when omitted). */
+  /** Invoked when a pose transition updates vertical lens shift in `[-0.35, 0.35]` (`0.0` when omitted). */
   var onLensShiftChanged: ((Double) -> Unit)? = null
 
-  /** Current bookmark-applied vertical architectural lens shift (`[-0.35, 0.35]`). */
+  /** Current vertical architectural lens shift (`[-0.35, 0.35]`). */
   var lensShift: Double = 0.0
     private set
 
@@ -478,10 +512,10 @@ constructor(
     return copy
   }
 
-  /** Levels vertical pitch back to `0°` (cancels active bookmark transitions, preserves tap-to-glide). */
+  /** Levels vertical pitch back to `0°` (cancels active pose transitions, preserves tap-to-glide). */
   fun levelPitch() {
     if (xrActive) return
-    cancelBookmarkTransition()
+    cancelPoseTransition()
     pose.pitchDeg = 0.0
   }
 
@@ -490,14 +524,14 @@ constructor(
     lookYawInput = max(-1.0, min(1.0, if (yaw.isFinite()) yaw else 0.0))
     lookPitchInput = max(-1.0, min(1.0, if (pitch.isFinite()) pitch else 0.0))
     if (abs(lookYawInput) > 1e-3 || abs(lookPitchInput) > 1e-3) {
-      cancelBookmarkTransition()
+      cancelPoseTransition()
     }
   }
 
-  private fun cancelBookmarkTransition() {
-    if (glideActive && glideIsBookmark) {
+  private fun cancelPoseTransition() {
+    if (glideActive && glideIsPoseTransition) {
       glideActive = false
-      glideIsBookmark = false
+      glideIsPoseTransition = false
       glideTargetYaw = null
       glideTargetPitch = null
     }
@@ -823,14 +857,8 @@ constructor(
     val wasOrbit = (mode == WalkthroughNavigationMode.ORBIT)
     mode = newMode
     pose.flying = (newMode == WalkthroughNavigationMode.FLY)
-    if (mode != WalkthroughNavigationMode.ORBIT && !hasInitializedPose) {
-      val first = bookmarks.firstOrNull()
-      if (first != null) {
-        activeBookmarkIndex = 0
-        teleportTo(first.x, first.y, first.z, first.yawDeg, first.pitchDeg)
-      } else if (fromOrbit != null) {
-        seedFromOrbit(fromOrbit, includePitch = (mode == WalkthroughNavigationMode.FLY))
-      }
+    if (mode != WalkthroughNavigationMode.ORBIT && !hasInitializedPose && fromOrbit != null) {
+      seedFromOrbit(fromOrbit, includePitch = (mode == WalkthroughNavigationMode.FLY))
     }
     if (pose.flying) {
       pose.grounded = false
@@ -956,7 +984,7 @@ constructor(
     velX = 0.0
     velZ = 0.0
     glideActive = false
-    glideIsBookmark = false
+    glideIsPoseTransition = false
     glideTargetYaw = null
     glideTargetPitch = null
     floorRing.active = false
@@ -991,7 +1019,7 @@ constructor(
   fun applyLookDelta(dxDeg: Double, dyDeg: Double) {
     if (xrActive) return
     if ((dxDeg.isFinite() && abs(dxDeg) > 1e-6) || (dyDeg.isFinite() && abs(dyDeg) > 1e-6)) {
-      cancelBookmarkTransition()
+      cancelPoseTransition()
       hasInitializedPose = true
     }
     if (dxDeg.isFinite()) pose.yawDeg += dxDeg
@@ -1414,7 +1442,7 @@ constructor(
     sprintInput = sprint
     if (abs(moveForward) > 1e-3 || abs(moveRight) > 1e-3) {
       glideActive = false
-      glideIsBookmark = false
+      glideIsPoseTransition = false
       glideTargetYaw = null
       glideTargetPitch = null
       floorRing.active = false
@@ -1471,7 +1499,7 @@ constructor(
         isCodeBoundTo(k, WalkthroughAction.STRAFE_RIGHT)
     if (isMoveKey) {
       glideActive = false
-      glideIsBookmark = false
+      glideIsPoseTransition = false
       glideTargetYaw = null
       glideTargetPitch = null
       floorRing.active = false
@@ -1480,7 +1508,7 @@ constructor(
         isCodeBoundTo(k, WalkthroughAction.TURN_RIGHT) ||
         isCodeBoundTo(k, WalkthroughAction.LOOK_UP) ||
         isCodeBoundTo(k, WalkthroughAction.LOOK_DOWN)) {
-      cancelBookmarkTransition()
+      cancelPoseTransition()
     }
   }
 
@@ -1508,7 +1536,7 @@ constructor(
     glideElapsed = 0.0
     glideDuration = max(0.05, if (duration.isFinite()) duration else 0.6)
     glideActive = true
-    glideIsBookmark = false
+    glideIsPoseTransition = false
     floorRing.active = true
     floorRing.x = x
     floorRing.y = y
@@ -1620,7 +1648,7 @@ constructor(
       }
     }
 
-    // 2b. Smooth keyboard / right-stick yaw & pitch rotation (cancels bookmark transitions, preserves tap-to-glide).
+    // 2b. Smooth keyboard / right-stick yaw & pitch rotation (cancels pose transitions, preserves tap-to-glide).
     var yawAxis = lookYawInput + (if (yawInput.isFinite()) yawInput else 0.0)
     var pitchAxis = lookPitchInput + (if (pitchInput.isFinite()) pitchInput else 0.0)
     if (isActionActive(WalkthroughAction.TURN_LEFT, altTurnMod)) yawAxis += 1.0
@@ -1630,7 +1658,7 @@ constructor(
     yawAxis = max(-1.0, min(1.0, yawAxis))
     pitchAxis = max(-1.0, min(1.0, pitchAxis))
     if (abs(yawAxis) > 1e-6 || abs(pitchAxis) > 1e-6) {
-      cancelBookmarkTransition()
+      cancelPoseTransition()
       val turnSpeed = clampTurnSpeed(config.turnSpeedDegPerSec)
       if (abs(yawAxis) > 1e-6) {
         pose.yawDeg += yawAxis * turnSpeed * clampedDt
@@ -1640,20 +1668,20 @@ constructor(
       }
     }
 
-    // Cancel tap-to-glide / bookmark if active keyboard movement (e.g. Alt+ArrowLeft strafe) is held.
+    // Cancel tap-to-glide / pose transition if active keyboard movement (e.g. Alt+ArrowLeft strafe) is held.
     if (glideActive &&
         (isActionActive(WalkthroughAction.FORWARD, altTurnMod) ||
             isActionActive(WalkthroughAction.BACKWARD, altTurnMod) ||
             isActionActive(WalkthroughAction.STRAFE_LEFT, altTurnMod) ||
             isActionActive(WalkthroughAction.STRAFE_RIGHT, altTurnMod))) {
       glideActive = false
-      glideIsBookmark = false
+      glideIsPoseTransition = false
       glideTargetYaw = null
       glideTargetPitch = null
       floorRing.active = false
     }
 
-    // 3. Tap-to-glide & bookmark transition interpolation.
+    // 3. Tap-to-glide & pose transition interpolation.
     if (glideActive) {
       glideElapsed += clampedDt
       val t = min(1.0, glideElapsed / glideDuration)
@@ -1675,7 +1703,7 @@ constructor(
       floorRing.progress = t
       if (t >= 1.0) {
         glideActive = false
-        glideIsBookmark = false
+        glideIsPoseTransition = false
         glideTargetYaw = null
         glideTargetPitch = null
         floorRing.active = false

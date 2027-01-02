@@ -138,7 +138,9 @@ scene.add(
   ),
 );
 
-scene.userData.bookmarks = [
-  {name: 'Skid', position: [1.8, 1.6, 2.6], target: [-0.2, 0.7, 0]},
-  {name: 'Valve', position: [0.4, 1.8, 0.9], target: [-0.05, HEADER_Y, 0]},
-];
+scene.userData.threeLive = {
+  bookmarks: [
+    {name: 'Skid', eye: [1.8, 1.6, 2.6], target: [-0.2, 0.7, 0]},
+    {name: 'Valve', eye: [0.4, 1.8, 0.9], target: [-0.05, HEADER_Y, 0]},
+  ],
+};

@@ -60,7 +60,6 @@ object ReflectionProbeController {
   const val AUTO_RESOLUTION: Int = 64
   const val DEFAULT_RADIUS: Double = 6.0
   const val AUTO_RADIUS: Double = 5.0
-  const val DEFAULT_BOOKMARK_EYE_HEIGHT: Double = 1.65
 
   /** Clamps a requested cubemap size into `{32, 64, 128, 256}` deterministically. */
   fun clampResolution(raw: Double?, fallback: Int = DEFAULT_RESOLUTION): Int {
@@ -154,35 +153,28 @@ object ReflectionProbeController {
       else axr?.get("reflectionProbes")
     if (MiniJson.asString(raw)?.trim()?.equals("auto", ignoreCase = true) == true) {
       val out = ArrayList<ReflectionProbe>()
-      val lists = listOf(sx?.get("bookmarks"), sxr?.get("bookmarks"), ax?.get("bookmarks"), axr?.get("bookmarks"))
-      for (l in lists) {
-        val arr = MiniJson.asList(l) ?: continue
-        for (bm in arr) {
-          if (out.size >= MAX_PROBES) break
-          val b = MiniJson.asMap(bm) ?: continue
-          val pos =
-            readVec3(b["eyePosition"])
-              ?: readVec3(b["position"])?.let {
-                doubleArrayOf(it[0], it[1] + DEFAULT_BOOKMARK_EYE_HEIGHT, it[2])
-              }
-              ?: continue
-          val id =
-            MiniJson.asString(b["name"])?.trim()?.takeIf { it.isNotEmpty() }
-              ?: "bookmark_${out.size}"
-          out.add(
-            ReflectionProbe(
-              id = id,
-              x = pos[0],
-              y = pos[1],
-              z = pos[2],
-              bounds = null,
-              radius = AUTO_RADIUS,
-              resolution = AUTO_RESOLUTION,
-              update = ReflectionProbeUpdate.MOOD,
-              priority = 0.0,
-            )
+      val threeLive = MiniJson.asMap(sx?.get("threeLive"))
+      val arr = MiniJson.asList(threeLive?.get("bookmarks")) ?: return out
+      for (bm in arr) {
+        if (out.size >= MAX_PROBES) break
+        val b = MiniJson.asMap(bm) ?: continue
+        val pos = readVec3(b["eye"]) ?: continue
+        val id =
+          MiniJson.asString(b["name"])?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "bookmark_${out.size}"
+        out.add(
+          ReflectionProbe(
+            id = id,
+            x = pos[0],
+            y = pos[1],
+            z = pos[2],
+            bounds = null,
+            radius = AUTO_RADIUS,
+            resolution = AUTO_RESOLUTION,
+            update = ReflectionProbeUpdate.MOOD,
+            priority = 0.0,
           )
-        }
+        )
       }
       return out
     }

@@ -52,17 +52,30 @@ class ReflectionProbeControllerTest {
   }
 
   @Test
-  fun autoModeDerivesFromBookmarks() {
+  fun autoModeDerivesStrictlyFromThreeLiveBookmarks() {
     val json =
       """
       {
+        "asset": {
+          "extras": {
+            "bookmarks": [{"name": "LegacyAsset", "eye": [9, 9, 9]}]
+          }
+        },
         "scenes": [{
           "extras": {
-            "xr": {"reflectionProbes": "AUTO"},
-            "bookmarks": [
-              {"name": "Kitchen", "eyePosition": [2, 1.3, -1]},
-              {"name": "Living", "position": [0, 0, 4]}
-            ]
+            "xr": {
+              "reflectionProbes": "AUTO",
+              "bookmarks": [{"name": "LegacyXr", "eye": [8, 8, 8]}]
+            },
+            "bookmarks": [{"name": "LegacyScene", "eye": [7, 7, 7]}],
+            "threeLive": {
+              "bookmarks": [
+                {"name": "Kitchen", "eye": [2, 1.3, -1]},
+                {"name": "Living", "eye": [0, 1.65, 4]},
+                {"name": "LegacyPosOnly", "position": [0, 0, 4]},
+                {"name": "LegacyEyePosOnly", "eyePosition": [0, 1.65, 4]}
+              ]
+            }
           }
         }]
       }
@@ -72,6 +85,7 @@ class ReflectionProbeControllerTest {
     assertEquals("Kitchen", probes[0].id)
     assertEquals(1.3, probes[0].y, 1e-6)
     assertEquals(64, probes[0].resolution)
+    assertEquals("Living", probes[1].id)
     assertEquals(1.65, probes[1].y, 1e-6)
   }
 }

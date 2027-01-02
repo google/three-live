@@ -207,9 +207,11 @@ stairwellRail.position.set(0, 2.8, 0);
 stairwellRail.userData = {layer: 'upper'};
 scene.add(stairwellRail);
 
-scene.userData.bookmarks = [
-  {name: 'approach', position: [0, 1.65, 11.5], target: [0, 2.0, 0]},
-  {name: 'living', position: [2.4, 1.65, 3.0], target: [-1.5, 1.3, -1.5]},
-  {name: 'stairs_u', position: [-1.2, 1.65, 0.8], target: [-3.2, 1.4, -2.0]},
-  {name: 'upper_hall', position: [0, 4.45, 2.0], target: [-2.0, 3.8, -1.5]},
-];
+scene.userData.threeLive = {
+  bookmarks: [
+    {name: 'approach', mode: 'orbit', eye: [0, 3.3, 11.5], target: [0, 2.0, 0]},
+    {name: 'living', mode: 'walk', eye: [2.4, 1.65, 3.0], target: [-1.5, 1.3, -1.5]},
+    {name: 'stairs_u', mode: 'walk', eye: [-1.2, 1.65, 0.8], target: [-3.2, 1.4, -2.0]},
+    {name: 'upper_hall', mode: 'walk', eye: [0, 4.45, 2.0], target: [-2.0, 3.8, -1.5]},
+  ],
+};

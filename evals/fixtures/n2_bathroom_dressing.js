@@ -143,8 +143,10 @@ coveLight.name = 'N2_CoveLight';
 coveLight.position.set(-0.15, ROOM.h - 0.2, ROOM.z0 + 0.3);
 scene.add(coveLight);
 
-scene.userData.bookmarks = [
-  {name: 'Overview', position: [1.8, 1.7, 1.3], target: [-0.4, 0.9, -0.4]},
-  {name: 'Vanity', position: [-0.3, 1.5, 0.2], target: [-0.3, 1.0, ROOM.z1 - 0.3]},
-  {name: 'Dressing', position: [0.4, 1.5, 0.4], target: [ROOM.x0 + 0.3, 1.1, 0.35]},
-];
+scene.userData.threeLive = {
+  bookmarks: [
+    {name: 'Overview', mode: 'orbit', eye: [1.8, 1.7, 1.3], target: [-0.4, 0.9, -0.4]},
+    {name: 'Vanity', mode: 'walk', eye: [-0.3, 1.5, 0.2], target: [-0.3, 1.0, ROOM.z1 - 0.3]},
+    {name: 'Dressing', mode: 'walk', eye: [0.4, 1.5, 0.4], target: [ROOM.x0 + 0.3, 1.1, 0.35]},
+  ],
+};

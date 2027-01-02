@@ -1879,13 +1879,12 @@ scene.userData.threeLive = {
     bloom: 0.22,
     solar: { latitude: 37.77, longitude: -122.42, tzOffsetHours: -8, northYawDeg: 0 },
   },
+  bookmarks: [
+    { name: 'Exterior', mode: 'orbit', eye: [8.55, 4.2, 13.69], target: [0, 1.8, 0] },
+    { name: 'Entry Deck', mode: 'walk', eye: [-4.1, 1.55, 6.8], target: [-0.8, 1.45, 2.8] },
+    { name: 'Living & Kitchen', mode: 'walk', eye: [-2.6, 1.32, 2.55], target: [-1.4, 1.15, -1.8] },
+    { name: 'Bedroom', mode: 'walk', eye: [1.35, 1.30, -0.15], target: [2.85, 1.05, -2.2] },
+    { name: 'Bathroom', mode: 'walk', eye: [1.45, 1.32, 0.90], target: [2.85, 1.15, 2.35] },
+    { name: 'Floor Plan', mode: 'orbit', eye: [0, 14.5, 0.8], target: [0, 0.4, 0] },
+  ],
 };
-
-scene.userData.bookmarks = [
-  { name: 'Exterior', eyePosition: [8.55, 4.2, 13.69], target: [0, 1.8, 0] },
-  { name: 'Entry Deck', eyePosition: [-4.1, 1.55, 6.8], target: [-0.8, 1.45, 2.8] },
-  { name: 'Living & Kitchen', eyePosition: [-2.6, 1.32, 2.55], target: [-1.4, 1.15, -1.8] },
-  { name: 'Bedroom', eyePosition: [1.35, 1.30, -0.15], target: [2.85, 1.05, -2.2] },
-  { name: 'Bathroom', eyePosition: [1.45, 1.32, 0.90], target: [2.85, 1.15, 2.35] },
-  { name: 'Floor Plan', eyePosition: [0, 14.5, 0.8], target: [0, 0.4, 0] },
-];

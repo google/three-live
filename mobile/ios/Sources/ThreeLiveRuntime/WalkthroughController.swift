@@ -342,9 +342,6 @@ public final class WalkthroughController {
   private var glideElapsed: Double = 0
   private var glideDuration: Double = 0.6
 
-  // Named camera bookmarks (synced from session.cameraBookmarks or set via setBookmarks)
-  private var bookmarks: [CameraBookmark] = []
-  public private(set) var activeBookmarkIndex: Int?
   private var hasInitializedPose = false
 
   // Moving-platform riding state
@@ -362,69 +359,105 @@ public final class WalkthroughController {
     self.cachedArrowKeysMode = sanitized.arrowKeys
     self.lastTargetEyeHeight = sanitized.eyeHeight
     self.pose = WalkthroughPose(eyeHeight: sanitized.eyeHeight)
-    if let s = session {
-      self.bookmarks = s.cameraBookmarks
-    }
     rebuildBindings()
   }
 
-  public func getBookmarks() -> [CameraBookmark] { bookmarks }
-
-  public func setBookmarks(_ newBookmarks: [CameraBookmark]) {
-    bookmarks = Array(newBookmarks.prefix(64))
-    if let active = activeBookmarkIndex, active >= bookmarks.count {
-      activeBookmarkIndex = nil
-    }
-  }
-
-  /// Navigates to a named camera bookmark (case-insensitive). Cuts immediately
-  /// when `duration` is `<= 0` or non-finite (default `0.0`); positive values
-  /// glide for `duration` seconds clamped to `[0.05, 4.0]`. Returns `false` if
-  /// not found.
+  /// Navigates to a world-space camera pose (`eye` in meters). Returns `false` if `mode == .orbit`
+  /// or `eye` contains non-finite coordinates. Missing `yawDeg`/`pitchDeg` are derived from
+  /// `target - eye`. Cuts immediately when `duration` is `<= 0`, non-finite, switching modes,
+  /// the pose has not been initialized yet, or the target pose matches the current pose; otherwise
+  /// glides for `duration` seconds clamped to `[0.05, 4.0]`.
   @discardableResult
-  public func goToBookmark(named name: String, duration: Double = 0.0) -> Bool {
-    let needle = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    guard let idx = bookmarks.firstIndex(where: { $0.name.lowercased() == needle }) else {
-      return false
+  public func goToPose(
+    eye: SIMD3<Double>,
+    target: SIMD3<Double>? = nil,
+    yawDeg: Double? = nil,
+    pitchDeg: Double? = nil,
+    eyeHeight: Double? = nil,
+    fovDeg: Double? = nil,
+    lensShift: Double? = nil,
+    mode: WalkthroughNavigationMode = .walkthrough,
+    duration: Double = 0.0
+  ) -> Bool {
+    guard mode != .orbit, eye.x.isFinite, eye.y.isFinite, eye.z.isFinite else { return false }
+    let hasValidEyeHeight: Bool
+    if let eh = eyeHeight, eh.isFinite, eh > 0.0 {
+      let clamped = max(CameraBookmark.minEyeHeight, min(CameraBookmark.maxEyeHeight, eh))
+      config.eyeHeight = clamped
+      config.crouchHeight = max(0.2, min(max(0.2, clamped - 0.1), config.crouchHeight))
+      hasValidEyeHeight = true
+    } else {
+      hasValidEyeHeight = false
     }
-    return goToBookmark(at: idx, duration: duration)
-  }
+    let willCrouch = pose.crouching && mode != .fly
+    let effectiveEyeHeight = willCrouch ? config.crouchHeight : config.eyeHeight
+    if hasValidEyeHeight {
+      pose.eyeHeight = effectiveEyeHeight
+      lastTargetEyeHeight = effectiveEyeHeight
+    }
+    let footPos = SIMD3<Double>(eye.x, eye.y - effectiveEyeHeight, eye.z)
 
-  /// Navigates to a camera bookmark by 0-based index. Cuts immediately when
-  /// `duration` is `<= 0` or non-finite (default `0.0`); positive values glide
-  /// for `duration` seconds clamped to `[0.05, 4.0]`. Returns `false` if out of
-  /// range.
-  @discardableResult
-  public func goToBookmark(at index: Int, duration: Double = 0.0) -> Bool {
-    guard index >= 0, index < bookmarks.count else { return false }
-    let bm = bookmarks[index]
-    activeBookmarkIndex = index
-    let enteringFromOrbit = (mode == .orbit)
+    var resolvedYaw: Double?
+    if let y = yawDeg, y.isFinite {
+      resolvedYaw = (y == 0.0) ? 0.0 : y
+    }
+    var resolvedPitch: Double?
+    if let p = pitchDeg, p.isFinite {
+      let clamped = max(-CameraBookmark.maxPitchDeg, min(CameraBookmark.maxPitchDeg, p))
+      resolvedPitch = (clamped == 0.0) ? 0.0 : clamped
+    }
+    if (resolvedYaw == nil || resolvedPitch == nil),
+      let t = target, t.x.isFinite, t.y.isFinite, t.z.isFinite
+    {
+      let dx = t.x - eye.x
+      let dy = t.y - eye.y
+      let dz = t.z - eye.z
+      let horiz = hypot(dx, dz)
+      if dx * dx + dy * dy + dz * dz > 1e-12 {
+        if resolvedYaw == nil && horiz > 1e-6 {
+          let y = atan2(-dx, -dz) * 180.0 / .pi
+          resolvedYaw = (y == 0.0) ? 0.0 : y
+        }
+        if resolvedPitch == nil {
+          let p = max(
+            -CameraBookmark.maxPitchDeg,
+            min(CameraBookmark.maxPitchDeg, atan2(dy, horiz) * 180.0 / .pi))
+          resolvedPitch = (p == 0.0) ? 0.0 : p
+        }
+      }
+    }
+
+    let switchingMode = (self.mode != mode)
     let samePose =
       hasInitializedPose
-      && pose.position.x == bm.position.x
-      && pose.position.y == bm.position.y
-      && pose.position.z == bm.position.z
-      && (bm.yawDeg == nil || pose.yawDeg == bm.yawDeg)
-      && (bm.pitchDeg == nil || pose.pitchDeg == bm.pitchDeg)
+      && pose.position.x == footPos.x
+      && pose.position.y == footPos.y
+      && pose.position.z == footPos.z
+      && (resolvedYaw == nil || pose.yawDeg == resolvedYaw)
+      && (resolvedPitch == nil || pose.pitchDeg == resolvedPitch)
     let clampedDuration =
       (duration.isFinite && duration > 0.0) ? max(0.05, min(4.0, duration)) : 0.0
-    if clampedDuration <= 0.0 || enteringFromOrbit || !hasInitializedPose || samePose {
+    if clampedDuration <= 0.0 || switchingMode || !hasInitializedPose || samePose {
       teleportTo(
-        x: bm.position.x,
-        y: bm.position.y,
-        z: bm.position.z,
-        yawDeg: bm.yawDeg,
-        pitchDeg: bm.pitchDeg
+        x: footPos.x,
+        y: footPos.y,
+        z: footPos.z,
+        yawDeg: resolvedYaw,
+        pitchDeg: resolvedPitch
       )
-      if enteringFromOrbit { setNavigationMode(.walkthrough) }
+      if switchingMode { setNavigationMode(mode) }
+      if hasValidEyeHeight {
+        pose.eyeHeight = effectiveEyeHeight
+        lastTargetEyeHeight = effectiveEyeHeight
+      }
+      pose.grounded = (mode != .fly)
     } else {
       glideStart = pose.position
-      glideTarget = bm.position
+      glideTarget = footPos
       glideStartYaw = pose.yawDeg
-      glideTargetYaw = bm.yawDeg
+      glideTargetYaw = resolvedYaw
       glideStartPitch = pose.pitchDeg
-      glideTargetPitch = bm.pitchDeg
+      glideTargetPitch = resolvedPitch
       glideElapsed = 0
       glideDuration = clampedDuration
       glideActive = true
@@ -432,23 +465,25 @@ public final class WalkthroughController {
       floorRing.active = false
     }
     hasInitializedPose = true
-    if let fov = bm.fovDeg, fov.isFinite, fov > 0 {
+    if let fov = fovDeg, fov.isFinite, fov > 0.0 {
       inheritsOrbitFov = false
-      let clamped = max(12.0, min(110.0, fov))
+      let clamped = max(CameraBookmark.minFovDeg, min(CameraBookmark.maxFovDeg, fov))
       config.walkFov = clamped
-      if mode != .orbit { onWalkFovChanged?(clamped) }
+      if self.mode != .orbit { onWalkFovChanged?(clamped) }
     }
-    let nextShift = max(-0.35, min(0.35, bm.lensShift ?? 0.0))
-    if abs(nextShift - lensShift) > 1e-6 || bm.lensShift != nil {
-      lensShift = nextShift
+    let rawShift = (lensShift?.isFinite == true) ? lensShift! : 0.0
+    let clampedShift = max(-CameraBookmark.maxLensShift, min(CameraBookmark.maxLensShift, rawShift))
+    let nextShift = (clampedShift == 0.0) ? 0.0 : clampedShift
+    if abs(nextShift - self.lensShift) > 1e-6 || lensShift != nil {
+      self.lensShift = nextShift
       onLensShiftChanged?(nextShift)
     }
     return true
   }
 
-  /// Invoked when a bookmark updates vertical lens shift in `[-0.35, 0.35]` (`0.0` when omitted).
+  /// Invoked when `goToPose` updates vertical lens shift in `[-0.35, 0.35]` (`0.0` when omitted).
   public var onLensShiftChanged: ((Double) -> Void)?
-  /// Current bookmark-applied vertical architectural lens shift (`[-0.35, 0.35]`).
+  /// Current pose-applied vertical architectural lens shift (`[-0.35, 0.35]`).
   public private(set) var lensShift: Double = 0.0
 
   /// Invoked when `walkFov` changes while in `.walkthrough` or `.fly` mode (`nil` = inherit orbit FOV).
@@ -968,19 +1003,8 @@ public final class WalkthroughController {
     let wasOrbit = (mode == .orbit)
     mode = newMode
     pose.flying = (newMode == .fly)
-    if mode != .orbit, !hasInitializedPose {
-      if let first = bookmarks.first {
-        activeBookmarkIndex = 0
-        teleportTo(
-          x: first.position.x,
-          y: first.position.y,
-          z: first.position.z,
-          yawDeg: first.yawDeg,
-          pitchDeg: first.pitchDeg
-        )
-      } else if let orbit = orbit {
-        seedFromOrbit(orbit, includePitch: mode == .fly)
-      }
+    if mode != .orbit, !hasInitializedPose, let orbit = orbit {
+      seedFromOrbit(orbit, includePitch: mode == .fly)
     }
     if pose.flying {
       pose.grounded = false

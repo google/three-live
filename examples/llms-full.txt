@@ -2423,13 +2423,14 @@ Extracted directly from `ThreeLiveElement.observedAttributes` (**94 core attribu
 | `three-live/ai` | `three-live-ai.min.js` | `texture-pack` | AI authoring helpers and `texture-pack` loader (`three-live/ai`). |
 | `three-live/assets` | `three-live-assets.min.js` | — | Host-side GLB asset resolver (`userData.asset = { id, fit, anchor, variant, materialOverrides }`). |
 | `three-live/edits` | `three-live-edits.min.js` | — | Host-side non-destructive scene edit stack (`three-live/edits`): `replace` / index-preserving `append` (`parent` + `transform`) / detach-only `remove` ops with preview/accept/reject/undo. |
-| `three-live/walkthrough` | `three-live-walkthrough.min.js` | `navigation`, `eye-height`, `crouch-height`, `auto-crouch`, `camera-start`, `walk-speed`, `walk-fov`, `arrow-keys`, `turn-speed`, `key-bindings`, `max-glide-distance`, `jump-speed`, `gravity`, `collision`, `collision-max-mesh-tris`, `interact-distance`, `auto-open-doors`, `bookmarks-ui` | First-person walkthrough, free-flight, click-to-glide, collision, bookmarks, and remappable keyboard turning. |
+| `three-live/walkthrough` | `three-live-walkthrough.min.js` | `navigation`, `eye-height`, `crouch-height`, `auto-crouch`, `camera-start`, `walk-speed`, `walk-fov`, `arrow-keys`, `turn-speed`, `key-bindings`, `max-glide-distance`, `jump-speed`, `gravity`, `collision`, `collision-max-mesh-tris`, `interact-distance`, `auto-open-doors` | First-person walkthrough, free-flight, click-to-glide, collision, and remappable keyboard turning. |
 | `three-live/lighting` | `three-live-lighting.min.js` | — | Procedural daylight, moods, sky/solar ephemeris, fog, adaptive exposure, `MOZ_lightmap`, and `LocalLightPool` (bundled in `three-live`, `three-live-full`, `three-live-webgpu`; opt-in for `three-live-viewer`). |
 | `three-live/meshopt` | `three-live-meshopt.min.js` | — | Offline `EXT_meshopt_compression` decoder (`--compress=meshopt`). |
 | `three-live/mirrors` | `three-live-mirrors.min.js` | — | Off-axis real-time planar reflections (`userData.xr.planarMirror`; opt-in for `three-live-viewer`). |
 | `three-live/postprocessing` | `three-live-postprocessing.min.js` | — | Dual-Kawase HDR bloom and inverted-hull silhouette outlines (opt-in for `three-live-viewer`). |
 | `three-live/interactivity` | `three-live-interactivity.min.js` | — | Khronos `KHR_interactivity` behavior-graph VM and pointer hover host (opt-in for `three-live-viewer` / `three-live`). |
 | `three-live/extra-model` | `three-live-extra-model.min.js` | — | `<extra-model>` multi-model composition and GLB merger (opt-in for `three-live-viewer`; bundled in `three-live`, `three-live/full`, `three-live/webgpu`, and `three-live/view`). |
+| `three-live/bookmarks` | `three-live-bookmarks.min.js` | `bookmarks-ui` | Mode-aware camera bookmarks (`threeLive.bookmarks`), `[`/`]` keyboard stepping, and collapsible `Views` popover (`bookmarks-ui`). |
 | `three-live/layers` | `three-live-layers.min.js` | `layers-ui`, `hidden-layers`, `solo-layer` | Named layer discovery, per-layer visibility/solo, part isolation, and collapsible `layers-ui` panel. |
 | `three-live/robotics` | `three-live-robotics.min.js` | `robotics-ui`, `robotics-frames`, `robotics-recording`, `robotics-replay-ui` | Optional URDF/MJCF articulated robot FK, joint sliders (`robotics-ui`), named-frame triads (`robotics-frames`), and stateless `.tlrec` v1 / embedded-GLB recording replay (`robotics-recording`, `robotics-replay-ui`; 0 B in core bundles; [guide](robotics.md)). |
 | `three-live/section` | `three-live-section.min.js` | `section-axis`, `section-offset`, `section-ui`, `section-plane` | Axis-aligned section-plane controller and optional interactive `section-ui` slider. |
@@ -2563,7 +2564,7 @@ Cross-platform columns (`✓` / `—`) reflect [`docs/parity.json`](parity.json)
 | `collision-max-mesh-tris` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | ✓ | ✓ |
 | `interact-distance` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | — | — |
 | `auto-open-doors` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | — | — |
-| `bookmarks-ui` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | — | — |
+| `bookmarks-ui` | `three-live/bookmarks` (`three-live-bookmarks.min.js`) | ✓ | — | — |
 | `layers-ui` | `three-live/layers` (`three-live-layers.min.js`) | ✓ | — | — |
 | `hidden-layers` | `three-live/layers` (`three-live-layers.min.js`) | ✓ | — | — |
 | `solo-layer` | `three-live/layers` (`three-live-layers.min.js`) | ✓ | — | — |
@@ -3066,7 +3067,7 @@ and `KHR_interactivity` door/drawer/elevator interaction:
     `auto-crouch`, `walk-speed`, `walk-fov` (default `70deg`, max `100deg`, or
     `"inherit"`), `max-glide-distance`, `wheel-move`, `jump-speed`, `gravity`,
     `collision="auto|none"`, `collision-max-mesh-tris` (default `10000` for untagged props, `250000` for merged `Batch_*` meshes; `0` = unlimited), `interact-distance`, `auto-open-doors`,
-    `bookmarks-ui`, `drag-look="grab|fps"`, and `hover-ring`.
+    `drag-look="grab|fps"`, and `hover-ring`.
 -   **Keyboard Turning (`arrow-keys` & `turn-speed`):**
     -   `arrow-keys="turn"` (default): `ArrowUp`/`ArrowDown` move
         forward/backward, `ArrowLeft`/`ArrowRight` smoothly turn yaw (`+yawDeg`
@@ -3095,30 +3096,30 @@ and `KHR_interactivity` door/drawer/elevator interaction:
         action (and stops `preventDefault()` on unbound keys); passing `null`
         clears all custom overrides back to the active `arrow-keys` preset
         defaults.
--   **Named Camera Bookmarks (`scene.userData.bookmarks` & `node.userData.bookmark`):**
-    -   Define named viewpoints in `scene.userData.bookmarks` (exported to
-        `scenes[0].extras.bookmarks`, surfaced as clickable pills with
-        `bookmarks-ui` and via `el.getBookmarks()` / `el.setBookmarks()` /
-        `el.goToBookmark(nameOrIndex, {duration})`, which cuts immediately by
-        default and accepts an optional positive `duration` in seconds clamped
-        to `[0.05, 4]` for a smooth glide), or attach `node.userData.bookmark` to
-        inherit a node's world position.
-    -   `position: [x, y, z]` is **foot / floor height** in meters (camera eye
-        sits at `y + eyeHeight`, default `1.65 m`). Use `eyePosition: [ex, ey, ez]`
-        to specify eye height directly (normalized via `footY = ey - eyeHeight`).
-    -   Orient with `yawDeg` / `pitchDeg` (`0°` faces `-Z`, positive yaw turns
-        left/CCW, pitch clamped `[-85°, +85°]`; shorthand `yaw`/`pitch` accepted)
-        or `target: [tx, ty, tz]` (derives missing `yawDeg`/`pitchDeg` from the
-        eye point at both compile time and runtime; avoid `lookAt`, flagged by
-        `TL201`). Entering Walk/Fly from Orbit without `camera-start` seeds the
-        initial heading from the active Orbit camera (level pitch in `walkthrough`,
-        clamped orbit pitch in `fly`).
+-   **Named Camera Bookmarks (`three-live/bookmarks` plugin, `scene.userData.threeLive.bookmarks`):**
+    -   Define named viewpoints in `scene.userData.threeLive.bookmarks` (exported
+        to `scenes[0].extras.threeLive.bookmarks`, surfaced as a collapsible
+        `Views ▾` popover with `bookmarks-ui`, stepped with `[` / `]`, and via
+        `el.getBookmarks()` / `el.setBookmarks()` /
+        `el.goToBookmark(nameOrIndex, {duration})` / `el.nextBookmark()` /
+        `el.prevBookmark()`).
+    -   Each bookmark specifies `mode` (`'orbit'` default, `'walk'`, or `'fly'`)
+        and `eye: [x, y, z]` (camera eye position in world meters — never
+        foot-height `position`). Orient with `target: [tx, ty, tz]` (also the
+        orbit pivot in `'orbit'` mode) or `yawDeg` / `pitchDeg` (`0°` faces `-Z`,
+        positive yaw turns left/CCW, pitch clamped `[-85°, +85°]`). Optional
+        `eyeHeight`, `fovDeg`, and `lensShift` are also supported.
+    -   `'orbit'` bookmarks move the orbit camera directly without loading or
+        activating `three-live/walkthrough`; `'walk'` and `'fly'` bookmarks
+        delegate to `WalkthroughController.goToPose(...)`.
 
     ```javascript
-    scene.userData.bookmarks = [
-      { name: 'Entry', position: [0, 0, 5], yawDeg: 0, pitchDeg: -5 },
-      { name: 'Island', eyePosition: [2, 1.65, 3], target: [0, 0.9, 0] },
-    ];
+    scene.userData.threeLive = {
+      bookmarks: [
+        { name: 'Exterior', mode: 'orbit', eye: [8.5, 4.2, 13.7], target: [0, 1.8, 0] },
+        { name: 'Island', mode: 'walk', eye: [2, 1.35, 3], target: [0, 0.9, 0] },
+      ],
+    };
     ```
 
 ### Pluggable glTF Decoders (`Meshopt`, `Draco`, `KTX2`)

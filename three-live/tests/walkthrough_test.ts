@@ -27,7 +27,6 @@ import {ThreeLiveElement} from '../src/three-live-element';
 import {packGLBDataToArrayBuffer, parseGLB} from '../src/glb-utils';
 import {
   computeCameraPoseFromEye,
-  extractWalkthroughBookmarks,
   findInteractiveTarget,
   parseCameraStart,
   parseLengthMeters,
@@ -1200,174 +1199,6 @@ check(
   walkthroughPlugin.onElementDisconnected!(fovHost.host);
 }
 
-// 16. Named camera bookmarks (scene.userData.bookmarks + node marker -> GLB -> goToBookmark + bookmarks-ui)
-{
-  const scene = new THREE.Scene();
-  const floor = new THREE.Mesh(
-    new THREE.BoxGeometry(20, 0.2, 20),
-    new THREE.MeshStandardMaterial({color: 0x999999}),
-  );
-  floor.position.set(0, -0.1, 0);
-  scene.add(floor);
-  (scene.userData as any).bookmarks = [
-    {name: 'Front Approach', position: [0, 0, 8], yaw: 350, pitch: 5},
-    {name: 'Kitchen', position: [3, 0, -2], yaw: 10, pitch: -4},
-  ];
-  const suiteMarker = new THREE.Object3D();
-  suiteMarker.name = 'PrimarySuiteMarker';
-  suiteMarker.position.set(-2, 3, 1);
-  (suiteMarker.userData as any).bookmark = {name: 'Primary Suite', yaw: 90};
-  scene.add(suiteMarker);
-
-  const glb = sceneToGLB(scene);
-  const parsed = parseGLB(glb);
-  const wm = resolveNodeWorldMatrices(parsed.gltf);
-  const extracted = extractWalkthroughBookmarks(parsed.gltf, wm);
-  check(
-    extracted.length === 3 &&
-      extracted[0].name === 'Front Approach' &&
-      extracted[1].name === 'Kitchen' &&
-      extracted[2].name === 'Primary Suite' &&
-      Math.abs(extracted[2].position[0] + 2) < 1e-4 &&
-      Math.abs(extracted[2].position[1] - 3) < 1e-4,
-    `scene.userData.bookmarks & node bookmark markers round-trip through GLB (${extracted.map((b) => b.name).join(', ')})`,
-  );
-
-  const floorGpu = makeGpuMesh('Floor', new THREE.BoxGeometry(20, 0.2, 20), {ty: -0.1});
-  const {host, viewer, events} = makeMockHost(
-    {navigation: 'walkthrough', 'bookmarks-ui': ''},
-    [floorGpu],
-    10,
-  );
-  viewer.gltf = parsed.gltf;
-  viewer.worldMatrices = wm;
-
-  let barEl: any = null;
-  let barRemoved = false;
-  const hostCssVars = new Map<string, string>();
-  (host as any).style = {
-    setProperty: (k: string, v: string) => hostCssVars.set(k, v),
-    getPropertyValue: (k: string) => hostCssVars.get(k) ?? '',
-    removeProperty: (k: string) => hostCssVars.delete(k),
-  };
-  (host as any).appendChild = (el: any) => {
-    if (el.getAttribute?.('data-tl-walkthrough-bookmarks') === '') barEl = el;
-    return el;
-  };
-  const origDoc = (globalThis as any).document;
-  (globalThis as any).document = {
-    pointerLockElement: null,
-    createElement: (tag: string) => {
-      const attrs = new Map<string, string>();
-      const children: any[] = [];
-      return {
-        tagName: tag.toUpperCase(),
-        style: {} as Record<string, string>,
-        children,
-        get firstChild() {
-          return children[0] ?? null;
-        },
-        appendChild: (c: any) => {
-          children.push(c);
-          return c;
-        },
-        removeChild: (c: any) => {
-          const i = children.indexOf(c);
-          if (i >= 0) children.splice(i, 1);
-          return c;
-        },
-        setAttribute: (k: string, v: string) => attrs.set(k, v),
-        getAttribute: (k: string) => attrs.get(k) ?? null,
-        addEventListener: () => {},
-        remove: () => {
-          barRemoved = true;
-        },
-      };
-    },
-  };
-  try {
-    walkthroughPlugin.onElementConnected!(host);
-    walkthroughPlugin.onLoadModel!(viewer);
-    const ctrl = host.walkthroughController!;
-    check(
-      host.getBookmarks!().length === 3 && barEl !== null && barEl.children.length === 3,
-      'bookmarks-ui renders clickable pills for all 3 discovered scene bookmarks',
-    );
-    check(
-      hostCssVars.get('--tl-bottom-inset') === '52px',
-      `bookmarks-ui sets --tl-bottom-inset on mount root (got ${hostCssVars.get('--tl-bottom-inset')})`,
-    );
-
-    // Jump instantaneously by default to Front Approach (yaw=350)
-    check(
-      host.goToBookmark!('Front Approach') === true &&
-        Math.abs(ctrl.getPose().position[2] - 8) < 1e-4 &&
-        ctrl.getPose().yawDeg === 350 &&
-        events.some((e) => e.type === 'bookmark-change' && e.detail.bookmark.name === 'Front Approach'),
-      'goToBookmark(name) cuts immediately by default and emits bookmark-change',
-    );
-
-    // Smoothly transition to Kitchen (yaw=10): shortest-arc yaw goes 350 -> 360 -> 370 (NOT backward through 180!)
-    check(
-      host.goToBookmark!('Kitchen', {duration: 0.4}) === true,
-      'goToBookmark starts smooth transition to Kitchen',
-    );
-    walkthroughPlugin.onUpdate!(viewer, 0.2);
-    const midYaw = ctrl.getPose().yawDeg;
-    for (let i = 0; i < 6; i++) walkthroughPlugin.onUpdate!(viewer, 0.05);
-    const endPose = ctrl.getPose();
-    check(
-      midYaw > 355 &&
-        midYaw < 375 &&
-        Math.abs(endPose.position[0] - 3) < 1e-3 &&
-        Math.abs(endPose.position[2] + 2) < 1e-3 &&
-        Math.abs(endPose.pitchDeg + 4) < 1e-3,
-      `goToBookmark interpolates shortest yaw arc (350->370, mid=${midYaw.toFixed(1)}deg) and lands cleanly at Kitchen`,
-    );
-
-    // Already in walkthrough mode: omitted, <= 0, and non-finite durations cut immediately.
-    check(
-      host.goToBookmark!('Front Approach') === true &&
-        Math.abs(ctrl.getPose().position[2] - 8) < 1e-4 &&
-        !(ctrl as any).bookmarkTransition,
-      'goToBookmark in walkthrough mode cuts immediately when duration is omitted',
-    );
-    for (const badDur of [0, -0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
-      host.goToBookmark!('Kitchen', {duration: badDur});
-      check(
-        Math.abs(ctrl.getPose().position[0] - 3) < 1e-4 && !(ctrl as any).bookmarkTransition,
-        `goToBookmark cuts immediately for duration=${String(badDur)}`,
-      );
-      host.goToBookmark!('Front Approach');
-    }
-    // Positive durations clamp to [0.05, 4.0].
-    host.goToBookmark!('Kitchen', {duration: 0.01});
-    walkthroughPlugin.onUpdate!(viewer, 0.025);
-    const tinyMidX = ctrl.getPose().position[0];
-    check(tinyMidX > 0 && tinyMidX < 3, `tiny positive duration 0.01 clamps to 0.05 (midX=${tinyMidX.toFixed(3)})`);
-    walkthroughPlugin.onUpdate!(viewer, 0.03);
-    check(Math.abs(ctrl.getPose().position[0] - 3) < 1e-4, 'clamped 0.05s glide completes after 0.055s');
-    host.goToBookmark!('Front Approach');
-    host.goToBookmark!('Kitchen', {duration: 10});
-    for (let i = 0; i < 40; i++) walkthroughPlugin.onUpdate!(viewer, 0.05);
-    const hugeMidX = ctrl.getPose().position[0];
-    check(hugeMidX > 2.5 && hugeMidX < 2.75, `large duration 10 clamps to 4.0 (2s ease-out midX=${hugeMidX.toFixed(3)})`);
-    for (let i = 0; i < 41; i++) walkthroughPlugin.onUpdate!(viewer, 0.05);
-    check(Math.abs(ctrl.getPose().position[0] - 3) < 1e-4, 'clamped 4.0s glide completes after 4.05s');
-
-    walkthroughPlugin.onElementDisconnected!(host);
-    check(barRemoved, 'bookmarks-ui pill bar removes itself cleanly on disconnect');
-    check(
-      !hostCssVars.has('--tl-bottom-inset'),
-      'bookmarks-ui clears --tl-bottom-inset on disconnect',
-    );
-  } finally {
-    if (origDoc === undefined) delete (globalThis as any).document;
-    else (globalThis as any).document = origDoc;
-  }
-}
-
-
 // ── house_model handoff: EXT_mesh_gpu_instancing collision + drag-look signs ──
 {
   // An instanced street/sidewalk: one 4×0.2×4 slab geometry, 3 instances laid
@@ -2366,9 +2197,8 @@ check(
   host.setTurnSpeed!(85);
 
   // 5. Turning cancels bookmarkTransition, while click-to-glide continues smoothly!
-  host.setBookmarks!([{name: 'Far', position: [6, 0, 0], yawDeg: 90, pitchDeg: 10}]);
   ctrl.teleportTo(0, 0, 0, 0, 0);
-  host.goToBookmark!('Far', {duration: 1.0});
+  host.goToPose!({eye: [6, 1.65, 0], yawDeg: 90, pitchDeg: 10, mode: 'walkthrough'}, {duration: 1.0});
   walkthroughPlugin.onUpdate!(viewer, 0.1);
   check((ctrl as any).bookmarkTransition !== null, 'Bookmark transition active before keyboard turn');
   fireDown('ArrowLeft');
@@ -2985,200 +2815,6 @@ check(
   }
 }
 
-// ── PR C (P1b): Single-row horizontally scrollable bookmarks-ui (17 rooms) ──
-{
-  const floor = makeGpuMesh('Floor', new THREE.BoxGeometry(20, 0.2, 20), {ty: -0.1});
-  const {host, viewer} = makeMockHost(
-    {navigation: 'walkthrough', 'bookmarks-ui': ''},
-    [floor],
-    10,
-  );
-  let barEl: any = null;
-  let barRemoved = false;
-  let scrollIntoViewCalled = false;
-  const scrollToCalls: Array<any> = [];
-  (host as any).appendChild = (el: any) => {
-    if (el.getAttribute?.('data-tl-walkthrough-bookmarks') === '') barEl = el;
-    return el;
-  };
-  const origDoc = (globalThis as any).document;
-  (globalThis as any).document = {
-    pointerLockElement: null,
-    createElement: (tag: string) => {
-      const attrs = new Map<string, string>();
-      const children: any[] = [];
-      const listeners = new Map<string, Set<Function>>();
-      const el: any = {
-        tagName: tag.toUpperCase(),
-        style: {} as Record<string, string>,
-        children,
-        scrollWidth: 1600,
-        clientWidth: 420,
-        scrollLeft: 0,
-        offsetLeft: 0,
-        offsetWidth: 90,
-        _listeners: listeners,
-        get firstChild() {
-          return children[0] ?? null;
-        },
-        appendChild: (c: any) => {
-          c.offsetLeft = children.length * 96;
-          children.push(c);
-          return c;
-        },
-        removeChild: (c: any) => {
-          const i = children.indexOf(c);
-          if (i >= 0) children.splice(i, 1);
-          return c;
-        },
-        setAttribute: (k: string, v: string) => attrs.set(k, v),
-        getAttribute: (k: string) => attrs.get(k) ?? null,
-        addEventListener: (type: string, fn: Function) => {
-          if (!listeners.has(type)) listeners.set(type, new Set());
-          listeners.get(type)!.add(fn);
-        },
-        removeEventListener: (type: string, fn: Function) => {
-          listeners.get(type)?.delete(fn);
-        },
-        scrollTo: (opts: any) => {
-          scrollToCalls.push(opts);
-        },
-        scrollIntoView: () => {
-          scrollIntoViewCalled = true;
-        },
-        remove: () => {
-          barRemoved = true;
-        },
-      };
-      return el;
-    },
-  };
-  try {
-    walkthroughPlugin.onElementConnected!(host);
-    walkthroughPlugin.onLoadModel!(viewer);
-    const rooms = Array.from({length: 17}, (_, i) => ({
-      name: `Room ${i + 1} Gallery Wing`,
-      position: [i * 0.5, 0, 0] as [number, number, number],
-      yaw: 0,
-      pitch: 0,
-    }));
-    host.setBookmarks!(rooms);
-    const barCss = String(barEl?.style?.cssText ?? '');
-    check(
-      barEl !== null &&
-        barEl.children.length === 17 &&
-        barCss.includes('flex-wrap:nowrap') &&
-        !barCss.includes('flex-wrap:wrap') &&
-        barCss.includes('justify-content:flex-start') &&
-        barCss.includes('overflow-x:auto') &&
-        barCss.includes('overflow-y:hidden') &&
-        barCss.includes('scrollbar-width:none') &&
-        barCss.includes('-webkit-overflow-scrolling:touch') &&
-        barCss.includes('box-sizing:border-box') &&
-        !barCss.includes('scroll-behavior:smooth'),
-      'bookmarks-ui renders 17 rooms in a single-row horizontally scrollable strip with box-sizing:border-box and no scroll-behavior:smooth wheel stall',
-    );
-    const allPillsNoWrap = barEl.children.every((btn: any) => {
-      const css = String(btn?.style?.cssText ?? '');
-      return css.includes('flex:0 0 auto') && css.includes('white-space:nowrap');
-    });
-    check(
-      allPillsNoWrap,
-      'Every bookmark pill button sets flex:0 0 auto and white-space:nowrap',
-    );
-
-    // Wheel-to-horizontal-scroll translation on vertical wheel (pixel mode)
-    const wheelListeners = Array.from(barEl._listeners.get('wheel') ?? []) as Function[];
-    check(wheelListeners.length === 1, 'bookmarks-ui attaches exactly one wheel listener');
-    let prevented = false;
-    let stopped = false;
-    wheelListeners[0]({
-      deltaMode: 0,
-      deltaX: 0,
-      deltaY: 120,
-      preventDefault: () => {
-        prevented = true;
-      },
-      stopPropagation: () => {
-        stopped = true;
-      },
-    });
-    check(
-      barEl.scrollLeft === 120 && prevented && stopped,
-      `Vertical wheel deltaY scrolls bookmarks strip horizontally (scrollLeft=${barEl.scrollLeft}) and stops propagation`,
-    );
-
-    // Firefox DOM_DELTA_LINE (deltaMode === 1) scales by 33px per line
-    wheelListeners[0]({
-      deltaMode: 1,
-      deltaX: 0,
-      deltaY: 3,
-      preventDefault: () => {},
-      stopPropagation: () => {},
-    });
-    check(
-      barEl.scrollLeft === 219,
-      `Wheel deltaMode=1 (line) scales deltaY by 33px (scrollLeft=${barEl.scrollLeft})`,
-    );
-
-    // Horizontal wheel stops propagation without hijacking native horizontal scroll
-    let horizPrevented = false;
-    let horizStopped = false;
-    wheelListeners[0]({
-      deltaMode: 0,
-      deltaX: 50,
-      deltaY: 4,
-      preventDefault: () => {
-        horizPrevented = true;
-      },
-      stopPropagation: () => {
-        horizStopped = true;
-      },
-    });
-    check(
-      barEl.scrollLeft === 219 && !horizPrevented && horizStopped,
-      'Horizontal wheel stops propagation so orbit/walk wheel does not hijack horizontal scrolling',
-    );
-
-    // Selecting bookmark 12 centers via barEl.scrollTo({left, behavior: 'smooth'}) without calling outer scrollIntoView
-    scrollToCalls.length = 0;
-    scrollIntoViewCalled = false;
-    host.goToBookmark!(12);
-    const expectedLeft = 12 * 96 - (420 - 90) * 0.5;
-    check(
-      !scrollIntoViewCalled &&
-        scrollToCalls.length === 1 &&
-        scrollToCalls[0]?.left === expectedLeft &&
-        scrollToCalls[0]?.behavior === 'smooth',
-      `Activating bookmark 12 calls barEl.scrollTo({left: ${expectedLeft}, behavior: smooth}) without calling scrollIntoView`,
-    );
-
-    // Fallback when scrollTo is unavailable sets scrollLeft directly
-    delete barEl.scrollTo;
-    barEl.scrollLeft = 0;
-    host.goToBookmark!(5);
-    const expectedLeft5 = 5 * 96 - (420 - 90) * 0.5;
-    check(
-      !scrollIntoViewCalled && barEl.scrollLeft === expectedLeft5,
-      `Fallback without scrollTo sets barEl.scrollLeft directly (${barEl.scrollLeft})`,
-    );
-
-    // Re-rendering does not duplicate the wheel listener, and disconnect removes it cleanly
-    check(
-      (barEl._listeners.get('wheel')?.size ?? 0) === 1,
-      'Re-rendering bookmarks-ui keeps a single wheel listener',
-    );
-    walkthroughPlugin.onElementDisconnected!(host);
-    check(
-      barRemoved && (barEl._listeners.get('wheel')?.size ?? 0) === 0,
-      'removeBookmarksUi detaches wheel listener and removes strip cleanly',
-    );
-  } finally {
-    if (origDoc === undefined) delete (globalThis as any).document;
-    else (globalThis as any).document = origDoc;
-  }
-}
-
 // ── PR C audit regressions: P0-2 ancestor inheritance, P1-3 modelIndex>0, P1-4 cyclic/proto, P1-5 precedence ──
 {
   // P0-2: Parent group with extras.xr.walkable=true inherited by untagged child floor mesh;
@@ -3293,200 +2929,6 @@ check(
 
 // ── Walkthrough Bookmark Ergonomics & Orbit->Walk Defaults ──
 {
-  // 1. target fallback & eyePosition alias on raw GLB (default 1.65m and custom 1.8m eye-height)
-  const rawGltf = {
-    scene: 0,
-    scenes: [
-      {
-        extras: {
-          bookmarks: [
-            // position + target -> looking along -Z from eye (0, 1.65, 5) to (0, 1.65, 0) => yaw=0, pitch=0
-            {name: 'LookNegZ', position: [0, 0, 5], target: [0, 1.65, 0]},
-            // position + target along +X from eye (0, 1.65, 0) to (5, 1.65, 0) => yaw=-90, pitch=0
-            {name: 'LookPosX', position: [0, 0, 0], target: [5, 1.65, 0]},
-            // position + target along -X, 45deg down => eye (0, 1.65, 0) to (-2, -0.35, 0) => yaw=+90, pitch=-45
-            {name: 'LookNegXDown', position: [0, 0, 0], target: [-2, -0.35, 0]},
-            // eyePosition + target => footY = ey - eyeHeight; eye (1, 2.65, 4) -> target (1, 2.65, -1) => yaw=0, pitch=0
-            {name: 'EyeTarget', eyePosition: [1, 2.65, 4], target: [1, 2.65, -1]},
-            // explicit yawDeg overrides target yaw while pitchDeg is still derived
-            {name: 'PartialOverride', position: [0, 0, 0], yawDeg: 33, target: [0, 3.65, -2]},
-            // coincident target guard (distSq <= 1e-12) -> yawDeg & pitchDeg remain undefined
-            {name: 'Coincident', position: [1, 0, 2], target: [1, 1.65, 2]},
-            // vertical target guard (horiz <= 1e-6) -> yawDeg undefined, pitchDeg clamped to +85
-            {name: 'Overhead', position: [0, 0, 0], target: [0, 10, 0]},
-          ],
-        },
-      },
-    ],
-    nodes: [
-      {
-        name: 'MarkerNode',
-        translation: [0, 0, 4],
-        extras: {bookmark: {name: 'NodeTarget', target: [-4, 1.65, 4]}},
-      },
-    ],
-  };
-
-  const bmsDefault = extractWalkthroughBookmarks(rawGltf);
-  const byName = (list: ReturnType<typeof extractWalkthroughBookmarks>, n: string) =>
-    list.find((b) => b.name === n)!;
-  check(
-    bmsDefault.length === 8 &&
-      Math.abs((byName(bmsDefault, 'LookNegZ').yawDeg ?? NaN) - 0) < 1e-6 &&
-      Math.abs((byName(bmsDefault, 'LookNegZ').pitchDeg ?? NaN) - 0) < 1e-6 &&
-      Math.abs((byName(bmsDefault, 'LookPosX').yawDeg ?? NaN) - -90) < 1e-6 &&
-      Math.abs((byName(bmsDefault, 'LookNegXDown').yawDeg ?? NaN) - 90) < 1e-6 &&
-      Math.abs((byName(bmsDefault, 'LookNegXDown').pitchDeg ?? NaN) - -45) < 1e-4,
-    'extractWalkthroughBookmarks derives canonical yawDeg/pitchDeg from target',
-  );
-  const eyeBmDef = byName(bmsDefault, 'EyeTarget');
-  check(
-    Math.abs(eyeBmDef.position[0] - 1) < 1e-6 &&
-      Math.abs(eyeBmDef.position[1] - 1.0) < 1e-6 &&
-      Math.abs(eyeBmDef.position[2] - 4) < 1e-6 &&
-      Math.abs((eyeBmDef.yawDeg ?? NaN) - 0) < 1e-6 &&
-      Math.abs((eyeBmDef.pitchDeg ?? NaN) - 0) < 1e-6,
-    'eyePosition converts to footY = ey - 1.65 and derives target look angles from ey',
-  );
-  const partialBm = byName(bmsDefault, 'PartialOverride');
-  check(
-    Math.abs((partialBm.yawDeg ?? NaN) - 33) < 1e-6 &&
-      Math.abs((partialBm.pitchDeg ?? NaN) - 45) < 1e-4,
-    'Explicit yawDeg overrides target yaw while pitchDeg is still derived from target',
-  );
-  const coinBm = byName(bmsDefault, 'Coincident');
-  const overBm = byName(bmsDefault, 'Overhead');
-  const nodeBm = byName(bmsDefault, 'NodeTarget');
-  check(
-    coinBm.yawDeg === undefined &&
-      coinBm.pitchDeg === undefined &&
-      overBm.yawDeg === undefined &&
-      overBm.pitchDeg === 85 &&
-      Math.abs((nodeBm.yawDeg ?? NaN) - 90) < 1e-6 &&
-      Math.abs((nodeBm.pitchDeg ?? NaN) - 0) < 1e-6,
-    'Coincident target leaves angles unset, overhead target clamps pitch +85 with unset yaw, and node marker supports target',
-  );
-
-  // Custom eye-height="1.8m" applies to both raw GLB extraction and setBookmarks()
-  const floorMesh = makeGpuMesh('Floor', new THREE.BoxGeometry(20, 0.2, 20), {ty: -0.1});
-  const ehHost = makeMockHost({navigation: 'walkthrough', 'eye-height': '1.8m'}, [floorMesh], 10);
-  ehHost.viewer.gltf = rawGltf;
-  walkthroughPlugin.onElementConnected!(ehHost.host);
-  walkthroughPlugin.onLoadModel!(ehHost.viewer);
-  const customEyeGlb = ehHost.host.getBookmarks!().find((b) => b.name === 'EyeTarget')!;
-  check(
-    Math.abs(customEyeGlb.position[1] - (2.65 - 1.8)) < 1e-6 &&
-      Math.abs((customEyeGlb.pitchDeg ?? NaN) - 0) < 1e-6,
-    `Custom eye-height="1.8m" applies to raw GLB eyePosition (footY=${customEyeGlb.position[1]})`,
-  );
-  ehHost.host.setBookmarks!([
-    {name: 'ProgrammaticEye', eyePosition: [2, 3.8, 1], target: [2, 3.8, -3]},
-  ]);
-  const progBm = ehHost.host.getBookmarks!()[0];
-  check(
-    Math.abs(progBm.position[1] - 2.0) < 1e-6 &&
-      Math.abs((progBm.yawDeg ?? NaN) - 0) < 1e-6 &&
-      Math.abs((progBm.pitchDeg ?? NaN) - 0) < 1e-6,
-    `setBookmarks() accepts WalkthroughBookmarkInput eyePosition + target with custom eye-height (footY=${progBm.position[1]})`,
-  );
-  // Dynamic eye-height update re-normalizes programmatic setBookmarks() inputs cleanly
-  const dynHost = makeMockHost({navigation: 'walkthrough'}, [floorMesh], 10);
-  walkthroughPlugin.onElementConnected!(dynHost.host);
-  walkthroughPlugin.onLoadModel!(dynHost.viewer);
-  dynHost.host.setBookmarks!([
-    {name: 'Desk', eyePosition: [0, 2.65, 3], target: [0, 2.65, 0]},
-  ]);
-  dynHost.host.goToBookmark!('Desk');
-  check(
-    Math.abs(dynHost.host.getBookmarks!()[0].position[1] - 1.0) < 1e-6,
-    'setBookmarks() uses default 1.65m eye-height initially (footY=1.0)',
-  );
-  dynHost.host.setAttribute!('eye-height', '1.8m');
-  (dynHost.host.walkthroughController as any).syncFromAttributes(true, new Set(['eye-height']));
-  const dynAfter = dynHost.host.getBookmarks!()[0];
-  check(
-    Math.abs(dynAfter.position[1] - 0.85) < 1e-6 &&
-      (dynHost.host.walkthroughController as any).activeBookmarkIndex === 0,
-    `Dynamic eye-height="1.8m" re-normalizes programmatic setBookmarks() (footY=${dynAfter.position[1]}) while preserving activeBookmarkIndex`,
-  );
-  walkthroughPlugin.onElementDisconnected!(dynHost.host);
-  walkthroughPlugin.onElementDisconnected!(ehHost.host);
-
-  // 2. Compile-time normalization in sceneToGLB() & auditSceneForLowering() TL201/TL202 diagnostics
-  const bmScene = new THREE.Scene();
-  bmScene.add(
-    new THREE.Mesh(new THREE.BoxGeometry(2, 0.2, 2), new THREE.MeshStandardMaterial()),
-  );
-  (bmScene.userData as any).bookmarks = [
-    {name: 'Entry', position: [0, 0, 5], target: [0, 1.65, 0]},
-    {name: 'EyeDesk', eyePosition: [2, 2.65, 0], target: [-2, 2.65, 0]},
-  ];
-  const nodeMarker = new THREE.Object3D();
-  nodeMarker.name = 'HallMarker';
-  nodeMarker.position.set(0, 0, 4);
-  (nodeMarker.userData as any).bookmark = {name: 'Hall', target: [0, 1.65, -1]};
-  bmScene.add(nodeMarker);
-
-  const cleanDiags = auditSceneForLowering(bmScene).filter(
-    (d) => d.code === 'TL201' || d.code === 'TL202',
-  );
-  check(
-    cleanDiags.length === 0,
-    `Valid target & eyePosition bookmarks emit 0 TL201/TL202 warnings (got ${JSON.stringify(cleanDiags)})`,
-  );
-
-  const bmGlb = sceneToGLB(bmScene);
-  const bmParsed = parseGLB(bmGlb);
-  const exportedBms = bmParsed.gltf.scenes?.[0]?.extras?.bookmarks ?? [];
-  const exportedNodeBm = bmParsed.gltf.nodes?.find((n: any) => n.name === 'HallMarker')?.extras
-    ?.bookmark;
-  check(
-    exportedBms.length === 2 &&
-      Math.abs(exportedBms[0].yawDeg - 0) < 1e-6 &&
-      Math.abs(exportedBms[0].pitchDeg - 0) < 1e-6 &&
-      Array.isArray(exportedBms[1].position) &&
-      Math.abs(exportedBms[1].position[1] - 1.0) < 1e-6 &&
-      exportedBms[1].eyePosition === undefined &&
-      Math.abs(exportedBms[1].yawDeg - 90) < 1e-6 &&
-      Math.abs(exportedBms[1].pitchDeg - 0) < 1e-6 &&
-      Math.abs(exportedNodeBm?.yawDeg - 0) < 1e-6 &&
-      Math.abs(exportedNodeBm?.pitchDeg - 0) < 1e-6,
-    `sceneToGLB normalizes target, eyePosition->position, and node bookmark target cleanly (${JSON.stringify(exportedBms)}, node=${JSON.stringify(exportedNodeBm)})`,
-  );
-
-  // Invalid bookmarks emit TL201 (lookAt/coords/unknown) and TL202 (missing look, both pos+eyePosition, malformed vectors/angles)
-  const badScene = new THREE.Scene();
-  badScene.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial()));
-  (badScene.userData as any).bookmarks = [
-    {name: 'WrongKey', position: [0, 0, 5], lookAt: [0, 1, 0], coords: [0, 0, 0], extraFoo: 1},
-    {name: 'BothPos', position: [0, 0, 5], eyePosition: [0, 1.65, 5], yawDeg: 0},
-    {name: 'NoLook', position: [0, 0, 5]},
-    {name: 'BadVec', position: [1, NaN, 0], target: [1]},
-    {name: 'NullPos', position: null, eyePosition: [0, 1.65, 5], yawDeg: 0},
-    {name: 'BadYawWithTarget', position: [0, 0, 5], yawDeg: '90deg', target: [0, 1.65, 0]},
-  ];
-  const badDiags = auditSceneForLowering(badScene);
-  check(
-    badDiags.some((d) => d.code === 'TL201' && d.message.includes('lookAt') && d.hint?.includes('target')) &&
-      badDiags.some((d) => d.code === 'TL201' && d.message.includes('coords') && d.hint?.includes('eyePosition')) &&
-      badDiags.some((d) => d.code === 'TL201' && d.message.includes('extraFoo') && d.hint?.includes('Allowed bookmark keys')) &&
-      badDiags.some((d) => d.code === 'TL202' && d.message.includes("both 'position' and 'eyePosition'")) &&
-      badDiags.some((d) => d.code === 'TL202' && d.message.includes("omits 'yawDeg', 'yaw', and 'target'")) &&
-      badDiags.some((d) => d.code === 'TL202' && d.message.includes("invalid 'position'")) &&
-      badDiags.some((d) => d.code === 'TL202' && d.message.includes("invalid 'target'") && d.hint?.includes('target')) &&
-      badDiags.some((d) => d.code === 'TL202' && d.message.includes("invalid 'yawDeg'")),
-    `auditSceneForLowering emits TL201/TL202 bookmark diagnostics with accurate hints (${JSON.stringify(badDiags.map((d) => [d.code, d.message, d.hint]))})`,
-  );
-  // Preserves unknown keys (lookAt) and malformed position:null / yawDeg:'90deg' so glb_validate.rs still flags them!
-  const badExported = parseGLB(sceneToGLB(badScene)).gltf.scenes?.[0]?.extras?.bookmarks ?? [];
-  check(
-    Array.isArray(badExported[0]?.lookAt) &&
-      badExported[4]?.position === null &&
-      Array.isArray(badExported[4]?.eyePosition) &&
-      badExported[5]?.yawDeg === '90deg',
-    `sceneToGLB preserves unknown keys and malformed position:null/yawDeg:'90deg' without silent masking (${JSON.stringify([badExported[4], badExported[5]])})`,
-  );
-
   // 3. Bare Orbit -> Walk / Fly handoff (with non-zero orbit.theta AND non-zero turntableRotation)
   const handoffFloor = makeGpuMesh('HandoffFloor', new THREE.BoxGeometry(20, 0.2, 20), {ty: -0.1});
   const orbitHost = makeMockHost({}, [handoffFloor], 10);
@@ -3556,59 +2998,34 @@ check(
   );
   walkthroughPlugin.onElementDisconnected!(csHost.host);
 
-  // Bare Orbit -> Walk seeds directly at bookmarks[0] (not bounds.center) and skips a redundant tween
-  const bmWalkHost = makeMockHost({}, [handoffFloor], 10);
-  bmWalkHost.viewer.setCamera(60, 70, 6);
-  bmWalkHost.viewer.turntableRotation = 0;
-  walkthroughPlugin.onElementConnected!(bmWalkHost.host);
-  walkthroughPlugin.onLoadModel!(bmWalkHost.viewer);
-  bmWalkHost.host.setBookmarks!([
-    {name: 'FirstSpot', position: [2, 0, 4], yawDeg: 45, pitchDeg: -5},
-    {name: 'TargetSpot', position: [0, 0, 5], target: [-5, 1.65, 5]}, // yawDeg = +90
-  ]);
-  bmWalkHost.host.setNavigationMode!('walkthrough');
-  const firstPose = bmWalkHost.host.walkthroughController!.getPose();
-  check(
-    Math.abs(firstPose.position[0] - 2) < 1e-5 &&
-      Math.abs(firstPose.position[2] - 4) < 1e-5 &&
-      Math.abs(firstPose.yawDeg - 45) < 1e-5 &&
-      Math.abs(firstPose.pitchDeg - -5) < 1e-5,
-    `Orbit -> Walk seeds directly at bookmarks[0] instead of bounds.center (got ${JSON.stringify(firstPose.position)}, yaw=${firstPose.yawDeg})`,
-  );
-  bmWalkHost.host.goToBookmark!('FirstSpot', {duration: 0.4});
-  check(
-    (bmWalkHost.host.walkthroughController as any).bookmarkTransition === null,
-    'goToBookmark to already-active bookmark pose does not start a zero-distance transition',
-  );
-  // Jumping to another bookmark while already in Walk still transitions smoothly
-  bmWalkHost.host.goToBookmark!('TargetSpot', {duration: 0.4});
-  walkthroughPlugin.onUpdate!(bmWalkHost.viewer, 0.1);
-  const midWalkYaw = bmWalkHost.host.walkthroughController!.getPose().yawDeg;
-  for (let i = 0; i < 4; i++) walkthroughPlugin.onUpdate!(bmWalkHost.viewer, 0.1);
-  const endWalkYaw = bmWalkHost.host.walkthroughController!.getPose().yawDeg;
-  check(
-    midWalkYaw > 50 && midWalkYaw < 85 && Math.abs(endWalkYaw - 90) < 1e-3,
-    `goToBookmark while already in Walk transitions smoothly 45deg -> 90deg (mid=${midWalkYaw.toFixed(1)}, end=${endWalkYaw.toFixed(1)})`,
-  );
-  walkthroughPlugin.onElementDisconnected!(bmWalkHost.host);
-
-  // goToBookmark directly from Orbit cuts straight to the target bookmark without tweening from bounds.center
+  // goToPose from Orbit cuts straight to the target pose; within Walk transitions smoothly
   const bmOrbitHost = makeMockHost({}, [handoffFloor], 10);
   bmOrbitHost.viewer.setCamera(60, 70, 6);
   bmOrbitHost.viewer.turntableRotation = 0;
   walkthroughPlugin.onElementConnected!(bmOrbitHost.host);
   walkthroughPlugin.onLoadModel!(bmOrbitHost.viewer);
-  bmOrbitHost.host.setBookmarks!([
-    {name: 'FirstSpot', position: [2, 0, 4], yawDeg: 45, pitchDeg: -5},
-    {name: 'TargetSpot', position: [0, 0, 5], target: [-5, 1.65, 5]}, // yawDeg = +90
-  ]);
-  bmOrbitHost.host.goToBookmark!('TargetSpot', {duration: 0.4});
+  bmOrbitHost.host.goToPose!({eye: [2, 1.65, 4], yawDeg: 45, pitchDeg: -5, mode: 'walkthrough'}, {duration: 0.4});
   const cutPose = bmOrbitHost.host.walkthroughController!.getPose();
   check(
-    Math.abs(cutPose.position[2] - 5) < 1e-5 &&
-      Math.abs(cutPose.yawDeg - 90) < 1e-3 &&
+    Math.abs(cutPose.position[0] - 2) < 1e-5 &&
+      Math.abs(cutPose.position[2] - 4) < 1e-5 &&
+      Math.abs(cutPose.yawDeg - 45) < 1e-3 &&
       (bmOrbitHost.host.walkthroughController as any).bookmarkTransition === null,
-    `goToBookmark from Orbit cuts directly to TargetSpot on frame 0 (pos=${JSON.stringify(cutPose.position)}, yaw=${cutPose.yawDeg.toFixed(1)})`,
+    `goToPose from Orbit cuts directly on frame 0 (pos=${JSON.stringify(cutPose.position)}, yaw=${cutPose.yawDeg.toFixed(1)})`,
+  );
+  bmOrbitHost.host.goToPose!({eye: [2, 1.65, 4], yawDeg: 45, pitchDeg: -5, mode: 'walkthrough'}, {duration: 0.4});
+  check(
+    (bmOrbitHost.host.walkthroughController as any).bookmarkTransition === null,
+    'goToPose to already-active pose does not start a zero-distance transition',
+  );
+  bmOrbitHost.host.goToPose!({eye: [0, 1.65, 5], target: [-5, 1.65, 5], mode: 'walkthrough'}, {duration: 0.4});
+  walkthroughPlugin.onUpdate!(bmOrbitHost.viewer, 0.1);
+  const midWalkYaw = bmOrbitHost.host.walkthroughController!.getPose().yawDeg;
+  for (let i = 0; i < 4; i++) walkthroughPlugin.onUpdate!(bmOrbitHost.viewer, 0.1);
+  const endWalkYaw = bmOrbitHost.host.walkthroughController!.getPose().yawDeg;
+  check(
+    midWalkYaw > 50 && midWalkYaw < 85 && Math.abs(endWalkYaw - 90) < 1e-3,
+    `goToPose while already in Walk transitions smoothly 45deg -> 90deg (mid=${midWalkYaw.toFixed(1)}, end=${endWalkYaw.toFixed(1)})`,
   );
   walkthroughPlugin.onElementDisconnected!(bmOrbitHost.host);
 }

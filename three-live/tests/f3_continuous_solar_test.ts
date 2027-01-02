@@ -1773,7 +1773,7 @@ class MockEl {
   );
   host.onDispose(v1);
 
-  // 10d. .tl-daylight-controls avoids overlapping [data-tl-walkthrough-bookmarks]
+  // 10d. .tl-daylight-controls avoids overlapping [data-tl-bookmarks-ui]
   {
     // tslint:disable-next-line:no-any
     const makeCssEl = (tag: string, height = 0): any => {
@@ -1846,7 +1846,7 @@ class MockEl {
       // Pre-existing bookmarks bar (wrapped 2-row height 72px -> 80px inset)
       const mountA = makeCssEl('div');
       const bmA = makeCssEl('div', 72);
-      bmA.setAttribute('data-tl-walkthrough-bookmarks', '');
+      bmA.setAttribute('data-tl-bookmarks-ui', '');
       mountA.appendChild(bmA);
       const dcA = createDaylightControls(mountA, noopCb, 'full')!;
       assert(
@@ -1873,7 +1873,7 @@ class MockEl {
       const moB = moInstances[moInstances.length - 1]!;
       assert(dcB.root.style.getPropertyValue('--tl-bottom-inset') === '', 'F3b-3 no inset without bookmarks');
       const bmB = makeCssEl('div', 0);
-      bmB.setAttribute('data-tl-walkthrough-bookmarks', '');
+      bmB.setAttribute('data-tl-bookmarks-ui', '');
       mountB.appendChild(bmB);
       moB.cb();
       assert(

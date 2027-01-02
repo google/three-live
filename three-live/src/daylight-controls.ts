@@ -389,22 +389,22 @@ export function createDaylightControls(
   mount.appendChild(root);
 
   let disposed = false;
-  // Avoid overlapping walkthrough's bottom-centered `bookmarks-ui` pill.
-  // If `mount` already provides `--tl-bottom-inset` (e.g. set by walkthrough),
+  // Avoid overlapping the bottom-centered `bookmarks-ui` popover trigger.
+  // If `mount` already provides `--tl-bottom-inset` (e.g. set by bookmarks),
   // clear any inline fallback on `root` so CSS inherits `mount`'s value live;
-  // otherwise measure a visible `[data-tl-walkthrough-bookmarks]` sibling.
+  // otherwise measure a visible `[data-tl-bookmarks-ui]` sibling.
   // tslint:disable-next-line:no-any
   const findBookmarksEl = (): any => {
     if (typeof mount.querySelector === 'function') {
-      return mount.querySelector('[data-tl-walkthrough-bookmarks]');
+      return mount.querySelector('[data-tl-bookmarks-ui]');
     }
     if (Array.isArray(mount.children)) {
       return (
         // tslint:disable-next-line:no-any
         mount.children.find((c: any) =>
           typeof c?.getAttribute === 'function'
-            ? c.getAttribute('data-tl-walkthrough-bookmarks') !== null
-            : Boolean(c?.attrs && 'data-tl-walkthrough-bookmarks' in c.attrs),
+            ? c.getAttribute('data-tl-bookmarks-ui') !== null
+            : Boolean(c?.attrs && 'data-tl-bookmarks-ui' in c.attrs),
         ) ?? null
       );
     }

@@ -14,7 +14,6 @@ import {
   computeCameraPoseFromEye,
   DEFAULT_BATCHED_COLLISION_MAX_MESH_TRIS,
   DEFAULT_COLLISION_MAX_MESH_TRIS,
-  extractWalkthroughBookmarks,
   findInteractiveTarget,
   parseCameraStart,
   parseLengthMeters,
@@ -27,8 +26,6 @@ import {
 export type {
   WalkthroughAction,
   WalkthroughArrowKeysMode,
-  WalkthroughBookmark,
-  WalkthroughBookmarkInput,
   WalkthroughCollisionMode,
   WalkthroughHostElement,
   WalkthroughInteractKind,
@@ -37,6 +34,7 @@ export type {
   WalkthroughKeyBindingsInput,
   WalkthroughNavigationMode,
   WalkthroughPose,
+  WalkthroughPoseInput,
   WalkthroughRayHit,
 } from './plugins/walkthrough';
 
@@ -46,7 +44,6 @@ export {
   computeCameraPoseFromEye,
   DEFAULT_BATCHED_COLLISION_MAX_MESH_TRIS,
   DEFAULT_COLLISION_MAX_MESH_TRIS,
-  extractWalkthroughBookmarks,
   findInteractiveTarget,
   parseCameraStart,
   parseLengthMeters,

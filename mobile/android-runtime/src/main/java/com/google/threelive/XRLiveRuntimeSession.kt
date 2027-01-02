@@ -18,6 +18,35 @@ package com.google.threelive
 
 import java.nio.ByteBuffer
 
+/** Camera navigation mode associated with a [XRLiveRuntimeSession.CameraBookmark]. */
+enum class BookmarkMode {
+  ORBIT,
+  WALK,
+  FLY;
+
+  companion object {
+    /** Parses `"orbit"`, `"walk"`, or `"fly"` case-insensitively, or returns `null` if invalid. */
+    @JvmStatic
+    fun fromWireName(raw: String): BookmarkMode? =
+      when (raw.trim().lowercase(java.util.Locale.US)) {
+        "orbit" -> ORBIT
+        "walk" -> WALK
+        "fly" -> FLY
+        else -> null
+      }
+  }
+}
+
+/** Orbit target and spherical coordinates derived from a [XRLiveRuntimeSession.CameraBookmark]. */
+data class OrbitBookmarkPose(
+  val targetX: Double,
+  val targetY: Double,
+  val targetZ: Double,
+  val thetaDeg: Double,
+  val phiDeg: Double,
+  val distance: Double,
+)
+
 /**
  * Pure-Kotlin runtime for a compiled `three-live` scene: executes the root `KHR_interactivity`
  * behavior graph and steps lazy `follow` and `orbit` spatial traits.
@@ -123,128 +152,159 @@ class XRLiveRuntimeSession(gltfJson: String) {
   )
 
   /**
-   * Named camera bookmark parsed from glTF `scenes[i].extras.bookmarks`,
-   * `asset.extras.bookmarks`, or node-level `extras.bookmark` markers.
+   * Named camera bookmark parsed from glTF `scenes[activeScene].extras.threeLive.bookmarks`.
+   * Coordinates in [eyeX]/[eyeY]/[eyeZ] and optional [targetX]/[targetY]/[targetZ] are in world
+   * meters at the camera eye position.
    */
   data class CameraBookmark(
     val name: String,
-    val x: Double,
-    val y: Double,
-    val z: Double,
+    val mode: BookmarkMode = BookmarkMode.ORBIT,
+    val eyeX: Double,
+    val eyeY: Double,
+    val eyeZ: Double,
+    val targetX: Double? = null,
+    val targetY: Double? = null,
+    val targetZ: Double? = null,
     val yawDeg: Double? = null,
     val pitchDeg: Double? = null,
+    val eyeHeight: Double? = null,
     val fovDeg: Double? = null,
     val lensShift: Double? = null,
   ) {
-    companion object {
-      const val DEFAULT_EYE_HEIGHT: Double = 1.65
-      const val MAX_PITCH_DEG: Double = 85.0
+    /** Camera eye position `[eyeX, eyeY, eyeZ]` in world meters. */
+    val eye: DoubleArray
+      get() = doubleArrayOf(eyeX, eyeY, eyeZ)
 
-      /**
-       * Normalizes a bookmark from [position] (foot/floor height) or [eyePosition] (eye height),
-       * deriving missing [yawDeg]/[pitchDeg] from [target] using the canonical `-Z` forward vector.
-       */
+    /** Optional look-at target `[targetX, targetY, targetZ]` in world meters. */
+    val target: DoubleArray?
+      get() =
+        if (targetX != null && targetY != null && targetZ != null) {
+          doubleArrayOf(targetX, targetY, targetZ)
+        } else {
+          null
+        }
+
+    /**
+     * Converts this bookmark into an orbit target and spherical offsets. When [target] is absent,
+     * derives a target 1.0 m along [yawDeg]/[pitchDeg] if either is present, or `(0, 0, 0)`.
+     */
+    fun toOrbitPose(): OrbitBookmarkPose {
+      val tx: Double
+      val ty: Double
+      val tz: Double
+      if (targetX != null && targetY != null && targetZ != null) {
+        tx = targetX
+        ty = targetY
+        tz = targetZ
+      } else if (yawDeg != null || pitchDeg != null) {
+        val yaw = Math.toRadians(yawDeg ?: 0.0)
+        val pitch = Math.toRadians((pitchDeg ?: 0.0).coerceIn(-MAX_PITCH_DEG, MAX_PITCH_DEG))
+        val cp = kotlin.math.cos(pitch)
+        val fx = -kotlin.math.sin(yaw) * cp
+        val fy = kotlin.math.sin(pitch)
+        val fz = -kotlin.math.cos(yaw) * cp
+        tx = eyeX + fx
+        ty = eyeY + fy
+        tz = eyeZ + fz
+      } else {
+        tx = 0.0
+        ty = 0.0
+        tz = 0.0
+      }
+      val ox = eyeX - tx
+      val oy = eyeY - ty
+      val oz = eyeZ - tz
+      val rawDist = kotlin.math.sqrt(ox * ox + oy * oy + oz * oz)
+      val distance = kotlin.math.max(0.05, rawDist)
+      val thetaDeg: Double
+      val phiDeg: Double
+      if (rawDist > 1e-6) {
+        val rawTheta = Math.toDegrees(kotlin.math.atan2(ox, oz))
+        thetaDeg = if (rawTheta == 0.0) 0.0 else rawTheta
+        val rawPhi = Math.toDegrees(kotlin.math.acos((oy / rawDist).coerceIn(-1.0, 1.0)))
+        phiDeg = if (rawPhi == 0.0) 0.0 else rawPhi
+      } else {
+        thetaDeg = 0.0
+        phiDeg = 90.0
+      }
+      return OrbitBookmarkPose(tx, ty, tz, thetaDeg, phiDeg, distance)
+    }
+
+    companion object {
+      const val MAX_BOOKMARKS: Int = 64
+      const val MAX_NAME_LENGTH: Int = 120
+      const val MAX_PITCH_DEG: Double = 85.0
+      const val MIN_EYE_HEIGHT: Double = 0.2
+      const val MAX_EYE_HEIGHT: Double = 4.0
+      const val MIN_FOV_DEG: Double = 12.0
+      const val MAX_FOV_DEG: Double = 110.0
+      const val MAX_LENS_SHIFT: Double = 0.35
+
+      /** Validates and normalizes a camera bookmark using the unified `threeLive.bookmarks` contract. */
       @JvmStatic
       @JvmOverloads
       fun normalized(
         name: String,
-        position: DoubleArray? = null,
-        eyePosition: DoubleArray? = null,
+        eye: DoubleArray?,
+        mode: BookmarkMode = BookmarkMode.ORBIT,
+        target: DoubleArray? = null,
         yawDeg: Double? = null,
         pitchDeg: Double? = null,
-        target: DoubleArray? = null,
-        eyeHeight: Double = DEFAULT_EYE_HEIGHT,
+        eyeHeight: Double? = null,
         fovDeg: Double? = null,
         lensShift: Double? = null,
       ): CameraBookmark? {
-        val trimmed = name.trim()
+        val trimmed = name.trim().take(MAX_NAME_LENGTH)
         if (trimmed.isEmpty()) return null
-        val eyeH = if (eyeHeight.isFinite() && eyeHeight > 0.0) eyeHeight else DEFAULT_EYE_HEIGHT
-        val fx: Double
-        val fy: Double
-        val fz: Double
-        val eyeY: Double
         if (
-          position != null &&
-            position.size >= 3 &&
-            position[0].isFinite() &&
-            position[1].isFinite() &&
-            position[2].isFinite()
+          eye == null ||
+            eye.size != 3 ||
+            !eye[0].isFinite() ||
+            !eye[1].isFinite() ||
+            !eye[2].isFinite()
         ) {
-          fx = position[0]
-          fy = position[1]
-          fz = position[2]
-          eyeY = fy + eyeH
-        } else if (
-          eyePosition != null &&
-            eyePosition.size >= 3 &&
-            eyePosition[0].isFinite() &&
-            eyePosition[1].isFinite() &&
-            eyePosition[2].isFinite()
-        ) {
-          fx = eyePosition[0]
-          fy = eyePosition[1] - eyeH
-          fz = eyePosition[2]
-          eyeY = eyePosition[1]
-        } else {
           return null
         }
-        var resolvedYaw: Double? = if (yawDeg != null && yawDeg.isFinite()) yawDeg else null
-        var resolvedPitch: Double? =
-          if (pitchDeg != null && pitchDeg.isFinite()) {
-            pitchDeg.coerceIn(-MAX_PITCH_DEG, MAX_PITCH_DEG)
-          } else {
+        val validTarget =
+          if (target == null) {
             null
+          } else if (
+            target.size == 3 &&
+              target[0].isFinite() &&
+              target[1].isFinite() &&
+              target[2].isFinite()
+          ) {
+            target
+          } else {
+            return null
           }
-        if (
-          (resolvedYaw == null || resolvedPitch == null) &&
-            target != null &&
-            target.size >= 3 &&
-            target[0].isFinite() &&
-            target[1].isFinite() &&
-            target[2].isFinite()
-        ) {
-          val dx = target[0] - fx
-          val dy = target[1] - eyeY
-          val dz = target[2] - fz
-          val horiz = kotlin.math.hypot(dx, dz)
-          if (dx * dx + dy * dy + dz * dz > 1e-12) {
-            if (resolvedYaw == null && horiz > 1e-6) {
-              val y = Math.toDegrees(kotlin.math.atan2(-dx, -dz))
-              resolvedYaw = if (y == 0.0) 0.0 else y
-            }
-            if (resolvedPitch == null) {
-              val p = Math.toDegrees(kotlin.math.atan2(dy, horiz)).coerceIn(-MAX_PITCH_DEG, MAX_PITCH_DEG)
-              resolvedPitch = if (p == 0.0) 0.0 else p
-            }
+        val resolvedYaw = yawDeg?.takeIf { it.isFinite() }?.let { if (it == 0.0) 0.0 else it }
+        val resolvedPitch =
+          pitchDeg?.takeIf { it.isFinite() }?.coerceIn(-MAX_PITCH_DEG, MAX_PITCH_DEG)?.let {
+            if (it == 0.0) 0.0 else it
           }
-        }
-        val resolvedFov = fovDeg?.takeIf { it.isFinite() }?.coerceIn(12.0, 110.0)
-        val resolvedShift = lensShift?.takeIf { it.isFinite() }?.coerceIn(-0.35, 0.35)
-        return CameraBookmark(trimmed, fx, fy, fz, resolvedYaw, resolvedPitch, resolvedFov, resolvedShift)
-      }
-
-      /** Convenience factory computing `yawDeg`/`pitchDeg` to look at `(targetX, targetY, targetZ)`. */
-      @JvmStatic
-      @JvmOverloads
-      fun fromTarget(
-        name: String,
-        x: Double,
-        y: Double,
-        z: Double,
-        targetX: Double,
-        targetY: Double,
-        targetZ: Double,
-        isEyePosition: Boolean = false,
-        eyeHeight: Double = DEFAULT_EYE_HEIGHT,
-      ): CameraBookmark? {
-        val vec = doubleArrayOf(x, y, z)
-        return normalized(
-          name = name,
-          position = if (isEyePosition) null else vec,
-          eyePosition = if (isEyePosition) vec else null,
-          target = doubleArrayOf(targetX, targetY, targetZ),
-          eyeHeight = eyeHeight,
+        val resolvedEyeHeight =
+          eyeHeight?.takeIf { it.isFinite() && it > 0.0 }?.coerceIn(MIN_EYE_HEIGHT, MAX_EYE_HEIGHT)
+        val resolvedFov =
+          fovDeg?.takeIf { it.isFinite() && it > 0.0 }?.coerceIn(MIN_FOV_DEG, MAX_FOV_DEG)
+        val resolvedShift =
+          lensShift?.takeIf { it.isFinite() }?.coerceIn(-MAX_LENS_SHIFT, MAX_LENS_SHIFT)?.let {
+            if (it == 0.0) 0.0 else it
+          }
+        return CameraBookmark(
+          name = trimmed,
+          mode = mode,
+          eyeX = eye[0],
+          eyeY = eye[1],
+          eyeZ = eye[2],
+          targetX = validTarget?.get(0),
+          targetY = validTarget?.get(1),
+          targetZ = validTarget?.get(2),
+          yawDeg = resolvedYaw,
+          pitchDeg = resolvedPitch,
+          eyeHeight = resolvedEyeHeight,
+          fovDeg = resolvedFov,
+          lensShift = resolvedShift,
         )
       }
     }
@@ -656,7 +716,7 @@ class XRLiveRuntimeSession(gltfJson: String) {
     onARTrackingChanged?.invoke(status)
   }
 
-  /** Named camera bookmarks parsed from `scenes[scene].extras.bookmarks`. */
+  /** Named camera bookmarks parsed from `scenes[scene].extras.threeLive.bookmarks`. */
   val cameraBookmarks: List<CameraBookmark>
   /** Per-room reflection probes parsed from `extras.xr.reflectionProbes`. */
   val reflectionProbes: List<ReflectionProbe>
@@ -930,67 +990,53 @@ class XRLiveRuntimeSession(gltfJson: String) {
     val seenBookmarkNames = HashSet<String>()
     fun readBookmarkVec3(raw: Any?): DoubleArray? {
       val list = MiniJson.asList(raw) ?: return null
-      if (list.size < 3) return null
+      if (list.size != 3) return null
       val x = (list[0] as? Number)?.toDouble() ?: return null
       val y = (list[1] as? Number)?.toDouble() ?: return null
       val z = (list[2] as? Number)?.toDouble() ?: return null
       if (!x.isFinite() || !y.isFinite() || !z.isFinite()) return null
       return doubleArrayOf(x, y, z)
     }
-    fun appendParsedBookmark(raw: Any?, fallbackPos: DoubleArray?, fallbackName: String?) {
-      if (parsedBookmarks.size >= 64 || raw == null) return
-      val bm: Map<String, Any?> =
-        MiniJson.asMap(raw)
-          ?: if (raw == true && fallbackName != null) mapOf("name" to fallbackName) else return
-      val rawName = (bm["name"] as? String) ?: fallbackName ?: ""
-      val pos = readBookmarkVec3(bm["position"])
-      val eyePos = readBookmarkVec3(bm["eyePosition"])
-      val target = readBookmarkVec3(bm["target"])
-      val rawYaw = (bm["yawDeg"] as? Number)?.toDouble() ?: (bm["yaw"] as? Number)?.toDouble()
-      val rawPitch =
-        (bm["pitchDeg"] as? Number)?.toDouble() ?: (bm["pitch"] as? Number)?.toDouble()
-      val resolvedPos = pos ?: if (eyePos == null) fallbackPos else null
-      val normalized =
-        CameraBookmark.normalized(
-          name = rawName,
-          position = resolvedPos,
-          eyePosition = eyePos,
-          yawDeg = rawYaw,
-          pitchDeg = rawPitch,
-          target = target,
-          fovDeg = (bm["fovDeg"] as? Number)?.toDouble(),
-          lensShift = (bm["lensShift"] as? Number)?.toDouble(),
-        ) ?: return
-      val key = normalized.name.lowercase(java.util.Locale.US)
-      if (!seenBookmarkNames.add(key)) return
-      parsedBookmarks.add(normalized)
-    }
     val rawScenes = MiniJson.asList(root["scenes"])
     if (!rawScenes.isNullOrEmpty()) {
       val sceneIdx = intIndex(root["scene"]).let { if (it in rawScenes.indices) it else 0 }
       val sceneObj = MiniJson.asMap(rawScenes[sceneIdx])
       val sceneExtras = MiniJson.asMap(sceneObj?.get("extras"))
-      val rawBookmarks = MiniJson.asList(sceneExtras?.get("bookmarks")) ?: emptyList()
+      val threeLive = MiniJson.asMap(sceneExtras?.get("threeLive"))
+      val rawBookmarks = MiniJson.asList(threeLive?.get("bookmarks")) ?: emptyList()
       for (raw in rawBookmarks) {
-        appendParsedBookmark(raw, null, null)
+        if (parsedBookmarks.size >= CameraBookmark.MAX_BOOKMARKS) break
+        val bm = MiniJson.asMap(raw) ?: continue
+        val rawName = (bm["name"] as? String) ?: continue
+        val mode =
+          if (!bm.containsKey("mode")) {
+            BookmarkMode.ORBIT
+          } else {
+            val modeStr = bm["mode"] as? String ?: continue
+            BookmarkMode.fromWireName(modeStr) ?: continue
+          }
+        val target =
+          if (!bm.containsKey("target")) {
+            null
+          } else {
+            readBookmarkVec3(bm["target"]) ?: continue
+          }
+        val normalized =
+          CameraBookmark.normalized(
+            name = rawName,
+            eye = readBookmarkVec3(bm["eye"]),
+            mode = mode,
+            target = target,
+            yawDeg = (bm["yawDeg"] as? Number)?.toDouble(),
+            pitchDeg = (bm["pitchDeg"] as? Number)?.toDouble(),
+            eyeHeight = (bm["eyeHeight"] as? Number)?.toDouble(),
+            fovDeg = (bm["fovDeg"] as? Number)?.toDouble(),
+            lensShift = (bm["lensShift"] as? Number)?.toDouble(),
+          ) ?: continue
+        val key = normalized.name.lowercase(java.util.Locale.US)
+        if (!seenBookmarkNames.add(key)) continue
+        parsedBookmarks.add(normalized)
       }
-    }
-    val assetExtrasForBookmarks = MiniJson.asMap(MiniJson.asMap(root["asset"])?.get("extras"))
-    for (raw in MiniJson.asList(assetExtrasForBookmarks?.get("bookmarks")) ?: emptyList()) {
-      appendParsedBookmark(raw, null, null)
-    }
-    for (i in 0 until n) {
-      if (parsedBookmarks.size >= 64) break
-      val nodeObj = MiniJson.asMap(nodes[i]) ?: continue
-      val nodeExtras = MiniJson.asMap(nodeObj["extras"]) ?: continue
-      val bMeta = nodeExtras["bookmark"] ?: continue
-      if (bMeta == false) continue
-      worldMatrix(i, mA)
-      val nodePos = doubleArrayOf(mA[12], mA[13], mA[14])
-      val trimmedName = nodeNames[i]?.trim()
-      val fallbackName =
-        if (!trimmedName.isNullOrEmpty()) trimmedName else "View ${parsedBookmarks.size + 1}"
-      appendParsedBookmark(bMeta, nodePos, fallbackName)
     }
     cameraBookmarks = parsedBookmarks
     reflectionProbes = ReflectionProbeController.parseFromGltf(root)

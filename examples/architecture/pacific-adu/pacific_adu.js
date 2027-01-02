@@ -538,11 +538,13 @@ scene.userData.xr = {
   solar: { latitude: 37.77, longitude: -122.42, northYawDeg: 0 },
 };
 
-scene.userData.bookmarks = [
-  { name: 'Exterior 3/4', eyePosition: [7.8, 3.6, 11.8], target: [0, 1.7, 0] },
-  { name: 'South Entry', eyePosition: [-2.1, 1.65, 10.5], target: [-1.4, 1.65, 3.1] },
-  { name: 'Rear Garden', eyePosition: [-6.5, 2.1, -10.0], target: [0, 1.6, 0] },
-  { name: 'Living & Kitchen', eyePosition: [-1.9, 1.30, 2.2], target: [-1.7, 1.30, -2.5] },
-  { name: 'Bedroom Suite', eyePosition: [1.35, 1.30, -0.45], target: [3.2, 1.30, -1.8] },
-  { name: 'Bath', eyePosition: [1.45, 1.30, 1.05], target: [2.8, 1.30, 2.7] },
-];
+scene.userData.threeLive = {
+  bookmarks: [
+    { name: 'Exterior 3/4', mode: 'orbit', eye: [7.8, 3.6, 11.8], target: [0, 1.7, 0] },
+    { name: 'South Entry', mode: 'walk', eye: [-2.1, 1.65, 10.5], target: [-1.4, 1.65, 3.1] },
+    { name: 'Rear Garden', mode: 'walk', eye: [-6.5, 2.1, -10.0], target: [0, 1.6, 0] },
+    { name: 'Living & Kitchen', mode: 'walk', eye: [-1.9, 1.30, 2.2], target: [-1.7, 1.30, -2.5] },
+    { name: 'Bedroom Suite', mode: 'walk', eye: [1.35, 1.30, -0.45], target: [3.2, 1.30, -1.8] },
+    { name: 'Bath', mode: 'walk', eye: [1.45, 1.30, 1.05], target: [2.8, 1.30, 2.7] },
+  ],
+};

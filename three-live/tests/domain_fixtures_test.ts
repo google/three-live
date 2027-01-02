@@ -140,7 +140,7 @@ for (const entry of manifest) {
       Boolean(ext['KHR_interactivity']),
       'N1: KHR_interactivity extension present for island drawers/doors',
     );
-    const bookmarks = parsed.gltf.scenes?.[0]?.extras?.bookmarks ?? [];
+    const bookmarks = parsed.gltf.scenes?.[0]?.extras?.threeLive?.bookmarks ?? [];
     assert(
       bookmarks.length === 3,
       `N1: exports 3 camera bookmarks (got ${bookmarks.length})`,
@@ -151,7 +151,7 @@ for (const entry of manifest) {
       Boolean(ext['KHR_interactivity']),
       'A1: KHR_interactivity extension present for door/window/elevator rigs',
     );
-    const bookmarks = parsed.gltf.scenes?.[0]?.extras?.bookmarks ?? [];
+    const bookmarks = parsed.gltf.scenes?.[0]?.extras?.threeLive?.bookmarks ?? [];
     assert(
       bookmarks.length === 4,
       `A1: exports 4 camera bookmarks (got ${bookmarks.length})`,

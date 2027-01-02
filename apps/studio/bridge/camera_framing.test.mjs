@@ -1053,8 +1053,8 @@ test('Phase C lens shift, cutaway, hiddenMeshes & bookmark fovDeg/lensShift pari
   assert.ok(webView.includes('setCameraLensShift'));
   assert.ok(webView.includes('setViewOffset'));
   const webWalk = fs.readFileSync(path.join(repoRoot, 'three-live/src/plugins/walkthrough.ts'), 'utf8');
-  assert.ok(webWalk.includes('this.walkFov = Math.max(12, Math.min(110, bm.fovDeg))'));
-  assert.ok(webWalk.includes('setCameraLensShift?.(bm.lensShift ?? 0)'));
+  assert.ok(webWalk.includes('this.walkFov = Math.max(12, Math.min(110, pose.fovDeg))'));
+  assert.ok(webWalk.includes('setCameraLensShift?.(pose.lensShift ?? 0)'));
   const ktWalk = fs.readFileSync(
     path.join(repoRoot, 'mobile/android-runtime/src/main/java/com/google/threelive/WalkthroughController.kt'),
     'utf8',
@@ -1066,7 +1066,10 @@ test('Phase C lens shift, cutaway, hiddenMeshes & bookmark fovDeg/lensShift pari
     'utf8',
   );
   assert.ok(swiftWalk.includes('onLensShiftChanged'));
-  assert.ok(swiftWalk.includes('let clamped = max(12.0, min(110.0, fov))'));
+  assert.ok(
+    swiftWalk.includes('let clamped = max(12.0, min(110.0, fov))') ||
+      swiftWalk.includes('let clamped = max(CameraBookmark.minFovDeg, min(CameraBookmark.maxFovDeg, fov))'),
+  );
 
   // Shared selectBookmark resets cameraLensShift to 0 when a bookmark omits lensShift,
   // and levelCamera clears viewerBookmarkName and computes auto tilt-to-shift across all 3 platforms.

@@ -2312,56 +2312,31 @@ fn validate_khr_light_xr(
     }
 }
 
-const ALLOWED_BOOKMARK_KEYS: &[&str] =
-    &["name", "position", "eyePosition", "yawDeg", "yaw", "pitchDeg", "pitch", "target"];
+const ALLOWED_BOOKMARK_KEYS: &[&str] = &[
+    "name",
+    "mode",
+    "eye",
+    "target",
+    "yawDeg",
+    "pitchDeg",
+    "eyeHeight",
+    "fovDeg",
+    "lensShift",
+];
+
+const ALLOWED_BOOKMARK_MODES: &[&str] = &["orbit", "walk", "fly"];
 
 fn is_finite_vec3(v: &Value) -> bool {
-    v.as_array().is_some_and(|arr| {
-        arr.len() >= 3 && arr[0..3].iter().all(|e| e.as_f64().is_some_and(f64::is_finite))
-    })
+    v.as_array()
+        .is_some_and(|arr| arr.len() == 3 && arr.iter().all(|e| e.as_f64().is_some_and(f64::is_finite)))
 }
 
 fn validate_bookmark_entry(
     raw: &Value,
     label: &str,
-    is_node: bool,
-    node_name: Option<&str>,
     diags: &mut Vec<Diagnostic>,
     count: &mut usize,
 ) {
-    let diag_node = node_name.map(str::to_string);
-    if is_node && raw.as_bool() == Some(true) {
-        if node_name.is_none_or(|s| s.trim().is_empty()) {
-            push_capped(
-                diags,
-                count,
-                MAX_SCHEMA_DIAGS,
-                diag(
-                    "TL202",
-                    "warning",
-                    format!("Bookmark {} is missing a non-empty 'name'.", label),
-                    diag_node.clone(),
-                    Some("Set node.name or pass { name, yawDeg } / { name, target }."),
-                ),
-            );
-        }
-        push_capped(
-            diags,
-            count,
-            MAX_SCHEMA_DIAGS,
-            diag(
-                "TL202",
-                "warning",
-                format!(
-                    "Bookmark {} omits 'yawDeg', 'yaw', and 'target'; camera will keep its current / -Z yaw.",
-                    label
-                ),
-                diag_node,
-                Some("Specify 'yawDeg' or 'target: [x, y, z]'."),
-            ),
-        );
-        return;
-    }
     let Some(obj) = raw.as_object() else {
         push_capped(
             diags,
@@ -2371,9 +2346,9 @@ fn validate_bookmark_entry(
                 "TL202",
                 "warning",
                 format!("Bookmark {} must be a plain object.", label),
-                diag_node,
+                None,
                 Some(
-                    "Use { name, position: [x, y, z], yawDeg } or { name, position: [x, y, z], target: [tx, ty, tz] }.",
+                    "Use { name, eye: [x, y, z], target: [tx, ty, tz] } or { name, eye: [x, y, z], yawDeg }.",
                 ),
             ),
         );
@@ -2386,14 +2361,16 @@ fn validate_bookmark_entry(
         let kl = key.to_ascii_lowercase();
         let hint = match kl.as_str() {
             "lookat" | "look_at" | "look" | "direction" | "dir" | "aim" | "aimat" | "aim_at"
-            | "orientation" | "rotation" | "facing" => {
+            | "orientation" | "rotation" | "facing" | "yaw" | "pitch" => {
                 "Use 'target: [x, y, z]' or 'yawDeg'/'pitchDeg'."
             }
-            "pos" | "eye" | "eyepos" | "eye_pos" | "eye_position" | "cameraposition"
-            | "camera_position" | "origin" | "location" | "coords" | "xyz" => {
-                "Use 'position: [x, y, z]' (foot/floor height) or 'eyePosition: [x, y, z]' (eye height)."
+            "pos" | "position" | "eyepos" | "eye_pos" | "eyeposition" | "eye_position"
+            | "cameraposition" | "camera_position" | "origin" | "location" | "coords" | "xyz" => {
+                "Use 'eye: [x, y, z]' (camera eye position in world meters)."
             }
-            _ => "Allowed bookmark keys: name, position, eyePosition, yawDeg, yaw, pitchDeg, pitch, target.",
+            _ => {
+                "Allowed bookmark keys: name, mode, eye, target, yawDeg, pitchDeg, eyeHeight, fovDeg, lensShift."
+            }
         };
         push_capped(
             diags,
@@ -2403,20 +2380,13 @@ fn validate_bookmark_entry(
                 "TL201",
                 "warning",
                 format!("Unknown key '{}' on bookmark {}.", key, label),
-                diag_node.clone(),
+                None,
                 Some(hint),
             ),
         );
     }
-    let name_opt = obj.get("name");
-    let name_valid = name_opt.and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
-    let missing_name = if is_node {
-        (name_opt.is_some() && !name_valid)
-            || (name_opt.is_none() && node_name.is_none_or(|s| s.trim().is_empty()))
-    } else {
-        !name_valid
-    };
-    if missing_name {
+    let name_valid = obj.get("name").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
+    if !name_valid {
         push_capped(
             diags,
             count,
@@ -2425,31 +2395,16 @@ fn validate_bookmark_entry(
                 "TL202",
                 "warning",
                 format!("Bookmark {} is missing a non-empty 'name' string.", label),
-                diag_node.clone(),
+                None,
                 Some("Give each bookmark a descriptive 'name' string."),
             ),
         );
     }
-    let pos_opt = obj.get("position");
-    let eye_opt = obj.get("eyePosition");
-    if !is_node && pos_opt.is_none() && eye_opt.is_none() {
-        push_capped(
-            diags,
-            count,
-            MAX_SCHEMA_DIAGS,
-            diag(
-                "TL202",
-                "warning",
-                format!("Bookmark {} must specify 'position' or 'eyePosition'.", label),
-                diag_node.clone(),
-                Some(
-                    "Use 'position: [x, y, z]' (foot/floor height) or 'eyePosition: [x, y, z]' (eye height).",
-                ),
-            ),
-        );
-    }
-    if let Some(pv) = pos_opt {
-        if !is_finite_vec3(pv) {
+    if let Some(mv) = obj.get("mode") {
+        let mode_valid = mv.as_str().map(str::trim).is_some_and(|s| {
+            ALLOWED_BOOKMARK_MODES.iter().any(|allowed| allowed.eq_ignore_ascii_case(s))
+        });
+        if !mode_valid {
             push_capped(
                 diags,
                 count,
@@ -2458,17 +2413,31 @@ fn validate_bookmark_entry(
                     "TL202",
                     "warning",
                     format!(
-                        "Bookmark {} has invalid 'position' (expected [x, y, z] of 3 finite numbers).",
+                        "Bookmark {} has invalid 'mode' (expected 'orbit', 'walk', or 'fly').",
                         label
                     ),
-                    diag_node.clone(),
-                    Some("Provide 'position' as a finite 3-number array [x, y, z]."),
+                    None,
+                    Some("Use 'orbit', 'walk', or 'fly'."),
                 ),
             );
         }
     }
-    if let Some(ev) = eye_opt {
-        if !is_finite_vec3(ev) {
+    match obj.get("eye") {
+        None => {
+            push_capped(
+                diags,
+                count,
+                MAX_SCHEMA_DIAGS,
+                diag(
+                    "TL202",
+                    "warning",
+                    format!("Bookmark {} is missing required 'eye'.", label),
+                    None,
+                    Some("Use 'eye: [x, y, z]' (camera eye position in world meters)."),
+                ),
+            );
+        }
+        Some(ev) if !is_finite_vec3(ev) => {
             push_capped(
                 diags,
                 count,
@@ -2477,31 +2446,15 @@ fn validate_bookmark_entry(
                     "TL202",
                     "warning",
                     format!(
-                        "Bookmark {} has invalid 'eyePosition' (expected [x, y, z] of 3 finite numbers).",
+                        "Bookmark {} has invalid 'eye' (expected [x, y, z] of 3 finite numbers).",
                         label
                     ),
-                    diag_node.clone(),
-                    Some("Provide 'eyePosition' as a finite 3-number array [x, y, z]."),
+                    None,
+                    Some("Provide 'eye' as a finite 3-number array [x, y, z]."),
                 ),
             );
         }
-    }
-    if pos_opt.is_some() && eye_opt.is_some() {
-        push_capped(
-            diags,
-            count,
-            MAX_SCHEMA_DIAGS,
-            diag(
-                "TL202",
-                "warning",
-                format!(
-                    "Bookmark {} specifies both 'position' and 'eyePosition'; 'position' takes precedence.",
-                    label
-                ),
-                diag_node.clone(),
-                Some("Provide either 'position' (foot/floor height) or 'eyePosition' (eye height), not both."),
-            ),
-        );
+        Some(_) => {}
     }
     let target_opt = obj.get("target");
     if let Some(tv) = target_opt {
@@ -2517,15 +2470,15 @@ fn validate_bookmark_entry(
                         "Bookmark {} has invalid 'target' (expected [x, y, z] of 3 finite numbers).",
                         label
                     ),
-                    diag_node.clone(),
+                    None,
                     Some("Provide 'target' as a finite 3-number array [tx, ty, tz]."),
                 ),
             );
         }
     }
-    for ak in ["yawDeg", "yaw", "pitchDeg", "pitch"] {
-        if let Some(av) = obj.get(ak) {
-            if !av.as_f64().is_some_and(f64::is_finite) {
+    for nk in ["yawDeg", "pitchDeg", "eyeHeight", "fovDeg", "lensShift"] {
+        if let Some(nv) = obj.get(nk) {
+            if !nv.as_f64().is_some_and(f64::is_finite) {
                 push_capped(
                     diags,
                     count,
@@ -2534,31 +2487,36 @@ fn validate_bookmark_entry(
                         "TL202",
                         "warning",
                         format!(
-                            "Bookmark {} has invalid '{}' (expected a finite number in degrees).",
-                            label, ak
+                            "Bookmark {} has invalid '{}' (expected a finite number).",
+                            label, nk
                         ),
-                        diag_node.clone(),
-                        Some("Provide look angles as finite numbers in degrees."),
+                        None,
+                        Some("Provide numeric bookmark fields as finite numbers."),
                     ),
                 );
             }
         }
     }
-    if !obj.contains_key("yawDeg") && !obj.contains_key("yaw") && target_opt.is_none() {
+    if target_opt.is_none() && !obj.contains_key("yawDeg") {
+        let is_walk_or_fly = obj.get("mode").and_then(Value::as_str).map(str::trim).is_some_and(
+            |s| s.eq_ignore_ascii_case("walk") || s.eq_ignore_ascii_case("fly"),
+        );
+        let msg = if is_walk_or_fly {
+            format!(
+                "Bookmark {} omits 'target' and 'yawDeg'; camera will keep its current / -Z orientation.",
+                label
+            )
+        } else {
+            format!(
+                "Bookmark {} omits 'target' and 'yawDeg'; orbit bookmarks default their target to [0, 0, 0].",
+                label
+            )
+        };
         push_capped(
             diags,
             count,
             MAX_SCHEMA_DIAGS,
-            diag(
-                "TL202",
-                "warning",
-                format!(
-                    "Bookmark {} omits 'yawDeg', 'yaw', and 'target'; camera will keep its current / -Z yaw.",
-                    label
-                ),
-                diag_node,
-                Some("Specify 'yawDeg' or 'target: [x, y, z]'."),
-            ),
+            diag("TL202", "warning", msg, None, Some("Specify 'target: [x, y, z]' or 'yawDeg'.")),
         );
     }
 }
@@ -2577,16 +2535,21 @@ fn validate_bookmarks_list(
             diag(
                 "TL202",
                 "warning",
-                format!("extras.bookmarks on '{}' must be an array of bookmark objects.", scope),
+                format!(
+                    "extras.threeLive.bookmarks on '{}' must be an array of bookmark objects.",
+                    scope
+                ),
                 Some(scope.to_string()),
-                Some("Set extras.bookmarks to an array of { name, position, yawDeg|target } objects."),
+                Some(
+                    "Set extras.threeLive.bookmarks to an array of { name, eye, target|yawDeg } objects.",
+                ),
             ),
         );
         return;
     };
     for (i, item) in arr.iter().enumerate() {
-        let lbl = format!("{}.extras.bookmarks[{}]", scope, i);
-        validate_bookmark_entry(item, &lbl, false, None, diags, count);
+        let lbl = format!("{}.extras.threeLive.bookmarks[{}]", scope, i);
+        validate_bookmark_entry(item, &lbl, diags, count);
     }
 }
 
@@ -4053,13 +4016,10 @@ pub fn validate_glb_bytes(glb: &[u8]) -> (Option<SceneGraph>, Vec<Diagnostic>) {
         }
     }
 
-    // Scene/asset/light extras.xr & extras.bookmarks schema checks (TL201-TL203).
+    // Scene/asset/light extras.xr & extras.threeLive.bookmarks schema checks (TL201-TL203).
     if let Some(asset_extras) = gltf.get("asset").and_then(|a| a.get("extras")) {
         if let Some(axr) = asset_extras.get("xr") {
             validate_scene_level_xr(axr, "asset", &mut diags, &mut schema_count);
-        }
-        if let Some(abm) = asset_extras.get("bookmarks") {
-            validate_bookmarks_list(abm, "asset", &mut diags, &mut schema_count);
         }
     }
     for (si, sc) in scenes.iter().enumerate() {
@@ -4068,7 +4028,7 @@ pub fn validate_glb_bytes(glb: &[u8]) -> (Option<SceneGraph>, Vec<Diagnostic>) {
             if let Some(sxr) = scene_extras.get("xr") {
                 validate_scene_level_xr(sxr, &scope, &mut diags, &mut schema_count);
             }
-            if let Some(sbm) = scene_extras.get("bookmarks") {
+            if let Some(sbm) = scene_extras.get("threeLive").and_then(|tl| tl.get("bookmarks")) {
                 validate_bookmarks_list(sbm, &scope, &mut diags, &mut schema_count);
             }
         }
@@ -4304,22 +4264,6 @@ pub fn validate_glb_bytes(glb: &[u8]) -> (Option<SceneGraph>, Vec<Diagnostic>) {
         if let Some(xr_val) = xr_opt {
             validate_node_xr(xr_val, &label, &node_names, &mut diags, &mut schema_count);
         }
-        if let Some(bm_val) = gn
-            .get("extras")
-            .and_then(|e| e.get("bookmark"))
-            .filter(|v| !v.is_null() && v.as_bool() != Some(false))
-        {
-            let bm_label = format!("on node '{}'", label);
-            let raw_node_name = if raw_name.is_empty() { None } else { Some(raw_name) };
-            validate_bookmark_entry(
-                bm_val,
-                &bm_label,
-                true,
-                raw_node_name,
-                &mut diags,
-                &mut schema_count,
-            );
-        }
     }
 
     // Avoid excessive parsing work on grossly oversized GLBs after TL105 is already emitted.
@@ -4484,34 +4428,48 @@ mod tests {
 
     #[test]
     fn validates_walkthrough_bookmarks_tl201_and_tl202() {
-        // Valid scene, asset, and node bookmarks pass with zero TL201/TL202 warnings.
+        // Valid scenes[i].extras.threeLive.bookmarks pass with zero TL201/TL202 warnings.
         let valid_glb = crate::glb_compress::assemble_glb(
             &json!({
-                "asset": {
-                    "version": "2.0",
-                    "extras": {
-                        "bookmarks": [
-                            { "name": "AssetEye", "eyePosition": [0.0, 1.65, 4.0], "target": [0.0, 1.65, 0.0] }
-                        ]
-                    }
-                },
+                "asset": { "version": "2.0" },
                 "scene": 0,
                 "scenes": [{
                     "nodes": [0],
                     "extras": {
-                        "bookmarks": [
-                            { "name": "Entry", "position": [0.0, 0.0, 5.0], "yawDeg": 0.0, "pitchDeg": -5.0 },
-                            { "name": "TargetOnly", "position": [2.0, 0.0, 3.0], "target": [0.0, 1.2, 0.0] }
-                        ]
+                        "threeLive": {
+                            "bookmarks": [
+                                {
+                                    "name": "Entry",
+                                    "mode": "walk",
+                                    "eye": [0.0, 1.65, 5.0],
+                                    "yawDeg": 0.0,
+                                    "pitchDeg": -5.0,
+                                    "eyeHeight": 1.65,
+                                    "fovDeg": 55.0,
+                                    "lensShift": 0.05
+                                },
+                                {
+                                    "name": "TargetOnly",
+                                    "mode": "ORBIT",
+                                    "eye": [2.0, 1.8, 3.0],
+                                    "target": [0.0, 1.2, 0.0]
+                                },
+                                {
+                                    "name": "FlyDefault",
+                                    "mode": "fly",
+                                    "eye": [0.0, 8.0, 12.0],
+                                    "target": [0.0, 1.0, 0.0]
+                                },
+                                {
+                                    "name": "DefaultMode",
+                                    "eye": [1.0, 1.6, 2.0],
+                                    "yawDeg": 90.0
+                                }
+                            ]
+                        }
                     }
                 }],
-                "nodes": [{
-                    "name": "HallMarker",
-                    "translation": [1.0, 0.0, 2.0],
-                    "extras": {
-                        "bookmark": { "name": "Hall", "target": [0.0, 1.65, 0.0] }
-                    }
-                }]
+                "nodes": [{ "name": "Root", "translation": [0.0, 0.0, 0.0] }]
             }),
             &[],
         )
@@ -4525,35 +4483,95 @@ mod tests {
             bad_valid
         );
 
-        // Invalid bookmarks emit TL201 (unknown lookAt/pos) and TL202 (missing look, both pos+eyePosition, malformed vectors, non-array).
-        let invalid_glb = crate::glb_compress::assemble_glb(
+        // Legacy bookmark locations are ignored (no TL201/TL202).
+        let legacy_glb = crate::glb_compress::assemble_glb(
             &json!({
                 "asset": {
                     "version": "2.0",
-                    "extras": {
-                        "bookmarks": "not-an-array"
-                    }
+                    "extras": { "bookmarks": "not-an-array" }
                 },
                 "scene": 0,
                 "scenes": [{
                     "nodes": [0],
                     "extras": {
-                        "bookmarks": [
-                            { "name": "BadKey", "position": [0.0, 0.0, 5.0], "lookAt": [0.0, 1.0, 0.0] },
-                            { "name": "BadPosKey", "pos": [0.0, 0.0, 5.0], "yawDeg": 0.0 },
-                            { "name": "BothPos", "position": [0.0, 0.0, 5.0], "eyePosition": [0.0, 1.65, 5.0], "yawDeg": 0.0 },
-                            { "name": "NoLook", "position": [0.0, 0.0, 5.0] },
-                            { "name": "BadVec", "position": [1.0], "target": ["x", 0.0, 0.0], "yawDeg": "90deg" },
-                            { "name": "", "position": [0.0, 0.0, 5.0], "yawDeg": 0.0 }
-                        ]
+                        "bookmarks": [{ "name": "Old", "position": [0.0, 0.0, 5.0] }]
                     }
                 }],
                 "nodes": [{
-                    "name": "BadMarker",
+                    "name": "LegacyMarker",
                     "extras": {
                         "bookmark": { "name": "NodeNoLook", "direction": [0.0, 0.0, -1.0] }
                     }
                 }]
+            }),
+            &[],
+        )
+        .unwrap();
+        let (_, legacy_diags) = validate_glb_bytes(&legacy_glb);
+        let bad_legacy: Vec<_> =
+            legacy_diags.iter().filter(|d| d.code == "TL201" || d.code == "TL202").collect();
+        assert!(
+            bad_legacy.is_empty(),
+            "expected legacy bookmark locations to be ignored, got: {:?}",
+            bad_legacy
+        );
+
+        // Non-array scenes[0].extras.threeLive.bookmarks emits TL202.
+        let non_array_glb = crate::glb_compress::assemble_glb(
+            &json!({
+                "asset": { "version": "2.0" },
+                "scene": 0,
+                "scenes": [{
+                    "nodes": [0],
+                    "extras": { "threeLive": { "bookmarks": "not-an-array" } }
+                }],
+                "nodes": [{ "name": "Root" }]
+            }),
+            &[],
+        )
+        .unwrap();
+        let (_, non_array_diags) = validate_glb_bytes(&non_array_glb);
+        assert!(
+            non_array_diags
+                .iter()
+                .any(|d| d.code == "TL202" && d.message.contains("must be an array")),
+            "expected TL202 for non-array threeLive.bookmarks, got: {:?}",
+            non_array_diags
+        );
+
+        // Invalid bookmarks emit TL201 (unknown/legacy keys) and TL202 (missing/malformed fields, missing look).
+        let invalid_glb = crate::glb_compress::assemble_glb(
+            &json!({
+                "asset": { "version": "2.0" },
+                "scene": 0,
+                "scenes": [{
+                    "nodes": [0],
+                    "extras": {
+                        "threeLive": {
+                            "bookmarks": [
+                                { "name": "BadLookAt", "eye": [0.0, 1.65, 5.0], "lookAt": [0.0, 1.0, 0.0] },
+                                { "name": "LegacyKeys", "position": [0.0, 0.0, 5.0], "eyePosition": [0.0, 1.65, 5.0], "yaw": 0.0, "pitch": 0.0 },
+                                { "name": "NoLook", "eye": [0.0, 1.65, 5.0] },
+                                { "name": "WalkNoLook", "mode": "walk", "eye": [0.0, 1.65, 5.0] },
+                                { "name": "Vec4Eye", "eye": [0.0, 1.65, 5.0, 1.0], "target": [0.0, 1.0, 0.0, 0.0] },
+                                {
+                                    "name": "BadFields",
+                                    "mode": "teleport",
+                                    "eye": [1.0],
+                                    "target": ["x", 0.0, 0.0],
+                                    "yawDeg": "90deg",
+                                    "pitchDeg": null,
+                                    "eyeHeight": "tall",
+                                    "fovDeg": false,
+                                    "lensShift": []
+                                },
+                                { "name": "   ", "eye": [0.0, 1.65, 5.0], "yawDeg": 0.0 },
+                                42
+                            ]
+                        }
+                    }
+                }],
+                "nodes": [{ "name": "Root" }]
             }),
             &[],
         )
@@ -4566,27 +4584,36 @@ mod tests {
             "expected TL201 for lookAt with target hint: {:?}",
             bad_diags
         );
-        assert!(
-            bad_diags.iter().any(|d| d.code == "TL201"
-                && d.message.contains("pos")
-                && d.hint.as_deref().is_some_and(|h| h.contains("eyePosition"))),
-            "expected TL201 for pos with position/eyePosition hint: {:?}",
-            bad_diags
-        );
-        assert!(
-            bad_diags.iter().any(|d| d.code == "TL201" && d.message.contains("direction")),
-            "expected TL201 for node bookmark direction key: {:?}",
-            bad_diags
-        );
+        for (legacy_key, hint_needle) in [
+            ("position", "eye"),
+            ("eyePosition", "eye"),
+            ("yaw", "yawDeg"),
+            ("pitch", "pitchDeg"),
+        ] {
+            assert!(
+                bad_diags.iter().any(|d| d.code == "TL201"
+                    && d.message.contains(legacy_key)
+                    && d.hint.as_deref().is_some_and(|h| h.contains(hint_needle))),
+                "expected TL201 for legacy key '{legacy_key}' with '{hint_needle}' hint: {:?}",
+                bad_diags
+            );
+        }
         for needle in [
-            "must be an array",
-            "both 'position' and 'eyePosition'",
-            "omits 'yawDeg', 'yaw', and 'target'",
-            "invalid 'position'",
+            "omits 'target' and 'yawDeg'; orbit bookmarks default their target to [0, 0, 0].",
+            "omits 'target' and 'yawDeg'; camera will keep its current / -Z orientation.",
+            "bookmarks[4] has invalid 'eye'",
+            "bookmarks[4] has invalid 'target'",
+            "missing required 'eye'",
+            "invalid 'mode'",
+            "invalid 'eye'",
             "invalid 'target'",
             "invalid 'yawDeg'",
+            "invalid 'pitchDeg'",
+            "invalid 'eyeHeight'",
+            "invalid 'fovDeg'",
+            "invalid 'lensShift'",
             "missing a non-empty 'name'",
-            "must specify 'position' or 'eyePosition'",
+            "must be a plain object",
         ] {
             assert!(
                 bad_diags.iter().any(|d| d.code == "TL202" && d.message.contains(needle)),

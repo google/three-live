@@ -104,31 +104,24 @@ export interface WalkthroughInteractTarget {
   hit: WalkthroughRayHit;
 }
 
-export interface WalkthroughBookmark {
-  name: string;
-  /** Foot position `[x, y, z]` in meters. */
-  position: [number, number, number];
-  /** Optional eye-level position `[x, y, z]` in meters (converted to foot height via `eyeHeight`). */
-  eyePosition?: [number, number, number];
-  /** Horizontal yaw in degrees (`0` faces `-Z`). */
+export interface WalkthroughPoseInput {
+  /** Camera eye position `[x, y, z]` in world meters. */
+  eye: readonly [number, number, number];
+  /** Optional world-space look-at point `[tx, ty, tz]` when `yawDeg`/`pitchDeg` are omitted. */
+  target?: readonly [number, number, number];
+  /** Horizontal yaw in degrees (`0` faces `-Z`, `+90` faces `-X`). */
   yawDeg?: number;
   /** Vertical pitch in degrees (`[-85, +85]`). */
   pitchDeg?: number;
-  /** Optional shorthand aliases accepted in `scene.userData.bookmarks`. */
-  yaw?: number;
-  pitch?: number;
-  /** Optional 3D world point `[tx, ty, tz]` to look at when `yawDeg`/`pitchDeg` are omitted. */
-  target?: [number, number, number];
+  /** Optional standing eye height override in meters (`[0.2, 4.0]`). */
+  eyeHeight?: number;
   /** Optional vertical field of view override in degrees (`[12, 110]`). */
   fovDeg?: number;
   /** Optional vertical architectural lens shift (`[-0.35, 0.35]`). */
   lensShift?: number;
+  /** Target navigation mode (`'walkthrough'` or `'fly'`). */
+  mode?: 'walkthrough' | 'fly';
 }
-
-export type WalkthroughBookmarkInput = Omit<WalkthroughBookmark, 'position'> & {
-  position?: [number, number, number];
-  eyePosition?: [number, number, number];
-};
 
 export interface WalkthroughHostElement extends HTMLElement {
   viewer?: any;
@@ -148,10 +141,8 @@ export interface WalkthroughHostElement extends HTMLElement {
   setCrouching?: (enabled: boolean) => void;
   jump?: () => boolean;
   interact?: () => WalkthroughInteractTarget | null;
-  getBookmarks?: () => WalkthroughBookmark[];
-  setBookmarks?: (bookmarks: readonly WalkthroughBookmarkInput[]) => void;
-  goToBookmark?: (
-    nameOrIndex: string | number,
+  goToPose?: (
+    pose: WalkthroughPoseInput,
     options?: {duration?: number},
   ) => boolean;
   teleportTo?: (
@@ -182,7 +173,6 @@ const OBSERVED_ATTRS = [
   'collision-max-mesh-tris',
   'interact-distance',
   'auto-open-doors',
-  'bookmarks-ui',
 ];
 
 const DEFAULT_TURN_SPEED_DEG = 85;
@@ -346,149 +336,6 @@ export function parseSpeedMps(
   if (unit === 'ft/s' || unit === 'fps') val *= 0.3048;
   else if (unit === 'km/h' || unit === 'kph') val /= 3.6;
   return Math.max(0.2, Math.min(20, val));
-}
-
-function readBookmarkVec3(raw: any): [number, number, number] | null {
-  if (!Array.isArray(raw) || raw.length < 3) return null;
-  const x = raw[0], y = raw[1], z = raw[2];
-  if (
-    typeof x !== 'number' ||
-    typeof y !== 'number' ||
-    typeof z !== 'number' ||
-    !Number.isFinite(x) ||
-    !Number.isFinite(y) ||
-    !Number.isFinite(z)
-  ) {
-    return null;
-  }
-  return [x, y, z];
-}
-
-function readBookmarkFiniteNum(raw: any): number | undefined {
-  return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
-}
-
-function normalizeBookmark(
-  raw: any,
-  fallbackPos?: [number, number, number],
-  fallbackName?: string,
-  eyeHeight = DEFAULT_EYE_HEIGHT,
-): WalkthroughBookmark | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const name = String(raw.name ?? fallbackName ?? '').trim();
-  if (!name) return null;
-  const eyeH =
-    Number.isFinite(eyeHeight) && eyeHeight > 0 ? eyeHeight : DEFAULT_EYE_HEIGHT;
-  const rawPos = readBookmarkVec3(raw.position);
-  const rawEyePos = readBookmarkVec3(raw.eyePosition);
-  let p: [number, number, number] | null = null;
-  let eyeY = 0;
-  if (rawPos) {
-    p = rawPos;
-    eyeY = rawPos[1] + eyeH;
-  } else if (rawEyePos) {
-    p = [rawEyePos[0], rawEyePos[1] - eyeH, rawEyePos[2]];
-    eyeY = rawEyePos[1];
-  } else if (
-    fallbackPos &&
-    Number.isFinite(fallbackPos[0]) &&
-    Number.isFinite(fallbackPos[1]) &&
-    Number.isFinite(fallbackPos[2])
-  ) {
-    p = [fallbackPos[0], fallbackPos[1], fallbackPos[2]];
-    eyeY = fallbackPos[1] + eyeH;
-  }
-  if (!p) return null;
-  let yawDeg = readBookmarkFiniteNum(raw.yawDeg) ?? readBookmarkFiniteNum(raw.yaw);
-  const rawPitch =
-    readBookmarkFiniteNum(raw.pitchDeg) ?? readBookmarkFiniteNum(raw.pitch);
-  let pitchDeg =
-    rawPitch !== undefined
-      ? Math.max(-MAX_PITCH_DEG, Math.min(MAX_PITCH_DEG, rawPitch))
-      : undefined;
-  const rawTarget = readBookmarkVec3(raw.target);
-  if ((yawDeg === undefined || pitchDeg === undefined) && rawTarget) {
-    const dx = rawTarget[0] - p[0];
-    const dy = rawTarget[1] - eyeY;
-    const dz = rawTarget[2] - p[2];
-    const horiz = Math.hypot(dx, dz);
-    if (dx * dx + dy * dy + dz * dz > 1e-12) {
-      if (yawDeg === undefined && horiz > 1e-6) {
-        const y = Math.atan2(-dx, -dz) * RAD2DEG;
-        yawDeg = y === 0 ? 0 : y;
-      }
-      if (pitchDeg === undefined) {
-        const pt = Math.max(
-          -MAX_PITCH_DEG,
-          Math.min(MAX_PITCH_DEG, Math.atan2(dy, horiz) * RAD2DEG),
-        );
-        pitchDeg = pt === 0 ? 0 : pt;
-      }
-    }
-  }
-  const bm: WalkthroughBookmark = {
-    name,
-    position: [p[0], p[1], p[2]],
-  };
-  if (rawEyePos) bm.eyePosition = [rawEyePos[0], rawEyePos[1], rawEyePos[2]];
-  if (rawTarget) bm.target = [rawTarget[0], rawTarget[1], rawTarget[2]];
-  if (yawDeg !== undefined) bm.yawDeg = yawDeg;
-  if (pitchDeg !== undefined) bm.pitchDeg = pitchDeg;
-  const rawFov = readBookmarkFiniteNum(raw.fovDeg);
-  if (rawFov !== undefined) bm.fovDeg = Math.max(12, Math.min(110, rawFov));
-  const rawShift = readBookmarkFiniteNum(raw.lensShift);
-  if (rawShift !== undefined) bm.lensShift = Math.max(-0.35, Math.min(0.35, rawShift));
-  return bm;
-}
-
-/**
- * Extracts named walkthrough camera bookmarks from glTF scene/asset `extras.bookmarks`
- * or node-level `extras.bookmark` markers.
- */
-export function extractWalkthroughBookmarks(
-  gltf: any,
-  worldMatrices?: ReadonlyArray<ArrayLike<number>>,
-  eyeHeight = DEFAULT_EYE_HEIGHT,
-): WalkthroughBookmark[] {
-  const out: WalkthroughBookmark[] = [];
-  const seen = new Set<string>();
-  const push = (bm: WalkthroughBookmark | null) => {
-    if (!bm) return;
-    const key = bm.name.toLowerCase();
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push(bm);
-  };
-  if (!gltf || typeof gltf !== 'object') return out;
-  const activeScene = Array.isArray(gltf.scenes)
-    ? gltf.scenes[gltf.scene ?? 0]
-    : undefined;
-  const lists = [activeScene?.extras?.bookmarks, gltf.asset?.extras?.bookmarks];
-  for (const list of lists) {
-    if (!Array.isArray(list)) continue;
-    for (const item of list) push(normalizeBookmark(item, undefined, undefined, eyeHeight));
-  }
-  const nodes: any[] = Array.isArray(gltf.nodes) ? gltf.nodes : [];
-  for (let i = 0; i < nodes.length; i++) {
-    const nd = nodes[i];
-    const bMeta = nd?.extras?.bookmark;
-    if (!bMeta) continue;
-    const wm = worldMatrices?.[i];
-    const pos: [number, number, number] = wm
-      ? [wm[12], wm[13], wm[14]]
-      : Array.isArray(nd.translation) && nd.translation.length >= 3
-        ? [Number(nd.translation[0]), Number(nd.translation[1]), Number(nd.translation[2])]
-        : [0, 0, 0];
-    push(
-      normalizeBookmark(
-        typeof bMeta === 'object' ? bMeta : {name: nd.name || `View ${out.length + 1}`},
-        pos,
-        nd.name || `View ${out.length + 1}`,
-        eyeHeight,
-      ),
-    );
-  }
-  return out;
 }
 
 function shortestAngleDeltaDeg(fromDeg: number, toDeg: number): number {
@@ -2198,8 +2045,6 @@ export function findInteractiveTarget(
 /**
  * Per-element walkthrough state machine & input controller.
  */
-const customBookmarkInputs = new WeakMap<WalkthroughController, WalkthroughBookmarkInput[]>();
-
 export class WalkthroughController {
   private mode: WalkthroughNavigationMode = 'orbit';
   private collision: WalkthroughCollisionMode = 'auto';
@@ -2225,7 +2070,6 @@ export class WalkthroughController {
   private gravity = 9.81;
   private interactDistance = 2.8;
   private autoOpenRadius = 0;
-  private showBookmarksUi = false;
 
   private footPos: [number, number, number] = [0, 0, 2];
   private velX = 0;
@@ -2246,13 +2090,7 @@ export class WalkthroughController {
   private distanceCalibrated = false;
   private actualDistance = 1.0;
 
-  // Named camera bookmarks
-  private bookmarks: WalkthroughBookmark[] = [];
-  private customBookmarks = false;
-  private activeBookmarkIndex = -1;
-  private bookmarksEl: HTMLElement | null = null;
-  private bookmarksMount: HTMLElement | null = null;
-  private bookmarksInsetRaf: number | null = null;
+  // Active programmatic pose transition (used by `goToPose` / bookmarks)
   private bookmarkTransition: {
     fromPos: [number, number, number];
     toPos: [number, number, number];
@@ -2752,71 +2590,69 @@ export class WalkthroughController {
     return target;
   }
 
-  public getBookmarks(): WalkthroughBookmark[] {
-    return this.bookmarks.map((b) => ({
-      ...b,
-      position: [b.position[0], b.position[1], b.position[2]],
-      ...(b.eyePosition
-        ? {eyePosition: [b.eyePosition[0], b.eyePosition[1], b.eyePosition[2]] as [number, number, number]}
-        : {}),
-      ...(b.target
-        ? {target: [b.target[0], b.target[1], b.target[2]] as [number, number, number]}
-        : {}),
-    }));
-  }
-
-  public setBookmarks(bookmarks: readonly WalkthroughBookmarkInput[]): void {
-    this.customBookmarks = true;
-    const saved = (bookmarks ?? []).map((b) =>
-      b && typeof b === 'object'
-        ? {
-            ...b,
-            ...(Array.isArray(b.position)
-              ? {position: [b.position[0], b.position[1], b.position[2]] as [number, number, number]}
-              : {}),
-            ...(Array.isArray(b.eyePosition)
-              ? {eyePosition: [b.eyePosition[0], b.eyePosition[1], b.eyePosition[2]] as [number, number, number]}
-              : {}),
-            ...(Array.isArray(b.target)
-              ? {target: [b.target[0], b.target[1], b.target[2]] as [number, number, number]}
-              : {}),
-          }
-        : b,
-    );
-    customBookmarkInputs.set(this, saved);
-    this.bookmarks = [];
-    for (const b of saved) {
-      const nb = normalizeBookmark(b, undefined, undefined, this.standEyeHeight);
-      if (nb) this.bookmarks.push(nb);
-    }
-    this.activeBookmarkIndex = -1;
-    this.renderBookmarksUi();
-  }
-
   /**
-   * Navigates to a named or 0-based indexed camera bookmark. Cuts immediately
-   * by default (when `duration` is omitted, non-finite, or `<= 0`); pass a
-   * positive `duration` in seconds (clamped to `[0.05, 4]`) to glide.
+   * Moves the walkthrough/fly camera to a world-space eye pose. Cuts
+   * immediately when `duration` is omitted, non-finite, or `<= 0`, or when
+   * crossing navigation modes; pass a positive `duration` in seconds (clamped
+   * to `[0.05, 4]`) to glide within the same mode.
    */
-  public goToBookmark(
-    nameOrIndex: string | number,
+  public goToPose(
+    pose: WalkthroughPoseInput,
     options?: {duration?: number},
   ): boolean {
-    let idx = -1;
-    if (typeof nameOrIndex === 'number') {
-      if (Number.isInteger(nameOrIndex) && nameOrIndex >= 0 && nameOrIndex < this.bookmarks.length) {
-        idx = nameOrIndex;
-      }
-    } else if (typeof nameOrIndex === 'string') {
-      const q = nameOrIndex.trim().toLowerCase();
-      idx = this.bookmarks.findIndex((b) => b.name.toLowerCase() === q);
+    if (this.disposed || !pose || !Array.isArray(pose.eye) || pose.eye.length < 3) {
+      return false;
     }
-    if (idx < 0) return false;
-    const bm = this.bookmarks[idx];
-    this.activeBookmarkIndex = idx;
-    const fromOrbit = this.mode === 'orbit';
-    const targetYaw = bm.yawDeg ?? this.yawDeg;
-    const targetPitch = bm.pitchDeg ?? this.pitchDeg;
+    const [ex, ey, ez] = pose.eye;
+    if (!Number.isFinite(ex) || !Number.isFinite(ey) || !Number.isFinite(ez)) {
+      return false;
+    }
+    const targetMode: 'walkthrough' | 'fly' =
+      pose.mode === 'fly' ? 'fly' : 'walkthrough';
+    if (pose.eyeHeight !== undefined && Number.isFinite(pose.eyeHeight) && pose.eyeHeight > 0) {
+      const eh = Math.max(0.2, Math.min(4.0, pose.eyeHeight));
+      this.standEyeHeight = eh;
+      this.crouchEyeHeight = Math.max(0.2, Math.min(Math.max(0.2, eh - 0.1), this.crouchEyeHeight));
+    }
+    const willCrouch = this.crouching && targetMode !== 'fly';
+    const effectiveEyeH = willCrouch ? this.crouchEyeHeight : this.standEyeHeight;
+    this.currentEyeHeight = effectiveEyeH;
+    this.syncTargetEye();
+    const footPos: [number, number, number] = [ex, ey - effectiveEyeH, ez];
+
+    let targetYaw =
+      typeof pose.yawDeg === 'number' && Number.isFinite(pose.yawDeg)
+        ? pose.yawDeg
+        : undefined;
+    let targetPitch =
+      typeof pose.pitchDeg === 'number' && Number.isFinite(pose.pitchDeg)
+        ? Math.max(-MAX_PITCH_DEG, Math.min(MAX_PITCH_DEG, pose.pitchDeg))
+        : undefined;
+    if ((targetYaw === undefined || targetPitch === undefined) && Array.isArray(pose.target) && pose.target.length >= 3) {
+      const [tx, ty, tz] = pose.target;
+      if (Number.isFinite(tx) && Number.isFinite(ty) && Number.isFinite(tz)) {
+        const dx = tx - ex;
+        const dy = ty - ey;
+        const dz = tz - ez;
+        const horiz = Math.hypot(dx, dz);
+        if (dx * dx + dy * dy + dz * dz > 1e-12) {
+          if (targetYaw === undefined && horiz > 1e-6) {
+            const y = Math.atan2(-dx, -dz) * RAD2DEG;
+            targetYaw = y === 0 ? 0 : y;
+          }
+          if (targetPitch === undefined) {
+            const pt = Math.max(
+              -MAX_PITCH_DEG,
+              Math.min(MAX_PITCH_DEG, Math.atan2(dy, horiz) * RAD2DEG),
+            );
+            targetPitch = pt === 0 ? 0 : pt;
+          }
+        }
+      }
+    }
+    const finalYaw = targetYaw ?? this.yawDeg;
+    const finalPitch = targetPitch ?? this.pitchDeg;
+    const crossingMode = this.mode !== targetMode;
     const rawDur = options?.duration;
     const dur =
       typeof rawDur === 'number' && Number.isFinite(rawDur) && rawDur > 0
@@ -2824,25 +2660,25 @@ export class WalkthroughController {
         : 0;
     const jump =
       dur <= 0 ||
-      fromOrbit ||
+      crossingMode ||
       !this.initializedPose ||
-      (this.footPos.every((v, i) => v === bm.position[i]) &&
-        this.yawDeg === targetYaw &&
-        this.pitchDeg === targetPitch);
+      (this.footPos.every((v, i) => v === footPos[i]) &&
+        this.yawDeg === finalYaw &&
+        this.pitchDeg === finalPitch);
     if (jump) {
       this.bookmarkTransition = null;
-      this.footPos = [...bm.position];
-      this.yawDeg = targetYaw;
-      this.pitchDeg = targetPitch;
+      this.footPos = footPos;
+      this.yawDeg = finalYaw;
+      this.pitchDeg = finalPitch;
       this.initializedPose = true;
-      this.grounded = !this.flying;
+      this.grounded = targetMode !== 'fly';
     }
-    if (fromOrbit) this.setNavigationMode('walkthrough');
-    if (bm.fovDeg !== undefined && Number.isFinite(bm.fovDeg)) {
-      this.walkFov = Math.max(12, Math.min(110, bm.fovDeg));
+    if (crossingMode) this.setNavigationMode(targetMode);
+    if (typeof pose.fovDeg === 'number' && Number.isFinite(pose.fovDeg)) {
+      this.walkFov = Math.max(12, Math.min(110, pose.fovDeg));
       this.applyWalkFovToViewer(this.host.viewer);
     }
-    this.host.viewer?.setCameraLensShift?.(bm.lensShift ?? 0);
+    this.host.viewer?.setCameraLensShift?.(pose.lensShift ?? 0);
     this.stopMotion();
     if (jump) {
       this.refreshStandingPlatform(this.host.viewer);
@@ -2850,34 +2686,16 @@ export class WalkthroughController {
     } else {
       this.bookmarkTransition = {
         fromPos: [...this.footPos],
-        toPos: [...bm.position],
+        toPos: footPos,
         fromYaw: this.yawDeg,
-        deltaYaw: shortestAngleDeltaDeg(this.yawDeg, targetYaw),
+        deltaYaw: shortestAngleDeltaDeg(this.yawDeg, finalYaw),
         fromPitch: this.pitchDeg,
-        toPitch: targetPitch,
+        toPitch: finalPitch,
         elapsed: 0,
         duration: dur,
       };
     }
     this.wakeViewer(undefined, true);
-    this.renderBookmarksUi();
-    if (typeof CustomEvent !== 'undefined') {
-      this.host.dispatchEvent?.(
-        new CustomEvent('bookmark-change', {
-          bubbles: true,
-          composed: true,
-          detail: {
-            index: idx,
-            bookmark: {
-              ...bm,
-              position: [...bm.position],
-              ...(bm.eyePosition ? {eyePosition: [...bm.eyePosition]} : {}),
-              ...(bm.target ? {target: [...bm.target]} : {}),
-            },
-          },
-        }),
-      );
-    }
     return true;
   }
 
@@ -2953,20 +2771,10 @@ export class WalkthroughController {
     this.doorAnchors.clear();
     this.doorOpen.clear();
     this.hrKey = this.hudKey = '';
-    if (!this.customBookmarks) {
-      customBookmarkInputs.delete(this);
-      this.bookmarks = extractWalkthroughBookmarks(
-        viewer?.gltf,
-        viewer?.worldMatrices,
-        this.standEyeHeight,
-      );
-      this.activeBookmarkIndex = -1;
-    }
     if (this.mode !== 'orbit') {
       this.needsSettleStep = true;
       this.activateWalkthrough(viewer);
     }
-    this.renderBookmarksUi();
   }
 
   /** Per-frame update hook invoked from `ThreeLivePlugin.onUpdate`. */
@@ -4100,143 +3908,6 @@ export class WalkthroughController {
     if (this.hoverRingEl) this.hoverRingEl.style.display = 'none';
   }
 
-  private readonly onBookmarksWheel = (e: WheelEvent): void => {
-    const el = this.bookmarksEl;
-    if (!el || !(el.scrollWidth > el.clientWidth)) return;
-    const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 300 : 1;
-    const dx = (e.deltaX || 0) * unit;
-    const dy = (e.deltaY || 0) * unit;
-    if (Math.abs(dy) > Math.abs(dx)) {
-      el.scrollLeft += dy;
-      e.preventDefault?.();
-      e.stopPropagation?.();
-    } else if (dx !== 0) {
-      e.stopPropagation?.();
-    }
-  };
-
-  private renderBookmarksUi(): void {
-    const mount = this.uiMountRoot;
-    if (
-      !this.showBookmarksUi ||
-      this.mode === 'orbit' ||
-      this.bookmarks.length === 0 ||
-      typeof document === 'undefined' ||
-      !mount.appendChild
-    ) {
-      this.removeBookmarksUi();
-      return;
-    }
-    if (!this.bookmarksEl) {
-      this.bookmarksEl = this.mountOverlay(
-        mount,
-        'bookmarks',
-        'left:50%;bottom:12px;transform:translateX(-50%);z-index:26;display:flex;flex-wrap:nowrap;justify-content:flex-start;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-ms-overflow-style:none;-webkit-overflow-scrolling:touch;box-sizing:border-box;gap:6px;max-width:92%;padding:6px 8px;border-radius:999px;background:rgba(15,23,42,.72);backdrop-filter:blur(8px);border:1px solid rgba(148,163,184,.28)',
-      );
-      this.bookmarksEl.addEventListener?.(
-        'wheel',
-        this.onBookmarksWheel as EventListener,
-        {passive: false},
-      );
-    }
-    while (this.bookmarksEl.firstChild) {
-      this.bookmarksEl.removeChild(this.bookmarksEl.firstChild);
-    }
-    let activeBtn: HTMLButtonElement | null = null;
-    for (let i = 0; i < this.bookmarks.length; i++) {
-      const bm = this.bookmarks[i];
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.textContent = bm.name;
-      btn.setAttribute('data-bookmark-index', String(i));
-      const active = i === this.activeBookmarkIndex;
-      btn.style.cssText = `flex:0 0 auto;cursor:pointer;border:1px solid ${active ? 'rgba(56,189,248,.9)' : 'rgba(148,163,184,.3)'};background:${active ? 'rgba(56,189,248,.22)' : 'rgba(30,41,59,.65)'};color:#f8fafc;border-radius:999px;padding:4px 10px;font:500 12px/1.2 system-ui,sans-serif;white-space:nowrap`;
-      btn.addEventListener?.('click', (ev: Event) => {
-        ev.stopPropagation?.();
-        this.goToBookmark(i);
-      });
-      this.bookmarksEl.appendChild(btn);
-      if (active) activeBtn = btn;
-    }
-    if (activeBtn) {
-      const left = Math.max(
-        0,
-        (activeBtn.offsetLeft || 0) -
-          ((this.bookmarksEl.clientWidth || 0) - (activeBtn.offsetWidth || 0)) * 0.5,
-      );
-      if (typeof this.bookmarksEl.scrollTo === 'function') {
-        this.bookmarksEl.scrollTo({left, behavior: 'smooth'});
-      } else {
-        this.bookmarksEl.scrollLeft = left;
-      }
-    }
-    this.syncBookmarksBottomInset(mount);
-  }
-
-  private syncBookmarksBottomInset(mount: HTMLElement): void {
-    const el = this.bookmarksEl;
-    if (!el || this.disposed) return;
-    const measure = (node: HTMLElement) =>
-      node.offsetHeight ||
-      (typeof node.getBoundingClientRect === 'function'
-        ? node.getBoundingClientRect()?.height
-        : 0) ||
-      0;
-    if (this.bookmarksMount && this.bookmarksMount !== mount) {
-      this.bookmarksMount.style?.removeProperty?.('--tl-bottom-inset');
-    }
-    const rawH = measure(el);
-    mount.style?.setProperty?.(
-      '--tl-bottom-inset',
-      `${Math.max(44, Math.ceil(rawH || 44)) + 8}px`,
-    );
-    this.bookmarksMount = mount;
-    if (rawH > 0) {
-      if (
-        this.bookmarksInsetRaf !== null &&
-        typeof cancelAnimationFrame === 'function'
-      ) {
-        cancelAnimationFrame(this.bookmarksInsetRaf);
-      }
-      this.bookmarksInsetRaf = null;
-    } else if (
-      this.bookmarksInsetRaf === null &&
-      typeof requestAnimationFrame === 'function'
-    ) {
-      this.bookmarksInsetRaf = requestAnimationFrame(() => {
-        this.bookmarksInsetRaf = null;
-        if (this.disposed || !this.bookmarksEl) return;
-        const h = measure(this.bookmarksEl) || 44;
-        mount.style?.setProperty?.(
-          '--tl-bottom-inset',
-          `${Math.max(44, Math.ceil(h)) + 8}px`,
-        );
-      });
-    }
-  }
-
-  private removeBookmarksUi(): void {
-    if (
-      this.bookmarksInsetRaf !== null &&
-      typeof cancelAnimationFrame === 'function'
-    ) {
-      cancelAnimationFrame(this.bookmarksInsetRaf);
-    }
-    this.bookmarksInsetRaf = null;
-    const mount =
-      this.bookmarksMount ??
-      (this.bookmarksEl?.parentElement as HTMLElement | null) ??
-      null;
-    mount?.style?.removeProperty?.('--tl-bottom-inset');
-    this.bookmarksMount = null;
-    this.bookmarksEl?.removeEventListener?.(
-      'wheel',
-      this.onBookmarksWheel as EventListener,
-    );
-    this.bookmarksEl?.remove?.();
-    this.bookmarksEl = null;
-  }
-
   private applyWalkFovToViewer(v: any): void {
     if (!v || this.mode === 'orbit' || typeof v.setFieldOfView !== 'function') {
       return;
@@ -4260,10 +3931,8 @@ export class WalkthroughController {
     const has = (k: string) => !applyNow || !changedAttrs || changedAttrs.has(k);
     let poseDirty = false;
     let fovDirty = false;
-    let bookmarksDirty = false;
 
     if (has('eye-height') || has('crouch-height')) {
-      const prevStandEye = this.standEyeHeight;
       const prevEye = this.currentEyeHeight;
       const prevCrouch = this.crouchEyeHeight;
       const nextStandEye = parseLengthMeters(getA('eye-height'), DEFAULT_EYE_HEIGHT, 0.4, 4.0);
@@ -4278,24 +3947,6 @@ export class WalkthroughController {
         this.currentEyeHeight = nextStandEye;
       } else if (this.crouchEyeHeight !== prevCrouch) {
         this.currentEyeHeight = this.crouchEyeHeight;
-      }
-      if (nextStandEye !== prevStandEye) {
-        const saved = customBookmarkInputs.get(this);
-        if (saved) {
-          this.bookmarks = [];
-          for (const b of saved) {
-            const nb = normalizeBookmark(b, undefined, undefined, nextStandEye);
-            if (nb) this.bookmarks.push(nb);
-          }
-          bookmarksDirty = true;
-        } else if (this.host.viewer?.gltf) {
-          this.bookmarks = extractWalkthroughBookmarks(
-            this.host.viewer.gltf,
-            this.host.viewer.worldMatrices,
-            nextStandEye,
-          );
-          bookmarksDirty = true;
-        }
       }
       if (
         !this.flying &&
@@ -4381,13 +4032,6 @@ export class WalkthroughController {
       const n = Number(r);
       return Number.isFinite(n) ? Math.max(0, Math.min(max, n)) : cur;
     };
-    if (has('bookmarks-ui')) {
-      const prevBm = this.showBookmarksUi;
-      this.showBookmarksUi = hasA('bookmarks-ui') && !isOffAttr(lowA('bookmarks-ui'));
-      if (changedAttrs?.has('bookmarks-ui') || this.showBookmarksUi !== prevBm) {
-        bookmarksDirty = true;
-      }
-    }
     if (has('jump-speed')) this.jumpSpeed = numA('jump-speed', this.jumpSpeed, 4.6, 15);
     if (has('gravity')) this.gravity = numA('gravity', this.gravity, 9.81, 30);
     if (has('interact-distance')) {
@@ -4471,9 +4115,6 @@ export class WalkthroughController {
           this.wakeViewer(undefined, true);
         }
       }
-      if (bookmarksDirty || navChanged) {
-        this.renderBookmarksUi();
-      }
     } else if (wantMode !== 'orbit') {
       this.mode = wantMode;
       this.flying = wantMode === 'fly';
@@ -4488,15 +4129,10 @@ export class WalkthroughController {
   ): void {
     if (this.initializedPose && !force) return;
     const start = parseCameraStart(this.host.getAttribute?.('camera-start'));
-    const seed = start ?? this.bookmarks[0];
-    if (seed) {
-      this.footPos = [...seed.position];
-      if (seed.yawDeg !== undefined) this.yawDeg = seed.yawDeg;
-      if (seed.pitchDeg !== undefined) this.pitchDeg = seed.pitchDeg;
-      if (!start) {
-        this.activeBookmarkIndex = 0;
-        this.grounded = !this.flying;
-      }
+    if (start) {
+      this.footPos = [...start.position];
+      if (start.yawDeg !== undefined) this.yawDeg = start.yawDeg;
+      if (start.pitchDeg !== undefined) this.pitchDeg = start.pitchDeg;
       this.refreshStandingPlatform(viewer);
     } else {
       if (viewer?.bounds?.center) {
@@ -4585,13 +4221,11 @@ export class WalkthroughController {
       this.wakeViewer(v, true);
     }
     this.attachInputListeners();
-    this.renderBookmarksUi();
   }
 
   private deactivateWalkthrough(): void {
     this.detachInputListeners();
     this.removeHud();
-    this.removeBookmarksUi();
     this.keys.clear();
     this.altEventHeld = false;
     this.stopMotion();
@@ -5128,13 +4762,12 @@ export const walkthroughPlugin: ThreeLivePlugin = {
       'setCrouching',
       'jump',
       'interact',
-      'getBookmarks',
-      'setBookmarks',
-      'goToBookmark',
+      'goToPose',
       'teleportTo',
     ] as const) {
       (el as any)[m] = (...args: any[]) => (c() as any)[m](...args);
     }
+    (el as any).bookmarksController?.flushPendingWalk?.();
     if (el.viewer && ctrl.getMode() !== 'orbit') {
       ctrl.onModelLoaded(el.viewer);
     }

@@ -81,17 +81,20 @@ const autoGltf = {
   scenes: [{
     extras: {
       xr: {reflectionProbes: ' auto '},
-      bookmarks: [
-        {name: 'Kitchen', eyePosition: [2, 1.3, -1]},
-        {name: 'Living', position: [0, 0, 4]},
-      ],
+      threeLive: {
+        bookmarks: [
+          {name: 'Kitchen', mode: 'walk', eye: [2, 1.3, -1]},
+          {name: 'Living', mode: 'orbit', eye: [0, 1.65, 4]},
+        ],
+      },
+      bookmarks: [{name: 'LegacyIgnored', eyePosition: [9, 9, 9]}],
     },
   }],
 };
 const autoProbes = parseReflectionProbesFromGltf(autoGltf);
-assert(autoProbes.length === 2, 'auto derives 2 probes from bookmarks');
-assert(autoProbes[0].id === 'Kitchen' && autoProbes[0].position[1] === 1.3, 'eyePosition preserved');
-assert(autoProbes[1].position[1] === 1.65, 'foot position adds default eye height');
+assert(autoProbes.length === 2, 'auto derives 2 probes from threeLive.bookmarks only');
+assert(autoProbes[0].id === 'Kitchen' && autoProbes[0].position[1] === 1.3, 'eye preserved');
+assert(autoProbes[1].id === 'Living' && autoProbes[1].position[1] === 1.65, 'second bookmark eye preserved');
 assert(autoProbes[0].radius === AUTO_REFLECTION_PROBE_RADIUS && autoProbes[0].resolution === AUTO_REFLECTION_PROBE_RESOLUTION, 'auto defaults');
 
 const capGltf = {

@@ -50,6 +50,7 @@ export interface SceneThreeLiveExtra {
   subtitle?: string;
   cameraOptions?: SceneCameraOptionsExtra;
   viewer?: SceneViewerExtra;
+  bookmarks?: unknown[];
 }
 
 export const THREE_LIVE_MAX_TITLE_LEN = 120;

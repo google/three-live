@@ -768,9 +768,8 @@ console.log('=== Testing PR 1: F5a shadows, F5b AO config, walkthrough idle slee
   (ctrl as any).glideRing = {point: [0, 0, 0], elapsed: 0, duration: 0.45};
   check(ctrl.needsContinuousFrame(fakeViewer) === true, 'walkthrough: glideRing -> true');
   (ctrl as any).glideRing = null;
-  ctrl.setBookmarks([{name: 'Entry', position: [3, 0, 0], yawDeg: 45, pitchDeg: 0}]);
   const wakesBeforeBm = wakeCount;
-  ctrl.goToBookmark('Entry', {duration: 0.5});
+  ctrl.goToPose({eye: [3, 1.65, 0], yawDeg: 45, pitchDeg: 0, mode: 'walkthrough'}, {duration: 0.5});
   check(ctrl.needsContinuousFrame(fakeViewer) === true && wakeCount > wakesBeforeBm, 'walkthrough: bookmarkTransition wakes loop');
   for (let i = 0; i < 20; i++) ctrl.step(fakeViewer, 0.05);
   check(ctrl.needsContinuousFrame(fakeViewer) === false, 'walkthrough: sleeps after bookmarkTransition ends');

@@ -294,111 +294,180 @@ public struct XRScreenSpaceContactShadowsOptions: Sendable, Equatable {
   public static let off = XRScreenSpaceContactShadowsOptions(mode: .off)
 }
 
-/// Named camera bookmark parsed from glTF `scenes[i].extras.bookmarks`,
-/// `asset.extras.bookmarks`, or node-level `extras.bookmark` markers
-/// (cross-platform parity with `WalkthroughBookmark` in `three-live/src/plugins/walkthrough.ts`).
+/// Navigation mode for a scene-authored camera bookmark.
+public enum BookmarkMode: String, Sendable, Equatable {
+  case orbit
+  case walk
+  case fly
+}
+
+/// Spherical orbit camera pose derived from a `CameraBookmark`.
+/// `phiDeg` is the polar angle from `+Y` (`90°` = level, matching `<model-viewer>`).
+public struct OrbitBookmarkPose: Sendable, Equatable {
+  public var target: SIMD3<Double>
+  public var thetaDeg: Double
+  public var phiDeg: Double
+  public var distance: Double
+
+  public init(
+    target: SIMD3<Double>,
+    thetaDeg: Double,
+    phiDeg: Double,
+    distance: Double
+  ) {
+    self.target = target
+    self.thetaDeg = thetaDeg
+    self.phiDeg = phiDeg
+    self.distance = distance
+  }
+}
+
+/// Named camera bookmark parsed strictly from glTF `scenes[activeScene].extras.threeLive.bookmarks`.
 public struct CameraBookmark: Sendable, Equatable {
-  public static let defaultEyeHeight: Double = 1.65
+  public static let maxBookmarks: Int = 64
+  public static let maxNameLength: Int = 120
   public static let maxPitchDeg: Double = 85.0
+  public static let minEyeHeight: Double = 0.2
+  public static let maxEyeHeight: Double = 4.0
+  public static let minFovDeg: Double = 12.0
+  public static let maxFovDeg: Double = 110.0
+  public static let maxLensShift: Double = 0.35
 
   public var name: String
-  public var position: SIMD3<Double>
+  public var mode: BookmarkMode
+  public var eye: SIMD3<Double>
+  public var target: SIMD3<Double>?
   public var yawDeg: Double?
   public var pitchDeg: Double?
+  public var eyeHeight: Double?
   public var fovDeg: Double?
   public var lensShift: Double?
 
   public init(
     name: String,
-    position: SIMD3<Double>,
+    mode: BookmarkMode = .orbit,
+    eye: SIMD3<Double>,
+    target: SIMD3<Double>? = nil,
     yawDeg: Double? = nil,
     pitchDeg: Double? = nil,
+    eyeHeight: Double? = nil,
     fovDeg: Double? = nil,
     lensShift: Double? = nil
   ) {
     self.name = name
-    self.position = position
+    self.mode = mode
+    self.eye = eye
+    self.target = target
     self.yawDeg = yawDeg
     self.pitchDeg = pitchDeg
+    self.eyeHeight = eyeHeight
     self.fovDeg = fovDeg
     self.lensShift = lensShift
   }
 
-  /// Normalizes a bookmark from `position` (foot/floor height) or `eyePosition` (eye height),
-  /// deriving missing `yawDeg`/`pitchDeg` from `target` using the canonical `-Z` forward convention.
+  /// Validates and clamps a camera bookmark without deriving orientation or subtracting eye height.
   public static func normalized(
     name: String,
-    position: SIMD3<Double>? = nil,
-    eyePosition: SIMD3<Double>? = nil,
+    mode: BookmarkMode = .orbit,
+    eye: SIMD3<Double>,
+    target: SIMD3<Double>? = nil,
     yawDeg: Double? = nil,
     pitchDeg: Double? = nil,
-    target: SIMD3<Double>? = nil,
-    eyeHeight: Double = defaultEyeHeight,
+    eyeHeight: Double? = nil,
     fovDeg: Double? = nil,
     lensShift: Double? = nil
   ) -> CameraBookmark? {
-    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return nil }
-    let eyeH = (eyeHeight.isFinite && eyeHeight > 0) ? eyeHeight : Self.defaultEyeHeight
-    let footPos: SIMD3<Double>
-    let eyeY: Double
-    if let p = position, p.x.isFinite, p.y.isFinite, p.z.isFinite {
-      footPos = p
-      eyeY = p.y + eyeH
-    } else if let e = eyePosition, e.x.isFinite, e.y.isFinite, e.z.isFinite {
-      footPos = SIMD3<Double>(e.x, e.y - eyeH, e.z)
-      eyeY = e.y
+    let trimmed = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxNameLength))
+    guard !trimmed.isEmpty, eye.x.isFinite, eye.y.isFinite, eye.z.isFinite else { return nil }
+    let resolvedTarget: SIMD3<Double>?
+    if let t = target {
+      guard t.x.isFinite, t.y.isFinite, t.z.isFinite else { return nil }
+      resolvedTarget = t
     } else {
-      return nil
+      resolvedTarget = nil
     }
-    var resolvedYaw: Double? = (yawDeg != nil && yawDeg!.isFinite) ? yawDeg : nil
-    var resolvedPitch: Double? =
-      (pitchDeg != nil && pitchDeg!.isFinite)
-      ? max(-Self.maxPitchDeg, min(Self.maxPitchDeg, pitchDeg!)) : nil
-    if (resolvedYaw == nil || resolvedPitch == nil),
-      let t = target, t.x.isFinite, t.y.isFinite, t.z.isFinite
-    {
-      let dx = t.x - footPos.x
-      let dy = t.y - eyeY
-      let dz = t.z - footPos.z
-      let horiz = hypot(dx, dz)
-      if dx * dx + dy * dy + dz * dz > 1e-12 {
-        if resolvedYaw == nil && horiz > 1e-6 {
-          let y = atan2(-dx, -dz) * 180.0 / .pi
-          resolvedYaw = (y == 0) ? 0 : y
-        }
-        if resolvedPitch == nil {
-          let p = max(-Self.maxPitchDeg, min(Self.maxPitchDeg, atan2(dy, horiz) * 180.0 / .pi))
-          resolvedPitch = (p == 0) ? 0 : p
-        }
-      }
+    let resolvedYaw: Double?
+    if let y = yawDeg, y.isFinite {
+      resolvedYaw = (y == 0.0) ? 0.0 : y
+    } else {
+      resolvedYaw = nil
     }
-    let resolvedFov: Double? = (fovDeg != nil && fovDeg!.isFinite) ? max(12.0, min(110.0, fovDeg!)) : nil
-    let resolvedShift: Double? = (lensShift != nil && lensShift!.isFinite) ? max(-0.35, min(0.35, lensShift!)) : nil
+    let resolvedPitch: Double?
+    if let p = pitchDeg, p.isFinite {
+      let clamped = max(-maxPitchDeg, min(maxPitchDeg, p))
+      resolvedPitch = (clamped == 0.0) ? 0.0 : clamped
+    } else {
+      resolvedPitch = nil
+    }
+    let resolvedEyeHeight: Double?
+    if let eh = eyeHeight, eh.isFinite, eh > 0.0 {
+      resolvedEyeHeight = max(minEyeHeight, min(maxEyeHeight, eh))
+    } else {
+      resolvedEyeHeight = nil
+    }
+    let resolvedFov: Double?
+    if let fov = fovDeg, fov.isFinite, fov > 0.0 {
+      resolvedFov = max(minFovDeg, min(maxFovDeg, fov))
+    } else {
+      resolvedFov = nil
+    }
+    let resolvedShift: Double?
+    if let s = lensShift, s.isFinite {
+      let clamped = max(-maxLensShift, min(maxLensShift, s))
+      resolvedShift = (clamped == 0.0) ? 0.0 : clamped
+    } else {
+      resolvedShift = nil
+    }
     return CameraBookmark(
       name: trimmed,
-      position: footPos,
+      mode: mode,
+      eye: eye,
+      target: resolvedTarget,
       yawDeg: resolvedYaw,
       pitchDeg: resolvedPitch,
+      eyeHeight: resolvedEyeHeight,
       fovDeg: resolvedFov,
       lensShift: resolvedShift
     )
   }
 
-  /// Convenience factory deriving `yawDeg`/`pitchDeg` to look at `target`.
-  public static func fromTarget(
-    name: String,
-    position: SIMD3<Double>,
-    target: SIMD3<Double>,
-    isEyePosition: Bool = false,
-    eyeHeight: Double = defaultEyeHeight
-  ) -> CameraBookmark? {
-    normalized(
-      name: name,
-      position: isEyePosition ? nil : position,
-      eyePosition: isEyePosition ? position : nil,
-      target: target,
-      eyeHeight: eyeHeight
+  /// Converts this bookmark to a spherical orbit pose.
+  public func toOrbitPose() -> OrbitBookmarkPose {
+    let resolvedTarget: SIMD3<Double>
+    if let t = target {
+      resolvedTarget = t
+    } else if yawDeg != nil || pitchDeg != nil {
+      let yaw = (yawDeg ?? 0.0) * .pi / 180.0
+      let clampedPitchDeg = max(-Self.maxPitchDeg, min(Self.maxPitchDeg, pitchDeg ?? 0.0))
+      let pitch = clampedPitchDeg * .pi / 180.0
+      let fx = -sin(yaw) * cos(pitch)
+      let fy = sin(pitch)
+      let fz = -cos(yaw) * cos(pitch)
+      resolvedTarget = SIMD3<Double>(eye.x + fx, eye.y + fy, eye.z + fz)
+    } else {
+      resolvedTarget = .zero
+    }
+    let ox = eye.x - resolvedTarget.x
+    let oy = eye.y - resolvedTarget.y
+    let oz = eye.z - resolvedTarget.z
+    let rawDist = sqrt(ox * ox + oy * oy + oz * oz)
+    let distance = max(0.05, rawDist)
+    let thetaDeg: Double
+    let phiDeg: Double
+    if rawDist > 1e-6 {
+      let rawTheta = atan2(ox, oz) * 180.0 / .pi
+      thetaDeg = (rawTheta == 0.0) ? 0.0 : rawTheta
+      let rawPhi = acos(max(-1.0, min(1.0, oy / rawDist))) * 180.0 / .pi
+      phiDeg = (rawPhi == 0.0) ? 0.0 : rawPhi
+    } else {
+      thetaDeg = 0.0
+      phiDeg = 90.0
+    }
+    return OrbitBookmarkPose(
+      target: resolvedTarget,
+      thetaDeg: thetaDeg,
+      phiDeg: phiDeg,
+      distance: distance
     )
   }
 }
@@ -864,7 +933,7 @@ public final class XRLiveRuntimeSession {
     return isAuthoredAsset ? 0.56 : nil
   }
 
-  /// Named camera bookmarks parsed from `scenes[scene].extras.bookmarks`.
+  /// Named camera bookmarks parsed strictly from `scenes[scene].extras.threeLive.bookmarks`.
   public private(set) var cameraBookmarks: [CameraBookmark] = []
   /// Per-room reflection probes parsed from `extras.xr.reflectionProbes`.
   public private(set) var reflectionProbes: [ReflectionProbe] = []
@@ -1474,47 +1543,12 @@ public final class XRLiveRuntimeSession {
     var parsedBookmarks: [CameraBookmark] = []
     var seenBookmarkNames = Set<String>()
     let readBookmarkVec3: (Any?) -> SIMD3<Double>? = { val in
-      guard let arr = XRJSON.array(val), arr.count >= 3,
+      guard let arr = XRJSON.array(val), arr.count == 3,
         let x = XRJSON.number(arr[0]), x.isFinite,
         let y = XRJSON.number(arr[1]), y.isFinite,
         let z = XRJSON.number(arr[2]), z.isFinite
       else { return nil }
       return SIMD3<Double>(x, y, z)
-    }
-    let appendParsedBookmark: (Any, SIMD3<Double>?, String?) -> Void = {
-      raw, fallbackPos, fallbackName in
-      guard parsedBookmarks.count < 64 else { return }
-      let bmObj: [String: Any]
-      if let dict = XRJSON.object(raw) {
-        bmObj = dict
-      } else if XRJSON.bool(raw) == true, let fn = fallbackName {
-        bmObj = ["name": fn]
-      } else {
-        return
-      }
-      let rawName = XRJSON.string(bmObj["name"]) ?? fallbackName ?? ""
-      let pos = readBookmarkVec3(bmObj["position"])
-      let eyePos = readBookmarkVec3(bmObj["eyePosition"])
-      let target = readBookmarkVec3(bmObj["target"])
-      let rawYaw = XRJSON.number(bmObj["yawDeg"]) ?? XRJSON.number(bmObj["yaw"])
-      let rawPitch = XRJSON.number(bmObj["pitchDeg"]) ?? XRJSON.number(bmObj["pitch"])
-      let resolvedPos = pos ?? (eyePos == nil ? fallbackPos : nil)
-      guard
-        let normalized = CameraBookmark.normalized(
-          name: rawName,
-          position: resolvedPos,
-          eyePosition: eyePos,
-          yawDeg: rawYaw,
-          pitchDeg: rawPitch,
-          target: target,
-          fovDeg: XRJSON.number(bmObj["fovDeg"]),
-          lensShift: XRJSON.number(bmObj["lensShift"])
-        )
-      else { return }
-      let key = normalized.name.lowercased()
-      guard !seenBookmarkNames.contains(key) else { return }
-      seenBookmarkNames.insert(key)
-      parsedBookmarks.append(normalized)
     }
 
     var sceneHasBloomKey = false
@@ -1524,12 +1558,52 @@ public final class XRLiveRuntimeSession {
       if let sceneObj = XRJSON.object(rawScenes[sceneIdx]),
         let sceneExtras = XRJSON.object(sceneObj["extras"])
       {
-        if let rawBookmarks = XRJSON.array(sceneExtras["bookmarks"]) {
-          for raw in rawBookmarks {
-            appendParsedBookmark(raw, nil, nil)
-          }
-        }
         if let tlObj = XRJSON.object(sceneExtras["threeLive"]) {
+          if let rawBookmarks = XRJSON.array(tlObj["bookmarks"]) {
+            for raw in rawBookmarks {
+              guard parsedBookmarks.count < CameraBookmark.maxBookmarks else { break }
+              guard let bmObj = XRJSON.object(raw),
+                let rawName = XRJSON.string(bmObj["name"]),
+                let eye = readBookmarkVec3(bmObj["eye"])
+              else { continue }
+              let mode: BookmarkMode
+              if let rawMode = bmObj["mode"] {
+                guard
+                  let modeStr = XRJSON.string(rawMode)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased(),
+                  let parsedMode = BookmarkMode(rawValue: modeStr)
+                else { continue }
+                mode = parsedMode
+              } else {
+                mode = .orbit
+              }
+              let target: SIMD3<Double>?
+              if let rawTarget = bmObj["target"] {
+                guard let parsedTarget = readBookmarkVec3(rawTarget) else { continue }
+                target = parsedTarget
+              } else {
+                target = nil
+              }
+              guard
+                let normalized = CameraBookmark.normalized(
+                  name: rawName,
+                  mode: mode,
+                  eye: eye,
+                  target: target,
+                  yawDeg: XRJSON.number(bmObj["yawDeg"]),
+                  pitchDeg: XRJSON.number(bmObj["pitchDeg"]),
+                  eyeHeight: XRJSON.number(bmObj["eyeHeight"]),
+                  fovDeg: XRJSON.number(bmObj["fovDeg"]),
+                  lensShift: XRJSON.number(bmObj["lensShift"])
+                )
+              else { continue }
+              let key = normalized.name.lowercased()
+              guard !seenBookmarkNames.contains(key) else { continue }
+              seenBookmarkNames.insert(key)
+              parsedBookmarks.append(normalized)
+            }
+          }
           let forbidden: Set<String> = ["__proto__", "constructor", "prototype"]
           let trimNonEmpty: (Any?) -> String? = { val in
             guard let s = XRJSON.string(val)?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1668,11 +1742,6 @@ public final class XRLiveRuntimeSession {
     if let asset = XRJSON.object(root["asset"]) {
       isAuthoredAsset = XRJSON.string(asset["generator"]) == "ThreeLiveConvert"
       if let assetExtras = XRJSON.object(asset["extras"]) {
-        if let rawAssetBookmarks = XRJSON.array(assetExtras["bookmarks"]) {
-          for raw in rawAssetBookmarks {
-            appendParsedBookmark(raw, nil, nil)
-          }
-        }
         if let envInt = XRJSON.number(assetExtras["environmentIntensity"]),
           envInt.isFinite,
           abs(envInt - 1.0) > 1e-4
@@ -1688,22 +1757,6 @@ public final class XRLiveRuntimeSession {
           }
         }
       }
-    }
-    for (i, raw) in rawNodes.enumerated() {
-      guard parsedBookmarks.count < 64 else { break }
-      guard let n = XRJSON.object(raw),
-        let nExtras = XRJSON.object(n["extras"]),
-        let bMeta = nExtras["bookmark"],
-        !(bMeta is NSNull),
-        XRJSON.bool(bMeta) != false
-      else { continue }
-      let worldT = XRSpatialMath.decompose(worldMatrix(of: i)).translation
-      let nodePos = SIMD3<Double>(Double(worldT.x), Double(worldT.y), Double(worldT.z))
-      let trimmedNodeName = nodes[i].name?.trimmingCharacters(in: .whitespacesAndNewlines)
-      let fallbackName =
-        (trimmedNodeName != nil && !trimmedNodeName!.isEmpty)
-        ? trimmedNodeName! : "View \(parsedBookmarks.count + 1)"
-      appendParsedBookmark(bMeta, nodePos, fallbackName)
     }
     cameraBookmarks = parsedBookmarks
     reflectionProbes = ReflectionProbeController.parseFromGLTF(root)

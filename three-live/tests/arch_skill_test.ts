@@ -699,8 +699,8 @@ try {
     assert(dm[1] === '20260101000000', `PDF timestamp must be pinned for determinism, got ${dm[1]}`);
   }
   const aduSrc = fs.readFileSync(path.join(aduDir, 'pacific_adu.js'), 'utf8');
-  assert(aduSrc.includes('eyePosition:') && !/name:\s*'Living & Kitchen',\s*position:/.test(aduSrc),
-    'pacific_adu.js bookmarks must use eyePosition (not foot-height position)');
+  assert(aduSrc.includes('eye:') && !/name:\s*'Living & Kitchen',\s*position:/.test(aduSrc),
+    'pacific_adu.js bookmarks must use eye (not foot-height position)');
   console.log('   [PASS] generate_sheets.mjs determinism and PNG/PDF headers verified');
 
   // 6. JS syntax & Python desktop script py_compile

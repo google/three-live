@@ -47,12 +47,25 @@ final class ReflectionProbeControllerTests: XCTestCase {
 
   func testAutoModeDerivesFromBookmarks() {
     let gltf: [String: Any] = [
+      "asset": [
+        "extras": [
+          "bookmarks": [["name": "LegacyAsset", "eye": [9.0, 9.0, 9.0]]]
+        ]
+      ],
       "scenes": [[
         "extras": [
-          "xr": ["reflectionProbes": "AUTO"],
-          "bookmarks": [
-            ["name": "Kitchen", "eyePosition": [2.0, 1.3, -1.0]],
-            ["name": "Living", "position": [0.0, 0.0, 4.0]],
+          "xr": [
+            "reflectionProbes": "AUTO",
+            "bookmarks": [["name": "LegacyXr", "eye": [8.0, 8.0, 8.0]]],
+          ],
+          "bookmarks": [["name": "LegacyScene", "eye": [7.0, 7.0, 7.0]]],
+          "threeLive": [
+            "bookmarks": [
+              ["name": "Kitchen", "eye": [2.0, 1.3, -1.0]],
+              ["name": "Living", "eye": [0.0, 1.65, 4.0]],
+              ["name": "LegacyPos", "position": [1.0, 0.0, 1.0]],
+              ["name": "LegacyEyePos", "eyePosition": [1.0, 1.65, 1.0]],
+            ]
           ],
         ]
       ]],
@@ -62,6 +75,7 @@ final class ReflectionProbeControllerTests: XCTestCase {
     XCTAssertEqual(probes[0].id, "Kitchen")
     XCTAssertEqual(probes[0].position.y, 1.3, accuracy: 1e-6)
     XCTAssertEqual(probes[0].resolution, 64)
+    XCTAssertEqual(probes[1].id, "Living")
     XCTAssertEqual(probes[1].position.y, 1.65, accuracy: 1e-6)
   }
 }

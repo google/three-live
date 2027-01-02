@@ -577,27 +577,25 @@ class WalkthroughControllerTest {
     assertEquals(180.0 * 0.75 * 0.5 * 0.1, wt.pose.pitchDeg, 0.05)
     wt.setTurnSpeed(85.0)
 
-    // 4. Turning cancels bookmark transition while preserving tap-to-glide
-    wt.setBookmarks(
-      listOf(
-        XRLiveRuntimeSession.CameraBookmark(
-          name = "Far",
-          x = 6.0,
-          y = 0.0,
-          z = 0.0,
-          yawDeg = 90.0,
-          pitchDeg = 10.0,
-        )
+    // 4. Turning cancels pose transition while preserving tap-to-glide
+    wt.teleportTo(0.0, 0.0, 0.0, yawDeg = 0.0, pitchDeg = 0.0)
+    assertTrue(
+      wt.goToPose(
+        eyeX = 6.0,
+        eyeY = wt.config.eyeHeight,
+        eyeZ = 0.0,
+        yawDeg = 90.0,
+        pitchDeg = 10.0,
+        mode = WalkthroughNavigationMode.WALKTHROUGH,
+        duration = 1.0,
       )
     )
-    wt.teleportTo(0.0, 0.0, 0.0, yawDeg = 0.0, pitchDeg = 0.0)
-    assertTrue(wt.goToBookmark("Far", duration = 1.0))
     wt.step(0.1)
-    val xMidBookmark = wt.pose.x
+    val xMidPose = wt.pose.x
     wt.setKeyDown("ArrowLeft", true)
     wt.step(0.1)
     wt.setKeyDown("ArrowLeft", false)
-    assertEquals(xMidBookmark, wt.pose.x, 1e-4)
+    assertEquals(xMidPose, wt.pose.x, 1e-4)
 
     wt.teleportTo(0.0, 0.0, 0.0, yawDeg = 0.0, pitchDeg = 0.0)
     wt.glideTo(0.0, 0.0, -4.0, duration = 0.4)

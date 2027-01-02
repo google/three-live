@@ -33,7 +33,7 @@ Turn 2D architectural drawings (floor plans, elevations, sections, images, or PD
    - Recessed ceiling coves & trays: `createCeilingGroup` / `createRecessedCove` (recess upward into the plenum with `plenumTopY` / `shelfLift >= 0`).
    - Verify the graybox structure before styling: run `three-live-cli validate` and (when Node 18+ is available) `node skills/three-live-architecture/scripts/core/audit_glb.mjs --glb <out.glb> --auto --out /tmp/cd_audit` (or `--manifest cd_manifest.json` for all 13 checks).
 3. **Map finishes, fixtures & curated views:** Assign semantic material names using zero-knob `THREE.ProceduralTexture` presets (matching finishes actually called out on the drawings; neutral defaults where unspecified). Add only fixtures visible on the drawings, clean layers (`Floor 1`, `Floor 2`, `Roof`, `Interiors`, `Furnishings`, `Lighting`, `Site & Ground`), `userData.walkable = true` on walkable floors/decks, and curated bookmarks.
-4. **Configure Studio & iterate:** Put project solar/camera defaults in `studio.json` (or `scene.userData.xr.solar` + `scene.userData.bookmarks` for standalone `.js`/`.glb`), validate with zero errors (`0` `TL210`/`TL211`), and re-audit after edits. For a complete working reference, see [examples/architecture/pacific-adu/](../../examples/architecture/pacific-adu/).
+4. **Configure Studio & iterate:** Put project solar/camera defaults in `studio.json` (or `scene.userData.xr.solar` + `scene.userData.threeLive.bookmarks` for standalone `.js`/`.glb`), validate with zero errors (`0` `TL210`/`TL211`), and re-audit after edits. For a complete working reference, see [examples/architecture/pacific-adu/](../../examples/architecture/pacific-adu/).
 
 ---
 
@@ -56,7 +56,7 @@ Turn 2D architectural drawings (floor plans, elevations, sections, images, or PD
 ## 3. Curated Bookmarks & Studio Configuration
 
 - **Default Orbit framing:** Front-right 3/4 view (`frontTheta + 30°`, nearly level `phi = 82°–88°`, distance `~1.4×` building diagonal, targeting mid-facade height) so vertical edges stay straight.
-- **Bookmarks (`scene.userData.bookmarks`):** Aim for **6–10 concise views** (2–3 exterior + hero rooms). Keep level verticals (`pitchDeg: 0`), interior `eyePosition` at **`1.2–1.35 m`** AFF, exterior at **`1.5–1.7 m`**, and stay `≥ 0.4 m` clear of backing walls/obstructions. When refining a view, **overwrite in place by `name`** instead of appending duplicates (`"Kitchen 2"`).
+- **Bookmarks (`scene.userData.threeLive.bookmarks`):** Aim for **6–10 concise views** (2–3 `mode: 'orbit'` exterior/plan + hero `mode: 'walk'` rooms). Keep level verticals (`pitchDeg: 0`), interior `eye` at **`1.2–1.35 m`** AFF, exterior at **`1.5–1.7 m`**, and stay `≥ 0.4 m` clear of backing walls/obstructions. When refining a view, **overwrite in place by `name`** instead of appending duplicates (`"Kitchen 2"`).
 - **Self-contained defaults (`scene.userData.threeLive`):** Embed `title`, `subtitle`, `cameraOptions` (`cameraOrbit`, `cameraTarget`, `fieldOfView`, `minFieldOfView`, `maxFieldOfView`, `minCameraOrbit`, `maxCameraOrbit`), and allowlisted `viewer` defaults directly on `scene.userData.threeLive` (alongside `scene.userData.xr.solar` — omitting `date`, `timeOfDay`, and `tzOffsetHours` unless a specific study requires them) so the compiled `.glb` is completely self-contained without needing a `.studio.json` sidecar. Keep `studio.json` (or `<stem>.studio.json` / `?config=`) as an optional higher-precedence override layer (for bridge entry/exports or per-deployment tweaks):
 
 ```js

@@ -24,7 +24,6 @@ pub const DEFAULT_REFLECTION_PROBE_RESOLUTION: u32 = 128;
 pub const AUTO_REFLECTION_PROBE_RESOLUTION: u32 = 64;
 pub const DEFAULT_REFLECTION_PROBE_RADIUS: f64 = 6.0;
 pub const AUTO_REFLECTION_PROBE_RADIUS: f64 = 5.0;
-pub const DEFAULT_BOOKMARK_EYE_HEIGHT: f64 = 1.65;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReflectionProbeUpdate {
@@ -158,47 +157,39 @@ pub fn parse_reflection_probes_from_gltf(gltf: &Value) -> Vec<ReflectionProbe> {
     };
     if raw.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("auto")) {
         let mut out = Vec::new();
-        let lists = [
-            sx.and_then(|e| e.get("bookmarks")),
-            sx.and_then(|e| e.get("xr")).and_then(|x| x.get("bookmarks")),
-            ax.and_then(|e| e.get("bookmarks")),
-            ax.and_then(|e| e.get("xr")).and_then(|x| x.get("bookmarks")),
-        ];
-        for list in lists.into_iter().flatten() {
-            let Some(arr) = list.as_array() else {
+        let Some(arr) = sx
+            .and_then(|e| e.get("threeLive"))
+            .and_then(|tl| tl.get("bookmarks"))
+            .and_then(Value::as_array)
+        else {
+            return out;
+        };
+        for bm in arr {
+            if out.len() >= MAX_REFLECTION_PROBES {
+                break;
+            }
+            let Some(obj) = bm.as_object() else {
                 continue;
             };
-            for bm in arr {
-                if out.len() >= MAX_REFLECTION_PROBES {
-                    break;
-                }
-                let Some(obj) = bm.as_object() else {
-                    continue;
-                };
-                let position = read_vec3(obj.get("eyePosition")).or_else(|| {
-                    read_vec3(obj.get("position"))
-                        .map(|p| [p[0], p[1] + DEFAULT_BOOKMARK_EYE_HEIGHT, p[2]])
-                });
-                let Some(position) = position else {
-                    continue;
-                };
-                let id = obj
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("bookmark_{}", out.len()));
-                out.push(ReflectionProbe {
-                    id,
-                    position,
-                    bounds: None,
-                    radius: Some(AUTO_REFLECTION_PROBE_RADIUS),
-                    resolution: AUTO_REFLECTION_PROBE_RESOLUTION,
-                    update: ReflectionProbeUpdate::Mood,
-                    priority: 0.0,
-                });
-            }
+            let Some(position) = read_vec3(obj.get("eye")) else {
+                continue;
+            };
+            let id = obj
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("bookmark_{}", out.len()));
+            out.push(ReflectionProbe {
+                id,
+                position,
+                bounds: None,
+                radius: Some(AUTO_REFLECTION_PROBE_RADIUS),
+                resolution: AUTO_REFLECTION_PROBE_RESOLUTION,
+                update: ReflectionProbeUpdate::Mood,
+                priority: 0.0,
+            });
         }
         return out;
     }
@@ -294,13 +285,26 @@ mod tests {
     #[test]
     fn auto_mode_derives_from_bookmarks() {
         let gltf = json!({
+            "asset": {
+                "extras": {
+                    "bookmarks": [{"name": "LegacyAsset", "eye": [9, 9, 9]}]
+                }
+            },
             "scenes": [{
                 "extras": {
-                    "xr": {"reflectionProbes": "AUTO"},
-                    "bookmarks": [
-                        {"name": "Kitchen", "eyePosition": [2, 1.3, -1]},
-                        {"name": "Living", "position": [0, 0, 4]}
-                    ]
+                    "xr": {
+                        "reflectionProbes": "AUTO",
+                        "bookmarks": [{"name": "LegacyXr", "eye": [8, 8, 8]}]
+                    },
+                    "bookmarks": [{"name": "LegacyScene", "eye": [7, 7, 7]}],
+                    "threeLive": {
+                        "bookmarks": [
+                            {"name": "Kitchen", "eye": [2, 1.3, -1]},
+                            {"name": "Living", "eye": [0, 1.65, 4]},
+                            {"name": "IgnoredEyePos", "eyePosition": [1, 2, 3]},
+                            {"name": "IgnoredPos", "position": [0, 0, 4]}
+                        ]
+                    }
                 }
             }]
         });
@@ -309,6 +313,7 @@ mod tests {
         assert_eq!(probes[0].id, "Kitchen");
         assert_eq!(probes[0].position, [2.0, 1.3, -1.0]);
         assert_eq!(probes[0].resolution, 64);
+        assert_eq!(probes[1].id, "Living");
         assert_eq!(probes[1].position, [0.0, 1.65, 4.0]);
     }
 

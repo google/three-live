@@ -264,7 +264,7 @@ for (const entry of manifest) {
     assert(inter.has('N2_WalkInShower_door') && inter.has('N2_Toilet_lid') && [...inter].some((n) => /^N2_DoubleVanity_.*drawer/.test(n)), 'N2: shower door, toilet lid, and vanity drawers are interactive');
     const variants = (glb.gltf.extensions?.KHR_materials_variants?.variants ?? []).map((v: Obj) => v.name);
     assert(variants.includes('WarmWalnut') && variants.includes('SageMatte'), `N2: finish variants exported (${variants.join(', ')})`);
-    assert((glb.gltf.scenes?.[0]?.extras?.bookmarks?.length ?? 0) === 3, 'N2: 3 camera bookmarks exported');
+    assert((glb.gltf.scenes?.[0]?.extras?.threeLive?.bookmarks?.length ?? 0) === 3, 'N2: 3 camera bookmarks exported');
     assert((glb.gltf.extensions?.KHR_lights_punctual?.lights?.length ?? 0) >= 1, 'N2: cove light exported as a punctual light');
   } else if (entry.id === 'L1') {
     const seenGeoms = new Set<unknown>();

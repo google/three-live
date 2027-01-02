@@ -104,7 +104,9 @@ scene.userData.animate = (t) => {
 scene.userData.animationDuration = LOOP_S;
 scene.userData.animationFps = 12;
 
-scene.userData.bookmarks = [
-  {name: 'Cell', position: [3.2, 2.4, 3.4], target: [0, 0.8, -0.3]},
-  {name: 'Gate', position: [1.2, 1.5, 2.6], target: [1.2, 0.8, FENCE_Z]},
-];
+scene.userData.threeLive = {
+  bookmarks: [
+    {name: 'Cell', eye: [3.2, 2.4, 3.4], target: [0, 0.8, -0.3]},
+    {name: 'Gate', eye: [1.2, 1.5, 2.6], target: [1.2, 0.8, FENCE_Z]},
+  ],
+};

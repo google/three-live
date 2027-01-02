@@ -722,4 +722,9 @@ scene.userData.threeLive = {
     bloom: 0.14,
     bloomThreshold: 0.9,
   },
+  bookmarks: [
+    { name: 'Overview', eye: [2.45, 1.55, 6.4], target: [0.0, 0.0, 0.0] },
+    { name: 'Binding Pocket', eye: [0.35, 0.26, 1.9], target: [LIG_ORIGIN_M[0], LIG_ORIGIN_M[1], LIG_ORIGIN_M[2]] },
+    { name: 'Helix Bundle', eye: [-5.2, 2.1, 3.0], target: [-0.3, 0.05, 0.05] },
+  ],
 };
