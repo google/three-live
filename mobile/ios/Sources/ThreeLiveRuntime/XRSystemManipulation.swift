@@ -31,6 +31,60 @@
     case sessionEnd = "session-end"
   }
 
+  /// A flat surface in the room that a node can rest on, in world space.
+  struct XRRoomSurface: Equatable {
+    var orientation: WorldUnderstanding.TrackedPlane.Orientation
+    /// `floor`, `wall`, `ceiling` or `table`, if the system knows.
+    var label: String?
+    /// Points into the room.
+    var normal: SIMD3<Float>
+    /// The surface fills `size` around the origin of this transform's XY plane.
+    var worldFromExtent: simd_float4x4
+    var size: SIMD2<Float>
+
+    /// How near a released node has to be, in meters. `MagneticSnap` uses the same distance.
+    static let reach: Float = 0.35
+
+    init(
+      orientation: WorldUnderstanding.TrackedPlane.Orientation, label: String?,
+      normal: SIMD3<Float>, worldFromExtent: simd_float4x4, size: SIMD2<Float>
+    ) {
+      self.orientation = orientation
+      self.label = label
+      // Only a ceiling faces down.
+      let facesAway = orientation == .horizontal && (normal.y < 0) != (label == "ceiling")
+      self.normal = facesAway ? -normal : normal
+      self.worldFromExtent = worldFromExtent
+      self.size = size
+    }
+
+    /// Whether the `anchor` trait value `anchor` allows this surface.
+    func matches(_ anchor: String) -> Bool { anchor == orientation.rawValue || anchor == label }
+
+    /// The move that puts a box with these `corners` on the nearest surface that `anchor` allows,
+    /// or `nil` if none is near.
+    static func move(
+      corners: [SIMD3<Float>], anchor: String, surfaces: [XRRoomSurface]
+    ) -> SIMD3<Float>? {
+      guard !corners.isEmpty else { return nil }
+      let center = corners.reduce(.zero, +) / Float(corners.count)
+      var nearest: (gap: Float, normal: SIMD3<Float>)?
+      for surface in surfaces where surface.matches(anchor) {
+        let local = surface.worldFromExtent.inverse * SIMD4<Float>(center, 1)
+        guard abs(local.x) <= surface.size.x / 2, abs(local.y) <= surface.size.y / 2 else {
+          continue
+        }
+        let origin = surface.worldFromExtent.columns.3
+        let onSurface = SIMD3<Float>(origin.x, origin.y, origin.z)
+        let gap = corners.map { simd_dot($0 - onSurface, surface.normal) }.min() ?? 0
+        if abs(gap) <= reach, abs(gap) < abs(nearest?.gap ?? .infinity) {
+          nearest = (gap, surface.normal)
+        }
+      }
+      return nearest.map { -$0.gap * $0.normal }
+    }
+  }
+
   /// Tracks which nodes the system is moving and keeps the session in step with their entities.
   ///
   /// Every `onStart` is followed by exactly one `onEnd` or `onCancel`.
@@ -41,6 +95,9 @@
     var onMove: ((Int) -> Void)?
     var onEnd: ((Int) -> Void)?
     var onCancel: ((Int, XRGrabCancelReason) -> Void)?
+
+    /// The surfaces that released nodes can rest on.
+    var surfaces: () -> [XRRoomSurface] = { [] }
 
     private let live: XRLiveRealityKitSession
     /// Scene-space scale of each held node when its grab started.
@@ -74,8 +131,30 @@
       if let reason {
         onCancel?(node, reason)
       } else {
+        restOnSurface(node)
         onEnd?(node)
       }
+    }
+
+    /// Moves a node with an `anchor` trait onto the surface it was released near. It keeps its
+    /// rotation.
+    private func restOnSurface(_ node: Int) {
+      guard let anchor = live.session.traits(at: node)?.anchor,
+        let entity = live.entity(forNode: node)
+      else { return }
+      let bounds = entity.visualBounds(relativeTo: entity)
+      guard !bounds.isEmpty else { return }
+      let world = entity.transformMatrix(relativeTo: nil)
+      let corners = (0..<8).map { i -> SIMD3<Float> in
+        let corner = world * SIMD4<Float>(
+          i & 1 == 0 ? bounds.min.x : bounds.max.x, i & 2 == 0 ? bounds.min.y : bounds.max.y,
+          i & 4 == 0 ? bounds.min.z : bounds.max.z, 1)
+        return SIMD3<Float>(corner.x, corner.y, corner.z)
+      }
+      guard let move = XRRoomSurface.move(corners: corners, anchor: anchor, surfaces: surfaces())
+      else { return }
+      entity.setPosition(entity.position(relativeTo: nil) + move, relativeTo: nil)
+      live.adoptEntityTransform(forNode: node)
     }
 
     /// Applies the trait's scale range, as the web does for two-hand grabs. A node that was not
@@ -144,6 +223,10 @@
       set { tracker.onCancel = newValue }
     }
 
+    /// Set this to let nodes that also have an `anchor` trait rest on the surfaces it detects. A node
+    /// released near a matching surface is moved onto it before `onGrabEnd`.
+    public var surfaces: XRPlaneDetectionSource?
+
     let tracker: XRSystemGrabTracker
     private let live: XRLiveRealityKitSession
     private var subscriptions: [EventSubscription] = []
@@ -151,6 +234,7 @@
     public init(live: XRLiveRealityKitSession) {
       self.live = live
       tracker = XRSystemGrabTracker(live: live)
+      tracker.surfaces = { [weak self] in self?.surfaces?.surfaces ?? [] }
     }
 
     /// Makes the grabbable nodes movable. Call it once their entities are loaded.

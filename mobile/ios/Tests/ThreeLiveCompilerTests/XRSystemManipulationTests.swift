@@ -26,7 +26,7 @@
     private let nodes = #"""
       {"nodes":[
         {"name":"Shelf","translation":[1,0,0],"children":[1]},
-        {"name":"Box","translation":[0,1,0],"children":[2],"extras":{"xr":{"grab":"2-hand","scale":{"min":0.5,"max":2}}}},
+        {"name":"Box","translation":[0,1,0],"children":[2],"extras":{"xr":{"grab":"2-hand","anchor":"table","scale":{"min":0.5,"max":2}}}},
         {"name":"Lid","translation":[0,0.1,0]}
       ],"scenes":[{"nodes":[0]}]}
       """#
@@ -129,6 +129,78 @@
       tracker.end(1, canceledBy: .inputLost)
       XCTAssertEqual(log, ["start 1", "cancel 1 session-hidden"])
       XCTAssertEqual(tracker.heldNodes, [])
+    }
+
+    /// A level surface of 2 x 1 m, centered at `center`.
+    private func level(_ label: String?, at center: SIMD3<Float>) -> XRRoomSurface {
+      var extent = simd_float4x4(simd_quatf(angle: -.pi / 2, axis: [1, 0, 0]))
+      extent.columns.3 = SIMD4<Float>(center, 1)
+      return XRRoomSurface(
+        orientation: .horizontal, label: label, normal: [0, 1, 0], worldFromExtent: extent,
+        size: [2, 1])
+    }
+
+    private func box(at center: SIMD3<Float>, half: Float = 0.1) -> [SIMD3<Float>] {
+      (0..<8).map {
+        center + half * SIMD3($0 & 1 == 0 ? -1 : 1, $0 & 2 == 0 ? -1 : 1, $0 & 4 == 0 ? -1 : 1)
+      }
+    }
+
+    func testAnchorChoosesTheSurface() {
+      let surfaces = [level("floor", at: .zero), level("table", at: [0, 0.3, 0])]
+      func move(_ anchor: String, _ center: SIMD3<Float>) -> SIMD3<Float>? {
+        XRRoomSurface.move(corners: box(at: center), anchor: anchor, surfaces: surfaces)
+      }
+      assertNear(move("floor", [0, 0.35, 0]) ?? .one, [0, -0.25, 0])
+      assertNear(move("table", [0, 0.35, 0]) ?? .one, [0, 0.05, 0])
+      assertNear(move("horizontal", [0, 0.35, 0]) ?? .one, [0, 0.05, 0])
+      XCTAssertNil(move("vertical", [0, 0.35, 0]))
+      XCTAssertNil(move("wall", [0, 0.35, 0]))
+      XCTAssertNil(move("table", [0, 0.8, 0]), "too far")
+      XCTAssertNil(move("table", [1.05, 0.35, 0]), "past the short edge")
+      XCTAssertNil(move("table", [0, 0.35, 0.55]), "past the long edge")
+    }
+
+    func testRestsAgainstWallsAndCeilings() {
+      var extent = matrix_identity_float4x4
+      extent.columns.3 = [0, 1, -2, 1]
+      let wall = XRRoomSurface(
+        orientation: .vertical, label: "wall", normal: [0, 0, 1], worldFromExtent: extent,
+        size: [3, 2])
+      let ceiling = level("ceiling", at: [0, 2.4, 0])
+      assertNear(
+        XRRoomSurface.move(corners: box(at: [1, 1, -1.7]), anchor: "wall", surfaces: [wall])
+          ?? .one, [0, 0, -0.2])
+      assertNear(
+        XRRoomSurface.move(corners: box(at: [0, 2.2, 0]), anchor: "ceiling", surfaces: [ceiling])
+          ?? .one, [0, 0.1, 0])
+    }
+
+    func testReleasedNodeRestsBeforeItsEndIsReported() throws {
+      for baked in [false, true] {
+        try load(baked: baked)
+        log = []
+        let model = ModelEntity(mesh: .generateBox(size: 0.2))
+        // A baked entity keeps its place in its vertices. The box is at (1, 1, 0) in the scene.
+        model.position = baked ? [1, 1, 0] : .zero
+        try entity(1).addChild(model)
+        tracker.surfaces = { [self] in [level("table", at: [1, 0.5, 0])] }
+        tracker.onEnd = { [unowned self] in
+          log.append("end at \(String(format: "%.2f", scenePosition($0).y))")
+        }
+
+        tracker.begin(1)
+        try entity(1).position.y -= 0.2
+        tracker.end(1)
+        XCTAssertEqual(log, ["start 1", "end at 0.60"], "baked: \(baked)")
+        XCTAssertEqual(model.visualBounds(relativeTo: nil).min.y, 0.5, accuracy: 1e-4)
+
+        // A canceled node stays where it was last moved to.
+        tracker.begin(1)
+        try entity(1).position.y += 0.1
+        tracker.end(1, canceledBy: .inputLost)
+        XCTAssertEqual(scenePosition(1).y, 0.7, accuracy: 1e-4)
+      }
     }
 
     func testCancelFromAListener() throws {

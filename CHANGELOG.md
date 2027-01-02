@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - **Models rest on surfaces on Android XR (`mobile/android-scenecore`):** with `ThreeLiveSceneCoreGrab`, a grabbed model that also has an `anchor` trait stays on a matching floor, wall, ceiling, or table when it is released near one.
+- **Nodes rest on surfaces on visionOS 26 (`mobile/ios`):** set `XRSystemManipulation.surfaces` to an `XRPlaneDetectionSource`, and a grabbed node that also has an `anchor` trait rests on a matching floor, wall, ceiling, or table when it is released near one.
 
 ## [2.3.1] - 2027-01-01
 

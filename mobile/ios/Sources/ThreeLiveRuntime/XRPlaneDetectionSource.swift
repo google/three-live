@@ -57,6 +57,10 @@
     private var provider: PlaneDetectionProvider?
     private var updatesTask: Task<Void, Never>?
     private var tracked: [UUID: WorldUnderstanding.TrackedPlane] = [:]
+    private var surfacesByID: [UUID: XRRoomSurface] = [:]
+
+    /// Every detected plane, with its edges and what the system thinks it is.
+    var surfaces: [XRRoomSurface] { Array(surfacesByID.values) }
 
     /// Whether the device supports ARKit plane detection.
     public static var isSupported: Bool { PlaneDetectionProvider.isSupported }
@@ -104,12 +108,25 @@
           guard let self, !Task.isCancelled, self.provider === next else { return }
           let anchor = update.anchor
           let extent = anchor.geometry.extent
+          let orientation: WorldUnderstanding.TrackedPlane.Orientation =
+            anchor.alignment == .vertical ? .vertical : .horizontal
+          let up = anchor.originFromAnchorTransform.columns.1
+          self.update(
+            anchor.id,
+            surface: update.event == .removed
+              ? nil
+              : XRRoomSurface(
+                orientation: orientation, label: Self.label(anchor.classification),
+                normal: simd_normalize(SIMD3<Float>(up.x, up.y, up.z)),
+                worldFromExtent: anchor.originFromAnchorTransform
+                  * extent.anchorFromExtentTransform,
+                size: SIMD2<Float>(extent.width, extent.height)))
           self.update(
             anchor.id,
             plane: update.event == .removed
               ? nil
               : Self.trackedPlane(
-                orientation: anchor.alignment == .vertical ? .vertical : .horizontal,
+                orientation: orientation,
                 originFromAnchor: anchor.originFromAnchorTransform,
                 anchorFromExtent: extent.anchorFromExtentTransform,
                 width: extent.width, height: extent.height))
@@ -124,7 +141,20 @@
       provider = nil
       arSession.stop()
       tracked.removeAll()
+      surfacesByID.removeAll()
       planes = []
+    }
+
+    func update(_ id: UUID, surface: XRRoomSurface?) { surfacesByID[id] = surface }
+
+    static func label(_ classification: PlaneAnchor.Classification) -> String? {
+      switch classification {
+      case .floor: return "floor"
+      case .wall: return "wall"
+      case .ceiling: return "ceiling"
+      case .table: return "table"
+      default: return nil
+      }
     }
 
     /// Adds or replaces the plane with this ID, or removes it when `plane` is `nil`.

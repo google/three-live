@@ -186,6 +186,10 @@ Every start gets exactly one end or cancel. Cancel reasons match `xr-select-canc
 `scale` range is applied when the user lets go, because the system owns the entity until then. In a
 shared room, call `requestGrab(_:)` in `onGrabStart` and `cancelGrabs(reason:)` when it refuses.
 
+To let nodes that also have an `anchor` trait rest on real surfaces, set `grabs.surfaces` to a started
+`XRPlaneDetectionSource` (see below). A node released within 0.35 m of a matching surface is moved
+onto it before `onGrabEnd`, and keeps its rotation.
+
 Shared spatial algorithms are exposed as pure helpers: `XRSpatialMath` (lazy follow
 spring, orbit), `ManipulationHandles`, `WorldUnderstanding.unprojectDetection`,
 `TubeStrokeBuilder`, `ParticleEmitter`, and `SplatParser` (`.splat`, `.spz` v2/v3).
@@ -253,6 +257,7 @@ Some headset features only exist as an API of the operating system. A small nati
 | Hand tracking | `XRHandTrackingSource` | `AndroidXrHandJointSource` in [`android-hands-androidxr`](../android-hands-androidxr) |
 | Grounding shadows | `GroundingShadowComponent`, set by `XRLiveRealityKitSession` (visionOS 2) | No bridge yet |
 | Head pose | `XRHeadTrackingSource` | No bridge yet: the app passes `headPose` to `step` |
+| Resting on surfaces | `XRSystemManipulation.surfaces` (visionOS 26) | `ThreeLiveSceneCoreGrab`, for a `GltfModelEntity` |
 | Planes | `XRPlaneDetectionSource` | No bridge yet: the app passes `TrackedPlane` values |
 | World anchor persistence | `XRWorldAnchorSource` | No bridge yet: poses are saved through `anchorStoreSet`, not as system anchors |
 

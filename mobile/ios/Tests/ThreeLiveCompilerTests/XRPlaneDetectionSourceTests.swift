@@ -62,6 +62,22 @@
       XCTAssertTrue(source.planes.isEmpty)
     }
 
+    func testForgetsSurfaces() {
+      let source = XRPlaneDetectionSource()
+      let surface = XRRoomSurface(
+        orientation: .horizontal, label: XRPlaneDetectionSource.label(.table), normal: [0, 1, 0],
+        worldFromExtent: matrix_identity_float4x4, size: [1, 1])
+      XCTAssertEqual(surface.label, "table")
+      let table = UUID()
+      source.update(table, surface: surface)
+      source.update(UUID(), surface: surface)
+      XCTAssertEqual(source.surfaces.count, 2)
+      source.update(table, surface: nil)
+      XCTAssertEqual(source.surfaces.count, 1)
+      source.stop()
+      XCTAssertTrue(source.surfaces.isEmpty)
+    }
+
     func testKeepsTheLargestPlanes() {
       let source = XRPlaneDetectionSource()
       let limit = WorldUnderstanding.maxTrackedPlanes
