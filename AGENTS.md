@@ -110,13 +110,13 @@ Internal CI gzip ceilings are enforced in `scripts/build.js` (`reportSizes()`) a
       splatUrl: 'https://example.com/capture.spz',
       audioEmitter: { preset: 'hum', volume: 0.7, loop: true, distanceModel: 'inverse', refDistance: 1.0, maxDistance: 15.0, coneInnerAngle: 90, coneOuterAngle: 180, coneOuterGain: 0.25 },
       audio: { src: 'https://example.com/chime.mp3', refDistance: 1.0, loop: false },
-      character: { mode: 'third-person', speed: 4.5, jumpVelocity: 5.5, radius: 0.35, height: 1.6 },
-      agent: { behavior: 'patrol', speed: 2.2, waypoints: [[-2, 0, -2], [2, 0, -2]], alertBehavior: 'chase' },
-      integrity: { max: 100, group: 'hazard', scoreValue: 25, removeOnDeplete: true },
-      zone: { shape: 'cylinder', radius: 1.2, height: 2.0, action: 'checkpoint', color: '#22c55e' },
-      spawner: { template: 'DroneTemplate', intervalSec: 4, maxActive: 4, maxTotal: 12 },
-      objective: { id: 'step-1', label: 'Reach checkpoint', type: 'reach', points: 50, order: 1 },
-      audioCues: { onHit: 'thud', onDeplete: 'buzz', onObjective: 'chime', onScenarioPass: 'sweep' },
+      character: { cameraMode: 'third-person', speed: 4.5, jumpVelocity: 5.5, radius: 0.35, height: 1.6 },
+      agent: { mode: 'patrol', speed: 2.2, waypoints: [[-2, 0, -2], [2, 0, -2]], sightRadius: 6 },
+      integrity: { max: 100, group: 'hazard', scoreValue: 25, hideOnDepleted: true },
+      zone: { shape: 'box', size: [2, 2, 2], watchGroups: ['player'], color: '#22c55e' },
+      spawner: { template: 'DroneTemplate', intervalSec: 4, maxActive: 4, totalCount: 12 },
+      objective: { type: 'checkpoint', amount: 50, order: 1, radius: 1.2, required: true },
+      audioCues: { onHit: 'impact', onDepleted: 'burst', onObjective: 'pickup', onZoneEnter: 'confirm' },
       bloom: { strength: 1.4, threshold: 0.75, radius: 0.5 }, // HDR emissive bloom (or host `bloom` attr)
       outline: { color: '#38bdf8', thickness: 0.03 }, // inverted-hull or screen-space silhouette outline
       ik: { root: 'Shoulder', mid: 'Forearm', effector: 'WristEffector', target: 'GripperTarget', pole: 'ElbowPole' }, // 2-bone / FABRIK IK

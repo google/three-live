@@ -14,6 +14,17 @@ import * as fs from 'fs';
 import {createRequire} from 'module';
 import * as path from 'path';
 
+import {
+  AUDIO_CUE_EVENTS,
+  parseAgent,
+  parseAudioCues,
+  parseCharacter,
+  parseIntegrity,
+  parseObjective,
+  parseSpawner,
+  parseZone,
+} from '../src/xr-sim-schema';
+
 function findRepoRoot(): string {
   const roots = [path.dirname(process.argv[1] || ''), __dirname, process.cwd()];
   for (const start of roots) {
@@ -150,3 +161,41 @@ for (const preservedSection of [
   );
 }
 console.log('   [PASS] Horizontal-rule-bracketed doc sections preserved in llms-full.txt');
+
+// 7. Options that the simulation trait parsers don't read are ignored silently, so check the examples
+const simParsers: Record<string, (raw: unknown) => object | null> = {
+  character: parseCharacter,
+  agent: parseAgent,
+  integrity: parseIntegrity,
+  zone: parseZone,
+  spawner: parseSpawner,
+  objective: parseObjective,
+  audioCues: parseAudioCues,
+};
+const agentsMd = fs.readFileSync(path.join(root, 'AGENTS.md'), 'utf8');
+const llmGuide = fs.readFileSync(path.join(root, 'docs', 'llm-guide.md'), 'utf8');
+for (const [trait, parse] of Object.entries(simParsers)) {
+  const literal = agentsMd.match(new RegExp(`^ {6}${trait}: (\\{.*\\}),$`, 'm'))?.[1];
+  assert(literal, `AGENTS.md has no one-line "${trait}" example`);
+  const example = new Function(`return (${literal});`)() as Record<string, unknown>;
+  const parsed = parse(example) as Record<string, unknown> | null;
+  const read: Record<string, unknown> = {...parsed, ...(parsed?.['cues'] as object | undefined)};
+  for (const [key, value] of Object.entries(example)) {
+    assert(
+      JSON.stringify(read[key]) === JSON.stringify(value),
+      `AGENTS.md "${trait}.${key}: ${JSON.stringify(value)}" is not read by the trait parser`,
+    );
+  }
+
+  const options = llmGuide.match(new RegExp(`^ {2}- \`${trait}\`: .*\\{(.*)\\}`, 'm'))?.[1];
+  assert(options, `docs/llm-guide.md has no "${trait}" options`);
+  // The parser only returns the cues that were set.
+  const known = new Set([
+    ...Object.keys(parse(example) ?? {}),
+    ...(trait === 'audioCues' ? AUDIO_CUE_EVENTS : []),
+  ]);
+  for (const [, key] of (options as string).matchAll(/(\w+): /g)) {
+    assert(known.has(key), `docs/llm-guide.md "${trait}.${key}" is not read by the trait parser`);
+  }
+}
+console.log('   [PASS] Simulation trait examples use options that the parsers read');
