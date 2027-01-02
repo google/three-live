@@ -134,6 +134,8 @@ export interface PluginViewer {
   modelRootMatrix?: Float32Array;
   /** True while an immersive WebXR session is rendering this viewer. */
   xrSessionActive?: boolean;
+  /** Scene-space Y that the current XR session pins to the real surface. */
+  xrSurfaceY?: number;
   /**
    * Optional world-space rig transform `three-xr` pre-multiplies onto the AR
    * placement each WebXR frame (owned by `spatial-locomotion`).

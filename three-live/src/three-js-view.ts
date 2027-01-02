@@ -1491,6 +1491,8 @@ export class ThreeJsView implements WebSceneRenderer {
   public environmentTexture: THREE.Texture | null = null;
   public skyboxTexture: THREE.Texture | null = null;
   public xrSessionActive = false;
+  /** Scene-space Y that the current XR session pins to the real surface. */
+  public xrSurfaceY?: number;
   /** Active `XRWebGLLayer`, which `renderXRView` draws into. */
   public xrLayer: {
     framebuffer: WebGLFramebuffer | null;

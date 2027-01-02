@@ -167,8 +167,9 @@ export interface ThreeLivePlugin {
 
 /**
  * Local-space Y of the `<xr-live>` scene that `WebXRSessionManager` pins to
- * the detected AR surface. AR physics floors, table anchors, and contact
- * shadows must all use this same height so objects rest on the real surface.
+ * the detected AR surface. `<three-live>` pins the bottom of the model instead,
+ * so AR physics floors, table anchors, and contact shadows must use the
+ * viewer's `xrSurfaceY` for objects to rest on the real surface.
  */
 export const XR_LIVE_AR_SURFACE_Y = -0.25;
 

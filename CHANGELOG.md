@@ -32,6 +32,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Floor height in `<three-live>` AR:** grabbed objects with `snapTo: {surface: 'floor'}` snapped 25 cm below the real floor. Floor snapping, physics, table anchors, and teleport now use the height that the AR session pinned to the floor. `<xr-live>` is unchanged.
 - **Trait names in the MCP authoring guide:** the guide told AI agents to write `billboard`, `follow`, `orbit`, `snapTo`, `anchor`, and `agent` options that Three-Live ignores. It now lists the ones it reads.
 - **First use of `three-live-cli` from npm:** running several at once could fail with `ETXTBSY`, and a download that was cut off left a broken program behind. Downloads now appear only when complete.
 - **`THREE_LIVE_CLI_BIN` set to the npm launcher:** the launcher started itself endlessly. It now stops with an error.

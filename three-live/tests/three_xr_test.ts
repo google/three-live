@@ -580,6 +580,10 @@ async function runXRTests() {
       fakeView.xrActive === true,
       'WebXRSessionManager pauses inline render loop while immersive XR session is active',
     );
+    assert(
+      fakeView.xrSurfaceY === -1,
+      'WebXRSessionManager records the bottom of a <three-live> model as the AR surface height',
+    );
 
     const hitMat = new Float32Array([
       1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.25, -0.4, -1.3, 1,
@@ -755,6 +759,10 @@ async function runXRTests() {
     assert(
       Math.abs(androidXrRootScale - 0.55) < 1e-3,
       'WebXRSessionManager scales <xr-live> scenes by 0.55x on handheld Android phones so room-scale ballpit fits portrait FOV',
+    );
+    assert(
+      fakeXrLiveView.xrSurfaceY === -0.25,
+      'WebXRSessionManager records -0.25 as the AR surface height of <xr-live> scenes',
     );
   } finally {
     getSharedRegistry().defaultCapabilities = CAPABILITIES_NONE;
