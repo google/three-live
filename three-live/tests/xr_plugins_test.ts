@@ -3741,6 +3741,40 @@ async function testAuditRegressions(): Promise<void> {
     );
   }
 
+  // magnetic-snap: the AR floor is the height the session pinned, which is the
+  // bottom of the model for <three-live> and -0.25 for <xr-live>.
+  for (const [xrSurfaceY, floorY] of [
+    [0, 0],
+    [-0.4, -0.4],
+    [undefined, -0.25],
+  ] as const) {
+    const box = meshAt('floorBox', [0, 0.55, -1], {
+      grab: '1-hand',
+      snapTo: {surface: 'floor'},
+    });
+    const ts = new XRTraitSystem();
+    ts.startGrab(box, 'right', pose([0, 0.55, -1]));
+    const snap = new XRMagneticSnapController();
+    const viewer = {meshes: [box] as unknown[], xrSessionActive: true, xrSurfaceY};
+    const elem = {
+      traitSystem: ts,
+      hasAttribute: () => false,
+      getAttribute: () => null,
+      dispatchEvent: () => true,
+    };
+    const hand = pose([0, floorY + 0.55, -1]);
+    for (let i = 0; i < 60; i++) {
+      ts.update([box], pose([0, 1.6, 0]), {right: hand}, 1 / 60);
+      snap.update(viewer, 1 / 60, elem);
+    }
+    const bottom = box.transform[13] - 0.5;
+    assert(
+      near(bottom, floorY, 0.01),
+      `AR floor snap rests on the pinned surface (surface=${xrSurfaceY}, bottom=${bottom.toFixed(3)})`,
+    );
+    snap.dispose(viewer);
+  }
+
   // magnetic-snap: never snap into own socket; one mesh per socket.
   {
     const self = meshAt(

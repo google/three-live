@@ -27,7 +27,7 @@ use crate::recording::{BoundRecording, RobotRecording};
 use crate::schema::extract_embedded_recording_from_glb;
 
 /// Matches `THREE_LIVE_ROBOTICS_ABI_VERSION` in `include/three_live_robotics.h`.
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 
 pub(crate) static MODELS: HandleTable<RobotModel> = HandleTable::new();
 pub(crate) static RECORDINGS: HandleTable<BoundRecording> = HandleTable::new();
@@ -375,10 +375,10 @@ pub unsafe extern "C" fn three_live_robotics_recording_metadata_json(
 /// against `model_handle` with zero heap allocations.
 ///
 /// Writes into:
-/// - `buf` (`buf_len >= layout.total_doubles + robot_count * 7`): standard FK outputs followed by
-///   `root_local_trs` (`[tx, ty, tz, qx, qy, qz, qw]` per robot root).
-/// - `out_track_status` (`status_len >= joint_count + robot_count`): per-joint then per-robot-base
-///   `TrackStatus` byte (`0=valid, 1=gap, 2=no_data, 3=untracked`).
+/// - `buf` (`buf_len >= layout.total_doubles + robot_count * 7 + bound_object_count * 7`): standard
+///   FK outputs followed by `root_local_trs` and `object_local_trs` (`[tx, ty, tz, qx, qy, qz, qw]`).
+/// - `out_track_status` (`status_len >= joint_count + robot_count + bound_object_count`): per-joint,
+///   per-robot-base, then per-bound-object `TrackStatus` byte (`0=valid, 1=gap, 2=no_data, 3=untracked`).
 /// - `out_gap_info` (`gap_info_len >= 3`): `[overall_status, active_gap_start_ns, active_gap_end_ns]`
 ///   (sentinels `UINT64_MAX` when `overall_status == 0` or when zero tracks are bound).
 ///
@@ -407,8 +407,10 @@ pub unsafe extern "C" fn three_live_robotics_recording_sample(
             {
                 return ERR_ARGUMENT;
             }
-            let needed_doubles = model.recording_buffer_doubles();
-            let needed_status = model.metadata().joints.len() + model.metadata().robots.len();
+            let needed_doubles = rec.recording_buffer_doubles(model);
+            let needed_status = model.metadata().joints.len()
+                + model.metadata().robots.len()
+                + rec.bound_object_count();
 
             let mut empty_f64: [f64; 0] = [];
             let buf_slice: &mut [f64] = if needed_doubles == 0 {

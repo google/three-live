@@ -25,7 +25,7 @@ extern "C" {
 #endif
 
 /** Matches `three_live_robotics_abi_version()`. */
-#define THREE_LIVE_ROBOTICS_ABI_VERSION 2u
+#define THREE_LIVE_ROBOTICS_ABI_VERSION 3u
 
 /** Status codes (matching Three-Live's `native_layer.rs`). */
 #define THREE_LIVE_ROBOTICS_OK 0
@@ -143,10 +143,12 @@ int32_t three_live_robotics_recording_metadata_json(int64_t rec_handle,
  * Evaluates a bound recording deterministically at `t_ns` (nanoseconds from recording start)
  * with zero heap allocations.
  *
- *   - `buf` (`buf_len >= total_doubles + robot_count * 7`): standard FK outputs followed by
- *     `robot_count * 7` local TRS doubles for each `metadata.robots[i].nodeIndex`.
- *   - `out_track_status` (`status_len >= joint_count + robot_count`): per-joint followed by
- *     per-robot-base `THREE_LIVE_ROBOTICS_TRACK_*` status byte.
+ *   - `buf` (`buf_len >= total_doubles + (robot_count + bound_object_count) * 7`): standard FK
+ *     outputs followed by `robot_count * 7` local TRS doubles for each
+ *     `metadata.robots[i].nodeIndex`, then `bound_object_count * 7` local TRS doubles for each
+ *     `recordingMetadata.boundObjectNodeIndices[i]`.
+ *   - `out_track_status` (`status_len >= joint_count + robot_count + bound_object_count`):
+ *     per-joint, per-robot-base, then per-bound-object `THREE_LIVE_ROBOTICS_TRACK_*` status byte.
  *   - `out_gap_info` (`gap_info_len >= 3`): `[overall_status, active_gap_start_ns, active_gap_end_ns]`.
  */
 int32_t three_live_robotics_recording_sample(int64_t model_handle,

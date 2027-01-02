@@ -236,11 +236,12 @@ export class XRHostController {
     const isARSession = Boolean(
       viewer.xrSessionActive && xrCameraContext?.isAR !== false,
     );
+    const arSurfaceY = viewer.xrSurfaceY ?? XR_LIVE_AR_SURFACE_Y;
     const activeFloorY = isARSession
-      ? XR_LIVE_AR_SURFACE_Y
+      ? arSurfaceY
       : this.simulator.room.floorY;
     const activeTableY = isARSession
-      ? XR_LIVE_AR_SURFACE_Y
+      ? arSurfaceY
       : this.simulator.room.tableY;
 
     this.traitSystem.update(

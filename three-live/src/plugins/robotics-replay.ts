@@ -15,6 +15,7 @@
 import {
   parseGlbOrGltfBytes,
   quatNormalize,
+  rosPoseToGltf,
   type Quat,
   type RobotModel,
   type SolveResult,
@@ -34,6 +35,7 @@ const MAX_HEADER_BYTES = 4 * 1024 * 1024;
 const MAX_TIME_TABLES = 256;
 const MAX_JOINT_TRACKS = 4096;
 const MAX_BASE_TRACKS = 1024;
+const MAX_OBJECT_TRACKS = 1024;
 const MAX_SAMPLES_PER_TABLE = 1_000_000;
 const MAX_GAPS_PER_TABLE = 65_536;
 const MAX_TOTAL_DECODED_VALUES = 8_000_000;
@@ -76,6 +78,16 @@ export interface DecodedBasePoseTrack {
   readonly poses: WorldTrs[];
 }
 
+export type ObjectTrackFrame = 'ros-rep103' | 'gltf';
+
+export interface DecodedObjectTrack {
+  readonly nodeId: string;
+  readonly frame: ObjectTrackFrame;
+  readonly timeTable: number;
+  readonly interpolation: TrackInterpolation;
+  readonly poses: WorldTrs[];
+}
+
 export interface BoundRecordingMetadata {
   readonly schemaVersion: number;
   readonly sourceFormat: string;
@@ -84,9 +96,13 @@ export interface BoundRecordingMetadata {
   readonly metadata: RecordingExtraMetadata;
   readonly boundJointIndices: number[];
   readonly boundRobotIndices: number[];
+  readonly boundObjectNodeIndices: number[];
+  readonly boundObjectIds: string[];
+  readonly boundObjectDefaultTrs: Array<readonly [number, number, number, number, number, number, number]>;
   readonly ignoredMimicJointIds: string[];
   readonly unmatchedJointIds: string[];
   readonly unmatchedRobotIds: string[];
+  readonly unmatchedObjectIds: string[];
   readonly timelineGaps: TimelineGap[];
 }
 
@@ -96,6 +112,8 @@ export interface ReplaySampleResult {
   readonly activeGap: readonly [number, number] | null;
   readonly jointStatuses: TrackStatus[];
   readonly robotBaseStatuses: TrackStatus[];
+  readonly objectStatuses: TrackStatus[];
+  readonly objectLocalTrs: WorldTrs[];
   readonly solve: SolveResult;
 }
 
@@ -339,6 +357,7 @@ export class RobotRecording {
   public readonly timeTables: DecodedTimeTable[];
   public readonly jointTracks: DecodedJointTrack[];
   public readonly basePoseTracks: DecodedBasePoseTrack[];
+  public readonly objectTracks: DecodedObjectTrack[];
   public readonly timelineGaps: TimelineGap[];
 
   private constructor(
@@ -349,6 +368,7 @@ export class RobotRecording {
     timeTables: DecodedTimeTable[],
     jointTracks: DecodedJointTrack[],
     basePoseTracks: DecodedBasePoseTrack[],
+    objectTracks: DecodedObjectTrack[],
     timelineGaps: TimelineGap[],
   ) {
     this.sourceFormat = sourceFormat;
@@ -358,6 +378,7 @@ export class RobotRecording {
     this.timeTables = timeTables;
     this.jointTracks = jointTracks;
     this.basePoseTracks = basePoseTracks;
+    this.objectTracks = objectTracks;
     this.timelineGaps = timelineGaps;
   }
 
@@ -432,11 +453,13 @@ export class RobotRecording {
     const rawTables = expectArr(hdr.timeTables);
     const rawJoints = expectArr(hdr.jointTracks);
     const rawBases = expectArr(hdr.basePoseTracks);
+    const rawObjs = expectArr(hdr.objectTracks);
     if (hdr.timelineGaps !== undefined && !Array.isArray(hdr.timelineGaps)) fail('TLRC gaps');
     if (
       rawTables.length > MAX_TIME_TABLES ||
       rawJoints.length > MAX_JOINT_TRACKS ||
-      rawBases.length > MAX_BASE_TRACKS
+      rawBases.length > MAX_BASE_TRACKS ||
+      rawObjs.length > MAX_OBJECT_TRACKS
     ) {
       fail('TLRC limit');
     }
@@ -523,11 +546,7 @@ export class RobotRecording {
       jointTracks.push({jointId: id, timeTable: tt, interpolation: interp, values});
     }
 
-    const seenR = new Set<string>();
-    const basePoseTracks: DecodedBasePoseTrack[] = [];
-    for (const sp of rawBases) {
-      if (sp?.frame !== 'ros-rep103') fail('TLRC frame');
-      const {id, count, tt, interp, off} = validateTrack(sp, 'robotId', seenR, 56, 7);
+    const decodePoses = (off: number, count: number): WorldTrs[] => {
       const poses: WorldTrs[] = new Array(count);
       for (let i = 0; i < count; i++) {
         const b = off + i * 56;
@@ -535,15 +554,28 @@ export class RobotRecording {
         const qx = pdv.getFloat64(b + 24, true), qy = pdv.getFloat64(b + 32, true);
         const qz = pdv.getFloat64(b + 40, true), qw = pdv.getFloat64(b + 48, true);
         const ql = Math.hypot(qx, qy, qz, qw);
-        if (
-          !Number.isFinite(tx) || !Number.isFinite(ty) || !Number.isFinite(tz) ||
-          !Number.isFinite(ql) || ql <= 1e-12
-        ) {
+        if (!Number.isFinite(tx) || !Number.isFinite(ty) || !Number.isFinite(tz) || !Number.isFinite(ql) || ql <= 1e-12) {
           fail('TLRC pose');
         }
         poses[i] = {translation: [tx, ty, tz], rotation: [qx / ql, qy / ql, qz / ql, qw / ql]};
       }
-      basePoseTracks.push({robotId: id, timeTable: tt, interpolation: interp, poses});
+      return poses;
+    };
+
+    const seenR = new Set<string>();
+    const basePoseTracks: DecodedBasePoseTrack[] = [];
+    for (const sp of rawBases) {
+      if (sp?.frame !== 'ros-rep103') fail('TLRC frame');
+      const {id, count, tt, interp, off} = validateTrack(sp, 'robotId', seenR, 56, 7);
+      basePoseTracks.push({robotId: id, timeTable: tt, interpolation: interp, poses: decodePoses(off, count)});
+    }
+
+    const seenO = new Set<string>();
+    const objectTracks: DecodedObjectTrack[] = [];
+    for (const sp of rawObjs) {
+      if (sp?.frame !== 'ros-rep103' && sp?.frame !== 'gltf') fail('TLRC frame');
+      const {id, count, tt, interp, off} = validateTrack(sp, 'nodeId', seenO, 56, 7);
+      objectTracks.push({nodeId: id, frame: sp.frame, timeTable: tt, interpolation: interp, poses: decodePoses(off, count)});
     }
 
     if (Array.isArray(hdr.timelineGaps)) {
@@ -563,7 +595,11 @@ export class RobotRecording {
       }
     }
 
-    const allTt = [...jointTracks.map((t) => t.timeTable), ...basePoseTracks.map((t) => t.timeTable)];
+    const allTt = [
+      ...jointTracks.map((t) => t.timeTable),
+      ...basePoseTracks.map((t) => t.timeTable),
+      ...objectTracks.map((t) => t.timeTable),
+    ];
     return new RobotRecording(
       srcFmt,
       startTimeNs,
@@ -572,6 +608,7 @@ export class RobotRecording {
       timeTables,
       jointTracks,
       basePoseTracks,
+      objectTracks,
       mergeTimelineGaps(timeTables, allTt),
     );
   }
@@ -584,11 +621,13 @@ interface BoundState {
   rc: number;
   jMap: Int32Array;
   bMap: Int32Array;
+  bo: Array<{ti: number; def: WorldTrs}>;
   defJ: number[];
   mimic: ReadonlyArray<readonly [number, number]>;
   meta: BoundRecordingMetadata;
   sj: number[];
   sb: WorldTrs[];
+  so: WorldTrs[];
 }
 
 /** Recording pre-bound to a `RobotModel` for stateless, deterministic `O(log N)` sampling. */
@@ -664,6 +703,47 @@ export class BoundRecording {
       }
     }
 
+    const bySem = new Map<string, number | null>();
+    const byName = new Map<string, number | null>();
+    const sceneObjs = model.sceneObjects();
+    for (let i = 0; i < sceneObjs.length; i++) {
+      const o = sceneObjs[i];
+      if (o.semanticId) bySem.set(o.semanticId, bySem.has(o.semanticId) ? null : i);
+      if (o.name) byName.set(o.name, byName.has(o.name) ? null : i);
+    }
+    const bo: Array<{ti: number; def: WorldTrs}> = [];
+    const boundObjNodes: number[] = [];
+    const boundObjIds: string[] = [];
+    const boundObjDefs: Array<readonly [number, number, number, number, number, number, number]> = [];
+    const unmObj: string[] = [];
+    const seenObjNode = new Set<number>();
+    for (let oi = 0; oi < recording.objectTracks.length; oi++) {
+      const tr = recording.objectTracks[oi];
+      let si: number | undefined;
+      if (bySem.has(tr.nodeId)) {
+        const u = bySem.get(tr.nodeId);
+        if (u === null) fail(`ambiguous object "${tr.nodeId}"`);
+        si = u;
+      } else if (byName.has(tr.nodeId)) {
+        const u = byName.get(tr.nodeId);
+        if (u === null) fail(`ambiguous object "${tr.nodeId}"`);
+        si = u;
+      }
+      if (si !== undefined) {
+        const o = sceneObjs[si];
+        if (seenObjNode.has(o.nodeIndex)) fail(`duplicate object binding "${tr.nodeId}"`);
+        seenObjNode.add(o.nodeIndex);
+        const def: WorldTrs = {translation: [...o.bindT], rotation: [...o.bindQ]};
+        bo.push({ti: oi, def});
+        boundObjNodes.push(o.nodeIndex);
+        boundObjIds.push(tr.nodeId);
+        boundObjDefs.push([o.bindT[0], o.bindT[1], o.bindT[2], o.bindQ[0], o.bindQ[1], o.bindQ[2], o.bindQ[3]]);
+        boundTt.push(tr.timeTable);
+      } else {
+        unmObj.push(tr.nodeId);
+      }
+    }
+
     const boundMeta: BoundRecordingMetadata = {
       schemaVersion: TLREC_SCHEMA_VERSION,
       sourceFormat: recording.sourceFormat,
@@ -672,9 +752,13 @@ export class BoundRecording {
       metadata: recording.metadata,
       boundJointIndices: boundJ,
       boundRobotIndices: boundR,
+      boundObjectNodeIndices: boundObjNodes,
+      boundObjectIds: boundObjIds,
+      boundObjectDefaultTrs: boundObjDefs,
       ignoredMimicJointIds: ignMimic,
       unmatchedJointIds: unmJ,
       unmatchedRobotIds: unmR,
+      unmatchedObjectIds: unmObj,
       timelineGaps: mergeTimelineGaps(recording.timeTables, boundTt),
     };
 
@@ -686,11 +770,13 @@ export class BoundRecording {
       rc,
       jMap,
       bMap,
+      bo,
       defJ,
       mimic: model.mimicOrder(),
       meta: boundMeta,
       sj: [...defJ],
       sb: Array.from({length: rc}, () => IDENTITY_POSE),
+      so: bo.map((b) => b.def),
     });
   }
 
@@ -771,6 +857,15 @@ export class BoundRecording {
     }
     for (const [mJi, dJi] of st.mimic) jointStatuses[mJi] = jointStatuses[dJi];
 
+    const blendPose = (a: WorldTrs, b: WorldTrs, alpha: number): WorldTrs => ({
+      translation: [
+        lerpF64(a.translation[0], b.translation[0], alpha),
+        lerpF64(a.translation[1], b.translation[1], alpha),
+        lerpF64(a.translation[2], b.translation[2], alpha),
+      ],
+      rotation: slerpShortestArc(a.rotation, b.rotation, alpha),
+    });
+
     const robotBaseStatuses: TrackStatus[] = new Array(st.rc);
     for (let ri = 0; ri < st.rc; ri++) {
       const bi = st.bMap[ri];
@@ -781,14 +876,7 @@ export class BoundRecording {
           tr.interpolation,
           IDENTITY_POSE,
           (i) => tr.poses[i],
-          (a, b, alpha) => ({
-            translation: [
-              lerpF64(a.translation[0], b.translation[0], alpha),
-              lerpF64(a.translation[1], b.translation[1], alpha),
-              lerpF64(a.translation[2], b.translation[2], alpha),
-            ],
-            rotation: slerpShortestArc(a.rotation, b.rotation, alpha),
-          }),
+          blendPose,
         );
         st.sb[ri] = p;
         robotBaseStatuses[ri] = status;
@@ -796,6 +884,25 @@ export class BoundRecording {
         st.sb[ri] = IDENTITY_POSE;
         robotBaseStatuses[ri] = 'untracked';
       }
+    }
+
+    const oc = st.bo.length;
+    const objectStatuses: TrackStatus[] = new Array(oc);
+    const objectLocalTrs: WorldTrs[] = new Array(oc);
+    for (let oi = 0; oi < oc; oi++) {
+      const {ti, def} = st.bo[oi];
+      const tr = st.rec.objectTracks[ti];
+      const [raw, status] = evalBracket(
+        st.rec.timeTables[tr.timeTable],
+        tr.interpolation,
+        def,
+        (i) => tr.poses[i],
+        blendPose,
+      );
+      const p = status === 'no_data' ? def : tr.frame === 'ros-rep103' ? rosPoseToGltf(raw) : raw;
+      st.so[oi] = p;
+      objectLocalTrs[oi] = p;
+      objectStatuses[oi] = status;
     }
 
     const overallStatus: ReplayOverallStatus =
@@ -812,6 +919,8 @@ export class BoundRecording {
       activeGap,
       jointStatuses,
       robotBaseStatuses,
+      objectStatuses,
+      objectLocalTrs,
       solve: model.solveWithBases(st.sj, st.sb),
     };
   }

@@ -106,7 +106,7 @@ Open any robotics `.glb` and optional `.tlrec` recording directly in **Three-Liv
 1. **Always register `three-live/robotics` *before* `<three-live>` upgrades:**
    - With `<script>` tags, load `three-live-robotics.min.js` **before** `three-live.min.js` or `three-live-viewer.min.js`. With ES modules, `import 'three-live/robotics'` alongside `import 'three-live/viewer'` (or `'three-live'`).
 2. **Choose the right base bundle for AR:**
-   - Desktop / orbit / static Quick Look / Scene Viewer: `three-live/viewer` (`three-live-viewer.min.js`) + `three-live/robotics` (`<= 22 KB gz`).
+   - Desktop / orbit / static Quick Look / Scene Viewer: `three-live/viewer` (`three-live-viewer.min.js`) + `three-live/robotics` (`<= 24 KB gz`).
    - **Live WebXR AR** (Android Chrome, Quest, Vision Pro WebXR): use `three-live` (`three-live.min.js`) + `three-live/robotics`.
    - **Safari iOS AR Quick Look** is a static bind-pose `.usdz` preview; for live iOS/visionOS AR articulation and replay, use the native `ThreeLiveRobotics` SwiftPM package.
 3. **Always grant `capabilities="viewer"` for `<three-live src="robot.glb">`:**

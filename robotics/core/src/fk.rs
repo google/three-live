@@ -22,6 +22,19 @@ use crate::schema::{
 /// Doubles written per TRS pose (`[tx, ty, tz, qx, qy, qz, qw]`).
 pub const TRS_STRIDE: usize = 7;
 
+/// Standard ROS REP-103 Z-up (`+X` forward, `+Y` left, `+Z` up) to glTF Y-up (`+Z` forward,
+/// `+X` left, `+Y` up) rigid rotation quaternion `[x, y, z, w]`.
+pub const Q_ROS_TO_GLTF_FRONT_Z: [f64; 4] = [-0.5, -0.5, -0.5, 0.5];
+
+/// Converts an absolute ROS REP-103 Z-up pose into glTF Y-up scene space.
+#[inline]
+pub fn ros_pose_to_gltf(pose: LocalTrs) -> LocalTrs {
+    LocalTrs {
+        translation: quat_rotate(Q_ROS_TO_GLTF_FRONT_Z, pose.translation),
+        rotation: quat_normalize(quat_mul(Q_ROS_TO_GLTF_FRONT_Z, pose.rotation)),
+    }
+}
+
 /// Local translation + unit quaternion of a glTF node.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LocalTrs {
@@ -203,6 +216,10 @@ impl RobotModel {
 
     pub(crate) fn mimic_order(&self) -> &[(usize, usize)] {
         &self.parsed.mimic_order
+    }
+
+    pub(crate) fn scene_objects(&self) -> &[crate::schema::SceneObjectNode] {
+        &self.parsed.scene_objects
     }
 
     pub fn layout(&self) -> BufferLayout {

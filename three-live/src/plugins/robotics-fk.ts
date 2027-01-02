@@ -410,6 +410,23 @@ export function hasRoboticsMetadata(gltf: any): boolean {
   return false;
 }
 
+export interface SceneObjectNode {
+  readonly nodeIndex: number;
+  readonly semanticId?: string;
+  readonly name: string;
+  readonly bindT: Vec3;
+  readonly bindQ: Quat;
+}
+
+export const Q_ROS_TO_GLTF_FRONT_Z: Quat = [-0.5, -0.5, -0.5, 0.5];
+
+export function rosPoseToGltf(p: WorldTrs): WorldTrs {
+  return {
+    translation: quatRotate(Q_ROS_TO_GLTF_FRONT_Z, p.translation),
+    rotation: quatNormalize(quatMul(Q_ROS_TO_GLTF_FRONT_Z, p.rotation)),
+  };
+}
+
 interface RobotModelState {
   en: EvalNode[];
   me: number[];
@@ -420,6 +437,7 @@ interface RobotModelState {
   rr: Map<string, number>;
   np: Int32Array;
   ln: Map<number, number>;
+  so: SceneObjectNode[];
 }
 
 /** Compiled articulated robot model ready for fast `f64` FK evaluation. */
@@ -439,13 +457,14 @@ export class RobotModel {
     mo: Array<[number, number]>,
     rr: Map<string, number>,
     np: Int32Array,
+    so: SceneObjectNode[],
   ) {
     this.metadata = metadata;
     const ln = new Map<number, number>();
     for (let i = 0; i < metadata.links.length; i++) {
       ln.set(metadata.links[i].nodeIndex, i);
     }
-    this.__m = {en, me, re, le, fb, mo, rr, np, ln};
+    this.__m = {en, me, re, le, fb, mo, rr, np, ln, so};
   }
 
   public static fromBytes(bytes: Uint8Array): RobotModel {
@@ -623,7 +642,11 @@ export class RobotModel {
     for (const ni of activeOrder) {
       const node = nodes[ni] ?? {};
       const ex = node.extras && typeof node.extras === 'object' ? node.extras : null;
-      const semanticId = typeof ex?.semanticId === 'string' && ex.semanticId.trim() ? ex.semanticId.trim() : undefined;
+      const primarySem = typeof ex?.semanticId === 'string' && ex.semanticId.trim() ? ex.semanticId.trim() : undefined;
+      const fallbackSem = typeof ex?.threeLive?.semanticId === 'string' && ex.threeLive.semanticId.trim()
+        ? ex.threeLive.semanticId.trim()
+        : undefined;
+      const semanticId = primarySem ?? fallbackSem;
       const semanticType = typeof ex?.semanticType === 'string' && ex.semanticType.trim() ? ex.semanticType.trim() : undefined;
       const name = typeof node.name === 'string' ? node.name : '';
       let robotics: RawInfo['robotics'];
@@ -932,6 +955,29 @@ export class RobotModel {
       robotEvalIndices.push(rei);
     }
 
+    const sceneObjects: SceneObjectNode[] = [];
+    for (const ni of activeOrder) {
+      if (nodeRobotIdx[ni] !== -1 || needsEval[ni]) continue;
+      const info = rawInfo.get(ni)!;
+      const trimmedName = info.name.trim();
+      if (!info.semanticId && !trimmedName) continue;
+      const n = nodes[ni];
+      if (n?.matrix != null) continue;
+      const rt = Array.isArray(n?.translation) && n.translation.length === 3 && n.translation.every(isNum)
+        ? (n.translation as Vec3)
+        : ([0, 0, 0] as Vec3);
+      const rq = Array.isArray(n?.rotation) && n.rotation.length === 4 && n.rotation.every(isNum)
+        ? normalize4(n.rotation)
+        : null;
+      sceneObjects.push({
+        nodeIndex: ni,
+        semanticId: info.semanticId,
+        name: trimmedName,
+        bindT: [rt[0], rt[1], rt[2]],
+        bindQ: rq ?? [0, 0, 0, 1],
+      });
+    }
+
     return new RobotModel(
       {
         schemaVersion: ROBOTICS_SCHEMA_VERSION,
@@ -949,6 +995,7 @@ export class RobotModel {
       mimicOrder,
       rootEvalIndexByRobotId,
       parentOf,
+      sceneObjects,
     );
   }
 
@@ -959,6 +1006,11 @@ export class RobotModel {
   /** Topological mimic evaluation pairs `[dependentJointIndex, driverJointIndex]`. */
   public mimicOrder(): ReadonlyArray<readonly [number, number]> {
     return this.__m.mo;
+  }
+
+  /** Non-robot active-scene nodes eligible for `.tlrec` `objectTracks` binding. */
+  public sceneObjects(): readonly SceneObjectNode[] {
+    return this.__m.so;
   }
 
   /** Walks the glTF node ancestor chain from `nodeIndex` up to the nearest `robotics.link`. */

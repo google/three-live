@@ -721,9 +721,16 @@ pub extern "system" fn Java_com_google_threelive_robotics_ThreeLiveRoboticsNativ
         let mut needed_doubles = 0usize;
         let mut needed_status = 0usize;
         let probe = MODELS.with(model_handle, |model| {
-            needed_doubles = model.recording_buffer_doubles();
-            needed_status = model.metadata().joints.len() + model.metadata().robots.len();
-            OK
+            RECORDINGS.with(rec_handle, |rec| {
+                if !rec.matches_model(model_handle, model) {
+                    return ERR_ARGUMENT;
+                }
+                needed_doubles = rec.recording_buffer_doubles(model);
+                needed_status = model.metadata().joints.len()
+                    + model.metadata().robots.len()
+                    + rec.bound_object_count();
+                OK
+            })
         });
         if probe != OK {
             return probe;

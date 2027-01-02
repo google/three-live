@@ -695,7 +695,7 @@ export class XRSpatialLocomotionController {
         const root = viewer.modelRootMatrix;
         const worldFloorY =
           !isSim && root && root.length === 16
-            ? root[5] * XR_LIVE_AR_SURFACE_Y + root[13]
+            ? root[5] * (viewer.xrSurfaceY ?? XR_LIVE_AR_SURFACE_Y) + root[13]
             : floorY;
         this.lastWorldFloorY =
           worldFloorY - (this.rigMatrix ? this.rigMatrix[13] : 0);

@@ -27,7 +27,7 @@ import org.json.JSONObject
  * All kinematics, limit clamping, mimic resolution, and frame math execute in Rust.
  */
 object ThreeLiveRoboticsNative {
-  const val EXPECTED_ABI_VERSION: Int = 2
+  const val EXPECTED_ABI_VERSION: Int = 3
   const val OK: Int = 0
   const val TRS_STRIDE: Int = 7
 
@@ -224,10 +224,23 @@ class ThreeLiveRoboticsModel private constructor(
   val rootLocalTrsOffset: Int = totalDoubles
   val recordingBufferDoubles: Int = totalDoubles + robotCount * ThreeLiveRoboticsNative.TRS_STRIDE
 
-  private val directBytes: ByteBuffer =
-    ByteBuffer.allocateDirect(maxOf(recordingBufferDoubles, 1) * 8).order(ByteOrder.nativeOrder())
-  private val doubles: DoubleBuffer = directBytes.asDoubleBuffer()
+  private var directBufferDoubles: Int = maxOf(recordingBufferDoubles, 1)
+  private var directBytes: ByteBuffer =
+    ByteBuffer.allocateDirect(directBufferDoubles * 8).order(ByteOrder.nativeOrder())
+  private var doubles: DoubleBuffer = directBytes.asDoubleBuffer()
   @Volatile private var closed = false
+
+  private fun ensureRecordingBufferCapacity(requiredDoubles: Long) {
+    require(requiredDoubles <= Int.MAX_VALUE / 8L) {
+      "Robotics recording buffer size overflow ($requiredDoubles doubles)"
+    }
+    val req = requiredDoubles.toInt()
+    if (req <= directBufferDoubles) return
+    val newCap = maxOf(req, 1)
+    directBytes = ByteBuffer.allocateDirect(newCap * 8).order(ByteOrder.nativeOrder())
+    doubles = directBytes.asDoubleBuffer()
+    directBufferDoubles = newCap
+  }
 
   val movableNodeIndices: IntArray = IntArray(movableNodeCount) { metadata.movableNodes[it].nodeIndex }
   val robotRootNodeIndices: IntArray = IntArray(robotCount) { metadata.robots[it].nodeIndex }
@@ -263,28 +276,6 @@ class ThreeLiveRoboticsModel private constructor(
   }
 
   @Synchronized
-  internal fun sampleRecordingIntoDirectBuffer(
-    recHandle: Long,
-    timeNs: Long,
-    outTrackStatus: ByteArray,
-    outGapInfo: LongArray,
-  ) {
-    check(!closed) { "ThreeLiveRoboticsModel is closed" }
-    val status = ThreeLiveRoboticsNative.nativeRecordingSample(
-      handle,
-      recHandle,
-      timeNs,
-      directBytes,
-      recordingBufferDoubles,
-      outTrackStatus,
-      outGapInfo,
-    )
-    if (status != ThreeLiveRoboticsNative.OK) {
-      throw IllegalStateException("three_live_robotics_recording_sample failed with status $status")
-    }
-  }
-
-  @Synchronized
   internal fun sampleRecordingAtomic(
     recHandle: Long,
     timeNs: Long,
@@ -292,14 +283,21 @@ class ThreeLiveRoboticsModel private constructor(
     outGapInfo: LongArray,
     outCombinedLocalTrs: DoubleArray,
     outResolvedJoints: DoubleArray,
+    objectCount: Int = 0,
   ) {
     check(!closed) { "ThreeLiveRoboticsModel is closed" }
+    val safeObjCount = maxOf(objectCount, 0).toLong()
+    val objectDoublesLong = safeObjCount * ThreeLiveRoboticsNative.TRS_STRIDE
+    val neededDoublesLong = recordingBufferDoubles.toLong() + objectDoublesLong
+    ensureRecordingBufferCapacity(neededDoublesLong)
+    val objectDoubles = objectDoublesLong.toInt()
+    val neededDoubles = neededDoublesLong.toInt()
     val status = ThreeLiveRoboticsNative.nativeRecordingSample(
       handle,
       recHandle,
       timeNs,
       directBytes,
-      recordingBufferDoubles,
+      neededDoubles,
       outTrackStatus,
       outGapInfo,
     )
@@ -308,8 +306,8 @@ class ThreeLiveRoboticsModel private constructor(
     }
     val rootDoubles = robotCount * ThreeLiveRoboticsNative.TRS_STRIDE
     val movableDoubles = movableNodeCount * ThreeLiveRoboticsNative.TRS_STRIDE
-    require(outCombinedLocalTrs.size >= rootDoubles + movableDoubles) {
-      "outCombinedLocalTrs length ${outCombinedLocalTrs.size} < ${rootDoubles + movableDoubles}"
+    require(outCombinedLocalTrs.size >= rootDoubles + movableDoubles + objectDoubles) {
+      "outCombinedLocalTrs length ${outCombinedLocalTrs.size} < ${rootDoubles + movableDoubles + objectDoubles}"
     }
     require(outResolvedJoints.size >= jointCount) {
       "outResolvedJoints length ${outResolvedJoints.size} < $jointCount"
@@ -319,6 +317,9 @@ class ThreeLiveRoboticsModel private constructor(
     }
     for (i in 0 until movableDoubles) {
       outCombinedLocalTrs[rootDoubles + i] = doubles.get(movableLocalTrsOffset + i)
+    }
+    for (i in 0 until objectDoubles) {
+      outCombinedLocalTrs[rootDoubles + movableDoubles + i] = doubles.get(recordingBufferDoubles + i)
     }
     for (i in 0 until jointCount) {
       outResolvedJoints[i] = doubles.get(resolvedJointsOffset + i)

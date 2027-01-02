@@ -1377,6 +1377,24 @@ async function runXRLiveTests() {
     'Regression X1: stepSpatialFrame() executes cleanly without xr-live-sensors registered',
   );
 
+  // AR floor and table heights follow the surface the session pinned.
+  const heights: number[][] = [];
+  const realUpdate = defaultElement.traitSystem.update;
+  defaultElement.traitSystem.update = (...args: any[]) =>
+    heights.push(args.slice(4, 6));
+  for (const xrSurfaceY of [-0.4, undefined]) {
+    defaultElement.stepSpatialFrame(1 / 60, {
+      meshes: [],
+      xrSessionActive: true,
+      xrSurfaceY,
+    });
+  }
+  defaultElement.traitSystem.update = realUpdate;
+  assert(
+    JSON.stringify(heights) === '[[-0.4,-0.4],[-0.25,-0.25]]',
+    'AR floor and table heights use the pinned surface, or -0.25 when unknown',
+  );
+
   // =========================================================================
   // P1-3 (WEB-14): WebMCP Depth Consent Gate, Head-Pose Quantization & Indicator
   // =========================================================================

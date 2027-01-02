@@ -65,7 +65,10 @@ public final class ThreeLiveRoboticsReplayController: ObservableObject {
       self.model = model
       self.recording = recording
       self.clock = RobotReplayClock(durationNs: recording.durationNs)
-      self.trackStatusScratch = [UInt8](repeating: 0, count: model.jointCount + model.robotCount)
+      self.trackStatusScratch = [UInt8](
+        repeating: 0,
+        count: model.jointCount + model.robotCount
+          + (recording.metadata.boundObjectNodeIndices?.count ?? 0))
       self.state = RobotReplayState(
         isPlaying: false,
         currentTimeNs: 0,
@@ -77,6 +80,7 @@ public final class ThreeLiveRoboticsReplayController: ObservableObject {
         activeGapEndNs: nil,
         jointStatuses: [],
         robotBaseStatuses: [],
+        objectStatuses: [],
         resolvedJoints: [],
         metadata: recording.metadata)
       self.buildLookupTables()
@@ -133,7 +137,10 @@ public final class ThreeLiveRoboticsReplayController: ObservableObject {
       self.model = model
       self.recording = recording
       self.clock = RobotReplayClock(durationNs: recording.durationNs)
-      self.trackStatusScratch = [UInt8](repeating: 0, count: model.jointCount + model.robotCount)
+      self.trackStatusScratch = [UInt8](
+        repeating: 0,
+        count: model.jointCount + model.robotCount
+          + (recording.metadata.boundObjectNodeIndices?.count ?? 0))
       self.state = RobotReplayState(
         isPlaying: false,
         currentTimeNs: 0,
@@ -145,6 +152,7 @@ public final class ThreeLiveRoboticsReplayController: ObservableObject {
         activeGapEndNs: nil,
         jointStatuses: [],
         robotBaseStatuses: [],
+        objectStatuses: [],
         resolvedJoints: [],
         metadata: recording.metadata)
       self.buildLookupTables()
@@ -175,7 +183,8 @@ public final class ThreeLiveRoboticsReplayController: ObservableObject {
   #endif
 
   private func buildLookupTables() {
-    combinedNodeIndices = model.robotRootNodeIndices + model.movableNodeIndices
+    let objectNodes = recording.metadata.boundObjectNodeIndices ?? []
+    combinedNodeIndices = model.robotRootNodeIndices + model.movableNodeIndices + objectNodes
     combinedLocalTrsScratch = [Double](
       repeating: 0.0, count: combinedNodeIndices.count * ThreeLiveRoboticsModel.trsStride)
     resolvedJointsScratch = [Double](repeating: 0.0, count: model.jointCount)
@@ -290,11 +299,41 @@ public final class ThreeLiveRoboticsReplayController: ObservableObject {
       activeGapEndNs: state.activeGapEndNs,
       jointStatuses: state.jointStatuses,
       robotBaseStatuses: state.robotBaseStatuses,
+      objectStatuses: state.objectStatuses,
       resolvedJoints: state.resolvedJoints,
       metadata: recording.metadata)
   }
 
+  /// Restores all bound scene object nodes to their original glTF bind-pose local TRS.
+  /// Does not pause active playback; the next `advance()` will overwrite transforms if playing.
+  public func resetBoundObjects() {
+    let nodes = recording.metadata.boundObjectNodeIndices ?? []
+    let defaults = recording.metadata.boundObjectDefaultTrs ?? []
+    guard !nodes.isEmpty, defaults.count == nodes.count,
+      defaults.allSatisfy({ $0.count == ThreeLiveRoboticsModel.trsStride })
+    else { return }
+    var trs = [Double](repeating: 0.0, count: nodes.count * ThreeLiveRoboticsModel.trsStride)
+    for i in 0..<nodes.count {
+      let off = i * ThreeLiveRoboticsModel.trsStride
+      for k in 0..<ThreeLiveRoboticsModel.trsStride {
+        trs[off + k] = defaults[i][k]
+      }
+    }
+    trs.withUnsafeBufferPointer { buf in
+      #if canImport(RealityKit) && (os(iOS) || os(visionOS) || os(macOS))
+        if let rk = realityKitSession {
+          rk.applyNodeLocalTransforms(
+            nodeIndices: nodes, localTrs: buf, offset: 0, count: nodes.count)
+          return
+        }
+      #endif
+      session.applyNodeLocalTransforms(
+        nodeIndices: nodes, localTrs: buf, offset: 0, count: nodes.count)
+    }
+  }
+
   private func sampleAndApply(timeNs: UInt64) throws {
+    let objectCount = recording.metadata.boundObjectNodeIndices?.count ?? 0
     // Acquire and release `model.lock` atomically BEFORE invoking `session`/`RealityKit`,
     // eliminating any re-entrant deadlock if a delegate reads poses during `flush()`.
     try model.sampleRecordingAtomic(
@@ -303,7 +342,8 @@ public final class ThreeLiveRoboticsReplayController: ObservableObject {
       trackStatuses: &trackStatusScratch,
       gapInfo: &gapInfoScratch,
       combinedLocalTrs: &combinedLocalTrsScratch,
-      resolvedJoints: &resolvedJointsScratch)
+      resolvedJoints: &resolvedJointsScratch,
+      objectCount: objectCount)
 
     if !combinedNodeIndices.isEmpty {
       combinedLocalTrsScratch.withUnsafeBufferPointer { buf in
@@ -334,6 +374,9 @@ public final class ThreeLiveRoboticsReplayController: ObservableObject {
     let bStatuses = (0..<model.robotCount).map {
       RobotTrackStatus(rawCode: trackStatusScratch[model.jointCount + $0])
     }
+    let oStatuses = (0..<objectCount).map {
+      RobotTrackStatus(rawCode: trackStatusScratch[model.jointCount + model.robotCount + $0])
+    }
 
     state = RobotReplayState(
       isPlaying: clock.isPlaying,
@@ -346,6 +389,7 @@ public final class ThreeLiveRoboticsReplayController: ObservableObject {
       activeGapEndNs: gapEnd,
       jointStatuses: jStatuses,
       robotBaseStatuses: bStatuses,
+      objectStatuses: oStatuses,
       resolvedJoints: resolvedJointsScratch,
       metadata: recording.metadata)
   }

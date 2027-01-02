@@ -68,6 +68,8 @@ pub struct InspectedRecording {
     pub time_table_count: usize,
     pub joint_tracks: Vec<InspectedRecordingTrack>,
     pub base_pose_tracks: Vec<InspectedRecordingTrack>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub object_tracks: Vec<InspectedRecordingTrack>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeline_gaps: Option<Vec<TimelineGap>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -181,6 +183,15 @@ fn summarize_recording(
             gap_count: tables.get(t.time_table).map_or(0, |tt| tt.gaps.len()),
         })
         .collect();
+    let object_tracks = rec
+        .object_tracks
+        .iter()
+        .map(|t| InspectedRecordingTrack {
+            id: t.node_id.clone(),
+            sample_count: t.poses.len(),
+            gap_count: tables.get(t.time_table).map_or(0, |tt| tt.gaps.len()),
+        })
+        .collect();
 
     let has_meta = rec.metadata.task_id.is_some()
         || rec.metadata.task_instruction.is_some()
@@ -197,6 +208,7 @@ fn summarize_recording(
         time_table_count: tables.len(),
         joint_tracks,
         base_pose_tracks,
+        object_tracks,
         timeline_gaps,
         matched_joint_count,
         unmatched_joint_ids,

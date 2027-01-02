@@ -69,9 +69,13 @@ public struct RobotBoundRecordingMetadata: Codable, Equatable, Sendable {
   public let metadata: RobotRecordingExtraMetadata
   public let boundJointIndices: [Int]
   public let boundRobotIndices: [Int]
+  public let boundObjectNodeIndices: [Int]?
+  public let boundObjectIds: [String]?
+  public let boundObjectDefaultTrs: [[Double]]?
   public let ignoredMimicJointIds: [String]?
   public let unmatchedJointIds: [String]
   public let unmatchedRobotIds: [String]
+  public let unmatchedObjectIds: [String]?
   public let timelineGaps: [RobotTimelineGap]
 }
 
@@ -86,6 +90,7 @@ public struct RobotReplayState: Equatable, Sendable {
   public let activeGapEndNs: UInt64?
   public let jointStatuses: [RobotTrackStatus]
   public let robotBaseStatuses: [RobotTrackStatus]
+  public let objectStatuses: [RobotTrackStatus]
   public let resolvedJoints: [Double]
   public let metadata: RobotBoundRecordingMetadata
 

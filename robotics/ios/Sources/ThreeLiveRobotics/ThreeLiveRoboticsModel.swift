@@ -272,36 +272,6 @@ public final class ThreeLiveRoboticsModel {
     return recHandle
   }
 
-  internal func sampleRecordingIntoSharedBuffer(
-    recordingHandle: Int64,
-    timeNs: UInt64,
-    trackStatuses: inout [UInt8],
-    gapInfo: inout [UInt64]
-  ) throws {
-    lock.lock()
-    defer { lock.unlock() }
-    let status: Int32 = sharedBuffer.withUnsafeMutableBufferPointer { buf in
-      trackStatuses.withUnsafeMutableBufferPointer { stPtr in
-        gapInfo.withUnsafeMutableBufferPointer { gapPtr in
-          three_live_robotics_recording_sample(
-            handle,
-            recordingHandle,
-            timeNs,
-            buf.baseAddress,
-            recordingBufferDoubles,
-            stPtr.baseAddress,
-            stPtr.count,
-            gapPtr.baseAddress,
-            gapPtr.count)
-        }
-      }
-    }
-    guard status == Int32(THREE_LIVE_ROBOTICS_OK) else {
-      throw ThreeLiveRoboticsError.nativeCallFailed(
-        name: "three_live_robotics_recording_sample", code: status)
-    }
-  }
-
   /// Samples `recordingHandle` at `timeNs` and copies root + movable local TRS and resolved joints
   /// atomically under a single `lock` acquisition, releasing `lock` before returning so callers
   /// never hold `model.lock` across `session` / `RealityKit` callbacks.
@@ -311,10 +281,17 @@ public final class ThreeLiveRoboticsModel {
     trackStatuses: inout [UInt8],
     gapInfo: inout [UInt64],
     combinedLocalTrs: inout [Double],
-    resolvedJoints: inout [Double]
+    resolvedJoints: inout [Double],
+    objectCount: Int = 0
   ) throws {
     lock.lock()
     defer { lock.unlock() }
+    let safeObjCount = max(objectCount, 0)
+    let objectDoubles = safeObjCount * Self.trsStride
+    let neededDoubles = recordingBufferDoubles + objectDoubles
+    if sharedBuffer.count < neededDoubles {
+      sharedBuffer = [Double](repeating: 0.0, count: max(neededDoubles, 1))
+    }
     let status: Int32 = sharedBuffer.withUnsafeMutableBufferPointer { buf in
       trackStatuses.withUnsafeMutableBufferPointer { stPtr in
         gapInfo.withUnsafeMutableBufferPointer { gapPtr in
@@ -323,7 +300,7 @@ public final class ThreeLiveRoboticsModel {
             recordingHandle,
             timeNs,
             buf.baseAddress,
-            recordingBufferDoubles,
+            neededDoubles,
             stPtr.baseAddress,
             stPtr.count,
             gapPtr.baseAddress,
@@ -337,14 +314,18 @@ public final class ThreeLiveRoboticsModel {
     }
     let rootDoubles = robotCount * Self.trsStride
     let movableDoubles = movableNodeCount * Self.trsStride
-    if combinedLocalTrs.count < rootDoubles + movableDoubles {
-      combinedLocalTrs = [Double](repeating: 0.0, count: rootDoubles + movableDoubles)
+    let totalCombined = rootDoubles + movableDoubles + objectDoubles
+    if combinedLocalTrs.count < totalCombined {
+      combinedLocalTrs = [Double](repeating: 0.0, count: totalCombined)
     }
     for i in 0..<rootDoubles {
       combinedLocalTrs[i] = sharedBuffer[rootLocalTrsOffset + i]
     }
     for i in 0..<movableDoubles {
       combinedLocalTrs[rootDoubles + i] = sharedBuffer[movableLocalTrsOffset + i]
+    }
+    for i in 0..<objectDoubles {
+      combinedLocalTrs[rootDoubles + movableDoubles + i] = sharedBuffer[recordingBufferDoubles + i]
     }
     if resolvedJoints.count != jointCount {
       resolvedJoints = [Double](repeating: 0.0, count: jointCount)

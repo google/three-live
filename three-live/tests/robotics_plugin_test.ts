@@ -733,6 +733,113 @@ function packGlb(jsonStr: string): Uint8Array {
     await assert.rejects(() => fakeHost.loadRobotRecording!('file:///etc/passwd'), /disallowed/i);
     await assert.rejects(() => fakeHost.loadRobotRecording!('https://attacker.example/a.tlrec'), /remote_content/i);
     roboticsPlugin.onElementDisconnected?.(fakeHost);
+
+    // objectTracks: decode, bind (semanticId + name), ros-rep103, leading/interior gaps, unmatched, & reset.
+    {
+      const objGltf = {
+        asset: {version: '2.0'},
+        scene: 0,
+        scenes: [{nodes: [0, 1, 2]}],
+        nodes: [
+          {
+            name: 'r0',
+            extras: {semanticId: 'r0', semanticType: 'robotics.robot', threeLive: {robotics: {version: 1}}},
+          },
+          {name: 'cube_raw', translation: [0.1, 0.2, 0.3], extras: {semanticId: 'cube_a'}},
+          {name: 'cube_b', translation: [0.4, 0.5, 0.6]},
+        ],
+      };
+      const objModel = RobotModel.fromGltf(objGltf);
+      const payload = new ArrayBuffer(24 + 3 * 56 * 2);
+      const pdv = new DataView(payload);
+      pdv.setBigUint64(0, 1_000_000_000n, true);
+      pdv.setBigUint64(8, 2_000_000_000n, true);
+      pdv.setBigUint64(16, 4_000_000_000n, true);
+      const writePose = (off: number, p: number[]) => p.forEach((v, i) => pdv.setFloat64(off + i * 8, v, true));
+      const oaOff = 24;
+      writePose(oaOff, [1, 2, 3, 0, 0, 0, 1]);
+      writePose(oaOff + 56, [3, 4, 5, 0, 1, 0, 0]);
+      writePose(oaOff + 112, [9, 9, 9, 0, 0, 0, 1]);
+      const obOff = oaOff + 168;
+      writePose(obOff, [1, 0, 0, 0, 0, 0, 1]);
+      writePose(obOff + 56, [1, 0, 0, 0, 0, 0, 1]);
+      writePose(obOff + 112, [2, 0, 0, 0, 0, 0, 1]);
+      const hdrBytes = Buffer.from(JSON.stringify({
+        version: 1,
+        sourceFormat: 'synthetic',
+        durationNs: 4_000_000_000,
+        timeTables: [{count: 3, byteOffset: 0, gaps: [[2_000_000_000, 4_000_000_000]]}],
+        jointTracks: [],
+        basePoseTracks: [],
+        objectTracks: [
+          {nodeId: 'cube_a', frame: 'gltf', timeTable: 0, interpolation: 'linear', byteOffset: oaOff},
+          {nodeId: 'cube_b', frame: 'ros-rep103', timeTable: 0, interpolation: 'step', byteOffset: obOff},
+          {nodeId: 'missing', frame: 'gltf', timeTable: 0, interpolation: 'linear', byteOffset: oaOff},
+        ],
+      }));
+      const hPad = (8 - (hdrBytes.length % 8)) % 8;
+      const tlrec = new Uint8Array(16 + hdrBytes.length + hPad + payload.byteLength);
+      tlrec.set([0x54, 0x4c, 0x52, 0x43], 0);
+      const tdv = new DataView(tlrec.buffer);
+      tdv.setUint16(4, 1, true);
+      tdv.setUint32(8, hdrBytes.length + hPad, true);
+      tdv.setUint32(12, payload.byteLength, true);
+      tlrec.set(hdrBytes, 16);
+      tlrec.fill(0x20, 16 + hdrBytes.length, 16 + hdrBytes.length + hPad);
+      tlrec.set(new Uint8Array(payload), 16 + hdrBytes.length + hPad);
+
+      const objRec = RobotRecording.fromBytes(tlrec);
+      const boundObj = BoundRecording.bind(objRec, objModel);
+      assert.deepEqual(boundObj.metadata.boundObjectNodeIndices, [1, 2]);
+      assert.deepEqual(boundObj.metadata.unmatchedObjectIds, ['missing']);
+
+      const s0 = boundObj.sampleAt(500_000_000, objModel);
+      assert.equal(s0.overallStatus, 'no_data');
+      assert.deepEqual(s0.objectStatuses, ['no_data', 'no_data']);
+      assert.ok(vec3Err(s0.objectLocalTrs[0].translation, [0.1, 0.2, 0.3]) < 1e-12);
+
+      const s1 = boundObj.sampleAt(1_500_000_000, objModel);
+      assert.equal(s1.overallStatus, 'valid');
+      assert.ok(vec3Err(s1.objectLocalTrs[0].translation, [2, 3, 4]) < 1e-12);
+      // ROS +X (1, 0, 0) rotated by Q_ROS_TO_GLTF_FRONT_Z (-0.5,-0.5,-0.5,0.5) -> glTF +Z (0, 0, 1).
+      assert.ok(vec3Err(s1.objectLocalTrs[1].translation, [0, 0, 1]) < 1e-12);
+
+      const sg = boundObj.sampleAt(3_000_000_000, objModel);
+      assert.equal(sg.overallStatus, 'all_gap');
+      assert.deepEqual(sg.objectStatuses, ['gap', 'gap']);
+      assert.ok(vec3Err(sg.objectLocalTrs[0].translation, [3, 4, 5]) < 1e-12);
+
+      // Verify RoboticsController updates object world matrix and restores bind pose on resetPose().
+      const oViewer: Record<string, unknown> = {
+        gltf: objGltf,
+        worldMatrices: objGltf.nodes.map(() => new Float32Array(16)),
+        meshes: [],
+        bounds: {radius: 1},
+        requestRender() {},
+      };
+      const oHost = {
+        viewer: oViewer,
+        getLoadedModel: () => ({gltf: objGltf, bin: null}),
+        hasAttribute: () => false,
+        getAttribute: () => null,
+        setAttribute() {},
+        removeAttribute() {},
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent: () => true,
+      } as unknown as RoboticsHostElement;
+      oViewer.container = oHost;
+      roboticsPlugin.onElementConnected?.(oHost);
+      const oCtrl = oHost.roboticsController!;
+      await oCtrl.loadRecording(objRec);
+      oCtrl.seekRecording(1_500_000_000);
+      const wm1 = (oViewer.worldMatrices as Float32Array[])[1];
+      assert.ok(Math.abs(wm1[12] - 2) < 1e-5 && Math.abs(wm1[13] - 3) < 1e-5 && Math.abs(wm1[14] - 4) < 1e-5);
+      oCtrl.resetPose();
+      assert.ok(Math.abs(wm1[12] - 0.1) < 1e-5 && Math.abs(wm1[13] - 0.2) < 1e-5 && Math.abs(wm1[14] - 0.3) < 1e-5);
+      roboticsPlugin.onElementDisconnected?.(oHost);
+    }
+
     console.log('✅ All three-live/robotics FK + replay golden & plugin tests passed!');
   })().catch((e) => {
     console.error(e);

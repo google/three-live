@@ -170,6 +170,17 @@ pub(crate) struct ParsedScene {
     pub frame_bindings: Vec<FrameBinding>,
     /// Topological evaluation order for mimic joints: `(joint_index, driver_joint_index)`.
     pub mimic_order: Vec<(usize, usize)>,
+    /// Non-robot active-scene nodes eligible for `.tlrec` `objectTracks` binding.
+    pub scene_objects: Vec<SceneObjectNode>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SceneObjectNode {
+    pub node_index: usize,
+    pub semantic_id: Option<String>,
+    pub name: String,
+    pub bind_t: [f64; 3],
+    pub bind_q: [f64; 4],
 }
 
 #[derive(Debug, Clone)]
@@ -953,6 +964,28 @@ pub(crate) fn parse_gltf_json(json_str: &str) -> Result<ParsedScene, RobotError>
         joints[ji].default_value = derived;
     }
 
+    let mut scene_objects: Vec<SceneObjectNode> = Vec::new();
+    for &ni in &active_order {
+        if node_robot_idx[ni].is_some() || needed[ni] {
+            continue;
+        }
+        let info = raw_nodes[ni].as_ref().expect("active node parsed");
+        if info.semantic_id.is_none() && info.name.is_empty() {
+            continue;
+        }
+        if nodes[ni].get("matrix").is_some_and(|v| !v.is_null()) {
+            continue;
+        }
+        let (bind_t, bind_q) = extract_soft_node_local_tq(&nodes[ni]);
+        scene_objects.push(SceneObjectNode {
+            node_index: ni,
+            semantic_id: info.semantic_id.clone(),
+            name: info.name.clone(),
+            bind_t,
+            bind_q,
+        });
+    }
+
     let metadata = RobotMetadata {
         schema_version: ROBOTICS_SCHEMA_VERSION,
         robots: robot_roots,
@@ -970,6 +1003,7 @@ pub(crate) fn parse_gltf_json(json_str: &str) -> Result<ParsedScene, RobotError>
         movable_eval_indices,
         frame_bindings,
         mimic_order,
+        scene_objects,
     })
 }
 
@@ -1087,16 +1121,48 @@ fn resolve_node_id(info: &RawNodeInfo, ni: usize, prefix: &str) -> String {
     format!("{prefix}_{ni}")
 }
 
+fn extract_soft_node_local_tq(node: &Value) -> ([f64; 3], [f64; 4]) {
+    let mut t = [0.0f64; 3];
+    let mut q = [0.0f64, 0.0, 0.0, 1.0];
+    if let Some(arr) = node.get("translation").and_then(Value::as_array) {
+        if arr.len() == 3 {
+            if let (Some(x), Some(y), Some(z)) = (arr[0].as_f64(), arr[1].as_f64(), arr[2].as_f64())
+            {
+                if x.is_finite() && y.is_finite() && z.is_finite() {
+                    t = [x, y, z];
+                }
+            }
+        }
+    }
+    if let Some(arr) = node.get("rotation").and_then(Value::as_array) {
+        if arr.len() == 4 {
+            if let (Some(x), Some(y), Some(z), Some(w)) =
+                (arr[0].as_f64(), arr[1].as_f64(), arr[2].as_f64(), arr[3].as_f64())
+            {
+                let len = (x * x + y * y + z * z + w * w).sqrt();
+                if len.is_finite() && len > 1e-12 {
+                    q = [x / len, y / len, z / len, w / len];
+                }
+            }
+        }
+    }
+    (t, q)
+}
+
 fn parse_node_info(ni: usize, node: &Value) -> Result<RawNodeInfo, RobotError> {
     let name = node.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
     let extras = node.get("extras").and_then(Value::as_object);
 
-    let semantic_id = extras
-        .and_then(|e| e.get("semanticId"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    let semantic_id = extras.and_then(|e| {
+        let pick =
+            |v: &Value| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        e.get("semanticId").and_then(pick).or_else(|| {
+            e.get("threeLive")
+                .and_then(Value::as_object)
+                .and_then(|tl| tl.get("semanticId"))
+                .and_then(pick)
+        })
+    });
 
     let semantic_type = extras
         .and_then(|e| e.get("semanticType"))

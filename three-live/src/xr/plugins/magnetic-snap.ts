@@ -619,9 +619,9 @@ export class XRMagneticSnapController {
       (element ? getWorldUnderstandingController(element).planes : []);
     const root = rootMatrix(viewer);
     // In AR the virtual floor is the detected surface the scene is pinned to
-    // (`XR_LIVE_AR_SURFACE_Y` in scene space), not world y = 0.
+    // (`xrSurfaceY` in scene space), not world y = 0.
     const floorY = viewer.xrSessionActive
-      ? root[5] * XR_LIVE_AR_SURFACE_Y + root[13]
+      ? root[5] * (viewer.xrSurfaceY ?? XR_LIVE_AR_SURFACE_Y) + root[13]
       : Number.isFinite(element?.simulator?.room?.floorY)
         ? element.simulator.room.floorY
         : 0;

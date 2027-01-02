@@ -369,6 +369,7 @@ export class WebXRSessionManager {
           opts.arPlacement === 'wall' ? ctr[1] : (mn[1] ?? 0),
           ctr[2] || 0,
         ];
+    (view as any).xrSurfaceY = pivot[1];
 
     let mode: 'immersive-ar' | 'immersive-vr' = 'immersive-ar';
     try {

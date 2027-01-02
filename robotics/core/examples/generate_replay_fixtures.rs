@@ -91,6 +91,7 @@ fn build_so101_pick_with_gap() -> Vec<u8> {
         }],
         joint_tracks,
         base_pose_tracks: vec![],
+        object_tracks: vec![],
     })
     .expect("encode so101_pick_with_gap")
 }
@@ -178,6 +179,7 @@ fn build_quadruped_walk_tf() -> Vec<u8> {
             interpolation: TrackInterpolation::Linear,
             poses,
         }],
+        object_tracks: vec![],
     })
     .expect("encode quadruped_walk_tf")
 }
@@ -227,6 +229,7 @@ fn build_multi_rate_arm_gripper() -> Vec<u8> {
             },
         ],
         base_pose_tracks: vec![],
+        object_tracks: vec![],
     })
     .expect("encode multi_rate_arm_gripper")
 }
@@ -275,6 +278,7 @@ fn build_safari_episode_synthetic() -> Vec<u8> {
         time_tables: vec![TimeTableInput { timestamps_ns: ts, interior_gaps: vec![] }],
         joint_tracks,
         base_pose_tracks: vec![],
+        object_tracks: vec![],
     })
     .expect("encode safari_episode_synthetic")
 }
