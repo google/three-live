@@ -32,6 +32,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Objects with several materials move as one:** a mesh with more than one material was one entry per material in `viewer.meshes`, so grabbing it moved only the part that was hit, and snapping, handles, and physics used only that part. It is now one entry, named after its node, with all its `primitives`; `object3d` is the group that holds the parts, and `meshParts` lists them. Clicks report the node's name instead of a part name such as `sofa_1`.
 - **Floor height in `<three-live>` AR:** grabbed objects with `snapTo: {surface: 'floor'}` snapped 25 cm below the real floor. Floor snapping, physics, table anchors, and teleport now use the height that the AR session pinned to the floor. `<xr-live>` is unchanged.
 - **Trait names in the MCP authoring guide:** the guide told AI agents to write `billboard`, `follow`, `orbit`, `snapTo`, `anchor`, and `agent` options that Three-Live ignores. It now lists the ones it reads.
 - **First use of `three-live-cli` from npm:** running several at once could fail with `ETXTBSY`, and a download that was cut off left a broken program behind. Downloads now appear only when complete.

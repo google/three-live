@@ -381,7 +381,12 @@ export function resolveMeshOutline(
 
   const selectedNames = viewer.getSelectedMeshes?.() ?? [];
   if (selectedNames.length > 0) {
-    if (!selectedNames.includes(mesh?.name)) return null;
+    if (
+      !selectedNames.includes(mesh?.name) &&
+      !mesh?.meshParts?.some((m: {name: string}) => selectedNames.includes(m.name))
+    ) {
+      return null;
+    }
     if (hostTrait) return hostTrait;
     if (outlineSelected) {
       return parseOutlineTrait({color: attrColor, thickness: 3, pulse: false});
@@ -600,7 +605,7 @@ export class ThreePostProcessingControllerCore
     resolveSourceObject: (
       // tslint:disable-next-line:no-any
       entry: any,
-    ) => THREE.Mesh | undefined,
+    ) => THREE.Mesh | THREE.Mesh[] | undefined,
     clippingPlanes: THREE.Plane[] | null,
   ): number {
     const meshes = viewer.meshes;
@@ -634,13 +639,17 @@ export class ThreePostProcessingControllerCore
     let activeCount = 0;
     let anyPulsing = false;
 
-    for (let i = 0; i < meshes.length; i++) {
-      const entry = meshes[i];
+    const sources: Array<[THREE.Mesh, OutlineTraitOptions]> = [];
+    for (const entry of meshes) {
       if (!entry || entry.visible === false) continue;
       const trait = resolveMeshOutline(viewer, entry);
-      if (!trait) continue;
-      const srcObj = resolveSourceObject(entry);
-      if (!srcObj || !srcObj.visible || !srcObj.geometry) continue;
+      const src = trait && resolveSourceObject(entry);
+      if (!trait || !src) continue;
+      for (const obj of Array.isArray(src) ? src : [src]) sources.push([obj, trait]);
+    }
+
+    for (const [srcObj, trait] of sources) {
+      if (!srcObj.visible || !srcObj.geometry) continue;
 
       if (!seen) seen = new Set<THREE.Object3D>();
       seen.add(srcObj);

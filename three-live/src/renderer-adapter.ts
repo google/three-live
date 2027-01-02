@@ -39,6 +39,18 @@ export interface RendererMeshRef {
   visible?: boolean;
   /** Optional Three.js Object3D reference when backed by `ThreeJsView`. */
   object3d?: unknown;
+  /**
+   * Set when the node's mesh has several materials: `object3d` is then the
+   * owning group, and these are its `THREE.Mesh` children, in the same order as
+   * `primitives`.
+   */
+  meshParts?: unknown[];
+}
+
+/** Returns the `THREE.Mesh` objects that draw a `viewer.meshes` entry. */
+// tslint:disable-next-line:no-any Mesh records are heterogeneous.
+export function entryMeshes(entry: any): any[] {
+  return entry?.meshParts ?? (entry?.object3d ? [entry.object3d] : []);
 }
 
 export interface RendererBounds {

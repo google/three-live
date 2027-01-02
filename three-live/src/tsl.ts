@@ -31,6 +31,7 @@ import {
   type ThreeLivePlugin,
   type TslWebGPUHydrator,
 } from './plugin';
+import {entryMeshes} from './renderer-adapter';
 import {installTslExtension, type TSLNodeLike} from './tsl/author';
 import {bakeTslFallbackPbr} from './tsl/bake';
 import {lowerNonPbrMaterialToTsl} from './tsl/presets';
@@ -191,9 +192,7 @@ export const tslPlugin: ThreeLivePlugin & {
       return next;
     };
     const meshes = Array.isArray(viewer.meshes) ? viewer.meshes : [];
-    for (const entry of meshes) {
-      const obj = entry?.object3d;
-      if (!obj) continue;
+    for (const obj of meshes.flatMap(entryMeshes)) {
       const m = obj.material;
       if (Array.isArray(m)) {
         for (let i = 0; i < m.length; i++) {
