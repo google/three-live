@@ -185,15 +185,15 @@ export function computeMeshBottomOffset(
   mesh: any,
   scl: [number, number, number],
 ): number {
-  const prim = mesh?.primitives?.[0];
-  if (prim?.positions && prim.positions.length >= 3) {
-    let minY = 0;
-    for (let i = 1; i < prim.positions.length; i += 3) {
-      if (prim.positions[i] < minY) minY = prim.positions[i];
+  let minY = 0;
+  for (const prim of mesh?.primitives ?? []) {
+    const pos = prim?.positions;
+    if (!pos) continue;
+    for (let i = 1; i < pos.length; i += 3) {
+      if (pos[i] < minY) minY = pos[i];
     }
-    if (minY < -0.001) return -minY * scl[1];
   }
-  return 0;
+  return minY < -0.001 ? -minY * scl[1] : 0;
 }
 
 export function applyMeshTRS(

@@ -25,6 +25,7 @@
  */
 
 import {getRegisteredPlugins, type ThreeLivePlugin} from '../plugin';
+import {entryMeshes} from '../renderer-adapter';
 import {
   decodeBufferAttributeToFloat32,
   decodeIndexAttribute,
@@ -1003,7 +1004,7 @@ function getMeshWorldMatrix(mesh: any, viewer?: any): ArrayLike<number> {
 function getMeshInstanceMatrices(
   mesh: any,
 ): {array: ArrayLike<number>; count: number; version: number | undefined} | null {
-  const obj = mesh?.object3d;
+  const obj = entryMeshes(mesh)[0];
   const im = obj?.isInstancedMesh ? obj.instanceMatrix : null;
   const arr: ArrayLike<number> | undefined = im?.array ?? mesh?.instanceMatrices;
   if (!arr || arr.length < 16) return null;
@@ -1645,8 +1646,9 @@ function isIdentityMat4(m: ArrayLike<number> | null | undefined): boolean {
 
 /** Returns Three.js material side for picking (`0`=FrontSide, `1`=BackSide, `2`=DoubleSide). */
 function pickMaterialSide(mesh: any): number {
-  const mat = mesh?.object3d?.material;
-  if (!mat) return 2;
+  const mats = entryMeshes(mesh).flatMap((m) => m.material ?? []);
+  if (mats.length === 0) return 2;
+  const mat = mats.length > 1 ? mats : mats[0];
   if (Array.isArray(mat)) return mat.some((m) => m && m.side === 2) ? 2 : (mat[0]?.side ?? 0);
   return typeof mat.side === 'number' ? mat.side : 2;
 }

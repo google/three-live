@@ -215,19 +215,16 @@ export class XRHeightfieldPhysics {
     let state = this.bodies.get(mesh);
     if (!state) {
       let radius = 0.1;
-      const prim = mesh?.primitives?.[0];
-      if (prim?.positions && prim.positions.length >= 3) {
-        let maxR = 0;
-        for (let i = 0; i < prim.positions.length; i += 3) {
-          const r = Math.hypot(
-            prim.positions[i],
-            prim.positions[i + 1],
-            prim.positions[i + 2],
-          );
+      let maxR = 0;
+      for (const prim of mesh?.primitives ?? []) {
+        const pos = prim?.positions;
+        if (!pos) continue;
+        for (let i = 0; i + 2 < pos.length; i += 3) {
+          const r = Math.hypot(pos[i], pos[i + 1], pos[i + 2]);
           if (r > maxR) maxR = r;
         }
-        if (maxR > 0.005) radius = maxR;
       }
+      if (maxR > 0.005) radius = maxR;
       const scl = extractScale(mesh.transform);
       radius *= Math.max(scl[0], scl[1], scl[2]);
       state = {

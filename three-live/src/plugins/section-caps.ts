@@ -23,6 +23,7 @@
 
 import {mat4Create} from '../math';
 import {getSharedRegistry, type ThreeLivePlugin} from '../plugin';
+import {entryMeshes} from '../renderer-adapter';
 import {buildSectionCaps, type SectionCapSource} from '../section-cap';
 import {installSectionPlane, resolveSectionCapColor, resolveSectionCapMode} from '../section-plane';
 
@@ -46,6 +47,17 @@ function idOf(o: object): number {
   return id;
 }
 
+/** Whether any material of a `THREE.Mesh` is see-through. */
+function isTransparent(obj: any): boolean {
+  const mat = obj?.material;
+  return (Array.isArray(mat) ? mat : mat ? [mat] : []).some(
+    (m: any) =>
+      Boolean(m?.transparent) ||
+      (typeof m?.transmission === 'number' && m.transmission > 0) ||
+      (typeof m?.opacity === 'number' && m.opacity < 0.99),
+  );
+}
+
 /**
  * Whether a viewer mesh gets a cap: visible, static, opaque scene meshes only
  * (including hardware-instanced meshes). Plugin / gizmo meshes, skinned and
@@ -55,14 +67,7 @@ function idOf(o: object): number {
 export function isSectionCapEligible(mesh: any, gltf: any): boolean {
   const xr = mesh?.extras?.xr ?? mesh?.userData?.xr;
   const obj = mesh?.object3d;
-  const objMat = obj?.material;
-  const objMats = Array.isArray(objMat) ? objMat : objMat ? [objMat] : [];
-  const objTransparent = objMats.some(
-    (m: any) =>
-      Boolean(m?.transparent) ||
-      (typeof m?.transmission === 'number' && m.transmission > 0) ||
-      (typeof m?.opacity === 'number' && m.opacity < 0.99),
-  );
+  const parts = entryMeshes(mesh);
   return !(
     !mesh ||
     mesh.visible === false ||
@@ -76,9 +81,12 @@ export function isSectionCapEligible(mesh: any, gltf: any): boolean {
     mesh.extras?.sectionCap === false ||
     mesh.userData?.sectionCap === false ||
     xr?.sectionCap === false ||
-    obj?.isSkinnedMesh ||
-    (Array.isArray(obj?.morphTargetInfluences) && obj.morphTargetInfluences.length > 0) ||
-    objTransparent ||
+    parts.some(
+      (o) =>
+        o.isSkinnedMesh ||
+        (Array.isArray(o.morphTargetInfluences) && o.morphTargetInfluences.length > 0),
+    ) ||
+    (parts.length > 0 && parts.every(isTransparent)) ||
     gltf?.nodes?.[mesh.nodeIndex]?.skin !== undefined ||
     !Array.isArray(mesh.primitives) ||
     mesh.primitives.some(
@@ -170,7 +178,7 @@ function mulMat4Off(a: ArrayLike<number>, b: ArrayLike<number>, o: number, out: 
 function getMeshInstances(
   mesh: any,
 ): {array: ArrayLike<number>; count: number; version: number | undefined} | null {
-  const obj = mesh?.object3d;
+  const obj = entryMeshes(mesh)[0];
   const im = obj?.isInstancedMesh ? obj.instanceMatrix : null;
   const arr: ArrayLike<number> | undefined = im?.array ?? mesh?.instanceMatrices;
   if (!arr || arr.length < 16) return null;
@@ -280,9 +288,12 @@ export function renderSectionCaps(
   for (const {mesh, matrices} of eligible) {
     // One geometry buffer per mesh, so loops may span primitives (multi-material)
     // and instanced meshes reuse the same positions/indices across cut instances.
+    // Glass parts of a mixed mesh stay open.
+    const parts = entryMeshes(mesh);
+    const prims = mesh.primitives.filter((_: any, i: number) => !isTransparent(parts[i]));
     let vCount = 0;
     let iCount = 0;
-    for (const p of mesh.primitives) {
+    for (const p of prims) {
       vCount += p.positions.length / 3;
       iCount += p.indices ? p.indices.length : p.positions.length / 3;
     }
@@ -290,7 +301,7 @@ export function renderSectionCaps(
     const indices = new Uint32Array(iCount);
     let vo = 0;
     let io = 0;
-    for (const p of mesh.primitives) {
+    for (const p of prims) {
       const len = p.positions.length / 3;
       positions.set(p.positions, vo * 3);
       for (let i = 0; i < (p.indices ? p.indices.length : len); i++) {

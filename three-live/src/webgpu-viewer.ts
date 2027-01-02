@@ -50,6 +50,7 @@ import {
   type ThreeLivePlugin,
 } from './plugin';
 import {
+  entryMeshes,
   getWebRendererFactory,
   registerWebRendererFactory,
   type WebRendererFactory,
@@ -167,8 +168,7 @@ const webgpuTslViewerPlugin: ThreeLivePlugin & {
       return hydrated.material;
     };
     const meshes = Array.isArray(viewer.meshes) ? viewer.meshes : [];
-    for (const entry of meshes) {
-      const obj = entry?.object3d;
+    for (const obj of meshes.flatMap(entryMeshes)) {
       if (!obj || !obj.material) continue;
       if (Array.isArray(obj.material)) {
         for (let i = 0; i < obj.material.length; i++) {

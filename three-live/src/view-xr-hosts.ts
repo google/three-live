@@ -815,7 +815,8 @@ export function applyMeshTransforms(viewer: any, transforms: any): void {
   for (const item of entries) {
     const mesh =
       typeof item.meshIndex === 'number'
-        ? viewer.meshObjects?.[item.meshIndex]
+        ? (viewer.meshes?.[item.meshIndex]?.object3d ??
+          viewer.meshObjects?.[item.meshIndex])
         : viewer.meshObjects?.find((m: {name?: string}) => m.name === item.name);
     if (!mesh) continue;
     if (Array.isArray(item.position) && item.position.length === 3) {
